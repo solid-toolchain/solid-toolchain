@@ -102,6 +102,8 @@ async function runServer(code, errors) {
   const saved = BUILTINS.map(([object, name]) => Object.getOwnPropertyDescriptor(object, name));
   const restore = () => BUILTINS.forEach(([object, name], index) => Object.defineProperty(object, name, saved[index]));
   globalThis.m = (name) => marks.push(name);
+  // A probe may install `document` (a shim): never seen by the next one.
+  const hadDocument = Object.prototype.hasOwnProperty.call(globalThis, "document");
   try {
     const module = { exports: {} };
     new Function("require", "module", "exports", code)(require, module, module.exports);
@@ -114,6 +116,7 @@ async function runServer(code, errors) {
   restore();
   delete globalThis.done;
   delete globalThis.m;
+  if (!hadDocument) delete globalThis.document;
   return marks;
 }
 

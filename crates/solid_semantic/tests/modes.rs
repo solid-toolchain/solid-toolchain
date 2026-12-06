@@ -8,7 +8,7 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::{CallExpression, Expression};
 use oxc_ast_visit::{Visit, walk};
 use solid_kernel::Document;
-use solid_semantic::modes::{MetaEnv, Modes, Reach, Run, Why};
+use solid_semantic::modes::{MetaEnv, Modes, Reach, Run, ServerDom, Why};
 use solid_semantic::values::{Outside, Value};
 use solid_semantic::{Import, Imports, build_scoping};
 
@@ -41,12 +41,22 @@ pub fn marks(source: &str) -> Vec<(String, String)> {
 
 /// [`marks`], with `outside` answering for the imports and `env` the flags the host attests.
 fn marks_with(source: &str, outside: Option<&dyn Outside>, env: MetaEnv) -> Vec<(String, String)> {
+    marks_premised(source, outside, env, ServerDom::Unknown)
+}
+
+/// [`marks_with`], under the premise `dom` on the server's `document`.
+fn marks_premised(
+    source: &str,
+    outside: Option<&dyn Outside>,
+    env: MetaEnv,
+    dom: ServerDom,
+) -> Vec<(String, String)> {
     let allocator = Allocator::default();
     let document = Document::new(source, "probe.tsx");
     let module = solid_syntax::parse(&allocator, &document).expect("parses");
     let scoping = build_scoping(&module);
     let imports = Imports::find(&module.program);
-    let modes = Modes::find_with(&module.program, &scoping, &imports, None, outside, env);
+    let modes = Modes::find_with(&module.program, &scoping, &imports, None, outside, env, dom);
     struct Find<'m> {
         modes: &'m Modes,
         found: Vec<(String, String)>,
@@ -991,5 +1001,49 @@ fn a_loop_over_items_that_leaves() {
             ("throw", "DD"),
             ("callback", "RR"),
         ],
+    );
+}
+
+/// `typeof document` under the premise that the server defines none (`ServerDom::Absent`,
+/// gaps-server-rules D, ruling U): `"undefined"` in the server build, so a guard on it folds
+/// there; without the premise it stays the environment's. `window` is never folded on the
+/// server (Deno 1 defines it). `solid_equiv`'s `server_dom` runs these on Node.
+#[test]
+fn typeof_document_folds_on_the_server_only_under_the_premise() {
+    let source = r#"declare function m(name: string): void;
+if (typeof document !== "undefined") m("defined");
+if (typeof document === "undefined") m("undefined");
+const ssr = typeof document === "undefined";
+if (ssr) m("const");
+if (typeof window === "undefined") m("window");
+if (typeof document.title === "string") m("member");
+export {};
+"#;
+    let premised = marks_premised(source, None, MetaEnv::default(), ServerDom::Absent);
+    assert_eq!(
+        premised,
+        [
+            ("defined".to_owned(), "RN".to_owned()),
+            ("undefined".to_owned(), "NR".to_owned()),
+            ("const".to_owned(), "NR".to_owned()),
+            ("window".to_owned(), "NE".to_owned()),
+            ("member".to_owned(), "EE".to_owned()),
+        ]
+    );
+    let unknown = marks_with(source, None, MetaEnv::default());
+    assert_eq!(
+        unknown
+            .iter()
+            .map(|(_, code)| code.as_str())
+            .collect::<Vec<_>>(),
+        ["RE", "NE", "NE", "NE", "EE"]
+    );
+    // A binding named `document` is not the global.
+    let local = r#"declare function m(name: string): void;
+export function f(document: unknown) { if (typeof document === "undefined") m("local"); }
+"#;
+    assert_eq!(
+        marks_premised(local, None, MetaEnv::default(), ServerDom::Absent)[0].1,
+        "DD"
     );
 }

@@ -83,6 +83,7 @@ impl CheckCx<'_, '_> {
                     .as_ref()
                     .map(|outside| outside as &dyn solid_semantic::values::Outside),
                 self.meta_env(),
+                solid_semantic::modes::ServerDom::Unknown,
             )
         })
     }

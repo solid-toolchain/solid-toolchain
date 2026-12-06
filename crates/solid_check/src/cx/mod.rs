@@ -4,6 +4,7 @@
 //! one line in [`Shared`] (README, "Adding a fact").
 
 mod calls;
+mod caught;
 mod comments;
 mod component_props;
 mod components;
@@ -25,6 +26,7 @@ mod prototypes;
 mod render;
 mod retained;
 mod server;
+mod server_dom;
 mod show;
 mod snapshots;
 mod styles;
@@ -85,6 +87,8 @@ pub struct Shared {
     templates: templates::Cells,
     component_props: component_props::Cells,
     update_reach: update_reach::Cells,
+    caught: caught::Cells,
+    server_dom: server_dom::Cells,
 }
 
 impl Shared {
