@@ -134,6 +134,13 @@
 //! the destructuring read was not). Where every key is constant the pattern is not reported at
 //! all, so the fix remains only where some key is a signal's read. The report stays.
 //!
+//! A key that is not constant keeps the parameter fix only where its local is not read in a
+//! function written in the component (a handler, a timer, a callback): run after a write of
+//! the signal, the function would read the signal's value then through the moved read, the
+//! first one through the local (#224). And a local that is a `ref`'s whole value refuses every
+//! fix: the compiler assigns the element to a value that is no function (`ref={r}` compiles to
+//! `r = el`), and `props.r = el` writes a getter that drops it.
+//!
 //! `solid/reactivity` owns a prop's value bound whole (`const inbox = props.inbox`) and the
 //! signal and store reads, destructured or not: there the question is what was read once, here
 //! what destructuring props does.
@@ -671,6 +678,7 @@ impl<'a> Scan<'_, '_, 'a> {
         &self,
         component: ComponentFn<'_, 'a>,
         pattern: &ObjectPattern<'a>,
+        in_functions: &FxHashSet<SymbolId>,
     ) -> bool {
         let cx = self.cx;
         let Some(id) = cx.calls().function(component.node_id()) else {
@@ -680,7 +688,21 @@ impl<'a> Scan<'_, '_, 'a> {
             && cx.props_unwritten(component, id, &cx.captures(component))
             && pattern.properties.iter().all(|property| {
                 solid_kernel::work::tick();
-                static_key(&property.key).is_some_and(|key| cx.prop_stable(id, key))
+                // A local used in a function written in the component needs its key constant:
+                // a signal's (`open={closed()}`) may change before the function runs (#224).
+                let late = property
+                    .value
+                    .get_binding_identifiers()
+                    .iter()
+                    .any(|local| {
+                        local
+                            .symbol_id
+                            .get()
+                            .is_some_and(|symbol| in_functions.contains(&symbol))
+                    });
+                static_key(&property.key).is_some_and(|key| {
+                    cx.prop_stable(id, key) && (!late || cx.prop_constant(id, key).is_constant())
+                })
             })
     }
 
@@ -813,7 +835,7 @@ impl<'a> Scan<'_, '_, 'a> {
         // cannot name but through `arguments` (refused above). Handing on a local, or a member
         // of it, gives the code the object `props.inbox` returns, which the moved read sees as
         // the local did, unless the parent's getter builds a new one at each read (#192).
-        if !self.stable_parameter(component, pattern) {
+        if !self.stable_parameter(component, pattern, &uses.in_functions) {
             return None;
         }
         let mut edits = uses.edits;
@@ -874,6 +896,10 @@ struct Uses<'s, 'c, 'a> {
     props: Option<&'s FxHashSet<SymbolId>>,
     scopes: Scopes,
     refused: bool,
+    /// The locals used in a function written in the component (a handler, a callback): it may
+    /// run after a write of the signal its key follows, where the local holds what the
+    /// component read and the moved read what the signal holds then (#224).
+    in_functions: FxHashSet<SymbolId>,
 }
 
 /// What TypeScript narrows in a component (#170), for [`Uses::narrowing_lost`]. A local is a
@@ -1004,11 +1030,15 @@ impl<'s, 'c, 'a> Uses<'s, 'c, 'a> {
             props: None,
             scopes: Scopes::default(),
             refused: false,
+            in_functions: FxHashSet::default(),
         }
     }
 
     /// A use of `symbol` replaced here.
     fn used(&mut self, symbol: SymbolId) {
+        if self.functions > 1 {
+            self.in_functions.insert(symbol);
+        }
         if let Some(narrow) = &mut self.narrow {
             narrow.uses.push((symbol, self.functions));
         }
@@ -1331,6 +1361,22 @@ impl<'a> Visit<'a> for Uses<'_, '_, 'a> {
     fn visit_tagged_template_expression(&mut self, tagged: &TaggedTemplateExpression<'a>) {
         self.callee(&tagged.tag);
         walk::walk_tagged_template_expression(self, tagged);
+    }
+
+    // A local that is a `ref`'s whole value: the compiler assigns the element to it when it is
+    // no function (`ref={r}` compiles to `r = el`; a component's `ref(r$) { … r = r$ }`), and
+    // `props.r = el` writes a getter that drops it (#224).
+    fn visit_jsx_attribute(&mut self, attribute: &JSXAttribute<'a>) {
+        if let JSXAttributeName::Identifier(name) = &attribute.name
+            && name.name == "ref"
+            && let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value
+            && let Some(expression) = container.expression.as_expression()
+            && let Expression::Identifier(identifier) = unwrap_ts(expression)
+            && self.local(identifier).is_some()
+        {
+            self.refused = true;
+        }
+        walk::walk_jsx_attribute(self, attribute);
     }
 
     fn visit_jsx_element_name(&mut self, name: &JSXElementName<'a>) {
