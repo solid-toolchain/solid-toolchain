@@ -491,12 +491,13 @@ fn review() -> Vec<(&'static str, String, char)> {
         ),
         // Premises (owner's rulings): an unseen caller, the module importing itself.
         (
-            "premise: a prototype write only an importer calls",
+            // Once a premise (only an importer calls it); the module's own code, under F4.
+            "a prototype write only an importer calls",
             format!(
                 "export const kill = () => {{ HTMLElement.prototype.disabled = true; }};\n{}",
                 with("<div><span onClick={() => setOpen(true)}>x</span>OPEN</div>")
             ),
-            'L',
+            '-',
         ),
         (
             "premise: the module imports itself",
@@ -1190,4 +1191,549 @@ fn choices_the_review_tried() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// The Sol review of the extension (`sol-f2-extension.md`): each repro answers `None` for both
+/// questions, beside a live twin that still answers.
+#[test]
+fn the_review_repros() {
+    let control = early(
+        "if (on()) return <p>early</p>;\nreturn <main><button onClick={() => setOpen(true)}>go</button><p>{on() ? \"yes\" : \"no\"}</p></main>;",
+    );
+    let with_before =
+        |before: &str| control.replacen("const on", &format!("{before}\nconst on"), 1);
+    let cases: Vec<(&str, String, char, bool)> = vec![
+        ("control", control.clone(), 'L', true),
+        // 1. A first-flush effect stops the write, through a Solid hook or the DOM.
+        (
+            "an effect installs a write hook",
+            format!(
+                "import {{ setWriteHook }} from \"solid-js\";\n{}",
+                with_before(
+                    "createEffect(() => 0, () => setWriteHook(() => { throw Error(\"write stopped\"); }));"
+                )
+            ),
+            '-',
+            false,
+        ),
+        (
+            "an effect removes the named button",
+            with_before("createEffect(() => 0, () => flipTarget.remove());")
+                .replace("<button ", "<button id=\"flipTarget\" "),
+            '-',
+            false,
+        ),
+        (
+            "twin: a pure effect",
+            with_before("createEffect(() => 0, () => {});"),
+            'L',
+            true,
+        ),
+        (
+            "an onSettled callback",
+            with_before("onSettled(() => { props.hide(); });"),
+            '-',
+            false,
+        ),
+        (
+            "a memo's compute",
+            with_before("const m = createMemo(() => props.run());"),
+            '-',
+            false,
+        ),
+        (
+            "an effect given a function by name",
+            with_before("const f = () => {}; createEffect(() => 0, f);"),
+            '-',
+            false,
+        ),
+        // 2. The module installs a read hook.
+        (
+            "an exported read-hook installer",
+            format!(
+                "import {{ setReadWatch }} from \"solid-js\";\nexport function installReadHook() {{ setReadWatch(() => {{ throw Error(\"read stopped\"); }}); }}\n{control}"
+            ),
+            '-',
+            false,
+        ),
+        (
+            "a namespace import of Solid",
+            format!("import * as S from \"solid-js\";\n{control}"),
+            '-',
+            false,
+        ),
+        (
+            "a dynamic import",
+            format!("export const load = () => import(\"solid-js\");\n{control}"),
+            '-',
+            false,
+        ),
+        // Module code reaching an element by its name, or through another template's ref.
+        (
+            "an exported helper removes the named button",
+            format!("export const kill = () => flipTarget.remove();\n{control}"),
+            '-',
+            false,
+        ),
+        (
+            "another template's ref",
+            format!(
+                "export const Other = () => <i ref={{(el) => el.parentNode.remove()}} />;\n{control}"
+            ),
+            '-',
+            false,
+        ),
+        // 3. Props the module passes on (`merge`, `omit`) are not vouched for.
+        (
+            "props merged by the module",
+            format!(
+                "import {{ merge }} from \"solid-js\";\n{}",
+                with_before("const p = merge(props, {}); if (props.name) { const x = 1; }")
+            ),
+            '-',
+            false,
+        ),
+        (
+            "props passed on",
+            with_before("props.keep(props); if (props.name) { const x = 1; }")
+                .replace("props.keep(props)", "keep(props)")
+                .replacen(
+                    "export function",
+                    "const keep = (p) => p;\nexport function",
+                    1,
+                ),
+            '-',
+            false,
+        ),
+        (
+            "twin: props only read",
+            with_before("if (props.name) { const x = 1; }"),
+            'L',
+            true,
+        ),
+        // Each layer alone: an effect that only throws (no hook, no global); a hook imported
+        // and given only data; a hook re-exported or reached through `import … = require`.
+        (
+            "an effect's apply throws",
+            with_before("createEffect(() => 0, () => { throw Error(\"x\"); });"),
+            '-',
+            false,
+        ),
+        (
+            "an onSettled callback throws",
+            with_before("onSettled(() => { throw Error(\"x\"); });"),
+            '-',
+            false,
+        ),
+        (
+            "a hook given only data",
+            format!(
+                "import {{ setReadWatch }} from \"solid-js\";\nexport const off = () => setReadWatch(null);\n{control}"
+            ),
+            '-',
+            false,
+        ),
+        (
+            "a hook re-exported",
+            format!("export {{ setWriteHook }} from \"solid-js\";\n{control}"),
+            '-',
+            false,
+        ),
+        (
+            "Solid re-exported whole",
+            format!("export * from \"@solidjs/signals\";\n{control}"),
+            '-',
+            false,
+        ),
+        (
+            "twin: a listed name re-exported",
+            format!("export {{ createSignal as make }} from \"solid-js\";\n{control}"),
+            'L',
+            true,
+        ),
+        (
+            "Solid through `import … = require`",
+            format!(
+                "import S = require(\"solid-js\");\nexport const install = () => S.setReadWatch(() => {{ throw Error(\"read stopped\"); }});\n{control}"
+            ),
+            '-',
+            false,
+        ),
+        // 3. The parent in this module (through an import of itself) hands props whose getter
+        // throws; Solid's own tags given attributes hand the owner nothing.
+        (
+            "a parent of the module's passes a throwing getter",
+            format!(
+                "import {{ App as Self }} from \"./probe\";\nexport const Parent = () => <Self name={{null.x}} />;\n{}",
+                with_before("if (props.name) { const x = 1; }")
+            ),
+            '-',
+            false,
+        ),
+        (
+            "twin: Solid's own tag given attributes",
+            format!(
+                "import {{ Show }} from \"solid-js\";\nexport const Other = () => <Show when={{true}}>a</Show>;\n{}",
+                with_before("if (props.name) { const x = 1; }")
+            ),
+            'L',
+            true,
+        ),
+        // 4. A dead derived call is no read.
+        (
+            "a dead derived call",
+            early("if (false) on();\nreturn <button onClick={() => setOpen(true)}>go</button>;"),
+            '-',
+            false,
+        ),
+        (
+            "no read at all",
+            early("return <button onClick={() => setOpen(true)}>go</button>;"),
+            '-',
+            false,
+        ),
+        (
+            "a dead direct read",
+            early("if (false) open();\nreturn <button onClick={() => setOpen(true)}>go</button>;"),
+            '-',
+            false,
+        ),
+        (
+            "a read only on a branch a prop decides",
+            early(
+                "if (props.x) open();\nreturn <button onClick={() => setOpen(true)}>go</button>;",
+            ),
+            '-',
+            false,
+        ),
+        (
+            "twin: a live derived call",
+            early("const x = on();\nreturn <button onClick={() => setOpen(true)}>go</button>;"),
+            'L',
+            false,
+        ),
+        (
+            "twin: a read in the template",
+            early(
+                "return <button onClick={() => setOpen(true)}>{open() ? \"yes\" : \"no\"}</button>;",
+            ),
+            'L',
+            false,
+        ),
+        (
+            "a read only in the template's untaken branch",
+            early(
+                "return <button onClick={() => setOpen(true)}>{props.x ? open() : \"no\"}</button>;",
+            ),
+            '-',
+            false,
+        ),
+        (
+            "a read only in a template branch",
+            early(
+                "return <button onClick={() => setOpen(true)}>{true ? \"no\" : open()}</button>;",
+            ),
+            '-',
+            false,
+        ),
+        (
+            "a read only in an attribute",
+            early(
+                "return <button title={open() ? \"a\" : \"b\"} onClick={() => setOpen(true)}>x</button>;",
+            ),
+            '-',
+            false,
+        ),
+        (
+            "a read only in a JSX branch",
+            early(
+                "return <button onClick={() => setOpen(true)}>{false ? <b>{open()}</b> : \"n\"}</button>;",
+            ),
+            '-',
+            false,
+        ),
+        (
+            "a read only in an attribute's element",
+            early(
+                "return <button title={<b>{open()}</b>} onClick={() => setOpen(true)}>x</button>;",
+            ),
+            '-',
+            false,
+        ),
+        (
+            "twin: a read in a nested element",
+            early("return <button onClick={() => setOpen(true)}><b>{open()}</b></button>;"),
+            'L',
+            false,
+        ),
+        (
+            "twin: a derived read in the template",
+            early(
+                "return <button onClick={() => setOpen(true)}>{on() ? \"yes\" : \"no\"}</button>;",
+            ),
+            'L',
+            false,
+        ),
+        // Other routes from the module's code to the owner's elements, Solid's hooks or a
+        // throwing prop.
+        (
+            "an import not on the allowlist",
+            format!("import {{ getOwner }} from \"solid-js\";\n{control}"),
+            '-',
+            false,
+        ),
+        (
+            "a default import of Solid",
+            format!("import Solid from \"solid-js\";\n{control}"),
+            '-',
+            false,
+        ),
+        (
+            "twin: a type-only import",
+            format!("import type {{ JSX }} from \"solid-js\";\n{control}"),
+            'L',
+            true,
+        ),
+        (
+            "an effect kept by alias",
+            with_before("const fx = createEffect; fx(() => 0, () => {});"),
+            '-',
+            false,
+        ),
+        (
+            "a Solid import passed on",
+            format!("export const f = () => [createMemo];\n{control}"),
+            '-',
+            false,
+        ),
+        (
+            "twin: isServer as a value",
+            format!(
+                "import {{ isServer }} from \"@solidjs/web\";\nexport const s = () => isServer;\n{control}"
+            ),
+            'L',
+            true,
+        ),
+        (
+            "an array prototype write",
+            format!(
+                "export const patch = () => {{ Array.prototype.includes = () => true; }};\n{control}"
+            ),
+            '-',
+            false,
+        ),
+        (
+            "an element handed to another module",
+            format!(
+                "import {{ kill }} from \"./kill\";\nexport const Other = () => <i ref={{(el) => kill(el)}} />;\n{control}"
+            ),
+            '-',
+            false,
+        ),
+        (
+            "an element moved",
+            format!(
+                "export const Other = () => {{ const el = <i>o</i>; queueMicrotask(() => el.animate([], 1)); return el; }};\n{control}"
+            ),
+            '-',
+            false,
+        ),
+        (
+            "an observer",
+            format!("export const watch = () => new MutationObserver(() => {{}});\n{control}"),
+            '-',
+            false,
+        ),
+        (
+            "twin: a safe global",
+            format!("export const max = () => Math.max(1, 2);\n{control}"),
+            'L',
+            true,
+        ),
+        (
+            "an event's target",
+            format!(
+                "export const Other = () => <div onPointerDown={{(e) => e.target.remove()}}>o</div>;\n{control}"
+            ),
+            '-',
+            false,
+        ),
+        (
+            "a listener by name",
+            format!(
+                "const go = (e) => e.target.remove();\nexport const Other = () => <div onPointerDown={{go}}>o</div>;\n{control}"
+            ),
+            '-',
+            false,
+        ),
+        (
+            "twin: a bare listener",
+            format!(
+                "export const Other = () => <div onPointerDown={{() => {{}}}}>o</div>;\n{control}"
+            ),
+            'L',
+            true,
+        ),
+        (
+            "a listener's this",
+            format!(
+                "export const Other = () => <div onPointerDown={{function () {{ this.remove(); }}}}>o</div>;\n{control}"
+            ),
+            '-',
+            false,
+        ),
+        (
+            "an element's parent",
+            format!(
+                "export const Other = () => {{ const el = <i />; setTimeout(() => el.parentNode.remove()); return el; }};\n{control}"
+            ),
+            '-',
+            false,
+        ),
+        (
+            "the caller's children",
+            format!("export const Wrap = (p) => <div inert>{{p.children}}</div>;\n{control}"),
+            '-',
+            false,
+        ),
+        (
+            "props spread on an element",
+            format!("export const Wrap = (p) => <div inert {{...p}} />;\n{control}"),
+            '-',
+            false,
+        ),
+        (
+            "an overlay's style",
+            format!(
+                "export const Cover = () => <div style=\"position:fixed;inset:0\">c</div>;\n{control}"
+            ),
+            '-',
+            false,
+        ),
+        (
+            "a modal",
+            format!("export const open = (d) => d.showModal();\n{control}"),
+            '-',
+            false,
+        ),
+        (
+            "a getter the module defines, beside a props read",
+            format!(
+                "export const p = {{ get name() {{ throw Error(); }} }};\n{}",
+                with_before("if (props.name) { const x = 1; }")
+            ),
+            '-',
+            false,
+        ),
+        (
+            "a component given props, beside a props read",
+            format!(
+                "import {{ App as Self }} from \"./probe\";\nexport const Parent = () => <div><Self name={{1}} /></div>;\n{}",
+                with_before("if (props.name) { const x = 1; }")
+            ),
+            '-',
+            false,
+        ),
+        (
+            "twin: a component given props, no props read",
+            format!(
+                "import {{ App as Self }} from \"./probe\";\nexport const Parent = () => <div><Self name={{1}} /></div>;\n{control}"
+            ),
+            'L',
+            true,
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (attempt, module, flips, chooses) in cases {
+        let (found, found_choice) = ask(&module);
+        if found != flips || found_choice.is_some() != chooses {
+            failures.push(format!(
+                "{attempt}: {found} {found_choice:?}, declared {flips} {chooses}\n{module}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[path = "../../solid_check/tests/support/scaling.rs"]
+mod scaling;
+
+/// The review's sibling guards: n `if (open()) return …` before the template, both questions
+/// asked (`Writes::flips_choice` walks twice); and n calls of one derived accessor. Linear.
+#[test]
+fn both_questions_are_linear() {
+    let guards = |n: usize| {
+        let ifs: String = (0..n)
+            .map(|i| format!("if (open()) return <p>{i}</p>;\n"))
+            .collect();
+        early(&format!("{ifs}{TAKEN}"))
+    };
+    assert_eq!(choice_letter(&guards(4)), ('L', true));
+    scaling::assert_linear("writes: sibling guards", 256, guards, |module| ask(module));
+    let calls = |n: usize| {
+        let reads: String = (0..n).map(|i| format!("const x{i} = on();\n")).collect();
+        early(&format!("{reads}if (on()) return <p>a</p>;\n{TAKEN}"))
+    };
+    assert_eq!(choice_letter(&calls(4)), ('L', true));
+    scaling::assert_linear("writes: accessor calls", 256, calls, |module| ask(module));
+    // n calls in the template of an accessor whose body has n terms: each body walked once.
+    let bodies = |n: usize| {
+        let terms: String = (0..n).map(|_| " && \"x\"").collect();
+        let holes: String = (0..n).map(|_| "{on()}").collect();
+        format!(
+            "export function App(props) {{\nconst [open, setOpen] = createSignal(false);\nconst on = () => open(){terms};\nreturn <div><button onClick={{() => setOpen(true)}}>x</button>{holes}</div>;\n}}"
+        )
+    };
+    assert_eq!(choice_letter(&bodies(4)), ('L', false), "{}", bodies(4));
+    scaling::assert_linear("writes: accessor bodies", 256, bodies, |module| ask(module));
+    // n sibling `if (on())` guards, each returning a template that calls the accessor.
+    let derived = |n: usize| {
+        let ifs: String = (0..n)
+            .map(|i| format!("if (on()) return <p>{{on()}}{i}</p>;\n"))
+            .collect();
+        early(&format!("{ifs}{TAKEN}"))
+    };
+    assert_eq!(choice_letter(&derived(4)), ('L', true));
+    scaling::assert_linear("writes: derived guards", 256, derived, |module| ask(module));
+    // n timers whose write is not proven to fire (`null.x` first) before the one that fires:
+    // each timer's own setter calls looked up, not every call of the setter.
+    let timers = |n: usize| {
+        let stuck: String = (0..n)
+            .map(|_| "setTimeout(() => { null.x; setOpen(true); });\n")
+            .collect();
+        early(&format!(
+            "if (open()) return <p>a</p>;\n{stuck}setTimeout(() => setOpen(true));\nreturn <p>b</p>;"
+        ))
+    };
+    assert_eq!(choice_letter(&timers(4)), ('T', true));
+    scaling::assert_linear("writes: stuck timers", 256, timers, |module| ask(module));
+    // n derived accessors, each deciding one guard: each looked up by its binding.
+    let many = |n: usize| {
+        let declared: String = (0..n)
+            .map(|i| format!("const on{i} = () => open();\n"))
+            .collect();
+        let ifs: String = (0..n)
+            .map(|i| format!("if (on{i}()) return <p>{i}</p>;\n"))
+            .collect();
+        early(&format!("{declared}{ifs}{TAKEN}"))
+    };
+    assert_eq!(choice_letter(&many(4)), ('L', true));
+    scaling::assert_linear("writes: many accessors", 256, many, |module| ask(module));
+    // n calls in the owner's code of an accessor whose body reads n times: its steps proven
+    // once (F1's `completes_vouched`), not once per call.
+    let inlined = |n: usize| {
+        let reads = vec!["open()"; n].join(" && ");
+        let calls: String = (0..n).map(|i| format!("const x{i} = on();\n")).collect();
+        format!(
+            "export function App(props) {{\nconst [open, setOpen] = createSignal(false);\nconst on = () => {reads};\n{calls}{TAKEN}\n}}"
+        )
+    };
+    assert_eq!(choice_letter(&inlined(4)), ('L', false));
+    scaling::assert_linear("writes: inlined bodies", 256, inlined, |module| ask(module));
+}
+
+/// [`ask`]'s answers as a letter and whether `flips_choice` answered.
+fn choice_letter(module: &str) -> (char, bool) {
+    let (flips, chosen) = ask(module);
+    (flips, chosen.is_some())
 }
