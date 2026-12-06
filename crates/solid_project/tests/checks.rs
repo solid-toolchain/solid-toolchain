@@ -1699,7 +1699,9 @@ fn single_arg_create_effect_needs_the_project_s_build() {
     const RULE: &str = "solid/no-single-arg-create-effect";
     const BROWSER: (Platform, Option<&[&str]>) = (Platform::Browser, None);
     const NODE: (Platform, Option<&[&str]>) = (Platform::Node, None);
-    let helper = "import { createEffect } from 'solid-js';\nexport function compute() { createEffect(() => 1); }\n";
+    // At the module's top level: it runs whenever a build loads the module (research F1,
+    // `executes`; an exported function's caller would be unseen).
+    let helper = "import { createEffect } from 'solid-js';\ncreateEffect(() => 1);\nexport function compute() {}\n";
     let found_at = |checks: Checks, path: &str| {
         let mut p = Project::with_checks(NoChecking, checks);
         p.update_many([(path, helper)]);

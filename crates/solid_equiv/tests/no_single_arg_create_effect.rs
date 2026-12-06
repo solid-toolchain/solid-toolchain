@@ -99,11 +99,6 @@ const EVERYWHERE: Reports = Reports {
     server: true,
     unknown: true,
 };
-const IN_SERVER: Reports = Reports {
-    client: false,
-    server: true,
-    unknown: false,
-};
 const SILENT: Reports = Reports {
     client: false,
     server: false,
@@ -132,18 +127,31 @@ export function App() {
         "effect in a component",
         r#"import { createEffect, createSignal } from "solid-js";
 export const App = () => {
-  const [n] = createSignal(1);
+  const [n, setN] = createSignal(1);
   createEffect(() => n()/*fill*/);
   return <p>{n()}</p>;
 };"#,
         CLIENT,
         IN_CLIENT,
     ),
+    // A missed report: `executes` (research F1) proves only `const [a, setA] = createSignal(…)`
+    // completes, not a one-element pattern (it runs the tuple's iterator).
+    (
+        "effect in a component, after a one-element signal pattern",
+        r#"import { createEffect, createSignal } from "solid-js";
+export const App = () => {
+  const [n] = createSignal(1);
+  createEffect(() => n()/*fill*/);
+  return <p>{n()}</p>;
+};"#,
+        CLIENT,
+        SILENT,
+    ),
     (
         "render effect in a component",
         r#"import { createRenderEffect, createSignal } from "solid-js";
 export const App = () => {
-  const [n] = createSignal(1);
+  const [n, setN] = createSignal(1);
   createRenderEffect(() => n()/*fill*/);
   return <p>{n()}</p>;
 };"#,
@@ -179,8 +187,10 @@ export function compute() {
   return count;
 }
 export const App = () => <p>{String(compute())}</p>;"#,
+        // A missed report: `executes` follows no direct call of a module function yet, and
+        // no native element's expression container.
         CLIENT,
-        IN_CLIENT,
+        SILENT,
     ),
     (
         "gate-pr23 A: the browser !isServer branch",
@@ -202,8 +212,9 @@ function setup() {
   createEffect(() => 1/*fill*/);
 }
 export const App = () => { setup(); return <p>x</p>; };"#,
+        // A missed report: `executes` follows no direct call of a module function yet.
         CLIENT,
-        IN_CLIENT,
+        SILENT,
     ),
     // Silent: the client build never runs it.
     (
@@ -280,8 +291,10 @@ export const App = () => {
   createEffect(...[() => 1]/*fill*/);
   return <p>x</p>;
 };"#,
+        // A missed report: a spread runs the array's iterator, a built-in the module may
+        // replace (`executes`: the operand may not complete).
         CLIENT,
-        IN_CLIENT,
+        SILENT,
     ),
     (
         "a spread of a spread literal and an empty one",
@@ -290,8 +303,9 @@ export const App = () => {
   createEffect(...[...[() => 1]], ...[]/*fill*/);
   return <p>x</p>;
 };"#,
+        // A missed report, as above.
         CLIENT,
-        IN_CLIENT,
+        SILENT,
     ),
     (
         "a const alias",
@@ -423,8 +437,246 @@ export const App = () => {
   if (isServer) createEffect(() => 1/*fill*/);
   return <p>x</p>;
 };"#,
+        // A missed report: the rule filters on the client build's `executes`, which never
+        // runs it.
         SERVER,
-        IN_SERVER,
+        SILENT,
+    ),
+    // ---- The call never runs (research F1, `executes`; #253, the review bank's S2, S3, S8
+    // and S9 shapes): silent, and nothing throws; beside each, the same carrier with the call
+    // running, which throws (reported where `executes` follows the carrier).
+    (
+        "#253: after a caught IIFE that throws",
+        r#"import { createEffect } from "solid-js";
+export const App = () => {
+  try { (() => { throw 0; })(); createEffect(() => 1/*fill*/); } catch {}
+  return <p>x</p>;
+};"#,
+        NONE,
+        SILENT,
+    ),
+    (
+        "#253's twin: after an IIFE that returns",
+        r#"import { createEffect } from "solid-js";
+export const App = () => {
+  try { (() => {})(); createEffect(() => 1/*fill*/); } catch (e) { throw e; }
+  return <p>x</p>;
+};"#,
+        CLIENT,
+        IN_CLIENT,
+    ),
+    (
+        "S2: after a caught throw",
+        r#"import { createEffect } from "solid-js";
+export const App = () => {
+  try { throw 0; createEffect(() => 1/*fill*/); } catch {}
+  return <p>x</p>;
+};"#,
+        NONE,
+        SILENT,
+    ),
+    (
+        "S2: after a break",
+        r#"import { createEffect } from "solid-js";
+export const App = () => {
+  bank: { break bank; createEffect(() => 1/*fill*/); }
+  return <p>x</p>;
+};"#,
+        NONE,
+        SILENT,
+    ),
+    (
+        "S2: after a break's twin",
+        r#"import { createEffect } from "solid-js";
+export const App = () => {
+  bank: { createEffect(() => 1/*fill*/); }
+  return <p>x</p>;
+};"#,
+        CLIENT,
+        IN_CLIENT,
+    ),
+    (
+        "S2: after a helper that throws, caught",
+        r#"import { createEffect } from "solid-js";
+function invariant() { throw 0; }
+export const App = () => {
+  try { invariant(); createEffect(() => 1/*fill*/); } catch {}
+  return <p>x</p>;
+};"#,
+        NONE,
+        SILENT,
+    ),
+    (
+        "S2: after a helper that returns",
+        r#"import { createEffect } from "solid-js";
+function invariant() {}
+export const App = () => {
+  invariant();
+  createEffect(() => 1/*fill*/);
+  return <p>x</p>;
+};"#,
+        CLIENT,
+        IN_CLIENT,
+    ),
+    (
+        "S2: an argument that throws, caught",
+        r#"import { createEffect } from "solid-js";
+export const App = () => {
+  try { createEffect((() => { throw 0; })()/*fill*/); } catch {}
+  return <p>x</p>;
+};"#,
+        NONE,
+        SILENT,
+    ),
+    (
+        "S2: an undeclared argument, caught",
+        r#"import { createEffect } from "solid-js";
+export const App = () => {
+  try { createEffect(compute/*fill*/); } catch {}
+  return <p>x</p>;
+};"#,
+        NONE,
+        SILENT,
+    ),
+    (
+        "S3: in an arrow never called",
+        r#"import { createEffect } from "solid-js";
+export const App = () => {
+  const never = () => { createEffect(() => 1/*fill*/); };
+  return <p>x</p>;
+};"#,
+        NONE,
+        SILENT,
+    ),
+    (
+        "S3: in an arrow called (a missed report)",
+        r#"import { createEffect } from "solid-js";
+export const App = () => {
+  const never = () => { createEffect(() => 1/*fill*/); };
+  never();
+  return <p>x</p>;
+};"#,
+        CLIENT,
+        SILENT,
+    ),
+    (
+        "S3: in a callback of an empty array",
+        r#"import { createEffect } from "solid-js";
+export const App = () => {
+  [].forEach(() => { createEffect(() => 1/*fill*/); });
+  return <p>x</p>;
+};"#,
+        NONE,
+        SILENT,
+    ),
+    (
+        "S3: in a callback of a one-element array (a missed report)",
+        r#"import { createEffect } from "solid-js";
+export const App = () => {
+  [0].forEach(() => { createEffect(() => 1/*fill*/); });
+  return <p>x</p>;
+};"#,
+        CLIENT,
+        SILENT,
+    ),
+    (
+        "S3: a component under <Show when={false}>",
+        r#"import { createEffect, Show } from "solid-js";
+const Inner = () => { createEffect(() => 1/*fill*/); return null; };
+export const App = () => <Show when={false}><Inner /></Show>;"#,
+        NONE,
+        SILENT,
+    ),
+    (
+        "S3: a component a native element holds",
+        r#"import { createEffect } from "solid-js";
+const Inner = () => { createEffect(() => 1/*fill*/); return null; };
+export const App = () => <div><Inner /></div>;"#,
+        CLIENT,
+        IN_CLIENT,
+    ),
+    (
+        "S3: a component in a <template>",
+        r#"import { createEffect } from "solid-js";
+const Inner = () => { createEffect(() => 1/*fill*/); return null; };
+export const App = () => <template><Inner /></template>;"#,
+        CLIENT,
+        IN_CLIENT,
+    ),
+    (
+        "S3: a component's JSX value never mounted",
+        r#"import { createEffect } from "solid-js";
+const Inner = () => { createEffect(() => 1/*fill*/); return null; };
+export const App = () => { const unused = <Inner />; return <p>x</p>; };"#,
+        CLIENT,
+        IN_CLIENT,
+    ),
+    (
+        "S8: a function value replaced before the call",
+        r#"import { createEffect } from "solid-js";
+export const App = () => {
+  let f = () => { createEffect(() => 1/*fill*/); };
+  f = () => {};
+  f();
+  return <p>x</p>;
+};"#,
+        NONE,
+        SILENT,
+    ),
+    (
+        "S8: a function value called (a missed report)",
+        r#"import { createEffect } from "solid-js";
+export const App = () => {
+  let f = () => { createEffect(() => 1/*fill*/); };
+  f();
+  return <p>x</p>;
+};"#,
+        CLIENT,
+        SILENT,
+    ),
+    (
+        "S8: a local component replaced before it renders",
+        r#"import { createEffect } from "solid-js";
+let Inner = () => { createEffect(() => 1/*fill*/); return null; };
+Inner = () => null;
+export const App = () => <div><Inner /></div>;"#,
+        NONE,
+        SILENT,
+    ),
+    (
+        "S9: an array whose forEach an own property replaces",
+        r#"import { createEffect } from "solid-js";
+export const App = () => {
+  const xs = [0];
+  xs.forEach = () => {};
+  xs.forEach(() => { createEffect(() => 1/*fill*/); });
+  return <p>x</p>;
+};"#,
+        NONE,
+        SILENT,
+    ),
+    (
+        "S9: a function whose call an own property replaces",
+        r#"import { createEffect } from "solid-js";
+export const App = () => {
+  const g = () => { createEffect(() => 1/*fill*/); };
+  g.call = () => {};
+  g.call(null);
+  return <p>x</p>;
+};"#,
+        NONE,
+        SILENT,
+    ),
+    (
+        "S9: a function called through call (a missed report)",
+        r#"import { createEffect } from "solid-js";
+export const App = () => {
+  const g = () => { createEffect(() => 1/*fill*/); };
+  g.call(null);
+  return <p>x</p>;
+};"#,
+        CLIENT,
+        SILENT,
     ),
 ];
 
@@ -717,13 +969,12 @@ fn solid(prefix: &str) -> Vec<(String, &'static str)> {
         .collect()
 }
 
-/// The one-function call at the module's top level, under a root: it runs when the module is
-/// loaded, in whichever build loads it. Unchecked by its own pragma.
+/// The one-function call at the module's top level: it runs when the module is loaded, in
+/// whichever build loads it (not under a `createRoot`: `executes`, research F1, follows no
+/// callback of it). Unchecked by its own pragma.
 const ENTRY: &str = "// @ts-nocheck
-import { createEffect, createRoot, flush } from \"solid-js\";
-createRoot(() => {
-  createEffect(() => 1);
-});
+import { createEffect, flush } from \"solid-js\";
+createEffect(() => 1);
 flush();
 globalThis.__ran = true;
 ";
