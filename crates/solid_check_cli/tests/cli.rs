@@ -1760,7 +1760,8 @@ fn single_arg_create_effect_cache_follows_untracked_importers() {
             ("src/a.ts", "export const a = 1;\n"),
             (
                 "lib/effect.js",
-                "import { createEffect } from 'solid-js';\nexport function setup() {\n  createEffect(() => {});\n}\n",
+                // A top-level call: `executes` proves it runs once the module loads.
+                "import { createEffect } from 'solid-js';\nexport function setup() {}\ncreateEffect(() => {});\n",
             ),
             (
                 "tools/run.mjs",
@@ -1769,7 +1770,7 @@ fn single_arg_create_effect_cache_follows_untracked_importers() {
             (".gitignore", "src/gen.js\nsrc/ambient.d.ts\n"),
         ],
     );
-    let reported = vec!["lib/effect.js:3:3".to_owned()];
+    let reported = vec!["lib/effect.js:3:1".to_owned()];
     let silent = Vec::<String>::new();
     let importer = "import { setup } from '../lib/effect.js';\nsetup();\n";
     // Whether a warm run asked TypeScript nothing (every answer from the cache).
@@ -2667,7 +2668,7 @@ fn watch_republishes_a_file_whose_build_moved() {
 /// command-line `--ssr` replaces the config's `build.ssr` (`r-ssr`).
 #[test]
 fn vite_s_root_from_the_scripts() {
-    let legacy = "// @ts-nocheck\nimport { createEffect } from 'solid-js';\nglobalThis.__legacy = 1;\ncreateEffect(() => 0);\n";
+    let legacy = "// @ts-nocheck\nimport { createEffect } from 'solid-js';\nexport const legacy = 1;\ncreateEffect(() => 0);\n";
     for (dev, reported) in [
         ("vite", true),
         ("vite --port 3000", true),

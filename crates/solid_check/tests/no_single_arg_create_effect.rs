@@ -14,8 +14,11 @@ use solid_semantic::host::{
 
 const RULE: &str = "solid/no-single-arg-create-effect";
 
-const EFFECT: &str = "import { createEffect } from \"solid-js\";\n";
-const SIGNALS: &str = "import { createEffect } from \"@solidjs/signals\";\n";
+/// The import, and `run`: a function declaration, so that reading the argument completes
+/// (an undeclared `run` throws a `ReferenceError` before the call, and the rule, filtered on
+/// `executes`, is silent: `the_call_must_run`).
+const EFFECT: &str = "import { createEffect } from \"solid-js\";\nfunction run() {}\n";
+const SIGNALS: &str = "import { createEffect } from \"@solidjs/signals\";\nfunction run() {}\n";
 const IS_SERVER: &str = "import { isServer } from \"@solidjs/web\";\n";
 
 /// How the module is checked.
@@ -135,6 +138,16 @@ fn silent(run: &Run, source: &str) {
     assert_eq!(run.go(source), (vec![], 0), "{source}");
 }
 
+/// What the rule reports on each of `calls`, each in a module of its own after `header`: a
+/// reported call throws in the client build, so a later one in the same module never runs (and
+/// is not reported: `the_call_must_run`).
+fn each_alone(header: &str, calls: &[&str]) -> Vec<String> {
+    calls
+        .iter()
+        .flat_map(|call| reported(&format!("{header}function run() {{}}\n{call}\n")))
+        .collect()
+}
+
 #[test]
 fn one_function() {
     let source = r#"import { createEffect, createRenderEffect } from "solid-js";
@@ -143,8 +156,21 @@ createRenderEffect(() => update(count()));
 createEffect(() => count(), value => console.log(value));
 createRenderEffect(count, update, { name: "x" });
 "#;
+    // The first call throws in the client build: nothing after it runs.
     assert_eq!(
         reported(source),
+        ["createEffect(() => console.log(count()))"]
+    );
+    assert_eq!(
+        each_alone(
+            "import { createEffect, createRenderEffect } from \"solid-js\";\n",
+            &[
+                "createEffect(() => console.log(count()));",
+                "createRenderEffect(() => update(count()));",
+                "createEffect(() => count(), value => console.log(value));",
+                "createRenderEffect(count, update, { name: \"x\" });",
+            ]
+        ),
         [
             "createEffect(() => console.log(count()))",
             "createRenderEffect(() => update(count()))"
@@ -154,30 +180,35 @@ createRenderEffect(count, update, { name: "x" });
 
 #[test]
 fn messages_and_severity() {
-    let source = r#"// @ts-nocheck
-import { createEffect, createRenderEffect } from "solid-js";
-createEffect(f);
-createRenderEffect(f);
-"#;
-    let allocator = Allocator::default();
-    let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx()).unwrap();
-    let render = client();
-    let options = AnalysisOptions {
-        host: Host {
-            render: &render,
-            ..Host::default()
-        },
-        ..AnalysisOptions::default()
-    };
-    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
-    let check = solid_check::rule(RULE).unwrap();
-    let diagnostics = solid_check::run(
-        &module,
-        &facts,
-        None,
-        &options,
-        &[solid_check::RuleSetting::new(check, Severity::Error)],
-    );
+    // One call a module: the first throws, and what follows it never runs.
+    let diagnostics: Vec<_> = ["createEffect(f);", "createRenderEffect(f);"]
+        .iter()
+        .flat_map(|call| {
+            let source = format!(
+                "// @ts-nocheck\nimport {{ createEffect, createRenderEffect }} from \"solid-js\";\nfunction f() {{}}\n{call}\n"
+            );
+            let allocator = Allocator::default();
+            let module =
+                solid_syntax::parse_source(&allocator, &source, SourceType::tsx()).unwrap();
+            let render = client();
+            let options = AnalysisOptions {
+                host: Host {
+                    render: &render,
+                    ..Host::default()
+                },
+                ..AnalysisOptions::default()
+            };
+            let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+            let check = solid_check::rule(RULE).unwrap();
+            solid_check::run(
+                &module,
+                &facts,
+                None,
+                &options,
+                &[solid_check::RuleSetting::new(check, Severity::Error)],
+            )
+        })
+        .collect();
     assert_eq!(diagnostics.len(), 2);
     assert!(diagnostics[0].message.contains("`createEffect` takes"));
     assert!(
@@ -197,32 +228,35 @@ createRenderEffect(f);
 /// `solid-js` or `@solidjs/signals`.
 #[test]
 fn solid_callees_only() {
-    let source = r#"import { createEffect as effect } from "solid-js";
+    let header = r#"import { createEffect as effect } from "solid-js";
 import * as S from "solid-js";
 import { createRenderEffect } from "@solidjs/signals";
 import * as Signals from "@solidjs/signals";
 import { createEffect as other } from "./effects";
 import * as Web from "@solidjs/web";
-effect(run);
-(effect)(run);
-S.createEffect(run);
-S.createRenderEffect(run);
-createRenderEffect(run);
-Signals.createEffect(run);
-effect?.(run);
-effect();
-S.createRenderEffect();
-other(run);
-Web.createEffect(run);
-S.createTrackedEffect(run);
-S.createMemo(run);
-S["createEffect"](run);
-function inner(effect) { effect(run); }
-inner(run);
-{ const effect = (f) => f(); effect(run); }
 "#;
     assert_eq!(
-        reported(source),
+        each_alone(
+            header,
+            &[
+                "effect(run);",
+                "(effect)(run);",
+                "S.createEffect(run);",
+                "S.createRenderEffect(run);",
+                "createRenderEffect(run);",
+                "Signals.createEffect(run);",
+                "effect?.(run);",
+                "effect();",
+                "S.createRenderEffect();",
+                "other(run);",
+                "Web.createEffect(run);",
+                "S.createTrackedEffect(run);",
+                "S.createMemo(run);",
+                "S[\"createEffect\"](run);",
+                "function inner(effect) { effect(run); }\ninner(run);",
+                "{ const effect = (f) => f(); effect(run); }",
+            ]
+        ),
         [
             "effect(run)",
             "(effect)(run)",
@@ -239,31 +273,31 @@ inner(run);
 /// spread array literal's elements; nothing else.
 #[test]
 fn const_aliases_and_spread_literals() {
-    let source = r#"import { createEffect, createMemo } from "solid-js";
+    let header = r#"import { createEffect, createMemo } from "solid-js";
 const effect = createEffect;
 const chained = (effect);
 const rest = [];
-effect(run);
-chained(run);
-export const App = () => { effect(run); };
-createEffect(...[run]);
-createEffect(...[...[run]], ...[]);
-effect(...[run]);
-createEffect(...[run, done]);
-createEffect(...[run], ...rest);
-createEffect(...[, run]);
-createEffect(...rest);
-{ const effect = createMemo; effect(run); }
-const pick = globalThis.flag ? createEffect : createMemo;
-pick(run);
-let later = createEffect;
-later(run);
-export function Hoisted() { effect(run); }
-export const early = () => tooLate(run);
-const tooLate = createEffect;
 "#;
+    let calls = [
+        "effect(run);",
+        "chained(run);",
+        "export const App = () => { effect(run); };",
+        "createEffect(...[run]);",
+        "createEffect(...[...[run]], ...[]);",
+        "effect(...[run]);",
+        "createEffect(...[run, done]);",
+        "createEffect(...[run], ...rest);",
+        "createEffect(...[, run]);",
+        "createEffect(...rest);",
+        "{ const effect = createMemo; effect(run); }",
+        "const pick = globalThis.flag ? createEffect : createMemo;\npick(run);",
+        "let later = createEffect;\nlater(run);",
+        "export function Hoisted() { effect(run); }",
+        "export const early = () => tooLate(run);\nconst tooLate = createEffect;",
+    ];
+    // The rule's own logic (`PrimitiveCall::identified`, `PrimitiveCall::arity`).
     assert_eq!(
-        reported(source),
+        solid_check::unfiltered(|| each_alone(header, &calls)),
         [
             "effect(run)",
             "chained(run)",
@@ -273,6 +307,11 @@ const tooLate = createEffect;
             "effect(...[run])",
         ]
     );
+    // What `executes` proves runs: not the exported arrow that returns nothing (no component:
+    // whether it is ever called is an unseen caller's), nor a spread (it runs the array's
+    // iterator, a built-in the module may replace: the call may get other arguments, or never
+    // happen).
+    assert_eq!(each_alone(header, &calls), ["effect(run)", "chained(run)"]);
 }
 
 #[test]
@@ -446,7 +485,8 @@ fn pragmas_as_typescript_reads_them() {
 /// known build, a module may be one only the server loads, whatever it shows.
 #[test]
 fn solid_js_in_the_client_build_only() {
-    let source = format!("{EFFECT}export function compute() {{ createEffect(run); }}\n");
+    let source =
+        format!("{EFFECT}export const App = () => {{ createEffect(run); return <p />; }};\n");
     assert_eq!(reported(&source), ["createEffect(run)"]);
     silent(&Run::render(build(Build::Server)), &source);
     for render in [
@@ -486,10 +526,23 @@ fn signals_in_any_build() {
     silent(&Run::render(build(Build::Server)), &guarded);
     let server = format!("{SIGNALS}{IS_SERVER}if (isServer) createEffect(run);\n");
     assert_eq!(
-        Run::render(build(Build::Server)).reported(&server),
+        solid_check::unfiltered(|| Run::render(build(Build::Server)).reported(&server)),
         ["createEffect(run)"]
     );
+    // The rule filters on the client build's `executes` (it runs `solid-js` there): a call only
+    // the server build runs is never reported (a missed report).
+    silent(&Run::render(build(Build::Server)), &server);
     silent(&Run::default(), &server);
+    // A report that rests on the server build's run asks `executes` there too: an IIFE that
+    // throws only on the server before the call (the mode facts say `Runs` there; the call
+    // never runs).
+    let iife = format!(
+        "{SIGNALS}{IS_SERVER}if (isServer) (() => {{ throw 0; }})();\ncreateEffect(run);\n"
+    );
+    assert_eq!(Run::default().reported(&iife), ["createEffect(run)"]);
+    for render in [build(Build::Server), RenderConfig::UNKNOWN] {
+        silent(&Run::render(render), &iife);
+    }
 }
 
 /// Whether the call runs in the client build is the mode facts' (M): `isServer` imported by name
@@ -529,17 +582,35 @@ fn modes_decide_the_client_build() {
         format!("{IS_SERVER}if (!isServer) createEffect(run);\n"),
         format!("{IS_SERVER}if (isServer) {{}}\ncreateEffect(run);\n"),
         format!("{IS_SERVER}if (isServer) throw 0;\ncreateEffect(run);\n"),
-        format!("{IS_SERVER}export function f() {{ if (isServer) return; createEffect(run); }}\n"),
+        format!(
+            "{IS_SERVER}export const App = () => {{ if (isServer) return <p />; createEffect(run); return <p />; }};\n"
+        ),
         "if (true) createEffect(run);\n".to_owned(),
-        // A function: when it runs is not this rule's question.
-        "export function App() { createEffect(run); return null; }\n".to_owned(),
-        "const handler = () => createEffect(run);\nexport { handler };\n".to_owned(),
+        // A component: under the owner's lifetime premise, an importer renders it.
+        "export function App() { createEffect(run); return <p />; }\n".to_owned(),
     ] {
         assert_eq!(
             run.reported(&format!("{EFFECT}{body}")),
             ["createEffect(run)"],
             "{body}"
         );
+    }
+    // A function no entry of the module calls (not a component): whether it ever runs is an
+    // unseen caller's. The mode facts alone prove the call runs whenever the function does, and
+    // the rule's own logic reports it; `executes` does not prove the function is invoked.
+    for body in [
+        format!("{IS_SERVER}export function f() {{ if (isServer) return; createEffect(run); }}\n"),
+        "const handler = () => createEffect(run);\nexport { handler };\n".to_owned(),
+        // Not component-shaped (no JSX returned).
+        "export function App() { createEffect(run); return null; }\n".to_owned(),
+    ] {
+        let source = format!("{EFFECT}{body}");
+        assert_eq!(
+            solid_check::unfiltered(|| run.reported(&source)),
+            ["createEffect(run)"],
+            "{body}"
+        );
+        silent(&run, &source);
     }
 }
 
@@ -778,7 +849,7 @@ fn not_through_a_resolver_redirect() {
     let sources = [
         format!("{EFFECT}createEffect(run);\n"),
         format!("{SIGNALS}createEffect(run);\n"),
-        "import * as S from \"solid-js\";\nS.createEffect(run);\n".to_owned(),
+        "import * as S from \"solid-js\";\nfunction run() {}\nS.createEffect(run);\n".to_owned(),
     ];
     for source in &sources {
         assert_eq!(Run::default().reported(source).len(), 1, "{source}");
@@ -972,13 +1043,18 @@ fn gated_on_the_project_s_graph() {
             (vec![], vec![])
         );
     }
-    // `@solidjs/signals` behind `isServer`: the server build's.
+    // `@solidjs/signals` behind `isServer`: the server build's, which the rule's own logic
+    // gates on the server's graph; filtered on the client build's `executes`, never reported.
     let signals = format!(
         "{SIGNALS}{IS_SERVER}export const App = () => {{ if (isServer) createEffect(() => 1); return <p />; }};"
     );
     assert_eq!(
-        asked(&server_render, TypeScope::Unchecked, false, &signals),
+        solid_check::unfiltered(|| asked(&server_render, TypeScope::Unchecked, false, &signals)),
         (vec![], vec![vec![Ask::Loaded(Build::Server)]])
+    );
+    assert_eq!(
+        asked(&server_render, TypeScope::Unchecked, false, &signals),
+        (vec![], vec![])
     );
     // Never asked: a test runner's file, a universal output, a server output mode, conditions
     // that pick different entries, a known build (reported, or not, at once).
@@ -1012,4 +1088,220 @@ fn gated_on_the_project_s_graph() {
         asked(&build(Build::Server), TypeScope::Unchecked, false, &call),
         (vec![], vec![])
     );
+}
+
+/// The call must run (research F1: the rule declares `Needs::executes(Build::Client)`, so it
+/// reports a call only where `executes` proves it runs in the client build: the call's own
+/// operands, its callee and its argument, evaluated and completed, and everything its function
+/// evaluates before it). #253, the review bank's shapes (`solid_equiv::bank`: S2, S3, S8, S9)
+/// and the implementer's checklist's (§S), each silent where `createEffect` is never called,
+/// beside a twin that is reported. The runtime's agreement is `solid_equiv`'s
+/// (`tests/no_single_arg_create_effect.rs`, "the call never runs").
+#[test]
+fn the_call_must_run() {
+    const HEAD: &str = "// @ts-nocheck\nimport { createEffect, createMemo, createStore, Show, For } from \"solid-js\";\n";
+    let run = Run::dialect(SourceType::tsx());
+    let app = |body: &str| format!("export const App = () => {{\n  {body}\n  return <p />;\n}};\n");
+    let site = "createEffect(() => {});";
+    let reported = |module: &str| {
+        let source = format!("{HEAD}{module}");
+        assert_eq!(run.reported(&source).len(), 1, "{source}");
+    };
+    let silent = |module: &str| silent(&run, &format!("{HEAD}{module}"));
+
+    // #253, as filed: a caught IIFE that throws before the call.
+    silent(&app(
+        "try { (() => { throw 0; })(); createEffect(() => {}); } catch {}",
+    ));
+
+    // A one-function effect throws in the client build: the one after it never runs. (Each is
+    // reported alone: `one_function`.)
+    reported(
+        "createEffect(() => {}, () => {});\ncreateEffect(() => {});\ncreateEffect(() => {});\n",
+    );
+
+    // (shape, the call never runs, the same carrier with the call running).
+    for (shape, dead, live) in [
+        // S2, the bank's.
+        ("after-return", app("return; @S@"), app("@S@")),
+        (
+            "after-break",
+            app("__bank: { break __bank; @S@ }"),
+            app("__bank: { @S@ }"),
+        ),
+        (
+            "after-throw",
+            app("try { throw 0; @S@ } catch {}"),
+            app("try { @S@ } catch (e) { throw e; }"),
+        ),
+        (
+            "after-throwing-iife",
+            app("try { (() => { throw 0; })(); @S@ } catch {}"),
+            app("try { (() => {})(); @S@ } catch (e) { throw e; }"),
+        ),
+        // S2, the checklist's.
+        (
+            "a helper that throws",
+            app("function assertServer() { throw 0; }\n  assertServer();\n  @S@"),
+            app("function assertServer() {}\n  assertServer();\n  @S@"),
+        ),
+        (
+            "an argument that throws",
+            app("createEffect((() => { throw 0; })());"),
+            app("createEffect((() => () => {})());"),
+        ),
+        (
+            "an undeclared argument",
+            app("createEffect(run);"),
+            app("function run() {}\n  createEffect(run);"),
+        ),
+        (
+            "a TDZ read of the argument",
+            "createEffect(later);\nconst later = () => {};\n".to_owned(),
+            "const later = () => {};\ncreateEffect(later);\n".to_owned(),
+        ),
+        (
+            "createStore(null)",
+            app("createStore(null);\n  @S@"),
+            app("createStore({});\n  @S@"),
+        ),
+        (
+            "a lazy memo's options",
+            app("createMemo(() => { throw 0; }, { lazy: true });\n  @S@"),
+            app("createMemo(() => 1);\n  @S@"),
+        ),
+        // S2: a local component that throws before the call, the module rendering it.
+        (
+            "a destructured prop the render does not pass",
+            "const Inner = ({ a: { b } }) => { @S@ return null; };\nexport const App = () => <div><Inner /></div>;\n".to_owned(),
+            "const Inner = (props) => { @S@ return null; };\nexport const App = () => <div><Inner /></div>;\n".to_owned(),
+        ),
+        (
+            "a default that throws, for a parameter Solid never passes",
+            "const Inner = (props, x = (() => { throw 0; })()) => { @S@ return null; };\nexport const App = () => <div><Inner /></div>;\n".to_owned(),
+            "const Inner = (props) => { @S@ return null; };\nexport const App = () => <div><Inner /></div>;\n".to_owned(),
+        ),
+        // S8: the module replaces the exported component before any importer renders it.
+        (
+            "an exported component replaced",
+            "export function App() { @S@ return <p />; }\nApp = () => <p />;\n".to_owned(),
+            "export function App() { @S@ return <p />; }\nexport const Other = () => <p />;\n"
+                .to_owned(),
+        ),
+        (
+            "the module throws after the component",
+            format!("{}throw 0;\n", app("@S@")),
+            app("@S@"),
+        ),
+    ] {
+        let dead = dead.replace("@S@", site);
+        let live = live.replace("@S@", site);
+        assert_eq!(
+            run.go(&format!("{HEAD}{dead}")),
+            (vec![], 0),
+            "{shape}: {dead}"
+        );
+        reported(&live);
+    }
+
+    // (shape, the call never runs, the same carrier with the call running): carriers
+    // `executes` does not follow yet (a direct call of a local function, an array method's
+    // callback, `Function.prototype.call`: none is an entry or a site of F1), so the live
+    // carrier is silent too (a missed report), and the twin is the call as written.
+    for (shape, dead, live) in [
+        // S3, the bank's.
+        (
+            "uncalled-arrow",
+            app("const __bankNever = () => { @S@ };"),
+            app("const __bankNever = () => { @S@ }; __bankNever();"),
+        ),
+        (
+            "uncalled-function",
+            app("function __bankNever() { @S@ }"),
+            app("function __bankNever() { @S@ } __bankNever();"),
+        ),
+        (
+            "empty-foreach",
+            app("([] as number[]).forEach(() => { @S@ });"),
+            app("[0].forEach(() => { @S@ });"),
+        ),
+        // S3, the checklist's.
+        (
+            "a generator called",
+            app("function* g() { @S@ }\n  g();"),
+            app("function g() { @S@ }\n  g();"),
+        ),
+        (
+            "sort of one element",
+            app("[1].sort(() => { @S@ });"),
+            app("[1, 2].sort(() => { @S@ });"),
+        ),
+        (
+            "<Show when={false}>",
+            "const Inner = () => { @S@ return null; };\nexport const App = () => <Show when={false}><Inner /></Show>;\n".to_owned(),
+            "const Inner = () => { @S@ return null; };\nexport const App = () => <Show when={true}><Inner /></Show>;\n".to_owned(),
+        ),
+        (
+            "<For each={[]}>",
+            "const Inner = () => { @S@ return null; };\nexport const App = () => <For each={[]}>{() => <Inner />}</For>;\n".to_owned(),
+            "const Inner = () => { @S@ return null; };\nexport const App = () => <For each={[0]}>{() => <Inner />}</For>;\n".to_owned(),
+        ),
+        (
+            "a wrapper that drops its children",
+            "const Wrap = (props) => <p />;\nconst Inner = () => { @S@ return null; };\nexport const App = () => <Wrap><Inner /></Wrap>;\n".to_owned(),
+            "const Wrap = (props) => <p>{props.children}</p>;\nconst Inner = () => { @S@ return null; };\nexport const App = () => <Wrap><Inner /></Wrap>;\n".to_owned(),
+        ),
+        // S2: a sibling rendered first (no component's render is proven to complete).
+        (
+            "a sibling component that throws first",
+            "const Boom = () => { throw 0; };\nconst Inner = () => { @S@ return null; };\nexport const App = () => <div><Boom /><Inner /></div>;\n".to_owned(),
+            "const Boom = () => null;\nconst Inner = () => { @S@ return null; };\nexport const App = () => <div><Boom /><Inner /></div>;\n".to_owned(),
+        ),
+        // S8, the bank's and the checklist's.
+        (
+            "reassigned-before-call",
+            app("let __bankF = () => { @S@ }; __bankF = () => {}; __bankF();"),
+            app("let __bankF = () => { @S@ }; __bankF();"),
+        ),
+        (
+            "a local component replaced before it renders",
+            "let Inner = () => { @S@ return null; };\nInner = () => null;\nexport const App = () => <div><Inner /></div>;\n".to_owned(),
+            "let Inner = () => { @S@ return null; };\nexport const App = () => <div><Inner /></div>;\n".to_owned(),
+        ),
+        // S9, the bank's and the checklist's.
+        (
+            "own-foreach",
+            app("const __bankXs = [0]; __bankXs.forEach = () => {}; __bankXs.forEach(() => { @S@ });"),
+            app("const __bankXs = [0]; __bankXs.forEach(() => { @S@ });"),
+        ),
+        (
+            "own-call",
+            app("const __bankG = () => { @S@ }; __bankG.call = (() => {}) as any; __bankG.call(null);"),
+            app("const __bankG = () => { @S@ }; __bankG.call(null);"),
+        ),
+        (
+            "Array.prototype.forEach replaced",
+            app("Array.prototype.forEach = () => {};\n  [0].forEach(() => { @S@ });"),
+            app("[0].forEach(() => { @S@ });"),
+        ),
+        (
+            "the array iterator replaced under a spread",
+            app("Array.prototype[Symbol.iterator] = function* () { yield () => {}; yield () => {}; };\n  createEffect(...[() => {}]);"),
+            app("createEffect(...[() => {}]);"),
+        ),
+    ] {
+        let dead = dead.replace("@S@", site);
+        let live = live.replace("@S@", site);
+        assert_eq!(run.go(&format!("{HEAD}{dead}")), (vec![], 0), "{shape}: {dead}");
+        assert_eq!(run.go(&format!("{HEAD}{live}")), (vec![], 0), "{shape} (live): {live}");
+    }
+    reported(&app(site));
+    // The span asked is the call's, not its statement's: what the statement does after the
+    // call (a binding, an assignment, a `return`) is not a predecessor of the call.
+    reported(&app("const handle = createEffect(() => {});"));
+    reported(&app("let handle;\n  handle = createEffect(() => {});"));
+    reported("export const App = () => createEffect(() => {}) && <p />;\n");
+    reported(&format!(
+        "const Inner = () => {{ {site} return null; }};\nexport const App = () => <div><Inner /></div>;\n"
+    ));
 }
