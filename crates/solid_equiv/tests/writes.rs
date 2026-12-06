@@ -1048,6 +1048,26 @@ fn early_pair(
     )
 }
 
+/// 17 exported components beside `App`, each creating a signal it renders: a module past the
+/// 16 primitive calls #288 bounded F2's questions to.
+fn crowd() -> String {
+    (0..17)
+        .map(|index| {
+            format!(
+                "export function P{index}() {{\nconst [s, setS] = createSignal({index});\nreturn <p>{{s()}}</p>;\n}}\n"
+            )
+        })
+        .collect()
+}
+
+/// `App` declaring `b`, `c` and `d` and four derived accessors (`open`, `shut` of `b`, `on` of
+/// `c`, `up` of `d`), `body` its statements.
+fn three_signals(body: &str) -> String {
+    format!(
+        "export function App() {{\nconst [b, setB] = createSignal(false);\nconst [c, setC] = createSignal(false);\nconst [d, setD] = createSignal(false);\nconst open = () => b();\nconst shut = () => !b();\nconst on = () => c();\nconst up = () => d();\n{body}\n}}"
+    )
+}
+
 /// `El` declaring `o` and its derived accessor `on`, returning a `div` whose class is `class`
 /// and whose children are `children`.
 fn classed(accessor: &str, class: &str, children: &str) -> String {
@@ -1148,6 +1168,32 @@ fn consumers() -> Vec<Consumer> {
             true,
             Some(true),
         ),
+        // Past the 16 primitive calls #288 asked F2 in (17 exported components beside `App`,
+        // each with its signal): F2's questions share one visit of the module.
+        cro(
+            "cro: past 16 primitive calls",
+            {
+                let (a, b) = early_pair("b()", "open()", "<i>yes</i>", "", no);
+                (format!("{a}\n{}", crowd()), format!("{b}\n{}", crowd()))
+            },
+            true,
+            Some(true),
+        ),
+        // Four accessors over three signals, each signal in a guard (#288 asked of two): `shut`'s
+        // branch is taken, `open`'s the other run's; `on`'s and `up`'s questions decline.
+        cro(
+            "cro: three signals in guards",
+            (
+                three_signals(
+                    "if (open()) return <i>yes</i>;\nif (shut()) return <s id=\"t\" onClick={() => setB(true)}>no</s>;\nif (on()) return <u onClick={() => setC(true)}>on</u>;\nif (up()) return <em onClick={() => setD(true)}>up</em>;\nreturn <b>last</b>;",
+                ),
+                three_signals(
+                    "return <>{open() ? <i>yes</i> : shut() ? <s id=\"t\" onClick={() => setB(true)}>no</s> : on() ? <u onClick={() => setC(true)}>on</u> : up() ? <em onClick={() => setD(true)}>up</em> : <b>last</b>}</>;",
+                ),
+            ),
+            true,
+            Some(true),
+        ),
         // Silent: F2 declines (each with its runtime).
         cro(
             "cro: the same truthiness written",
@@ -1239,6 +1285,12 @@ fn consumers() -> Vec<Consumer> {
                 .replace("<div class", "<div onClick={() => setO(false)} class"),
             false,
             Some(false),
+        ),
+        psc(
+            "psc: past 16 primitive calls",
+            format!("{}\n{}", classed("o()", class, button), crowd()),
+            true,
+            Some(true),
         ),
         // Silent, computed again: F2 counts no read in an attribute (recall).
         psc(

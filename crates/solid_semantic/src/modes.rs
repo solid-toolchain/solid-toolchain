@@ -133,6 +133,44 @@
 //! The answers are the parts' own: what a function written there calls is the call graph's
 //! ([`crate::called`] on these answers).
 //!
+//! **Certain throws** ([`Modes::find_dead`] only, research D2). A step that certainly throws
+//! ends the path like a `throw`: what follows it straight-line in its own function never runs,
+//! and the existing control flow says where that ends (a `catch` runs on a throw, as data; an
+//! arm, a callback, a loop body that may not run keep their own). The steps, each read once its
+//! operands are evaluated:
+//!
+//! - a member read, not optional, of the literal `null` or of `undefined` no binding declares
+//!   (`null.x`, `null[k]`, under `void`, `typeof` or `delete` too; `null?.x` does not throw).
+//!   A premise: no optimizer of the build deletes the read (Rolldown's and esbuild's defaults
+//!   keep it; Rollup's or Rolldown's `treeshake.propertyReadSideEffects: false` and terser's
+//!   `pure_getters`, both opt-in, do not);
+//! - a call, not optional, of a function literal (an IIFE) or of a binding the caller proves
+//!   always holds one function ([`Dead::bound`]), neither `async` nor a generator nor holding a
+//!   directive but `"use strict"` (a pass may leave a stub in its place), whose own
+//!   code never completes normally in that build: the end of its body is `Never` there, and no
+//!   `return` may run. Its own code only: a first walk records it, with no call read (one
+//!   level, so the answer never depends on which function the walk meets first);
+//! - under Solid's transform ([`Dead::control`]), a component element whose tag names such a
+//!   binding: the transform calls the component where the element is built
+//!   (`createComponent`, which calls it at once in every build). Among the children of one
+//!   JSX element or fragment, the component elements after it are never built either: the
+//!   transform builds a list's component children in order, each as an eager argument (DOM
+//!   `insert(el, createComponent(…))`, SSR `escape(createComponent(…))`, a component's
+//!   `children` an array in one getter).
+//!
+//! No step is read where the code is not evaluated with the code around it: in JSX (the
+//! transform moves its parts into getters and effects), in a class (fields run at
+//! construction), in a destructuring pattern or a `for … in`/`of` target (evaluated after the
+//! value, though written first); an arm keeps the reach it started with. [`Modes::load`] is the
+//! reach at the module body's end: `Never` in a build where it never completes, so that nothing
+//! imports the module ([`crate::called`] then counts an export as no way to run: the converse
+//! of ruling L; a module in an import cycle may have a hoisted export called before its body
+//! throws, a premise of L's own). In a classic script nothing is read.
+//!
+//! A read of a `let`, `const` or class binding before its declaration (a TDZ error) is not a
+//! step: Vite's default production build (Rolldown) deletes such a read as an unused
+//! identifier, and a minifier a call of one, so the code after it runs in the built output.
+//!
 //! # Cost
 //!
 //! At most two walks of the module, each node visited once, with one condition stack: no fixed
@@ -177,6 +215,38 @@ pub struct LiteralControl<'a> {
     /// The module's JSX facts, whose dynamic test decides which props the transform puts
     /// behind a getter.
     pub jsx: &'a JsxFacts,
+}
+
+/// What [`Modes::find_dead`] reads certain throws with (see the module documentation, "Certain
+/// throws").
+#[derive(Clone, Copy)]
+pub struct Dead<'a> {
+    /// Literal control flow, and the component tags Solid's transform calls where the element
+    /// is built; `None` in a module it does not compile.
+    pub control: Option<LiteralControl<'a>>,
+    /// The start of the function a binding holds whenever it is called (`Calls::bound`, in a
+    /// module that is not opaque); `None` for any other binding, and for one a pass may wrap
+    /// (solid-refresh registers a top-level component in a development build).
+    pub bound: Holds<'a>,
+}
+
+/// [`Dead::bound`].
+type Holds<'a> = &'a dyn Fn(SymbolId) -> Option<u32>;
+
+/// The certain throws a walk reads ([`Dead`]): the first walk records which functions never
+/// return, the second reads them at their calls.
+struct Throws<'s> {
+    bound: Holds<'s>,
+    /// Each plain function's start (not `async`, not a generator), and the builds in which its
+    /// own code never completes normally (a `return` that may run counts as completing).
+    ends: FxHashMap<u32, [bool; 2]>,
+    /// The first walk: `ends` is being recorded, and no call is read.
+    first: bool,
+    /// The builds in which the current function's own code may run a `return`.
+    returned: [bool; 2],
+    /// Inside JSX, a class, or a pattern or assignment target: evaluated later than written, or
+    /// not with the code around it. No throw there is read.
+    nested: u32,
 }
 
 /// Whether a node runs in one build (see the module documentation).
@@ -375,6 +445,8 @@ pub struct Modes {
     /// Each function's start and its body's (its parameters'), sorted by start: the part
     /// between (`async function name`) runs where the function is created, with no call.
     heads: Vec<(u32, u32)>,
+    /// The reach at the end of the module's body ([`Modes::load`]).
+    load: Reach,
 }
 
 impl Modes {
@@ -403,7 +475,15 @@ impl Modes {
         outside: Option<&dyn Outside>,
         env: MetaEnv,
     ) -> Modes {
-        Modes::find_inner(program, scoping, imports, values, outside, env, None)
+        Modes::find_inner(
+            program,
+            scoping,
+            imports,
+            values,
+            outside,
+            env,
+            (None, None),
+        )
     }
 
     /// [`Modes::find_with`], with Solid's control flow written with a literal condition read
@@ -426,7 +506,32 @@ impl Modes {
             values,
             outside,
             env,
-            Some(control),
+            (Some(control), None),
+        )
+    }
+
+    /// [`Modes::find_with_control`] (where `dead.control` is given), with certain throws read
+    /// as well (see the module documentation, "Certain throws"): the answers add
+    /// [`Run::Never`] after one, and [`Modes::load`] is `Never` in a build whose module body
+    /// never completes. Every other answer is [`Modes::find_with`]'s.
+    pub fn find_dead(
+        program: &Program<'_>,
+        scoping: &Scoping,
+        imports: &Imports,
+        values: Option<&Values>,
+        outside: Option<&dyn Outside>,
+        env: MetaEnv,
+        dead: Dead<'_>,
+    ) -> Modes {
+        let bound = (!crate::script::is_script(program)).then_some(dead.bound);
+        Modes::find_inner(
+            program,
+            scoping,
+            imports,
+            values,
+            outside,
+            env,
+            (dead.control, bound),
         )
     }
 
@@ -437,7 +542,7 @@ impl Modes {
         values: Option<&Values>,
         outside: Option<&dyn Outside>,
         env: MetaEnv,
-        control: Option<LiteralControl<'_>>,
+        (control, binding): (Option<LiteralControl<'_>>, Option<Holds<'_>>),
     ) -> Modes {
         // The imports another module's `isServer` is re-exported to, asked once.
         let reexported: FxHashSet<SymbolId> = match outside {
@@ -491,12 +596,16 @@ impl Modes {
             own = Values::find(program, scoping, imports, outside, false);
             Tables::One(&own)
         };
-        let mut walk = Walk {
+        let unreferenced = Unreferenced::find(program, scoping);
+        let new = |throws| Walk {
             scoping,
             imports,
             tables,
             environment: &flow,
-            unreferenced: Unreferenced::find(program, scoping),
+            unreferenced: &unreferenced,
+            source: program.source_text,
+            comments: &program.comments,
+            throws,
             exporting: false,
             reach: Reach::RUNS,
             scope: Reach::RUNS,
@@ -519,6 +628,21 @@ impl Modes {
             depth: 0,
             deeper: false,
         };
+        // Certain throws: a first walk records which functions never return; the second reads
+        // them at their calls (one level: a call does not count in the first).
+        let throws = |bound, first, ends| Throws {
+            bound,
+            ends,
+            first,
+            returned: [false; 2],
+            nested: 0,
+        };
+        let mut walk = new(binding.map(|bound| {
+            let mut first = new(Some(throws(bound, true, FxHashMap::default())));
+            first.visit_program(program);
+            let ends = first.throws.map(|throws| throws.ends).unwrap_or_default();
+            throws(bound, false, ends)
+        }));
         walk.visit_program(program);
         if walk.deeper {
             return Modes::opaque();
@@ -528,6 +652,7 @@ impl Modes {
         heads.sort_unstable();
         let mut modes = flatten(walk.intervals);
         modes.heads = heads;
+        modes.load = walk.reach;
         if entangled {
             for answer in &mut modes.answers {
                 answer.client = entangle(answer.client);
@@ -543,6 +668,7 @@ impl Modes {
             starts: vec![0],
             answers: vec![Reach::TOO_DEEP],
             heads: Vec::new(),
+            load: Reach::TOO_DEEP,
         }
     }
 
@@ -575,6 +701,13 @@ impl Modes {
         self.answers[index.saturating_sub(1)]
     }
 
+    /// Whether the module's body runs to its end, in each build: `Never` where it never
+    /// completes (it certainly throws, or never ends), so that nothing imports it. Read only
+    /// from [`Modes::find_dead`]'s answers.
+    pub fn load(&self) -> Reach {
+        self.load
+    }
+
     /// How many ranges the answers are kept in.
     pub fn ranges(&self) -> usize {
         self.starts.len()
@@ -601,6 +734,7 @@ fn flatten(mut intervals: Vec<(u32, u32, u32, Reach)>) -> Modes {
         starts: vec![0],
         answers: vec![Reach::RUNS],
         heads: Vec::new(),
+        load: Reach::RUNS,
     };
     let push = |modes: &mut Modes, at: u32, reach: Reach| {
         if *modes.starts.last().expect("one range") == at {
@@ -1349,7 +1483,11 @@ struct Walk<'s> {
     imports: &'s Imports,
     tables: Tables<'s>,
     environment: &'s Environment,
-    unreferenced: Unreferenced,
+    unreferenced: &'s Unreferenced,
+    source: &'s str,
+    comments: &'s [oxc_ast::Comment],
+    /// Certain throws ([`Modes::find_dead`]); `None`: not read.
+    throws: Option<Throws<'s>>,
     /// The function the walk meets next is an exported declaration.
     exporting: bool,
     /// The reach where the walk is.
@@ -1684,8 +1822,24 @@ impl Walk<'_> {
         self.targets.pop().expect("a target")
     }
 
-    /// A function's own walk: its body starts at `start`; nothing around it changes.
-    fn function(&mut self, start: Reach, span: Span, walk: impl FnOnce(&mut Self)) {
+    /// A function's own walk: its body starts at `start`; nothing around it changes. In the
+    /// first walk of certain throws, records at `head` (the function's start) the builds in
+    /// which its own code never completes normally, unless it is `deferred` (`async`, a
+    /// generator: a call returns its promise or iterator; a body a directive may move; a
+    /// function never called).
+    fn function(
+        &mut self,
+        start: Reach,
+        span: Span,
+        (head, deferred): (u32, bool),
+        walk: impl FnOnce(&mut Self),
+    ) {
+        let saved = self.throws.as_mut().map(|throws| {
+            (
+                std::mem::take(&mut throws.returned),
+                std::mem::take(&mut throws.nested),
+            )
+        });
         let reach = self.reach;
         let targets = std::mem::take(&mut self.targets);
         let finals = std::mem::take(&mut self.finals);
@@ -1694,7 +1848,16 @@ impl Walk<'_> {
         let hoist = self.hoist.take();
         let outward = std::mem::replace(&mut self.outward, u32::MAX);
         let cuts = self.cuts;
-        self.with_reach(span, start, walk);
+        let end = self.with_reach(span, start, walk);
+        if let (Some(throws), Some((returned, nested))) = (&mut self.throws, saved) {
+            let never = |index: usize, run: Run| run == Run::Never && !throws.returned[index];
+            if throws.first && !deferred {
+                let ends = [never(0, end.client), never(1, end.server)];
+                throws.ends.insert(head, ends);
+            }
+            throws.returned = returned;
+            throws.nested = nested;
+        }
         self.cuts = cuts;
         self.outward = outward;
         self.hoist = hoist;
@@ -1782,10 +1945,47 @@ impl Walk<'_> {
     /// (`solid_plan::component`). A value that is not dynamic (a literal, an identifier, an
     /// assignment, `new`, a function literal) is evaluated where the props object is built,
     /// whatever the component does with it.
+    /// An expression a comment reading `@…` precedes is taken as passed as it is, whatever
+    /// marker the facts were given: the compiler's may differ from the check's ([`Walk::marked`]).
     fn deferred(&self, expression: &Expression<'_>, spread: bool) -> bool {
-        self.jsx
-            .and_then(|jsx| jsx.get(expression.node_id()))
-            .is_some_and(|dynamic| dynamic.is_dynamic(!spread, !spread))
+        !self.marked(expression.span().start)
+            && self
+                .jsx
+                .and_then(|jsx| jsx.get(expression.node_id()))
+                .is_some_and(|dynamic| dynamic.is_dynamic(!spread, !spread))
+    }
+
+    /// Whether a comment whose trimmed text starts with `@` is among the run of comments right
+    /// before `position` (only whitespace, `(` or a spread's `...` between): the compiler reads
+    /// the first of the run, trimmed, as the static marker (`Module::is_marked`), whichever
+    /// marker it was given.
+    fn marked(&self, position: u32) -> bool {
+        let trivia = |c: char| c.is_whitespace() || matches!(c, '(' | '.' | '\u{feff}');
+        let mut index = self
+            .comments
+            .partition_point(|comment| comment.span.end <= position);
+        let mut boundary = position;
+        while index > 0 {
+            let span = self.comments[index - 1].span;
+            if !self.source[span.end as usize..boundary as usize]
+                .chars()
+                .all(trivia)
+            {
+                return false;
+            }
+            let raw = &self.source[span.start as usize..span.end as usize];
+            let body = raw
+                .strip_prefix("/*")
+                .and_then(|rest| rest.strip_suffix("*/"))
+                .or_else(|| raw.strip_prefix("//"))
+                .unwrap_or(raw);
+            if body.trim_matches(trivia).starts_with('@') {
+                return true;
+            }
+            boundary = span.start;
+            index -= 1;
+        }
+        false
     }
 
     /// Whether the transform puts a component's JSX children behind its `children` getter (DOM
@@ -1885,6 +2085,31 @@ impl Walk<'_> {
     }
 }
 
+/// Whether a function's body holds a directive but `"use strict"` (`"use server"`, the host's
+/// own): a pass may move the body elsewhere and leave a stub that does not throw.
+fn crossing(body: Option<&FunctionBody<'_>>) -> bool {
+    body.is_some_and(|body| {
+        body.directives
+            .iter()
+            .any(|entry| entry.directive != "use strict")
+    })
+}
+
+/// Whether no throw is read in `kind` ([`Throws::nested`]): JSX (the transform moves its parts
+/// into getters and effects), and a destructuring pattern (evaluated after the value it
+/// destructures, though written first).
+fn nests(kind: AstKind<'_>) -> bool {
+    matches!(
+        kind,
+        AstKind::JSXElement(_)
+            | AstKind::JSXFragment(_)
+            | AstKind::ObjectPattern(_)
+            | AstKind::ArrayPattern(_)
+            | AstKind::ObjectAssignmentTarget(_)
+            | AstKind::ArrayAssignmentTarget(_)
+    )
+}
+
 /// Whether a statement is a loop or a `switch`, through labels: its labels go on its target.
 fn loop_like(statement: &Statement<'_>) -> bool {
     match statement {
@@ -1920,6 +2145,9 @@ impl<'a> Visit<'a> for Walk<'_> {
     fn enter_node(&mut self, kind: AstKind<'a>) {
         solid_kernel::work::tick();
         self.descend();
+        if nests(kind) {
+            self.nest(1);
+        }
         if self.control.is_some() {
             match kind {
                 AstKind::JSXElement(element) => {
@@ -1964,6 +2192,9 @@ impl<'a> Visit<'a> for Walk<'_> {
 
     fn leave_node(&mut self, kind: AstKind<'a>) {
         self.depth -= 1;
+        if nests(kind) {
+            self.nest(-1);
+        }
         if self.control.is_some()
             && matches!(kind, AstKind::JSXElement(_) | AstKind::JSXFragment(_))
         {
@@ -1996,11 +2227,28 @@ impl<'a> Visit<'a> for Walk<'_> {
         // Children never read but passed as they are: a function literal among them is created
         // and never called; anything else runs.
         let callbacks = control.callbacks || control.children;
-        if !callbacks && !control.switch {
+        if !callbacks && !control.switch && self.throws.is_none() {
             walk::walk_jsx_children(self, children);
             return;
         }
+        // The builds in which a component tag before has certainly thrown: the transform
+        // builds the elements of one list in order, each component element where it is
+        // built, so no later component element of the list is built (research D2).
+        let mut thrown = [false; 2];
         for child in children {
+            let reach = self.reach;
+            let component = matches!(child, JSXChild::Element(element)
+                if is_component_tag(&element.opening_element.name));
+            if component && thrown.contains(&true) {
+                let never = |dead: bool, run: Run| if dead { Run::Never } else { run };
+                let dead = Reach {
+                    client: never(thrown[0], reach.client),
+                    server: never(thrown[1], reach.server),
+                };
+                self.with_reach(child.span(), dead, |walk| walk.visit_jsx_child(child));
+                self.reach = reach;
+                continue;
+            }
             self.held = control.switch && matches!(child, JSXChild::Element(_));
             self.uncalled = match child {
                 JSXChild::ExpressionContainer(container) if callbacks => {
@@ -2011,6 +2259,10 @@ impl<'a> Visit<'a> for Walk<'_> {
             self.visit_jsx_child(child);
             self.held = false;
             self.uncalled = None;
+            if let JSXChild::Element(element) = child {
+                let [client, server] = self.tag_throws(element);
+                thrown = [thrown[0] || client, thrown[1] || server];
+            }
         }
     }
 
@@ -2062,6 +2314,14 @@ impl<'a> Visit<'a> for Walk<'_> {
         } else {
             walk::walk_expression(self, expression);
         }
+        if self
+            .throws
+            .as_ref()
+            .is_some_and(|throws| throws.nested == 0)
+        {
+            let [client, server] = self.throws_at(expression);
+            self.thrown(client, server);
+        }
     }
 
     /// In order: after a statement that completes abruptly in a build, the rest of the list
@@ -2092,6 +2352,10 @@ impl<'a> Visit<'a> for Walk<'_> {
 
     fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
         walk::walk_return_statement(self, statement);
+        if let Some(throws) = &mut self.throws {
+            throws.returned[0] |= self.reach.client != Run::Never;
+            throws.returned[1] |= self.reach.server != Run::Never;
+        }
         self.leave();
     }
 
@@ -2247,7 +2511,10 @@ impl<'a> Visit<'a> for Walk<'_> {
             return;
         }
         let pending = std::mem::take(&mut self.pending);
+        // Its target is evaluated for each item, after the items.
+        self.nest(1);
         self.visit_for_statement_left(&statement.left);
+        self.nest(-1);
         self.visit_expression(&statement.right);
         self.pending = pending;
         self.each(statement.right.span(), &statement.body);
@@ -2260,7 +2527,10 @@ impl<'a> Visit<'a> for Walk<'_> {
             return;
         }
         let pending = std::mem::take(&mut self.pending);
+        // Its target is evaluated for each item, after the items.
+        self.nest(1);
         self.visit_for_statement_left(&statement.left);
+        self.nest(-1);
         self.visit_expression(&statement.right);
         self.pending = pending;
         self.each(statement.right.span(), &statement.body);
@@ -2537,7 +2807,8 @@ impl<'a> Visit<'a> for Walk<'_> {
         };
         let span = Span::new(function.params.span.start, function.span.end);
         self.heads.push((function.span.start, span.start));
-        self.function(start, span, |walk| {
+        let deferred = function.r#async || function.generator || crossing(function.body.as_deref());
+        self.function(start, span, (function.span.start, deferred), |walk| {
             walk::walk_function(walk, function, flags);
         });
     }
@@ -2555,19 +2826,29 @@ impl<'a> Visit<'a> for Walk<'_> {
             .take_if(|start| *start == arrow.span.start)
             .is_some()
         {
-            self.function(Reach::NEVER, Span::new(body, arrow.span.end), |walk| {
-                walk::walk_arrow_function_expression(walk, arrow);
-            });
+            self.function(
+                Reach::NEVER,
+                Span::new(body, arrow.span.end),
+                (arrow.span.start, true),
+                |walk| walk::walk_arrow_function_expression(walk, arrow),
+            );
             return;
         }
-        self.function(start, arrow.span, |walk| {
+        let body = match &arrow.body {
+            ArrowFunctionBody::FunctionBody(body) => Some(&**body),
+            _ => None,
+        };
+        let deferred = arrow.r#async || crossing(body);
+        self.function(start, arrow.span, (arrow.span.start, deferred), |walk| {
             walk::walk_arrow_function_expression(walk, arrow);
         });
     }
 
     fn visit_class(&mut self, class: &Class<'a>) {
         let optional = self.optional.take();
+        self.nest(1);
         walk::walk_class(self, class);
+        self.nest(-1);
         self.optional = optional;
     }
 
@@ -2607,6 +2888,99 @@ fn negate(matched: Run) -> Run {
 }
 
 impl Walk<'_> {
+    /// Enters (`1`) or leaves (`-1`) code whose throws are not read ([`Throws::nested`]).
+    fn nest(&mut self, by: i32) {
+        if let Some(throws) = &mut self.throws {
+            throws.nested = throws.nested.wrapping_add_signed(by);
+        }
+    }
+
+    /// A certain throw in the builds given: control never goes on there (as after `throw`).
+    fn thrown(&mut self, client: bool, server: bool) {
+        if !(client || server) {
+            return;
+        }
+        self.cuts += 1;
+        self.outward = 0;
+        if client {
+            self.reach.client = Run::Never;
+        }
+        if server {
+            self.reach.server = Run::Never;
+        }
+    }
+
+    /// The builds in which `expression`'s own step, its operands evaluated, certainly throws
+    /// (see the module documentation, "Certain throws").
+    fn throws_at(&self, expression: &Expression<'_>) -> [bool; 2] {
+        let Some(throws) = &self.throws else {
+            return [false; 2];
+        };
+        let symbol = |identifier: &IdentifierReference<'_>| {
+            self.scoping
+                .get_reference(identifier.reference_id.get()?)
+                .symbol_id()
+        };
+        let both = |certain: bool| [certain; 2];
+        match expression {
+            Expression::StaticMemberExpression(member) if !member.optional => {
+                both(self.nullish_literal(&member.object))
+            }
+            Expression::ComputedMemberExpression(member) if !member.optional => {
+                both(self.nullish_literal(&member.object))
+            }
+            Expression::CallExpression(call) if !call.optional && !throws.first => {
+                let start = match call.callee.get_inner_expression() {
+                    Expression::ArrowFunctionExpression(arrow) => Some(arrow.span.start),
+                    Expression::FunctionExpression(function) => Some(function.span.start),
+                    Expression::Identifier(identifier) => {
+                        symbol(identifier).and_then(|symbol| (throws.bound)(symbol))
+                    }
+                    _ => None,
+                };
+                start
+                    .and_then(|start| throws.ends.get(&start).copied())
+                    .unwrap_or_default()
+            }
+            Expression::JSXElement(element) => self.tag_throws(element),
+            _ => [false; 2],
+        }
+    }
+
+    /// The builds in which building `element` certainly throws: a component tag (under Solid's
+    /// transform, which calls the component where the element is built) naming a binding whose
+    /// function never returns.
+    fn tag_throws(&self, element: &JSXElement<'_>) -> [bool; 2] {
+        let (Some(throws), Some(_)) = (&self.throws, self.control) else {
+            return [false; 2];
+        };
+        let JSXElementName::IdentifierReference(identifier) = &element.opening_element.name else {
+            return [false; 2];
+        };
+        if throws.first || !is_component_tag(&element.opening_element.name) {
+            return [false; 2];
+        }
+        identifier
+            .reference_id
+            .get()
+            .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
+            .and_then(|symbol| (throws.bound)(symbol))
+            .and_then(|start| throws.ends.get(&start).copied())
+            .unwrap_or_default()
+    }
+
+    /// Whether `expression` is the literal `null`, or `undefined` no binding declares
+    /// (through parentheses and TypeScript's wrappers).
+    fn nullish_literal(&self, expression: &Expression<'_>) -> bool {
+        match expression.get_inner_expression() {
+            Expression::NullLiteral(_) => true,
+            inner @ Expression::Identifier(identifier) => {
+                identifier.name == "undefined" && self.literal_truth(inner) == Some(false)
+            }
+            _ => false,
+        }
+    }
+
     /// A chain of binary and logical operators, along its left operands, without recursing on
     /// its length: the innermost left operand, then each right operand in order, a logical
     /// operator's under its left operand's condition.
