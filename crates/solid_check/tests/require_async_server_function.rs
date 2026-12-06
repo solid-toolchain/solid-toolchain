@@ -178,10 +178,15 @@ fn strings_the_client_reads_back() {
     ] {
         assert_none(RULE, source);
     }
+    // A module holding a lone surrogate is opaque to F4 (`Intrinsics`), so silent whatever.
+    assert_none(
+        RULE,
+        "export function f() { \"use server\"; return { s: \"\\uD800\" }; }",
+    );
     for source in [
         // Not leading, or nested (JSON and seroval escape it).
         "export function f() { \"use server\"; return \"x\\uFEFF\\uD83D\\uDE00\"; }",
-        "export function f() { \"use server\"; return { s: \"\\uD800\", t: [\"\\uFEFF\"] }; }",
+        "export function f() { \"use server\"; return { s: \"\\uFEFFx\", t: [\"\\uFEFF\"] }; }",
         "export function f(x: number) { \"use server\"; return `a${x}\\uFEFF`; }",
         "export function f(n: number) { \"use server\"; return \"a,b\" + \"\\uFEFF\" + n; }",
         "export function f(n: number) { \"use server\"; return 1 + \"\\uFEFF\" + n; }",
@@ -192,6 +197,83 @@ fn strings_the_client_reads_back() {
     ] {
         assert_eq!(heads(source).len(), 1, "{source}");
     }
+}
+
+/// The parts of a top-level string are an allow-list (round 4, B5): each kind of operand in
+/// `"" + (…) + "x"`, refused unless listed.
+#[test]
+fn string_parts_are_an_allow_list() {
+    let module = |operand: &str| {
+        format!(
+            "declare function tag(...a: any[]): string;\ndeclare const o: {{ p: string }};\nexport function f(n: number) {{ \"use server\"; let s: any; return \"\" + ({operand}) + \"x\"; }}"
+        )
+    };
+    for operand in [
+        "s = \"x\"",
+        "s += \"x\"",
+        "s ??= \"x\"",
+        "class { static toString() { return \"x\"; } }",
+        "class {}",
+        "function () {}",
+        "() => 1",
+        "{}",
+        "{ a: 1 }",
+        "new Date()",
+        "tag`x`",
+        "this",
+        "/re/",
+        "import.meta",
+        "<div />",
+        "[...[\"a\"]]",
+        "[{}]",
+    ] {
+        let source = module(operand);
+        assert!(heads(&source).is_empty(), "{operand}: {source}");
+    }
+    for operand in [
+        "\"a\"",
+        "`a${n}`",
+        "1",
+        "1n",
+        "true",
+        "null",
+        "n",
+        "tag(n)",
+        "o.p",
+        "o?.p",
+        "typeof n",
+        "-n",
+        "void 0",
+        "n - 1",
+        "n > 1",
+        "n ? \"a\" : \"b\"",
+        "n || \"a\"",
+        "(0, \"a\")",
+        "[\"a\", 1, null, , n]",
+        "(\"a\" as string)",
+    ] {
+        let source = module(operand);
+        assert_eq!(heads(&source).len(), 1, "{operand}: {source}");
+    }
+}
+
+/// The module's own conversions, for every report (round 4, B6): a prototype written through,
+/// a `join`, or a member named `toString`, `valueOf` or `toJSON` anywhere.
+#[test]
+fn silent_where_the_module_writes_a_conversion() {
+    for source in [
+        "const join = Array.prototype.join;\nArray.prototype.join = function (this: any, s?: string) { return \"\\uFEFF\" + join.call(this, s); };\nexport function f(n: number) { \"use server\"; return [\"q7\", n] + \"x\"; }",
+        "Object.defineProperty(Array.prototype, \"toJSON\", { value() { return \"zz\"; } });\nexport function f(n: number) { \"use server\"; return [4242]; }",
+        "(Reflect.get(Array, \"prototype\") as any).toJSON = function () { return \"zz\"; };\nexport function f(n: number) { \"use server\"; return [n]; }",
+        "(Reflect.get(Array, \"prototype\") as any).toJSON = function () { return \"zz\"; };\nexport function f(x: any) { \"use server\"; return [x]; }",
+        "const box: any = {};\nbox.toJSON = () => 1;\nexport function f() { \"use server\"; return 1; }",
+        "Function.prototype.toString = () => \"\";\nexport function f() { \"use server\"; return 1; }",
+    ] {
+        assert_none(RULE, source);
+    }
+    // A write the conversions never read.
+    let source = "const box: any = {};\nbox.label = () => 1;\nexport function f() { \"use server\"; return 1; }";
+    assert_eq!(heads(source).len(), 1);
 }
 
 /// A parameter in a returned value: what the client sent and the server decoded, unless the

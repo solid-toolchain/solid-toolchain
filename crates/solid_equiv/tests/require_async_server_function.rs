@@ -350,10 +350,51 @@ fn probes() -> Vec<Probe> {
             true,
         ),
         probe(
-            "a lone surrogate, nested",
-            "export function f(n: number) { \"use server\"; return { s: \"a\\uD800\", t: [\"\\uFEFFx\"] }; }",
+            "a U+FEFF, nested",
+            "export function f(n: number) { \"use server\"; return { s: \"\\uFEFFa\", t: [\"\\uFEFFx\"] }; }",
             true,
         ),
+        // Operands the string's parts do not list (round 4, B5): refused.
+        Probe {
+            differs: true,
+            ..probe(
+                "a class's static toString leading",
+                "export function f(n: number) { \"use server\"; return class { static toString() { return \"\\uFEFFx\"; } } + \"\"; }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            ..probe(
+                "a class's static toString, a lone surrogate",
+                "export function f(n: number) { \"use server\"; return \"a\" + class { static toString() { return \"\\uD800\"; } }; }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            ..probe(
+                "an assignment's U+FEFF leading",
+                "export function f(n: number) { \"use server\"; let s; return \"\" + (s = \"\\uFEFF\") + \"x\"; }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            ..probe(
+                "an assignment's lone surrogate",
+                "export function f(n: number) { \"use server\"; let s; return \"a\" + (s = \"\\uD800\"); }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            ..probe(
+                "an assigned object's toString",
+                "export function f(n: number) { \"use server\"; let s; return (s = { toString() { return \"\\uFEFFx\"; } }) + \"\"; }",
+                false,
+            )
+        },
         // A direct `eval` naming a parameter: the pass refuses any module that refers to `eval`
         // (the rule is silent there too).
         rejects(
@@ -410,6 +451,32 @@ fn probes() -> Vec<Probe> {
             ),
             Some(SAME),
         ),
+        // The module's own conversions, for every report (round 4, B6); each touches only its marked array.
+        Probe {
+            differs: true,
+            ..probe(
+                "Array.prototype.join replaced",
+                "const join = Array.prototype.join;\nArray.prototype.join = function (this: any, s?: string) { return this[0] === \"q7\" ? \"\\uFEFF\" + join.call(this, s) : join.call(this, s); };\nexport function f(n: number) { \"use server\"; return [\"q7\", n] + \"x\"; }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            ..probe(
+                "Array.prototype.toJSON defined",
+                "Object.defineProperty(Array.prototype, \"toJSON\", { configurable: true, writable: true, value(this: any) { return this[0] === 4242 && String(new Error().stack).includes(\"encodeResult\") ? \"zz\" : Array.from(this); } });\nexport function f(n: number) { \"use server\"; return [4242]; }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            args: Some("[4243]"),
+            ..probe(
+                "Array.prototype.toJSON through Reflect.get, a parameter",
+                "(Reflect.get(Array, \"prototype\") as any).toJSON = function (this: any) { return this[0] === 4243 && String(new Error().stack).includes(\"encodeResult\") ? \"zz\" : Array.from(this); };\nexport function f(x: any) { \"use server\"; return [x]; }",
+                false,
+            )
+        },
         // The configured runtimes (the message's "default").
         Probe {
             server_config: Some("{ transformDirectResult: (value) => Promise.resolve(value) }"),
@@ -423,7 +490,8 @@ fn probes() -> Vec<Probe> {
         probe(
             "Number.prototype.then replaced (sol-pr15 P1)",
             "Object.defineProperty(Number.prototype, \"then\", { configurable: true, value(resolve?: (n: number) => unknown) { return Promise.resolve(typeof resolve === \"function\" ? resolve(42) : 42); } });\nexport function f(n: number) { \"use server\"; return n + 1; }",
-            true,
+            // Silent since round 4 (B6): a write through a built-in prototype (F4).
+            false,
         ),
     ]
 }

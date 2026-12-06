@@ -23,10 +23,12 @@
 //! branch from the same point), `,` (the last), array literals (each element from the same
 //! point: `join`) and wrappers: no literal text may hold a lone surrogate, nor start with U+FEFF
 //! while every part before it may be empty (an empty text, a branch, an operand that is no
-//! literal; `"\u{FEFF}" + csv`, `` `${""}\u{FEFF}x` ``, `` `${"\u{FEFF}"}x` ``). An object
-//! literal there (its `toString` may be a method) is refused. The residual: an operand that is
-//! no literal (an identifier, a call, a member) and brings one in, such as a parameter's string
-//! that starts with U+FEFF.
+//! literal; `"\u{FEFF}" + csv`, `` `${""}\u{FEFF}x` ``, `` `${"\u{FEFF}"}x` ``). The parts
+//! are an allow-list: those, string, number, bigint, boolean and `null` literals, operators'
+//! primitive results, and the residual kinds (an identifier, a call, a member), which may hold
+//! any string, such as a parameter's that starts with U+FEFF. Any other kind is refused: an
+//! assignment, a class (its static `toString`), an object literal, `new`, a tagged template,
+//! `this`, `await`, a spread.
 //!
 //! **Not accepted** (unknown, or rejected): functions, classes, calls, `new`, members, `this`,
 //! `await`, `yield`, tagged templates, regular expressions, assignments, JSX: a value the syntax
@@ -223,15 +225,28 @@ fn reads_back(expression: &Expression<'_>) -> bool {
                     .iter()
                     .filter_map(ArrayExpressionElement::as_expression),
             ),
-            // Its `toString` may be a method of its own.
-            Expression::ObjectExpression(_) => return false,
-            // Never an empty text.
+            // Never an empty text, never a U+FEFF or a lone surrogate: a number's, a bigint's, a
+            // boolean's or `null`'s text, an operator's primitive result (`typeof`'s names, `void`'s
+            // `undefined`, digits, `NaN`, `true`/`false`; a `+` is read above).
             Expression::NumericLiteral(_)
             | Expression::BigIntLiteral(_)
             | Expression::BooleanLiteral(_)
-            | Expression::NullLiteral(_) => start = false,
-            // Not a literal: it may be empty (the residual: it may bring either in).
-            _ => {}
+            | Expression::NullLiteral(_)
+            | Expression::UnaryExpression(_)
+            | Expression::UpdateExpression(_)
+            | Expression::BinaryExpression(_) => start = false,
+            // The residual: a binding, a call or a member may hold any string, empty too (`start`
+            // stays).
+            Expression::Identifier(_)
+            | Expression::CallExpression(_)
+            | Expression::StaticMemberExpression(_)
+            | Expression::ComputedMemberExpression(_)
+            | Expression::PrivateFieldExpression(_)
+            | Expression::ChainExpression(_) => {}
+            // Anything else may carry literal text or a conversion method of its own: an
+            // assignment's value, a class's static `toString`, an object literal, `new`, a tag's
+            // result, `this`, `await`: refused (an allow-list, not a list of exclusions).
+            _ => return false,
         }
     }
     true

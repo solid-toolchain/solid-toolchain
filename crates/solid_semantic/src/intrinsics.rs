@@ -392,8 +392,8 @@ pub struct Intrinsics {
     /// The groups some route touches, by [`Builtin::bit`].
     touched: u8,
     opaque: bool,
-    /// A member named `toString` or `valueOf` written on any receiver, or a key the module
-    /// does not spell (the scan's own `stringifier_written`).
+    /// A member named `toString`, `valueOf` or `toJSON` written on any receiver, or a key the
+    /// module does not spell (the scan's `stringifier_written` and `json_written`).
     stringifier: bool,
 }
 
@@ -419,6 +419,7 @@ impl Intrinsics {
             promise_written: false,
             stringified: Vec::new(),
             stringifier_written: false,
+            json_written: false,
             written: FxHashSet::default(),
             folds: RefCell::default(),
             spelled_targets: FxHashSet::default(),
@@ -464,7 +465,7 @@ impl Intrinsics {
         {
             scan.found.opaque = true;
         }
-        scan.found.stringifier = scan.stringifier_written;
+        scan.found.stringifier = scan.stringifier_written || scan.json_written;
         scan.found
     }
 
@@ -489,9 +490,10 @@ impl Intrinsics {
         self.opaque
     }
 
-    /// Whether the module may replace a conversion method: it writes a member named `toString`
-    /// or `valueOf` on any receiver (a prototype reached through reflection too, which no group
-    /// sees: #290), or a key it does not spell (`Symbol.toPrimitive`), or is opaque.
+    /// Whether the module may replace a conversion method: it writes a member named
+    /// `toString`, `valueOf` or `toJSON` on any receiver (a prototype reached through reflection
+    /// too, which no group sees: #290), or a key it does not spell (`Symbol.toPrimitive`), or is
+    /// opaque.
     pub fn conversions_written(&self) -> bool {
         self.opaque || self.stringifier
     }
@@ -610,6 +612,9 @@ struct Scan<'s, 'a> {
     /// A member named `toString` or `valueOf` written, or a key the module does not spell: a
     /// function's string may be anything.
     stringifier_written: bool,
+    /// A member named `toJSON` written ([`Intrinsics::conversions_written`] only: a function's
+    /// string does not read it).
+    json_written: bool,
     /// The bindings some reference writes (one pass over the references).
     written: FxHashSet<SymbolId>,
     /// Each binding's fold, once ([`Scan::fold_binding`]).
@@ -922,6 +927,7 @@ impl<'a> Scan<'_, 'a> {
                 // On any receiver: an alias of the global object (`import g from "global"`).
                 self.promise_written |= name == "Promise";
                 self.stringifier_written |= name == "toString" || name == "valueOf";
+                self.json_written |= name == "toJSON";
                 if name == "__proto__" {
                     self.all();
                 }
@@ -1589,6 +1595,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             }
             self.promise_written |= name == "Promise";
             self.stringifier_written |= name == "toString" || name == "valueOf";
+            self.json_written |= name == "toJSON";
             if name == "__proto__" {
                 self.all();
             }

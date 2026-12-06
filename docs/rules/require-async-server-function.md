@@ -19,7 +19,7 @@ registered function. On the client, it is the reference, over the server's own H
 | `async`, `return n + 1` (silent) | Promise → `2` | Promise → `2` | Promise → `2` |
 | reported, server `transformDirectResult: v => Promise.resolve(v)` | Promise → `2` | `2` | Promise → `2` |
 | reported, client `responseHandler.intercept: () => 7` | `2` | `2` | `7`, synchronously |
-| reported, `Number.prototype.then` replaced | (the runtime calls `then`) | | Promise |
+| `Number.prototype.then` replaced (silent: a write through a built-in prototype) | (the runtime calls `then`) | | Promise |
 | `return { a: n, m() {} }` (silent, #287 P-1) | `{ a: 1, m }` | `{ a: 1, m }` | rejects: "could not be encoded" |
 | `return [n, () => 2]`, a getter giving a function, a symbol, a class instance (silent) | the value | the value | rejects |
 | `x.m = () => 1; return { x }`, through an alias, through `arguments`, a default (silent) | the value | the value | rejects |
@@ -35,6 +35,8 @@ registered function. On the client, it is the reference, over the server's own H
 | rich arguments, `f(o, o)`, `Object.prototype.valueOf` replaced to write: `if (b > 1) return 0; return [a]` (silent) | the value | the value | rejects |
 | ``return `${"\uFEFF"}x` ``, ``return `a${"\uD800"}` ``, `return "" + (n ? "\uFEFF" : "") + "x"`, `return "a" + (n && "\uD800")`, `return ["\uFEFF"] + "x"` (silent) | the string | the string | Promise → another string |
 | ``return `a${"\uFEFF"}` ``, `return "a" + (n ? "\uFEFF" : "") + ["\uFEFF", 1]` (reported) | the string | the string | Promise → the string |
+| a class's static `toString`, an assignment's value or an assigned object's `toString` in a top-level string (silent) | the string | the string | Promise → another string |
+| `Array.prototype.join` replaced, `return ["q7", n] + "x"`; `Array.prototype.toJSON` defined, `return [4242]`; `toJSON` through `Reflect.get`, `return [x]` (silent) | the value | the value | Promise → another value |
 | `toString` replaced through `Reflect.get(Array, "prototype")`, `valueOf` through `__lookupGetter__("__proto__")` (rich), a parameter read by `>` (silent) | the value | the value | rejects |
 
 So a non-`async` server function works for callers that `await` it. What differs is the
@@ -69,10 +71,14 @@ configured, as the table shows, so the message makes no claim about the server's
     text may hold a lone surrogate. None may start with U+FEFF while every part before it may
     be empty (an empty text, a branch, an operand that is no literal): `"\uFEFF" + csv`,
     `` `${""}\uFEFFx` ``, `` `${"\uFEFF"}x` ``, `"" + (n ? "\uFEFF" : "") + "x"` and
-    `["\uFEFF"] + "x"` are silent. An object literal or an array spread there is refused. A top-level string goes out as a `text/plain` body that
-    the client reads as UTF-8, which drops a leading U+FEFF and turns a lone surrogate into
-    U+FFFD. The residual is an operand that is no literal (an identifier, a call, a member)
-    and brings one in, such as a parameter's string that starts with U+FEFF;
+    `["\uFEFF"] + "x"` are silent. The parts are an allow-list: those, string, number,
+    bigint, boolean and `null` literals, operators' primitive results, and the residual kinds
+    (an identifier, a call, a member). Any other kind is refused: an assignment, a class (its
+    static `toString`), a function, an object literal, `new`, a tagged template, `this`, a
+    regular expression, a spread. A top-level string goes out as a `text/plain` body that the
+    client reads as UTF-8, which drops a leading U+FEFF and turns a lone surrogate into
+    U+FFFD. The residual is an identifier, a call or a member that brings one in, such as a
+    parameter's string that starts with U+FEFF;
   - the results of unary, binary and update operators;
   - unbound `undefined`, `NaN` and `Infinity`;
   - array literals whose every element qualifies (holes too, no spread);
@@ -94,15 +100,18 @@ configured, as the table shows, so the message makes no claim about the server's
     again. The residual is an unseen caller that hands it a `Blob`, a `File` or, under rich
     arguments, an async iterable: the server decodes these into values it does not encode
     back (probed). A user codec's plugin that decodes objects carrying their own methods is
-    residual too. An inert read runs a built-in prototype's `valueOf`, `toString` or
-    `Symbol.toPrimitive` (or an array's `join`) on the argument (`x > 1`, `` `${x}` ``,
-    `k in x`). So a parameter is accepted only where the module writes through no built-in
-    prototype, writes no `join`, and writes no member named `toString` or `valueOf` on any
-    receiver nor a key it does not spell (`CheckCx::intrinsics`, F4: `ObjectStatics` and
-    `ArrayProto` intact, `conversions_written` false). The last covers a prototype reached
-    through reflection (`Reflect.get(Array, "prototype")`, `__lookupGetter__("__proto__")`),
-    which touches no F4 group (#290). A replacement in another module is the unseen caller's
-    premise, as a replaced `toJSON` already breaks any result.
+    residual too.
+- **The module's own conversions**, for every report: an inert read runs a built-in
+  prototype's `valueOf`, `toString` or `Symbol.toPrimitive` on an argument (`x > 1`,
+  `` `${x}` ``, `k in x`), a top-level string an array's `join`, and the encoder `toJSON`.
+  So nothing is reported where the module writes through a built-in prototype, writes a
+  `join`, or writes a member named `toString`, `valueOf` or `toJSON` on any receiver or a key
+  it does not spell (`CheckCx::intrinsics`, F4: `ObjectStatics` and `ArrayProto` intact,
+  `conversions_written` false). The last covers a prototype reached through reflection
+  (`Reflect.get(Array, "prototype")`, `__lookupGetter__("__proto__")`), which touches no F4
+  group (#290). F4 also leaves nothing intact in an opaque module, such as one holding a
+  string with a lone surrogate. A replacement in another module is the unseen caller's
+  premise.
 
   Anything else is silent: a function, a class, a call, `new`, a member, `this`, a regular
   expression, any other binding (a local or an import may hold a function), and a getter

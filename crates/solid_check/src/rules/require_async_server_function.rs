@@ -42,13 +42,16 @@
 //! argument is what the client encoded and the server decoded, which the runtime encodes again;
 //! the residual is a caller (unseen) handing it a `Blob`, a `File` or, under rich arguments, an
 //! async iterable, which the server decodes into a value it does not encode back (probed), and
-//! a user codec's plugin that decodes objects carrying their own methods. An inert read runs a
-//! built-in prototype's `valueOf`, `toString` or `Symbol.toPrimitive` on the argument: a
-//! parameter is accepted only where the module writes through no built-in prototype, no `join`
-//! and no member named `toString` or `valueOf` on any receiver (`CheckCx::intrinsics`, F4:
+//! a user codec's plugin that decodes objects carrying their own methods.
+//!
+//! **The module's own conversions**, for every report: an inert read runs a built-in
+//! prototype's `valueOf`, `toString` or `Symbol.toPrimitive` on an argument, a top-level string
+//! an array's `join`, the encoder `toJSON`. So nothing is reported where the module writes
+//! through a built-in prototype, writes a `join`, or writes a member named `toString`,
+//! `valueOf` or `toJSON` on any receiver or a key it does not spell (`CheckCx::intrinsics`, F4:
 //! `ObjectStatics` and `ArrayProto` intact, `conversions_written` false; the last covers a
-//! prototype reached through reflection, #290). A replacement elsewhere is the unseen caller's
-//! premise, as a replaced `toJSON` already breaks any result.
+//! prototype reached through reflection, #290). A replacement in another module is the unseen
+//! caller's premise.
 //!
 //! **Not TypeScript's:** TypeScript never reports the mismatch (it types the declaration), but
 //! it rejects a `return 1` whose expected return type is a Promise (TS2322). The rule reports
@@ -137,25 +140,28 @@ impl Check for RequireAsyncServerFunction {
             find.visit_program(&cx.module.program);
             find.heads
         };
-        // A returned parameter's inert reads run the built-in prototypes' `valueOf`/`toString`/
-        // `join`/`Symbol.toPrimitive` (`x > 1`, `` `${x}` ``, `k in x`): the module must write
-        // through no built-in prototype (F4's route 5 touches every group), no `join` (the
-        // array group), and no member named `toString` or `valueOf` on any receiver nor a key it
-        // does not spell (a prototype reached through reflection touches no group, #290).
-        // Asked only for such a head.
-        let mut intact = None;
-        for (head, params) in heads {
-            if params
-                && !*intact.get_or_insert_with(|| {
-                    use solid_semantic::intrinsics::Builtin;
-                    let intrinsics = cx.intrinsics();
-                    intrinsics.intact(Builtin::ObjectStatics)
-                        && intrinsics.intact(Builtin::ArrayProto)
-                        && !intrinsics.conversions_written()
-                })
+        // The module's own conversions (F4, `CheckCx::intrinsics`), for every head: a returned
+        // parameter's inert reads run the built-in prototypes' `valueOf`/`toString`/
+        // `Symbol.toPrimitive` (`x > 1`, `` `${x}` ``, `k in x`), a top-level string an array's
+        // `join`, the encoder `toJSON`. The module must write through no built-in prototype (F4's
+        // route 5 touches every group), no `join` (the array group), and no member named
+        // `toString`, `valueOf` or `toJSON` on any receiver nor a key it does not spell (a
+        // prototype reached through reflection touches no group, #290). Asked once a head is
+        // found.
+        if heads.is_empty() {
+            return;
+        }
+        {
+            use solid_semantic::intrinsics::Builtin;
+            let intrinsics = cx.intrinsics();
+            if !intrinsics.intact(Builtin::ObjectStatics)
+                || !intrinsics.intact(Builtin::ArrayProto)
+                || intrinsics.conversions_written()
             {
-                continue;
+                return;
             }
+        }
+        for head in heads {
             cx.report_in_server_code(head, MESSAGE);
         }
     }
@@ -234,8 +240,7 @@ struct Find<'s> {
     /// The function a variable declarator initializes directly, with no declarator type.
     uncontextual: Option<NodeId>,
     frame: Option<Frame>,
-    /// Each reported head, and whether it rests on a returned parameter.
-    heads: Vec<(Span, bool)>,
+    heads: Vec<Span>,
 }
 
 impl Find<'_> {
@@ -309,7 +314,7 @@ impl Find<'_> {
             && frame.proven
             && frame.closed(self.scoping)
         {
-            self.heads.push((frame.head, !frame.returned.is_empty()));
+            self.heads.push(frame.head);
         }
     }
 
