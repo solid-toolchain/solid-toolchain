@@ -46,6 +46,9 @@ Harness (dev-only). Above `solid_diff`; nothing depends on it.
   clock, a fresh document), `stubs.cjs`, `vitest.cjs`, `serialize.cjs`, `compare.cjs`;
   `requests.cjs` (two server requests on one module evaluation).
 - `pairs/<case>/`: hand-written variant pairs, the harness's own tests (below).
+- `bank` (`src/bank.rs`): the review bank, the shapes reviews keep finding a report false in,
+  as rewrites a rule's equivalence test applies to its reporting snippets (`Snippet`, `Shape`,
+  `Rewrite`, `SHAPES` by `Row` S1–S12, `probes`, `run`, `reach_failures`, `counts`; below).
 
 ## Design
 
@@ -249,6 +252,88 @@ observation: the mount's DOM, the server's HTML, the hydrated DOM) is not compar
 the others are, and an error after that first observation is compared like any entry. The runner
 reports `stats.errored` only when no scenario was compared: such a pair is not comparable.
 
+### The review bank (`src/bank.rs`, `tests/review_bank.rs`)
+
+Reviews have blocked rule branches on twelve classes of "the reported thing doesn't actually
+happen": S1 dead paths, S2 abrupt predecessors, S3 never invoked, S4 events never delivered, S5
+values that don't change, S6 output that doesn't differ, S7 rebuilt by an owner, S8 closed world
+on function values, S9 replaced built-ins, S10 a TypeScript error elsewhere, S11 a fix observed
+after the first render, S12 validators. The bank makes those shapes committed checks an
+implementer runs before review.
+
+- A **snippet** is a reporting rule test: a module (TSX, imports first, one per line, exporting
+  what renders) with `@SITE@` where the reported statement goes, the statement (`site`), and
+  what stands there without it (`neutral`, nothing by default). Optional hooks: the JSX element
+  whose rendering runs the site (`element`, for the element shapes), the start of the opening
+  tag whose handler runs it (`writer`, for the event shapes); `at` says whether the site is in a
+  function's body; `scenarios` and `builds` say where the claim is about (by default the
+  client's scenarios, both builds).
+- A **shape** (`SHAPES`) is a template of one row with two forms: **dead**, where the site never
+  runs or does nothing, and **live**, the same carrier with the site running. The library:
+
+  | row | shapes (dead form; live form) |
+  | --- | --- |
+  | S1 | `if (false)` (`if (true)`); `while (false)` (`while (true) { …; break; }`); `false && (() => {…})()` (`true && …`); the element under `<Show when={false}>` (`when={true}`) |
+  | S2 | `return;` before it (none); `l: { break l; … }` (`l: { … }`); `try { throw 0; … } catch {}` (a catch that rethrows); after a throwing IIFE, caught (an IIFE that returns) |
+  | S3 | an arrow never called (called); a function declaration never called (called); a callback of `[].forEach` (`[0].forEach`) |
+  | S4 | the writer element `disabled`: Solid's delegated handler skips a disabled node (enabled) |
+  | S5 | a setter's call `set(x)` made `set((v) => v)` (as written): the site runs and changes nothing on the client (the development server still warns on any write: S5 is a client shape) |
+  | S8 | the site in a function value replaced before the call (not replaced) |
+  | S9 | an array whose `forEach` an own property replaces (not replaced); a function whose `call` an own property replaces (not replaced) |
+  | S6, S7, S10, S11, S12 | none yet (S10 needs the type layer, S11 the fix checks' `first_render`; S6, S7 and S12 no rewrite generic enough to calibrate) |
+
+- `probes(snippet, shapes)` gives the snippet's **twin** (the site as written against the
+  neutral: `Expect::Diff`, the `expect-diff` marker) and per shape that applies the **dead**
+  form (`Expect::Same`) and the **live** form (`Expect::Diff`, the shape's own calibration
+  twin). Side A holds the site, side B the neutral, under the same rewrite; `run` runs every
+  probe through the harness (DOM, SSR, hydratable SSR, hydration, no fix-check relaxations) in
+  production (`ours`) and development (`ours+dev=true`, `Build::Development`). A dead form must
+  show no difference in the claim's scenarios (a compile difference anywhere, and a mode both
+  sides fail to compile, fail it too); each twin must show one in a scenario of the claim, in
+  each build of the claim.
+- **The reach gate** (opt-in: `Snippet::gated`, `Probe::gated`). Every probe module carries two
+  flags, `__reach_host` (set where the site stood, before the shape's code) and `__reach_site`
+  (first in the site's slot, on both sides), and exports `__reach()`, which the runner calls
+  when the run is over (`run.cjs`, `logReach`: `order log reach host=<0|1> site=<0|1>`). A
+  gated probe fails unless every run of every claimed scenario, on both sides, logged
+  `host=1` and the `site=` its form says (dead: the shape's `site_runs`; twins: `1`). A flag is
+  an assignment to a module `let`, which the rules prove completes normally, and the runner
+  reads it: a call before the site (the harness's `log()`) makes a rule read the site as maybe
+  unreached, and a module-level `onCleanup(…)` silences `solid/no-write-in-pure-computation` on
+  the whole module. `counts` prints the per-row table (shapes, dead forms, live twins, gated
+  probes; zeros included).
+- What a test asserts of the rule: the twin's site is reported; no dead form's site is (a report
+  there is a false report: listed with its reason, `KNOWN_FALSE_REPORTS` in the worked example,
+  and reported, never silently accepted; a listed one that stops being reported fails until it
+  is dropped); and whether each live form's site is reported, printed: where the rule does not
+  report the live carrier it does not follow it, and its silence under the dead form says
+  nothing about that shape.
+
+**Adding a reproduction** (a reviewer's shape, or a rule's snippet):
+
+1. A new shape: add a `Shape` to `SHAPES` under its row, with a dead and a live template
+   (`@HOST@;` first in a statement template, `@SLOT@` where the site goes; `@ELEMENT@` or
+   `@WRITER@` for the element and event rewrites). Run `cargo test -p solid_equiv --release
+   --test review_bank -- --include-ignored`: `every_shape_is_calibrated` applies it to the
+   calibration snippets (`TIMER`, `HANDLER`; add a hook there if it needs one) and holds both
+   forms to the runtime, the reach gate included.
+2. A rule's reproduction: in the rule's equivalence test (or `tests/review_bank.rs`), write the
+   reporting test as a `Snippet` with `gated: true`, take `bank::probes(&snippet, &shapes)` for
+   the rows that model the rule's claim, assert the rule's verdicts as the worked example does
+   (`reports_site`), and `bank::run` them. A dead form the rule still reports is a false report:
+   record it, do not fix the rule in the same change.
+
+The worked example, `solid/no-write-in-pure-computation` on `tests/pure_writes.rs`'s reporting
+controls `c1 memo` and `c0 div` (each module renders its component itself: the rule leaves an
+exported component alone): the rule reports both twins and is silent on all 27 dead forms of
+S1, S2, S3, S8 and S9; the runtime agrees on all 56 probes in both builds (each dead form equal,
+each twin different: the write lands in production and throws `REACTIVE_WRITE_IN_OWNED_SCOPE` in
+development); the rule reports the live carriers of `if`, `return`, labels, `try` and a
+throwing IIFE (its silence under S1's `if (false)` and every S2 shape is informative) and none
+of `while`, `&&`, `<Show>` with a constant `when`, a called local function, `forEach`, `.call`
+or a reassigned function value (missed reports: its silence there says nothing). No false
+report found.
+
 ## Validation
 
 ### The pairs (`pairs/`, `cargo test -p solid_equiv --release -- --include-ignored`)
@@ -373,6 +458,10 @@ S, against Solid 2.0.4's development build through `runner/dev_writes.cjs`, the 
 gates' probes: every reported write throws `REACTIVE_WRITE_IN_OWNED_SCOPE`, every table cell is
 read in the phase it says (while the element is built, on demand, never) and observed or not
 as it says, and every function `When::Now` runs only while its holder does);
+`tests/review_bank.rs`: the review bank (above): every shape's dead and live forms calibrated
+on two rule-independent snippets (62 probes), the bank shown to fail a wrapper whose
+transformation is turned off and a probe whose markers never log, and the worked example on
+`solid/no-write-in-pure-computation`;
 `tests/pure_writes_reach.rs`: the same rule's build premise (#105) through `runner/modes.cjs`
 (its `vite` flag replaces `import.meta.env.SSR`, `DEV` and `PROD` as Vite does): 110 marked
 writes (`isServer` branches, its namespace and a proven re-export, Vite's flags, sites and

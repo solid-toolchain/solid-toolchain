@@ -9,6 +9,7 @@
 #![cfg(feature = "harness")]
 
 pub mod backend;
+pub mod bank;
 pub mod graph;
 pub mod pairs;
 pub mod report;

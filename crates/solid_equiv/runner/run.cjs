@@ -459,6 +459,20 @@ class Run {
     });
   }
 
+  // The review bank's reach gate (src/bank.rs): an entry module that exports `__reach` (its
+  // markers' state as text) has it logged once the run is over, `order log reach <text>`.
+  // Read by the runner, not logged by the module: a call the module made itself (`onCleanup`,
+  // `log`) is code a rule reads, and may change what it reports.
+  logReach() {
+    const reach = this.modules.get(this.graph.entry)?.exports?.__reach;
+    if (typeof reach !== "function") return;
+    try {
+      this.log("order", `log reach ${reach()}`);
+    } catch (error) {
+      this.error("reach", error);
+    }
+  }
+
   flush() {
     try {
       this.runtime.raw.solid.flush();
@@ -619,6 +633,7 @@ class Run {
       this.dispose(dispose);
       await this.settle();
       this.snapshot(container, "disposed");
+      this.logReach();
     });
   }
 
@@ -646,6 +661,7 @@ class Run {
       this.log("html", html == null ? "(none)" : serializeHtml(shown, this.host.document, this.serverRenames));
       this.log("html-bytes", renameHtmlAttributes(shown, this.serverRenames));
       await this.settle();
+      this.logReach();
     });
     this.html = html;
     return entries;
@@ -675,6 +691,7 @@ class Run {
       this.dispose(dispose);
       await this.settle();
       this.snapshot(container, "disposed");
+      this.logReach();
       delete globalThis._$HY;
     });
   }
