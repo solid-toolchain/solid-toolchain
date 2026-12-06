@@ -449,12 +449,12 @@ push behind `CheckCx::report` and every `report_*`/`ask*` helper); the opt-outs
 <!-- rule-list:check-executes begin: generated from the registry by `SOLID_UPDATE_RULE_LISTS=1 cargo test -p solid_project --test rule_lists` -->
 | Rule | Executes |
 | --- | --- |
+| `solid/no-store-mutation-outside-setter` | silent unless proven to run in the client build |
 | `solid/no-write-in-pure-computation` | silent unless proven to run in the client build |
 | `solid/prefer-structured-class` | silent unless proven to run in the client build |
 | `solid/jsx-no-script-url` | opts out: a `javascript:` URL ships in the markup or the bundle whether or not the element renders, and a later change may render it |
 | `solid/reactivity` | opts out: a read that loses reactivity is wrong in the code as written; it misbehaves whenever the component runs, and the fix keeps code that never runs correct |
 | `solid/components-return-once` | opts out: its claim is about the condition, not about the return running (an early return is conditional by definition): filtering would need a span of its own |
-| `solid/no-store-mutation-outside-setter` | opts out: it reports in timers and other callbacks, which executes does not accept as entries until F2's callbacks are |
 | `solid/no-browser-globals-in-server-function` | opts out: it reports in server functions, which executes does not accept as entries until server functions are |
 <!-- rule-list:check-executes end -->
 
