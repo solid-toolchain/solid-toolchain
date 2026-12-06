@@ -387,14 +387,48 @@ impl<'c, 'a> CheckCx<'c, 'a> {
         }));
     }
 
+    /// [`CheckCx::report`], with the [`Needs::executes`] filter asking whether the node at `at`
+    /// runs instead of the reported one at `span`: `at` is a node whose running runs the
+    /// reported one, where `executes` proves nothing of the reported node itself (a native
+    /// element's tag, for a value in its attribute: the renderer applies it in an effect created
+    /// with the element; `Completion::deferred`). The caller vouches that `at` running runs
+    /// `span`; nothing checks it. For an attribute that holds only in part: Solid's compiler
+    /// runs the element's inserts first, then one effect with all its template's attributes,
+    /// so a throw in another of those stops the value (#277).
+    pub(crate) fn report_ran_at(
+        &mut self,
+        at: Span,
+        span: Span,
+        message: impl Into<String>,
+        suggestions: Vec<Suggestion>,
+    ) {
+        if self.server_code().holds(span) {
+            return;
+        }
+        let diagnostic = Diagnostic {
+            code: self.rule,
+            severity: self.severity,
+            span,
+            message: message.into(),
+            suggestions,
+        };
+        self.push(Case::ReportedAt(diagnostic, at));
+    }
+
     /// The one way a rule's report reaches the output, whichever helper made it: a rule that
     /// declared [`Needs::executes`] for a build reports nothing at a node not proven to run
-    /// there ([`CheckCx::executes`]: `Exec::Proven`); a case left to the host's questions keeps
-    /// only its diagnostics that do (none left: no case).
+    /// there ([`CheckCx::executes`]: `Exec::Proven`; for [`Case::ReportedAt`], at the node it
+    /// names); a case left to the host's questions keeps only its diagnostics that do (none
+    /// left: no case).
     pub(crate) fn push(&mut self, case: Case) {
         match case {
             Case::Reported(diagnostic) => {
                 if self.runs(diagnostic.span) {
+                    self.out.diagnostics.push(diagnostic);
+                }
+            }
+            Case::ReportedAt(diagnostic, at) => {
+                if self.runs(at) {
                     self.out.diagnostics.push(diagnostic);
                 }
             }
@@ -544,6 +578,8 @@ impl<'c, 'a> CheckCx<'c, 'a> {
 /// `questions` resolve ([`Pending`]).
 pub(crate) enum Case {
     Reported(Diagnostic),
+    /// A diagnostic whose node runs when the node at the span does ([`CheckCx::report_ran_at`]).
+    ReportedAt(Diagnostic, Span),
     Asked {
         questions: Vec<Question>,
         yes: Vec<Diagnostic>,

@@ -434,6 +434,7 @@ push behind `CheckCx::report` and every `report_*`/`ask*` helper); the opt-outs
 | Rule | Executes |
 | --- | --- |
 | `solid/no-write-in-pure-computation` | silent unless proven to run in the client build |
+| `solid/prefer-structured-class` | silent unless proven to run in the client build |
 | `solid/jsx-no-script-url` | opts out: a `javascript:` URL ships in the markup or the bundle whether or not the element renders, and a later change may render it |
 | `solid/reactivity` | opts out: a read that loses reactivity is wrong in the code as written; it misbehaves whenever the component runs, and the fix keeps code that never runs correct |
 | `solid/components-return-once` | opts out: its claim is about the condition, not about the return running (an early return is conditional by definition): filtering would need a span of its own |
@@ -466,7 +467,6 @@ right to report, see its reason above):
 | `solid/no-unassigned-vars` | 60 | 375 | 51 |
 | `solid/no-unused-signal` | 1 | 3 | 0 |
 | `solid/prefer-for` | 467 | 3816 | 1481 |
-| `solid/prefer-structured-class` | 52 | 416 | 156 |
 | `solid/reactivity` | 337 | 3790 | 2923 |
 | `solid/removed-api` | 152 | 480 | 360 |
 | `solid/require-async-server-function` | 10 | 27 | 27 |
