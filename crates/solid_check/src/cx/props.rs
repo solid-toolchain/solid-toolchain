@@ -282,8 +282,7 @@ impl CheckCx<'_, '_> {
     /// alias, no `merge`/`omit` of it, [`HandedOn::into`] empty), unwritten
     /// ([`CheckCx::props_unwritten`]'s test over that one object), rendered by this module's
     /// tags alone, and the key constant at every render site ([`CheckCx::prop_constant`]).
-    /// For a reader that holds a read of the parameter but not its function (the after-`await`
-    /// kind of `solid/reactivity`, asked from a call inside the component). The function is
+    /// For a reader that holds a read of the parameter but not its function. The function is
     /// found from the parameter's scope; the answer is kept by function.
     pub fn parameter_member_constant(&self, parameter: SymbolId, key: &str) -> bool {
         self.parameter_component(parameter)
