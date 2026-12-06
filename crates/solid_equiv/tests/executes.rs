@@ -691,6 +691,29 @@ const ANCHORS: &[Anchored] = &[
         "function Row(props) { S(a); return null; }\nexport function App() { return <div><Row label={t()} item={t().x} /></div>; }",
         &[("a P P", "R R")],
     ),
+    // Review of F1 G (B1): the SSR compiler's `hoistProps` passes the bindings a getter closes
+    // over to a module-level constructor, read at the tag: one in its temporal dead zone throws
+    // before the component runs there. The DOM builds keep the getter lazy.
+    (
+        "G hoisted props: a getter's capture in its temporal dead zone, called",
+        "function Row(props) { S(a); return null; }\nexport function App() { const v = <Inner />; let late = () => 1; function Inner() { return <Row label={late()} />; } return <div>{v}</div>; }",
+        &[("a P U", "R -")],
+    ),
+    (
+        "G hoisted props: a getter's capture in its temporal dead zone, a member",
+        "function Row(props) { S(a); return null; }\nexport function App() { const v = <Inner />; const late = { x: 1 }; function Inner() { return <Row label={late.x} />; } return <div>{v}</div>; }",
+        &[("a P U", "R -")],
+    ),
+    (
+        "G hoisted props control: the capture initialized before the tag",
+        "function Row(props) { S(a); return null; }\nexport function App() { let late = () => 1; const v = <Inner />; function Inner() { return <Row label={late()} />; } return <div>{v}</div>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "G hoisted props: a getter child's capture in its temporal dead zone",
+        "function Row(props) { S(a); return null; }\nexport function App() { const v = <Inner />; let late = () => 1; function Inner() { return <Row>{late()}</Row>; } return <div>{v}</div>; }",
+        &[("a U U", "R -")],
+    ),
     (
         "G twin: ref is evaluated with the tag",
         "function Row(props) { S(a); return null; }\nexport function App() { return <div><Row ref={t()} /></div>; }",
@@ -796,7 +819,14 @@ fn check_anchors() {
                     "-"
                 }
             };
-            let client = side(&|run| vec![&run.client, &run.hydrate, &run.rehydrate]);
+            // A real hydration only of markup the server rendered: none where its render threw.
+            let client = side(&|run| {
+                let mut lists = vec![&run.client, &run.hydrate];
+                if run.ssr.iter().any(|mark| mark.starts_with("html:")) {
+                    lists.push(&run.rehydrate);
+                }
+                lists
+            });
             let server = side(&|run| vec![&run.server, &run.ssr]);
             let fields: Vec<&str> = answer.split(' ').collect();
             if (fields[1] == "P" && client != "R") || (fields[2] == "P" && server != "R") {

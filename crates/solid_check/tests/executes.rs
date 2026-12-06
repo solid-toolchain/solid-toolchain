@@ -663,6 +663,12 @@ const CASES: &[(&str, &str, &[&str])] = &[
         "const t = () => { throw 0; };\nconst o = { valueOf() { throw 0; } };\nfunction A(props) { void \"@a\"; return null; }\nexport function AA() { return <div><A label={1 + o} /></div>; }\nfunction B(props) { void \"@b\"; return null; }\nexport function BB() { return <div><B ref={t()} /></div>; }\nfunction C(props) { void \"@c\"; return null; }\nexport function CC() { return <div><C label={/*@static*/ t()} /></div>; }\nfunction D(props) { void \"@d\"; return null; }\nexport function DD() { return <div><D {...t()} label={t()} /></div>; }\nfunction E(props) { void \"@e\"; return null; }\nexport function EE() { return <div><E>{late}</E></div>; }\nlet late = 1;\nfunction F(props) { void \"@f\"; return null; }\nexport function FF() { return <div><F label={(/*x*/ t())} /></div>; }",
         &["a U U", "b U U", "c U U", "d U U", "e U U", "f U U"],
     ),
+    // Review of F1 G (B1): the SSR builds' `hoistProps` reads a getter's captures at the tag.
+    (
+        "a getter's capture in its temporal dead zone: read at the tag on the server",
+        "function Row(props) { void \"@a\"; return null; }\nexport function App() { const v = <Inner />; let late = () => 1; function Inner() { return <Row label={late()} />; } return <div>{v}</div>; }\nfunction Row2(props) { void \"@b\"; return null; }\nexport function B() { let late = () => 1; const v = <Inner />; function Inner() { return <Row2 label={late()} />; } return <div>{v}</div>; }",
+        &["a P U", "b P P"],
+    ),
     (
         "what follows a tag still waits for the component",
         "const t = () => { throw 0; };\nfunction Row(props) { return null; }\nexport function App() { const v = <Row label={t()} />; void \"@a\"; return v; }",

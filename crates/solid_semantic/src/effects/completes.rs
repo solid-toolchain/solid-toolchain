@@ -429,9 +429,11 @@ impl Completion {
     /// `children` getter (several kept, or one element, fragment or dynamic expression with
     /// no comment before it). Both of Solid 2.0.4's builds, and both modes of each, pass them
     /// as getters on the props object and `createComponent` calls the component with that
-    /// object, reading none of them: they run when, and whether, the component reads them,
+    /// object, reading none of them: their bodies run when, and whether, the component reads them,
     /// never before its body starts. A spread, `ref`, a static value or a marked one is
-    /// evaluated while the tag builds the props.
+    /// evaluated while the tag builds the props. The SSR builds' hoisted props
+    /// (`hoistProps`) read the bindings a getter closes over at the tag too: those reads are
+    /// steps there ([`Oracle::first_abrupt_eager`]).
     pub fn getter(&self, span: Span) -> bool {
         within(&self.getters, span.start)
     }
@@ -504,7 +506,8 @@ impl Oracle<'_> {
     }
 
     /// [`Oracle::first_abrupt`] among the steps outside the getters of local components' props
-    /// and children ([`Completion::getter`]): what may stop the code before a node outside
+    /// and children ([`Completion::getter`]), and the reads of bindings in them a server build
+    /// may make eager ([`Oracle::hoisted`]): what may stop the code before a node outside
     /// them. A getter's steps run when the component reads it, inside the component's run,
     /// whose own step (the tag: `Kind::Jsx`) any node after the tag counts.
     pub fn first_abrupt_eager(
@@ -515,6 +518,22 @@ impl Oracle<'_> {
         ask: Ask,
     ) -> Option<Runs> {
         self.first_among(completion, function, via, ask, true)
+    }
+
+    /// Whether a getter's `item` runs while the tag builds its props in `ask`'s build: outside
+    /// the client build, a read of a binding that may not be initialized (`Kind::Uninitialized`:
+    /// a `let`, `const`, class or parameter, an import, a binding of the parameters' scope). The
+    /// SSR compiler's `hoistProps` (on by default; no host attests it off) moves a props object
+    /// with a getter into a module-level constructor and passes it the bindings the getters
+    /// close over as arguments, read at the tag (`crates/solid_emit_ssr/src/hoist.rs`): one in
+    /// its temporal dead zone throws before the component runs. The getters themselves, and
+    /// every other step in them, stay lazy; the DOM builds hoist nothing.
+    fn hoisted(item: &Item, ask: Ask) -> bool {
+        ask.builds != Builds::Client
+            && matches!(
+                item.hazard,
+                Hazard::Lexical(_) | Hazard::Import(_) | Hazard::Always(Kind::Uninitialized)
+            )
     }
 
     fn first_among(
@@ -536,7 +555,7 @@ impl Oracle<'_> {
             .iter()
             .find(|item| {
                 solid_kernel::work::tick();
-                !(eager && item.getter)
+                !(eager && item.getter && !Self::hoisted(item, ask))
                     && self
                         .abrupt(completion, function, item, via, ask, &mut proving)
                         .unwrap_or(true)
