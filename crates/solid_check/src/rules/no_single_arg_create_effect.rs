@@ -42,6 +42,20 @@
 //!   - `@solidjs/signals`: one implementation under every condition, so any build: the
 //!     module's build's `Runs`, or, with the build unknown, `Runs` in both, or `Runs` in one
 //!     build the project's graph is asked to prove loads the module.
+//! - **Whether the call really happens** (research F1, `solid_semantic::executes`): the rule
+//!   declares `Needs::executes(Build::Client)`, so every report, whichever helper makes it, is
+//!   dropped unless `executes` proves the call runs in the client build (`CheckCx::push`). The
+//!   span asked is the call's: its callee and its argument are evaluated and complete (an
+//!   undeclared argument, a TDZ read or an IIFE that throws: the call never happens), and so
+//!   does everything its function evaluates before it (#253: a caught IIFE that throws, a
+//!   helper that throws, an earlier one-function effect), in a function an entry invokes (the
+//!   module, an exported component under the owner's lifetime premise, a local component a
+//!   render that runs creates, a compute function Solid runs at creation; no callback, no
+//!   direct call of a local function yet). A report that rests on the server build's run
+//!   (`@solidjs/signals` in a server build, or with the build unknown) asks `executes` there
+//!   too; a call only the server build runs is never reported. Missed reports, never false
+//!   ones: a spread argument (the array's iterator, a built-in the module may replace), a
+//!   function only an unseen caller calls.
 //! - **TypeScript** (`CheckCx::report_unless_checked`): Solid 2.0.4's types declare only the
 //!   two-function forms, so TypeScript rejects every such call in a file it checks (TS2554;
 //!   TS2556 for a spread). Reported only where the coverage fact proves the file unchecked
@@ -58,6 +72,7 @@
 use oxc_ast::ast::{Argument, CallExpression};
 use solid_semantic::Needs;
 use solid_semantic::calls::{SolidPackage, SolidPrimitive, Unrun, When};
+use solid_semantic::executes::Exec;
 use solid_semantic::host::Build;
 use solid_semantic::modes::Run;
 
@@ -83,8 +98,9 @@ impl Check for NoSingleArgCreateEffect {
     }
 
     fn needs(&self) -> Needs {
-        // The coverage question (`Ask::Checked`) for JavaScript the host does not place.
-        Needs::TYPES | Needs::COVERAGE
+        // The coverage question (`Ask::Checked`) for JavaScript the host does not place; silent
+        // unless the call is proven to run in the client build (research F1).
+        Needs::TYPES | Needs::COVERAGE | Needs::executes(Build::Client)
     }
 
     fn visits(&self) -> Visits {
@@ -168,15 +184,24 @@ fn throws(cx: &CheckCx<'_, '_>, package: SolidPackage, call: &CallExpression<'_>
         },
         SolidPackage::Signals => {
             let reach = cx.reach(call.span);
+            // The rule's `executes` filter proves the client build runs the call; a report that
+            // rests on the server build's run asks `executes` there too (an IIFE that throws only
+            // under `isServer` before it: the mode facts say `Runs`, the call never runs).
+            let runs = |build| match build {
+                Build::Client => reach.client == Run::Runs,
+                Build::Server => {
+                    reach.server == Run::Runs
+                        && cx.executes(call.span, Build::Server) == Exec::Proven
+                }
+            };
             match build {
-                Ok(Build::Client) => proven(reach.client == Run::Runs),
-                Ok(Build::Server) => proven(reach.server == Run::Runs),
-                Err(_) if reach.client == Run::Runs && reach.server == Run::Runs => Throws::Proven,
+                Ok(build) => proven(runs(build)),
+                Err(_) if runs(Build::Client) && runs(Build::Server) => Throws::Proven,
                 // One build runs it: reported where the host proves that build loads the module.
-                Err(_) => [(Build::Client, reach.client), (Build::Server, reach.server)]
+                Err(_) => [Build::Client, Build::Server]
                     .into_iter()
-                    .find(|&(build, run)| run == Run::Runs && cx.loads(build) == Loads::Asked)
-                    .map_or(Throws::Unproven, |(build, _)| Throws::Where(build)),
+                    .find(|&build| runs(build) && cx.loads(build) == Loads::Asked)
+                    .map_or(Throws::Unproven, Throws::Where),
             }
         }
         SolidPackage::Web => Throws::Unproven,

@@ -693,7 +693,8 @@ every one tested reported and not reported, every fix applied and re-checked):
   fact's proof that the client build loads the module, `CheckCx::loads` and the `Ask::Loaded`
   gate; unknown is silent, a test runner's file among them), the identity the host's too (`CheckCx::solid_host`: no bundler alias and no
   redirect of the project's own resolver, `Resolver::solid_redirects`), the call proven to run there
-  by the mode facts (`CheckCx::reach`, asked for a candidate only). Only where the coverage fact
+  by the mode facts (`CheckCx::reach`, asked for a candidate only) and by `executes` (research F1:
+  `Needs::executes(Build::Client)`, the server build's asked where a report rests on it). Only where the coverage fact
   proves the file unchecked (`report_unless_checked`: TypeScript rejects the call, TS2554). No
   fix. On the shared walk (`Check::call`).
 - `solid/no-store-mutation-outside-setter`: a depth-one write (assignment, update, `delete`) to

@@ -2,7 +2,8 @@
 
 A correctness rule (`crates/solid_check/src/rules/no_single_arg_create_effect.rs`),
 eslint-plugin-solid's id, `error` in `solid/v2` and `solid/v2-strict`. Built on facts: the call
-graph's identities, the host's build, the mode facts (M) and the coverage fact. It reads no
+graph's identities, the host's build, the mode facts (M), `executes` (research F1) and the
+coverage fact. It reads no
 syntax a fact answers: no text markers, no rule-local `isServer` walk, no pragma parser.
 
 Solid 2.0.4's `createEffect(compute, effect)` takes a compute function and an effect function.
@@ -13,10 +14,12 @@ run the compute and calls the missing effect. `solid-js`'s server entry (`dist/s
 not throw: its `serverEffect` runs the compute and calls the effect optionally.
 
 ```jsx
-// view.jsx: unchecked JavaScript, in a build the host says is the client's
+// view.jsx: unchecked JavaScript, in a build the host says is the client's (each line in a
+// module of its own: a reported call throws, and nothing after it runs)
 import { createEffect, createRenderEffect as cre } from "solid-js";
 import * as S from "@solidjs/signals";
 import { isServer } from "@solidjs/web";
+function track() {}
 
 createEffect(() => console.log(count()));    // reported
 cre(() => update(count()));                  // reported (render effect message)
@@ -41,11 +44,15 @@ the split between what to track and what to do is the author's.
 | Which build runs the module? | `CheckCx::module_build` (new host fact, `RenderConfig::build`, `Host::test_module`) | unknown, with its reason (`Unbuilt`): a module may be loaded by the server build alone, a test runner's file, a universal renderer's output, a platform and conditions that disagree |
 | Does the call run in that build? | `CheckCx::reach` (M): `Runs` | `Never` (an `isServer` guard, a constant test, dead code, an unreferenced declaration) and every `Unknown` (data, the environment, an entangled module, a module too deep) |
 | Does anything run its function? | `Calls::runs`: not `Unrun::Unused` | a function nothing in or outside the module can run |
+| Does the call really happen in the client build? | `executes` (research F1: the rule declares `Needs::executes(Build::Client)`; `CheckCx::push` drops every report not `Exec::Proven` at the call's span) | anything before the call, or its own callee and argument, that may complete abruptly (#253: a caught IIFE that throws; a helper that throws, an undeclared or TDZ argument, an earlier one-function effect); a function no entry is proven to invoke (a callback, a direct call of a local function, an exported function that is not a component); where the renderer defers it; in a loop or a `catch` clause |
+| ... and in the server build, where the report rests on it? | `CheckCx::executes(span, Build::Server)` (`@solidjs/signals` in a server build, or with the build unknown) | as above, in the server build |
 | Does TypeScript report it? | the coverage fact (`report_unless_checked`) | the file is checked (TS2554, TS2556 for a spread), or unknown (the type layer asked: `Ask::Checked`) |
 | Is it server-only code? | `ServerOnly` | a `"use server"` function |
 
 `solid-js`: reported on a proven client build and client `Runs`. `@solidjs/signals`: the module's
-build's `Runs`, or, with the build unknown, `Runs` in both builds.
+build's `Runs`, or, with the build unknown, `Runs` in both builds. Either way only where
+`executes` proves the client build runs the call, and the server build too where the report rests
+on it: a call only the server build runs is never reported.
 
 ## Whose `solid-js` it is (`CheckCx::solid_host`)
 
@@ -172,21 +179,27 @@ reports anything new.
 
 ## Runtime agreement
 
-`crates/solid_equiv/tests/no_single_arg_create_effect.rs`: 20 probes, each rendered under a
+`crates/solid_equiv/tests/no_single_arg_create_effect.rs`: 51 probes, each rendered under a
 root and flushed, compiled by this compiler for the DOM (fresh and hydratable, jsdom, Solid's
 browser entries) and SSR (Node, the server entries), in production and development; and each
 against its twin with the effect filled in the harness's scenarios (DOM, SSR, the client
 hydrating the server's HTML; production). The rule's verdict under a client build, a server
 build and an unknown build must be the probe's, and a reported call throws whenever that build
-runs it: the reported shapes (direct, alias, namespace with parentheses and an optional call, the helper the
-render calls, the `!isServer` branch, after a server return, `@solidjs/signals` in both builds
-and in each `isServer` branch), the silent ones that do not throw (the named, aliased and
-namespace `isServer` guards, an early client return, a constant test, a function nothing runs)
-and the documented false negatives that do (a one-element spread, a `const` alias).
+runs it: the reported shapes (direct, alias, namespace with parentheses and an optional call,
+the `!isServer` branch, `@solidjs/signals` in both builds, a local component a native element
+or a `<template>` holds, a JSX value never mounted), the silent ones that do not throw (the
+named, aliased and namespace `isServer` guards, an early client return, a constant test, a
+function nothing runs; #253 and the review bank's S2, S3, S8 and S9 shapes: after a caught
+throw, IIFE or helper that throws, a break, an argument that throws; an arrow never called, an
+empty array's callback, `<Show when={false}>`; a function value replaced before the call; an own
+`forEach` or `call`) and the documented false negatives that do (a one-element spread, a
+`const` alias, the helper the render calls, after a server return, a one-element signal
+pattern, a called arrow, a one-element array's callback, `call`, `@solidjs/signals` in the
+server's branch).
 
-A report says the call throws **whenever it runs** in that build, as TypeScript's TS2554 does:
-code the build never reaches at run time (a function only a dead branch calls, a generator
-nobody iterates, a handler never fired) is reported like any other.
+A report says the call **runs**, and throws there (`executes`): code the build never reaches at
+run time (a function only a dead branch calls, a generator nobody iterates, a callback, a handler
+never fired) is not reported.
 
 The project host's premises are executed there too: `the_project_s_build_is_the_entry_tools_load`
 (20 platform and condition rows, each loaded by Node, by Bun when installed, and bundled by
@@ -209,6 +222,13 @@ browser: none throws, none is reported; the controls throw and are reported).
 - A callee the call graph does not prove: a `const` alias, an object member, `.call`, a computed
   member, a local re-export; a spread argument.
 - `createEffect()` with no argument (the plugin does not count it either).
+- Every call `executes` does not prove runs in the client build (research F1): in a function no
+  entry invokes (a callback, `createRoot`'s included; a direct call of a local function; an
+  exported function that is not component-shaped: whether it runs is an unseen caller's); after
+  anything not on its list of what completes (a one-element signal pattern `const [n] =
+  createSignal()`, a member read, a call of another module's function); a spread argument (the
+  array's iterator, a built-in the module may replace); a call only the server build runs
+  (`@solidjs/signals` under `isServer`).
 
 ## Cost
 

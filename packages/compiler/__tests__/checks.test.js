@@ -611,7 +611,9 @@ describe("solid/event-handlers", () => {
 
 describe("solid/no-single-arg-create-effect", () => {
   const rules = { "solid/no-single-arg-create-effect": "warn" };
-  const source = `import { createEffect } from "solid-js";\nexport function compute() { createEffect(() => 1); }\n`;
+  // A component: the call is proven to run (research F1, `executes`) wherever an importer
+  // renders it; a plain exported function's caller is unseen.
+  const source = `import { createEffect } from "solid-js";\nexport const App = () => { createEffect(() => 1); return <p />; };\n`;
   const codes = (diagnostics) => diagnostics.filter((d) => d.code === "solid/no-single-arg-create-effect").length;
   test("a DOM compile is the client build: reported where TypeScript does not check", () => {
     expect(codes(compiler.check(source, { filename: "a.jsx", rules, checkJs: false }))).toBe(1);
