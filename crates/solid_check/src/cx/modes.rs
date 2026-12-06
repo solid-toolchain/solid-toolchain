@@ -169,7 +169,9 @@ impl CheckCx<'_, '_> {
     /// the build's reach ([`CheckCx::reach`]), and an import proven initialized where it is one
     /// of Solid's own packages' and the host proves Solid's identity
     /// ([`CheckCx::solid_host`]), or the host proves it is `isServer` re-exported (Solid's
-    /// packages import nothing of the module). Always the same for a build: what it proves of a
+    /// packages import nothing of the module); an import foreign (ruling L,
+    /// `Oracle::foreign`) where the host proves Solid's identity and its specifier is none of
+    /// Solid's packages. Always the same for a build: what it proves of a
     /// module function is kept per build.
     pub fn completes_oracle<R>(&self, build: Build, run: impl FnOnce(&Oracle<'_>, Ask) -> R) -> R {
         let context = Context::default();
@@ -186,11 +188,22 @@ impl CheckCx<'_, '_> {
                 && (self.imports().from_solid(symbol)
                     || self.imported(symbol) == Some(Exported::IsServer))
         };
+        // Ruling L: an import of another module than Solid's is unseen code. Only where the host
+        // proves Solid's identity: otherwise any specifier may resolve to Solid's packages, whose
+        // own calls at the top of a module may throw (`useContext` with no owner, in development).
+        let foreign = |symbol: SymbolId| {
+            solid_proven
+                && self
+                    .imports()
+                    .get(symbol)
+                    .is_some_and(|import| !solid_semantic::is_solid_module(&import.source))
+        };
         let oracle = Oracle {
             scoping: &self.facts.scoping,
             context: &context,
             reach: &reach,
             ready: &ready,
+            foreign: &foreign,
             suspends: false,
             allow: None,
         };

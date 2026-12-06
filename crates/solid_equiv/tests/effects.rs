@@ -833,6 +833,7 @@ fn oracle(probe: &Probe) -> Option<Kind> {
         context: &Context::of(&module.program, &scoping),
         reach: &reach,
         ready: &ready,
+        foreign: &|_| false,
         suspends: probe.suspends,
         allow,
     };

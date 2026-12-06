@@ -12,7 +12,9 @@
 //! - **anchors** ([`ANCHORS`]): a destructuring pattern runs after the value it destructures
 //!   (a declarator's initializer, a parameter's default), a local component's getter props and
 //!   children run when it reads them, not before its tag's step, and a function is created where
-//!   its expression or declaration runs (`CheckCx::created`). Each probe has twins a token or
+//!   its expression or declaration runs (`CheckCx::created`), and (ruling L) an exported
+//!   component runs past the module's top-level steps that run only another module's code
+//!   (`foreign-stub.ts`), not past a visible local hazard. Each probe has twins a token or
 //!   two apart, and each marker's runtime is declared too: the six client runs (DOM, DOM
 //!   hydratable, and a real hydration of the SSR hydratable build's markup, in production and
 //!   development) and the four server runs (SSR, SSR hydratable). A key may be asked at a range
@@ -849,6 +851,46 @@ const ANCHORS: &[Anchored] = &[
         "function Kid(props) { S(a); return null; }\nexport function App() { const v = /*<a*/<Kid>{/*@static*/ t()}</Kid>/*>*/; return <div>{v}</div>; }",
         &[("a U U", "- -")],
     ),
+    // Ruling L: an importer rendering the export implies the module loaded, so the module's
+    // top-level steps that run only another module's code (`foreign-stub.ts`) do not stop the
+    // export; a visible local hazard does, and the module never loads (nothing renders).
+    (
+        "L an export beside a foreign route factory's call, called",
+        "import { createX } from \"@TESTS@/foreign-stub.ts\";\nexport function App() { S(a); return <p />; }\nexport const R = createX(\"/r\")({ component: App, loader: async () => { throw new Error(\"later\"); } });",
+        &[("a P P", "R R")],
+    ),
+    (
+        "L twin: null.x at the top level",
+        "import { createX } from \"@TESTS@/foreign-stub.ts\";\nexport function App() { S(a); return <p />; }\nexport const R = createX(\"/r\")({ component: App });\nconst n: any = null;\nn.x;",
+        &[("a U U", "- -")],
+    ),
+    (
+        "L an import's value read, its members and a conversion of a call",
+        "import { theme, rgb } from \"@TESTS@/foreign-stub.ts\";\nimport * as stub from \"@TESTS@/foreign-stub.ts\";\nconst gray = theme.colors.gray[600];\nconst css = `color: ${stub.rgb(rgb(gray))}`;\nconst factory = stub.createX;\nexport function App() { S(a); return <p title={css} />; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "L a chain of calls, a method of the result, new and patterns",
+        "import { createX, Thing, pair } from \"@TESTS@/foreign-stub.ts\";\nconst next = createX(\"/r\")({ k: [1] }).next(() => 1);\nconst thing = new Thing({ k: 1 });\nconst [first] = pair();\nconst { path, options } = createX()({});\nexport function App() { S(a); return <p />; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "L twin: an argument calling a local function that throws",
+        "import { createX } from \"@TESTS@/foreign-stub.ts\";\nexport function App() { S(a); return <p />; }\nexport const R = createX(\"/r\")({ component: App, value: t() });",
+        &[("a U U", "- -")],
+    ),
+    // The harness's bundler turns the module's `const` into a `var` (as Vite's and esbuild's
+    // builds may), so the read does not throw there: a missed answer, never a wrong one.
+    (
+        "L twin: an argument read in its temporal dead zone",
+        "import { createX } from \"@TESTS@/foreign-stub.ts\";\nexport function App() { S(a); return <p />; }\nexport const R = createX(\"/r\")({ component: App, value: late });\nconst late = 1;",
+        &[("a U U", "R R")],
+    ),
+    (
+        "L twin: Solid's own call is not foreign (useContext with no owner throws)",
+        "import { createContext, useContext } from \"solid-js\";\nconst Ctx = createContext();\nexport function App() { S(a); return <p />; }\nuseContext(Ctx);",
+        &[("a U U", "- -")],
+    ),
     (
         "created where an expression creates it",
         "const save = (S(b), /*{b*/async () => 1/*}*/);\nexport function App() { const f = (S(a), /*{a*/() => 1/*}*/); return <p />; }",
@@ -874,10 +916,12 @@ const ANCHORS: &[Anchored] = &[
 /// Runs [`ANCHORS`]: every declared answer and runtime holds, and every `P` ran in every run of
 /// its side.
 fn check_anchors() {
+    // `foreign-stub.ts` is beside this file.
+    let tests = concat!(env!("CARGO_MANIFEST_DIR"), "/tests");
     let prepared: Vec<(String, String, Vec<String>)> = ANCHORS
         .iter()
         .map(|(name, body, _)| {
-            let (source, keys) = source(&format!("{T}{body}"));
+            let (source, keys) = source(&format!("{T}{body}").replace("@TESTS@", tests));
             ((*name).to_owned(), source, keys)
         })
         .collect();

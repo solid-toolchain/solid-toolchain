@@ -172,6 +172,7 @@ impl Effects<'_, '_, '_> {
             context,
             reach: &reach,
             ready: &ready,
+            foreign: &|_| false,
             suspends: ask.suspends,
             allow,
         };

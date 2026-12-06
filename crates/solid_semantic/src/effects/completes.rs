@@ -253,6 +253,10 @@ struct Item {
     /// In a getter the compiler wraps a local component's prop or children in
     /// ([`Completion::getter`]).
     getter: bool,
+    /// The import whose value the step reads, calls, constructs, converts or destructures
+    /// ([`Items::root`]): the step runs only that module's code, or reads its binding (ruling L,
+    /// [`Oracle::first_abrupt_loaded`]). Module-level steps only.
+    root: Option<SymbolId>,
 }
 
 /// What a module function's proof found ([`Oracle::returns`]).
@@ -356,6 +360,8 @@ impl Completion {
             in_direct: false,
             scopes: vec![None],
             parameters: None,
+            roots: FxHashMap::default(),
+            destructures: None,
         };
         items.record.walked[FnId::MODULE.index()] = true;
         items.visit_program(program);
@@ -516,7 +522,7 @@ impl Oracle<'_> {
         via: Option<Via<'_>>,
         ask: Ask,
     ) -> Option<Runs> {
-        self.first_among(completion, function, via, ask, false)
+        self.first_among(completion, function, via, ask, false, false)
     }
 
     /// [`Oracle::first_abrupt`] among the steps outside the getters of local components' props
@@ -531,7 +537,28 @@ impl Oracle<'_> {
         via: Option<Via<'_>>,
         ask: Ask,
     ) -> Option<Runs> {
-        self.first_among(completion, function, via, ask, true)
+        self.first_among(completion, function, via, ask, true, false)
+    }
+
+    /// [`Oracle::first_abrupt`] once the module has loaded (ruling L): the first step, among
+    /// those not rooted in a foreign import ([`Oracle::foreign`]), that may complete abruptly.
+    /// A step rooted in one reads that import, or reads a member of, calls, constructs, tags a
+    /// template with, converts or destructures a value of that module's ([`Items::root`]): what
+    /// it runs is the other module's code, which behaves normally (ruling I), and its binding is
+    /// initialized wherever the importer's evaluation reaches this module (an import cycle is the
+    /// premise's gap). Everything this module evaluates for such a step (an argument, a local
+    /// callee's own steps, a computed key) is a step of its own, judged as ever: a visible throw,
+    /// a local helper that throws, a temporal dead zone, a global a build lacks still stop it.
+    /// For an importer rendering the module's export: the module completed, by the premise, where
+    /// nothing visible stops it.
+    pub fn first_abrupt_loaded(
+        &self,
+        completion: &Completion,
+        function: FnId,
+        via: Option<Via<'_>>,
+        ask: Ask,
+    ) -> Option<Runs> {
+        self.first_among(completion, function, via, ask, false, true)
     }
 
     /// Whether a getter's `item` runs while the tag builds its props in `ask`'s build: outside
@@ -564,6 +591,7 @@ impl Oracle<'_> {
         via: Option<Via<'_>>,
         ask: Ask,
         eager: bool,
+        loaded: bool,
     ) -> Option<Runs> {
         if !completion.walked[function.index()] {
             return Some(Runs {
@@ -577,6 +605,7 @@ impl Oracle<'_> {
             .find(|item| {
                 solid_kernel::work::tick();
                 !(eager && item.getter && !Self::hoisted(item, ask))
+                    && !(loaded && item.root.is_some_and(|root| (self.foreign)(root)))
                     && self
                         .abrupt(completion, function, item, via, ask, &mut proving)
                         .unwrap_or(true)
@@ -917,6 +946,11 @@ struct Items<'w> {
     /// The walk is in the parameters of the function of this scope (its body's declarations
     /// are not visible to them, or not initialized yet).
     parameters: Option<ScopeId>,
+    /// [`Items::root`]'s answers, by node: a chain is followed once.
+    roots: FxHashMap<NodeId, Option<SymbolId>>,
+    /// The pattern about to be walked that a module-level declarator binds whose initializer's
+    /// value is an import's ([`Items::root`]), and that import.
+    destructures: Option<(NodeId, SymbolId)>,
 }
 
 /// The globals a read of cannot throw in the browser: not `window` or `document`, which a Web
@@ -949,7 +983,19 @@ impl Items<'_> {
                 span,
                 hazard,
                 getter: false,
+                root: None,
             });
+        }
+    }
+
+    /// [`Items::push`], the step's value coming from the import `root`, if any.
+    fn push_rooted(&mut self, span: Span, hazard: Hazard, root: Option<SymbolId>) {
+        self.push(span, hazard);
+        if root.is_some()
+            && let Some(Some(function)) = self.stack.last()
+            && let Some(item) = self.record.items[function.index()].last_mut()
+        {
+            item.root = root;
         }
     }
 
@@ -1000,6 +1046,74 @@ impl Items<'_> {
             .symbol_id()
     }
 
+    /// The import whose value `expression` is (ruling L): an import read (a value import, not
+    /// ambient), a static member or a member under a string or number literal of such a value
+    /// (the getter it may run is that module's, and a literal key converts nothing), and a call,
+    /// `new` or tagged template whose callee or tag is one (a call of Solid's primitives aside:
+    /// the list has its own entries for them). Asked in the module's own code only, where
+    /// [`Oracle::first_abrupt_loaded`] reads it; `None` everywhere else. Memoized by node, so a
+    /// chain of members and calls is followed once, whichever of its nodes asks first.
+    fn root(&mut self, expression: &Expression<'_>) -> Option<SymbolId> {
+        if self.stack.last() != Some(&Some(FnId::MODULE)) {
+            return None;
+        }
+        let mut chain: Vec<NodeId> = Vec::new();
+        let mut current = expression.get_inner_expression();
+        let literal_key = |key: &Expression<'_>| {
+            matches!(
+                key.get_inner_expression(),
+                Expression::StringLiteral(_) | Expression::NumericLiteral(_)
+            )
+        };
+        let found = loop {
+            solid_kernel::work::tick();
+            if let Some(&known) = self.roots.get(&current.node_id()) {
+                break known;
+            }
+            chain.push(current.node_id());
+            let next = match current {
+                Expression::Identifier(identifier) => {
+                    break self.symbol(identifier).filter(|&symbol| {
+                        self.imports.get(symbol).is_some()
+                            && !self.scoping.symbol_flags(symbol).is_ambient()
+                    });
+                }
+                Expression::StaticMemberExpression(member) => &member.object,
+                Expression::ComputedMemberExpression(member) if literal_key(&member.expression) => {
+                    &member.object
+                }
+                Expression::CallExpression(call)
+                    if self.calls.primitive(call.node_id()).is_none() =>
+                {
+                    &call.callee
+                }
+                Expression::NewExpression(new) => &new.callee,
+                Expression::TaggedTemplateExpression(tagged) => &tagged.tag,
+                Expression::ChainExpression(chain) => match &chain.expression {
+                    ChainElement::CallExpression(call)
+                        if self.calls.primitive(call.node_id()).is_none() =>
+                    {
+                        &call.callee
+                    }
+                    ChainElement::StaticMemberExpression(member) => &member.object,
+                    ChainElement::ComputedMemberExpression(member)
+                        if literal_key(&member.expression) =>
+                    {
+                        &member.object
+                    }
+                    ChainElement::TSNonNullExpression(inner) => &inner.expression,
+                    _ => break None,
+                },
+                _ => break None,
+            };
+            current = next.get_inner_expression();
+        };
+        for node in chain {
+            self.roots.insert(node, found);
+        }
+        found
+    }
+
     /// A read of `identifier`.
     fn read(&mut self, identifier: &IdentifierReference<'_>) {
         let span = identifier.span;
@@ -1027,7 +1141,8 @@ impl Items<'_> {
         if flags.is_ambient() {
             self.always(span, Kind::Uninitialized);
         } else if flags.is_import() {
-            self.push(span, Hazard::Import(symbol));
+            let root = self.imports.get(symbol).is_some().then_some(symbol);
+            self.push_rooted(span, Hazard::Import(symbol), root);
         } else if flags.intersects(
             SymbolFlags::BlockScopedVariable | SymbolFlags::ConstVariable | SymbolFlags::Class,
         ) {
@@ -1054,7 +1169,7 @@ impl Items<'_> {
                         .get(symbol)
                         .is_some_and(|import| import.is_namespace()) =>
                 {
-                    self.push(member.span, Hazard::Import(symbol));
+                    self.push_rooted(member.span, Hazard::Import(symbol), Some(symbol));
                     true
                 }
                 _ => false,
@@ -1082,7 +1197,10 @@ impl Items<'_> {
                 let symbol = self.symbol(object).expect("resolved above");
                 self.push(member.span, Hazard::Read(Read::Member(symbol)));
             }
-            _ => self.always(member.span, Kind::Getter),
+            _ => {
+                let root = self.root(&member.object);
+                self.push_rooted(member.span, Hazard::Always(Kind::Getter), root);
+            }
         }
     }
 
@@ -1167,9 +1285,14 @@ impl Items<'_> {
             }
             _ => None,
         };
+        // A call of an import's value, the import (ruling L).
+        let root = match callee {
+            Callee::Function(None) => self.root(&call.callee),
+            _ => None,
+        };
         match read {
-            Some(read) => self.push(call.span, Hazard::Read(read)),
-            None => self.push(call.span, Hazard::Call(callee)),
+            Some(read) => self.push_rooted(call.span, Hazard::Read(read), root),
+            None => self.push_rooted(call.span, Hazard::Call(callee), root),
         }
         for argument in &call.arguments {
             if let Some(expression) = argument.as_expression()
@@ -1282,6 +1405,18 @@ impl Items<'_> {
                 JSXChild::Spread(spread) => self.always(spread.span, Kind::Jsx),
                 JSXChild::Text(_) | JSXChild::Element(_) | JSXChild::Fragment(_) => {}
             }
+        }
+    }
+
+    /// The import whose value the pattern at `node` destructures, when it is
+    /// [`Items::destructures`]' (a nested pattern reads a member of it: not followed).
+    fn destructured(&mut self, node: NodeId) -> Option<SymbolId> {
+        match self.destructures {
+            Some((pattern, root)) if pattern == node => {
+                self.destructures = None;
+                Some(root)
+            }
+            _ => None,
         }
     }
 
@@ -1430,6 +1565,7 @@ impl Items<'_> {
                 span: getter,
                 hazard: Hazard::Hoisted(symbol),
                 getter: false,
+                root: None,
             });
         }
     }
@@ -1537,6 +1673,13 @@ impl Items<'_> {
         }
     }
 
+    /// The getter step of the computed member `expression` (at `span`): an import's value's
+    /// under a literal key ([`Items::root`]).
+    fn computed(&mut self, span: Span, expression: &Expression<'_>) {
+        let root = self.root(expression);
+        self.push_rooted(span, Hazard::Always(Kind::Getter), root);
+    }
+
     /// Classifies `expression` itself (its operands are classified on their own).
     fn expression(&mut self, expression: &Expression<'_>) {
         match expression {
@@ -1575,7 +1718,12 @@ impl Items<'_> {
                             | Expression::NullLiteral(_)
                             | Expression::BigIntLiteral(_)
                     ) {
-                        self.always(substitution.span(), Kind::Conversion);
+                        let root = self.root(substitution);
+                        self.push_rooted(
+                            substitution.span(),
+                            Hazard::Always(Kind::Conversion),
+                            root,
+                        );
                     }
                 }
             }
@@ -1603,22 +1751,27 @@ impl Items<'_> {
                 ChainElement::CallExpression(call) => self.call(call),
                 ChainElement::StaticMemberExpression(member) => self.member(member),
                 ChainElement::TSNonNullExpression(_) => {}
+                ChainElement::ComputedMemberExpression(member) => {
+                    self.computed(member.span, expression);
+                }
                 other => self.always(other.span(), Kind::Getter),
             },
             // Classified where every element is visited (a child element is not an expression).
             Expression::JSXElement(_) => {}
-            Expression::NewExpression(new) => self.always(new.span, Kind::New),
+            Expression::NewExpression(new) => {
+                let root = self.root(&new.callee);
+                self.push_rooted(new.span, Hazard::Always(Kind::New), root);
+            }
             Expression::TaggedTemplateExpression(tagged) => {
-                self.always(tagged.span, Kind::TaggedTemplate);
+                let root = self.root(&tagged.tag);
+                self.push_rooted(tagged.span, Hazard::Always(Kind::TaggedTemplate), root);
             }
             Expression::AwaitExpression(expression) => self.always(expression.span, Kind::Thenable),
             Expression::YieldExpression(expression) => self.always(expression.span, Kind::Suspends),
             Expression::ImportExpression(expression) => self.always(expression.span, Kind::Import),
             Expression::ClassExpression(class) => self.always(class.span, Kind::Class),
             Expression::UpdateExpression(update) => self.always(update.span, Kind::Write),
-            Expression::ComputedMemberExpression(member) => {
-                self.always(member.span, Kind::Getter);
-            }
+            Expression::ComputedMemberExpression(member) => self.computed(member.span, expression),
             other => self.always(other.span(), Kind::Unlisted),
         }
     }
@@ -1780,9 +1933,15 @@ impl<'a> Visit<'a> for Items<'_> {
         if declarator.init.is_some() {
             self.anchor = anchored(&declarator.id, declarator.span.end);
         }
+        // A module-level pattern destructuring an import's value (ruling L).
+        self.destructures = match (self.anchor, &declarator.init) {
+            (Some((pattern, _)), Some(init)) => self.root(init).map(|root| (pattern, root)),
+            _ => None,
+        };
         walk::walk_variable_declarator(self, declarator);
         self.anchor = outer;
         self.tuple = None;
+        self.destructures = None;
     }
 
     fn visit_formal_parameter(&mut self, parameter: &FormalParameter<'a>) {
@@ -1802,9 +1961,13 @@ impl<'a> Visit<'a> for Items<'_> {
                     .calls
                     .primitive(call)
                     .is_some_and(|call| call.proven && call.setter.is_some());
-                self.push(span, Hazard::Tuple(proven));
+                let root = self.destructured(pattern.node_id());
+                self.push_rooted(span, Hazard::Tuple(proven), root);
             }
-            _ => self.always(span, Kind::Iterator),
+            _ => {
+                let root = self.destructured(pattern.node_id());
+                self.push_rooted(span, Hazard::Always(Kind::Iterator), root);
+            }
         }
         walk::walk_array_pattern(self, pattern);
     }
@@ -1812,7 +1975,8 @@ impl<'a> Visit<'a> for Items<'_> {
     fn visit_object_pattern(&mut self, pattern: &ObjectPattern<'a>) {
         self.record.reordered.push(pattern.span);
         let span = self.step(pattern.node_id(), pattern.span);
-        self.always(span, Kind::Getter);
+        let root = self.destructured(pattern.node_id());
+        self.push_rooted(span, Hazard::Always(Kind::Getter), root);
         walk::walk_object_pattern(self, pattern);
     }
 

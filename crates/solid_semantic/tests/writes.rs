@@ -96,6 +96,7 @@ fn questions<T>(
         context: &context,
         reach: &reach,
         ready: &ready,
+        foreign: &|_| false,
         suspends: false,
         allow: None,
     };
