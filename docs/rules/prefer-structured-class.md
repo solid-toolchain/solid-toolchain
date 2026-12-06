@@ -43,6 +43,7 @@ answer is a fact. The rule reports only what the facts prove; an `Unknown` is si
 | It writes this value | render facts: attribute `i`'s one write targets `class` with `WriteValue::Dynamic { source: this expression, reactive: true, marked: false }`. |
 | In an effect | render facts: the write's path is `WritePath::Dom { effect: true }`, or `WritePath::Unknown { effect: Some(true) }` when only the effect wrapper is known. The host says whether `effectWrapper` is on (`RenderConfig::effect_wrapper`: a compile's own option; a project's `render.effectWrapper`, `true` when left out). Off or unknown: silent. |
 | The output runs on a client | host: `RenderConfig::generate` is not `ssr` (a compile for the server runs nothing again). |
+| The element is created | executes (research F1, #264): the rule declares `Needs::executes(Build::Client)` and reports through `CheckCx::report_ran_at` at the element's tag: `CheckCx::executes(tag, Client) == Exec::Proven`. The value itself sits in a native element's attribute, which the renderer applies in an effect created with the element (`Completion::deferred`: `executes` proves nothing there), so the filter asks about the tag. A throw in another of the element's inserts or attributes, which the compiler runs first or in the same effect, still stops the value: not judged (#277). |
 | It re-runs | evaluation (FACTS2 E): `CheckCx::reruns(expression) == Reruns::Yes(evidence)`: a proven accessor's, memo's or store's read that runs whenever the expression does, of a source the module shows can change (`Calls::changes`: a signal or store whose setter is used, a memo whose function reads one whenever it runs). |
 | Each piece's printed texts | constants (FACTS2 P): `Values::leaves(piece)`. Every leaf's value is known (`Known`/`OneOf`), except a leaf whose `Admits` both forms print as nothing: a join's nullish leaf, a filtered join's falsy leaf. |
 | An outcome prints the same tokens as an array's item | printed text (FACTS2 P): `print::class_item(value)`: the string's token sequence, the same as `[value]` prints in `Mode::Dom` and `Mode::Ssr`, every token clean, not quirky (`undefined`, or a name a plain object inherits: `print::INHERITED`), not an array index, not repeated. |
@@ -182,6 +183,13 @@ above.
   `class`.
 - A join with a spread item, an object item, or a receiver that is not an array literal.
 - A piece whose text is longer than 1 KiB (the cost bound below).
+- An element `executes` does not prove the client build creates (research F1, #264): in a
+  function no entry reaches (a direct call, a callback such as `<For>`'s or `forEach`'s, an
+  `async` function), under a component's children (`<Show when={true}>`), in a component whose
+  tag passes a prop `executes` does not prove completes (`<C v={on()} />`: it judges the
+  props before the component runs), after a step it does not prove completes (a sibling's
+  dynamic attribute or child, a loop, a call, a member read, an operator), or in a module
+  whose top level it does not prove completes.
 - A value whose classes never change, or with no list.
 
 Not seen by any fact: code that writes the element's classes from outside the render (an event

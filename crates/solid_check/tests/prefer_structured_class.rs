@@ -761,7 +761,9 @@ fn many_elements_cost_linear_time() {
                 )
             ))
         },
-        |source| assert_eq!(reports(source), reports_expected(source)),
+        // The first only (research F1, #264): each later element's creation follows a
+        // sibling's dynamic `class`, which `executes` does not prove completes (a recall loss).
+        |source| assert_eq!(reports(source), 1),
     );
     support::scaling::assert_linear(
         "one-element components",
@@ -893,4 +895,135 @@ fn a_long_piece_is_declined_before_it_is_read() {
         },
         |source| assert_eq!(reports(source), 0),
     );
+}
+
+/// Issue #264 (the bank audit, S1): the class value under `if (false)`. The rule filters on
+/// `executes` (research F1) at the element's tag: silent where the client build is not proven to
+/// create the element. Its twin, under `if (true)`, still reports.
+#[test]
+fn an_element_never_created_is_silent() {
+    let module = |test: &str| {
+        format!(
+            "// @ts-nocheck\nimport {{ createSignal }} from \"solid-js\";\nconst [on, setOn] = createSignal(true);\nexport const App = () => {{\n  let v = \"none\";\n  if ({test}) v = <div class={{`a ${{on() ? \"b\" : \"c\"}}`}} />;\n  return <main>{{v}}<button onClick={{() => setOn(!on())}}>t</button></main>;\n}};\n"
+        )
+    };
+    assert!(check(RULE, &module("false")).is_empty());
+    assert_eq!(check(RULE, &module("true")).len(), 1);
+    // The rule's own logic reports both: the silence is the filter's.
+    assert_eq!(
+        solid_check::unfiltered(|| check(RULE, &module("false"))).len(),
+        1
+    );
+}
+
+/// Research F1, section S: each row silent, beside a control the rule reports (the same element
+/// where it is created), so the silence is the row's. The runtime's verdicts for the bank's
+/// shapes: `solid_equiv`'s `review_bank` audit.
+#[test]
+fn section_s_rows_are_silent() {
+    const CLASS: &str = r#"<div class={`btn ${active() ? "on" : ""}`} />"#;
+    let head = "import { Show } from \"solid-js\";\nimport { isServer } from \"@solidjs/web\";\nfunction fail() { throw new Error(\"x\"); }\nfunction pass() { return 1; }\n";
+    let component = |body: &str| {
+        module(&format!(
+            "{head}export const El = () => {{ let v; {} return <main>{{v}}</main>; }};",
+            body.replace("@EL@", CLASS)
+        ))
+    };
+    for (row, silent, live) in [
+        (
+            "S1 if (false)",
+            "if (false) v = @EL@;",
+            "if (true) v = @EL@;",
+        ),
+        (
+            "S1 after a return",
+            "return <main />; v = @EL@;",
+            "v = @EL@; return <main>{v}</main>;",
+        ),
+        (
+            "S1 a dead else if",
+            "if (true) {} else if (active()) v = @EL@;",
+            "if (false) {} else v = @EL@;",
+        ),
+        // The control without the loop: a loop before the element is not proven to end, even
+        // `while (false) {}` (a recall loss).
+        (
+            "S1 after while (true) {}",
+            "while (true) {} v = @EL@;",
+            "v = @EL@;",
+        ),
+        (
+            "S1 an isServer branch",
+            "if (isServer) v = @EL@;",
+            "if (!isServer) v = @EL@;",
+        ),
+        (
+            "S2 a throwing helper",
+            "fail(); v = @EL@;",
+            "pass(); v = @EL@;",
+        ),
+        (
+            "S2 a throwing IIFE",
+            "try { (() => { throw 0; })(); v = @EL@; } catch {}",
+            "try { (() => 0)(); v = @EL@; } catch {}",
+        ),
+        (
+            "S2 null.x",
+            "try { null.x; v = @EL@; } catch {}",
+            "try { null; v = @EL@; } catch {}",
+        ),
+        (
+            "S2 a temporal dead zone",
+            "try { late; v = @EL@; } catch {} const late = 1;",
+            "const late = 1; try { late; v = @EL@; } catch {}",
+        ),
+        (
+            "S3 a function never called",
+            "function never() { return @EL@; }",
+            "v = @EL@;",
+        ),
+        (
+            "S3 a generator",
+            "function* rows() { yield @EL@; } rows();",
+            "v = @EL@;",
+        ),
+        (
+            "S3 forEach on []",
+            "[].forEach(() => { v = @EL@; });",
+            "v = @EL@;",
+        ),
+        (
+            "S3 under <Show when={false}>",
+            "v = <Show when={false}>@EL@</Show>;",
+            "v = <section>@EL@</section>;",
+        ),
+        (
+            "S3 a wrapper that drops its children",
+            "const Wrap = () => <i />; v = <Wrap>@EL@</Wrap>;",
+            "v = <section>@EL@</section>;",
+        ),
+        (
+            "S8 a let callback never called",
+            "let render = () => @EL@;",
+            "v = @EL@;",
+        ),
+    ] {
+        assert!(check(RULE, &component(silent)).is_empty(), "{row}");
+        assert_eq!(check(RULE, &component(live)).len(), 1, "{row}: control");
+    }
+    // S2, an `await` that never settles: an `async` function is no component `executes`
+    // follows. S3, a local component never rendered.
+    for (row, rest) in [
+        (
+            "S2 an await that never settles",
+            "export const El = async () => { await new Promise(() => {}); return @EL@; };",
+        ),
+        (
+            "S3 a local component never rendered",
+            "const Row = () => @EL@;\nexport const El = () => <main />;",
+        ),
+    ] {
+        let source = module(&format!("{head}{}", rest.replace("@EL@", CLASS)));
+        assert!(check(RULE, &source).is_empty(), "{row}");
+    }
 }
