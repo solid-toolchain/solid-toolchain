@@ -1087,3 +1087,36 @@ fn what_may_complete_abruptly_before_the_write_hides_it() {
         ["setD(1)"]
     );
 }
+
+/// Review of #F1 (B1): a step that runs before a later operand stops it, wherever the
+/// expression holding both ends: a template substitution's conversion, a computed key's, a
+/// compound assignment's read of its target, a destructuring pattern's value (written after
+/// the pattern, evaluated first). These seven writes never run; main reported each.
+#[test]
+fn a_step_before_a_later_operand_stops_it() {
+    for body in [
+        "function App() { const [d, setD] = createSignal(0); createMemo(() => { `${{ toString() { throw new Error(\"x\"); } }}${setD(1)}`; return 1; }); return <div>{d()}</div>; }\nconst root = <App />;",
+        "function App() { const [d, setD] = createSignal(0); const s = `${{ toString() { throw new Error(\"x\"); } }}${setD(1)}`; return <div>{d()}</div>; }\nconst root = <App />;",
+        "function App() { const [d, setD] = createSignal(0); `${{ toString() { throw new Error(\"x\"); } }}${setD(1)}`; return <div>{d()}</div>; }\nconst root = <App />;",
+        "function App() { const [d, setD] = createSignal(0); createMemo(() => { ({ [{ toString() { throw 0; } }]: setD(1) }); return 1; }); return <div>{d()}</div>; }\nconst root = <App />;",
+        "const o = { get b() { throw 0; } };\nfunction App() { const [d, setD] = createSignal(0); createMemo(() => { o.b += setD(1); return 1; }); return <div>{d()}</div>; }\nconst root = <App />;",
+        "function App() { const [d, setD] = createSignal(0); createMemo(() => { x += setD(1); let x = 1; return 1; }); return <div>{d()}</div>; }\nconst root = <App />;",
+        "const t = () => { throw 0; };\nfunction App() { const [d, setD] = createSignal(0); createMemo(() => { const { [setD(1)]: y } = t(); return 1; }); return <div>{d()}</div>; }\nconst root = <App />;",
+    ] {
+        none(body);
+    }
+    // A primitive literal's conversion runs nothing; a plain assignment writes after its
+    // right-hand side.
+    assert_eq!(
+        found(
+            "function App() { const [d, setD] = createSignal(0); createMemo(() => { `${1}${\"a\"}${setD(1)}`; return 1; }); return <div>{d()}</div>; }\nconst root = <App />;"
+        ),
+        ["setD(1)"]
+    );
+    assert_eq!(
+        found(
+            "function App() { const [d, setD] = createSignal(0); createMemo(() => { let x; x = setD(2); return 1; }); return <div>{d()}</div>; }\nconst root = <App />;"
+        ),
+        ["setD(2)"]
+    );
+}

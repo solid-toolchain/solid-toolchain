@@ -13,13 +13,26 @@
 //! Above the depth gate ([`CheckCx::depth`]) every answer is `Unknown(TooDeep)`. A function
 //! whose every way to run is a site of the module that never runs in a build never runs there
 //! either ([`CheckCx::called`]: the call graph is built only where a mode answer is `Never`).
+//!
+//! Executes (research F1, `solid_semantic::executes`): [`CheckCx::executes`] — the node at a
+//! span runs at least once in a build: reach (above), completion of what its function evaluates
+//! before it ([`CheckCx::completion`], `solid_semantic::effects::Oracle::completes`), and
+//! invocation of its function from an entry (the module, an exported component under the
+//! lifetime premise, a local component's render site that runs, a compute function written in
+//! place to a proven memo or effect that runs). Built lazily per build, on first ask; the
+//! completion record once per module, for it and for `no-write-in-pure-computation`.
 
 use std::cell::OnceCell;
 
+use oxc_syntax::symbol::SymbolId;
 use solid_kernel::Span;
 use solid_semantic::called::Called;
-use solid_semantic::host::Known;
+use solid_semantic::components::ComponentShapes;
+use solid_semantic::effects::{Ask, Builds, Completion, Context, Oracle};
+use solid_semantic::executes::{Exec, Executes, Why};
+use solid_semantic::host::{Build, Known};
 use solid_semantic::modes::{MetaEnv, Modes, Reach};
+use solid_semantic::values::Exported;
 
 use crate::CheckCx;
 
@@ -28,6 +41,10 @@ pub(crate) struct Cells {
     modes: OnceCell<Modes>,
     /// The functions proven never run, per build; `None` where nothing can be.
     called: OnceCell<Option<Called>>,
+    /// The record `completes` reads (`None`: the call graph is opaque).
+    completion: OnceCell<Option<Completion>>,
+    /// The functions each build invokes (client, server).
+    executes: [OnceCell<Executes>; 2],
 }
 
 impl CheckCx<'_, '_> {
@@ -96,5 +113,97 @@ impl CheckCx<'_, '_> {
             Some(called) => called.reach(self.modes(), self.calls(), span.start, reach),
             None => reach,
         }
+    }
+
+    /// The record `Oracle::completes` reads (`solid_semantic::effects::Completion`), built on
+    /// first use; `None` where the call graph is opaque (`eval`, `with`, a classic script, a
+    /// module past the depth gate).
+    pub fn completion(&self) -> Option<&Completion> {
+        self.shared
+            .modes
+            .completion
+            .get_or_init(|| {
+                let calls = self.calls();
+                (!calls.opaque()).then(|| {
+                    Completion::of(
+                        &self.module.program,
+                        &self.facts.scoping,
+                        calls,
+                        self.imports(),
+                        self.meta_env().ssr,
+                    )
+                })
+            })
+            .as_ref()
+    }
+
+    /// The oracle `completes` is asked through in `build`, handed to `run` with its question:
+    /// the build's reach ([`CheckCx::reach`]), and an import proven initialized where it is one
+    /// of Solid's own packages' and the host proves Solid's identity
+    /// ([`CheckCx::solid_host`]), or the host proves it is `isServer` re-exported (Solid's
+    /// packages import nothing of the module). Always the same for a build: what it proves of a
+    /// module function is kept per build.
+    pub fn completes_oracle<R>(&self, build: Build, run: impl FnOnce(&Oracle<'_>, Ask) -> R) -> R {
+        let context = Context::default();
+        let reach = |span| {
+            let reach = self.reach(span);
+            match build {
+                Build::Client => reach.client,
+                Build::Server => reach.server,
+            }
+        };
+        let solid_proven = self.solid_host().unproven.is_none();
+        let ready = |symbol: SymbolId| {
+            solid_proven
+                && (self.imports().from_solid(symbol)
+                    || self.imported(symbol) == Some(Exported::IsServer))
+        };
+        let oracle = Oracle {
+            scoping: &self.facts.scoping,
+            context: &context,
+            reach: &reach,
+            ready: &ready,
+            suspends: false,
+            allow: None,
+        };
+        let ask = Ask {
+            builds: match build {
+                Build::Client => Builds::Client,
+                Build::Server => Builds::Server,
+            },
+            suspends: false,
+        };
+        run(&oracle, ask)
+    }
+
+    /// Whether the node at `span` runs at least once in `build` (`solid_semantic::executes`,
+    /// module documentation): `Exec::Proven`, or `Exec::Unknown` with the first premise that
+    /// fails. The invoked functions are found once per build, on first ask.
+    pub fn executes(&self, span: Span, build: Build) -> Exec {
+        let Some(completion) = self.completion() else {
+            return Exec::Unknown(Why::Opaque);
+        };
+        // The operand itself, not the parentheses around it, which no node of the facts holds.
+        let Some(span) = solid_semantic::executes::unwrapped(self.source(), span) else {
+            return Exec::Unknown(Why::Parenthesized);
+        };
+        let calls = self.calls();
+        let cell = &self.shared.modes.executes[match build {
+            Build::Client => 0,
+            Build::Server => 1,
+        }];
+        self.completes_oracle(build, |oracle, ask| {
+            let executes = cell.get_or_init(|| {
+                // The component shapes, only where an exported function may be one.
+                let shapes = std::cell::OnceCell::new();
+                let component = |node| {
+                    shapes
+                        .get_or_init(|| ComponentShapes::find_used(&self.module.program, calls))
+                        .contains(node)
+                };
+                Executes::find(calls, completion, oracle, ask, &component)
+            });
+            executes.of(calls, completion, oracle, span)
+        })
     }
 }

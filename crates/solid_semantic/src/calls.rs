@@ -1868,6 +1868,12 @@ impl Calls {
         self.bindings.get(&self.canonical(symbol)).copied()
     }
 
+    /// Whether some plain binding holds `id` (the module documentation's *Plain bindings*:
+    /// one declaration, no write reference). Linear in the module's plain bindings.
+    pub fn plainly_bound(&self, id: FnId) -> bool {
+        self.bindings.values().any(|&function| function == id)
+    }
+
     /// The binding `symbol` aliases, through every plain `const g = f`; itself otherwise.
     /// Constant time.
     pub fn canonical(&self, symbol: SymbolId) -> SymbolId {
