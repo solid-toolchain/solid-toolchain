@@ -337,16 +337,16 @@ const PROBES: &[Probe] = &[
         true,
         true,
     ),
-    // Silent since research F1 (#267): `merge(…)` before the write is a call the shared
-    // completion list does not prove returns, so the write is not proven to run. A recall loss:
-    // it leaks.
+    // Silent from research F1 (#267) until M14-P2: `merge(…)` of an object literal and the
+    // props a render hands the component now completes, so the write is proven to run, and it
+    // leaks: reported again.
     (
         "a constant prop through a merged default",
         SIGNAL,
         "const p = merge({ v: \"default\" }, props); setA(p.v);",
         "export function App(props) { return <div><Reader /><Child v=\"seen\" /></div>; }",
         true,
-        false,
+        true,
     ),
     (
         "a value isServer chooses (not folded)",

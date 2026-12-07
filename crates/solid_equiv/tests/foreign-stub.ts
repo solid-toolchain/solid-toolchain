@@ -10,3 +10,8 @@ export class Thing {
 }
 export const pair = () => [1, 2];
 export const run = (f: () => void) => f();
+// M14-P2 (`tests/executes.rs`' `VIEWS`): unseen code that gives an object a prototype whose
+// `has` trap throws (`merge`'s `$PROXY in source`), such a prototype, and a `merge` not Solid's.
+export const trap = new Proxy({}, { has() { throw new Error("has"); } });
+export const poison = (o: object) => { Object.setPrototypeOf(o, trap); };
+export const merge = (..._sources: unknown[]) => { throw new Error("not Solid's merge"); };
