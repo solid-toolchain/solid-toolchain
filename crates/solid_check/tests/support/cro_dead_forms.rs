@@ -262,6 +262,139 @@ pub const DEAD_FORMS: &[([&str; 5], [&str; 5])] = &[
             "",
         ],
     ),
+    // #326: code after an `if` whose test is proven to take a branch that always leaves the
+    // component (`Evidence::branch` in `always_abrupt`): no setter, `!` of one, a setter only
+    // where nothing runs it, every value truthy (`Calls::range`), the `else`, in a labelled
+    // block and a `case` (the list cut); twins: the literal flipped, a path that falls
+    // through, a `catch` that completes, a later `case`.
+    (
+        [
+            "",
+            "const [a] = createSignal(true);\n  if (a()) return <s>x</s>;",
+            "",
+            "TAG",
+            "",
+        ],
+        [
+            "",
+            "const [a] = createSignal(false);\n  if (a()) return <s>x</s>;",
+            "",
+            "TAG",
+            "",
+        ],
+    ),
+    (
+        [
+            "const [a] = createSignal(false);",
+            "if (!a()) { return <s>x</s>; }",
+            "",
+            "TAG",
+            "",
+        ],
+        [
+            "const [a] = createSignal(true);",
+            "if (!a()) { return <s>x</s>; }",
+            "",
+            "TAG",
+            "",
+        ],
+    ),
+    (
+        [
+            "const [a, setA] = createSignal(true);\nfunction never() { setA(false); }",
+            "if (a()) { if (Math.random() < 2) return <s>x</s>; else throw new Error(\"x\"); }",
+            "",
+            "TAG",
+            "",
+        ],
+        [
+            "const [a, setA] = createSignal(true);\nfunction never() { setA(false); }",
+            "if (a()) { if (Math.random() > 2) return <s>x</s>; }",
+            "",
+            "TAG",
+            "",
+        ],
+    ),
+    (
+        [
+            "const [a, setA] = createSignal(1);\nsetTimeout(() => setA(2));",
+            "if (a()) { try { return <s>x</s>; } finally { void 0; } }",
+            "",
+            "TAG",
+            "",
+        ],
+        [
+            "const [a, setA] = createSignal(0);\nsetTimeout(() => setA(\"\"));",
+            "if (a()) { try { return <s>x</s>; } finally { void 0; } }",
+            "",
+            "TAG",
+            "",
+        ],
+    ),
+    (
+        [
+            "",
+            "const [a] = createSignal(false);\n  if (a()) { void 0; } else { return <s>x</s>; }",
+            "",
+            "TAG",
+            "",
+        ],
+        [
+            "",
+            "const [a] = createSignal(true);\n  if (a()) { void 0; } else { return <s>x</s>; }",
+            "",
+            "TAG",
+            "",
+        ],
+    ),
+    (
+        [
+            "",
+            "const [a] = createSignal(true);\n  if (a()) { try { return <s>x</s>; } catch { return <u>y</u>; } }",
+            "",
+            "TAG",
+            "",
+        ],
+        [
+            "",
+            "const [a] = createSignal(true);\n  if (a()) { try { void 0; } catch { return <u>y</u>; } }",
+            "",
+            "TAG",
+            "",
+        ],
+    ),
+    (
+        [
+            "",
+            "const [a] = createSignal(true);\n  l: { if (a()) return <s>x</s>; EARLY }",
+            "",
+            "TAG",
+            "",
+        ],
+        [
+            "",
+            "const [a] = createSignal(false);\n  l: { if (a()) return <s>x</s>; EARLY }",
+            "",
+            "TAG",
+            "",
+        ],
+    ),
+    (
+        [
+            "",
+            "const [a] = createSignal(true);\n  switch (1) { case 1: if (a()) return <s>x</s>; EARLY }",
+            "",
+            "TAG",
+            "",
+        ],
+        [
+            "",
+            "const [a] = createSignal(true);\n  switch (1) { case 0: if (a()) return <s>x</s>; case 1: EARLY }",
+            "",
+            "TAG",
+            "",
+        ],
+    ),
 ];
 
 /// Still reported, where no fact proves the return never runs in both builds, with the

@@ -1290,9 +1290,10 @@ fn a_hoisted_declaration_after_a_folded_return_still_runs() {
         );
         assert_eq!(check(RULE, &source).len(), 1, "{source}");
     }
-    // What follows the return keeps `main`'s answer: no fold (a conservative report here).
+    // What follows the `if` never runs (#326): `ready` only ever holds `true` (no setter), and
+    // the branch it takes always returns, so the early return after it is not reported.
     let source = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [ready] = createSignal(true);\nconst [n, setN] = createSignal(0);\nsetTimeout(() => setN(1));\nif (ready()) return <b>done</b>;\nif (n()) return <i>yes</i>;\nreturn <b>no</b>;\n}";
-    assert_eq!(check(RULE, source).len(), 1, "{source}");
+    assert_eq!(check(RULE, source).len(), 0, "{source}");
 }
 
 /// #166 round 2, 2: a narrowed source anywhere in what decides a branch (`(a() + zero()) ||
@@ -1390,7 +1391,15 @@ fn a_narrowed_branch_returning_a_changing_choice_is_reported() {
     }
     // The initial-literal form of the narrowing too.
     let source = "import { createSignal } from 'solid-js';\nconst [a, setA] = createSignal(false);\nsetTimeout(() => setA(false));\nconst [b, setB] = createSignal(false);\nexport const flip = () => setB(true);\nexport function App() { if (!a()) return b() ? <i>x</i> : <b>y</b>; return <b>no</b>; }";
-    assert_eq!(check(RULE, source).len(), 1, "{source}");
+    let diagnostics = check(RULE, source);
+    assert_eq!(diagnostics.len(), 1, "{source}");
+    // #326: the final return after the `if` never runs, but the guard's fix keeps it as a
+    // fallback that never shows: the same output, the choice moved into JSX.
+    assert_eq!(diagnostics[0].suggestions.len(), 2);
+    assert!(
+        fixed_by(RULE, source, &diagnostics[0], 1)
+            .ends_with("return <>{!a() ? b() ? <i>x</i> : <b>y</b> : <b>no</b>}</>; }")
+    );
     // A return in a function inside the branch is no return of the branch: still silent.
     let source = format!(
         "{declarations}\nexport function App() {{ if (!a()) {{ const f = () => b() ? 1 : 2; return <i>{{f}}</i>; }} return <b>no</b>; }}"
@@ -1540,10 +1549,10 @@ fn a_branch_the_test_never_takes_is_not_reported() {
             expect(page(declaration, params, &fill(body, test)), when_live);
         }
         // A signal with no setter: its test is no condition that changes (`main`'s answer,
-        // `Changes::Never`), so a choice returned in the branch taken is not reported (recall
-        // lost: a follow-up of #237); an early return under a changing test there is.
-        let nested: &[&str] = if when_truthy == [X] { &[X] } else { &[] };
-        for (literal, expected) in [("false", &[][..]), ("true", nested)] {
+        // `Changes::Never`), but the branch it takes runs whenever the component reaches the
+        // `if`, so a changing choice returned there is reported as the setter's twin reports
+        // it (#327, `Returns::chosen`).
+        for (literal, expected) in [("false", when_falsy), ("true", when_truthy)] {
             let declaration = format!("const [a] = createSignal({literal});");
             expect(page(&declaration, "", &fill(body, "a()")), expected);
         }
@@ -1563,6 +1572,273 @@ fn a_return_never_taken_leaves_the_guard_fix() {
         fixed_by(RULE, source, &diagnostics[0], 1),
         "import { createSignal } from 'solid-js';\nconst [a, setA] = createSignal(false);\nfunction never() { setA(true); }\nconst [b, setB] = createSignal(false);\nexport const flip = () => setB(true);\nexport function App() {\n  if (a()) return <s>dead</s>;\n  return <>{b() ? <i>x</i> : <b>no</b>}</>;\n}"
     );
+}
+
+/// #326: an `if` whose test is proven to take one branch ([`Evidence::taken`] of #237, or the
+/// constants), where that branch always leaves the component (a `return` or a `throw` on every
+/// path: nested blocks, an `if`/`else` both of whose arms do, a `try` whose block does), is like
+/// an unconditional `return`: the code after it never runs, so nothing there is reported. Only
+/// silence: each dead shape beside live twins a token apart (the signal written the other
+/// truthiness where it runs, a prop, an exported setter, an unknown test) and live shapes (a
+/// path that falls through, a `try` whose handler completes, a labelled `break` out of the
+/// branch) that keep every report after the `if`. `solid_equiv` (`components_return_once`,
+/// `DEAD_FORMS`) runs the dead forms under Solid 2.0.4: the code after the `if` is never reached.
+#[test]
+fn code_after_an_always_taken_leaving_if_is_not_reported() {
+    let page = |declaration: &str, params: &str, body: &str| {
+        format!(
+            "import {{ createSignal }} from 'solid-js';\nconst [b, setB] = createSignal(false);\nexport const flip = () => setB(true);\ndeclare function unknown(): boolean;\n{declaration}\nexport function App({params}) {{\n  {body}\n  if (b()) return <i>x</i>;\n  return b() ? <s>x</s> : <u>y</u>;\n}}"
+        )
+    };
+    const AFTER: [&str; 2] = ["return <i>x</i>;", "b() ? <s>x</s> : <u>y</u>"];
+    // `(declaration, T: a test always truthy, N: one always falsy)`: proven.
+    let proven = [
+        ("const [a] = createSignal(true);", "a()", "!a()"),
+        ("const [a] = createSignal(false);", "!a()", "a()"),
+        (
+            "const [a, setA] = createSignal(true);\nfunction never() { setA(false); }",
+            "a()",
+            "!a()",
+        ),
+        (
+            "const [a, setA] = createSignal(1);\nsetTimeout(() => setA(2));",
+            "a()",
+            "!a()",
+        ),
+        (
+            "const [a, setA] = createSignal(0);\nsetTimeout(() => setA(\"\"));",
+            "!a()",
+            "a()",
+        ),
+        ("", "true", "false"),
+    ];
+    // Twins a token apart: nothing proves which branch runs.
+    let live = [
+        (
+            "const [a, setA] = createSignal(true);\nsetTimeout(() => setA(false));",
+            "",
+            "a()",
+            "!a()",
+        ),
+        (
+            "const [a, setA] = createSignal(1);\nsetTimeout(() => setA(0));",
+            "",
+            "a()",
+            "!a()",
+        ),
+        (
+            "const [a, setA] = createSignal(true);\nexport { setA };",
+            "",
+            "a()",
+            "!a()",
+        ),
+        ("", "props", "props.on", "!props.on"),
+        ("", "", "unknown()", "!unknown()"),
+    ];
+    // Branches that always leave, `T` and `N` filled in.
+    let leaving = [
+        "if (T) return <b>a</b>;",
+        "if (T) { return <b>a</b>; }",
+        "if (T) { void 0; { throw new Error(\"x\"); } }",
+        "if (T) { if (unknown()) return <b>a</b>; else return <b>c</b>; }",
+        "if (T) { if (unknown()) return <b>a</b>; throw new Error(\"x\"); }",
+        "if (T) { try { return <b>a</b>; } finally { void 0; } }",
+        "if (T) { try { return <b>a</b>; } catch { return <b>c</b>; } }",
+        "if (T) { if (T) return <b>a</b>; }",
+        "if (T) { if (N) {} else return <b>a</b>; }",
+        "if (N) { void 0; } else { return <b>a</b>; }",
+        "if (N) {} else if (T) return <b>a</b>;",
+        "{ if (T) return <b>a</b>; }",
+    ];
+    // Branches with a path that completes normally: what follows runs.
+    let falling = [
+        "if (T) { if (unknown()) return <b>a</b>; }",
+        "if (T) { try { unknown(); return <b>a</b>; } catch {} }",
+        "if (T) { l: { break l; return <b>a</b>; } }",
+        "l: { if (T) { break l; return <b>a</b>; } }",
+        "if (T) {} else return <b>a</b>;",
+        "if (N) return <b>a</b>;",
+        "if (T) { for (;;) { break; } }",
+        "if (T) { switch (0) { case 0: break; default: return <b>a</b>; } }",
+    ];
+    let fill = |shape: &str, test: &str, negation: &str| {
+        shape
+            .replace('N', "\u{0}")
+            .replace('T', test)
+            .replace('\u{0}', negation)
+    };
+    let mut failures = Vec::new();
+    let mut check_after = |source: String, silent: bool| {
+        let found = spans(&source, &check(RULE, &source))
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let after = AFTER
+            .iter()
+            .filter(|span| found.iter().any(|found| found == *span));
+        let after = after.count();
+        if (silent && after != 0) || (!silent && after != AFTER.len()) {
+            failures.push(format!(
+                "{source}\n  silent after the if: {silent}, found {found:?}"
+            ));
+        }
+    };
+    for shape in leaving {
+        for (declaration, test, negation) in proven {
+            check_after(page(declaration, "", &fill(shape, test, negation)), true);
+        }
+        for (declaration, params, test, negation) in live {
+            check_after(
+                page(declaration, params, &fill(shape, test, negation)),
+                false,
+            );
+        }
+    }
+    for shape in falling {
+        for (declaration, test, negation) in proven {
+            check_after(page(declaration, "", &fill(shape, test, negation)), false);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// #326 inside a statement list: what follows an always-taken leaving `if` in a block, a
+/// labelled block or a `case` never runs, so it is not walked; a later `case` (reached by its
+/// own label, or by falling through) and the code after a labelled block still are.
+#[test]
+fn code_after_an_always_taken_leaving_if_in_a_block_is_not_reported() {
+    let cases = [
+        // (body, where `a` always holds `true`, where it may change)
+        (
+            "if (b()) {\n    if (a()) return <b>a</b>;\n    return <i>x</i>;\n  }\n  return <u>no</u>;",
+            &["return <b>a</b>;"][..],
+            &["return <b>a</b>;", "return <i>x</i>;"][..],
+        ),
+        (
+            "switch (k()) {\n    case 0: if (a()) return <b>a</b>; return <i>x</i>;\n    case 1: return <s>y</s>;\n  }\n  return <u>no</u>;",
+            &["return <b>a</b>;", "return <s>y</s>;"][..],
+            &["return <b>a</b>;", "return <i>x</i>;", "return <s>y</s>;"][..],
+        ),
+        (
+            "l: {\n    if (a()) return <b>a</b>;\n    if (b()) return <i>x</i>;\n  }\n  if (b()) return <s>y</s>;\n  return <u>no</u>;",
+            &["return <s>y</s>;"][..],
+            &["return <b>a</b>;", "return <i>x</i>;", "return <s>y</s>;"][..],
+        ),
+        (
+            "while (b()) {\n    if (a()) return <b>a</b>;\n    return <i>x</i>;\n  }\n  return <u>no</u>;",
+            &["return <b>a</b>;"][..],
+            &["return <b>a</b>;", "return <i>x</i>;"][..],
+        ),
+    ];
+    for (body, dead, live) in cases {
+        for (declaration, expected) in [
+            ("const [a] = createSignal(true);", dead),
+            (
+                "const [a, setA] = createSignal(true);\nsetTimeout(() => setA(false));",
+                live,
+            ),
+        ] {
+            let source = format!(
+                "import {{ createSignal }} from 'solid-js';\nconst [b, setB] = createSignal(false);\nexport const flip = () => setB(true);\nconst [k, setK] = createSignal(0);\nexport const next = () => setK(1);\n{declaration}\nexport function App() {{\n  {body}\n}}"
+            );
+            assert_eq!(spans(&source, &check(RULE, &source)), expected, "{source}");
+        }
+    }
+}
+
+/// #327: a return in the branch an `if`'s test is proven to take ([`Evidence::taken`], or the
+/// constants), reached through such branches alone, runs whenever the component reaches the
+/// `if`, as its final return does: a choice it returns whose first test changes
+/// (`Evidence::decides`, the final return's evidence) is decided once, and is reported (before,
+/// only where the test itself was a condition that changes: a setter that never runs, not a
+/// signal with no setter). Not where anything less proven decides whether it runs (an unknown
+/// test, a loop, a `try`), nor where the choice's own test does not change.
+#[test]
+fn a_changing_choice_in_a_branch_always_taken_is_reported() {
+    const CHOICE: &str = "return b() ? <i>x</i> : <b>y</b>;";
+    let cases: [(&str, &str, &[&str]); 16] = [
+        (
+            "const [a] = createSignal(true);",
+            "if (a()) CHOICE\n  return <u>no</u>;",
+            &[CHOICE],
+        ),
+        (
+            "const [a] = createSignal(true);",
+            "if (a()) { void 0; CHOICE }",
+            &[CHOICE],
+        ),
+        (
+            "const [a] = createSignal(false);",
+            "if (a()) {} else CHOICE",
+            &[CHOICE],
+        ),
+        (
+            "const [a] = createSignal(false);",
+            "if (!a()) CHOICE\n  return <u>no</u>;",
+            &[CHOICE],
+        ),
+        (
+            "const [a] = createSignal(true);",
+            "if (a()) { if (a()) CHOICE }\n  return <u>no</u>;",
+            &[CHOICE],
+        ),
+        (
+            "const [a] = createSignal(true);",
+            "if (a()) return b() && <i>x</i>;\n  return <u>no</u>;",
+            &["return b() && <i>x</i>;"],
+        ),
+        ("", "if (true) CHOICE\n  return <u>no</u>;", &[CHOICE]),
+        (
+            "const [a, setA] = createSignal(1);\nsetTimeout(() => setA(2));",
+            "if (a()) CHOICE\n  return <u>no</u>;",
+            &[CHOICE],
+        ),
+        // Not proven to run, or no choice that changes.
+        (
+            "const [a] = createSignal(true);",
+            "if (a()) { if (unknown()) CHOICE }\n  return <u>no</u>;",
+            &[],
+        ),
+        (
+            "const [a] = createSignal(true);",
+            "if (a()) { try { CHOICE } catch {} }\n  return <u>no</u>;",
+            &[],
+        ),
+        (
+            "const [a] = createSignal(true);",
+            "for (const x of list()) { if (a()) CHOICE }\n  return <u>no</u>;",
+            &[],
+        ),
+        ("", "if (unknown()) CHOICE\n  return <u>no</u>;", &[]),
+        // A `break` to a label skips the rest of it: dead here (review of #327).
+        (
+            "const [a] = createSignal(true);",
+            "l: { if (a()) break l; if (a()) CHOICE }\n  return <u>no</u>;",
+            &[],
+        ),
+        (
+            "const [a] = createSignal(true);",
+            "o: { i: { if (a()) break o; } if (a()) CHOICE }\n  return <u>no</u>;",
+            &[],
+        ),
+        (
+            "const [a] = createSignal(true);",
+            "if (a()) return unknown() ? b() : <b>y</b>;\n  return <u>no</u>;",
+            &[],
+        ),
+        (
+            "const [a] = createSignal(false);",
+            "if (a()) CHOICE\n  return <u>no</u>;",
+            &[],
+        ),
+    ];
+    for (declaration, body, expected) in cases {
+        let source = format!(
+            "import {{ createSignal }} from 'solid-js';\nconst [b, setB] = createSignal(false);\nexport const flip = () => setB(true);\ndeclare function unknown(): boolean;\ndeclare function list(): number[];\n{declaration}\nexport function App() {{\n  {}\n}}",
+            body.replace("CHOICE", CHOICE)
+        );
+        assert_eq!(spans(&source, &check(RULE, &source)), expected, "{source}");
+    }
 }
 
 /// Research 2.2: the narrowed `if` runs its branch as plain code only on a proof that its lone
