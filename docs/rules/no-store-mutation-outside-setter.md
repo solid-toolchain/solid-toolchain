@@ -24,7 +24,8 @@ const tick = () => { state.count = 1; };
 setTimeout(tick);                                            // silent here: a second registration
 setTimeout(function again() { state.count = 2; });           // silent: `again` may hand itself on
 setTimeout(() => helper());                                  // silent: helper may run anywhere
-<button onClick={() => state.count++} />;                    // silent: a dispatch may be synchronous
+<button onClick={() => state.count++} />;                    // reported where no setter's callback
+                                                             // may dispatch (see Handlers)
 ```
 
 Only the first registration of a module (or of a component's body) is reported: reading a
@@ -125,15 +126,37 @@ global timer is not in executes' list of steps that complete, so what follows it
 
 A browser's dispatch (user input) starts on an empty stack, where a handler's write is
 ignored. But code may dispatch synchronously inside a setter's callback
-(`setState(() => button.click())`, `form.requestSubmit()`), and that run's write lands; the
-call facts do not know every such call (another module's, a library's), so handlers are not
-reported. `solid_equiv/tests/store_writes.rs` runs both.
+(`setState(() => button.click())`, `form.requestSubmit()`), and that run's write lands. Ruling
+HI + OD reports a listener's write only where no draft of the store can be open when it runs
+(`handlers.rs` in the rule's directory has the conditions):
+
+- **The listener**: an `onX` attribute of a native element (a lower-case tag without a dash,
+  not a universal renderer's), written in place as a function literal or a `const`/function
+  declaration never written; not the array form, not a component's prop.
+- **Invoked**: executes proves the element's tag runs in the client build (and, for a
+  delegated event, that the module loads); not a disabled control's click or JSX nothing mounts
+  (fact M2). The steps before the write complete, the event's own reads among them: a member
+  of the event (`e.key`), `e.preventDefault()` and the other methods every event has, a member
+  of `e.target` or `e.currentTarget`. A condition on the event's data stays silent.
+- **No draft open** (OD): no site of the module calls the listener; every call of the store's
+  setter passes a callback (in place, or a `const`) whose code, and every local function it
+  may call, does only draft reads and writes, `reconcile`, array methods on draft values,
+  `Math`, `Object.keys`/`values`/`entries`, `Array.isArray` and arithmetic, and reads no
+  binding declared outside it but a primitive `const`; the module defines no accessor,
+  conversion hook (`valueOf`, `toString`, `toJSON`), `Proxy` or definer, and its store seeds are
+  literal data (another module's value in the store runs its getter inside the draft); the
+  store is never nested into a store and its setter never escapes; a proxy handed on only where
+  no code may reach the element; no projection in the module (a projection's draft reads run
+  getters under its write override, P-H6e).
+
+`solid_equiv/tests/store_writes_handlers.rs` runs the ruling's probes and every guard's twin:
+each report a write the runtime ignored, each twin's write landing.
 
 ## Not reported (missed, on purpose)
 
 Deeper paths (`state.user.name = 1`, `state.list.push(1)`), aliases (`const s = state`),
 `Object.assign`/`Reflect.set`/destructuring targets, `as` casts on the receiver, every event
-handler, a root that is not a fresh literal, every compile host's module, functions a timer
+handler but a native listener where no draft can be open, a root that is not a fresh literal, every compile host's module, functions a timer
 calls (but a `const` passed by name only to it), named function expressions, nested callbacks,
 microtasks, effects, cleanups, component bodies, the module body, timers outside a known client
 build, a store reached through props or an import, and every write in a checked file with no
@@ -145,7 +168,7 @@ With executes (research F1): a registration after another one, or after anything
 place, a seed that is not a literal, or a `shallow` store's seed holding a value that is not a
 literal; a tuple pattern other than `[store, setStore]` where the
 module may replace the array iterator (F4)); in a
-function executes does not prove invoked (an event handler, `onMount`, an exported function that
+function executes does not prove invoked (an event handler but a native listener, `onMount`, an exported function that
 is not component-shaped, a component of a module that may throw first); a second write in the
 same callback (a store write is a proxy's trap); `requestAnimationFrame` and
 `requestIdleCallback`; a registration not written as a whole statement (`const id =
@@ -164,5 +187,7 @@ silence.
 - `crates/solid_equiv/tests/store_writes_timers.rs` (Node, `--include-ignored`): the C4 review's
   40 probes and the revival's self-review: every report a write the runtime ignored, so every
   write that never ran or landed silent.
+- `crates/solid_equiv/tests/store_writes_handlers.rs` (Node, `--include-ignored`): ruling HI +
+  OD's probes P-H1 to P-H12 and every guard's runtime twin.
 - `crates/solid_check/tests/dead_paths.rs`: every reporting literal of the rule's tests, each
   reported statement moved where it never runs, silent.

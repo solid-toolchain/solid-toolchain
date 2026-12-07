@@ -486,7 +486,7 @@ fuzzing, cost, or why it is not shipped) are its page in [`docs/rules/`](../rule
 - [`no-module-scope-reactive-primitive`](../rules/no-module-scope-reactive-primitive.md): an SSR compile's (or a Vite SSR entry's per-request render's) top-level signal a server-rendered component writes; call graph, mode facts, the host's build, the project's per-request render fact
 - [`no-restated-default-options`](../rules/no-restated-default-options.md): Solid 2.0.4's defaults table, props and primitive options; fixes held to Solid 2.0.4
 - [`no-single-arg-create-effect`](../rules/no-single-arg-create-effect.md): where the build that runs it throws and TypeScript does not check; the host's build or the project's build fact, the mode facts, `executes`
-- [`no-store-mutation-outside-setter`](../rules/no-store-mutation-outside-setter.md): narrowed to depth-one writes in client timers (a project host), where no setter can be open; report only
+- [`no-store-mutation-outside-setter`](../rules/no-store-mutation-outside-setter.md): narrowed to depth-one writes in client timers and native listeners (a project host), where no setter can be open; report only
 - [`no-unassigned-vars`](../rules/no-unassigned-vars.md)
 - [`no-unknown-namespaces`](../rules/no-unknown-namespaces.md): not shipped
 - [`no-unused-signal`](../rules/no-unused-signal.md): narrowed to signals over primitive literals, report only

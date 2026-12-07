@@ -93,9 +93,15 @@
 //!   timer, or not, depending on the network, so it is not provable either way and the write
 //!   is reported; likewise a modal dialog (`alert`) the user answers, and another module's code
 //!   (an endless loop, a microtask chain it runs) is its own.
-//!   A native event handler is never one: code may dispatch synchronously
-//!   (`form.requestSubmit()`, `el.click()`) inside a setter's callback, where the handler's
-//!   write lands, and the call facts do not know every such call.
+//!
+//!   Or (ruling HI + OD, `handlers`) the write is in the own code of a native element's `onX`
+//!   listener (`Entry::Listener`, `Executes::enter_listeners`), entered once executes proves
+//!   the element's tag runs, where no draft of the store can be open when it runs: code may
+//!   dispatch synchronously (`form.requestSubmit()`, `el.click()`) inside a setter's callback,
+//!   where the listener's write lands (`solid_equiv`'s `store_writes_handlers.rs`, P-H3), so
+//!   every setter call of the store passes a callback whose closure cannot dispatch, the store
+//!   is never nested, its setter never escapes, and the module has no projection. The
+//!   conditions are `handlers`'s documentation.
 //!
 //!   An `async` function or a generator never counts (`FnInfo::deferred`): a generator's body
 //!   runs when its iterator is resumed, wherever that is. A setter's callback, a
@@ -132,6 +138,9 @@ use solid_semantic::host::Build;
 
 use crate::{Check, CheckCx};
 
+#[path = "no_store_mutation_outside_setter/handlers.rs"]
+mod handlers;
+
 pub struct NoStoreMutationOutsideSetter;
 
 pub(crate) const RULE: crate::RuleMeta =
@@ -150,7 +159,7 @@ impl Check for NoStoreMutationOutsideSetter {
     }
 
     fn description(&self) -> &'static str {
-        "a write to a Solid store's read proxy (`state.key = value`, `delete state.key`) in a client timer's callback, where no setter is open and Solid 2 ignores it (only where TypeScript accepts the write)"
+        "a write to a Solid store's read proxy (`state.key = value`, `delete state.key`) in a client timer's callback or a native element's event listener, where no setter can be open and Solid 2 ignores it (only where TypeScript accepts the write)"
     }
 
     fn needs(&self) -> Needs {
@@ -233,13 +242,24 @@ impl Check for NoStoreMutationOutsideSetter {
             })
             .map(|registration| registration.callback)
             .collect();
-        if timers.is_empty()
-            || !found
-                .iter()
-                .any(|(target, _)| timers.contains(&calls.enclosing(target.start)))
-        {
+        let in_timer = found
+            .iter()
+            .any(|(target, _)| timers.contains(&calls.enclosing(target.start)));
+        // Ruling HI + OD: the writes in a native listener no setter's draft can be open around
+        // (`handlers`), for the stores Solid wraps.
+        let wrapped_found: Vec<(Span, SymbolId)> = found
+            .iter()
+            .copied()
+            .filter(|(_, store)| wrapped.contains(store))
+            .collect();
+        let listened = handlers::vouched(cx, &wrapped_found);
+        if !in_timer && listened.is_none() {
             return;
         }
+        let found: Vec<(Span, SymbolId, FnId)> = found
+            .into_iter()
+            .map(|(target, store)| (target, store, calls.enclosing(target.start)))
+            .collect();
         // Fact F1-Q: a timer's callback is entered from the event loop where its registration
         // runs and returns (F1-T: F4 vouches for the timers), the code that may run in its
         // window ends (fact Starvation, per timer: #329) and nothing it shows may cancel it. Ruling E: an exported function's own
@@ -251,8 +271,19 @@ impl Check for NoStoreMutationOutsideSetter {
             // Ruling Mount: opt-in is its own PR (the J delta gate).
             mount: false,
         });
-        for (target, store) in found {
-            if wrapped.contains(&store) && outside_every_setter(cx, &timers, target) {
+        // Ruling HI: the listeners, invoked once their element runs (the rule's own claim).
+        if let Some(listened) = &listened {
+            cx.vouch_listeners(&listened.listeners);
+        }
+        for (target, store, function) in found {
+            if !wrapped.contains(&store) {
+                continue;
+            }
+            let listener = listened
+                .as_ref()
+                .is_some_and(|listened| listened.writes.contains(&(function, store)))
+                && cx.opted_entry(function) == Some(Entry::Listener);
+            if listener || outside_every_setter(cx, &timers, target) {
                 let diagnostic = cx.diagnostic(target, MESSAGE, Vec::new());
                 cx.report_where_accepted(&REJECTED, target, diagnostic);
             }

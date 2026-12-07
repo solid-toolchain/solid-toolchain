@@ -274,7 +274,19 @@
 //!      registration has no site in the call graph ([`Site`]), so [`Executes::find_with`]'s
 //!      `also` never sees one.
 //!
-//!    Not a call of any other kind, a callback of any other kind (an event handler, a timer
+//!    - a native element's listener the caller vouches for, in the client build only
+//!      ([`Entry::Listener`], [`Executes::enter_listeners`]: the store rule's ruling HI): a
+//!      `Function` neither `async`, a generator nor derived, no chain reached first, whose
+//!      element's tag executes proves (`Proven`), for a delegated event in a module that
+//!      loads. Entered `via` its tag, contextual (an event may come from anywhere): what a
+//!      dispatch's caller holds is unknown. Its own steps are judged in place, even in the
+//!      attribute's container (a deferred place of the tag's function), but not in a deferred
+//!      place inside it (`Completion::deferred_inside`); the reads the caller vouches complete
+//!      (its event parameter's: `Oracle::first_abrupt_vouched`) are skipped as hazards. The
+//!      caller's premise: the event comes, or the write never runs.
+//!
+//!    Not a call of any other kind, a callback of any other kind (an event handler not
+//!    vouched for, a timer
 //!    F1-Q does not enter, an array method, `createRoot`), a function stored or passed:
 //!    `Unknown`.
 //! 2. **Reach and place.** The node is not in code TypeScript erases (`Completion::erased`:
@@ -531,6 +543,12 @@ pub enum Entry {
     /// outside any setter's write scope or batch (they are synchronous), the context the
     /// module's own code has. What it reaches is followed as from the module.
     Timer,
+    /// Ruling HI: a native element's `onX` listener a reader vouches is invoked
+    /// ([`Executes::enter_listeners`]), entered from its element's tag once the tag is proven
+    /// to run. Its own code only (nothing is followed out of it), judged with the context
+    /// unknown ([`Oracle::contextual`]): the dispatch may come from anywhere, a setter's
+    /// callback included (the reader's own premise to rule out).
+    Listener,
 }
 
 /// The entries beyond the default ones a reader opts in to ([`Executes::find_with`]).
@@ -633,7 +651,7 @@ impl Chains {
         // `owned` refuses it); the others are contextual, where no primitive completes.
         let oracle = match entry {
             Entry::Module | Entry::ExportedComponent | Entry::Timer => oracle,
-            Entry::ExportedFunction | Entry::Settled => &contextual,
+            Entry::ExportedFunction | Entry::Settled | Entry::Listener => &contextual,
         };
         let (first, eager) = {
             let chain = |function: FnId| self.via[function.index()];
@@ -694,7 +712,10 @@ impl Chains {
             // Nothing is followed out of ruling E's chains: whether a site there runs, and what
             // it runs, may depend on the importer's context (a memo's compute function is never
             // run where its creation throws, inside an effect's callback).
-            if self.entry[function.index()] == Some(Entry::ExportedFunction) {
+            if matches!(
+                self.entry[function.index()],
+                Some(Entry::ExportedFunction | Entry::Listener)
+            ) {
                 continue;
             }
             // Out of an effect callback, only a direct call: a primitive's creation throws
@@ -1410,7 +1431,7 @@ impl Wake {
             // callback's (F1-S: only direct calls are followed there).
             if matches!(
                 chains.entry(holder),
-                Some(Entry::ExportedFunction | Entry::Settled)
+                Some(Entry::ExportedFunction | Entry::Settled | Entry::Listener)
             ) {
                 continue;
             }
@@ -1761,9 +1782,109 @@ pub struct Executes {
     excusal: Excusal,
     /// The build it answers for.
     ask: Ask,
+    /// The module's own code completes once loaded (ruling L): what its top-level code runs
+    /// last, the compiler's `delegateEvents([…])`, runs ([`Executes::enter_listeners`]).
+    loaded: bool,
+}
+
+/// Ruling HI: a native element's listener a reader vouches is invoked
+/// ([`Executes::enter_listeners`]).
+#[derive(Clone, Debug)]
+pub struct Listener {
+    /// The listener, a function literal (or a binding's) written as an `onX` attribute's value.
+    pub function: FnId,
+    /// The element's tag name: the listener is entered from there, once it runs (the
+    /// renderer creates the element and attaches the listener at its template's creation).
+    pub tag: Span,
+    /// A delegated event's listener (`onX`): Solid 2.0.4 attaches the document's listener in
+    /// `delegateEvents([…])`, which the compiler writes at the module's end, so the module
+    /// must load.
+    pub delegated: bool,
+    /// The steps of the listener's own code the reader vouches complete normally
+    /// (`Oracle::first_abrupt_vouched`: its event parameter's reads), sorted by start, then
+    /// end.
+    pub vouched: Vec<Span>,
 }
 
 impl Executes {
+    /// Ruling HI, for a reader that vouches each of `listeners` is invoked when its element
+    /// runs (the store rule alone; never fact F2, the dead facts or a value fold): enters, in
+    /// the client build, each listener no chain reached, as an [`Entry::Listener`] chain from
+    /// its element's tag, where that tag is proven to run ([`Executes::of`]) and, for a
+    /// delegated event, the module loads. The listener is neither `async` nor a generator,
+    /// nor in a derived class's constructor. Only its own code: nothing is followed out of it,
+    /// and its chain is judged with the context unknown ([`Oracle::contextual`]), its
+    /// [`Listener::vouched`] steps left out. Its chain goes through the tag (`via`): a binding
+    /// of the holder declared after the tag is judged in its temporal dead zone, as a timer's
+    /// callback's is (the listener runs later: conservative).
+    pub fn enter_listeners(
+        &mut self,
+        calls: &Calls,
+        completion: &Completion,
+        oracle: &Oracle<'_>,
+        listeners: &[Listener],
+    ) {
+        if self.ask.builds != Builds::Client {
+            return;
+        }
+        let ask = self.ask;
+        // Each tag judged before any listener is entered: no answer rests on another listener.
+        let ready: Vec<&Listener> = listeners
+            .iter()
+            .filter(|listener| {
+                solid_kernel::work::tick();
+                let info = calls.get(listener.function);
+                !self.chains.reached(listener.function)
+                    && info.kind == FunctionKind::Function
+                    && !info.deferred
+                    && !info.derived
+                    && !completion.lazy(listener.function)
+                    && (self.loaded || !listener.delegated)
+                    && self.of(calls, completion, oracle, listener.tag) == Exec::Proven
+            })
+            .collect();
+        for listener in ready {
+            solid_kernel::work::tick();
+            let function = listener.function;
+            if self.chains.reached(function) {
+                continue;
+            }
+            let holder = calls.enclosing(listener.tag.start);
+            let via = Some((holder, listener.tag.start));
+            self.chains
+                .enter_as(function, via, Entry::Listener, completion, oracle, ask);
+            let contextual = Oracle {
+                contextual: true,
+                ..*oracle
+            };
+            let chain = |function: FnId| self.chains.via[function.index()];
+            let vouched = &listener.vouched;
+            let first = contextual.first_abrupt_vouched(
+                completion,
+                function,
+                Some(&chain),
+                ask,
+                false,
+                vouched,
+            );
+            // Outside the getters of local components' props and children, as `Chains::enter_as`.
+            let eager = match &first {
+                Some(runs) if completion.getter(runs.span) => contextual.first_abrupt_vouched(
+                    completion,
+                    function,
+                    Some(&chain),
+                    ask,
+                    true,
+                    vouched,
+                ),
+                other => other.clone(),
+            };
+            self.chains.first[function.index()] = first;
+            self.chains.eager[function.index()] = eager;
+        }
+        self.chains.pending.clear();
+    }
+
     /// The invoked functions of the module whose call graph is `calls` (not opaque), in the
     /// build `ask` and `oracle` ask about; `component`: whether a function node is
     /// component-shaped (asked of an exported function and of every direct call's callee).
@@ -1998,6 +2119,7 @@ impl Executes {
             woken: woken.into_inner(),
             excusal,
             ask,
+            loaded,
         }
     }
 
@@ -2159,7 +2281,7 @@ impl Executes {
             ..*oracle
         };
         let oracle = match function.and_then(|function| self.chains.entry(function)) {
-            Some(Entry::ExportedFunction) => &contextual,
+            Some(Entry::ExportedFunction | Entry::Listener) => &contextual,
             _ => oracle,
         };
         let chain = |function: FnId| self.chains.via[function.index()];
@@ -2325,11 +2447,15 @@ impl Executes {
             excusal: &self.excusal,
         };
         let run = (oracle.reach)(span);
+        // Ruling HI: a listener's own code runs when it is invoked, whatever defers its
+        // creation (the places holding the whole listener: its attribute's container).
+        let listener = self.chains.entry(function) == Some(Entry::Listener)
+            && !completion.deferred_inside(span, calls.get(function).span);
         if !runs(run, completion, span, &woken) {
             return Exec::Unknown(Why::Reach(run));
         }
         // Fact M6, P4: in an insert container of the client build's template, judged there.
-        let inserted = if completion.deferred_unless(span, &admits, &self.excusal) {
+        let inserted = if !listener && completion.deferred_unless(span, &admits, &self.excusal) {
             match self
                 .chains
                 .inserted(completion, oracle, self.ask, function, span)

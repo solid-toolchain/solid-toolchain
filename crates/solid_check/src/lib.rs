@@ -488,6 +488,26 @@ impl<'c, 'a> CheckCx<'c, 'a> {
         }
     }
 
+    /// Ruling HI, for a rule that opted in ([`CheckCx::opt_in`]) in the client build: the
+    /// native listeners it vouches are invoked when their element runs, entered into its own
+    /// executes (`solid_semantic::executes::Executes::enter_listeners`). The claims are the
+    /// rule's own: never the shared executes, fact F2, the dead facts or a value fold.
+    pub(crate) fn vouch_listeners(&mut self, listeners: &[solid_semantic::executes::Listener]) {
+        if self.filtered != Some(solid_semantic::host::Build::Client) || listeners.is_empty() {
+            return;
+        }
+        let Some(mut executes) = self.opted.take() else {
+            return;
+        };
+        if let Some(completion) = self.completion() {
+            let calls = self.calls();
+            self.completes_oracle(solid_semantic::host::Build::Client, |oracle, _| {
+                executes.enter_listeners(calls, completion, oracle, listeners);
+            });
+        }
+        self.opted = Some(executes);
+    }
+
     /// The entry the chain invoking `function` starts from, by the executes
     /// [`CheckCx::opt_in`] made (`solid_semantic::executes::Executes::entry`); `None` where
     /// none was made or the function is not proven invoked.

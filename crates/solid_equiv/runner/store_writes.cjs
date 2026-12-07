@@ -20,7 +20,7 @@
 // case's code started, so a slow bundle under load proves nothing).
 //
 // Each case: `App` is rendered under `createRoot` into the document and flushed (phase
-// `render`), and the importer's `calls` run and are flushed; then every element with `data-probe` is clicked from the runner's own stack, as a
+// `render`), and the importer's `calls` run and are flushed; then every element with `data-probe` is clicked (or given the event its value names) from the runner's own stack, as a
 // browser's dispatch starts, with nothing of the probe's on it (`click`), and flushed; then
 // the host's timers and microtasks run (`timers`) and the probe is flushed again.
 
@@ -58,7 +58,16 @@ step("flush", () => flush());
 window.__click = () => {
   // A window the probe closed (\`close()\`) has no document left to click.
   if (!document) return;
-  for (const element of document.querySelectorAll("[data-probe]")) step("click", () => element.click());
+  // \`data-probe\` alone: a click; \`data-probe="focus"\`: \`focus()\`; any other value: that event,
+  // bubbling, dispatched as a plain \`Event\`.
+  for (const element of document.querySelectorAll("[data-probe]")) {
+    const event = element.getAttribute("data-probe");
+    step("click", () => {
+      if (!event) element.click();
+      else if (event === "focus") element.focus();
+      else element.dispatchEvent(new Event(event, { bubbles: true }));
+    });
+  }
   step("flush", () => flush());
 };
 window.__done = () => {

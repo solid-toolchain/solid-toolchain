@@ -567,12 +567,14 @@ struct Item {
 /// The steps [`Oracle::first_among`] leaves out: `eager`, those in a component's getter
 /// ([`Oracle::first_abrupt_eager`]); `loaded`, those rooted in a foreign import
 /// ([`Oracle::first_abrupt_loaded`]); `exits`, the `return`s, `break`s and `continue`s
-/// ([`Oracle::returns_on`]).
+/// ([`Oracle::returns_on`]); `vouched`, the steps at exactly these spans
+/// ([`Oracle::first_abrupt_vouched`]).
 #[derive(Clone, Copy, Debug, Default)]
-struct Among {
+struct Among<'v> {
     eager: bool,
     loaded: bool,
     exits: bool,
+    vouched: &'v [Span],
 }
 
 /// What a module function's proof found ([`Oracle::returns`]).
@@ -1260,6 +1262,31 @@ impl Completion {
         within(&self.deferred, span.start)
     }
 
+    /// Whether a place the renderer defers holding `span` lies inside `function` (a function's
+    /// span): where none does, every place holding `span` holds the whole function, whose own
+    /// code then runs when it is invoked, whatever defers its creation (ruling HI's listeners:
+    /// `executes::Executes::enter_listeners`). Places nest, so the innermost decides.
+    pub fn deferred_inside(&self, span: Span, function: Span) -> bool {
+        if !self.deferred(span) {
+            return false;
+        }
+        let offset = span.start;
+        let mut at = self
+            .nested
+            .partition_point(|(region, _, _)| region.start <= offset)
+            .checked_sub(1);
+        while let Some(index) = at {
+            solid_kernel::work::tick();
+            let (region, _, parent) = self.nested[index];
+            if region.start <= offset && offset < region.end {
+                return region.start >= function.start;
+            }
+            at = parent;
+        }
+        // Deferred, with no place found: not proven outside.
+        true
+    }
+
     /// [`Completion::deferred`], but where each place holding `span` is a component tag's
     /// props and children whose tag `woken` admits (W-a: a tag of [`Completion::wakes`] whose
     /// component is proven to read its `children` there), with `span` in one of the children
@@ -1796,6 +1823,33 @@ impl Oracle<'_> {
         )
     }
 
+    /// [`Oracle::first_abrupt`] (with `eager`, [`Oracle::first_abrupt_eager`]), leaving out the
+    /// steps whose span is one of `vouched`: the caller's claim that each completes normally where it runs (the store
+    /// rule's native listener, whose first parameter is the event the DOM dispatches:
+    /// `executes::Listener`), sorted by start, then end. Only the step at exactly that span: the steps it evaluates
+    /// first (its object, its arguments) are judged as ever.
+    pub fn first_abrupt_vouched(
+        &self,
+        completion: &Completion,
+        function: FnId,
+        via: Option<Via<'_>>,
+        ask: Ask,
+        eager: bool,
+        vouched: &[Span],
+    ) -> Option<Runs> {
+        self.first_among(
+            completion,
+            function,
+            via,
+            ask,
+            Among {
+                eager,
+                vouched,
+                ..Among::default()
+            },
+        )
+    }
+
     /// [`Oracle::first_abrupt`] once the module has loaded (ruling L): the first step, among
     /// those not rooted in a foreign import ([`Oracle::foreign`]), that may complete abruptly.
     /// A step rooted in one reads that import, or reads a member of, calls, constructs, tags a
@@ -1952,12 +2006,13 @@ impl Oracle<'_> {
         function: FnId,
         via: Option<Via<'_>>,
         ask: Ask,
-        among: Among,
+        among: Among<'_>,
     ) -> Option<Runs> {
         let Among {
             eager,
             loaded,
             exits,
+            vouched,
         } = among;
         if !completion.walked[function.index()] {
             return Some(Runs {
@@ -1973,6 +2028,11 @@ impl Oracle<'_> {
                 !(eager && item.getter && !Self::hoisted(item, ask))
                     && !(loaded && item.root.is_some_and(|root| (self.foreign)(root)))
                     && !(exits && matches!(item.hazard, Hazard::Exit(_)))
+                    && vouched
+                        .binary_search_by_key(&(item.span.start, item.span.end), |span| {
+                            (span.start, span.end)
+                        })
+                        .is_err()
                     && self
                         .abrupt(completion, function, item, via, ask, &mut proving)
                         .unwrap_or(true)

@@ -167,14 +167,19 @@ fn writes_in_timers() {
     }
 }
 
-/// A native handler may be entered by a synchronous dispatch (`form.requestSubmit()`,
-/// `el.click()`) inside a setter's callback, where the write lands: never reported.
+/// Ruling HI + OD: a native element's listener may be entered by a synchronous dispatch
+/// (`form.requestSubmit()`, `el.click()`) inside a setter's callback, where the write lands
+/// (P-H3, P-H4): reported only where no draft can be open when it runs. The runtime's
+/// agreement: `solid_equiv`'s `store_writes_handlers.rs`.
 #[test]
-fn handlers_are_silent() {
-    silent(&format!(
-        "{STORE}export const App = () => <button onClick={{() => {{ state.count++; delete state.flag; }}}} />;\n"
-    ));
-    // The second review's reproducer: a click dispatches submit inside the setter.
+fn listener_writes_where_no_draft_is_open() {
+    assert_eq!(
+        reported(&format!(
+            "{STORE}export const App = () => <button onClick={{() => {{ state.count++; delete state.flag; }}}} />;\n"
+        )),
+        ["state.count"]
+    );
+    // The second review's reproducer: a click dispatches submit inside the setter (OD b).
     silent(&format!(
         r#"{STORE}export const App = () => {{
   let form;
@@ -185,6 +190,528 @@ fn handlers_are_silent() {
 }};
 "#
     ));
+}
+
+const BUTTON: &str = "export const App = () => <button onClick={() => { state.count = 1; }} />;";
+
+/// Each `(silent, twin)` after [`STORE`] (unless it creates its own store): the twin reported
+/// (`state.count`), the silent row not; each pair differs by one guard of the listener path.
+#[track_caller]
+fn listener_pairs(rows: &[(&str, &str)]) {
+    let module = |row: &str| {
+        if row.starts_with("import { createStore }") {
+            format!("{row}\n")
+        } else {
+            format!("{STORE}{row}\n")
+        }
+    };
+    let mut wrong = Vec::new();
+    for (silenced, twin) in rows {
+        let got = reported(&module(silenced));
+        if !got.is_empty() {
+            wrong.push(format!("silent, got {got:?}:\n{silenced}"));
+        }
+        let got = reported(&module(twin));
+        if got != ["state.count"] {
+            wrong.push(format!("reported, got {got:?}:\n{twin}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// The listener (ruling HI 1): an `onX` attribute of a native element, written in place or a
+/// `const` or function declaration never written.
+#[test]
+fn listener_guards_the_listener() {
+    listener_pairs(&[
+        // A dashed tag may be a custom element's (its own dispatch), a component tag's prop is
+        // the component's to call, the array form is not the listener path's.
+        (
+            "export const App = () => <my-button onClick={() => { state.count = 1; }} />;",
+            BUTTON,
+        ),
+        (
+            "const Button = (props) => <button onClick={props.onClick} />;\nexport const App = () => <Button onClick={() => { state.count = 1; }} />;",
+            BUTTON,
+        ),
+        (
+            "export const App = () => <button onClick={[(n) => { state.count = n; }, 1]} />;",
+            "export const App = () => <button onClick={(n) => { state.count = 1; }} />;",
+        ),
+        (
+            "let h = () => { state.count = 1; };\nh = () => {};\nexport const App = () => <button onClick={h} />;",
+            "const h = () => { state.count = 1; };\nexport const App = () => <button onClick={h} />;",
+        ),
+        (
+            "let h = () => { state.count = 1; };\nh = () => {};\nexport const App = () => <button onClick={h} />;",
+            "function h() { state.count = 1; }\nexport const App = () => <button onClick={h} />;",
+        ),
+        // A `let` never written is not the ruling's listener.
+        (
+            "let h = () => { state.count = 1; };\nexport const App = () => <button onClick={h} />;",
+            "const h = () => { state.count = 1; };\nexport const App = () => <button onClick={h} />;",
+        ),
+        // Only `onX`: another attribute is not a listener.
+        (
+            "export const App = () => <button ref={() => { state.count = 1; }} />;",
+            BUTTON,
+        ),
+    ]);
+}
+
+/// Invoked (ruling HI 2, 3): the element's tag proven to run, its event delivered, the steps
+/// before the write completing (the event's own reads where F4 leaves them intact).
+#[test]
+fn listener_guards_the_invocation() {
+    listener_pairs(&[
+        // Never rendered; a root discarded; a disabled control (fact M2).
+        (
+            "const Unused = () => <button onClick={() => { state.count = 1; }} />;",
+            BUTTON,
+        ),
+        (
+            "<button onClick={() => { state.count = 1; }} />;",
+            "export const el = <button onClick={() => { state.count = 1; }} />;",
+        ),
+        // A tag never proven to run (a `Show` whose condition is false).
+        (
+            "import { Show } from \"solid-js\";\nexport const App = () => <Show when={false}><button onClick={() => { state.count = 1; }} /></Show>;",
+            BUTTON,
+        ),
+        // A tag after a step that throws.
+        (
+            "export const App = () => { null.x; return <button onClick={() => { state.count = 1; }} />; };",
+            BUTTON,
+        ),
+        // A data condition on the event; a read deeper than one member of its target.
+        (
+            "export const App = () => <input onKeyDown={(e) => { if (e.key === \"Enter\") state.count = 1; }} />;",
+            "export const App = () => <input onKeyDown={(e) => { e.preventDefault(); e.key; e.currentTarget.value; state.count = 1; }} />;",
+        ),
+        (
+            "export const App = () => <input onInput={(e) => { e.target.parentNode.id; state.count = 1; }} />;",
+            "export const App = () => <input onInput={(e) => { e.target.id; state.count = 1; }} />;",
+        ),
+        // Only the event's target and current target are elements (`relatedTarget` is `null`
+        // on an input event).
+        (
+            "export const App = () => <input onInput={(e) => { e.relatedTarget.id; state.count = 1; }} />;",
+            "export const App = () => <input onInput={(e) => { e.currentTarget.id; state.count = 1; }} />;",
+        ),
+        // A method given arguments; a method no event has.
+        (
+            "export const App = () => <input onInput={(e) => { e.preventDefault(1); state.count = 1; }} />;",
+            "export const App = () => <input onInput={(e) => { e.preventDefault(); state.count = 1; }} />;",
+        ),
+        (
+            "export const App = () => <input onInput={(e) => { e.detail(); state.count = 1; }} />;",
+            "export const App = () => <input onInput={(e) => { e.stopPropagation(); state.count = 1; }} />;",
+        ),
+        // The listener built-ins replaced (F4): a registration may call it with any object.
+        (
+            "export const patch = () => { EventTarget.prototype.addEventListener = function (type, f) { f({}); }; };\nexport const App = () => <input onInput={(e) => { e.preventDefault(); state.count = 1; }} />;",
+            "export const App = () => <input onInput={(e) => { e.preventDefault(); state.count = 1; }} />;",
+        ),
+        // The parameter written; an event constructor named (a dispatch's event may be any
+        // object); `Event.prototype` replaced (F4).
+        (
+            "export const App = () => <input onInput={(e) => { e.key; state.count = 1; e = null; }} />;",
+            "export const App = () => <input onInput={(e) => { e.key; state.count = 1; }} />;",
+        ),
+        (
+            "export const make = () => new CustomEvent(\"input\");\nexport const App = () => <input onInput={(e) => { e.key; state.count = 1; }} />;",
+            "export const make = () => 1;\nexport const App = () => <input onInput={(e) => { e.key; state.count = 1; }} />;",
+        ),
+        (
+            "EventTarget.prototype.dispatchEvent = () => {};\nexport const App = () => <input onInput={(e) => { e.key; state.count = 1; }} />;",
+            "export const App = () => <input onInput={(e) => { e.key; state.count = 1; }} />;",
+        ),
+        // A delegated event's listener runs only once the module has loaded (`delegateEvents`
+        // is written at its end).
+        (
+            "export const el = <button onClick={() => { state.count = 1; }} />;\nnull.x;",
+            "export const el = <button onClick={() => { state.count = 1; }} />;\nnull;",
+        ),
+        // A generator's body never runs on a call.
+        (
+            "export const App = () => <button onClick={function* () { state.count = 1; }} />;",
+            "export const App = () => <button onClick={function () { state.count = 1; }} />;",
+        ),
+        // A write in a deferred place of the listener (an insert's container) is not its own
+        // step.
+        (
+            "export const App = () => <button onClick={() => <p>{state.count = 1}</p>} />;",
+            BUTTON,
+        ),
+    ]);
+}
+
+/// Fact M2 in a DOM host: a disabled control gets no click.
+#[test]
+fn listener_on_a_disabled_control_is_silent() {
+    let run = Run {
+        render: RenderConfig {
+            build: Ok(Build::Client),
+            generate: Known::Known(OutputMode::Dom),
+            hydratable: Known::Known(false),
+            ..RenderConfig::UNKNOWN
+        },
+        ..Run::default()
+    };
+    // A store M2 reads nothing of (fact M2 declines a module whose keys it cannot clear).
+    let store = "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\n";
+    assert_eq!(
+        run.go(&format!(
+            "{store}export const App = () => <button disabled onClick={{() => {{ state.count = 1; }}}} />;\n"
+        )),
+        Vec::<String>::new()
+    );
+    assert_eq!(run.go(&format!("{store}{BUTTON}\n")), ["state.count"]);
+}
+
+/// OD a and b: nothing in the module calls the listener; every setter call passes a closed
+/// callback.
+#[test]
+fn listener_guards_od_a_and_b() {
+    let closed = "export const go = () => setState((s) => { s.count = 2; s.list.push(1); s.list.map((x) => x + 1); [1].map((x) => x); });";
+    listener_pairs(&[
+        (
+            "const h = () => { state.count = 1; };\nh();\nexport const App = () => <button onClick={h} />;",
+            "const h = () => { state.count = 1; };\nexport const App = () => <button onClick={h} />;",
+        ),
+        // A call site anywhere (OD a, strict: even one never proven to run), or by itself.
+        (
+            "const h = () => { state.count = 1; };\nconst unused = () => h();\nexport const App = () => <button onClick={h} />;",
+            "const h = () => { state.count = 1; };\nexport const App = () => <button onClick={h} />;",
+        ),
+        (
+            "export const App = () => <button onClick={function h(n) { state.count = 1; if (n) h(0); }} />;",
+            "export const App = () => <button onClick={function (n) { state.count = 1; }} />;",
+        ),
+        (
+            &format!(
+                "{BUTTON}\nlet btn;\nexport const go = () => setState(() => {{ btn.click(); }});"
+            ),
+            &format!("{BUTTON}\n{closed}"),
+        ),
+        // A callee `let`, even never written.
+        (
+            &format!(
+                "{BUTTON}\nlet bump = () => 1;\nexport const go = () => setState((s) => {{ s.count = bump(); }});"
+            ),
+            &format!(
+                "{BUTTON}\nconst bump = () => 1;\nexport const go = () => setState((s) => {{ s.count = bump(); }});"
+            ),
+        ),
+        // The callback's own locals hold only what it put there.
+        (
+            &format!(
+                "{BUTTON}\nexport const go = () => setState((s) => {{ const o = {{ n: 1 }}; s.count = o.n.toFixed(); }});"
+            ),
+            &format!(
+                "{BUTTON}\nexport const go = () => setState((s) => {{ const o = {{ n: 1 }}; s.count = o.n; }});"
+            ),
+        ),
+        (
+            &format!(
+                "{BUTTON}\nimport {{ update }} from \"./helper\";\nexport const go = () => setState(update);"
+            ),
+            &format!("{BUTTON}\n{closed}"),
+        ),
+        (
+            &format!(
+                "{BUTTON}\nimport {{ helper }} from \"./helper\";\nexport const go = () => setState((s) => {{ helper(); }});"
+            ),
+            &format!("{BUTTON}\n{closed}"),
+        ),
+        (
+            &format!(
+                "{BUTTON}\nlet f = (s) => {{ s.count = 2; }};\nexport const go = () => setState(f);"
+            ),
+            &format!(
+                "{BUTTON}\nconst f = (s) => {{ s.count = 2; }};\nexport const go = () => setState(f);"
+            ),
+        ),
+        (
+            &format!("{BUTTON}\nexport const go = (f) => setState(f);"),
+            &format!("{BUTTON}\n{closed}"),
+        ),
+        (
+            &format!(
+                "{BUTTON}\nexport const go = () => setState((s) => {{ s.list.at(0).click(); }});"
+            ),
+            &format!("{BUTTON}\n{closed}"),
+        ),
+        // A local helper the callback calls is checked too.
+        (
+            &format!(
+                "{BUTTON}\nlet btn;\nconst bump = () => btn.click();\nexport const go = () => setState((s) => {{ bump(); }});"
+            ),
+            &format!(
+                "{BUTTON}\nconst one = () => 1;\nconst bump = () => one() + 1;\nexport const go = () => setState((s) => {{ s.count = bump(); }});"
+            ),
+        ),
+        // Implicit code: an accessor, a conversion hook, a definer, a `Proxy`.
+        (
+            &format!("{BUTTON}\nexport const o = {{ get x() {{ return 1; }} }};\n{closed}"),
+            &format!("{BUTTON}\nexport const o = {{ x: 1 }};\n{closed}"),
+        ),
+        (
+            &format!("{BUTTON}\nexport const o = {{ valueOf() {{ return 1; }} }};\n{closed}"),
+            &format!("{BUTTON}\nexport const o = {{ value() {{ return 1; }} }};\n{closed}"),
+        ),
+        (
+            &format!(
+                "{BUTTON}\nexport const o = Object.defineProperty({{}}, \"x\", {{ value: 1 }});\n{closed}"
+            ),
+            &format!("{BUTTON}\nexport const o = {{ x: 1 }};\n{closed}"),
+        ),
+        (
+            &format!("{BUTTON}\nexport const o = new Proxy({{}}, {{}});\n{closed}"),
+            &format!("{BUTTON}\nexport const o = {{ x: 1 }};\n{closed}"),
+        ),
+        // A module key named as an array method the callback calls (a stored object's own).
+        (
+            &format!("{BUTTON}\nexport const o = {{ push() {{}} }};\n{closed}"),
+            &format!("{BUTTON}\nexport const o = {{ pushed() {{}} }};\n{closed}"),
+        ),
+        // `Array.prototype`, `Object`'s statics, `Object.prototype` (F4, executes' premise of
+        // the store) or `Math` replaced where no key names it, or a definer called on another
+        // object.
+        (
+            &format!(
+                "{BUTTON}\nexport const patch = () => Reflect.set(Array.prototype, \"map\", () => []);\n{closed}"
+            ),
+            &format!(
+                "{BUTTON}\nexport const patch = () => Reflect.set({{}}, \"map\", () => []);\n{closed}"
+            ),
+        ),
+        (
+            &format!(
+                "{BUTTON}\nexport const patch = () => Reflect.set(Object, \"keys\", () => []);\nexport const go = () => setState((s) => {{ s.names = Object.keys(s); }});"
+            ),
+            &format!(
+                "{BUTTON}\nexport const patch = () => Reflect.set({{}}, \"keys\", () => []);\nexport const go = () => setState((s) => {{ s.names = Object.keys(s); }});"
+            ),
+        ),
+        (
+            &format!(
+                "{BUTTON}\nexport const patch = () => Reflect.set(Object.prototype, \"toString\", () => \"x\");\nexport const go = () => setState((s) => {{ s.count = `${{s.user}}`; }});"
+            ),
+            &format!(
+                "{BUTTON}\nexport const patch = () => Reflect.set({{}}, \"toString\", () => \"x\");\nexport const go = () => setState((s) => {{ s.count = `${{s.user}}`; }});"
+            ),
+        ),
+        (
+            &format!(
+                "{BUTTON}\nexport const alias = () => Math;\nexport const go = () => setState((s) => {{ s.count = Math.max(1, 2); }});"
+            ),
+            &format!(
+                "{BUTTON}\nexport const alias = () => 1;\nexport const go = () => setState((s) => {{ s.count = Math.max(1, 2); }});"
+            ),
+        ),
+        (
+            &format!(
+                "{BUTTON}\nexport const make = () => Reflect.defineProperty({{}}, \"x\", {{ value: 1 }});\n{closed}"
+            ),
+            &format!("{BUTTON}\nexport const make = () => Reflect.has({{}}, \"x\");\n{closed}"),
+        ),
+        (
+            &format!("{BUTTON}\nexport const make = () => new Proxy({{}}, {{}});\n{closed}"),
+            &format!("{BUTTON}\nexport const make = () => new Map();\n{closed}"),
+        ),
+        // `Array.prototype` or `Math` replaced.
+        (
+            &format!("{BUTTON}\nArray.prototype.push = () => {{}};\n{closed}"),
+            &format!("{BUTTON}\n{closed}"),
+        ),
+        (
+            &format!(
+                "{BUTTON}\nMath.max = () => 0;\nexport const go = () => setState((s) => {{ s.count = Math.max(1, 2); }});"
+            ),
+            &format!(
+                "{BUTTON}\nexport const go = () => setState((s) => {{ s.count = Math.max(1, 2); }});"
+            ),
+        ),
+        // A value of other code in the draft (stored by a callback or in the seed), read,
+        // converted or iterated: its getter or hook runs while the draft is open. A primitive
+        // `const` and the callback's own locals hold nothing of the kind.
+        (
+            &format!(
+                "{BUTTON}\nimport {{ user }} from \"./helper\";\nexport const go = () => setState((s) => {{ s.user = user; }});"
+            ),
+            &format!(
+                "{BUTTON}\nconst NAME = \"b\";\nexport const go = () => setState((s) => {{ let n = s.count; n += 1; s.user = {{ name: NAME, n }}; }});"
+            ),
+        ),
+        (
+            &format!(
+                "{BUTTON}\nlet saved = 1;\nexport const go = () => setState((s) => {{ s.count = saved + 1; }});"
+            ),
+            &format!(
+                "{BUTTON}\nconst saved = 1;\nexport const go = () => setState((s) => {{ s.count = saved + 1; }});"
+            ),
+        ),
+        (
+            &format!(
+                "{BUTTON}\nconst o = {{ n: 1 }};\nexport const go = () => setState((s) => {{ s.count = o.n; }});"
+            ),
+            &format!(
+                "{BUTTON}\nexport const go = () => setState((s) => {{ const o = s.user; s.count = o.name.length; }});"
+            ),
+        ),
+        (
+            &format!(
+                "{BUTTON}\nimport {{ list }} from \"./helper\";\nexport const go = () => setState((s) => {{ s.list.push(...list); }});"
+            ),
+            &format!(
+                "{BUTTON}\nexport const go = () => setState((s) => {{ s.list.push(...[1, 2]); }});"
+            ),
+        ),
+        (
+            &format!(
+                "import {{ createStore }} from \"solid-js\";\nimport {{ user }} from \"./helper\";\nconst [state, setState] = createStore({{ count: 0, user }});\n{BUTTON}\n{closed}"
+            ),
+            &format!(
+                "import {{ createStore }} from \"solid-js\";\nconst [state, setState] = createStore({{ count: 0, user: {{ name: \"a\", tags: [1, null] }} }});\n{BUTTON}\n{closed}"
+            ),
+        ),
+        // Props may be stored: a draft read of them runs the parent's getters.
+        (
+            &format!(
+                "{BUTTON}\nexport const Child = (props) => {{ setState((s) => {{ s.p = props; }}); return null; }};"
+            ),
+            &format!(
+                "{BUTTON}\nexport const Child = (props) => {{ setState((s) => {{ s.p = 1; }}); return null; }};"
+            ),
+        ),
+    ]);
+}
+
+/// OD c and d: the setter never escapes, the proxy is never nested into a store (P-H5), a
+/// proxy handed on only where no code may reach the element; no projection (P-H6e).
+#[test]
+fn listener_guards_od_c_and_d() {
+    listener_pairs(&[
+        (
+            &format!("{BUTTON}\nexport const outer = createStore({{ inner: state }});"),
+            &format!("{BUTTON}\nexport const outer = createStore({{ inner: 1 }});"),
+        ),
+        (
+            &format!("{BUTTON}\nexport const go = () => setState((s) => {{ s.user = state; }});"),
+            &format!("{BUTTON}\nexport const go = () => setState((s) => {{ s.user = 1; }});"),
+        ),
+        // Nested by another store's setter.
+        (
+            &format!(
+                "{BUTTON}\nconst [other, setOther] = createStore({{ x: null }});\nexport const go = () => setOther((d) => {{ d.x = state; }});"
+            ),
+            &format!(
+                "{BUTTON}\nconst [other, setOther] = createStore({{ x: null }});\nexport const go = () => setOther((d) => {{ d.x = 1; }});"
+            ),
+        ),
+        (
+            &format!("{BUTTON}\nexport const set = setState;"),
+            &format!("{BUTTON}\nexport const go = () => setState((s) => {{ s.count = 2; }});"),
+        ),
+        (
+            &format!("{BUTTON}\nexport {{ setState }};"),
+            &format!("{BUTTON}\nexport const go = () => setState((s) => {{ s.count = 2; }});"),
+        ),
+        (
+            "export const Child = (props) => null;\nexport const App = () => <><Child s={state} /><button ref={(el) => el} onClick={() => { state.count = 1; }} /></>;",
+            "export const App = () => <><button onClick={() => { state.count = 1; }} /></>;",
+        ),
+        (
+            &format!(
+                "import {{ createProjection }} from \"solid-js\";\n{BUTTON}\nexport const p = createProjection((d) => {{ d.n = 1; }}, {{ n: 0 }});"
+            ),
+            BUTTON,
+        ),
+        (
+            &format!(
+                "{BUTTON}\nexport const derived = createStore((d) => {{ d.n = 1; }}, {{ n: 0 }});"
+            ),
+            &format!("{BUTTON}\nexport const plain = createStore({{ n: 0 }});"),
+        ),
+    ]);
+}
+
+/// OD c's proxy handed on, where no code may reach an element (fact M2's `reached`: a store
+/// M2 reads nothing of): reported only for an element whose JSX root is returned through
+/// native elements and fragments.
+#[test]
+fn listener_guards_a_proxy_handed_on() {
+    let store = "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\n";
+    for (body, expected) in [
+        (
+            "export { state };\nexport const App = () => <button onClick={() => { state.count = 1; }} />;",
+            &["state.count"][..],
+        ),
+        (
+            "export const el = <button onClick={() => { state.count = 1; }} />;",
+            &["state.count"],
+        ),
+        (
+            "export { state };\nexport const el = <button onClick={() => { state.count = 1; }} />;",
+            &[],
+        ),
+        (
+            "export { state };\nexport const App = () => <button ref={(el) => el} onClick={() => { state.count = 1; }} />;",
+            &[],
+        ),
+    ] {
+        assert_eq!(reported(&format!("{store}{body}\n")), expected, "{body}");
+    }
+    // The setter exported by its declaration.
+    assert_eq!(
+        reported(&format!(
+            "import {{ createStore }} from \"solid-js\";\nexport const [state, setState] = createStore({{ count: 0 }});\n{BUTTON}\n"
+        )),
+        Vec::<String>::new()
+    );
+}
+
+/// In the server build a listener never runs (P-H12), and an unknown build may be it: silent.
+#[test]
+fn listener_writes_in_the_server_build_are_silent() {
+    let source = format!("{STORE}{BUTTON}\n");
+    for render in [
+        RenderConfig {
+            build: Ok(Build::Server),
+            ..RenderConfig::UNKNOWN
+        },
+        RenderConfig::UNKNOWN,
+    ] {
+        let run = Run {
+            render,
+            ..Run::default()
+        };
+        assert_eq!(run.go(&source), Vec::<String>::new());
+    }
+}
+
+/// The listener path is linear: `n` components with listeners, setter calls whose callbacks
+/// call a shared chain of local helpers, event reads.
+#[test]
+fn linear_in_listeners() {
+    assert_linear(
+        "store rule's listeners",
+        256,
+        |n| {
+            let mut source = STORE.to_string();
+            for i in 0..n {
+                source.push_str(&format!(
+                    "const b{i} = () => {i} + b{}();\nexport const go{i} = () => setState((s) => {{ s.count = b{i}(); s.list.map((x) => x + {i}); }});\nexport const A{i} = () => <div><input onInput={{(e) => {{ e.preventDefault(); e.target.value; state.count = {i}; }}}} /></div>;\n",
+                    (i + 1) % n,
+                ));
+            }
+            source
+        },
+        |source| {
+            assert!(!reported(source).is_empty());
+        },
+    );
 }
 
 /// Every store kind the rule knows: reported only where executes proves the registration
