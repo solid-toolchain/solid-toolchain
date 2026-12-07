@@ -3326,7 +3326,9 @@ fn a_vite_config_attests_what_solid_compiles() {
         (format!("src/{file}"), line, format!("solid/{rule}"))
     };
     // `generate` (each build its own: the DOM's or the server's) and `hydratable: false`; the
-    // server-function pass on `src/`, with no DOM installed on the server.
+    // server-function pass on `src/`. Not a DOM-free server: only the project attests that
+    // (`render.serverInstallsDom`, #291), so `solid/no-browser-globals-in-server-function` is
+    // silent at `fns.js:2` (`a_dom_free_server_is_the_project_s_attestation` reports it).
     let web = vec![
         row("App.jsx", 2, "removed-api"),
         row("App.jsx", 3, "no-react-specific-props"),
@@ -3335,7 +3337,6 @@ fn a_vite_config_attests_what_solid_compiles() {
         row("App.jsx", 6, "removed-api"),
         row("App.jsx", 7, "event-handlers"),
         row("Class.jsx", 4, "prefer-structured-class"),
-        row("fns.js", 2, "no-browser-globals-in-server-function"),
         row("fns.js", 3, "require-async-server-function"),
         row("fns.js", 4, "no-invalid-server-capture"),
     ];
@@ -3682,6 +3683,107 @@ fn watch_follows_a_second_vite_app() {
     std::fs::write(dir.join(".gitignore"), "web/\n").unwrap();
     let seen = watch.until("solid/style-prop");
     assert!(seen.last().unwrap().contains("App.jsx"), "{seen:#?}");
+    drop(watch);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A server function reading `document`, in a project whose manifest is `manifest` and whose
+/// `solid-check.json` is `config` (`solid/no-browser-globals-in-server-function`, #291).
+fn dom_project(name: &str, manifest: &str, config: &str) -> PathBuf {
+    layout(
+        name,
+        &[
+            GIT,
+            ("package.json", manifest),
+            ("solid-check.json", config),
+            (
+                "src/a.js",
+                "export const f = async () => {\n  \"use server\";\n  return document.title;\n};\n",
+            ),
+        ],
+    )
+}
+
+const DOM_RULE: [&str; 3] = [
+    "--rule",
+    "solid/no-browser-globals-in-server-function=warn",
+    "--no-cache",
+];
+
+/// The pass and a DOM-free server, both attested by the project.
+const DOM_ATTESTED: &str =
+    r#"{ "serverDirective": "use server", "render": { "serverInstallsDom": false } }"#;
+
+const DOM_PLAIN: &str =
+    r#"{ "name": "p", "type": "module", "dependencies": { "solid-js": "2.0.4" } }"#;
+
+/// A DOM-free server is the project's word (#291): the rule reports where the project attests
+/// it, is silent where it does not (whatever its manifests list), and where it does but a
+/// manifest names a known DOM installer.
+#[test]
+fn a_dom_free_server_is_the_project_s_attestation() {
+    let reports = |name: &str, manifest: &str, config: &str| {
+        let dir = dom_project(name, manifest, config);
+        let (_, out, _) = run(&dir, &DOM_RULE);
+        std::fs::remove_dir_all(dir).unwrap();
+        out.contains("src/a.js:3:10") && out.contains("no-browser-globals-in-server-function")
+    };
+    assert!(reports("dom-attested", DOM_PLAIN, DOM_ATTESTED));
+    let unattested = r#"{ "serverDirective": "use server" }"#;
+    assert!(!reports("dom-unattested", DOM_PLAIN, unattested));
+    // No package a shim: still the project's word, not the manifests'.
+    let bare = r#"{ "name": "p", "type": "module" }"#;
+    assert!(!reports("dom-unattested-bare", bare, unattested));
+    let jsdom = r#"{ "name": "p", "devDependencies": { "jsdom": "26" } }"#;
+    assert!(!reports("dom-attested-jsdom", jsdom, DOM_ATTESTED));
+    // The command line's `--render` attests it too.
+    let dir = dom_project("dom-flag", DOM_PLAIN, unattested);
+    let (_, out, _) = run(
+        &dir,
+        &[
+            &DOM_RULE[..],
+            &["--render", r#"{ "serverInstallsDom": false }"#],
+        ]
+        .concat(),
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(out.contains("src/a.js:3:10"), "{out}");
+}
+
+/// `--watch` reads the attestation again: removing it silences the report, and a DOM installer
+/// added to the manifest overrides it.
+#[test]
+fn watch_follows_the_dom_attestation() {
+    let dir = dom_project("dom-watch", DOM_PLAIN, DOM_ATTESTED);
+    let watch = Watch::start(&dir, &DOM_RULE[..2]);
+    watch.started("no-browser-globals-in-server-function");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    watch.after(
+        || {
+            std::fs::write(
+                dir.join("solid-check.json"),
+                r#"{ "serverDirective": "use server" }"#,
+            )
+            .unwrap()
+        },
+        "src/a.js: no problems",
+    );
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    watch.after(
+        || std::fs::write(dir.join("solid-check.json"), DOM_ATTESTED).unwrap(),
+        "no-browser-globals-in-server-function",
+    );
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    watch.after(
+        || {
+            std::fs::write(
+                dir.join("package.json"),
+                r#"{ "name": "p", "devDependencies": { "happy-dom": "14" } }"#,
+            )
+            .unwrap()
+        },
+        "src/a.js: no problems",
+    );
     drop(watch);
     std::fs::remove_dir_all(dir).unwrap();
 }

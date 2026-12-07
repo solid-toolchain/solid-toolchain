@@ -42,16 +42,26 @@ The rule reports only where the host says both premises hold; otherwise it is si
   `serverDirective` in `solid-check.json`, the Vite plugin's `serverFunctions` for that module, a
   compile's `serverDirective`. A project that does not say (no `serverDirective`) is not assumed
   to run one: a plain Vite SPA's `"use server"` functions stay where they are written.
-- **Nothing installs a DOM on the server.** `RenderConfig::server_installs_dom` known `false`:
-  the command line and the language server read the project's manifests
-  (`solid_project::installs`): the root's `package.json`, and every `package.json` above it,
-  list no DOM installer (jsdom, happy-dom and `@happy-dom/*`, linkedom, global-jsdom,
-  jsdom-global, domino) in any dependency field and no script that preloads a module
-  (`--require`, `-r`, `--import`, `--preload`, `--loader`, `NODE_OPTIONS`); no `bunfig.toml`
-  names `preload`, no `.npmrc` sets `node-options`; and the root is in no workspace (a
-  `workspaces` field, a `pnpm-workspace.yaml`), whose other packages are not read. A host that
-  reads no manifest (the Vite plugin, a compile) leaves it unknown. What a deployment's own
-  start command or environment adds is the premise left.
+- **The project attests a DOM-free server** (#291). `RenderConfig::server_installs_dom` known
+  `false`, which only the project says: `"render": { "serverInstallsDom": false }` in
+  `solid-check.json` (the command line's `--render`, the language server's `render` setting, a
+  compile's `render.serverInstallsDom`). It reads: the server runtime defines no `document`,
+  and no shim, preload, adapter or polyfill installs one on its global object. Without it the
+  rule is silent. Nothing else attests it: a list of DOM shims misses the next one
+  (`browser-env`, `basichtml`, `happy-dom-without-node`), and a hand-written
+  `globalThis.document = …` is in no manifest, so the manifests prove no absence.
+
+  The one check on the attestation: where the project's manifests name a known DOM installer
+  or a preload (`solid_project::installs`: jsdom, happy-dom and `@happy-dom/*`, linkedom,
+  global-jsdom, jsdom-global, domino in any dependency field of the root's `package.json` or
+  one above it, a workspace's included; a script that preloads a module, `--require`, `-r`,
+  `--import`, `--preload`, `--loader`, `NODE_OPTIONS`, an env file; `preload` in
+  `bunfig.toml`, `node-options` in `.npmrc`, `NODE_OPTIONS` in `.env`), the server may install
+  one whatever the project says, and the rule is silent.
+
+  **The residual is the project's word.** An attestation that is wrong (a shim the deny-list
+  does not name, a preload set by the deployment, a runtime adapter that installs a DOM) makes
+  the report wrong; the rule claims only what holds where the attestation does.
 
 ## The facts it reads
 
@@ -62,7 +72,7 @@ The rule reports only where the host says both premises hold; otherwise it is si
 | Does nothing before it stop the body? | Normal completion from the body's start (`solid_semantic::effects`): the read is the body's first evaluation not proven to complete normally. Proven: literals, function and arrow expressions, declarations of plain identifiers, `typeof` of a binding, `void`, `!`, `===`/`!==`, array and object literals without spread, `await` of a primitive literal, reads of parameters, `var`s, functions, `let`/`const` already declared and Solid's own imports, and a branch the mode facts decide. Not: a call (`await Promise.reject(1)`, a helper that throws), a member read, `await` of anything else (`await new Promise(() => {})`), a conversion, a loop, `try`, a `switch` past its first test, `typeof` of anything but a name and `delete` (their operand is not judged), a branch on runtime data, an earlier `document` read, a read of a top-level `var` or function (or, outside its block, of a function declared in a top-level block: Annex B) in a file that may be a classic script (the global object's property: an accessor may run), any read in a file with a `with` |
 | Does it run in the server build? | The mode facts (`CheckCx::reach`, with the pass's sites read: `Modes::find_extracted`): `Run::Runs` only. The server runs the body whenever a reference from either build is called, so the body starts with the join of where each build creates it: `Runs` where either build creates it (a function created only under `if (!isServer)`, or under `typeof document !== "undefined"`, which the client build folds, is created by the client, which fetches it), `Never` where neither does, `Unknown` where neither build provably creates it (request data, `process.env`); then every condition in the body on the way: `typeof document` guards, `process.env`, request data are `Unknown`; code after an `isServer` exit (`@solidjs/web`) is `Never` |
 | Is the function ever created? | The dead-code fact at its head (`CheckCx::dead`), in both builds: silent where both are proven dead |
-| Is there no DOM shim? | The host's `server_installs_dom` (above); in the module: no reference to `global`, `globalThis` or `require`, no side-effect import, no import of a DOM installer, no `import()` |
+| Is there no DOM shim? | The project's attestation, `server_installs_dom` (above), unless a manifest names a known installer; in the module: no reference to `global`, `globalThis` or `require`, no side-effect import, no import of a DOM installer, no `import()` |
 | Is it TypeScript's? | The gate (`Ask::Rejected` on TS2304, TS2349, TS2351, TS2552, TS2584 at the token): only where TypeScript is known to accept the token, or does not check the file |
 
 ## Why only `document`

@@ -1,8 +1,14 @@
-//! Whether the project's server may run with DOM globals something installs
-//! (`solid_semantic::host::RenderConfig::server_installs_dom`), read from the manifests a
-//! project root and its ancestors hold, as written (nothing is run).
+//! Whether the project's manifests name something that installs DOM globals on the server: the
+//! check on the project's attestation of a DOM-free server
+//! (`solid_semantic::host::RenderConfig::server_installs_dom`, `render.serverInstallsDom`),
+//! read from the manifests a project root and its ancestors hold, as written (nothing is run).
 //!
-//! **Answer.** `Some(false)` only when every one of these was read and holds:
+//! **A deny-list, never a proof of absence** (#291). `Some(true)` overrides the attestation
+//! (`Config::with_server_installs`); `Some(false)` attests nothing: a list of DOM shims misses
+//! the next one (`browser-env`, `basichtml`, `happy-dom-without-node`), and a hand-written
+//! `globalThis.document = …` is in no manifest. Only the project says its server is DOM-free.
+//!
+//! **Answer.** `Some(false)` when every one of these was read and holds:
 //!
 //! - the root has a `package.json`, a JSON object, with no `workspaces` field, and no ancestor's
 //!   `package.json` has one, and no `pnpm-workspace.yaml` sits at the root or above it (a
@@ -16,8 +22,8 @@
 //! - no `bunfig.toml` at the root or above it names `preload` (Bun's preloaded modules);
 //! - no `.npmrc` at the root or above it sets `node-options`.
 //!
-//! `Some(true)` when one names an installer or a preload, `None` when a manifest is missing,
-//! unreadable or in a workspace. A development dependency counts: the development server runs
+//! `Some(true)` when one names an installer or a preload (in a workspace too: what is read
+//! counts), `None` otherwise when a manifest is missing, unreadable or in a workspace. A development dependency counts: the development server runs
 //! server functions too. What a deployment's own start command or environment adds
 //! (`NODE_OPTIONS` set outside the project, a container's entry point) is not read: that stays
 //! the host's premise, as the runtime is.
@@ -48,23 +54,26 @@ const PRELOADS: [&str; 8] = [
 
 /// See the module documentation.
 pub fn server_installs_dom(root: &Path) -> Option<bool> {
-    let manifest = std::fs::read_to_string(root.join("package.json")).ok()?;
-    let manifest: Value = serde_json::from_str(&manifest).ok()?;
-    manifest.as_object()?;
     let mut installs = false;
+    // A manifest missing, unreadable or in a workspace: `None`, unless one read installs.
+    let mut unread = std::fs::read_to_string(root.join("package.json"))
+        .ok()
+        .and_then(|manifest| serde_json::from_str::<Value>(&manifest).ok())
+        .is_none_or(|manifest| !manifest.is_object());
     for directory in root.ancestors() {
-        if directory.join("pnpm-workspace.yaml").exists() {
-            return None;
-        }
+        unread |= directory.join("pnpm-workspace.yaml").exists();
         let path = directory.join("package.json");
         if path.exists() {
-            let package = std::fs::read_to_string(&path)
+            match std::fs::read_to_string(&path)
                 .ok()
-                .and_then(|text| serde_json::from_str::<Value>(&text).ok())?;
-            if package.get("workspaces").is_some() {
-                return None;
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            {
+                Some(package) => {
+                    unread |= package.get("workspaces").is_some();
+                    installs |= package_installs(&package);
+                }
+                None => unread = true,
             }
-            installs |= package_installs(&package);
         }
         installs |= file_names(&directory.join("bunfig.toml"), "preload");
         installs |= file_names(&directory.join(".npmrc"), "node-options");
@@ -72,7 +81,13 @@ pub fn server_installs_dom(root: &Path) -> Option<bool> {
         // preload a module.
         installs |= file_names(&directory.join(".env"), "NODE_OPTIONS");
     }
-    Some(installs)
+    if installs {
+        Some(true)
+    } else if unread {
+        None
+    } else {
+        Some(false)
+    }
 }
 
 /// Whether a `package.json` lists a DOM installer or has a script that may preload a module.
@@ -188,6 +203,19 @@ mod tests {
                 "{path}: {text}"
             );
         }
+        // In a workspace, what is read still counts: an installer listed overrides an
+        // attestation.
+        let workspace = project(&[
+            ("pnpm-workspace.yaml", ""),
+            (
+                "app/package.json",
+                r#"{ "devDependencies": { "jsdom": "26" } }"#,
+            ),
+        ]);
+        assert_eq!(
+            server_installs_dom(&workspace.path().join("app")),
+            Some(true)
+        );
         for files in [
             &[][..],
             &[("app/package.json", "not json")][..],
@@ -206,5 +234,29 @@ mod tests {
                 "{files:?}"
             );
         }
+    }
+
+    /// A DOM-free server is the project's word (#291): `render.serverInstallsDom: false`
+    /// attests it, a listed DOM installer overrides it, and the manifests alone attest nothing.
+    #[test]
+    fn the_attestation_and_its_check() {
+        use crate::config::Config;
+        use solid_semantic::host::Known;
+        let installs = |manifest: &str, config: &str| {
+            let dir = project(&[("app/package.json", manifest)]);
+            let mut config = Config::parse(config, Path::new("solid-check.json")).unwrap();
+            config.with_server_installs(&dir.path().join("app"));
+            config.checks().render.server_installs_dom
+        };
+        let plain = r#"{ "dependencies": { "solid-js": "2.0.4" } }"#;
+        let jsdom = r#"{ "devDependencies": { "jsdom": "26" } }"#;
+        let attested = r#"{ "render": { "serverInstallsDom": false } }"#;
+        assert_eq!(installs(plain, attested), Known::Known(false));
+        assert_eq!(installs(plain, "{}"), Known::Unknown);
+        assert_eq!(installs(jsdom, attested), Known::Known(true));
+        assert_eq!(installs(jsdom, "{}"), Known::Known(true));
+        // A shim the deny-list does not name: the attestation stands, as the project's word.
+        let shim = r#"{ "dependencies": { "browser-env": "3" } }"#;
+        assert_eq!(installs(shim, "{}"), Known::Unknown);
     }
 }

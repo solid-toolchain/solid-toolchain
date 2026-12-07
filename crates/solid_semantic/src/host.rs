@@ -288,10 +288,11 @@ pub struct RenderConfig {
     /// The runtime server code runs on (`node`, `webworker`, `workerd`, `bun`, `deno`, ...).
     pub server_runtime: Known<String>,
     /// Whether the server may run with browser globals something installs on its global object
-    /// (a DOM implementation among the project's packages, jsdom, happy-dom, linkedom or
-    /// domino, or a module its start command preloads): `Known(false)` only where a project
-    /// host read the project's manifests and found none (`solid_project`'s
-    /// `Config::with_server_installs`). No server runtime Solid 2.0.4 publishes a condition for
+    /// (a DOM implementation among the project's packages, a module its start command
+    /// preloads, a hand-written shim): `Known(false)` only where the project attests a DOM-free
+    /// server (`render.serverInstallsDom: false`, a compile's option; #291) and its manifests
+    /// name no known DOM installer (`solid_project`'s `Config::with_server_installs`, which
+    /// turns it `Known(true)` then). No host infers absence. No server runtime Solid 2.0.4 publishes a condition for
     /// defines `document`; this is the other half of "it is missing there".
     pub server_installs_dom: Known<bool>,
     /// The directive the server-function pass extracts on the module, `None` when no pass runs
@@ -464,10 +465,12 @@ pub enum Unbuilt {
     TestRunner,
 }
 
-/// The packages that install DOM globals (`document`, `window`) on the global object when a
+/// Some packages that install DOM globals (`document`, `window`) on the global object when a
 /// module loads or calls them: jsdom and its registrars, happy-dom (and every `@happy-dom/`
 /// package: its global registrator), linkedom, domino. A server that loads one may define
-/// `document` ([`RenderConfig::server_installs_dom`]).
+/// `document` ([`RenderConfig::server_installs_dom`]). Not every one (`browser-env`,
+/// `basichtml`, `happy-dom-without-node`, #291): it overrides a project's attestation of a
+/// DOM-free server, and never stands in for one.
 pub const DOM_INSTALLERS: [&str; 6] = [
     "jsdom",
     "happy-dom",
