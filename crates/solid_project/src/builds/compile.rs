@@ -76,7 +76,10 @@
 //! - **`vite_env`**: Vite replaces `import.meta.env.SSR` with the environment's own flag, `true`
 //!   in the SSR environment (which loads Solid's server entries) and `false` in the client's,
 //!   when the config names nothing that may replace a flag or move Solid's resolution in one of
-//!   them ([`ENV_KEYS`], [`env_aligned`]). Never for a test runner's compile.
+//!   them ([`ENV_KEYS`], [`env_aligned`]), and no alias sends an installed package's name to a
+//!   file (a path, or a value not written as a package's name: [`root_compile`] looks for the
+//!   package under `node_modules`), so a package imports no module of the project (research
+//!   F1's `evaluated`). Never for a test runner's compile.
 //!
 //! A test runner's compile (Vitest) passes `hydratable: false` whatever `ssr` says:
 //! [`Compile::runner`] keeps only what the `solid` object says of it, and nothing at all where
@@ -185,8 +188,9 @@ const BUILD_ENV_KEYS: [&str; 12] = [
 ];
 
 /// Whether `config` leaves `import.meta.env.SSR` the server build's flag (see [`ENV_KEYS`]):
-/// its `resolve` holds only `dedupe` and aliases that match no Solid specifier, and its
-/// `build` only keys of [`BUILD_ENV_KEYS`], its bundler options only an `input`.
+/// its `resolve` holds only `dedupe` and aliases that match no Solid specifier, none keyed by a
+/// relative or absolute path (which would move a module's relative imports, [`alias_entries`]),
+/// and its `build` only keys of [`BUILD_ENV_KEYS`], its bundler options only an `input`.
 fn env_aligned(config: &ObjectExpression<'_>) -> bool {
     let only =
         |name: &str, check: &dyn Fn(&ObjectExpression<'_>) -> bool| match property(config, name) {
@@ -195,7 +199,12 @@ fn env_aligned(config: &ObjectExpression<'_>) -> bool {
             Property::Value(_) | Property::Unknown => false,
         };
     plain_properties(config, Some(&ENV_KEYS))
-        && only("resolve", &|resolve| super::resolve_clear(resolve))
+        && only("resolve", &|resolve| {
+            super::resolve_clear(resolve)
+                && alias_entries(resolve)
+                    .iter()
+                    .all(|(find, _)| !find.starts_with('.') && !find.starts_with('/'))
+        })
         && only("build", &|build| {
             plain_properties(build, Some(&BUILD_ENV_KEYS))
                 && ["rollupOptions", "rolldownOptions"].iter().all(|name| {
@@ -208,6 +217,109 @@ fn env_aligned(config: &ObjectExpression<'_>) -> bool {
                     }
                 })
         })
+}
+
+/// The aliases of a `resolve` object [`super::resolve_clear`] reads (`alias` as an object of
+/// string keys, or an array of objects with a string `find`): each `find`, with its
+/// replacement where it is written.
+fn alias_entries<'b, 'a>(
+    resolve: &'b ObjectExpression<'a>,
+) -> Vec<(&'a str, Option<&'b Expression<'a>>)> {
+    let Property::Value(aliases) = property(resolve, "alias") else {
+        return Vec::new();
+    };
+    let mut entries = Vec::new();
+    match aliases.without_parentheses() {
+        Expression::ObjectExpression(aliases) => {
+            for alias in &aliases.properties {
+                solid_kernel::work::tick();
+                if let ObjectPropertyKind::ObjectProperty(alias) = alias
+                    && let Ok(Some(find)) = key_name(&alias.key)
+                {
+                    entries.push((find, Some(&alias.value)));
+                }
+            }
+        }
+        Expression::ArrayExpression(aliases) => {
+            for alias in &aliases.elements {
+                solid_kernel::work::tick();
+                if let ArrayExpressionElement::ObjectExpression(alias) = alias
+                    && let Property::Value(find) = property(alias, "find")
+                    && let Some(find) = string(find)
+                {
+                    let replacement = match property(alias, "replacement") {
+                        Property::Value(replacement) => Some(replacement),
+                        _ => None,
+                    };
+                    entries.push((find, replacement));
+                }
+            }
+        }
+        _ => {}
+    }
+    entries
+}
+
+/// The packages `text` (a Vite config at `path`) aliases to something that may be a file of
+/// the project (a path, or a value not written as a string naming a package): the name each
+/// such alias's `find` starts with (`@scope/name` or `name`). Empty where the config is not
+/// read ([`compile`] says nothing then).
+fn aliased_packages(path: &str, text: &str) -> Vec<String> {
+    let allocator = Allocator::default();
+    let Ok(source_type) = solid_syntax::source_type(path) else {
+        return Vec::new();
+    };
+    let Ok(module) = solid_syntax::parse_source(&allocator, text, source_type) else {
+        return Vec::new();
+    };
+    let Some((config, _)) = config_object(&module.program) else {
+        return Vec::new();
+    };
+    let Property::Value(Expression::ObjectExpression(resolve)) = property(config, "resolve") else {
+        return Vec::new();
+    };
+    let package = |replacement: Option<&Expression<'_>>| {
+        replacement.and_then(string).is_some_and(|to| {
+            !to.is_empty()
+                && !to.starts_with('.')
+                && !to.starts_with('/')
+                && !to.starts_with('\\')
+                && !to.contains(':')
+        })
+    };
+    alias_entries(resolve)
+        .into_iter()
+        .filter(|(_, replacement)| !package(*replacement))
+        .filter_map(|(find, _)| {
+            let mut segments = find.split('/');
+            let first = segments.next()?;
+            let name = if first.starts_with('@') {
+                format!("{first}/{}", segments.next()?)
+            } else {
+                first.to_owned()
+            };
+            (!name.is_empty()
+                && !name
+                    .split('/')
+                    .any(|segment| segment.is_empty() || segment == "." || segment == ".."))
+            .then_some(name)
+        })
+        .collect()
+}
+
+/// Whether a package named `name` is installed for a project at `root`: under a
+/// `node_modules` of the root or an ancestor, or in pnpm's hoisted store there
+/// (`node_modules/.pnpm/node_modules`, where every installed package's name is linked).
+fn installed(root: &Path, name: &str) -> bool {
+    root.ancestors().any(|directory| {
+        let modules = directory.join("node_modules");
+        [
+            modules.join(name),
+            modules.join(".pnpm/node_modules").join(name),
+        ]
+        .iter()
+        .any(|path| path.symlink_metadata().is_ok())
+    })
 }
 
 /// What a Vite config proves of Solid's compiles (see the module documentation).
@@ -771,10 +883,20 @@ pub fn root_compile(root: &Path) -> Option<Compile> {
     if !sole_vite_app(root, repository(root)?) {
         return None;
     }
+    let path = config.to_string_lossy();
     let text = std::fs::read_to_string(&config).ok()?;
-    let mut compile = compile(&config.to_string_lossy(), &text)?;
+    let mut compile = compile(&path, &text)?;
     if other_vitest || script_vitest {
         compile.runner = None;
+    }
+    // An alias sending an installed package's name to a file: a package's import of it may
+    // load a module of the project, so no loader premise (`RenderConfig::vite_env`: a package
+    // is a leaf of a module's import closure, research F1) holds of it.
+    if aliased_packages(&path, &text)
+        .iter()
+        .any(|name| installed(root, name))
+    {
+        compile.render.vite_env = Known::Unknown;
     }
     Some(compile)
 }

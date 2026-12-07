@@ -1849,6 +1849,99 @@ fn what_a_vite_config_proves_of_solid_s_compiles() {
     }
 }
 
+/// An alias sending an installed package's name to a file (research F1's premise: a package
+/// imports no module of the project) attests no loader (`RenderConfig::vite_env`), checked
+/// against `node_modules` (and pnpm's hoisted store); an alias to another package, or of a
+/// name nothing installs, keeps it. An alias keyed by a relative path moves a module's
+/// relative imports: refused as well.
+#[test]
+fn an_alias_sending_an_installed_package_into_the_project() {
+    use solid_project::builds::compile::root_compile;
+    use solid_semantic::host::Known;
+    let base = std::env::temp_dir().join(format!("solid-alias-package-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let plugin = r#"{ "name": "@solidjs/vite-plugin", "version": "3.0.1" }"#;
+    let read = |name: &str, alias: &str, installed: &str| {
+        let dir = base.join(name);
+        let config = format!(
+            "import solid from '@solidjs/vite-plugin';\nexport default {{ plugins: [solid({{ ssr: true }})], resolve: {{ alias: {alias} }} }};\n"
+        );
+        let package = format!("{installed}/package.json");
+        for (path, text) in [
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            ("vite.config.js", config.as_str()),
+            ("node_modules/@solidjs/vite-plugin/package.json", plugin),
+            (package.as_str(), "{}"),
+            ("src/a.jsx", "export const A = () => <li />;\n"),
+        ] {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        root_compile(&dir).expect(name).render.vite_env
+    };
+    let attested = Known::Known(true);
+    for (name, alias, installed, expected) in [
+        (
+            "into-src",
+            r#"{ dep: "/src/shim.js" }"#,
+            "node_modules/dep",
+            Known::Unknown,
+        ),
+        (
+            "computed",
+            r#"{ dep: new URL("./src/shim.js", import.meta.url).pathname }"#,
+            "node_modules/dep",
+            Known::Unknown,
+        ),
+        (
+            "array",
+            r#"[{ find: "@scope/dep", replacement: "./src/shim.js" }]"#,
+            "node_modules/@scope/dep",
+            Known::Unknown,
+        ),
+        (
+            "subpath",
+            r#"{ "dep/sub": "/src/shim.js" }"#,
+            "node_modules/dep",
+            Known::Unknown,
+        ),
+        (
+            "pnpm-store",
+            r#"{ dep: "/src/shim.js" }"#,
+            "node_modules/.pnpm/node_modules/dep",
+            Known::Unknown,
+        ),
+        (
+            "relative-key",
+            r#"{ "./t.js": "/src/u.js" }"#,
+            "node_modules/other",
+            Known::Unknown,
+        ),
+        (
+            "to-a-package",
+            r#"{ dep: "dep-es" }"#,
+            "node_modules/dep",
+            attested.clone(),
+        ),
+        (
+            "not-installed",
+            r#"{ "~": "/src" }"#,
+            "node_modules/dep",
+            attested.clone(),
+        ),
+        (
+            "other-name",
+            r#"{ shim: "/src/shim.js" }"#,
+            "node_modules/dep",
+            attested.clone(),
+        ),
+    ] {
+        assert_eq!(read(name, alias, installed), expected, "{name}");
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// H1: what the files around the root's Vite config say of it (`builds::compile::root_compile`):
 /// it attests only as the one config compiling the project's modules, with the plugin read
 /// installed.

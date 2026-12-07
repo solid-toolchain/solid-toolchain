@@ -1277,7 +1277,8 @@ impl<R: Resolver, S: Summaries> ConstantQuery<'_, R, S> {
     /// - an installed package's file, or a specifier the resolver finds installed under
     ///   `node_modules` ([`ModuleGraph::deferred`], [`ModuleGraph::unloaded`]): a package
     ///   imports no module of the project (premise: no bundler alias sends an installed
-    ///   package's name into the project);
+    ///   package's name into the project, which the host checks where it attests the loader:
+    ///   `builds::compile::root_compile`);
     /// - an asset or a stylesheet the resolver finds on disk under a relative specifier
     ///   ([`crate::Resolution::External`]; a relative import of a missing file is
     ///   [`crate::Resolution::Unresolved`], and leaves the closure incomplete) (no
