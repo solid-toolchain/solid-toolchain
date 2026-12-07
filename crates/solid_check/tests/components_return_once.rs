@@ -4198,3 +4198,196 @@ fn a_listener_the_render_may_dispatch_to_withholds_the_fixes() {
         assert_eq!(diagnostics[0].suggestions.len(), fixes, "{source}");
     }
 }
+
+/// #346: a listener counts as running only after the first render settles where no code the
+/// module does not see may dispatch to it either (`CheckCx::exposure`): an imported child (any
+/// component's tag) in its element's subtree, whose click on its own element bubbles; a child
+/// that may be an element made elsewhere (`{props.children}`, a binding, a call); its element
+/// held by a component (children, a prop, a render function); and anywhere, an element the
+/// module hands on (a `ref` given to a helper, a prop's `ref`, a spread, an element-valued
+/// binding passed or stored, a JSX value passed to a call, a local component inside an
+/// imported one). Reported, with no fix (the fix check:
+/// `solid_fuzz/fixes/components-return-once-foreign-{bubble,handed,children,holder}.tsx`).
+/// Twins keep both fixes: the clicking child beside the element (`-sibling`), Solid's own
+/// `<Show>`/`<For>` with primitive children, a ref the module only reads or calls methods of,
+/// a JSX value bound and inserted, a primitive signal's read, `render`'s callback.
+#[test]
+fn a_listener_foreign_code_may_dispatch_to_withholds_the_fixes() {
+    let page = |module: &str, jsx: &str| {
+        format!(
+            "import {{ createSignal, Show, For }} from 'solid-js';\nimport {{ Clicker, Presser, clickLater }} from './clicker';\nconst [s, setS] = createSignal(false);\nconst [n, setN] = createSignal(0);\nexport const bump = <b onClick={{() => setN(1)}}>{{n()}}</b>;\n{module}\nexport function App(props: any) {{\n  if (s()) return <i>yes</i>;\n  return {jsx};\n}}"
+        )
+    };
+    for (module, jsx, fixes) in [
+        // Something foreign inside the listener's element.
+        ("", "<b onClick={() => setS(true)}>no<Clicker /></b>", 0),
+        (
+            "",
+            "<b onClick={() => setS(true)}><span><Clicker /></span></b>",
+            0,
+        ),
+        (
+            "function Local() { return <Clicker />; }",
+            "<b onClick={() => setS(true)}><Local /></b>",
+            0,
+        ),
+        ("", "<b onClick={() => setS(true)}>{props.children}</b>", 0),
+        ("", "<b onClick={() => setS(true)}>{props.icon}</b>", 0),
+        (
+            "declare const node: Element;",
+            "<b onClick={() => setS(true)}>{node}</b>",
+            0,
+        ),
+        (
+            "declare function make(): Element;",
+            "<b onClick={() => setS(true)}>{make()}</b>",
+            0,
+        ),
+        (
+            "",
+            "<b onClick={() => setS(true)}><Show when={n()} fallback={props.f}>x</Show></b>",
+            0,
+        ),
+        (
+            "",
+            "<b onClick={() => setS(true)}><For each={props.items}>{(item: any) => item}</For></b>",
+            0,
+        ),
+        (
+            "",
+            "<b onClick={() => setS(true)}><i innerHTML={props.html} /></b>",
+            0,
+        ),
+        // The listener's element held by a component.
+        (
+            "",
+            "<Presser><b onClick={() => setS(true)}>no</b></Presser>",
+            0,
+        ),
+        (
+            "",
+            "<Presser icon={<b onClick={() => setS(true)}>no</b>} />",
+            0,
+        ),
+        (
+            "",
+            "<Presser>{() => <b onClick={() => setS(true)}>no</b>}</Presser>",
+            0,
+        ),
+        // An element handed on, anywhere in the module.
+        (
+            "",
+            "<b ref={(el) => clickLater(el)} onClick={() => setS(true)}>no</b>",
+            0,
+        ),
+        (
+            "",
+            "<b ref={clickLater} onClick={() => setS(true)}>no</b>",
+            0,
+        ),
+        (
+            "",
+            "<b ref={props.ref} onClick={() => setS(true)}>no</b>",
+            0,
+        ),
+        ("", "<b {...props} onClick={() => setS(true)}>no</b>", 0),
+        (
+            "let el!: HTMLElement;\nqueueMicrotask(() => clickLater(el));",
+            "<b ref={el} onClick={() => setS(true)}>no</b>",
+            0,
+        ),
+        (
+            "let el!: HTMLElement;\nlet kept: any;\nconst keep = () => { kept = el.parentElement; };\nexport const all = [keep, () => kept];",
+            "<b ref={el} onClick={() => setS(true)}>no</b>",
+            0,
+        ),
+        (
+            "let el!: HTMLElement;\nconst box = { el: null as any };\nqueueMicrotask(() => { box.el = el; });\nexport { box };",
+            "<b ref={el} onClick={() => setS(true)}>no</b>",
+            0,
+        ),
+        (
+            "const node = <b onClick={() => setS(true)}>no</b>;\nclickLater(node as HTMLElement);",
+            "<p>p</p>",
+            0,
+        ),
+        (
+            "clickLater(<b onClick={() => setS(true)}>no</b> as HTMLElement);",
+            "<p>p</p>",
+            0,
+        ),
+        (
+            "function Row() { return <b onClick={() => setS(true)}>no</b>; }",
+            "<Presser><Row /></Presser>",
+            0,
+        ),
+        (
+            "function row() { return <b onClick={() => setS(true)}>no</b>; }",
+            "<Presser>{row()}</Presser>",
+            0,
+        ),
+        (
+            "function row() { return <b onClick={() => setS(true)}>no</b>; }\nclickLater(row() as HTMLElement);",
+            "<p>p</p>",
+            0,
+        ),
+        // Twins: nothing foreign reaches the listener.
+        ("", "<b onClick={() => setS(true)}>no</b>", 2),
+        (
+            "",
+            "<div><b onClick={() => setS(true)}>no</b><Clicker /></div>",
+            2,
+        ),
+        (
+            "",
+            "<b onClick={() => setS(true)}>{n()}{n() ? 'a' : 'b'}{`${props.x}`}{n() + 1}</b>",
+            2,
+        ),
+        (
+            "",
+            "<b onClick={() => setS(true)}><Show when={n()} fallback={<i>f</i>}>x</Show></b>",
+            2,
+        ),
+        (
+            "",
+            "<b onClick={() => setS(true)}><For each={props.items}>{() => <i>x</i>}</For></b>",
+            2,
+        ),
+        (
+            "",
+            "<b ref={(el) => el.scrollIntoView()} onClick={() => setS(true)}>no</b>",
+            2,
+        ),
+        (
+            "let el!: HTMLElement;\nqueueMicrotask(() => { if (el.isConnected) el.textContent = 'x'; });",
+            "<b ref={el} onClick={() => setS(true)}>no</b>",
+            2,
+        ),
+        (
+            "const node = <b onClick={() => setS(true)}>no</b>;",
+            "<div>{node}</div>",
+            2,
+        ),
+        (
+            "function Row() { return <b onClick={() => setS(true)}>no</b>; }",
+            "<div><Row /></div>",
+            2,
+        ),
+        (
+            "function Row() { return <b onClick={() => setS(true)}>no</b>; }",
+            "<Show when={n()}><Row /></Show>",
+            2,
+        ),
+    ] {
+        let source = page(module, jsx);
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert_eq!(diagnostics[0].suggestions.len(), fixes, "{source}");
+    }
+    // `render`'s callback inserts what it returns.
+    let source = page(
+        "import { render } from '@solidjs/web';\nrender(() => <App />, document.body);",
+        "<b onClick={() => setS(true)}>no</b>",
+    );
+    assert_eq!(check(RULE, &source)[0].suggestions.len(), 2, "{source}");
+}
