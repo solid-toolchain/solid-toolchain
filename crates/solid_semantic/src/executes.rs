@@ -35,7 +35,9 @@
 //!      `Proven` is vacuous, never observed false, like an export no importer imports. A module
 //!      importing Solid through a barrel of its own is foreign the same way (the exemption of
 //!      Solid's own packages is caution, not this premise's boundary). Premise gap: an import
-//!      cycle reaching an import before its module initialized it;
+//!      cycle reaching an import before its module initialized it. The importer's
+//!      `createComponent` relies on built-ins this module may replace: only where F4 vouches
+//!      for them (`Completion::renders`);
 //!    - only where the reader opts in ([`Entries::exported_functions`]), ruling E: an exported
 //!      function that is not component-shaped, under the same conditions as an exported
 //!      component, the component test aside (not `async`, not a generator, not in a derived
@@ -61,11 +63,15 @@
 //!    - a local component (a function a tag of this module renders, `Role::Render`, that does
 //!      not escape, neither `async` nor a generator nor in a derived class's constructor) from
 //!      a render site that runs: Solid 2.0.4's `createComponent` calls it at once, in both
-//!      builds; a cycle no entry reaches is never invoked;
+//!      builds, where F4 vouches for the built-ins it relies on (`Completion::renders`:
+//!      `Function.prototype.bind`, development's `Object.assign`); a cycle no entry reaches is
+//!      never invoked;
 //!    - a compute function written in place to a proven `createMemo(fn)`,
 //!      `createEffect(fn, effect)` or `createRenderEffect(fn, effect)` (no options argument, no
 //!      spread: a `lazy` memo runs when read), from a call that runs: both builds compute it at
-//!      creation ([`computes_at_creation`]).
+//!      creation ([`computes_at_creation`]), where F4 vouches for the built-ins Solid's code
+//!      for the call relies on (`Completion::premised`: the client entry's spread, a bound
+//!      accessor, a scheduled flush).
 //!
 //!    - a callback the reader vouches for ([`Executes::find_vouched`]: the function and the
 //!      site that registers it), from a site that runs with nothing before its start in the
@@ -533,7 +539,8 @@ impl Executes {
             || oracle
                 .first_abrupt_loaded(completion, FnId::MODULE, Some(&|_| None), ask)
                 .is_none();
-        if loaded {
+        // An importer renders it through `createComponent` (F4: `Completion::renders`).
+        if loaded && completion.renders() {
             for id in calls.ids() {
                 solid_kernel::work::tick();
                 let info = calls.get(id);
@@ -574,11 +581,13 @@ impl Executes {
                 return false;
             }
             match site.kind {
-                SiteKind::Callback(Role::Render) => to.escape.is_none(),
-                SiteKind::Callback(Role::Compute) => computes
-                    .get(&site.to)
-                    .and_then(|call| calls.primitive(*call))
-                    .is_some_and(|call| call.proven && !call.spread && computes_at_creation(call)),
+                SiteKind::Callback(Role::Render) => to.escape.is_none() && completion.renders(),
+                SiteKind::Callback(Role::Compute) => computes.get(&site.to).is_some_and(|&node| {
+                    completion.premised(node)
+                        && calls.primitive(node).is_some_and(|call| {
+                            call.proven && !call.spread && computes_at_creation(call)
+                        })
+                }),
                 _ => false,
             }
         };

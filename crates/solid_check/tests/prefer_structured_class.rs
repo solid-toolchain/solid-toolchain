@@ -650,9 +650,12 @@ fn long_chains_cost_linear_time() {
         // More than one part changes.
         |source| assert_eq!(reports(source), 0),
     );
+    // From 60: past the constant region where F4 (asked for `executes`' premises, its own walk:
+    // a fold of at most 64 nodes per attribute, then 150 units per operand) costs less per
+    // operand while its budget fills; 4n = 240 stays under the depth gate.
     support::scaling::assert_linear(
         "long + chain of fixed classes",
-        50,
+        60,
         |n| {
             module(&format!(
                 "export const El = () => <div class={{\"base\" + {} + (read() ? \" on\" : \"\")}} />;",

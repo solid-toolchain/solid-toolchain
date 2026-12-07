@@ -9,3 +9,4 @@ export class Thing {
   constructor(public options: any) {}
 }
 export const pair = () => [1, 2];
+export const run = (f: () => void) => f();

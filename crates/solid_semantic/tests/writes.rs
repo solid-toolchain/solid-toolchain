@@ -92,10 +92,7 @@ fn questions<T>(
         &imports,
         &solid_semantic::JsxFacts::default(),
         false,
-        &|| {
-            solid_semantic::intrinsics::Intrinsics::find(program, &scoping)
-                .intact(solid_semantic::intrinsics::Builtin::ArrayProto)
-        },
+        &|group| solid_semantic::intrinsics::Intrinsics::find(program, &scoping).intact(group),
     );
     let context = Context::default();
     let reach = |span| modes.of(span).client;
@@ -115,6 +112,9 @@ fn questions<T>(
         suspends: false,
     };
     let shapes = ComponentShapes::find_used(program, &calls);
+    completion.vouch_renders(&|group| {
+        solid_semantic::intrinsics::Intrinsics::find(program, &scoping).intact(group)
+    });
     let found = Executes::find(&calls, &completion, &oracle, ask, &|node| {
         shapes.contains(node)
     });

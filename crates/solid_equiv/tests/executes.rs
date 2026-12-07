@@ -358,15 +358,18 @@ const COMPLETES: &[Probe] = &[
         "const r = g(); S(a);\nfunction g() { return 1; }",
         &["a P P"],
     ),
+    // A string or a number in an `on…` attribute is an inline handler in the markup: F4 calls
+    // the module opaque (code from a string), so it vouches for no DOM the client build's
+    // template relies on (`Hazard::Client`): a missed answer there.
     (
         "a non-delegated handler that is a number",
         "const el = <div onScroll={1} />; S(a);",
-        &["a P P"],
+        &["a U P"],
     ),
     (
         "a non-delegated handler that is a string",
         "const el = <div onScroll={\"x\"} />; S(a);",
-        &["a P P"],
+        &["a U P"],
     ),
     (
         "a non-delegated handler bound to a number",
@@ -376,12 +379,12 @@ const COMPLETES: &[Probe] = &[
     (
         "a delegated handler that is a number",
         "const el = <div onClick={1} />; S(a);",
-        &["a P P"],
+        &["a U P"],
     ),
     (
         "an attribute named on-something",
         "const el = <div onion={1} />; S(a);",
-        &["a P P"],
+        &["a U P"],
     ),
     (
         "a non-delegated handler that is true",
@@ -965,6 +968,43 @@ const ANCHORS: &[Anchored] = &[
         "L twin: Solid's own call is not foreign (useContext with no owner throws)",
         "import { createContext, useContext } from \"solid-js\";\nconst Ctx = createContext();\nexport function App() { S(a); return <p />; }\nuseContext(Ctx);",
         &[("a U U", "- -")],
+    ),
+    // F4 premises (`effects::completes`' `premise`, `TUPLE`, `RENDERS`, `Hazard::Client`): a
+    // built-in the module replaces (here through another module's call of a local function,
+    // ruling L, so the module's own top-level steps do not stop the export) throws once, at
+    // its first use after the module loaded, in the client builds only (the server builds run
+    // in the runner's own realm); each claim's twin only touches another group.
+    // `solid_semantic`'s `tests/premises.rs` isolates each group (a prototype held is every
+    // group at once: these exports are not entered at all).
+    (
+        "F4 the array iterator replaced: a signal's tuple",
+        "import { run } from \"@TESTS@/foreign-stub.ts\";\nrun(() => { if (typeof window === \"undefined\") return; let k = 1; const it = [][Symbol.iterator]; Array.prototype[Symbol.iterator] = function (this: any) { if (k) { k = 0; throw new Error(\"iterator\"); } return it.call(this); }; });\nexport function App() { S(z); const [r, w] = createSignal(0); S(a); return <p />; }",
+        &[("z U U", "R R"), ("a U U", "- R")],
+    ),
+    (
+        "F4 the array iterator replaced: a memo's compute (the client entry spreads)",
+        "import { run } from \"@TESTS@/foreign-stub.ts\";\nrun(() => { if (typeof window === \"undefined\") return; let k = 1; const it = [][Symbol.iterator]; Array.prototype[Symbol.iterator] = function (this: any) { if (k) { k = 0; throw new Error(\"iterator\"); } return it.call(this); }; });\nexport function App() { S(z); createMemo(() => { S(a); return 1; }); return <p />; }",
+        &[("z U U", "R R"), ("a U U", "- R")],
+    ),
+    (
+        "F4 bind replaced: createComponent binds under an owner",
+        "import { run } from \"@TESTS@/foreign-stub.ts\";\nrun(() => { if (typeof window === \"undefined\") return; let k = 1; const b = Function.prototype.bind; Function.prototype.bind = function (this: any, ...x: any[]) { if (k) { k = 0; throw new Error(\"bind\"); } return b.apply(this, x); }; });\nexport function App() { S(a); return <p />; }",
+        &[("a U U", "- R")],
+    ),
+    (
+        "F4 cloneNode replaced: a native element in the client build",
+        "import { run } from \"@TESTS@/foreign-stub.ts\";\nrun(() => { if (typeof window === \"undefined\") return; let k = 1; const c = Node.prototype.cloneNode; Node.prototype.cloneNode = function (this: any, d?: boolean) { if (k) { k = 0; throw new Error(\"clone\"); } return c.call(this, d); }; });\nexport function App() { S(z); const el = <div />; S(a); return <p />; }",
+        &[("z U U", "R R"), ("a U U", "- R")],
+    ),
+    (
+        "F4 twin: only the timers touched (a tuple, a store, an element keep their answer; a memo's compute does not)",
+        "import { run } from \"@TESTS@/foreign-stub.ts\";\nrun(() => { queueMicrotask = queueMicrotask; });\nexport function App() { const [r, w] = createSignal(0); const [s] = createStore({ a: 1 }); const el = <div />; S(a); createMemo(() => { S(b); return 1; }); return <p />; }",
+        &[("a P P", "R R"), ("b U U", "R R")],
+    ),
+    (
+        "F4 twin: only the listeners touched (an element with a handler loses its answer in the client)",
+        "import { run } from \"@TESTS@/foreign-stub.ts\";\nrun(() => { const o: any = {}; o.handleEvent = 0; });\nexport function App() { const el = <div />; S(a); const on = <div onScroll={() => {}} />; S(b); return <p />; }",
+        &[("a P P", "R R"), ("b U P", "R R")],
     ),
     (
         "created where an expression creates it",
