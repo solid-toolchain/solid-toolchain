@@ -282,6 +282,7 @@ impl CheckCx<'_, '_> {
             suspends: false,
             allow: None,
             contextual: false,
+            uc: None,
         };
         let ask = Ask {
             builds: match build {

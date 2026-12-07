@@ -106,6 +106,7 @@ fn questions<T>(
         suspends: false,
         allow: None,
         contextual: false,
+        uc: None,
     };
     let ask = Ask {
         builds: Builds::Client,

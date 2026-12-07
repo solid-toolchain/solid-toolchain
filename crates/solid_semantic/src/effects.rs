@@ -476,6 +476,35 @@ pub struct Oracle<'s> {
     /// primitives fall with them, as a caution. Its function proofs are kept apart from the
     /// others'.
     pub contextual: bool,
+    /// Ruling UC ([`Uc`]): where set, the chain this oracle judges runs on a component's
+    /// synchronous render path under an unseen importer's render, beneath a provider of each
+    /// context its imported hooks read. Only an opted-in reader's chains are judged with it
+    /// (`executes::Entries::under_provider`); its function proofs are kept apart from the
+    /// others'.
+    pub uc: Option<&'s Uc<'s>>,
+}
+
+/// Ruling UC, "used under its provider" (`IMPLEMENTER-CHECKLIST.md`): a component on an
+/// unseen importer's render path is rendered beneath a provider of each context its imported
+/// hooks require, with a value neither `undefined` nor `null`. It grants that such a hook's
+/// call completes, nothing about its value. Its failure is vacuous for a report anchored on
+/// code after the call (the hook throws there, so that code never runs); it is load-bearing
+/// for evidence about other code (F2's `Writes`), which never takes it.
+#[derive(Clone, Copy)]
+pub struct Uc<'s> {
+    /// The importer's side: an import whose plain call with no argument (`useX()`, a
+    /// [`Read::Call`] in a chain's own code) completes under UC (the host's
+    /// summary of the hook, its provider seen in the project: `Host::provided_hook`).
+    pub hook: &'s dyn Fn(SymbolId) -> bool,
+    /// The hook module's side: the contexts (module `const`s Solid's `createContext` creates
+    /// with no default, or an `undefined` or `null` one) whose `useContext(C)` completes and
+    /// returns a value neither `undefined` nor `null` under UC, so a guard over a `const`
+    /// holding it never runs its branch (`Completion`'s guards).
+    pub context: &'s dyn Fn(SymbolId) -> bool,
+    /// The hook module's side: the module finished evaluating before the hook runs (the
+    /// importer's import of it is initialized as `Initialized::Evaluated` is), so its
+    /// module-level `let`, `const` and class bindings are initialized.
+    pub settled: bool,
 }
 
 /// A step that may stop the walk: `Err` holds the first evaluation not pure.

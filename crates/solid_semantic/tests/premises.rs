@@ -70,6 +70,7 @@ fn answers(body: &str) -> Vec<String> {
             suspends: false,
             allow: None,
             contextual: false,
+            uc: None,
         };
         let ask = Ask {
             builds,
