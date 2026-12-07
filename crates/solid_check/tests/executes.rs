@@ -15,7 +15,7 @@ use solid_semantic::executes::Exec;
 use solid_semantic::host::Build;
 use support::scaling::assert_linear;
 
-const IMPORTS: &str = "import { createSignal, createStore, createMemo, createEffect, createRenderEffect, createRoot, Show, For } from 'solid-js';\nimport { isServer } from '@solidjs/web';\n";
+const IMPORTS: &str = "import { createSignal, createStore, createMemo, createEffect, createRenderEffect, createRoot, onSettled, Show, For } from 'solid-js';\nimport { isServer } from '@solidjs/web';\n";
 
 /// Reports each marked node's answers, `key client server` (`P` proven, `U` unknown): each
 /// `"@key"` string literal, then each range `/*<key*/ … /*>*/` (a whole expression).
@@ -169,14 +169,123 @@ const CASES: &[(&str, &str, &[&str])] = &[
         &["a P P"],
     ),
     (
-        "an effect's compute half (its effect half is not an entry)",
+        "an effect's compute half, and its apply half at the client's first flush (F1-S)",
         "export function App() { createEffect(() => { void \"@a\"; }, () => { void \"@b\"; }); return <p />; }",
-        &["a P P", "b U U"],
+        &["a P P", "b P U"],
     ),
     (
-        "a render effect's compute half",
-        "export function App() { createRenderEffect(() => { void \"@a\"; }, () => {}); return <p />; }",
-        &["a P P"],
+        "a render effect's compute half, and its apply half at creation in the client (F1-S)",
+        "export function App() { createRenderEffect(() => { void \"@a\"; }, () => { void \"@b\"; }); return <p />; }",
+        &["a P P", "b P U"],
+    ),
+    // F1-S: an apply half (client only), each beside twins where the compute half may throw,
+    // pend or not return, or the owner may be gone, or the flush may halt first.
+    (
+        "F1-S a compute half returning a primitive, a conditional of two, a function",
+        "export function App() { createEffect(() => 1, () => { void \"@a\"; }); createEffect(() => { if (isServer) return \"s\"; return null; }, () => { void \"@b\"; }); createEffect(() => () => {}, () => { void \"@c\"; }); return <p />; }",
+        &["a P U", "b P U", "c P U"],
+    ),
+    (
+        "F1-S twins: a compute half returning an object, a promise, an async compute",
+        "export function App() { createEffect(() => ({}), () => { void \"@a\"; }); createEffect(() => Promise.resolve(1), () => { void \"@b\"; }); createEffect(async () => 1, () => { void \"@c\"; }); return <p />; }",
+        &["a U U", "b U U", "c U U"],
+    ),
+    (
+        "F1-S twins: a compute half that throws, or reads a signal",
+        "export function App() { const [s] = createSignal(0); createEffect(() => { throw new Error(); }, () => { void \"@a\"; }); createEffect(() => s(), () => { void \"@b\"; }); return <p />; }",
+        &["a U U", "b U U"],
+    ),
+    (
+        "F1-S twins: an options argument, a binding for either half",
+        "const apply = () => { void \"@c\"; };\nexport function App() { createEffect(() => 1, () => { void \"@a\"; }, { defer: true }); const compute = () => 1; createEffect(compute, () => { void \"@b\"; }); createEffect(() => 1, apply); return <p />; }",
+        &["c U U", "a U U", "b U U"],
+    ),
+    (
+        "F1-S twin: the component throws after the registration (a boundary disposes of it)",
+        "export function App() { createEffect(() => 1, () => { void \"@a\"; }); throw new Error(); }",
+        &["a U U"],
+    ),
+    (
+        "F1-S twin: the component renders a component (it may throw after the registration)",
+        "function Child() { return null; }\nexport function App() { createEffect(() => 1, () => { void \"@a\"; }); return <div><Child /></div>; }",
+        &["a U U"],
+    ),
+    (
+        "F1-S twin: an earlier apply half that throws halts the flush",
+        "export function App() { createEffect(() => 1, () => { throw new Error(); }); createEffect(() => 1, () => { void \"@a\"; }); return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "F1-S twin: an earlier apply half returning a number (development throws on it)",
+        "let n = 0;\nexport function App() { createEffect(() => 1, () => n = 1); createEffect(() => 1, () => { void \"@a\"; }); return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "F1-S twin: a later onSettled callback that throws",
+        "export function App() { createEffect(() => 1, () => { void \"@a\"; }); onSettled(() => { throw new Error(); }); return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "F1-S twin: the module throws a later queued apply half (module-level effect)",
+        "createEffect(() => 1, () => { throw new Error(); });\nexport function App() { createEffect(() => 1, () => { void \"@a\"; }); return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "F1-S a helper the component calls directly, and the module body's own",
+        "function helper() { createEffect(() => 1, () => { void \"@a\"; }); }\ncreateEffect(() => 1, () => { void \"@m\"; });\nexport function App() { helper(); return <p />; }",
+        &["a P U", "m P U"],
+    ),
+    (
+        "F1-S twins: in a local component, in a memo's compute, in a root",
+        "function Child() { createEffect(() => 1, () => { void \"@a\"; }); return null; }\nexport function App() { createMemo(() => { createEffect(() => 1, () => { void \"@b\"; }); return 1; }); createRoot(() => { createEffect(() => 1, () => { void \"@c\"; }); }); return <Child />; }",
+        &["a U U", "b U U", "c U U"],
+    ),
+    (
+        "F1-S twin: an exported function (ruling E is never followed into a primitive)",
+        "export function start() { createEffect(() => 1, () => { void \"@a\"; }); }",
+        &["a U U"],
+    ),
+    (
+        "F1-S an apply half calls a helper directly",
+        "function log() { void \"@b\"; }\nexport function App() { createEffect(() => 1, () => { void \"@a\"; log(); }); return <p />; }",
+        &["b P U", "a P U"],
+    ),
+    (
+        "F1-S an apply half creating a primitive (development throws there): its own code before",
+        "export function App() { createEffect(() => 1, () => { void \"@a\"; createMemo(() => { void \"@c\"; return 1; }); }); return <p />; }",
+        &["a P U", "c U U"],
+    ),
+    (
+        "F1-S twin: two apply halves not proven to complete (either may halt the flush first)",
+        "export function App() { createEffect(() => 1, () => { void \"@a\"; go(); }); createEffect(() => 1, () => { void \"@b\"; go(); }); return <p />; }",
+        &["a U U", "b U U"],
+    ),
+    // M14 P3: `onSettled(fn)` completes, in every build; F1-S: `fn` runs at the client's first
+    // flush.
+    (
+        "P3 onSettled(fn) completes; F1-S its callback runs in the client",
+        "export function App() { onSettled(() => { void \"@b\"; }); void \"@a\"; return <p />; }",
+        &["b P U", "a P P"],
+    ),
+    (
+        "P3 twins: a binding, a second argument",
+        "export function App(props) { const cb = () => { void \"@b\"; }; onSettled(cb); void \"@a\"; return <p />; }\nexport function B(props) { onSettled(() => { void \"@d\"; }, props.x); void \"@c\"; return <p />; }",
+        &["b U U", "a U U", "d U U", "c U U"],
+    ),
+    (
+        "F1-S twin (review): an unowned onSettled returning a cleanup (development throws, the queue's later runs dropped)",
+        "onSettled(() => { void \"@s\"; return () => {}; });\ncreateEffect(() => 1, () => { void \"@a\"; });\nexport function App() { createEffect(() => 1, () => { void \"@b\"; }); return <p />; }",
+        &["s P U", "a U U", "b U U"],
+    ),
+    (
+        "F1-S twin (review): a render effect's apply half runs at creation, while the module loads",
+        "createRenderEffect(() => 1, () => { g(); });\nconst g = () => {};\nvoid \"@a\";",
+        &["a U U"],
+    ),
+    (
+        "F1-S an onSettled callback in the module body",
+        "onSettled(() => { void \"@a\"; });",
+        &["a P U"],
     ),
     (
         "a call of a module function that returns, before it",
