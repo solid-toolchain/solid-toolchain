@@ -1613,6 +1613,127 @@ const SHOWS: &[Anchored] = &[
     ),
 ];
 
+/// M14 K-Dynamic: `<Dynamic component={C}>` of `@solidjs/web`, `C` a plain function of the module
+/// the module hands to nothing but tags and such `component` values, calls `C` at its tag (each
+/// twin a token or two apart, its runtime declared, real hydration too).
+const DYNAMICS: &[Anchored] = &[
+    (
+        "K-Dynamic a function component runs at the tag",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nexport function App() { return <Dynamic component={Kid} />; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "K-Dynamic an arrow const, other props and children",
+        "import { Dynamic } from \"@solidjs/web\";\nconst Kid = (props) => { S(a); return null; };\nexport function App() { return <Dynamic component={Kid} x={1}><b /></Dynamic>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "K-Dynamic inside a native element, in a local component",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nfunction Local() { return <div><Dynamic component={Kid} /></div>; }\nexport function App() { return <Local />; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "K-Dynamic calibration: also rendered by its own tag (the tag enters first, not claimed)",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nexport function App() { return <><Kid /><Dynamic component={Kid} /></>; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "K-Dynamic at the top level",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nconst shown = <Dynamic component={Kid} />;",
+        &[("a P P", "R R")],
+    ),
+    (
+        "K-Dynamic calibration: a conditional component (not claimed)",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nfunction Other() { return null; }\nexport function App() { const on = true; return <Dynamic component={on ? Kid : Other} />; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "K-Dynamic calibration: a string component (not claimed)",
+        "import { Dynamic } from \"@solidjs/web\";\nexport function App() { const v = <Dynamic component=\"div\"><b>{S(a)}</b></Dynamic>; return null; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "K-Dynamic twin: a let reassigned",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nfunction Other() { return null; }\nlet K = Kid;\nK = Other;\nexport function App() { return <Dynamic component={K} />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Dynamic twin: the component binding set",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nfunction Boom() { return null; }\nKid[Symbol.for(\"solid.component-binding\")] = { component: Boom, address: 0 };\nexport function App() { return <Dynamic component={Kid} />; }",
+        &[("a U U", "- R")],
+    ),
+    (
+        "K-Dynamic twin: a then on the function (a thenable component)",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nKid.then = () => {};\nexport function App() { return <Dynamic component={Kid} />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Dynamic calibration: the function handed elsewhere (not claimed)",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nconst all = [Kid];\nexport function App() { return <Dynamic component={Kid} />; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "K-Dynamic twin: an async component",
+        "import { Dynamic } from \"@solidjs/web\";\nasync function Kid() { await new Promise(() => {}); S(a); return null; }\nexport function App() { return <Dynamic component={Kid} />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Dynamic calibration: a spread (not claimed)",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nconst p = {};\nexport function App() { return <Dynamic component={Kid} {...p} />; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "K-Dynamic twin: a later component wins",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nfunction Other() { return null; }\nexport function App() { return <Dynamic component={Kid} component={Other} />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Dynamic twin: a step before the tag throws",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nexport function App() { null.x; return <Dynamic component={Kid} />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Dynamic calibration: a throwing prop is a lazy getter (not claimed)",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nfunction boom() { throw new Error(\"b\"); }\nexport function App() { return <Dynamic x={boom()} component={Kid} />; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "K-Dynamic twin: in a function never called",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nfunction never() { return <Dynamic component={Kid} />; }\nexport function App() { return null; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Dynamic twin: an alias rebinds the binding",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nfunction Boom() { return null; }\nconst K = Kid;\nK[Symbol.for(\"solid.component-binding\")] = { component: Boom, address: 0 };\nexport function App() { return <Dynamic component={Kid} />; }",
+        &[("a U U", "- R")],
+    ),
+    (
+        "K-Dynamic twin: exported, another module may rebind it",
+        "import { Dynamic } from \"@solidjs/web\";\nexport function Kid() { S(a); return null; }\nKid.then = () => {};\nexport function App() { return <Dynamic component={Kid} />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Dynamic calibration: an export list (not claimed)",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nexport { Kid };\nexport function App() { return <Dynamic component={Kid} />; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "K-Dynamic twin: a spread overrides the component",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nfunction Other() { return null; }\nexport function App() { return <Dynamic component={Kid} {...{ component: Other }} />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Dynamic twin: a sibling rendered first makes it thenable",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nfunction Setup() { Kid.then = () => {}; return null; }\nexport function App() { return <><Setup /><Dynamic component={Kid} /></>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Dynamic twin: a sibling rendered first sets its binding",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nfunction Boom() { return null; }\nfunction Setup() { Kid[Symbol.for(\"solid.component-binding\")] = { component: Boom, address: 0 }; return null; }\nexport function App() { return <><Setup /><Dynamic component={Kid} /></>; }",
+        &[("a U U", "- R")],
+    ),
+];
+
 /// Runs [`ANCHORS`]: every declared answer and runtime holds, and every `P` ran in every run of
 /// its side.
 fn check_anchors() {
@@ -2020,4 +2141,10 @@ fn children_reads_hold_at_runtime() {
 #[ignore = "needs Node and `pnpm install`"]
 fn truthy_shows_hold_at_runtime() {
     check_anchored(SHOWS);
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn dynamic_components_hold_at_runtime() {
+    check_anchored(DYNAMICS);
 }

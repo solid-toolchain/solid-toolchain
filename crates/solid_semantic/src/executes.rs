@@ -131,6 +131,16 @@
 //!      fragment: `Show` calls it once, at its tag's end (the tag's own site judged up to
 //!      it), in the holder's context;
 //!
+//!    - M14 K-Dynamic, `<Dynamic component={C}>` (`@solidjs/web`'s, a plain tag name; no
+//!      spread, one `component`, a bare identifier): `C` a module's plain function (not
+//!      async, not a generator, not a method) bound once, never reassigned, not exported,
+//!      every resolved reference to it a tag name or such a `component` value, and no
+//!      unresolved reference sharing its name: nothing but Solid reads `C.then` or its
+//!      component binding, which the module never sets, so `Dynamic`'s memo calls `C` at
+//!      creation on the client (the server calls it directly). A hop as K-Show's, judged the
+//!      same way (its tag's site, [`Chains::creates`], F4 vouching for `createMemo` and for
+//!      `Object`, `Function` and `Proxy` lookups);
+//!
 //!    - a callback the reader vouches for ([`Executes::find_vouched`]: the function and the
 //!      site that registers it), from a site that runs with nothing before its start in the
 //!      function holding it that may complete abruptly: the reader claims the site's own

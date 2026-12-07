@@ -1417,6 +1417,48 @@ fn truthy_shows_run_their_children() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// M14 K-Dynamic: `<Dynamic component={C}>` of `@solidjs/web` calls a plain function `C` the
+/// module hands to nothing but tags and such `component` values.
+const DYNAMICS: &[(&str, &str, &[&str])] = &[
+    (
+        "a function component runs at its tag: exported, in a local component",
+        "import { Dynamic } from '@solidjs/web';\nfunction Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction Local() { return <div><Dynamic component={KidB} x={1} /></div>; }\nexport function P() { return <Dynamic component={Kid} />; }\nexport function Q() { return <Local />; }",
+        &["a P P", "b P P", "c U U"],
+    ),
+    (
+        "twin: a conditional, a string, a let reassigned",
+        "import { Dynamic } from '@solidjs/web';\nfunction Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nlet K = KidC;\nK = Kid;\nexport function P() { const on = true; return <Dynamic component={on ? Kid : KidB} />; }\nexport function Q() { return <Dynamic component=\"div\"><KidB /></Dynamic>; }\nexport function R() { return <Dynamic component={K} />; }",
+        &["a U U", "b U U", "c U U"],
+    ),
+    (
+        "twin: a member write, the binding handed elsewhere, exported",
+        "import { Dynamic } from '@solidjs/web';\nfunction Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nKid.then = () => {};\nconst all = [KidB];\nexport function KidD() { return null; }\nexport function P() { return <><Dynamic component={Kid} /><Dynamic component={KidB} /></>; }\nexport { KidC };\nexport function Q() { return <Dynamic component={KidC} />; }",
+        &["a U U", "b U U", "c U U"],
+    ),
+    (
+        "twin: a spread, a second component, an async component, an E function",
+        "import { Dynamic } from '@solidjs/web';\nfunction Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nconst p = {};\nasync function KidA() { await 0; return null; }\nexport function P() { return <Dynamic component={Kid} {...p} />; }\nexport function Q() { return <Dynamic component={KidB} component={KidA} />; }\nexport function start() { const v = <Dynamic component={KidC} />; }",
+        &["a U U", "b U U", "c U U"],
+    ),
+    (
+        "twin: Dynamic from solid-js names no component",
+        "import { Dynamic as D2 } from \"solid-js\";\nfunction Kid() { void \"@a\"; return null; }\nexport function P() { return <D2 component={Kid} />; }",
+        &["a U U"],
+    ),
+];
+
+#[test]
+fn dynamic_components_run_at_their_tag() {
+    let mut failures = Vec::new();
+    for (name, body, expected) in DYNAMICS {
+        let found = answers(body);
+        if found != *expected {
+            failures.push(format!("{name}: {found:?}, expected {expected:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// M14 K-Show: no hop out of ruling E's chain (`Chains::creates`): the store rule opts in to
 /// exported functions, whose caller's context is unknown (inside an effect's callback,
 /// development throws creating `Show`'s memos before it calls its child), so the write in a

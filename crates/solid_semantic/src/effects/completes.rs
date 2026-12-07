@@ -156,7 +156,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{Ask, Builds, Kind, Oracle, Runs};
 use crate::calls::{
-    Calls, FnId, FunctionKind, Role, Site, SiteKind, SolidComponent, SolidPackage, SolidPrimitive,
+    Calls, Escape, FnId, FunctionKind, Role, Site, SiteKind, SolidComponent, SolidPackage,
+    SolidPrimitive,
 };
 use crate::imports::Imports;
 use crate::intrinsics::Builtin;
@@ -685,10 +686,14 @@ impl Completion {
             views: Vec::new(),
             spread_tags: FxHashSet::default(),
             deleted: FxHashSet::default(),
+            tag_names: FxHashSet::default(),
+            dynamics: Vec::new(),
+            tag_uses: FxHashMap::default(),
         };
         items.record.walked[FnId::MODULE.index()] = true;
         items.visit_program(program);
         items.close_views();
+        items.close_dynamics();
         let mut record = items.record;
         record.deferred = outermost(std::mem::take(&mut record.deferred));
         record.reordered = outermost(std::mem::take(&mut record.reordered));
@@ -1584,6 +1589,14 @@ struct Items<'w> {
     /// The starts of the static members `delete` removes: no getter runs (W-a,
     /// [`Completion::children_reads`]).
     deleted: FxHashSet<u32>,
+    /// K-Dynamic: the starts of the identifiers naming a component tag (opening and closing)
+    /// and of each candidate `<Dynamic>`'s `component` value ([`Items::close_dynamics`]).
+    tag_names: FxHashSet<u32>,
+    /// K-Dynamic: each `<Dynamic component={C}>` whose own premises hold: its name, `C`'s
+    /// binding and the function it holds.
+    dynamics: Vec<(Span, SymbolId, FnId)>,
+    /// K-Dynamic: by binding, how many of its references [`Items::tag_names`] holds.
+    tag_uses: FxHashMap<SymbolId, usize>,
 }
 
 /// What a `merge` or `omit` source holds (M14-P2, [`Items::view`]).
@@ -2240,6 +2253,17 @@ impl Items<'_> {
 
     fn element(&mut self, element: &JSXElement<'_>) {
         let opening = &element.opening_element;
+        // K-Dynamic: a tag reads its binding, which hands the function to nothing else.
+        if let JSXElementName::IdentifierReference(name) = &opening.name {
+            self.tag_names.insert(name.span.start);
+        }
+        if let Some(JSXElementName::IdentifierReference(name)) = element
+            .closing_element
+            .as_ref()
+            .map(|closing| &closing.name)
+        {
+            self.tag_names.insert(name.span.start);
+        }
         let native = matches!(&opening.name, JSXElementName::Identifier(name)
             if !name.name.contains('-'));
         let component = matches!(
@@ -2559,10 +2583,16 @@ impl Items<'_> {
     fn hop(&mut self, element: &JSXElement<'_>) -> Option<Hop> {
         let opening = &element.opening_element;
         // A plain name: the tag's evaluation ends with its element (`Completion::site_end`).
-        if !matches!(&opening.name, JSXElementName::IdentifierReference(_))
-            || self.calls.component(element.node_id()) != Some(SolidComponent::Show)
-        {
+        if !matches!(&opening.name, JSXElementName::IdentifierReference(_)) {
             return None;
+        }
+        match self.calls.component(element.node_id())? {
+            SolidComponent::Show => {}
+            SolidComponent::Dynamic => {
+                self.dynamic_tag(element);
+                return None;
+            }
+            _ => return None,
         }
         let (mut when, mut keyed) = (false, false);
         for attribute in &opening.attributes {
@@ -2624,6 +2654,89 @@ impl Items<'_> {
             };
         }
         self.show_children(element)
+    }
+
+    /// K-Dynamic: a `<Dynamic>` ([`Calls::component`]: `@solidjs/web`'s, solid-js 2.0.4 exports
+    /// none) whose only `component` is a bare identifier holding a plain function of the
+    /// module (neither `async` nor a generator, not in a derived class's constructor), with no
+    /// spread, where F4 vouches for what Solid's code relies on: `createMemo`'s groups, and
+    /// `omit`'s (`Array`, `Object.prototype`, `Proxy`); the client looks `then` and the
+    /// component-binding symbol up on the function, through `Function.prototype` and
+    /// `Object.prototype`. A candidate until [`Items::close_dynamics`] proves the module hands
+    /// the function to nothing but tags and such `component` values.
+    fn dynamic_tag(&mut self, element: &JSXElement<'_>) {
+        let mut component = None;
+        for attribute in &element.opening_element.attributes {
+            let JSXAttributeItem::Attribute(attribute) = attribute else {
+                return;
+            };
+            if !matches!(&attribute.name, JSXAttributeName::Identifier(name) if name.name == "component")
+            {
+                continue;
+            }
+            if component.is_some() {
+                return;
+            }
+            let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value else {
+                return;
+            };
+            let Some(Expression::Identifier(identifier)) = container.expression.as_expression()
+            else {
+                return;
+            };
+            component = Some(identifier);
+        }
+        let Some(identifier) = component else {
+            return;
+        };
+        let Some(symbol) = self.symbol(identifier) else {
+            return;
+        };
+        let Some(function) = self.calls.bound(symbol) else {
+            return;
+        };
+        let info = self.calls.get(function);
+        if self.calls.canonical(symbol) != symbol
+            || info.kind != FunctionKind::Function
+            || info.deferred
+            || info.derived
+            || !self.intact(&[
+                Builtin::ArrayProto,
+                Builtin::FunctionProto,
+                Builtin::Timer,
+                Builtin::ObjectProto,
+                Builtin::Proxy,
+            ])
+        {
+            return;
+        }
+        self.tag_names.insert(identifier.span.start);
+        self.dynamics
+            .push((element.opening_element.name.span(), symbol, function));
+    }
+
+    /// K-Dynamic: keeps each candidate `<Dynamic>` whose component's binding the module reads
+    /// only as tags and candidates' `component` values (every resolved reference, types'
+    /// included, counted: a member write `C.then = …` or a value handed elsewhere is a
+    /// reference of another kind), not exported, and spelled by no unresolved reference
+    /// (TypeScript's `import D = C` leaves its `C` unresolved): no code but Solid's reads
+    /// `C.then` or `C[Symbol.for("solid.component-binding")]`, which then find nothing of the
+    /// module's ([`Completion::hops`]).
+    fn close_dynamics(&mut self) {
+        for (name, symbol, function) in std::mem::take(&mut self.dynamics) {
+            solid_kernel::work::tick();
+            let uses = self.tag_uses.get(&symbol).copied().unwrap_or(0);
+            if uses == self.scoping.get_resolved_reference_ids(symbol).len()
+                && self.calls.get(function).escape != Some(Escape::Exported)
+                && !self
+                    .scoping
+                    .root_unresolved_references()
+                    .contains_key(self.scoping.symbol_name(symbol))
+            {
+                self.record.hops.push((name, Hop::Calls(function)));
+            }
+        }
+        self.record.hops.sort_by_key(|(name, _)| name.start);
     }
 
     /// K-Show: a `<Show>`'s children evaluated as its `children` getter is read
@@ -2964,6 +3077,11 @@ impl<'a> Visit<'a> for Items<'_> {
     }
 
     fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        if self.tag_names.contains(&identifier.span.start)
+            && let Some(symbol) = self.symbol(identifier)
+        {
+            *self.tag_uses.entry(symbol).or_default() += 1;
+        }
         if self.hoist.is_some() {
             self.captured(identifier);
         }
