@@ -512,6 +512,10 @@ fn nothing_proven() {
             .filter(|(path, _)| !path.starts_with("node_modules"))
             .collect(),
         ),
+        // Yarn's Plug'n'Play: Node resolves the plugin from Yarn's cache, not the
+        // `node_modules` left beside it (#338).
+        ("pnp-cjs", pnpm(&[(".pnp.cjs", "module.exports = {};\n".into())])),
+        ("pnp-js", pnpm(&[("apps/web/.pnp.js", "module.exports = {};\n".into())])),
         // No one repository.
         (
             "no-git",
