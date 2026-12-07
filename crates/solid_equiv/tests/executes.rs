@@ -1161,6 +1161,55 @@ const ANCHORS: &[Anchored] = &[
         "export function App() { return <p />; S(a); /*{a*/function get() { return 1; }/*}*/ }",
         &[("a U U", "- -")],
     ),
+    // F1-T: a timer's or a microtask's registration returns (the client build: workerd, a
+    // server runtime, throws on one at global scope); the code after it runs. Each twin
+    // throws at the registration itself, where the fact proves nothing.
+    (
+        "T timers and microtasks registered at module level return (client build: F1-T)",
+        "setTimeout(() => {}); S(a); setInterval(() => {}, 1000); S(b); queueMicrotask(() => {}); S(c); Promise.resolve().then(() => {}); S(d); setTimeout(() => {}, 0, 1, \"x\"); S(e);",
+        &[
+            ("a P U", "R R"),
+            ("b P U", "R R"),
+            ("c P U", "R R"),
+            ("d P U", "R R"),
+            ("e P U", "R R"),
+        ],
+    ),
+    (
+        "T L1: timers in an exported component, then the code after them",
+        "function tick() {}\nconst later = () => {};\nexport function App() { setTimeout(() => {}); S(a); setTimeout(tick, 10); S(b); queueMicrotask(later); S(c); setInterval(() => {}, 1000); S(d); return <p />; }",
+        &[
+            ("a P U", "R R"),
+            ("b P U", "R R"),
+            ("c P U", "R R"),
+            ("d P U", "R R"),
+        ],
+    ),
+    (
+        "T an exported component after a module-level microtask",
+        "queueMicrotask(() => {});\nexport function App() { S(a); return <p />; }",
+        &[("a P U", "R R")],
+    ),
+    (
+        "T twin: an object delay throws in its conversion",
+        "const o = { valueOf() { throw new Error(\"o\"); } };\nexport function App() { try { setTimeout(() => {}, o); S(a); } catch {} return <p />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "T twin: a microtask given no function throws",
+        "var v;\nexport function App() { try { queueMicrotask(v); S(a); } catch {} return <p />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "T a missed answer: `Promise.resolve(x)` reads `x.then` at once, and rejects (never throws) where it throws",
+        "const o = { get then() { throw new Error(\"then\"); } };\nexport function App() { try { Promise.resolve(o).then(() => {}); S(a); } catch {} return <p />; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "T twin: a shadowed timer that throws",
+        "export function App() { const setTimeout = (f: any) => { throw new Error(\"shadow\"); }; try { setTimeout(() => {}); S(a); } catch {} return <p />; }",
+        &[("a U U", "- -")],
+    ),
 ];
 
 /// Runs [`ANCHORS`]: every declared answer and runtime holds, and every `P` ran in every run of

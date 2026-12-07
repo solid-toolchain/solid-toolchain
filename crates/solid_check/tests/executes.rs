@@ -908,6 +908,103 @@ const CASES: &[(&str, &str, &[&str])] = &[
         "function f() { void \"@a\"; return 1; }\ndeclare const y = f();\ndeclare const i = (() => { void \"@i\"; return 1; })();\nfunction g() { void \"@g\"; return 1; }\nconst z = g();\nconst h = (() => { void \"@h\"; return 1; })();",
         &["a U U", "i U U", "g P P", "h P P"],
     ),
+    // F1-T: a timer's or a microtask's registration returns in the client build, where F4
+    // vouches for the timers (the callback is not claimed to run); the server build is left
+    // out (workerd throws on a timer set at global scope).
+    (
+        "F1-T a timer registered at module level returns (client build)",
+        "setTimeout(() => {}); void \"@a\"; setTimeout(() => { void \"@b\"; }); void \"@c\";",
+        &["a P U", "b U U", "c P U"],
+    ),
+    (
+        "F1-T timers in an exported component (L1)",
+        "export function App() { setTimeout(() => {}); void \"@a\"; setInterval(() => {}, 1000); void \"@b\"; queueMicrotask(() => {}); void \"@c\"; Promise.resolve().then(() => {}); void \"@d\"; setTimeout(() => {}, 0, 1, \"x\"); void \"@e\"; return <p />; }",
+        &["a P U", "b P U", "c P U", "d P U", "e P U"],
+    ),
+    (
+        "F1-T a callback held by a binding",
+        "function tick() {}\nconst t = () => {};\nlet l = function () {};\nsetTimeout(tick); void \"@a\"; setTimeout(t, 10); void \"@b\"; queueMicrotask(l); void \"@c\";",
+        &["a P U", "b P U", "c P U"],
+    ),
+    (
+        "F1-T a callback that may be no function: a var, a written let, a parameter, a call",
+        "var v = function () {};\nexport function A() { setTimeout(v); void \"@a\"; return <p />; }\nlet w = () => {}; w = null;\nexport function B() { setTimeout(w); void \"@b\"; return <p />; }\nexport function C(props) { setTimeout(props); void \"@c\"; return <p />; }\nfunction make() { return () => {}; }\nexport function D() { setTimeout(make()); void \"@d\"; return <p />; }",
+        &["a U U", "b U U", "c U U", "d U U"],
+    ),
+    (
+        "F1-T a callback that may be no function where F4 does not judge it (`queueMicrotask`, `then`)",
+        "var v = function () {};\nexport function A() { queueMicrotask(v); void \"@a\"; return <p />; }\nlet w = () => {}; w = null;\nexport function B() { queueMicrotask(w); void \"@b\"; return <p />; }\nexport function C(props) { queueMicrotask(props); void \"@c\"; return <p />; }\nfunction make() { return () => {}; }\nexport function D() { Promise.resolve().then(make()); void \"@d\"; return <p />; }\nexport function E() { Promise.resolve().then(\"x\"); void \"@e\"; return <p />; }\nexport function F() { const a = [() => {}]; queueMicrotask(...a); void \"@f\"; return <p />; }\nexport function G() { queueMicrotask(() => {}); void \"@g\"; return <p />; }",
+        &[
+            "a U U", "b U U", "c U U", "d U U", "e U U", "f U U", "g P U",
+        ],
+    ),
+    (
+        "F1-T `Promise.resolve(x)` reads `x.then` at once",
+        "const o = { get then() { throw 0; } };\nexport function A() { Promise.resolve(o).then(() => {}); void \"@a\"; return <p />; }\nexport function B() { Promise.resolve().then(() => {}); void \"@b\"; return <p />; }\nexport function C() { Promise.resolve().catch(() => {}); void \"@c\"; return <p />; }",
+        &["a U U", "b P U", "c U U"],
+    ),
+    (
+        "F1-T an object delay runs its `valueOf`",
+        "const o = { valueOf() { throw 0; } };\nexport function A() { setTimeout(() => {}, o); void \"@a\"; return <p />; }\nexport function B() { setTimeout(() => {}, 1); void \"@b\"; return <p />; }",
+        &["a U U", "b P U"],
+    ),
+    (
+        "F1-T a string delay is left out",
+        "export function A() { setTimeout(() => {}, \"10\"); void \"@a\"; return <p />; }\nexport function B() { setTimeout(() => {}); void \"@b\"; return <p />; }",
+        &["a U U", "b P U"],
+    ),
+    (
+        "F1-T a delay or argument that may run code (F4 declines the module: a spread)",
+        "const t = () => { throw 0; };\nconst o = { valueOf() { throw 0; } };\nexport function A() { setTimeout(() => {}, t()); void \"@a\"; return <p />; }\nexport function B() { setTimeout(() => {}, o); void \"@b\"; return <p />; }\nexport function C() { setTimeout(() => {}, \"10\"); void \"@c\"; return <p />; }\nexport function D() { setTimeout(() => {}, 1, o.x); void \"@d\"; return <p />; }\nexport function E() { const a = [() => {}]; setTimeout(...a); void \"@e\"; return <p />; }\nexport function F() { setTimeout(() => {}, ...[1]); void \"@f\"; return <p />; }",
+        &["a U U", "b U U", "c U U", "d U U", "e U U", "f U U"],
+    ),
+    (
+        "F1-T not the global's call: a member, `call`, optional, the wrong arity",
+        "export function A() { window.setTimeout(() => {}); void \"@a\"; return <p />; }\nexport function B() { globalThis.queueMicrotask(() => {}); void \"@b\"; return <p />; }\nexport function C() { setTimeout?.(() => {}); void \"@c\"; return <p />; }\nexport function D() { queueMicrotask(() => {}, 1); void \"@d\"; return <p />; }\nexport function E() { queueMicrotask(); void \"@e\"; return <p />; }\nexport function F() { Promise.resolve(1).then(() => {}); void \"@f\"; return <p />; }\nexport function G() { Promise.resolve().then(() => {}, () => {}); void \"@g\"; return <p />; }\nexport function H() { Promise.reject().then(() => {}); void \"@h\"; return <p />; }",
+        &[
+            "a U U", "b U U", "c U U", "d U U", "e U U", "f U U", "g U U", "h U U",
+        ],
+    ),
+    (
+        "F1-T a shadowed timer",
+        "export function A() { const setTimeout = (f) => { throw 0; }; setTimeout(() => {}); void \"@a\"; return <p />; }\nexport function B(queueMicrotask) { queueMicrotask(() => {}); void \"@b\"; return <p />; }",
+        &["a U U", "b U U"],
+    ),
+    (
+        "F1-T an imported timer",
+        "import { setTimeout } from \"timers\";\nexport function App() { setTimeout(() => {}); void \"@a\"; return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "F1-T F4: a timer written anywhere in the module",
+        "export function App() { setTimeout(() => {}); void \"@a\"; return <p />; }\nfunction patch() { globalThis.setTimeout = (f) => { throw 0; }; }",
+        &["a U U"],
+    ),
+    (
+        "F1-T F4: a member named like a timer written",
+        "export function App() { setTimeout(() => {}); void \"@a\"; return <p />; }\nconst w = {}; w.setTimeout = 1;",
+        &["a U U"],
+    ),
+    (
+        "F1-T F4: a canceller named",
+        "export function App() { setTimeout(() => {}); void \"@a\"; return <p />; }\nexport function stop() { clearTimeout(1); }",
+        &["a U U"],
+    ),
+    (
+        "F1-T F4: a string callback anywhere",
+        "export function App() { setTimeout(() => {}); void \"@a\"; return <p />; }\nexport function later() { setTimeout(\"tick()\"); }",
+        &["a U U"],
+    ),
+    (
+        "F1-T F4: `then` written",
+        "export function App() { Promise.resolve().then(() => {}); void \"@a\"; return <p />; }\nconst p = {}; p.then = 1;",
+        &["a U U"],
+    ),
+    (
+        "F1-T F4: a timer held (`setTimeout.call`)",
+        "export function App() { setTimeout(() => {}); void \"@a\"; setTimeout.call(null, () => {}); void \"@b\"; return <p />; }",
+        &["a U U", "b U U"],
+    ),
     // The twins: the same code, not declared, runs.
     (
         "#331 twins: the same code, not declared",
