@@ -225,6 +225,15 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   binding declared once holding one, whose parameters are read only as `p.name`, its target's
   data `e.currentTarget.value` allowed). One walk, one pass over the handlers' parameters'
   references.
+  And `starvation` (`Starvation::find`, #274; `solid/no-store-mutation-outside-setter`
+  reads it): whether the module's code may never end, so no task it queues (a timer's
+  callback) runs. Silencing only: `may_starve()` holds unless the module provably ends (a
+  loop it does not prove ends, a `Set`/`Map` live iteration where it may add, a cycle in its
+  function graph, a cycle with an asynchronous hop through the escaped node (a function stored
+  where the graph does not follow it, read back where it cannot resolve), a setter Solid's
+  flush may re-run, an implicit call, a host loop). Module-wide and position-blind.
+  `CheckCx::starvation` caches it. One walk over the call graph's functions, then linear
+  graph tests.
   And `values` (`Values::find`, FACTS.md C: constants, folded once): what JavaScript computes
   for an expression at compile time, `Value::{Known, OneOf, Dynamic(Source), Unknown}`. One walk
   translates every `const` initializer into a small owned form (the foldable shapes only), and

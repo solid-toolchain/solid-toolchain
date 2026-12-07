@@ -749,6 +749,31 @@ fn linear_in_timers() {
     );
 }
 
+/// The function graph (#274) is linear too: accessors, methods, member names, computed reads of
+/// the store and getters of computations, each `n` times; one search back from the functions
+/// that may call answers every accessor.
+#[test]
+fn linear_in_the_function_graph() {
+    assert_linear(
+        "store rule's function graph",
+        512,
+        |n| {
+            let mut source = format!(
+                "import {{ createMemo }} from \"solid-js\";\n{STORE}setTimeout(() => {{ state.count = 1; }});\n"
+            );
+            for i in 0..n {
+                source.push_str(&format!(
+                    "const o{i} = {{ get x{i}() {{ return 1; }}, m{i}() {{ return this.x{i} + f{i}(\"k\"); }} }};\nconst f{i} = (k) => state[k];\nconst g{i} = createMemo(() => o{i}.m{i}());\nexport const A{i} = () => <p>{{g{i}()}}</p>;\n"
+                ));
+            }
+            source
+        },
+        |source| {
+            reported(source);
+        },
+    );
+}
+
 /// The first review's reproducers (`reviews/pr9.md`, findings 1 to 5): each write runs inside a
 /// setter's callback, or below a root a raw value may hold, or where TypeScript reports it;
 /// all silent.
@@ -1086,4 +1111,366 @@ fn registrations_executes_proves() {
         )),
         ["state.count"]
     );
+}
+
+/// The registration and write every #274 row shares: reported alone (`live_controls_report`).
+const TIMER: &str = "setTimeout(() => { state.count = 1; }, 20);";
+
+/// Each `(silent, twin)`: the module with `silent` added is silent, with `twin` reported.
+#[track_caller]
+fn pairs(rows: &[(&str, &str)]) {
+    for (silenced, twin) in rows {
+        silent(&format!("{STORE}{TIMER}\n{silenced}\n"));
+        assert_eq!(
+            reported(&format!("{STORE}{TIMER}\n{twin}\n")),
+            ["state.count"],
+            "twin of {silenced}:\n{twin}"
+        );
+    }
+}
+
+/// #274, fact F4: code from a string may cancel the timer (`Intrinsics::intact(Timer)`): a timer
+/// or interval given a string, a `javascript:` URL, an inline handler, in markup too. The
+/// runtime's agreement: `solid_equiv`'s `store_writes_timers.rs` (`274 …`, never ran).
+#[test]
+fn string_code_cancelling_the_timer_274() {
+    pairs(&[
+        (
+            "setTimeout(\"for (let i = 0; i < 1000; i++) clear\" + \"Timeout(i)\");",
+            "setTimeout(() => \"for (let i = 0; i < 1000; i++) clear\" + \"Timeout(i)\");",
+        ),
+        (
+            "setInterval(\"for (let i = 0; i < 1000; i++) clear\" + \"Timeout(i)\", 5);",
+            "setInterval(() => {}, 5);",
+        ),
+        (
+            "export const A = () => <a href={\"javasc\" + \"ript:for(let i=0;i<99;i++)clear\" + \"Timeout(i)\"}>x</a>;",
+            "export const A = () => <a href={\"#\" + \"x\"}>x</a>;",
+        ),
+        (
+            "export const A = () => <img src=\"x\" onerror={\"for(let i=0;i<99;i++)clear\" + \"Timeout(i)\"} />;",
+            "export const A = () => <img src=\"x\" onError={() => {}} />;",
+        ),
+        (
+            "export const A = () => <img src=\"x\" onerror=\"for(let i=0;i<99;i++)clear&#84;imeout(i)\" />;",
+            "export const A = () => <img src=\"x\" title=\"for(let i=0;i<99;i++)c&#108;ear(i)\" />;",
+        ),
+        (
+            "const b = document.createElement(\"button\");\nb.setAttribute(\"onclick\", [\"clear\", \"Timeout(1)\"].join(\"\"));",
+            "const b = document.createElement(\"button\");\nb.setAttribute(\"title\", [\"clear\", \"Timeout(1)\"].join(\"\"));",
+        ),
+    ]);
+}
+
+/// The rule's own scan kept where F4 left the value to the premise (a computed read) but the
+/// route reaches a canceller, the global object or code: silent here. Since #328 (F4: a key the
+/// module cannot tell is opaque) F4 declines each input too, so the private scan is redundant
+/// for them (kept, behaviour-neutral, in merge train 3). The runtime's agreement: `274 kept …`
+/// (never ran).
+#[test]
+fn routes_f4_leaves_to_the_premise_stay_declined() {
+    let rows: [(&str, &str); 5] = [
+        (
+            "const w = document[\"default\" + \"View\"];\nfor (let i = 0; i < 1000; i++) w[\"clear\" + \"Timeout\"](i);",
+            "const b = document[\"body\"];\nfor (let i = 0; i < 1000; i++) b.id = \"x\" + i;",
+        ),
+        (
+            "const w = Reflect.get(document, \"default\" + \"View\");\nconst c = Reflect.get(w, \"clear\" + \"Timeout\");\nfor (let i = 0; i < 1000; i++) Reflect.apply(c, w, [i]);",
+            "const b = document.body;\nfor (let i = 0; i < 1000; i++) b.id = \"x\" + i;",
+        ),
+        (
+            "const { [[\"default\", \"View\"].join(\"\")]: w } = document;\nconst { [[\"clear\", \"Timeout\"].join(\"\")]: c } = w;\nfor (let i = 0; i < 1000; i++) c.call(w, i);",
+            "const { body } = document;\nfor (let i = 0; i < 1000; i++) body.id = \"x\" + i;",
+        ),
+        (
+            "Object.values(document)[0].assign(\"javasc\" + \"ript:for(let i=0;i<1000;i++)clear\" + \"Timeout(i)\");",
+            "const keys = Object.keys(document);",
+        ),
+        (
+            "const f = (() => {})[\"constr\" + \"uctor\"];\nf(\"for(let i=0;i<1000;i++)clear\" + \"Timeout(i)\")();",
+            "const f = (() => {})[\"name\"];",
+        ),
+    ];
+    for (kept, _) in rows {
+        let source = format!("{STORE}{TIMER}\n{kept}\n");
+        let allocator = Allocator::default();
+        let document = solid_kernel::Document::new(&source, "probe.jsx");
+        let module = solid_syntax::parse(&allocator, &document).unwrap();
+        let scoping = solid_semantic::build_scoping(&module);
+        let intrinsics = solid_semantic::intrinsics::Intrinsics::find(&module.program, &scoping);
+        assert!(
+            !intrinsics.intact(solid_semantic::intrinsics::Builtin::Timer),
+            "F4 no longer declines it (#328): {kept}"
+        );
+    }
+    pairs(&rows);
+}
+
+/// #274: the event loop never gets to the timer while the module's code does not end. An
+/// endless loop, recursion (a microtask chain, a thenable resolving itself), production's
+/// flush re-run by a write its own effect or JSX makes, a listener re-dispatching, a mutation
+/// observer feeding itself: silent, each next to the finite twin still reported. The runtime's
+/// agreement: `store_writes_timers.rs`' `starved_timers_never_run` (production never ends).
+#[test]
+fn starving_code_is_silent_274() {
+    let signal = "import { createSignal, createEffect, createMemo } from \"solid-js\";\nconst [n, setN] = createSignal(0);\n";
+    pairs(&[
+        ("while (true) {}", "for (let i = 0; i < 1000; i++) {}"),
+        ("for (;;) {}", "for (let i = 0; i <= 1000; i += 1) {}"),
+        (
+            "do {} while (1);",
+            "for (var i = 0; i < 4294967296; ++i) {}",
+        ),
+        ("while (Date.now() > 0) {}", "for (const k in { a: 1 }) {}"),
+        (
+            "function spin() { while (true) {} }\nspin();",
+            "for (const x of [1, 2]) {}",
+        ),
+        // Counted loops the rule does not prove end.
+        (
+            "for (let i = 0; i < 10; i++) { i--; }",
+            "for (let i = 0; i < 10; i++) { i + 1; }",
+        ),
+        (
+            "for (let i = 0; i < 1e300; i++) {}",
+            "for (let i = 0; i < 1e9; i++) {}",
+        ),
+        (
+            "for (let i = 0; i < n; i++) {}",
+            "for (let i = 0; i < 9; i++) {}",
+        ),
+        (
+            "for (let i = 0; i < 9; i += 0.5) {}",
+            "for (let i = 0.5; i < 9; i += 1) {}",
+        ),
+        ("for (const x of list) {}", "for (const x of [list]) {}"),
+        (
+            "for (const x of [...list]) {}",
+            "for (const x of [1, list]) {}",
+        ),
+        // Recursion, through bindings, members and microtasks.
+        (
+            "const f = () => queueMicrotask(f);\nf();",
+            "const f = () => queueMicrotask(() => {});\nf();",
+        ),
+        (
+            "const f = () => Promise.resolve().then(() => f());\nf();",
+            "const f = () => Promise.resolve().then(() => {});\nf();",
+        ),
+        (
+            "function fib(k) { return k < 2 ? k : fib(k - 1) + fib(k - 2); }",
+            "function sq(k) { return k * k; }\nsq(2);",
+        ),
+        (
+            "const a = () => b();\nconst b = () => a();",
+            "const a = () => b();\nconst b = () => 1;",
+        ),
+        (
+            "const o = { f() { this.f(); } };",
+            "const o = { f() { this.g(); } };",
+        ),
+        (
+            "class C { m() { this.m(); } }",
+            "class C { m() { this.k(); } }",
+        ),
+        (
+            "const f = function g() { queueMicrotask(g); };",
+            "const f = function g() { queueMicrotask(() => {}); };",
+        ),
+        // Implicit calls: a thenable, an iterator, an accessor or a coercion that calls.
+        (
+            "const t = { then(resolve) { resolve(this); } };",
+            "const t = { them(resolve) { resolve(this); } };",
+        ),
+        (
+            "const it = { next() { return { done: false }; } };",
+            "const it = { step() { return { done: false }; } };",
+        ),
+        (
+            "const o = { get x() { return go(); } };",
+            "const o = { get x() { return 1; } };",
+        ),
+        (
+            "const o = { toString() { return go(); } };",
+            "const o = { toString() { return \"a\"; } };",
+        ),
+        // Dispatch from a listener, a mutation observer.
+        (
+            "const el = document.createElement(\"i\");\nel.addEventListener(\"x\", () => queueMicrotask(() => el.dispatchEvent(new Event(\"x\"))));",
+            "const el = document.createElement(\"i\");\nel.addEventListener(\"x\", () => queueMicrotask(() => {}));\nel.dispatchEvent(new Event(\"x\"));",
+        ),
+        (
+            "const el = document.createElement(\"i\");\nnew MutationObserver(() => { el.append(\"x\"); }).observe(el, { childList: true });",
+            "const el = document.createElement(\"i\");\nel.append(\"x\");",
+        ),
+        ("const p = new Proxy({}, {});", "const p = new Map();"),
+        (
+            "function f() { return arguments.callee; }",
+            "function f() { return arguments.length; }",
+        ),
+    ]);
+    // Production's flush spins while a write keeps re-running what reads it.
+    pairs(&[
+        (
+            &format!("{signal}createEffect(() => n(), (v) => {{ setN(v + 1); }});"),
+            &format!(
+                "{signal}const seen = [];\ncreateEffect(() => n(), (v) => {{ seen.push(v); }});\nsetN(1);"
+            ),
+        ),
+        (
+            &format!(
+                "{signal}export const A = () => <p>{{(queueMicrotask(() => setN(n() + 1)), n())}}</p>;"
+            ),
+            &format!(
+                "{signal}export const A = () => <button onClick={{() => setN(n() + 1)}}>{{n()}}</button>;"
+            ),
+        ),
+        (
+            &format!("{signal}export const A = () => <p>{{setN(n() + 1)}}</p>;"),
+            &format!("{signal}export const A = () => <p>{{n() + 1}}</p>;"),
+        ),
+        (
+            &format!(
+                "{signal}const bump = () => setN(n() + 1);\ncreateEffect(() => n(), () => bump());"
+            ),
+            &format!("{signal}const bump = () => setN(n() + 1);\nbump();"),
+        ),
+        (
+            &format!(
+                "{signal}let el;\nexport const A = () => <button ref={{el}} onClick={{() => setN(n() + 1)}}>x</button>;\ncreateEffect(() => n(), () => el.click());"
+            ),
+            &format!(
+                "{signal}let el;\nexport const A = () => <button ref={{el}} onClick={{() => setN(n() + 1)}}>x</button>;\ncreateEffect(() => n(), () => {{}});"
+            ),
+        ),
+        (
+            &format!("{signal}const m = createMemo(() => m() + 1);"),
+            &format!("{signal}const m = createMemo(() => n() + 1);"),
+        ),
+        // A setter held as a value: anything may call it, a computation included.
+        (
+            &format!("{signal}const api = {{ set: setN }};"),
+            &format!("{signal}export {{ setN }};"),
+        ),
+        (
+            &format!("{signal}export const A = () => <button onClick={{setN}}>{{n()}}</button>;"),
+            &format!("{signal}setN(1);"),
+        ),
+        // A setter the facts do not bind.
+        (
+            "import { createSignal } from \"solid-js\";\nlet [n, setN] = createSignal(0);",
+            "import { createSignal } from \"solid-js\";\nconst [n] = createSignal(0);",
+        ),
+        (
+            "import { createSignal, refresh } from \"solid-js\";\nconst [n] = createSignal(0);\nexport const A = () => <p>{refresh(n)}</p>;",
+            "import { createSignal, refresh } from \"solid-js\";\nconst [n] = createSignal(0);\nrefresh(n);",
+        ),
+    ]);
+}
+
+/// #274 review B1/B2: an endless microtask chain through a function the graph does not follow
+/// by its binding (an array element, a destructured element, a later assignment, a member
+/// assignment, a container's `push`/`set`, an argument): fact Starvation's escaped node. Each
+/// next to its finite twin (the callback queues a function that ends). The runtime's agreement:
+/// `store_writes_timers.rs`' `starved_timers_never_run` (`274 escaped …`).
+#[test]
+fn escaped_microtask_chains_are_silent_274() {
+    pairs(&[
+        (
+            "const fs = [() => queueMicrotask(fs[0])];\nfs[0]();",
+            "const fs = [() => queueMicrotask(() => {})];\nfs[0]();",
+        ),
+        (
+            "const [loop] = [() => queueMicrotask(loop)];\nloop();",
+            "const [loop] = [() => queueMicrotask(() => {})];\nloop();",
+        ),
+        (
+            "let f;\nf = () => queueMicrotask(f);\nf();",
+            "let f;\nf = () => queueMicrotask(() => {});\nf();",
+        ),
+        (
+            "const box = {};\nbox.f = () => queueMicrotask(box.f);\nbox.f();",
+            "const box = {};\nbox.f = () => queueMicrotask(() => {});\nbox.f();",
+        ),
+        (
+            "let f = () => {};\nf = () => queueMicrotask(f);\nf();",
+            "let f = () => {};\nf = () => queueMicrotask(() => {});\nf();",
+        ),
+        (
+            "function f() {}\nf = () => queueMicrotask(f);\nf();",
+            "function f() {}\nf = () => queueMicrotask(() => {});\nf();",
+        ),
+        (
+            "const q = [];\nq.push(() => queueMicrotask(q[0]));\nq[0]();",
+            "const q = [];\nq.push(() => queueMicrotask(() => {}));\nq[0]();",
+        ),
+        (
+            "const m = new Map();\nm.set(\"k\", () => queueMicrotask(m.get(\"k\")));\nm.get(\"k\")();",
+            "const m = new Map();\nm.set(\"k\", () => queueMicrotask(() => {}));\nm.get(\"k\")();",
+        ),
+        (
+            "const k = [];\nconst p = Promise.resolve();\nk[0] = () => p.then(k[0]);\nk[0]();",
+            "const k = [];\nconst p = Promise.resolve();\nk[0] = () => p.then(() => {});\nk[0]();",
+        ),
+        (
+            "const g = {};\ng.f = async () => { await 0; return g[\"f\"](); };\ng.f();",
+            "const g = {};\ng.f = async () => { await 0; return 1; };\ng.f();",
+        ),
+        (
+            "const o = {};\n[o.f] = [() => queueMicrotask(() => o.f())];\no.f();",
+            "const o = {};\n[o.f] = [() => queueMicrotask(() => {})];\no.f();",
+        ),
+        (
+            "const call = (g) => queueMicrotask(() => g.call(null, g));\ncall(call);",
+            "const call = (g) => queueMicrotask(() => g.length);\ncall(call);",
+        ),
+        // B2: self-application through a parameter, all in the module.
+        (
+            "const f = (g) => queueMicrotask(() => g(g));\nf(f);",
+            "const f = (g) => queueMicrotask(() => g);\nf(f);",
+        ),
+    ]);
+    // Synchronous recursion through a stored function overflows the stack and throws: the
+    // task ends and the timer runs, so it is not a cycle that starves.
+    assert_eq!(
+        reported(&format!(
+            "{STORE}{TIMER}\nconst fs = [() => {{ fs[0](); }}];\ntry {{ fs[0](); }} catch {{}}\n"
+        )),
+        ["state.count"]
+    );
+}
+
+/// #274 review B3: a loop with no loop syntax, a `Set`'s or `Map`'s `forEach` visiting what
+/// its callback adds back (`starved_timers_never_run`'s `274 set forEach`).
+#[test]
+fn live_iteration_that_may_add_is_silent_274() {
+    pairs(&[
+        (
+            "const s = new Set([0]);\ns.forEach((v) => { s.delete(v); s.add(v); });",
+            "const s = new Set([0]);\ns.forEach((v) => { s.delete(v); });",
+        ),
+        (
+            "const m = new Map([[0, 0]]);\nm.forEach((v, k) => { m.delete(k); m.set(k, v); });",
+            "const m = new Map([[0, 0]]);\nm.forEach((v, k) => { m.delete(k); });",
+        ),
+        (
+            "const s = new Set([0]);\nArray.from(s, (v) => s.add(v + 1));",
+            "const s = new Set([0]);\nArray.from(s);\ns.add(1);",
+        ),
+        (
+            "const s = new Set([0]);\nconst k = \"for\" + \"Each\";\ns[k]((v) => { s.delete(v); s.add(v); });",
+            "const s = new Set([0]);\nconst k = \"has\";\ns.add(1);",
+        ),
+    ]);
+}
+
+/// Known gap (#328, review B4, F4's to fix on `facts/f4-computed-keys`): code from a string
+/// reached through an `Attr` (`toggleAttribute` then `getAttributeNode(…).value`) cancels the
+/// timer (runtime: never ran), and the rule still reports it.
+#[test]
+#[ignore = "known gap #328: F4 does not yet treat `toggleAttribute`/`Attr.value` as string code"]
+fn attr_string_code_cancelling_the_timer_328() {
+    silent(&format!(
+        "{STORE}{TIMER}\nconst b = document.createElement(\"button\");\ndocument.body.append(b);\nb.toggleAttribute(\"onclick\");\nb.getAttributeNode(\"onclick\").value = [\"for(let i=0;i<1e4;i++)clear\", \"Timeout(i)\"].join(\"\");\nb.click();\n"
+    ));
 }
