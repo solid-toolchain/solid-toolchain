@@ -19,6 +19,12 @@
 //! The module has no way to reach an element, run code because of an update, or replace a
 //! built-in:
 //!
+//! - every group of F4 is intact ([`CheckCx::intrinsics`], `solid_semantic::intrinsics`, M11):
+//!   no built-in replaced or observed (an observer named anywhere, a prototype held, written
+//!   or reached by reflection, `Reflect`, `__defineGetter__`, `__proto__` written, a conversion
+//!   method written on any receiver), the global object not reached (`constructor`,
+//!   `defaultView`, ...), no code from a string. Until M11 this was a private list of names
+//!   and a search of the text for `Observer` (W8);
 //! - every unbound name is one of [`GLOBAL_MEMBERS`] (`Math.random()`, `console.log(...)`, read
 //!   as the object of a member, never written), `Array.isArray`, one of [`GLOBAL_CALLS`]
 //!   called (`setTimeout`, `setInterval` and `queueMicrotask` with a function written there:
@@ -27,11 +33,11 @@
 //!   `customElements`, `Function`, an observer, `Element`, `Object`, `Symbol`, `Proxy`, ...;
 //! - no name of [`BANNED_REFERENCES`], bound or not, and no name of [`BANNED_NAMES`] anywhere: as a
 //!   reference, a member's or a key's name, an import's or a computed key's string
-//!   (`toString`, `valueOf`, `toJSON`, `toPrimitive`, `prototype`, `constructor`,
-//!   `__proto__`, `createElement`, `createElementNS`, `addEventListener`, `children` (a
+//!   (`toString`, `valueOf`, `toJSON`, `toPrimitive` (an object's own, which F4 does not
+//!   count), `createElement`, `createElementNS`, `addEventListener`, `children` (a
 //!   component's children are another component's nodes), ...); a computed member or key
 //!   only with a literal key (`a[0]`, `a["x"]`, never `a[k]`: a name assembled at run time);
-//!   no `this`, no `import()`, no `delete`, and the module's text names no `Observer`;
+//!   no `this`, no `import()`, no `delete`;
 //! - no element is given away or custom: no `ref`, directive (`use:`) or spread on any tag, no
 //!   custom element (a tag with `-` or a namespace, `is`, `<slot>`), no element of
 //!   [`OPENING_TAGS`] (`<style>`, `<script>`, `<iframe>`, `<object>`, ...: a stylesheet, code,
@@ -101,6 +107,7 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::{ReferenceId, Scoping, SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_semantic::calls::{Calls, FnId};
+use solid_semantic::intrinsics::Builtin;
 use solid_semantic::snapshots::placements::untracked_attribute;
 
 use crate::CheckCx;
@@ -151,19 +158,11 @@ pub const BANNED_REFERENCES: &[&str] = &[
 
 /// Names the module may not write anywhere: as a reference, a member's, a key's or an import's
 /// name, or a computed key's string.
+/// A prototype, reflection, `constructor` and the observers are F4's (M11: the module is closed
+/// only where every [`Builtin`] is intact).
 pub const BANNED_NAMES: &[&str] = &[
-    "IntersectionObserver",
-    "MutationObserver",
-    "Reflect",
-    "ResizeObserver",
-    "__defineGetter__",
-    "__defineSetter__",
-    "__lookupGetter__",
-    "__lookupSetter__",
-    "__proto__",
     "addEventListener",
     "children",
-    "constructor",
     "createElement",
     "createElementNS",
     "customElements",
@@ -172,7 +171,6 @@ pub const BANNED_NAMES: &[&str] = &[
     "getRootNode",
     "globalThis",
     "ownerDocument",
-    "prototype",
     "toJSON",
     "toPrimitive",
     "toString",
@@ -556,8 +554,12 @@ impl CheckCx<'_, '_> {
                 scoping,
                 calls: self.calls(),
                 functions: vec![FnId::MODULE],
+                // F4 (M11, W8): no built-in replaced or observed, no global object reached, no
+                // code from a string.
                 found: UpdateReach {
-                    closed: !program.source_text.contains("Observer"),
+                    closed: Builtin::ALL
+                        .iter()
+                        .all(|&group| self.intrinsics().intact(group)),
                     ..UpdateReach::default()
                 },
                 handler_bindings: Vec::new(),

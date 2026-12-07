@@ -851,12 +851,22 @@ fn self_review() {
     // Correctly intact: nothing replaces a built-in.
     for source in [
         "const copy = structuredClone([1]); copy.map(f);",
-        "const parsed = JSON.parse(\"{\\\"__proto__\\\": {\\\"map\\\": 1}}\", (k, v) => v);",
         "const a = new Proxy([1], { get: () => () => {} }); a.map(f);",
         "class A extends Array {} A.from([1]).map(f);",
     ] {
         assert!(all_intact(source), "intact expected:\n{source}");
     }
+    // A string holding `__proto__` may be code an unseen evaluator runs (M11: what
+    // `standard_prototypes`' text search caught): `Object.prototype` alone is not intact.
+    let parsed =
+        find("const parsed = JSON.parse(\"{\\\"__proto__\\\": {\\\"map\\\": 1}}\", (k, v) => v);");
+    assert!(!parsed.opaque() && !parsed.intact(Builtin::ObjectProto));
+    assert!(
+        Builtin::ALL
+            .iter()
+            .filter(|&&group| group != Builtin::ObjectProto)
+            .all(|&group| parsed.intact(group))
+    );
 }
 
 /// Round 2's findings (B1–B3, N1–N3): each input the review showed intact, and its controls.
@@ -2062,7 +2072,6 @@ fn a_prototype_reached_by_reflection() {
         "class A {} A.prototype.extra = 1; function F() {} F.prototype.m = function () {};",
         "Array[\"prototype\"].map.call(xs, f); x[\"__proto__\"].hasOwnProperty.call(o, k);",
         "const slice = Array.prototype.slice.call(list, 1); Object.getPrototypeOf(x).map;",
-        "const description = \"A prototype of the Object page\";",
         "x.__lookupGetter__(\"value\"); const { proto } = o; const prototypes = 1;",
         // Review B1's twins: a chained prototype read through a name.
         "const n = Array?.prototype.slice.call(xs, 1); x?.__proto__?.hasOwnProperty; Object.getPrototypeOf?.(x)?.map;",
@@ -2075,6 +2084,16 @@ fn a_prototype_reached_by_reflection() {
     ] {
         assert!(all_intact(source), "intact expected:\n{source}");
     }
+    // M11: a string holding `prototype` may be code an unseen evaluator runs, as
+    // `standard_prototypes`' text search read it: `Object.prototype` alone is not intact.
+    let prose = find("const description = \"A prototype of the Object page\";");
+    assert!(!prose.opaque() && !prose.intact(ObjectProto));
+    assert!(
+        Builtin::ALL
+            .iter()
+            .filter(|&&group| group != ObjectProto)
+            .all(|&group| prose.intact(group))
+    );
 }
 
 #[test]
@@ -2273,4 +2292,352 @@ fn an_inert_attribute_past_the_budget_is_not_read() {
         "Timer intact expected:\n{timer}"
     );
     assert!(!opaque(&script), "not opaque expected:\n{script}");
+}
+
+use Builtin::{Conversions, Error, ObjectProto};
+
+/// Each twin keeps `group` intact (the module not opaque).
+fn twins(group: Builtin, sources: &[&str]) {
+    let failures: Vec<&str> = sources
+        .iter()
+        .copied()
+        .filter(|source| !find(source).intact(group))
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "{group:?} intact expected:\n{}",
+        failures.join("\n\n")
+    );
+}
+
+/// M11: the conversions (`String`, `Number`, `Boolean`, `BigInt`, `JSON.stringify`): replaced,
+/// defined, written through an alias or reached by reflection, not intact; their calls, reads
+/// and a conversion method written (`conversions_written`, another question) leave it intact.
+#[test]
+fn the_conversions_group() {
+    check(
+        &[
+            // Replaced by assignment, deleted, shadowed.
+            ("String = (x) => ({});", Intact(Conversions)),
+            ("Number ||= f;", Intact(Conversions)),
+            ("delete BigInt;", Intact(Conversions)),
+            (
+                "const Boolean = (x) => x; export const b = Boolean(1);",
+                Intact(Conversions),
+            ),
+            (
+                "import { JSON } from \"./json\"; JSON.stringify(1);",
+                Intact(Conversions),
+            ),
+            ("JSON.stringify = () => ({});", Intact(Conversions)),
+            ("JSON[\"stringify\"] = f;", Intact(Conversions)),
+            ("const k = \"stringify\"; JSON[k] = f;", Intact(Conversions)),
+            // defineProperty and the other key writers.
+            (
+                "Object.defineProperty(JSON, \"stringify\", { value: f });",
+                Intact(Conversions),
+            ),
+            (
+                "Object.assign(JSON, { stringify: f });",
+                Intact(Conversions),
+            ),
+            ("Reflect.set(JSON, \"stringify\", f);", Intact(Conversions)),
+            // An alias written: by the member's name, on any receiver.
+            ("const j = JSON; j.stringify = f;", Intact(Conversions)),
+            (
+                "import g from \"global\"; g.String = f;",
+                Intact(Conversions),
+            ),
+            (
+                "export function f(o) { o.Number = () => ({}); }",
+                Intact(Conversions),
+            ),
+            // A patch an unseen copier may apply.
+            (
+                "import { extend } from \"x\"; extend(JSON, { stringify: f });",
+                Intact(Conversions),
+            ),
+            (
+                "import { extend } from \"x\"; extend(g, { BigInt });",
+                Intact(Conversions),
+            ),
+            // Reflection and the global object.
+            ("Reflect.get(Object, \"prototype\");", Intact(Conversions)),
+            (
+                "const { assign } = Object; assign(JSON, p);",
+                Intact(Conversions),
+            ),
+            ("globalThis.String = f;", Opaque),
+            ("eval(\"String = f\");", Opaque),
+            ("j[k] = f;", Every),
+        ],
+        find,
+    );
+    twins(
+        Conversions,
+        &[
+            "export const s = (n) => String(n) + Number(\"1\") + Boolean(n) + BigInt(1);",
+            "export const j = (v) => JSON.stringify(v, null, 2) + JSON.parse(\"1\");",
+            "const S = String; export const s = S(1); const n = Number.isFinite(1);",
+            "const o = { toString() { return \"x\"; }, label: String(1) };",
+            "export const t = (x) => x.toString() + x.valueOf();",
+            "export const s = new String(1); const n = Number.MAX_SAFE_INTEGER;",
+            "const merged = Object.assign({}, { label: String(1) });",
+            "if (typeof JSON !== \"undefined\") { JSON.stringify(1); }",
+        ],
+    );
+    // A conversion method written is the other question, not the group.
+    let written = find("export const o = {}; o.toString = () => \"x\"; String(o);");
+    assert!(written.intact(Conversions) && written.conversions_written());
+}
+
+/// M11: `Object.prototype` (`standard_prototypes`' replacement): a key written on it by any
+/// visible route, or one of its own methods written on any receiver, not intact; a local
+/// class's or function's prototype, a fresh literal's and reads leave it intact.
+#[test]
+fn the_object_prototype_group() {
+    check(
+        &[
+            // Replaced by assignment: a key gained or changed.
+            ("Object.prototype.keyed = true;", Intact(ObjectProto)),
+            ("Object.prototype[\"keyed\"] = true;", Intact(ObjectProto)),
+            ("({}).__proto__.keyed = true;", Intact(ObjectProto)),
+            (
+                "Object.getPrototypeOf({}).keyed = true;",
+                Intact(ObjectProto),
+            ),
+            ("Reflect.getPrototypeOf({}).keyed = 1;", Intact(ObjectProto)),
+            (
+                "delete Object.prototype.hasOwnProperty;",
+                Intact(ObjectProto),
+            ),
+            // defineProperty and the other key writers.
+            (
+                "Object.defineProperty(Object.prototype, \"keyed\", { value: 1 });",
+                Intact(ObjectProto),
+            ),
+            (
+                "Object.defineProperty(p, \"keyed\", { value: 1 });",
+                Intact(ObjectProto),
+            ),
+            (
+                "Object.assign(Object.prototype, { keyed: true });",
+                Intact(ObjectProto),
+            ),
+            (
+                "Object.setPrototypeOf(o, { keyed: true });",
+                Intact(ObjectProto),
+            ),
+            ("o.__defineGetter__(\"keyed\", f);", Intact(ObjectProto)),
+            (
+                "Object.prototype.__defineGetter__(\"keyed\", f);",
+                Intact(ObjectProto),
+            ),
+            // An alias written.
+            (
+                "const P = Object.prototype; P.keyed = true;",
+                Intact(ObjectProto),
+            ),
+            (
+                "const { prototype } = Object; prototype.keyed = 1;",
+                Intact(ObjectProto),
+            ),
+            (
+                "import p from \"./p\"; p.hasOwnProperty = () => true;",
+                Intact(ObjectProto),
+            ),
+            (
+                "export function f(o) { o.toString = () => \"x\"; }",
+                Intact(ObjectProto),
+            ),
+            (
+                "export function f(o) { o.valueOf = () => 1; }",
+                Intact(ObjectProto),
+            ),
+            ("o.propertyIsEnumerable ??= f;", Intact(ObjectProto)),
+            // Reflection.
+            (
+                "Reflect.get(Object, \"prototype\").keyed = 1;",
+                Intact(ObjectProto),
+            ),
+            (
+                "const k = \"proto\" + \"type\"; Object[k].keyed = 1;",
+                Intact(ObjectProto),
+            ),
+            (
+                "Reflect.get(Object, \"proto\" + \"type\").keyed = 1;",
+                Intact(ObjectProto),
+            ),
+            (
+                "x.__lookupGetter__(\"__proto__\").call({}).keyed = 1;",
+                Intact(ObjectProto),
+            ),
+            (
+                "const A = Object; A.prototype.keyed = 1;",
+                Intact(ObjectProto),
+            ),
+            // A string an unseen evaluator may run (`standard_prototypes`' text search saw it).
+            (
+                "import vm from \"vm\"; vm.runInThisContext(\"Object.prototype.keyed = 1\");",
+                Intact(ObjectProto),
+            ),
+            (
+                "import { run } from \"./run\"; run(`Object.setPrototypeOf(o, p)`);",
+                Intact(ObjectProto),
+            ),
+            ("window.Object.prototype.keyed = 1;", Opaque),
+            ("({}).constructor.prototype.keyed = 1;", Opaque),
+            ("o[k] = 1;", Every),
+        ],
+        find,
+    );
+    twins(
+        ObjectProto,
+        &[
+            "export const o = { keyed: true, label: \"x\" }; o.keyed = false;",
+            "class A { constructor() { this.x = 1; } toString() { return \"a\"; } }",
+            "function F() {} F.prototype.keyed = true; export const f = new F();",
+            "export const t = (x) => x.toString() + x.hasOwnProperty(\"a\");",
+            "const merged = Object.assign({}, a); Object.defineProperty({}, \"x\", { value: 1 });",
+            "const o = Object.create(null); export const keys = Object.keys({ a: 1 });",
+            "// Object.prototype is left alone.\nexport const n = 1;",
+            "export const prototypeName = \"P\";",
+            "export const fresh = { __proto__: null, a: 1 };",
+        ],
+    );
+}
+
+/// M11: the error constructors and `Error.prototype`: replaced, defined, written through an
+/// alias or reached by reflection, not intact; throwing, constructing, subclassing and
+/// reading them leave it intact.
+#[test]
+fn the_error_group() {
+    check(
+        &[
+            // Replaced by assignment, deleted, shadowed.
+            ("Error = class {};", Intact(Error)),
+            ("TypeError = f;", Intact(Error)),
+            ("delete RangeError;", Intact(Error)),
+            (
+                "class Error {} export const e = new Error();",
+                Intact(Error),
+            ),
+            ("Error.captureStackTrace = f;", Intact(Error)),
+            ("Error.stackTraceLimit = 0;", Intact(Error)),
+            ("Error.prototype.name = \"x\";", Intact(Error)),
+            ("TypeError.prototype.toString = f;", Intact(Error)),
+            // defineProperty and the other key writers.
+            (
+                "Object.defineProperty(Error.prototype, \"message\", { get: f });",
+                Intact(Error),
+            ),
+            (
+                "Object.defineProperty(Error, \"captureStackTrace\", { value: f });",
+                Intact(Error),
+            ),
+            (
+                "Reflect.setPrototypeOf(TypeError.prototype, null);",
+                Intact(Error),
+            ),
+            // An alias written.
+            ("const E = Error; E.captureStackTrace = f;", Intact(Error)),
+            ("const P = Error.prototype; P.name = \"x\";", Intact(Error)),
+            ("import g from \"global\"; g.TypeError = f;", Intact(Error)),
+            (
+                "import { extend } from \"x\"; extend(g, { Error: f });",
+                Intact(Error),
+            ),
+            // Reflection.
+            (
+                "Reflect.get(Error, \"prototype\").name = \"x\";",
+                Intact(Error),
+            ),
+            (
+                "Object.getPrototypeOf(new Error()).name = \"x\";",
+                Intact(Error),
+            ),
+            ("new Error().__proto__.name = \"x\";", Intact(Error)),
+            ("Error.prepareStackTrace = f;", Opaque),
+        ],
+        find,
+    );
+    twins(
+        Error,
+        &[
+            "export function f(x) { if (!x) throw new TypeError(\"x: \" + x); return Error(\"y\"); }",
+            "export class NotFound extends Error { constructor(m) { super(m); this.name = \"NotFound\"; } }",
+            "try { f(); } catch (e) { e.message = \"wrapped: \" + e.message; throw e; }",
+            "export const isError = (e) => e instanceof Error && e.name === \"TypeError\";",
+            "export const e = new AggregateError([], \"m\", { cause: 1 }); const s = e.stack;",
+            "if (Error.captureStackTrace) Error.captureStackTrace(e, f);",
+        ],
+    );
+}
+
+/// M11 review: an observer imported under another name is named (route 7), as the `Observer`
+/// text search `update_reach` used before W8 read it; an unrelated import stays intact.
+#[test]
+fn an_observer_imported_under_another_name() {
+    check(
+        &[
+            (
+                "import { createMutationObserver as watch } from \"@solid-primitives/mutation-observer\"; watch(x, f);",
+                Intact(Dom),
+            ),
+            (
+                "import { customElements as ce } from \"./dom\"; ce.get(\"x-a\");",
+                Intact(Dom),
+            ),
+        ],
+        find,
+    );
+    twins(
+        Dom,
+        &["import { observe as watch } from \"./observe\"; watch(x, f);"],
+    );
+}
+
+/// M11 review: `text`, `textContent` and `innerText` as JSX attributes are a script's text only
+/// on an element (a lowercase tag, or one given a `component` attribute) or on a component given
+/// any spread (an alias of `Dynamic` whose `component` may come from it); a component's prop
+/// otherwise is a key of its props object.
+#[test]
+fn a_text_attribute_is_code_only_on_an_element() {
+    for source in [
+        "export const App = () => <Label text=\"a\" />;",
+        "export const App = (p) => <Label text={p.c} textContent={p.c} innerText=\"x\" />;",
+        "export const App = (p) => <ui.Label text={p.c} />;",
+    ] {
+        assert!(all_intact(source), "intact expected:\n{source}");
+    }
+    for source in [
+        "export const App = (p) => <Dynamic component=\"script\" text={p.c} />;",
+        "export const App = (p) => <Dynamic component={p.tag} text={p.c} />;",
+        "export const App = (p) => <D {...p} text={p.c} />;",
+        "export const App = (p) => <D text={p.c} {...p.rest} />;",
+        "const D = Dynamic; export const App = (p) => <D component={p.tag} text={p.c} />;",
+        "export const App = (p) => <script text={p.c} />;",
+        "export const App = (p) => <div textContent={p.c} />;",
+        "export const App = (p) => <x-el innerText={p.c} />;",
+    ] {
+        assert!(opaque(source), "opaque expected:\n{source}");
+    }
+}
+
+/// M11 review: the errors' members as object keys, a patch an unseen copier may apply.
+#[test]
+fn an_error_member_as_a_key() {
+    check(
+        &[
+            (
+                "import { extend } from \"x\"; extend(Error, { captureStackTrace: f });",
+                Intact(Error),
+            ),
+            (
+                "import { extend } from \"x\"; extend(Error, { stackTraceLimit: 0 });",
+                Intact(Error),
+            ),
+        ],
+        find,
+    );
 }

@@ -434,7 +434,7 @@ impl Completion {
             hoist: None,
             meta_env,
             intact,
-            asked: std::cell::Cell::new((0, 0)),
+            asked: crate::intrinsics::Answers::default(),
             record: Completion {
                 items: vec![Vec::new(); count],
                 walked: vec![false; count],
@@ -1072,7 +1072,7 @@ struct Items<'w> {
     /// F4's `intact` ([`Completion::of`]), and its answers once asked: the groups asked, and
     /// those intact among them.
     intact: &'w dyn Fn(Builtin) -> bool,
-    asked: std::cell::Cell<(u8, u8)>,
+    asked: crate::intrinsics::Answers,
     record: Completion,
     /// The parameters' bindings, read as lexical ones (initialized in order).
     params: FxHashSet<SymbolId>,
@@ -1135,17 +1135,9 @@ impl Items<'_> {
     /// Whether F4 answers that the module leaves every group of `groups` intact, each group
     /// asked once.
     fn intact(&self, groups: &[Builtin]) -> bool {
-        groups.iter().all(|&group| {
-            let bit = 1 << group as u8;
-            let (asked, intact) = self.asked.get();
-            if asked & bit != 0 {
-                return intact & bit != 0;
-            }
-            let answer = (self.intact)(group);
-            self.asked
-                .set((asked | bit, if answer { intact | bit } else { intact }));
-            answer
-        })
+        groups
+            .iter()
+            .all(|&group| self.asked.intact(group, self.intact))
     }
 
     /// `claim`, a call of `primitive` (`derive`: given a function literal first), where F4

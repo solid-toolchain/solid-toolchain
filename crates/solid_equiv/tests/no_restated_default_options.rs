@@ -14,7 +14,7 @@
 //!   `<Show>` lowers once `keyed` is gone (sol-pr28 P1, with `lowerShow` on only), a spread
 //!   supplies the option, a value that is not the default. (A `__proto__` prop is an own prop
 //!   since #55, not the props' prototype: it exposes no inherited `keyed`, and the rule stays
-//!   silent on it only because the module names a prototype, `CheckCx::standard_prototypes`.)
+//!   silent on it only because the module may write `Object.prototype`, F4's `Builtin::ObjectProto`.)
 //!
 //! The probes log through the harness's `log()` (the `order` category), so a memo computed at
 //! another time, an effect run at another time or a write refused shows. The production builds
