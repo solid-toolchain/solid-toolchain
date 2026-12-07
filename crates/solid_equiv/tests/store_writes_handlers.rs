@@ -21,7 +21,12 @@
 //! read runs is under its `writeOverride`, so a listener it clicks writes another store and
 //! lands (P-H6e): OD d (no projection in the module). The `T another module's value …` rows:
 //! a value of other code in the store, read or converted inside a setter's callback, runs its
-//! getter or `valueOf` with the draft open. A module that throws after rendering never loads
+//! getter or `valueOf` with the draft open. The `X` rows (the ruling's review): a child proxy
+//! (`state.sub`) nested into another store, by a write, a returned value, or a draft value a
+//! callback assigned outward or threw, lands inside that store's setter (its draft serving the
+//! child opens the proxy's own store); `createStore` or `createProjection` under another name or
+//! a namespace's, with a value of other code in the seed, lands too. `result` reads `+state.count`:
+//! a member returned as is hands on a child proxy. A module that throws after rendering never loads
 //! in the runner; its guard (a delegated listener needs the module loaded) is
 //! `solid_check`'s.
 //!
@@ -44,48 +49,48 @@ const PROBES: &[(&str, &str)] = &[
     // P-H1: an exported component's button, clicked from outside any setter.
     (
         "P-H1 onClick",
-        "export const App = () => <button data-probe onClick={() => { state.count = 1; }} />;\nexport const result = () => state.count;",
+        "export const App = () => <button data-probe onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
     ),
     // P-H2: other events (`on:` and `oncapture:` are compile errors in Solid 2.0).
     (
         "P-H2 onInput",
-        "export const App = () => <input data-probe=\"input\" onInput={() => { state.count = 1; }} />;\nexport const result = () => state.count;",
+        "export const App = () => <input data-probe=\"input\" onInput={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
     ),
     (
         "P-H2 onScroll",
-        "export const App = () => <div data-probe=\"scroll\" onScroll={() => { state.count = 1; }} />;\nexport const result = () => state.count;",
+        "export const App = () => <div data-probe=\"scroll\" onScroll={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
     ),
     (
         "P-H2 onFocus",
-        "export const App = () => <button data-probe=\"focus\" onFocus={() => { state.count = 1; }} />;\nexport const result = () => state.count;",
+        "export const App = () => <button data-probe=\"focus\" onFocus={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
     ),
     // P-H3: the module's setter callback clicks the button: the handler's write lands.
     (
         "P-H3 click inside a setter",
-        "let btn;\nexport const App = () => <button ref={btn} onClick={() => { state.count = 1; }} />;\nexport const go = () => setState(() => { btn.click(); });\nexport const result = () => state.count;",
+        "let btn;\nexport const App = () => <button ref={btn} onClick={() => { state.count = 1; }} />;\nexport const go = () => setState(() => { btn.click(); });\nexport const result = () => +state.count;",
     ),
     // P-H4: through a helper, focus().
     (
         "P-H4 focus through a helper inside a setter",
-        "let btn;\nconst helper = () => btn.focus();\nexport const App = () => <button ref={btn} onFocus={() => { state.count = 1; }} />;\nexport const go = () => setState(() => { helper(); });\nexport const result = () => state.count;",
+        "let btn;\nconst helper = () => btn.focus();\nexport const App = () => <button ref={btn} onFocus={() => { state.count = 1; }} />;\nexport const go = () => setState(() => { helper(); });\nexport const result = () => +state.count;",
     ),
     // P-H5: the proxy nested into another store, whose setter clicks.
     (
         "P-H5 nested into another store",
-        "const [outer, setOuter] = createStore({ inner: state });\nlet btn;\nexport const App = () => <button ref={btn} onClick={() => { state.count = 1; }} />;\nexport const go = () => setOuter((d) => { d.inner.count; btn.click(); });\nexport const result = () => state.count;",
+        "const [outer, setOuter] = createStore({ inner: state });\nlet btn;\nexport const App = () => <button ref={btn} onClick={() => { state.count = 1; }} />;\nexport const go = () => setOuter((d) => { d.inner.count; btn.click(); });\nexport const result = () => +state.count;",
     ),
     (
         "P-H5b nested, the handler writes through the outer store's proxy",
-        "const [outer, setOuter] = createStore({ inner: state });\nlet btn;\nexport const App = () => <button ref={btn} onClick={() => { outer.inner.count = 1; }} />;\nexport const go = () => setOuter((d) => { btn.click(); });\nexport const result = () => state.count;",
+        "const [outer, setOuter] = createStore({ inner: state });\nlet btn;\nexport const App = () => <button ref={btn} onClick={() => { outer.inner.count = 1; }} />;\nexport const go = () => setOuter((d) => { btn.click(); });\nexport const result = () => +state.count;",
     ),
     // P-H6: a projection's function clicks; the handler writes another store.
     (
         "P-H6 projection clicks",
-        "import { createProjection } from \"solid-js\";\nlet btn;\nexport const App = () => <button ref={btn} onClick={() => { state.count = 1; }} />;\nexport const go = () => { const p = createProjection((d) => { btn.click(); d.v = 1; }, { v: 0 }); return p.v; };\nexport const result = () => state.count;",
+        "import { createProjection } from \"solid-js\";\nlet btn;\nexport const App = () => <button ref={btn} onClick={() => { state.count = 1; }} />;\nexport const go = () => { const p = createProjection((d) => { btn.click(); d.v = 1; }, { v: 0 }); return p.v; };\nexport const result = () => +state.count;",
     ),
     (
         "P-H6b async projection clicks after await",
-        "import { createProjection } from \"solid-js\";\nlet btn;\nexport const App = () => <button ref={btn} onClick={() => { state.count = 1; }} />;\nexport const go = () => { const p = createProjection(async (d) => { await Promise.resolve(); btn.click(); d.v = 1; }, { v: 0 }); try { return p.v; } catch {} };\nexport const result = () => state.count;",
+        "import { createProjection } from \"solid-js\";\nlet btn;\nexport const App = () => <button ref={btn} onClick={() => { state.count = 1; }} />;\nexport const go = () => { const p = createProjection(async (d) => { await Promise.resolve(); btn.click(); d.v = 1; }, { v: 0 }); try { return p.v; } catch {} };\nexport const result = () => +state.count;",
     ),
     (
         "P-H6c projection clicks, the handler writes the projection",
@@ -97,134 +102,134 @@ const PROBES: &[(&str, &str)] = &[
     ),
     (
         "P-H6e projection reads a getter that clicks",
-        "import { createProjection } from \"solid-js\";\nlet btn;\nexport const App = () => <button ref={btn} onClick={() => { state.count = 1; }} />;\nexport const go = () => { const p = createProjection((d) => { d.o = { get g() { btn.click(); return 1; } }; d.o.g; }, { o: null }); return p.o; };\nexport const result = () => state.count;",
+        "import { createProjection } from \"solid-js\";\nlet btn;\nexport const App = () => <button ref={btn} onClick={() => { state.count = 1; }} />;\nexport const go = () => { const p = createProjection((d) => { d.o = { get g() { btn.click(); return 1; } }; d.o.g; }, { o: null }); return p.o; };\nexport const result = () => +state.count;",
     ),
     // P-H7: the event's target data.
     (
         "P-H7 onInput currentTarget.value",
-        "export const App = () => <input data-probe=\"input\" value=\"5\" onInput={(e) => { state.count = e.currentTarget.value; }} />;\nexport const result = () => state.count;",
+        "export const App = () => <input data-probe=\"input\" value=\"5\" onInput={(e) => { state.count = e.currentTarget.value; }} />;\nexport const result = () => +state.count;",
     ),
     (
         "P-H7 preventDefault first",
-        "export const App = () => <button data-probe onClick={(e) => { e.preventDefault(); e.stopPropagation(); state.count = e.target.tagName.length; }} />;\nexport const result = () => state.count;",
+        "export const App = () => <button data-probe onClick={(e) => { e.preventDefault(); e.stopPropagation(); state.count = e.target.tagName.length; }} />;\nexport const result = () => +state.count;",
     ),
     // P-H8: JSX nothing mounts.
     (
         "P-H8 unused element",
-        "export const App = () => { const b = <button data-probe onClick={() => { state.count = 1; }} />; return <p />; };\nexport const result = () => state.count;",
+        "export const App = () => { const b = <button data-probe onClick={() => { state.count = 1; }} />; return <p />; };\nexport const result = () => +state.count;",
     ),
     // P-H9: under `Show` (strict: silent).
     (
         "P-H9 Show false",
-        "import { Show } from \"solid-js\";\nexport const App = () => <Show when={false}><button data-probe onClick={() => { state.count = 1; }} /></Show>;\nexport const result = () => state.count;",
+        "import { Show } from \"solid-js\";\nexport const App = () => <Show when={false}><button data-probe onClick={() => { state.count = 1; }} /></Show>;\nexport const result = () => +state.count;",
     ),
     (
         "P-H9 Show signal",
-        "import { Show, createSignal } from \"solid-js\";\nconst [open] = createSignal(true);\nexport const App = () => <Show when={open()}><button data-probe onClick={() => { state.count = 1; }} /></Show>;\nexport const result = () => state.count;",
+        "import { Show, createSignal } from \"solid-js\";\nconst [open] = createSignal(true);\nexport const App = () => <Show when={open()}><button data-probe onClick={() => { state.count = 1; }} /></Show>;\nexport const result = () => +state.count;",
     ),
     // P-H10: the handler is called directly too (OD a).
     (
         "P-H10 direct call",
-        "const h = () => { state.count = 1; };\nh();\nexport const App = () => <button data-probe onClick={h} />;\nexport const result = () => state.count;",
+        "const h = () => { state.count = 1; };\nh();\nexport const App = () => <button data-probe onClick={h} />;\nexport const result = () => +state.count;",
     ),
     (
         "P-H10b direct call inside a setter",
-        "const h = () => { state.count = 1; };\nexport const go = () => setState(() => { h(); });\nexport const App = () => <button onClick={h} />;\nexport const result = () => state.count;",
+        "const h = () => { state.count = 1; };\nexport const go = () => setState(() => { h(); });\nexport const App = () => <button onClick={h} />;\nexport const result = () => +state.count;",
     ),
     // P-H11: a closed setter callback by name.
     (
         "P-H11 setter given a closed const",
-        "const update = (s) => { s.other = 1; };\nexport const go = () => setState(update);\nexport const App = () => <button data-probe onClick={() => { state.count = 1; }} />;\nexport const result = () => state.count;",
+        "const update = (s) => { s.other = 1; };\nexport const go = () => setState(update);\nexport const App = () => <button data-probe onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
     ),
     // Guards: each a reason the rule stays silent, with its runtime outcome.
     (
         "G closed setter in place",
-        "export const go = () => setState((s) => { s.other = 1; s.list = [1, 2].map((x) => x * 2); });\nexport const App = () => <button data-probe onClick={() => { state.count = 1; }} />;\nexport const result = () => state.count;",
+        "export const go = () => setState((s) => { s.other = 1; s.list = [1, 2].map((x) => x * 2); });\nexport const App = () => <button data-probe onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
     ),
     (
         "G setter given a foreign call",
-        "import { helper } from \"./helper.js\";\nexport const go = () => setState((s) => { helper(); });\nexport const App = () => <button data-probe onClick={() => { state.count = 1; }} />;\nexport const result = () => state.count;",
+        "import { helper } from \"./helper.js\";\nexport const go = () => setState((s) => { helper(); });\nexport const App = () => <button data-probe onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
     ),
     (
         "G setter exported",
-        "export { setState };\nexport const App = () => <button data-probe onClick={() => { state.count = 1; }} />;\nexport const result = () => state.count;",
+        "export { setState };\nexport const App = () => <button data-probe onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
     ),
     (
         "G store passed to a component",
-        "import { Child } from \"./helper.js\";\nexport const App = () => <><Child store={state} /><button data-probe onClick={() => { state.count = 1; }} /></>;\nexport const result = () => state.count;",
+        "import { Child } from \"./helper.js\";\nexport const App = () => <><Child store={state} /><button data-probe onClick={() => { state.count = 1; }} /></>;\nexport const result = () => +state.count;",
     ),
     (
         "G key condition",
-        "export const App = () => <button data-probe onClick={(e) => { if (e.detail >= 0) state.count = 1; }} />;\nexport const result = () => state.count;",
+        "export const App = () => <button data-probe onClick={(e) => { if (e.detail >= 0) state.count = 1; }} />;\nexport const result = () => +state.count;",
     ),
     (
         "G handler by const",
-        "const h = () => { state.count = 1; };\nexport const App = () => <button data-probe onClick={h} />;\nexport const result = () => state.count;",
+        "const h = () => { state.count = 1; };\nexport const App = () => <button data-probe onClick={h} />;\nexport const result = () => +state.count;",
     ),
     (
         "G handler by function declaration",
-        "function h() { state.count = 1; }\nexport const App = () => <button data-probe onClick={h} />;\nexport const result = () => state.count;",
+        "function h() { state.count = 1; }\nexport const App = () => <button data-probe onClick={h} />;\nexport const result = () => +state.count;",
     ),
     (
         "G array form",
-        "export const App = () => <button data-probe onClick={[(n) => { state.count = n; }, 1]} />;\nexport const result = () => state.count;",
+        "export const App = () => <button data-probe onClick={[(n) => { state.count = n; }, 1]} />;\nexport const result = () => +state.count;",
     ),
     (
         "G component prop",
-        "const Btn = (props) => <button data-probe onClick={() => props.onClick()} />;\nexport const App = () => <Btn onClick={() => { state.count = 1; }} />;\nexport const result = () => state.count;",
+        "const Btn = (props) => <button data-probe onClick={() => props.onClick()} />;\nexport const App = () => <Btn onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
     ),
     (
         "G write after a throwing read",
-        "export const App = () => <button data-probe onClick={(e) => { e.target.nope.x; state.count = 1; }} />;\nexport const result = () => state.count;",
+        "export const App = () => <button data-probe onClick={(e) => { e.target.nope.x; state.count = 1; }} />;\nexport const result = () => +state.count;",
     ),
     (
         "G local component",
-        "const Inner = () => <button data-probe onClick={() => { state.count = 1; }} />;\nexport const App = () => <Inner />;\nexport const result = () => state.count;",
+        "const Inner = () => <button data-probe onClick={() => { state.count = 1; }} />;\nexport const App = () => <Inner />;\nexport const result = () => +state.count;",
     ),
     (
         "G module-level element inserted",
-        "const b = <button data-probe onClick={() => { state.count = 1; }} />;\nexport const App = () => <div>{b}</div>;\nexport const result = () => state.count;",
+        "const b = <button data-probe onClick={() => { state.count = 1; }} />;\nexport const App = () => <div>{b}</div>;\nexport const result = () => +state.count;",
     ),
     // Guard twins: each silent row's write lands (or never runs) where the guard is missing.
     (
         "T accessor read in a setter clicks",
-        "let btn;\nconst o = { get g() { if (btn) btn.click(); return 1; } };\nexport const go = () => { setState((s) => { s.o = o; }); setState((s) => { s.o.g; }); };\nexport const App = () => <button ref={btn} onClick={() => { state.count = 1; }} />;\nexport const result = () => state.count;",
+        "let btn;\nconst o = { get g() { if (btn) btn.click(); return 1; } };\nexport const go = () => { setState((s) => { s.o = o; }); setState((s) => { s.o.g; }); };\nexport const App = () => <button ref={btn} onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
     ),
     (
         "T stored props read in a setter clicks",
-        "let btn;\nlet keep;\nconst Child = (props) => { keep = () => setState((s) => { s.p = props; }); return null; };\nexport const go = () => { keep(); setState((s) => { s.p.x; }); };\nexport const App = () => <><Child x={btn ? (btn.click(), 1) : 0} /><button ref={btn} onClick={() => { state.count = 1; }} /></>;\nexport const result = () => state.count;",
+        "let btn;\nlet keep;\nconst Child = (props) => { keep = () => setState((s) => { s.p = props; }); return null; };\nexport const go = () => { keep(); setState((s) => { s.p.x; }); };\nexport const App = () => <><Child x={btn ? (btn.click(), 1) : 0} /><button ref={btn} onClick={() => { state.count = 1; }} /></>;\nexport const result = () => +state.count;",
     ),
     (
         "T props member read in a setter clicks",
-        "let btn;\nlet run;\nconst Child = (props) => { run = () => setState((s) => { s.v = props.x; }); return null; };\nexport const go = () => run();\nexport const App = () => <><Child x={btn ? (btn.click(), 1) : 0} /><button ref={btn} onClick={() => { state.count = 1; }} /></>;\nexport const result = () => state.count;",
+        "let btn;\nlet run;\nconst Child = (props) => { run = () => setState((s) => { s.v = props.x; }); return null; };\nexport const go = () => run();\nexport const App = () => <><Child x={btn ? (btn.click(), 1) : 0} /><button ref={btn} onClick={() => { state.count = 1; }} /></>;\nexport const result = () => +state.count;",
     ),
     (
         "T stored object's push clicks",
-        "let btn;\nconst o = { push() { btn.click(); } };\nexport const go = () => { setState((s) => { s.list = o; }); setState((s) => { s.list.push(1); }); };\nexport const App = () => <button ref={btn} onClick={() => { state.count = 1; }} />;\nexport const result = () => state.count;",
+        "let btn;\nconst o = { push() { btn.click(); } };\nexport const go = () => { setState((s) => { s.list = o; }); setState((s) => { s.list.push(1); }); };\nexport const App = () => <button ref={btn} onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
     ),
     (
         "T setter called through an alias",
-        "let btn;\nconst set = setState;\nexport const go = () => set(() => { btn.click(); });\nexport const App = () => <button ref={btn} onClick={() => { state.count = 1; }} />;\nexport const result = () => state.count;",
+        "let btn;\nconst set = setState;\nexport const go = () => set(() => { btn.click(); });\nexport const App = () => <button ref={btn} onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
     ),
     (
         "T setter given a let",
-        "let btn;\nlet update = (s) => { s.other = 1; };\nupdate = () => { btn.click(); };\nexport const go = () => setState(update);\nexport const App = () => <button ref={btn} onClick={() => { state.count = 1; }} />;\nexport const result = () => state.count;",
+        "let btn;\nlet update = (s) => { s.other = 1; };\nupdate = () => { btn.click(); };\nexport const go = () => setState(update);\nexport const App = () => <button ref={btn} onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
     ),
     (
         "T scroll on JSX nothing mounts",
-        "export const App = () => { const d = <div data-probe=\"scroll\" onScroll={() => { state.count = 1; }} />; return <p />; };\nexport const result = () => state.count;",
+        "export const App = () => { const d = <div data-probe=\"scroll\" onScroll={() => { state.count = 1; }} />; return <p />; };\nexport const result = () => +state.count;",
     ),
     (
         "T preventDefault replaced",
-        "MouseEvent.prototype.preventDefault = () => { throw new Error(\"no\"); };\nexport const App = () => <button data-probe onClick={(e) => { e.preventDefault(); state.count = 1; }} />;\nexport const result = () => state.count;",
+        "MouseEvent.prototype.preventDefault = () => { throw new Error(\"no\"); };\nexport const App = () => <button data-probe onClick={(e) => { e.preventDefault(); state.count = 1; }} />;\nexport const result = () => +state.count;",
     ),
     (
         "T event parameter written",
-        "export const App = () => <button data-probe onClick={(e) => { e = 0; e.preventDefault(); state.count = 1; }} />;\nexport const result = () => state.count;",
+        "export const App = () => <button data-probe onClick={(e) => { e = 0; e.preventDefault(); state.count = 1; }} />;\nexport const result = () => +state.count;",
     ),
     (
         "T another module's value read in a setter clicks",
-        "import { user } from \"./helper.js\";\nexport const go = () => { setState((s) => { s.user = user; }); setState((s) => { s.user.name; }); };\nexport const App = () => <button onClick={() => { state.count = 1; }} />;\nexport const result = () => state.count;",
+        "import { user } from \"./helper.js\";\nexport const go = () => { setState((s) => { s.user = user; }); setState((s) => { s.user.name; }); };\nexport const App = () => <button onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
     ),
     (
         "T another module's value in the seed, read in a setter",
@@ -232,21 +237,57 @@ const PROBES: &[(&str, &str)] = &[
     ),
     (
         "T another module's value converted in a setter",
-        "import { user } from \"./helper.js\";\nexport const go = () => setState((s) => { s.other = user + 1; });\nexport const App = () => <button onClick={() => { state.count = 1; }} />;\nexport const result = () => state.count;",
+        "import { user } from \"./helper.js\";\nexport const go = () => setState((s) => { s.other = user + 1; });\nexport const App = () => <button onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
     ),
     // The delta gate's gained rows (`rule-tests/`, the store rule's former `handlers_are_silent`
     // literal and `BUTTON`), whole modules: `data-probe` and `result` added.
     (
         "D rule-tests 3d460dba",
-        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0, list: [1], user: { name: \"a\" }, flag: true });\nexport const App = () => <button data-probe onClick={() => { state.count++; delete state.flag; }} />;\nexport const result = () => state.count;",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0, list: [1], user: { name: \"a\" }, flag: true });\nexport const App = () => <button data-probe onClick={() => { state.count++; delete state.flag; }} />;\nexport const result = () => +state.count;",
     ),
     (
         "D rule-tests c2a9de95",
-        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0, list: [1], user: { name: \"a\" }, flag: true });\nexport const App = () => <button data-probe onClick={() => { state.count = 1; }} />;\nexport const result = () => state.count;",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0, list: [1], user: { name: \"a\" }, flag: true });\nexport const App = () => <button data-probe onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
+    ),
+    (
+        "X child proxy nested into another store",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0, sub: { v: 0 } });\nconst [outer, setOuter] = createStore({ x: null });\nlet btn;\nexport const go = () => { setOuter((d) => { d.x = state.sub; }); setOuter((d) => { d.x.v; btn.click(); }); };\nexport const App = () => <button ref={btn} onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
+    ),
+    (
+        "X child proxy returned into another store",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0, sub: { v: 0 } });\nconst [outer, setOuter] = createStore({ x: null });\nlet btn;\nexport const go = () => { setOuter(() => ({ x: state.sub })); setOuter((d) => { d.x.v; btn.click(); }); };\nexport const App = () => <button ref={btn} onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
+    ),
+    (
+        "X aliased createStore, foreign seed",
+        "import { createStore as cs } from \"solid-js\";\nimport { user } from \"./helper.js\";\nconst [state, setState] = cs({ count: 0, user });\nexport const go = () => setState((s) => { s.user.name; });\nexport const App = () => <button onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
+    ),
+    (
+        "X namespace createStore, foreign seed",
+        "import * as S from \"solid-js\";\nimport { user } from \"./helper.js\";\nconst [state, setState] = S.createStore({ count: 0, user });\nexport const go = () => setState((s) => { s.user.name; });\nexport const App = () => <button onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
+    ),
+    (
+        "X aliased projection reads a foreign getter",
+        "import { createStore, createProjection as cp } from \"solid-js\";\nimport { user } from \"./helper.js\";\nconst [state, setState] = createStore({ count: 0 });\nexport const go = () => { const p = cp((d) => { d.o.name; }, { o: user }); return p.o; };\nexport const App = () => <button onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
+    ),
+    (
+        "X reassigned function declaration called in a setter",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nlet btn;\nfunction helper() {}\nhelper = () => { btn.click(); };\nexport const go = () => setState((s) => { helper(); });\nexport const App = () => <button ref={btn} onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
+    ),
+    (
+        "X listener via alias called inside nested store setter",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0, sub: { v: 0 } });\nconst [outer, setOuter] = createStore({ x: null });\nconst h = () => { state.count = 1; };\nconst g = [h];\nexport const go = () => { setOuter((d) => { d.x = state.sub; }); setOuter((d) => { d.x.v; g[0](); }); };\nexport const App = () => <button onClick={h} />;\nexport const result = () => +state.count;",
+    ),
+    (
+        "X draft leaked by a callback's assignment, nested into another store",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0, sub: { v: 0 } });\nconst [outer, setOuter] = createStore({ x: null });\nlet btn;\nlet leak;\nexport const go = () => { setState((s) => { leak = s.sub; }); setOuter((d) => { d.x = leak; }); setOuter((d) => { d.x.v; btn.click(); }); };\nexport const App = () => <button ref={btn} onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
+    ),
+    (
+        "X draft leaked by a callback's throw, nested into another store",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0, sub: { v: 0 } });\nconst [outer, setOuter] = createStore({ x: null });\nlet btn;\nexport const go = () => { let leak; try { setState((s) => { throw s.sub; }); } catch (error) { leak = error; } setOuter((d) => { d.x = leak; }); setOuter((d) => { d.x.v; btn.click(); }); };\nexport const App = () => <button ref={btn} onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
     ),
     (
         "T listener in a dashed element",
-        "export const App = () => <my-el data-probe onClick={() => { state.count = 1; }} />;\nexport const result = () => state.count;",
+        "export const App = () => <my-el data-probe onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
     ),
 ];
 
@@ -269,6 +310,15 @@ const LANDED: &[&str] = &[
     "T another module's value read in a setter clicks",
     "T another module's value in the seed, read in a setter",
     "T another module's value converted in a setter",
+    "X child proxy nested into another store",
+    "X child proxy returned into another store",
+    "X aliased createStore, foreign seed",
+    "X namespace createStore, foreign seed",
+    "X aliased projection reads a foreign getter",
+    "X reassigned function declaration called in a setter",
+    "X listener via alias called inside nested store setter",
+    "X draft leaked by a callback's assignment, nested into another store",
+    "X draft leaked by a callback's throw, nested into another store",
 ];
 
 /// The probes the rule reports.
@@ -301,7 +351,7 @@ fn calls(body: &str) -> Vec<&'static str> {
 
 /// A probe's whole module: [`HEAD`] first, unless the body creates its own store.
 fn source(body: &str) -> String {
-    if body.starts_with("import { createStore }") {
+    if body.starts_with("import { createStore }") || body.contains("const [state, setState] =") {
         body.to_owned()
     } else {
         format!("{HEAD}{body}")

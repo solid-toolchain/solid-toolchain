@@ -147,7 +147,13 @@ HI + OD reports a listener's write only where no draft of the store can be open 
   literal data (another module's value in the store runs its getter inside the draft); the
   store is never nested into a store and its setter never escapes; a proxy handed on only where
   no code may reach the element; no projection in the module (a projection's draft reads run
-  getters under its write override, P-H6e).
+  getters under its write override, P-H6e). A member of the proxy (`state.user`) is a child
+  proxy, and another store's draft serving it opens this store: it counts as the proxy itself
+  unless its value is consumed where it stands (an operand, a test, a template, a native
+  element's child or attribute, a write's target); a callback assigns no outer binding and
+  throws only a primitive; `createStore`, `createProjection` and `createOptimisticStore`
+  imported under another name count as a projection, and a namespace's `S.createStore` is read
+  as the plain name.
 
 `solid_equiv/tests/store_writes_handlers.rs` runs the ruling's probes and every guard's twin:
 each report a write the runtime ignored, each twin's write landing.

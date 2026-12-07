@@ -2283,3 +2283,73 @@ fn timers_registered_in_an_insert_container() {
         assert_eq!(run.go(&module(jsx)), Vec::<String>::new(), "{jsx}");
     }
 }
+
+/// Review of ruling HI + OD (`reviews/store-handler-writes`): a child proxy (`state.user`) served
+/// by another store's draft opens the proxy's own store (Solid 2.0.4's `draftServe`), so it
+/// counts as the proxy nested or handed on unless its value is consumed where it stands; a
+/// setter's callback hands a draft value on by assigning an outer binding or throwing it; a
+/// store-making primitive under another name, or a namespace's, is read like the plain name.
+/// Each silent row's runtime twin lands (`solid_equiv/tests/store_writes_handlers.rs`, the `X`
+/// rows).
+#[test]
+fn listener_guards_child_proxies_and_renamed_primitives() {
+    let own = "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\n";
+    listener_pairs(&[
+        (
+            &format!(
+                "{BUTTON}\nconst [other, setOther] = createStore({{ x: null }});\nexport const go = () => setOther((d) => {{ d.x = state.user; }});"
+            ),
+            &format!(
+                "{BUTTON}\nconst [other, setOther] = createStore({{ x: null }});\nexport const go = () => setOther((d) => {{ d.x = state.count + 1; }});"
+            ),
+        ),
+        (
+            &format!(
+                "{BUTTON}\nconst [other, setOther] = createStore({{ x: null }});\nexport const go = () => setOther(() => ({{ x: state.user }}));"
+            ),
+            &format!(
+                "{BUTTON}\nconst [other, setOther] = createStore({{ x: null }});\nexport const go = () => setOther(() => ({{ x: `${{state.count}}` }}));"
+            ),
+        ),
+        (
+            &format!(
+                "{BUTTON}\nlet leak;\nexport const go = () => setState((s) => {{ leak = s.user; }});"
+            ),
+            &format!(
+                "{BUTTON}\nexport const go = () => setState((s) => {{ let mine; mine = s.user; }});"
+            ),
+        ),
+        (
+            &format!("{BUTTON}\nexport const go = () => setState((s) => {{ throw s.user; }});"),
+            &format!("{BUTTON}\nexport const go = () => setState((s) => {{ throw 1; }});"),
+        ),
+        (
+            &format!(
+                "{own}import {{ createStore as cs }} from \"solid-js\";\n{BUTTON}\nexport const o = cs({{ n: 0 }});"
+            ),
+            &format!("{own}{BUTTON}\nexport const o = createStore({{ n: 0 }});"),
+        ),
+        (
+            &format!(
+                "{own}import * as S from \"solid-js\";\nimport {{ user }} from \"./helper\";\n{BUTTON}\nexport const o = S.createStore({{ user }});"
+            ),
+            &format!(
+                "{own}import * as S from \"solid-js\";\n{BUTTON}\nexport const o = S.createStore({{ n: 0 }});"
+            ),
+        ),
+        (
+            &format!(
+                "{own}import * as S from \"solid-js\";\n{BUTTON}\nexport const o = S.createStore((d) => {{}}, {{ n: 0 }});"
+            ),
+            &format!(
+                "{own}import * as S from \"solid-js\";\n{BUTTON}\nexport const o = S.createStore({{ n: 0 }});"
+            ),
+        ),
+        (
+            &format!(
+                "{own}import {{ createProjection as cp }} from \"solid-js\";\n{BUTTON}\nexport const p = cp((d) => {{}}, {{ n: 0 }});"
+            ),
+            &format!("{own}{BUTTON}"),
+        ),
+    ]);
+}

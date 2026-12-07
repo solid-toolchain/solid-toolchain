@@ -46,7 +46,14 @@
 //!   bare reference anywhere else (a prop, an argument, an export) hands it to code that may
 //!   nest it: then only where no code of the module may reach an element
 //!   (`CheckCx::may_reach_elements`: a `ref`, a spread, ...), and the element's JSX root is
-//!   returned through native elements and fragments only ([`Frame`]);
+//!   returned through native elements and fragments only ([`Frame`]) A member chain of the proxy
+//!   (`state.user`) is a child proxy, and another store's draft serving it opens the proxy's
+//!   own store (Solid 2.0.4's `draftServe`): it counts as a bare reference unless its value is
+//!   consumed where it stands ([`Scan::consumed`]: an operand, a test, a native element's
+//!   child or attribute, a discarded statement, a write's target). A setter's callback assigns
+//!   no binding declared outside it and throws only a primitive (either hands a draft value
+//!   on). `createStore`, `createProjection` and `createOptimisticStore` imported under another
+//!   name count as a projection; a namespace's `S.createStore` is read as the plain name;
 //! - (d) no projection in the module (P-H6e: a projection's draft reads under `writeOverride`,
 //!   and a getter it runs may dispatch; a derived `createStore(fn)` or
 //!   `createOptimisticStore(fn)` is one).
@@ -222,6 +229,7 @@ pub(super) fn vouched(cx: &CheckCx<'_, '_>, found: &[(Span, SymbolId)]) -> Optio
         member_refs: FxHashSet::default(),
         callee_refs: FxHashSet::default(),
         targets: FxHashSet::default(),
+        consumed: FxHashSet::default(),
         nest: 0,
         in_setter: 0,
         nested: FxHashSet::default(),
@@ -391,6 +399,8 @@ struct Shape<'s> {
     math_reads: FxHashSet<ReferenceId>,
     /// The `createStore` references that are a call's callee with a literal (or no) seed.
     plain_stores: FxHashSet<ReferenceId>,
+    /// The `X.createStore` members (by start) that are such a call's callee.
+    plain_store_members: FxHashSet<u32>,
 }
 
 impl<'s> Shape<'s> {
@@ -407,6 +417,7 @@ impl<'s> Shape<'s> {
             targets: FxHashSet::default(),
             math_reads: FxHashSet::default(),
             plain_stores: FxHashSet::default(),
+            plain_store_members: FxHashSet::default(),
         }
     }
 
@@ -565,7 +576,9 @@ impl<'a> Visit<'a> for Shape<'_> {
         if DEFINERS.contains(&name) {
             self.hooks = true;
         }
-        if matches!(name, "createProjection" | "createOptimisticStore") {
+        if matches!(name, "createProjection" | "createOptimisticStore")
+            || (name == "createStore" && !self.plain_store_members.contains(&member.span.start))
+        {
             self.projection = true;
         }
         if let Expression::Identifier(object) = &member.object
@@ -624,9 +637,7 @@ impl<'a> Visit<'a> for Shape<'_> {
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        if let Expression::Identifier(callee) = call.callee.get_inner_expression()
-            && callee.name == "createStore"
-            && !call.optional
+        let literal_seed = !call.optional
             && call.arguments.first().is_none_or(|first| {
                 first.as_expression().is_some_and(|first| {
                     matches!(
@@ -634,7 +645,25 @@ impl<'a> Visit<'a> for Shape<'_> {
                         Expression::ObjectExpression(_) | Expression::ArrayExpression(_)
                     )
                 })
-            })
+            });
+        // A namespace's `S.createStore({ … })`: a plain store too, its seed read as one.
+        if literal_seed
+            && let Expression::StaticMemberExpression(callee) = &call.callee
+            && callee.property.name == "createStore"
+        {
+            self.plain_store_members.insert(callee.span.start);
+            if call
+                .arguments
+                .first()
+                .and_then(Argument::as_expression)
+                .is_some_and(|seed| !self.pure(seed))
+            {
+                self.seeds = true;
+            }
+        }
+        if let Expression::Identifier(callee) = call.callee.get_inner_expression()
+            && callee.name == "createStore"
+            && literal_seed
             && let Some(reference) = callee.reference_id.get()
         {
             self.plain_stores.insert(reference);
@@ -673,6 +702,20 @@ impl<'a> Visit<'a> for Shape<'_> {
             }
             _ => {}
         }
+    }
+
+    /// A store-making primitive imported under another name: its calls are not read (a
+    /// projection, a derived store, a seed of other code), so taken for a projection.
+    fn visit_import_specifier(&mut self, specifier: &ImportSpecifier<'a>) {
+        let imported = specifier.imported.name();
+        if matches!(
+            imported.as_str(),
+            "createStore" | "createProjection" | "createOptimisticStore"
+        ) && specifier.local.name != imported
+        {
+            self.projection = true;
+        }
+        walk::walk_import_specifier(self, specifier);
     }
 
     fn visit_export_declaration(&mut self, export: &ExportDeclaration<'a>) {
@@ -838,6 +881,11 @@ struct Scan<'s, 'n> {
     callee_refs: FxHashSet<ReferenceId>,
     /// The member targets of assignments, updates and `delete`s, by start.
     targets: FxHashSet<u32>,
+    /// The member chains (`state.a.b`, by their root's start) whose value is consumed where it
+    /// stands: an operand, a test, a native element's child or attribute, a discarded
+    /// statement. Anywhere else a member of a proxy is a child proxy handed on (another
+    /// store's draft serving it opens the proxy's own store: OD c).
+    consumed: FxHashSet<u32>,
     /// Inside a store-making or `reconcile` call's arguments.
     nest: usize,
     /// Inside a setter call's arguments.
@@ -937,6 +985,26 @@ impl Scan<'_, '_> {
         }
     }
 
+    /// `expression`'s value is consumed where it stands ([`Scan::consumed`]): a member chain
+    /// written as one, down to a name.
+    fn consume(&mut self, expression: &Expression<'_>) {
+        let mut current = expression;
+        while let Some(member) = current.as_member_expression() {
+            if matches!(member, MemberExpression::PrivateFieldExpression(_)) {
+                return;
+            }
+            current = member.object();
+        }
+        if let Expression::Identifier(root) = current
+            && matches!(
+                expression,
+                Expression::StaticMemberExpression(_) | Expression::ComputedMemberExpression(_)
+            )
+        {
+            self.consumed.insert(root.span.start);
+        }
+    }
+
     fn event_read(&mut self, span: Span) {
         if let Some(&(function, _)) = self.functions.last() {
             self.events.entry(function).or_default().spans.push(span);
@@ -1010,6 +1078,7 @@ impl<'a> Visit<'a> for Scan<'_, '_> {
     }
 
     fn visit_expression_statement(&mut self, statement: &ExpressionStatement<'a>) {
+        self.consume(&statement.expression);
         self.roots
             .entry(statement.expression.get_inner_expression().span().start)
             .or_insert(Root::Discarded);
@@ -1059,6 +1128,13 @@ impl<'a> Visit<'a> for Scan<'_, '_> {
                 let Some(value) = container.expression.as_expression() else {
                     continue;
                 };
+                // A native element's attribute is the DOM's (not a `ref`, nor a listener).
+                if let JSXAttributeName::Identifier(name) = &attribute.name
+                    && name.name != "ref"
+                    && !name.name.starts_with("on")
+                {
+                    self.consume(value);
+                }
                 if let Some(function) = self.listener(value) {
                     self.candidates.push(Candidate {
                         function,
@@ -1080,6 +1156,13 @@ impl<'a> Visit<'a> for Scan<'_, '_> {
             Frame::Other
         });
         for child in &element.children {
+            // A native element's expression child is inserted by the runtime.
+            if native
+                && let JSXChild::ExpressionContainer(container) = child
+                && let Some(expression) = container.expression.as_expression()
+            {
+                self.consume(expression);
+            }
             self.visit_jsx_child(child);
         }
         self.frames.pop();
@@ -1130,7 +1213,56 @@ impl<'a> Visit<'a> for Scan<'_, '_> {
         {
             self.targets.insert(member.span().start);
         }
+        self.consume(&unary.argument);
         walk::walk_unary_expression(self, unary);
+    }
+
+    fn visit_binary_expression(&mut self, binary: &BinaryExpression<'a>) {
+        self.consume(&binary.left);
+        self.consume(&binary.right);
+        walk::walk_binary_expression(self, binary);
+    }
+
+    fn visit_logical_expression(&mut self, logical: &LogicalExpression<'a>) {
+        // `a && b` yields `a` only where it is falsy: never a proxy.
+        if logical.operator == LogicalOperator::And {
+            self.consume(&logical.left);
+        }
+        walk::walk_logical_expression(self, logical);
+    }
+
+    fn visit_template_literal(&mut self, template: &TemplateLiteral<'a>) {
+        for expression in &template.expressions {
+            self.consume(expression);
+        }
+        walk::walk_template_literal(self, template);
+    }
+
+    fn visit_conditional_expression(&mut self, conditional: &ConditionalExpression<'a>) {
+        self.consume(&conditional.test);
+        walk::walk_conditional_expression(self, conditional);
+    }
+
+    fn visit_if_statement(&mut self, statement: &IfStatement<'a>) {
+        self.consume(&statement.test);
+        walk::walk_if_statement(self, statement);
+    }
+
+    fn visit_while_statement(&mut self, statement: &WhileStatement<'a>) {
+        self.consume(&statement.test);
+        walk::walk_while_statement(self, statement);
+    }
+
+    fn visit_do_while_statement(&mut self, statement: &DoWhileStatement<'a>) {
+        self.consume(&statement.test);
+        walk::walk_do_while_statement(self, statement);
+    }
+
+    fn visit_for_statement(&mut self, statement: &ForStatement<'a>) {
+        if let Some(test) = &statement.test {
+            self.consume(test);
+        }
+        walk::walk_for_statement(self, statement);
     }
 
     fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
@@ -1252,7 +1384,12 @@ impl<'a> Visit<'a> for Scan<'_, '_> {
         let Some(symbol) = self.scoping.get_reference(reference).symbol_id() else {
             return;
         };
-        if self.proxies.contains(&symbol) && !self.member_refs.contains(&reference) {
+        // A member chain of the proxy hands on a child proxy unless it is written or consumed
+        // where it stands ([`Scan::consumed`]).
+        let held = self.member_refs.contains(&reference)
+            && (self.consumed.contains(&identifier.span.start)
+                || self.targets.contains(&identifier.span.start));
+        if self.proxies.contains(&symbol) && !held {
             if self.nest > 0 || self.in_setter > 0 {
                 self.nested.insert(symbol);
             } else {
@@ -1342,8 +1479,12 @@ impl Own<'_> {
                     self.expression(argument);
                 }
             }
+            // A thrown value reaches the setter's caller: a primitive only (a draft value
+            // thrown is a child proxy handed on, OD c).
             Statement::ThrowStatement(statement) => {
-                self.expression(&statement.argument);
+                if !primitive(&statement.argument) {
+                    self.fail();
+                }
             }
             Statement::IfStatement(statement) => {
                 self.expression(&statement.test);
@@ -1653,9 +1794,19 @@ impl Own<'_> {
 
     fn target(&mut self, target: &SimpleAssignmentTarget<'_>) {
         match target {
+            // A binding declared outside: the callback would hand a draft value (a child
+            // proxy) to code that may nest it into another store (OD c).
             SimpleAssignmentTarget::AssignmentTargetIdentifier(identifier) => {
-                if self.symbol(identifier).is_none() {
-                    self.fail();
+                match self.symbol(identifier) {
+                    Some(symbol) => {
+                        let declared = self.scoping.symbol_span(symbol);
+                        if declared.start < self.span.start || declared.end > self.span.end {
+                            self.fail();
+                        }
+                    }
+                    None => {
+                        self.fail();
+                    }
                 }
             }
             target => match target.as_member_expression() {
