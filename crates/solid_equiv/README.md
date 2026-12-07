@@ -530,6 +530,13 @@ leave, each string's fix as an unread pair, and `the_fixes_hold_in_a_browser`, w
 server's markup of each fix (the rule's, and the ones it refuses, applied by hand) in a real
 CSS engine: `SOLID_EQUIV_BROWSER=<path to a Chromium>` (headless, `--dump-dom`; without the
 variable it checks nothing and says so: jsdom knows no alias, no escape and few shorthands);
+`tests/type_grants.rs`: a type-granted fix (the T-gates) against Solid 2.0.4:
+`solid/components-return-once`'s `<Show>` of `a && b`, offered with every type question
+answering yes, renders as the rule's fragment fix in the client, the server and hydration,
+before and after an update, for `props.open: boolean` given a boolean (both orders) and a
+`createSignal<boolean>` written a boolean `const`; a caller passing `any` holding `0` (the
+documented residual) renders differently.
+
 `tests/jsx_no_script_url.rs`: `solid/jsx-no-script-url`'s verdicts against Solid 2.0.4: each
 probe's every attribute, its element's `namespaceURI` and the protocol Node's `URL` parses it
 to, in the fresh DOM, the server's markup (the hydrating client's container before it hydrates)

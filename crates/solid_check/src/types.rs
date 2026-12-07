@@ -122,6 +122,39 @@ pub enum Ask {
     /// when a spread is `any`. A **gate** ([`Ask::is_gate`]): `unknown` (no type there) and any
     /// other type report nothing.
     Any,
+    /// Whether TypeScript proves that the value at the token is never `0`, `-0`, `0n`, `""` or
+    /// `NaN` (the falsy values a JSX child renders as text): the type at the token (an
+    /// identifier, or a member's name) is decided by the checker, never by its name. No when
+    /// `number`, `string` or `bigint` is assignable to it (`{}`, `Object`, `{ toFixed(): string
+    /// }`, a numeric enum, a template literal), when it is `any` or `unknown`, or when a member
+    /// of it is a literal `0`, `""`, `0n` or `NaN`, a primitive, an intersection, or anything
+    /// but a boolean, `null`, `undefined`, `never`, a symbol, another literal or an
+    /// object type; a type parameter (or another instantiable type) answers by its base
+    /// constraint (none: no). Yes otherwise (`boolean`, `true | undefined`, `"a" | "b"`, `1n`, an
+    /// object type no primitive is assignable to). Unknown: no type at the token, or a request
+    /// failed. Read in the file's default project. Only a **fix gate** of a grant
+    /// ([`crate::CheckCx::never_blank_renders`]: the T-gates, adviser rulings 2026-12-07 §4),
+    /// never a report on its own.
+    NeverBlank,
+    /// [`Ask::NeverBlank`] of what a call returns: every call signature of the type at the token
+    /// (a callee's identifier, `open` in `open()`) has a return type [`Ask::NeverBlank`] answers
+    /// yes for. No signature: no.
+    NeverBlankCalled,
+    /// [`Ask::NeverBlank`] of a property as its object's type declares it, never as narrowed
+    /// where it is read: the span runs from a parameter's binding identifier (the type of the
+    /// parameter's declaration, which no control flow narrows) to the end of the property's name
+    /// (`open` in `props.open`, an identifier with no escape), and the question is of that
+    /// property of the parameter's type (`getTypeOfPropertyOfType`; none: no). A component's
+    /// props are read again whenever they change, so a narrowing that holds where the read is
+    /// written (`if (props.open === 0) return null;`) says nothing of the later reads.
+    NeverBlankMember,
+    /// The negation of [`Ask::Reported`], answered from the same diagnostics: yes when the file's
+    /// diagnostics came back from every program that can hold it and none starts in the span; no
+    /// when one does; unknown otherwise. For a fix gate, which offers on yes only (T2 of the
+    /// T-gates: no error where a grant reads). A suppressed error (`// @ts-ignore`,
+    /// `// @ts-expect-error`) is not reported, so it answers yes there: a grant scans the
+    /// comments itself.
+    Unreported,
     // imports:begin
     /// Whether the import of a name (an [`ImportedToken`]: `import { X } from M`, asked at
     /// `X`) is proven not to link when the module runs: no file M can load for the importer,
@@ -201,6 +234,10 @@ impl Ask {
             Ask::Loaded(Build::Server) => "loaded:server",
             Ask::Rendered => "rendered",
             Ask::Reported => "reported",
+            Ask::NeverBlank => "never-blank",
+            Ask::NeverBlankCalled => "never-blank-called",
+            Ask::NeverBlankMember => "never-blank-member",
+            Ask::Unreported => "unreported",
             Ask::Verify(key) => return std::borrow::Cow::Owned(format!("verify:{key:016x}")),
             Ask::Rejected(codes) => {
                 let codes: Vec<String> = codes.iter().map(|code| code.to_string()).collect();
@@ -237,10 +274,13 @@ impl Ask {
     }
 
     /// Whether TypeScript's semantic diagnostics of the file answer the question
-    /// ([`Ask::Rejected`], [`Ask::Reported`], [`Ask::Verify`]): read in every program holding
-    /// the file.
+    /// ([`Ask::Rejected`], [`Ask::Reported`], [`Ask::Unreported`], [`Ask::Verify`]): read in
+    /// every program holding the file.
     pub fn reads_diagnostics(self) -> bool {
-        matches!(self, Ask::Rejected(_) | Ask::Reported | Ask::Verify(_))
+        matches!(
+            self,
+            Ask::Rejected(_) | Ask::Reported | Ask::Unreported | Ask::Verify(_)
+        )
     }
 
     /// Whether the project's build fact answers the question ([`Ask::Loaded`],
@@ -270,6 +310,10 @@ impl Ask {
             "loaded:server" => Some(Ask::Loaded(Build::Server)),
             "rendered" => Some(Ask::Rendered),
             "reported" => Some(Ask::Reported),
+            "never-blank" => Some(Ask::NeverBlank),
+            "never-blank-called" => Some(Ask::NeverBlankCalled),
+            "never-blank-member" => Some(Ask::NeverBlankMember),
+            "unreported" => Some(Ask::Unreported),
             _ if name.starts_with("verify:") => {
                 let key = &name["verify:".len()..];
                 (key.len() == 16
@@ -931,6 +975,10 @@ mod tests {
             Ask::MissingModule,
             Ask::Renamed(super::Rename::IsEqual),
             Ask::Reported,
+            Ask::NeverBlank,
+            Ask::NeverBlankCalled,
+            Ask::NeverBlankMember,
+            Ask::Unreported,
             Ask::Verify(0),
             Ask::Verify(0x0123_4567_89ab_cdef),
             Ask::Verify(u64::MAX),

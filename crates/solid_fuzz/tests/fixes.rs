@@ -2707,3 +2707,137 @@ fn a_predicate_on_union_free_props_gets_no_show() {
         assert!(!offer.fix.contains("<Show>"), "{}", offer.apply(&source));
     }
 }
+
+// The fixes a type grant offers (the T-gates, adviser rulings 2026-12-07 §4).
+
+/// The reproductions whose `solid/components-return-once` `<Show>` fix only a type grant offers
+/// (`CheckCx::never_blank_renders`): gated on type questions, so the binding's `check` (no type
+/// layer) never offers it and `every_fix_keeps_its_contract` never reaches it.
+const GRANTED: &[&str] = &[
+    "components-return-once-granted-prop.tsx",
+    "components-return-once-granted-signal.tsx",
+    "components-return-once-granted-union.tsx",
+];
+
+/// T7: each granted `<Show>`, offered with every type question answering yes (what tsrs
+/// answers there: `tools/types/solid_types_tsrs/tests/components_return_once.rs`), keeps the
+/// rule's contract as every other fix does: it compiles wherever the original did and moves no
+/// directive (the static half), renders as the original under Solid 2.0.4 (the runtime half),
+/// and TypeScript 6.0.3 and 7.0.2, `strictNullChecks` on and off, accept it wherever they accept
+/// the original (the type half).
+#[test]
+#[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
+fn type_granted_fixes_keep_their_contract() {
+    use solid_check::types::Answer;
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixes");
+    let built_ins: Vec<String> = [
+        "For", "Show", "Switch", "Match", "Loading", "Reveal", "Portal", "Repeat", "Dynamic",
+        "Errored",
+    ]
+    .iter()
+    .map(|name| (*name).to_owned())
+    .collect();
+    // The rule tests' DOM compile (`solid_check/tests/support`'s `dom_render`).
+    let render = solid_semantic::host::RenderConfig {
+        generate: solid_semantic::host::Known::Known(solid_semantic::host::OutputMode::Dom),
+        server_directive: solid_semantic::host::Known::Known(Some("use server".to_owned())),
+        server_installs_dom: solid_semantic::host::Known::Known(false),
+        effect_wrapper: solid_semantic::host::Known::Known(true),
+        ..solid_semantic::host::RenderConfig::UNKNOWN
+    };
+    let options = solid_semantic::AnalysisOptions {
+        built_ins: &built_ins,
+        host: solid_semantic::host::Host {
+            render: &render,
+            ..solid_semantic::host::Host::default()
+        },
+        ..solid_semantic::AnalysisOptions::default()
+    };
+    let rule = solid_check::rule("solid/components-return-once").unwrap();
+    let mut pairs: Vec<fixes::Pair> = Vec::new();
+    for file in GRANTED {
+        let source = std::fs::read_to_string(dir.join(file)).unwrap();
+        let allocator = oxc_allocator::Allocator::default();
+        let module =
+            solid_syntax::parse_source(&allocator, &source, solid_kernel::SourceType::tsx())
+                .unwrap();
+        let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+        let checked = solid_check::run_typed(
+            &module,
+            &facts,
+            None,
+            &options,
+            &[solid_check::RuleSetting::new(
+                rule,
+                solid_kernel::Severity::Warning,
+            )],
+            &solid_check::Shared::default(),
+        );
+        // The fast facts: the fragment alone; granted: the `<Show>` first.
+        let mut fast = checked.diagnostics.clone();
+        solid_check::types::resolve_unknown(&mut fast, &checked.pending);
+        assert_eq!(fast.len(), 1, "{file}: {fast:#?}");
+        assert_eq!(fast[0].suggestions.len(), 1, "{file}");
+        let granted: Vec<solid_kernel::Diagnostic> = checked
+            .pending
+            .iter()
+            .flat_map(|case| case.resolve(|_| Answer::Yes).to_vec())
+            .collect();
+        assert_eq!(granted.len(), 1, "{file}: {granted:#?}");
+        let show = &granted[0].suggestions[0];
+        assert_eq!(show.message, "Render it with <Show>", "{file}");
+        let offer = host_offer(&granted[0], show, 1);
+        pairs.push(fixes::Pair {
+            case: Case {
+                key: format!("crates/solid_fuzz/fixes/{file}"),
+                check_js: Some(false),
+                input: Input {
+                    path: dir.join(file),
+                    filename: (*file).to_owned(),
+                    source,
+                    kind: InputKind::Jsx,
+                },
+            },
+            offer,
+        });
+    }
+    let tasks = fixes::fix_tasks();
+    for pair in &pairs {
+        let before = Before::new(&pair.case.input, &tasks);
+        let verdict = fixes::check_offer(&pair.case, &pair.offer, &before);
+        assert!(
+            matches!(verdict, Verdict::Run),
+            "{}: {verdict:?}\n{}",
+            pair.case.key,
+            pair.offer.apply(&pair.case.input.source)
+        );
+    }
+    let (failures, stats) = fixes::run_pairs(&pairs, threads());
+    for (pair, failure) in pairs.iter().zip(failures) {
+        assert!(
+            failure.is_none(),
+            "{}: {}\n--- fixed\n{}",
+            pair.case.key,
+            failure
+                .map(|failure| failure.describe())
+                .unwrap_or_default(),
+            pair.offer.apply(&pair.case.input.source)
+        );
+    }
+    // The harness renders each exported component with no props: a granted prop is then
+    // `undefined`, and both sides render nothing (`solid_equiv`'s `tests/type_grants.rs` runs
+    // the granted shapes with values, before and after an update).
+    assert_eq!(stats.pairs, pairs.len(), "{stats:?}");
+    assert!(stats.rendered >= 1, "{stats:?}");
+    for pair in &pairs {
+        let answers =
+            fixes::typecheck(&[(&pair.case, vec![pair.offer.apply(&pair.case.input.source)])]);
+        assert_eq!(
+            answers[0][0],
+            fixes::Typed::Accepted,
+            "{}: TypeScript rejects the fix\n{}",
+            pair.case.key,
+            pair.offer.apply(&pair.case.input.source)
+        );
+    }
+}
