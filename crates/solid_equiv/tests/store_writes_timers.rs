@@ -1137,6 +1137,11 @@ enum Alone {
     HungAfterWrite,
     /// The case ended.
     Done { warned: bool },
+    /// The runner exited unsuccessfully or failed to mark the probe done.
+    Failed {
+        status: std::process::ExitStatus,
+        stream: String,
+    },
     /// Killed before the probe's code started (bundling took the deadline): proves nothing.
     NotStarted,
 }
@@ -1168,14 +1173,14 @@ fn run_alone(name: &str, source: &str, dev: bool) -> std::process::Child {
 
 /// Waits for `child` until `deadline`, kills it past it, and reads its stream.
 fn settle(mut child: std::process::Child, deadline: std::time::Instant) -> Alone {
-    let finished = loop {
-        if child.try_wait().unwrap().is_some() {
-            break true;
+    let exit = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
         }
         if std::time::Instant::now() >= deadline {
             child.kill().unwrap();
             child.wait().unwrap();
-            break false;
+            break None;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
@@ -1192,12 +1197,14 @@ fn settle(mut child: std::process::Child, deadline: std::time::Instant) -> Alone
     let warned = stream.lines().any(|line| line.starts_with("WARN "));
     let done = stream.lines().any(|line| line.starts_with("DONE "));
     let started = stream.lines().any(|line| line.starts_with("STARTED "));
-    match (finished && done, warned) {
-        (true, warned) => Alone::Done { warned },
-        // A hang counts only once the probe's code started (not a slow bundle).
-        (false, false) if !started => Alone::NotStarted,
-        (false, false) => Alone::Hung,
-        (false, true) => Alone::HungAfterWrite,
+    if done && exit.is_none_or(|status| status.success()) {
+        return Alone::Done { warned };
+    }
+    match exit {
+        Some(status) => Alone::Failed { status, stream },
+        None if warned => Alone::HungAfterWrite,
+        None if started => Alone::Hung,
+        None => Alone::NotStarted,
     }
 }
 
@@ -1212,19 +1219,50 @@ fn starved_timers_never_run() {
     let mut failures = Vec::new();
     // A few at a time, each batch with its own deadline: every process gets the machine.
     for batch in STARVED.chunks(STARVED_BATCH) {
-        starve(batch, &mut failures, STARVED_RETRIES);
+        starve(batch, &mut failures);
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// How many times a [`STARVED`] probe a build of which never started its code (`NotStarted`:
-/// bundling took the deadline on a loaded host, which proves nothing) is run again, alone.
+/// How many more attempts a build that timed out before starting can get.
 const STARVED_RETRIES: usize = 2;
 
-/// Runs `batch` alone (both builds of each at once) and records what failed; a probe a build of
-/// which never started is run again, alone, once the batch settled, `retries` more times at
-/// most.
-fn starve(batch: &[(&str, &str)], failures: &mut Vec<String>, retries: usize) {
+/// Preserve any observed result and retry only a build that timed out before starting.
+fn retry_unstarted(mut outcome: Alone, mut run: impl FnMut() -> Alone) -> Alone {
+    for _ in 0..STARVED_RETRIES {
+        if outcome != Alone::NotStarted {
+            break;
+        }
+        outcome = run();
+    }
+    outcome
+}
+
+#[test]
+fn retry_preserves_observed_results() {
+    let finished = Alone::Done { warned: true };
+    assert_eq!(
+        retry_unstarted(finished, || panic!("a finished build must not be rerun")),
+        Alone::Done { warned: true },
+    );
+    let mut runs = [Alone::NotStarted, Alone::Hung].into_iter();
+    assert_eq!(
+        retry_unstarted(Alone::NotStarted, || runs.next().unwrap()),
+        Alone::Hung,
+    );
+    let mut attempts = 0;
+    assert_eq!(
+        retry_unstarted(Alone::NotStarted, || {
+            attempts += 1;
+            Alone::NotStarted
+        }),
+        Alone::NotStarted,
+    );
+    assert_eq!(attempts, 2);
+}
+
+/// Runs the batch, then retries each unstarted build alone.
+fn starve(batch: &[(&str, &str)], failures: &mut Vec<String>) {
     let started: Vec<_> = batch
         .iter()
         .map(|(name, source)| {
@@ -1237,15 +1275,27 @@ fn starve(batch: &[(&str, &str)], failures: &mut Vec<String>, retries: usize) {
         })
         .collect();
     let deadline = std::time::Instant::now() + DEADLINE;
-    let mut again = Vec::new();
-    for (name, source, production, development) in started {
-        let production = settle(production, deadline);
-        let development = settle(development, deadline);
-        if retries > 0 && (production == Alone::NotStarted || development == Alone::NotStarted) {
-            println!("STARVED | {name} | not started, run again");
-            again.push((name, source));
-            continue;
-        }
+    let settled: Vec<_> = started
+        .into_iter()
+        .map(|(name, source, production, development)| {
+            (
+                name,
+                source,
+                settle(production, deadline),
+                settle(development, deadline),
+            )
+        })
+        .collect();
+    for (name, source, production, development) in settled {
+        let retry = |outcome, dev| {
+            retry_unstarted(outcome, || {
+                println!("STARVED | {name} | dev={dev} did not start, run again");
+                let child = run_alone(name, source, dev);
+                settle(child, std::time::Instant::now() + DEADLINE)
+            })
+        };
+        let production = retry(production, false);
+        let development = retry(development, true);
         let reports = reported(source);
         println!(
             "STARVED | {name} | reports {reports:?} | prod {production:?} | dev {development:?}"
@@ -1264,10 +1314,6 @@ fn starve(batch: &[(&str, &str)], failures: &mut Vec<String>, retries: usize) {
                 "{name}: reports {reports:?}, production {production:?}, development {development:?}"
             ));
         }
-    }
-    // Once this batch's processes are all settled: each one again, alone.
-    for probe in again {
-        starve(&[probe], failures, retries - 1);
     }
 }
 
