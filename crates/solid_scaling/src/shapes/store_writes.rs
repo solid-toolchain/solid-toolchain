@@ -7,7 +7,7 @@ pub(super) static CONSTRUCTS: &[Construct] = &[
     // own timer callback and handler: one walk of the module, the listener path's two walks,
     // and a binary search and constant-time lookups per write and per listener.
     construct!("store-writes-handlers", Siblings, Unchecked, |n| format!(
-        "import {{ createStore }} from \"solid-js\";\nconst [state, setState] = createStore({{ count: 0, flag: true, list: [] }});\nexport const App = () => <>{}</>;",
+        "import {{ createStore }} from \"solid-js\";\nconst [state, setState] = createStore({{ count: 0, flag: true, items: [] }});\nexport const App = () => <>{}</>;",
         items(n, "\n", |i| match i % 4 {
             0 => format!("<button onClick={{() => {{ state.count = {i}; state.count++; }}}} />"),
             1 => format!(

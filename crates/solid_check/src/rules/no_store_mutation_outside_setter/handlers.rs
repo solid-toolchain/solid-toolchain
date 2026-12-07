@@ -157,12 +157,13 @@ const DEFINERS: &[&str] = &[
     "setPrototypeOf",
 ];
 
-/// The events the user agent fires at an element when other code moves focus or shows a
-/// popover elsewhere, touching nothing of this module's: focus leaving it (`blur`,
+/// The events the user agent fires at an element when other code moves focus, shows a popover
+/// or validates a form elsewhere, touching nothing of this module's: focus leaving it (`blur`,
 /// `focusout`, and `change` where its value was edited), another popover's light dismiss
-/// hiding its own (`beforetoggle`). Another module's setter or projection may do so while its
-/// draft is open (Solid's `writeOverride` is global): never vouched.
-const IMPLICIT_EVENTS: &[&str] = &["blur", "focusout", "change", "beforetoggle"];
+/// hiding its own (`beforetoggle`), a form around its returned root validated (`invalid`).
+/// Another module's setter or projection may do so while its draft is open (Solid's
+/// `writeOverride` is global): never vouched.
+const IMPLICIT_EVENTS: &[&str] = &["blur", "focusout", "change", "beforetoggle", "invalid"];
 
 /// The methods every `Event` has, which complete with no argument.
 const EVENT_METHODS: &[&str] = &[
@@ -316,28 +317,41 @@ pub(super) fn vouched(cx: &CheckCx<'_, '_>, found: &[(Span, SymbolId)]) -> Optio
                     .iter()
                     .any(|&reference| scoping.get_reference(reference).flags().is_value())
         });
-    let mut listeners = Vec::new();
-    let mut writes = FxHashSet::default();
+    // A listener's write is vouched where every element and event it listens on holds: one
+    // `const` on an element whose subtree is not sealed, or for `blur` too, runs there.
+    let mut runs: Vec<&Candidate> = Vec::new();
+    let mut admitted: FxHashSet<(FnId, SymbolId)> = FxHashSet::default();
+    let mut vetoed: FxHashSet<(FnId, SymbolId)> = FxHashSet::default();
     for candidate in &scan.candidates {
         solid_kernel::work::tick();
-        if candidate.discarded
-            || reach
-            || !candidate.sealed
-            || IMPLICIT_EVENTS.contains(&candidate.event.as_str())
-            || candidate.reads.iter().any(|&proxy| passed(proxy))
-            || cx.never_delivered(candidate.attribute)
-        {
+        let Some(held) = held_in.get(&candidate.function) else {
+            continue;
+        };
+        if candidate.discarded || cx.never_delivered(candidate.attribute) {
             continue;
         }
-        let mut admitted = false;
-        for &proxy in held_in.get(&candidate.function).into_iter().flatten() {
+        runs.push(candidate);
+        let fired = reach
+            || !candidate.sealed
+            || IMPLICIT_EVENTS.contains(&candidate.event.as_str())
+            || candidate.reads.iter().any(|&proxy| passed(proxy));
+        for &proxy in held {
             solid_kernel::work::tick();
-            if closed.contains(&proxy) && (!passed(proxy) || candidate.placed) {
-                writes.insert((candidate.function, proxy));
-                admitted = true;
+            if !fired && closed.contains(&proxy) && (!passed(proxy) || candidate.placed) {
+                admitted.insert((candidate.function, proxy));
+            } else {
+                vetoed.insert((candidate.function, proxy));
             }
         }
-        if !admitted {
+    }
+    let writes: FxHashSet<(FnId, SymbolId)> = admitted.difference(&vetoed).copied().collect();
+    let mut listeners = Vec::new();
+    for candidate in runs {
+        solid_kernel::work::tick();
+        if !held_in[&candidate.function]
+            .iter()
+            .any(|&proxy| writes.contains(&(candidate.function, proxy)))
+        {
             continue;
         }
         let mut vouched = Vec::new();

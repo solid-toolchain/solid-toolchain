@@ -2368,6 +2368,7 @@ fn listener_guards_events_other_code_fires() {
     let focusout = format!("export const App = () => <div onFocusOut={{{write}}} />;");
     let change = format!("export const App = () => <input onChange={{{write}}} />;");
     let toggle = format!("export const App = () => <div popover onBeforeToggle={{{write}}} />;");
+    let invalid = format!("export const App = () => <input required onInvalid={{{write}}} />;");
     let focus = format!("export const App = () => <input onFocus={{{write}}} />;");
     let component = format!(
         "import {{ Child }} from \"./helper\";\nexport const App = () => <div onClick={{{write}}}><Child /></div>;"
@@ -2396,6 +2397,7 @@ fn listener_guards_events_other_code_fires() {
         (&focusout, &focus),
         (&change, &focus),
         (&toggle, &focus),
+        (&invalid, &focus),
         (&component, &component_twin),
         (&nested, &component_twin),
         (&node, &text),
@@ -2422,6 +2424,22 @@ fn listener_guards_primitives_named_by_strings() {
         (
             &row("{ const { createProjection: cp } = S; return cp((d) => {}, { n: 0 }); }"),
             &row("{ const { other: cp } = S; return cp((d) => {}, { n: 0 }); }"),
+        ),
+    ]);
+}
+
+/// Second review: a listener's write is vouched only where every element and event it listens
+/// on holds (`Y one listener …` lands).
+#[test]
+fn listener_guards_every_use_of_a_listener() {
+    listener_pairs(&[
+        (
+            "const h = () => { state.count = 1; };\nexport const App = () => <input onFocus={h} onBlur={h} />;",
+            "const h = () => { state.count = 1; };\nexport const App = () => <input onFocus={h} onInput={h} />;",
+        ),
+        (
+            "import { Child } from \"./helper\";\nconst h = () => { state.count = 1; };\nexport const App = () => <><button onClick={h} /><div onClick={h}><Child /></div></>;",
+            "import { Child } from \"./helper\";\nconst h = () => { state.count = 1; };\nexport const App = () => <><button onClick={h} /><div onClick={h}><i /></div><Child /></>;",
         ),
     ]);
 }

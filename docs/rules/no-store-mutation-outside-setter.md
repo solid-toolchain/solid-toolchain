@@ -158,7 +158,8 @@ HI + OD reports a listener's write only where no draft of the store can be open 
 - **Nothing else fires it** (the second review): another module's open draft (its setter's,
   serving a child proxy it was given, or any projection's: Solid's write override is global)
   may fire the listener without touching this module's element. So: not an event that focus
-  moving elsewhere or another popover fires (`blur`, `focusout`, `change`, `beforetoggle`); the
+  moving elsewhere, another popover or a form around it validated fires (`blur`, `focusout`,
+  `change`, `beforetoggle`, `invalid`); the
   element's subtree holds only native elements, text and expression children that cannot be
   nodes (a primitive, or a member of a proxy never handed on), no component, `ref` or spread (a
   node of other code there bubbles its events up); and no code of the module may reach an

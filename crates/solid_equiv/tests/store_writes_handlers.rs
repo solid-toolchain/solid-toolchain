@@ -319,6 +319,14 @@ const PROBES: &[(&str, &str)] = &[
         "import { createStore } from \"solid-js\";\nimport * as S from \"solid-js\";\nimport { user } from \"./helper.js\";\nconst [state, setState] = createStore({ count: 0 });\nconst { createProjection: cp } = S;\nexport const go = () => { const p = cp((d) => { d.o.name; }, { o: user }); return p.o; };\nexport const App = () => <button onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
     ),
     (
+        "Y one listener for focus and blur, another module's projection moves focus",
+        "import { createStore } from \"solid-js\";\nimport { Lens } from \"./helper.js\";\nconst [state, setState] = createStore({ count: 0 });\nconst h = () => { state.count = 1; };\nexport const App = () => <><input data-probe=\"focus\" onFocus={h} onBlur={h} /><Lens /></>;\nexport const result = () => +state.count;",
+    ),
+    (
+        "Y one listener on a sealed and an unsealed element",
+        "import { createStore } from \"solid-js\";\nimport { Lens } from \"./helper.js\";\nconst [state, setState] = createStore({ count: 0 });\nconst h = () => { state.count = 1; };\nexport const App = () => <><button onClick={h} /><div onClick={h}><Lens /></div></>;\nexport const result = () => +state.count;",
+    ),
+    (
         "T listener in a dashed element",
         "export const App = () => <my-el data-probe onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
     ),
@@ -359,6 +367,8 @@ const LANDED: &[&str] = &[
     "Y our code reaching the element, called back in another module's projection getter",
     "X computed-member projection reads a foreign getter",
     "X destructured projection reads a foreign getter",
+    "Y one listener for focus and blur, another module's projection moves focus",
+    "Y one listener on a sealed and an unsealed element",
 ];
 
 /// The probes the rule reports.
