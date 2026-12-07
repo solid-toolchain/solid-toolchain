@@ -37,9 +37,10 @@
 //!   again. Every part but the class value itself must be proven to complete with a value the
 //!   renderer takes without running code, under a host that attests the DOM output (a
 //!   universal or dynamic renderer, or one the host does not name, is silent). A `ref`, a
-//!   spread, a component other than a props-blind local one whose body returns what the
-//!   renderer takes (fact M6, P3a), a props member, a value that may be a function or an
-//!   object is not.
+//!   spread, a component other than a local one whose body, with the tag's props, returns
+//!   what the renderer takes (fact M6, P3a: props-blind; P3b: reading `props.k` or a
+//!   destructured parameter, each read judged with the tag's getter), a props member, a
+//!   value that may be a function or an object is not.
 //! - **Its template's owner lives on** (#277, fact M6's piece P2: `CheckCx::survives`): a
 //!   throw after the template, before the render that created it returns, disposes the
 //!   effect after one computation. Every step evaluated after the template in the function

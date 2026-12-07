@@ -1345,6 +1345,32 @@ const TEMPLATE_PROBES: &[(&str, Runs)] = &[
     ),
     ("<section><div @C@ /><Fn /></section>", Runs::Dead),
     ("<section><div @C@ /><Pass {...sp} /></section>", Runs::Lost),
+    // A component child reading its props (fact M6, P3b): each read runs the tag's getter,
+    // judged at the tag; a signal read in one is not vouched there, and P1 judges a getter no
+    // read runs all the same (recall losses).
+    ("<section><div @C@ /><Reader a={1} /></section>", Runs::Live),
+    ("<section><div @C@ /><Reader /></section>", Runs::Live),
+    (
+        "<section><div @C@ /><Reader a={1} b={null.x} /></section>",
+        Runs::Lost,
+    ),
+    (
+        "<section><div @C@ /><Reader a={null.x} /></section>",
+        Runs::Dead,
+    ),
+    (
+        "<section><div @C@ /><Reader a={fail()} /></section>",
+        Runs::Dead,
+    ),
+    (
+        "<section><div @C@ /><Reader a={kind()} /></section>",
+        Runs::Lost,
+    ),
+    ("<section><div @C@ /><Picks a={1} /></section>", Runs::Live),
+    (
+        "<section><div @C@ /><Picks a={null.x} /></section>",
+        Runs::Dead,
+    ),
     ("<div @C@ id={null.x} />", Runs::Dead),
     ("<div @C@ id={kind()} />", Runs::Live),
     ("<div @C@><span title={null.x} /></div>", Runs::Dead),
@@ -1409,6 +1435,14 @@ const TEMPLATE_PROBES: &[(&str, Runs)] = &[
     ),
     (
         "{ const Kid = () => <div @C@ />; return <section><Kid /><Reads a={null.x} /></section>; }",
+        Runs::Dead,
+    ),
+    (
+        "{ const Kid = () => <div @C@ />; return <section><Kid /><Reader a={1} /></section>; }",
+        Runs::Live,
+    ),
+    (
+        "{ const Kid = () => <div @C@ />; return <section><Kid /><Reader a={null.x} /></section>; }",
         Runs::Dead,
     ),
     (
@@ -1580,7 +1614,7 @@ fn node(script: &str, input: &str) -> Vec<u8> {
 /// A #277 probe's module, its class `class`: the signals, the writer, the helpers and `El`.
 fn template_module(jsx: &str, class: &str) -> String {
     format!(
-        "// @ts-nocheck\nimport {{ createSignal, flush, onCleanup, Errored, createEffect, createMemo, createRenderEffect, createStore, createProjection }} from \"solid-js\";\nimport {{ render, isServer }} from \"@solidjs/web\";\nconst [active, setActive] = createSignal(false);\nconst [kind, setKind] = createSignal(\"a\");\nexport const flip = () => {{ setActive(!active()); setKind(\"b\"); }};\nfunction fail() {{ throw new Error(\"x\"); }}\nfunction boom() {{ throw new Error(\"boom\"); }}\nconst fnVar = () => null.x;\nconst odd = {{ get nodeType() {{ throw new Error(\"n\"); }} }};\nconst sp = {{}};\nfunction Boom() {{ throw new Error(\"boom\"); }}\nfunction Pass() {{ return <i />; }}\nfunction Reads(props) {{ return props.a; }}\nfunction Fn() {{ return () => null.x; }}\nexport const El = (props) => {};\n",
+        "// @ts-nocheck\nimport {{ createSignal, flush, onCleanup, Errored, createEffect, createMemo, createRenderEffect, createStore, createProjection }} from \"solid-js\";\nimport {{ render, isServer }} from \"@solidjs/web\";\nconst [active, setActive] = createSignal(false);\nconst [kind, setKind] = createSignal(\"a\");\nexport const flip = () => {{ setActive(!active()); setKind(\"b\"); }};\nfunction fail() {{ throw new Error(\"x\"); }}\nfunction boom() {{ throw new Error(\"boom\"); }}\nconst fnVar = () => null.x;\nconst odd = {{ get nodeType() {{ throw new Error(\"n\"); }} }};\nconst sp = {{}};\nfunction Boom() {{ throw new Error(\"boom\"); }}\nfunction Pass() {{ return <i />; }}\nfunction Reads(props) {{ return props.a; }}\nfunction Reader(props) {{ props.a; return <i />; }}\nfunction Picks({{ a }}) {{ return <i />; }}\nfunction Fn() {{ return () => null.x; }}\nexport const El = (props) => {};\n",
         jsx.replace("@C@", &format!("class={{{class}}}"))
     )
 }
@@ -1697,5 +1731,5 @@ fn a_throw_elsewhere_in_the_template_stops_the_class_effect() {
     }
     println!("{}", table.join("\n"));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert_eq!(seen, [31, 39, 21], "{seen:?}");
+    assert_eq!(seen, [35, 43, 23], "{seen:?}");
 }

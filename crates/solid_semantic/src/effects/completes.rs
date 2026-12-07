@@ -133,11 +133,24 @@
 //!     `createComponent`'s built-ins, and outside ruling E's context: `C` a function of the
 //!     module held by a plain binding, never written, that does not escape (every use a call
 //!     or a tag of this module), neither `async`, a generator nor in a derived class's
-//!     constructor, props-blind (plain parameters, none referenced, no `arguments`), with no
-//!     spread among the tag's props or children, whose call completes as above and which
-//!     returns a value the renderer takes as is ([`Completion::delivers`], for the DOM's
-//!     normalization and the server's `escape` alike). The tag's binding, the props' eager
-//!     values are steps of their own; its getters never run (nothing reads them).
+//!     constructor, props-blind (plain parameters, none referenced, no `arguments`) or, piece
+//!     P3b ([`Shape::Reads`]), reading its first parameter only as `props.k` (no `?.`, never
+//!     written, aliased, passed or spread) or through an object pattern of plain names (no
+//!     default, no rest, no computed key, no nested pattern), every later parameter unread,
+//!     with no spread among the tag's props or children, whose call completes as above with
+//!     this tag's props and which returns a value the renderer takes as is
+//!     ([`Completion::delivers`], for the DOM's normalization and the server's `escape`
+//!     alike). Each read in the component's own code, where the build may run it, runs the
+//!     tag's getter for its key: every step of that attribute's value is judged at the tag,
+//!     as the holder's own (a static, marked or string value reads as is, its steps judged
+//!     there too; each attribute of a key passed twice); a key the tag does not pass reads
+//!     `undefined` where F4 vouches for `Object.prototype`; `children` the tag passes (M14's
+//!     W-a) and a `__proto__` attribute are not proven; a read in a nested function is a
+//!     step of that function, judged where it runs (a memo's catches, an effect's compute
+//!     the server runs). The component's own steps are proven once per build, its reads left
+//!     to the tag ([`Oracle::reader`]); each tag answers them from its own attributes
+//!     ([`Oracle::passes`]), kept per tag. The tag's binding, the props' eager values are
+//!     steps of their own; a getter no read runs never runs.
 //! - **Everything else may not**: `throw`; `return`, `break` and `continue` in the chain's own
 //!   code (a fold the facts do not decide may leave there); loops (they may not end); `await`,
 //!   `yield`; other operators (`+`, `<`, `==`, unary `-`: `valueOf`), templates with
@@ -309,10 +322,11 @@ enum Hazard {
     /// A timer's or a microtask's registration ([`Items::timer`], F1-T): it returns in the
     /// client build, where F4 vouches for the timers; abrupt in any other.
     Timer,
-    /// A component tag `<C …/>` of a props-blind function of the module (fact M6, piece P3a,
-    /// [`Items::component`]): it completes where `C`, called, completes and returns a value the
-    /// renderer takes as is ([`Completion::delivers`]), outside ruling E's context.
-    Component(FnId),
+    /// A component tag `<C …/>` of a function of the module (fact M6, pieces P3a and P3b,
+    /// [`Items::component`]), with the index of its props in [`Completion::tags`]: it completes
+    /// where `C`, called with this tag's props, completes and returns a value the renderer
+    /// takes as is ([`Completion::delivers`]), outside ruling E's context.
+    Component(FnId, u32),
     /// Abrupt in the client build only: a native element where F4 does not answer that the
     /// module leaves intact the DOM the client build's template clones (`document`,
     /// `cloneNode`, `importNode`: [`Builtin::Dom`]) and, with an `on…` attribute, the
@@ -598,10 +612,66 @@ pub struct Completion {
     /// dynamic child; not a `<Show>`'s arrow child, whose body is JSX), the outermost only, in source order
     /// ([`Completion::in_woken_expression`]).
     woken_expressions: Vec<Span>,
-    /// Each function's parameters are plain identifiers, no default, no rest, none of them
-    /// referenced, and no `arguments` is read inside it: called, it reads nothing of what it
-    /// is given (fact M6, P3a: [`Completion::blind`]).
-    blind: Vec<bool>,
+    /// What each function, called as a component, reads of its props ([`Shape`]: fact M6,
+    /// P3a and P3b).
+    shapes: Vec<Shape>,
+    /// The reads of a component's props in its own code ([`Shape::Reads`]), by the step's
+    /// span: `props.k`'s, or the object pattern's of its first parameter (the keys in order).
+    reads: FxHashMap<(u32, u32), Box<[CompactStr]>>,
+    /// The props of each [`Hazard::Component`] tag (fact M6, P3b).
+    tags: Vec<Tag>,
+    /// F4 answers that the module leaves `Object.prototype` intact (an absent prop reads
+    /// `undefined`): asked once the walk ends, where a tag of a [`Shape::Reads`] component is.
+    object_proto: bool,
+    /// Whether a component, called with a tag's props, returns: per build and tag (fact M6,
+    /// P3b: context-sensitive, so kept per tag, not per function).
+    tag_returns: RefCell<FxHashMap<(Builds, u8, u32), Proof>>,
+    /// What a component's own steps prove but its reads of its props, and the keys those read
+    /// (fact M6, P3b: [`Oracle::reader`]), per build and function.
+    readers: RefCell<FxHashMap<(Builds, u8, FnId), Reader>>,
+}
+
+/// What a component's own steps prove but its reads of its props, and the keys those read,
+/// sorted ([`Oracle::reader`]).
+type Reader = (Proof, std::rc::Rc<[CompactStr]>);
+
+/// What a function, called as a component, reads of the props object `createComponent` passes
+/// it (fact M6, pieces P3a and P3b). Every parameter after the first is a plain identifier,
+/// no default, none referenced; no rest; no `arguments` is read inside the function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shape {
+    /// Anything else: not proven as a component.
+    Opaque,
+    /// Nothing (P3a): no parameter, or a plain one never referenced.
+    Blind,
+    /// The first parameter's static members (P3b): a plain identifier, no default, every
+    /// reference of it the object of a member `props.k` (no `?.`; never written, aliased,
+    /// passed, spread, enumerated), or an object pattern, no default, whose properties are
+    /// static keys bound to plain identifiers (no default, no rest, no nested pattern). The
+    /// reads in its own code are [`Completion::reads`]; one in a nested function is a step of
+    /// that function, judged where it runs as any parameter's member (`Hazard::Read`).
+    Reads,
+}
+
+/// The props a component tag passes (fact M6, P3b): what a [`Shape::Reads`] component's read
+/// of `props.k` runs.
+#[derive(Debug)]
+struct Tag {
+    /// The component it renders.
+    component: FnId,
+    /// The function whose own code holds the tag (and the props' values).
+    holder: FnId,
+    /// Each attribute named by an identifier, in order: its name and, where its value has
+    /// steps (an expression container, an element or a fragment), the attribute's span (a
+    /// string literal, or no value at all, `true`, has none).
+    props: Vec<(CompactStr, Option<Span>)>,
+    /// The tag has a child the compiler keeps (a `children` getter or value: not modeled
+    /// here, M14's W-a).
+    children: bool,
+    /// The tag has a `__proto__` attribute: an object literal's `__proto__: v` sets its
+    /// prototype, every absent key then read through `v` (this compiler writes a computed key,
+    /// an own property; another may not). Declined wherever the component reads its props.
+    proto: bool,
 }
 
 /// What a tag of one of Solid's own components runs of this module's code as it is created
@@ -861,8 +931,16 @@ impl Completion {
                 children_reads: FxHashMap::default(),
                 hops: Vec::new(),
                 woken_expressions: Vec::new(),
-                blind: vec![false; count],
+                shapes: vec![Shape::Opaque; count],
+                reads: FxHashMap::default(),
+                tags: Vec::new(),
+                object_proto: false,
+                tag_returns: RefCell::default(),
+                readers: RefCell::default(),
             },
+            firsts: FxHashMap::default(),
+            members: FxHashMap::default(),
+            pattern: None,
             params: FxHashSet::default(),
             stack: vec![Some(FnId::MODULE)],
             depths: vec![0],
@@ -897,20 +975,38 @@ impl Completion {
         items.bindings();
         let dynamic = items.walk.imports;
         let mut arguments = std::mem::take(&mut items.arguments);
-        let mut record = items.record;
+        // A first parameter referenced otherwise than as `props.k` (passed, spread, written,
+        // aliased, `props?.k`, `props[k]`, a type query): not [`Shape::Reads`]. (`delete
+        // props.k` counts as a read here: the `delete` is a step no proof passes.)
+        for (&symbol, &function) in &items.firsts {
+            solid_kernel::work::tick();
+            let reads = items.members.get(&symbol).copied().unwrap_or(0);
+            if reads != scoping.get_resolved_reference_ids(symbol).len() {
+                items.record.shapes[function.index()] = Shape::Opaque;
+            }
+        }
         // A function reading `arguments` (its own, or an enclosing one's in an arrow, or a
         // nested function's: not told apart) reads what it is given.
         arguments.sort_unstable();
         for id in calls.ids() {
             solid_kernel::work::tick();
-            if record.blind[id.index()] {
+            if items.record.shapes[id.index()] != Shape::Opaque {
                 let span = calls.get(id).span;
                 let after = arguments.partition_point(|&start| start < span.start);
                 if arguments.get(after).is_some_and(|&start| start < span.end) {
-                    record.blind[id.index()] = false;
+                    items.record.shapes[id.index()] = Shape::Opaque;
                 }
             }
         }
+        // An absent prop reads `Object.prototype` (the DOM builds' props are an object literal,
+        // the server's a constructor's whose prototype is `Object.prototype`).
+        if items.record.tags.iter().any(|tag| {
+            solid_kernel::work::tick();
+            items.record.shapes[tag.component.index()] == Shape::Reads
+        }) {
+            items.record.object_proto = items.intact(&[Builtin::ObjectProto]);
+        }
+        let mut record = items.record;
         record.templates.hook(program, scoping, dynamic);
         record.deferred = outermost(std::mem::take(&mut record.deferred));
         record.reordered = outermost(std::mem::take(&mut record.reordered));
@@ -1299,8 +1395,38 @@ impl Completion {
     /// parameters are plain identifiers with no default and no rest, none referenced, and no
     /// `arguments` is read inside it.
     pub fn blind(&self, function: FnId) -> bool {
-        self.blind[function.index()]
+        self.shapes[function.index()] == Shape::Blind
     }
+
+    /// Whether `function`, called as a component, reads of its props only static members of
+    /// its first parameter, or the properties an object pattern there names (fact M6, P3b:
+    /// [`Shape::Reads`]).
+    pub fn reads_props(&self, function: FnId) -> bool {
+        self.shapes[function.index()] == Shape::Reads
+    }
+}
+
+/// The keys an object pattern reads, in order, where each property is a static identifier key
+/// bound to a plain identifier: no default, no rest, no nested
+/// pattern, no computed key (fact M6, P3b: [`Shape::Reads`]).
+fn keys(pattern: &ObjectPattern<'_>) -> Option<Box<[CompactStr]>> {
+    if pattern.rest.is_some() {
+        return None;
+    }
+    pattern
+        .properties
+        .iter()
+        .map(|property| {
+            solid_kernel::work::tick();
+            match (&property.key, &property.value) {
+                // Never computed (`[k]` is an expression key).
+                (PropertyKey::StaticIdentifier(key), BindingPattern::BindingIdentifier(_)) => {
+                    Some(CompactStr::from(key.name.as_str()))
+                }
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 /// Whether one of `regions` (disjoint, in source order) holds `offset`.
@@ -1683,9 +1809,11 @@ impl Oracle<'_> {
                 Some(callee) => !self.prove(completion, *callee, ask, proving)?.returns(),
                 None => true,
             },
-            Hazard::Component(component) => {
+            Hazard::Component(component, tag) => {
                 !self.renders_at_once(completion, *component)
-                    || !self.prove(completion, *component, ask, proving)?.returns()
+                    || !self
+                        .prove_component(completion, *component, *tag, ask, proving)?
+                        .returns()
             }
             Hazard::Tuple(proven) => !proven,
             Hazard::Client(_) => ask.builds != Builds::Server,
@@ -1882,53 +2010,238 @@ impl Oracle<'_> {
         proving.push(function);
         // What this proof blames, apart from the caller's ([`Blame`]): kept with it.
         let outer = completion.blame.replace(Blame::None);
-        let mut height = 0;
-        let mut proof = Proof::Returns(0);
-        for item in &completion.items[index] {
-            solid_kernel::work::tick();
-            let abrupt = match &item.hazard {
-                // The chain of calls below: its length decides, not the depth asked from.
-                Hazard::Component(callee) if !self.renders_at_once(completion, *callee) => {
-                    Some(true)
-                }
-                Hazard::Call(Callee::Function(Some(callee))) | Hazard::Component(callee)
-                    if (self.reach)(item.span) != Run::Never =>
-                {
-                    match self.prove(completion, *callee, ask, proving) {
-                        None => None,
-                        Some(Proof::Returns(below)) => {
-                            height = height.max(below + 1);
-                            Some(height > DEEPEST)
-                        }
-                        Some(Proof::No) => Some(true),
-                    }
-                }
-                _ => self.abrupt(completion, function, item, None, ask, proving),
-            };
-            match abrupt {
-                None => {
-                    proving.pop();
-                    let inner = completion.blame.replace(outer);
-                    completion.blame.set(outer.with(inner));
-                    return None;
-                }
-                Some(true) => {
-                    proof = Proof::No;
-                    break;
-                }
-                Some(false) => {}
-            }
-        }
+        let proof = self.own_steps(completion, function, None, ask, proving);
         proving.pop();
-        if let Proof::Returns(_) = proof {
-            proof = Proof::Returns(height);
-        }
         let inner = completion.blame.get();
         completion.blame.set(outer.with(inner));
+        let proof = proof?;
         if self.flushing {
             completion.blames.borrow_mut().insert(key, inner);
         }
         Some(self.keep(completion, function, ask, proof))
+    }
+
+    /// What `function`'s own steps prove, every one judged wherever it is called (its
+    /// `return`s are how it completes). With `keys`, the function is called as a component
+    /// (fact M6, P3b): its reads of its props ([`Completion::reads`]) are not judged here,
+    /// their keys gathered into `keys` instead (where the build may run them), for each tag's
+    /// props to answer ([`Oracle::passes`]). `None`: a proof it needs recursed too deep to know.
+    fn own_steps(
+        &self,
+        completion: &Completion,
+        function: FnId,
+        mut keys: Option<&mut Vec<CompactStr>>,
+        ask: Ask,
+        proving: &mut Vec<FnId>,
+    ) -> Option<Proof> {
+        let mut height = 0;
+        for item in &completion.items[function.index()] {
+            solid_kernel::work::tick();
+            if let Some(keys) = keys.as_deref_mut()
+                && matches!(
+                    item.hazard,
+                    Hazard::Read(Read::Member(_)) | Hazard::Always(Kind::Getter)
+                )
+                && let Some(read) = completion.reads.get(&(item.span.start, item.span.end))
+            {
+                if (self.reach)(item.span) != Run::Never {
+                    keys.extend(read.iter().cloned());
+                }
+                continue;
+            }
+            match self.step(completion, function, item, ask, proving, &mut height) {
+                None => return None,
+                Some(true) => return Some(Proof::No),
+                Some(false) => {}
+            }
+        }
+        Some(Proof::Returns(height))
+    }
+
+    /// Whether `item` of `function`'s own code may complete abruptly, wherever the function is
+    /// called; a call of a module function (a component's tag too) raises `height`, the
+    /// longest chain of calls below, past [`DEEPEST`] an abrupt step.
+    fn step(
+        &self,
+        completion: &Completion,
+        function: FnId,
+        item: &Item,
+        ask: Ask,
+        proving: &mut Vec<FnId>,
+        height: &mut u32,
+    ) -> Option<bool> {
+        let below = match &item.hazard {
+            // The chain of calls below: its length decides, not the depth asked from.
+            Hazard::Component(callee, _) if !self.renders_at_once(completion, *callee) => {
+                return Some(true);
+            }
+            Hazard::Call(Callee::Function(Some(callee)))
+                if (self.reach)(item.span) != Run::Never =>
+            {
+                self.prove(completion, *callee, ask, proving)
+            }
+            Hazard::Component(callee, tag) if (self.reach)(item.span) != Run::Never => {
+                self.prove_component(completion, *callee, *tag, ask, proving)
+            }
+            _ => return self.abrupt(completion, function, item, None, ask, proving),
+        };
+        match below? {
+            Proof::Returns(below) => {
+                *height = (*height).max(below + 1);
+                Some(*height > DEEPEST)
+            }
+            Proof::No => Some(true),
+        }
+    }
+
+    /// Whether `component`, called by the tag whose props are `tag` ([`Completion::tags`]),
+    /// returns in `ask`'s build (fact M6, P3a and P3b): a props-blind one's proof is its own,
+    /// kept per function; one that reads its props is proven once per function with its reads
+    /// left to the tag ([`Oracle::reader`]), then with this tag's props ([`Oracle::passes`]),
+    /// kept per tag.
+    fn prove_component(
+        &self,
+        completion: &Completion,
+        component: FnId,
+        tag: u32,
+        ask: Ask,
+        proving: &mut Vec<FnId>,
+    ) -> Option<Proof> {
+        if !completion.reads_props(component) {
+            return self.prove(completion, component, ask, proving);
+        }
+        // Kept per mode ([`Oracle::mode`]); never in the flush mode, whose proofs also gather
+        // the callbacks they blame ([`Completion::blame`]), which a kept answer would drop.
+        let key = (ask.builds, self.mode(), tag);
+        if !self.flushing
+            && let Some(&known) = completion.tag_returns.borrow().get(&key)
+        {
+            return Some(known);
+        }
+        if proving.contains(&component) {
+            // A cycle: not proven, and not kept (another path may reach it first).
+            return Some(Proof::No);
+        }
+        let (base, keys) = self.reader(completion, component, ask, proving)?;
+        let proof = match base {
+            Proof::Returns(height) if !keys.is_empty() => {
+                proving.push(component);
+                let proof = self.passes(
+                    completion,
+                    &completion.tags[tag as usize],
+                    &keys,
+                    height,
+                    ask,
+                    proving,
+                );
+                proving.pop();
+                proof?
+            }
+            proof => proof,
+        };
+        if !self.flushing {
+            completion.tag_returns.borrow_mut().insert(key, proof);
+        }
+        Some(proof)
+    }
+
+    /// What `component`'s own steps prove but its reads of its props (fact M6, P3b), and the
+    /// keys those read where the build may run them (sorted, each once): kept per function and
+    /// build, so a tag pays for its own props only.
+    fn reader(
+        &self,
+        completion: &Completion,
+        component: FnId,
+        ask: Ask,
+        proving: &mut Vec<FnId>,
+    ) -> Option<Reader> {
+        // Kept per mode, never in the flush mode ([`Oracle::prove_component`]).
+        let key = (ask.builds, self.mode(), component);
+        if !self.flushing
+            && let Some(known) = completion.readers.borrow().get(&key)
+        {
+            return Some(known.clone());
+        }
+        let index = component.index();
+        let mut keys = Vec::new();
+        let proof = if !completion.walked[index] || completion.lazy[index] {
+            Proof::No
+        } else if proving.len() > RECURSION {
+            return None;
+        } else {
+            proving.push(component);
+            let proof = self.own_steps(completion, component, Some(&mut keys), ask, proving);
+            proving.pop();
+            proof?
+        };
+        keys.sort_unstable();
+        keys.dedup();
+        let known = (proof, std::rc::Rc::from(keys));
+        if !self.flushing {
+            completion.readers.borrow_mut().insert(key, known.clone());
+        }
+        Some(known)
+    }
+
+    /// What a component whose own steps return below a chain of `height` calls proves when
+    /// `tag` calls it, its code reading `keys` of its props (fact M6, P3b): each key the tag
+    /// passes reads its value, running the getter the compiler wraps it in where it does
+    /// (every step of the attribute's value judged as the holder's own, at the tag: what the
+    /// getter evaluates, a dynamic value; a static or marked one is evaluated at the tag
+    /// already, and again here; a `ref` reads the method the compiler writes, its value's
+    /// steps judged all the same); a key it does not pass reads `undefined` where F4 answers
+    /// that the module leaves `Object.prototype` intact. A key passed twice reads whichever
+    /// the compiler keeps: every attribute of it is judged. Not proven: `children` where the
+    /// tag has children (M14's W-a models them), any read where the tag has a `__proto__`
+    /// attribute (F4 already declines one: it names `__proto__`, every group touched; kept as
+    /// this fact's own premise). One pass over the tag's attributes.
+    fn passes(
+        &self,
+        completion: &Completion,
+        tag: &Tag,
+        keys: &[CompactStr],
+        mut height: u32,
+        ask: Ask,
+        proving: &mut Vec<FnId>,
+    ) -> Option<Proof> {
+        let read = |name: &str| keys.binary_search_by(|key| key.as_str().cmp(name)).is_ok();
+        if tag.proto || (tag.children && read("children")) {
+            return Some(Proof::No);
+        }
+        let items = &completion.items[tag.holder.index()];
+        // The distinct keys read that the tag passes: fewer than `keys`, one is absent.
+        let mut passed = 0;
+        let mut seen: FxHashSet<&str> = FxHashSet::default();
+        for (name, steps) in &tag.props {
+            solid_kernel::work::tick();
+            if !read(name) {
+                continue;
+            }
+            if seen.insert(name.as_str()) {
+                passed += 1;
+            }
+            let Some(span) = steps else {
+                continue;
+            };
+            // The holder's steps inside the attribute: sorted by their end.
+            let from = items.partition_point(|item| item.span.end <= span.start);
+            for item in &items[from..] {
+                solid_kernel::work::tick();
+                if item.span.end > span.end {
+                    break;
+                }
+                if item.span.start < span.start {
+                    continue;
+                }
+                if self.step(completion, tag.holder, item, ask, proving, &mut height)? {
+                    return Some(Proof::No);
+                }
+            }
+        }
+        if passed < keys.len() && !completion.object_proto {
+            return Some(Proof::No);
+        }
+        Some(Proof::Returns(height))
     }
 
     /// Whether `callback`, run as an effect callback (an apply half, an `onSettled` callback),
@@ -1964,7 +2277,9 @@ impl Oracle<'_> {
     /// forbidding children, as a primitive does), a function that reads nothing it is given,
     /// and a value the renderer takes as is.
     fn renders_at_once(&self, completion: &Completion, component: FnId) -> bool {
-        !self.contextual && completion.blind(component) && completion.delivers(component)
+        !self.contextual
+            && (completion.blind(component) || completion.reads_props(component))
+            && completion.delivers(component)
     }
 
     fn keep(&self, completion: &Completion, function: FnId, ask: Ask, proof: Proof) -> Proof {
@@ -1992,7 +2307,7 @@ impl Item {
             Hazard::Read(Read::Member(_)) => Kind::Getter,
             Hazard::Tuple(_) => Kind::Iterator,
             Hazard::Client(kind) => kind.clone(),
-            Hazard::Component(_) => Kind::Jsx,
+            Hazard::Component(..) => Kind::Jsx,
         }
     }
 }
@@ -2019,6 +2334,15 @@ struct Items<'w> {
     components: bool,
     /// The starts of the reads of an unresolved `arguments`.
     arguments: Vec<u32>,
+    /// The first parameters that are plain identifiers of functions that may be
+    /// [`Shape::Reads`], with their function (fact M6, P3b).
+    firsts: FxHashMap<SymbolId, FnId>,
+    /// How many reads `p.k` (no `?.`) of each of [`Items::firsts`] the walk met, nested
+    /// functions' too.
+    members: FxHashMap<SymbolId, usize>,
+    /// The object pattern of the first parameter of the function just entered, when it may
+    /// be [`Shape::Reads`]'s, with the keys it reads in order.
+    pattern: Option<(NodeId, Box<[CompactStr]>)>,
     /// F4's `intact` ([`Completion::of`]), and its answers once asked: the groups asked, and
     /// those intact among them.
     intact: &'w dyn Fn(Builtin) -> bool,
@@ -2284,21 +2608,53 @@ impl Items<'_> {
         }
     }
 
-    /// Records [`Completion::blind`] of the function just entered from its own `parameters`
-    /// (`arguments` is judged once the walk ends). Not from `visit_formal_parameters`: a type's
-    /// method, call or construct signature in its body has parameters too.
-    fn blind(&mut self, parameters: &FormalParameters<'_>) {
-        if let Some(Some(function)) = self.stack.last() {
-            let scoping = self.scoping;
-            self.record.blind[function.index()] = parameters.rest.is_none()
-                && parameters.items.iter().all(|item| {
-                    item.initializer.is_none()
-                        && matches!(&item.pattern, BindingPattern::BindingIdentifier(identifier)
-                        if identifier.symbol_id.get().is_some_and(|symbol| {
-                            scoping.get_resolved_reference_ids(symbol).is_empty()
-                        }))
-                });
-        }
+    /// Records the [`Shape`] of the function just entered from its own `parameters`
+    /// (`arguments`, and how a plain first parameter is referenced, are judged once the walk
+    /// ends). Not from `visit_formal_parameters`: a type's method, call or construct
+    /// signature in its body has parameters too.
+    fn shape(&mut self, parameters: &FormalParameters<'_>) {
+        let Some(Some(function)) = self.stack.last().copied() else {
+            return;
+        };
+        let scoping = self.scoping;
+        let unread = |item: &FormalParameter<'_>| {
+            item.initializer.is_none()
+                && matches!(&item.pattern, BindingPattern::BindingIdentifier(identifier)
+                if identifier.symbol_id.get().is_some_and(|symbol| {
+                    scoping.get_resolved_reference_ids(symbol).is_empty()
+                }))
+        };
+        let shape = if parameters.rest.is_some() || !parameters.items.iter().skip(1).all(&unread) {
+            Shape::Opaque
+        } else {
+            match parameters.items.first() {
+                None => Shape::Blind,
+                Some(first) if unread(first) => Shape::Blind,
+                Some(first) if first.initializer.is_some() || !first.decorators.is_empty() => {
+                    Shape::Opaque
+                }
+                Some(first) => match &first.pattern {
+                    BindingPattern::BindingIdentifier(identifier) => {
+                        match identifier.symbol_id.get() {
+                            Some(symbol) => {
+                                self.firsts.insert(symbol, function);
+                                Shape::Reads
+                            }
+                            None => Shape::Opaque,
+                        }
+                    }
+                    BindingPattern::ObjectPattern(pattern) => match keys(pattern) {
+                        Some(keys) => {
+                            self.pattern = Some((pattern.node_id(), keys));
+                            Shape::Reads
+                        }
+                        None => Shape::Opaque,
+                    },
+                    _ => Shape::Opaque,
+                },
+            }
+        };
+        self.record.shapes[function.index()] = shape;
     }
 
     fn symbol(&self, identifier: &IdentifierReference<'_>) -> Option<SymbolId> {
@@ -2480,6 +2836,19 @@ impl Items<'_> {
                         .entry(*function)
                         .or_default()
                         .push(member.span);
+                }
+                // A component's read of its props (fact M6, P3b): in its own code, run at the
+                // tag that calls it. Not one in a nested function: a nested component reading
+                // its parent's `props.k` must not have it answered by its own tag (its read of
+                // `props`, an enclosing function's binding, declines it too).
+                if let Some(&function) = self.firsts.get(&symbol) {
+                    *self.members.entry(symbol).or_default() += 1;
+                    if self.stack.last() == Some(&Some(function)) {
+                        self.record.reads.insert(
+                            (member.span.start, member.span.end),
+                            Box::new([CompactStr::from(member.property.name.as_str())]),
+                        );
+                    }
                 }
             }
             _ => {
@@ -3112,7 +3481,7 @@ impl Items<'_> {
         if !native {
             match &opening.name {
                 JSXElementName::IdentifierReference(name) => match self.component(element, name) {
-                    Some(component) => self.push(element.span, Hazard::Component(component)),
+                    Some(component) => self.tag(element, component),
                     None => self.always(element.span, Kind::Jsx),
                 },
                 _ => self.always(element.span, Kind::Jsx),
@@ -3261,6 +3630,43 @@ impl Items<'_> {
             return None;
         }
         self.intact(RENDERS).then_some(function)
+    }
+
+    /// Records `element`, a tag rendering `component` ([`Items::component`]), as a
+    /// [`Hazard::Component`] step, with the props it passes ([`Tag`], fact M6, P3b).
+    fn tag(&mut self, element: &JSXElement<'_>, component: FnId) {
+        let Some(Some(holder)) = self.stack.last().copied() else {
+            return;
+        };
+        let mut props = Vec::new();
+        let mut proto = false;
+        for attribute in &element.opening_element.attributes {
+            solid_kernel::work::tick();
+            let JSXAttributeItem::Attribute(attribute) = attribute else {
+                continue;
+            };
+            // A namespaced name (`a:b`) is a key no static read names.
+            match &attribute.name {
+                JSXAttributeName::Identifier(name) if name.name == "__proto__" => proto = true,
+                JSXAttributeName::Identifier(name) => {
+                    let steps = match &attribute.value {
+                        None | Some(JSXAttributeValue::StringLiteral(_)) => None,
+                        Some(_) => Some(attribute.span),
+                    };
+                    props.push((CompactStr::from(name.name.as_str()), steps));
+                }
+                JSXAttributeName::NamespacedName(_) => {}
+            }
+        }
+        let index = self.record.tags.len() as u32;
+        self.record.tags.push(Tag {
+            component,
+            holder,
+            props,
+            children: element.children.iter().any(component_child_kept),
+            proto,
+        });
+        self.push(element.span, Hazard::Component(component, index));
     }
 
     /// The import whose value the pattern at `node` destructures, when it is
@@ -3994,7 +4400,7 @@ impl<'a> Visit<'a> for Items<'_> {
             function.r#async,
             function.generator,
         );
-        self.blind(&function.params);
+        self.shape(&function.params);
         let outer = self.parameters.take();
         let exporting = std::mem::take(&mut self.exporting);
         walk::walk_function(self, function, flags);
@@ -4005,7 +4411,7 @@ impl<'a> Visit<'a> for Items<'_> {
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
         self.enter(arrow.node_id(), arrow.scope_id.get(), arrow.r#async, false);
-        self.blind(&arrow.params);
+        self.shape(&arrow.params);
         if let Some(body) = arrow.get_expression() {
             self.returned(Some(body));
             // An expression body is what the arrow completes with.
@@ -4246,6 +4652,14 @@ impl<'a> Visit<'a> for Items<'_> {
     fn visit_object_pattern(&mut self, pattern: &ObjectPattern<'a>) {
         self.record.reordered.push(pattern.span);
         let span = self.step(pattern.node_id(), pattern.span);
+        // A component's first parameter (fact M6, P3b): its getters, read at entry.
+        if let Some((node, keys)) = self.pattern.take() {
+            if node == pattern.node_id() {
+                self.record.reads.insert((span.start, span.end), keys);
+            } else {
+                self.pattern = Some((node, keys));
+            }
+        }
         let root = self.destructured(pattern.node_id());
         self.push_rooted(span, Hazard::Always(Kind::Getter), root);
         walk::walk_object_pattern(self, pattern);
