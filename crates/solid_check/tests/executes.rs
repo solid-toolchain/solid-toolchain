@@ -12,7 +12,7 @@ use solid_check::{Check, CheckCx, RuleSetting};
 use solid_kernel::{Severity, SourceType, Span};
 use solid_semantic::AnalysisOptions;
 use solid_semantic::executes::Exec;
-use solid_semantic::host::{Build, Known, RenderConfig};
+use solid_semantic::host::{Build, Known, OutputMode, RenderConfig};
 use support::scaling::assert_linear;
 
 const IMPORTS: &str = "import { createSignal, createStore, createMemo, createEffect, createRenderEffect, createRoot, onSettled, Show, For } from 'solid-js';\nimport { isServer } from '@solidjs/web';\n";
@@ -108,17 +108,28 @@ impl Check for Probe {
 }
 
 fn answers(body: &str) -> Vec<String> {
-    answers_with(body, Known::Unknown)
+    answers_in(body, Known::Unknown, None)
 }
 
 /// [`answers`] where the host attests `hydratable` (F1-S2).
 fn answers_with(body: &str, hydratable: Known<bool>) -> Vec<String> {
+    answers_in(body, hydratable, None)
+}
+
+/// [`answers`] under a host attesting `generate` as `output`.
+fn answers_under(body: &str, output: Option<OutputMode>) -> Vec<String> {
+    answers_in(body, Known::Unknown, output)
+}
+
+/// [`answers`] under a host attesting `hydratable`, and `generate` as `output`.
+fn answers_in(body: &str, hydratable: Known<bool>, output: Option<OutputMode>) -> Vec<String> {
     let source = format!("{IMPORTS}{body}");
     let allocator = Allocator::default();
     let module = solid_syntax::parse_source(&allocator, &source, SourceType::tsx()).unwrap();
     let render = support::attesting(
         RenderConfig {
             hydratable,
+            generate: output.map_or(Known::Unknown, Known::Known),
             ..Default::default()
         },
         &AnalysisOptions::default(),
@@ -1166,6 +1177,199 @@ const CASES: &[(&str, &str, &[&str])] = &[
     ),
 ];
 
+/// Fact M6, piece P3a: a props-blind local component's tag completes (`Hazard::Component`), so
+/// a later sibling's component runs, where the host attests the DOM's or the server's output.
+/// Each case's `Child` holds `"@a"`; the second answer list is under a universal renderer's
+/// output (and an unattested one), where no tag is proven. `solid_equiv`'s `component_tags`
+/// runs the same shapes.
+const P3A: &str =
+    "function Ok() { return <i />; }\nfunction Child() { void \"@a\"; return null; }\n";
+const P3A_CASES: &[(&str, &str, &str)] = &[
+    (
+        "a props-blind component before",
+        "export function App() { return <div><Ok /><Child /></div>; }",
+        "a P P",
+    ),
+    (
+        "in a fragment",
+        "export function App() { return <><Ok /><Child /></>; }",
+        "a P P",
+    ),
+    (
+        "in an array",
+        "export function App() { return [<Ok />, <Child />]; }",
+        "a P P",
+    ),
+    (
+        "a throwing component before",
+        "function Boom() { throw new Error(\"x\"); }\nexport function App() { return <div><Boom /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "in a fragment after a throwing one",
+        "function Boom() { throw new Error(\"x\"); }\nexport function App() { return <><Boom /><Ok /><Child /></>; }",
+        "a U U",
+    ),
+    (
+        "its getter prop never runs",
+        "export function App() { return <div><Ok x={null.x}>{null.y}</Ok><Child /></div>; }",
+        "a P P",
+    ),
+    (
+        "a static-marked prop runs at the tag",
+        "function boom() { throw 0; }\nexport function App() { return <div><Ok x={/*@static*/ boom()} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "reading a prop",
+        "function Boom(props) { return props.x; }\nexport function App() { return <div><Boom x={null.x} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "a destructured parameter",
+        "function Boom({ x }) { return null; }\nexport function App() { return <div><Boom x={null.x} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "reading its children",
+        "function Boom(props) { return props.children; }\nexport function App() { return <div><Boom>{null.x}</Boom><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "an unread parameter",
+        "function Quiet(props) { return null; }\nexport function App() { return <div><Quiet x={null.x} /><Child /></div>; }",
+        "a P P",
+    ),
+    (
+        "a parameter with a default",
+        "function Boom(p = 1) { return null; }\nexport function App() { return <div><Boom /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "a parameter with a default, beside an interface's method signature",
+        "function Boom(p = 1) { interface I { m(q: number): void } return null; }\nexport function App() { return <div><Boom /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "a destructured parameter, beside an object type's method signature",
+        "function Boom({ x }) { interface I { new (q: number): I; (r: number): void } return null; }\nexport function App() { return <div><Boom x={null.x} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "reading arguments",
+        "function Boom() { return arguments[0].x; }\nexport function App() { return <div><Boom x={null.x} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "reading arguments in an arrow",
+        "function Boom() { const f = () => arguments; return null; }\nexport function App() { return <div><Boom /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "an async component",
+        "async function Boom() { return null; }\nexport function App() { return <div><Boom /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "a generator component",
+        "function* Boom() { yield 1; }\nexport function App() { return <div><Boom /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "a reassigned binding",
+        "function Bad() { throw 0; }\nlet C = Ok;\nC = Bad;\nexport function App() { return <div><C /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "an imported component",
+        "import { Imported } from \"./x\";\nexport function App() { return <div><Imported /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "an exported component (an importer may freeze it)",
+        "export function Shown() { return <i />; }\nexport function App() { return <div><Shown /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "a component given away",
+        "Object.freeze(Ok);\nexport function App() { return <div><Ok /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "an empty spread",
+        "export function App() { return <div><Ok {...{}} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "a throwing spread",
+        "export function App() { return <div><Ok {...null.x} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "returning a function (the DOM's insert calls it)",
+        "function Fn() { return () => null.x; }\nexport function App() { return <div><Fn /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "returning an object (the server's escape converts it)",
+        "function Obj() { return { toString() { throw 0; } }; }\nexport function App() { return <div><Obj /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "returning a fragment",
+        "function Frag() { return <><i /></>; }\nexport function App() { return <div><Frag /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "returning a proven component",
+        "function Outer() { return <Ok />; }\nexport function App() { return <div><Outer /><Child /></div>; }",
+        "a P P",
+    ),
+    (
+        "returning a throwing component",
+        "function Boom() { throw 0; }\nfunction Outer() { return <Boom />; }\nexport function App() { return <div><Outer /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "a recursive component",
+        "function Loop() { return <Loop />; }\nexport function App() { return <div><Loop /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "a primitive and a native element with literals",
+        "function Label() { return \"t\"; }\nfunction Static() { return <b title=\"t\">x</b>; }\nexport function App() { return <div><Label /><Static /><Child /></div>; }",
+        "a P P",
+    ),
+    (
+        "a native element with a dynamic child",
+        "const [s] = createSignal(1);\nfunction Reader() { return <i>{s()}</i>; }\nexport function App() { return <div><Reader /><Child /></div>; }",
+        "a U U",
+    ),
+];
+
+#[test]
+fn props_blind_component_tags_complete() {
+    let mut failures = Vec::new();
+    for (name, app, expected) in P3A_CASES {
+        let body = format!("{P3A}{app}");
+        for output in [OutputMode::Dom, OutputMode::Ssr, OutputMode::Web] {
+            let found = answers_under(&body, Some(output.clone()));
+            if found != [*expected] {
+                failures.push(format!(
+                    "{name} ({output:?}): {found:?}, expected {expected}"
+                ));
+            }
+        }
+        for output in [None, Some(OutputMode::Universal)] {
+            let found = answers_under(&body, output.clone());
+            if found != ["a U U"] {
+                failures.push(format!("{name} ({output:?}): {found:?}, expected a U U"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 #[test]
 fn section_s_rows_against_executes() {
     let mut failures = Vec::new();
@@ -1443,6 +1647,45 @@ fn anchors_and_getters_are_linear() {
         |source| {
             let found = answers(source);
             assert!(found.len() >= 2 * 128, "{}", found.len());
+        },
+    );
+}
+
+/// Fact M6, P3a: n props-blind components rendered as n siblings before a marked one, and a
+/// chain of n components each returning the next (below [`solid_semantic::effects::DEEPEST`]
+/// per link), each tag judged once: each body is proven once per build (memoized), each
+/// `arguments` read searched once.
+#[test]
+fn component_tags_are_linear() {
+    assert_linear(
+        "props-blind component tags, siblings and chains",
+        128,
+        |n| {
+            let mut source = String::from("function Child() { void \"@a\"; return null; }\n");
+            let mut tags = String::new();
+            for index in 0..n {
+                let next = |tag: &str| {
+                    if index % 8 == 7 {
+                        "<i />".to_owned()
+                    } else {
+                        format!("<{tag}{} />", index + 1)
+                    }
+                };
+                source.push_str(&format!(
+                    "function C{index}(props) {{ const f = () => arguments; return {}; }}\nfunction S{index}() {{ return {}; }}\n",
+                    next("C"),
+                    next("S")
+                ));
+                tags.push_str(&format!("<S{index} x={{null.x}} />"));
+            }
+            source.push_str(&format!(
+                "function C{n}() {{ return null; }}\nfunction S{n}() {{ return null; }}\nexport function App() {{ return <div>{tags}<Child /></div>; }}\n"
+            ));
+            source
+        },
+        |source| {
+            let found = answers_under(source, Some(OutputMode::Dom));
+            assert_eq!(found, ["a P P"]);
         },
     );
 }

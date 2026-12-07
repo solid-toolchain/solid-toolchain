@@ -174,7 +174,9 @@
 //!        on any other cleanup), and creating no primitive (development throws in an effect
 //!        callback). A throw after the registration leaves an `Errored` boundary to dispose of
 //!        the owner before the flush; a component rendered in the entry's code is a step the
-//!        list does not prove, so that rules out a sibling's throw too.
+//!        list proves only with its body, in the flush mode too (M6 P3a: a props-blind
+//!        component, never in an effect callback's context), so that rules out a sibling's
+//!        throw too.
 //!
 //!      Out of such a callback only direct calls are followed, and its chain is judged in an
 //!      effect callback's context ([`Oracle::contextual`]: no primitive completes there).
