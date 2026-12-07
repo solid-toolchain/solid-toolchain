@@ -21,8 +21,23 @@ use solid_kernel::{Diagnostic, Severity};
 use solid_project::solid_summary::{ExportKind, summarize_parsed};
 use solid_project::{Checks, FileId, Project, RelativeResolver, Resolved};
 
+/// The default checks, the static marker and built-ins they analyze with attested: TSRX lowers
+/// `@if`/`@for`/`@switch` and a dynamic tag to unbound `<Show>`/`<For>`/`<Switch>`/`<Dynamic>`,
+/// Solid's only under the build's `builtIns`, which a project host must be told (W4).
+fn attested() -> Checks {
+    let checks = Checks::default();
+    Checks {
+        render: solid_semantic::host::RenderConfig {
+            static_marker: solid_semantic::host::Known::Known(checks.static_marker.clone()),
+            built_ins: solid_semantic::host::Known::Known(checks.built_ins.clone()),
+            ..checks.render.clone()
+        },
+        ..checks
+    }
+}
+
 fn checked(files: &[(&str, &str)]) -> Project<RelativeResolver> {
-    let mut project = Project::with_checks(RelativeResolver::default(), Checks::default());
+    let mut project = Project::with_checks(RelativeResolver::default(), attested());
     project.update_many(files.iter().copied());
     project
 }
@@ -397,7 +412,7 @@ fn a_switch_discriminant_is_reported_once() {
   }
 }
 ";
-    let checks = Checks::default();
+    let checks = attested();
     let allocator = Allocator::default();
     let front = solid_frontend::load(
         &allocator,
