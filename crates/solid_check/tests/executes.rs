@@ -3304,6 +3304,56 @@ fn ruling_l_plus_every_top_level_step() {
             true,
             both("dead U"),
         ),
+        // Vacuous where the step never completes (an importer never obtains the export): an
+        // await that never settles, a global the server lacks (no D2 certain throw there).
+        (
+            "an await that never settles",
+            format!("await new Promise(() => {{}});\n{exports}"),
+            true,
+            both("- P"),
+        ),
+        (
+            "a global the server lacks",
+            format!("const w = window.innerWidth;\n{exports}"),
+            true,
+            both("- P"),
+        ),
+        // W7 per build: D2's certain throw in one build blocks that build alone.
+        (
+            "a throw on the server only",
+            format!(
+                "import {{ isServer }} from '@solidjs/web';\nif (isServer) throw new Error('s');\n{exports}"
+            ),
+            true,
+            "@a - P | @a dead U | @e - P | @e dead U".to_owned(),
+        ),
+        (
+            "a throw in the client only",
+            format!(
+                "import {{ isServer }} from '@solidjs/web';\nif (!isServer) throw new Error('c');\n{exports}"
+            ),
+            true,
+            "@a dead U | @a - P | @e dead U | @e - P".to_owned(),
+        ),
+        // Not sealed: `require`, `import.meta.glob`, a stylesheet (a module of the project).
+        (
+            "a require",
+            format!("const r = require('./x');\n{exports}"),
+            true,
+            both("- U"),
+        ),
+        (
+            "an import.meta.glob",
+            format!("const g = import.meta.glob('./*.tsx', {{ eager: true }});\n{exports}"),
+            true,
+            both("- U"),
+        ),
+        (
+            "a stylesheet",
+            format!("import './theme.css';\nawait Promise.resolve();\n{exports}"),
+            true,
+            both("- U"),
+        ),
         (
             "no Vite attested",
             format!("await Promise.resolve();\n{exports}"),
