@@ -19,3 +19,6 @@ export const merge = (..._sources: unknown[]) => { throw new Error("not Solid's 
 // context-shaped value another module defines with none.
 export const unset = (context: any) => { context.defaultValue = undefined; };
 export const Imported: any = { id: Symbol("imported"), defaultValue: undefined };
+// M14 K-Provider (`tests/executes.rs`' `PROVIDER_READS`): a `createContext` not Solid's, whose
+// "provider" never reads its children.
+export const createContext = (_default?: unknown) => (_props: any) => null;

@@ -248,6 +248,8 @@ impl Check for NoStoreMutationOutsideSetter {
         // the premise is context-free here.
         cx.opt_in(Entries {
             exported_functions: true,
+            // Ruling Mount: opt-in is its own PR (the J delta gate).
+            mount: false,
         });
         for (target, store) in found {
             if wrapped.contains(&store) && outside_every_setter(cx, &timers, target) {
