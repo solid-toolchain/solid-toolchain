@@ -233,6 +233,31 @@ const CASES: &[(&str, &str, &[&str])] = &[
         &["a U U"],
     ),
     (
+        "F1-S twin: a For row throws when the renderer reads it at the first flush",
+        "export function App() { createEffect(() => 1, () => { void \"@a\"; }); return <For each={[1]}>{() => { throw new Error(); }}</For>; }",
+        &["a U U"],
+    ),
+    (
+        "F1-S twin: the renderer calls a returned thunk at the first flush (it throws)",
+        "export function App() { createEffect(() => 1, () => { void \"@a\"; }); return [<p />, () => { throw new Error(); }]; }",
+        &["a U U"],
+    ),
+    (
+        "F1-S twin: a thunk in a returned fragment, in a nested array, a binding holding one",
+        "export function App() { createEffect(() => 1, () => { void \"@a\"; }); return <><p />{() => { throw new Error(); }}</>; }\nexport function B() { createEffect(() => 1, () => { void \"@b\"; }); return [<p />, [() => { throw new Error(); }]]; }\nexport function E() { createEffect(() => 1, () => { void \"@e\"; }); const f = () => { throw new Error(); }; return [<p />, f]; }",
+        &["a U U", "b U U", "e U U"],
+    ),
+    (
+        "F1-S twin: a thunk returned under a finally, an arrow's expression body",
+        "export function App() { createEffect(() => 1, () => { void \"@a\"; }); try { return [<p />, () => { throw new Error(); }]; } finally { void 0; } }\nexport const B = () => (createEffect(() => 1, () => { void \"@b\"; }), [<p />, () => { throw new Error(); }]);",
+        &["a U U", "b U U"],
+    ),
+    (
+        "F1-S: an inert returned value (an array, a fragment, a conditional, `&&` of native elements)",
+        "export function App() { createEffect(() => 1, () => { void \"@a\"; }); return [<p />, <>text<b /></>, true ? <i /> : null, false && <u />, undefined]; }",
+        &["a P U"],
+    ),
+    (
         "F1-S twin: an earlier apply half that throws halts the flush",
         "export function App() { createEffect(() => 1, () => { throw new Error(); }); createEffect(() => 1, () => { void \"@a\"; }); return <p />; }",
         &["a U U"],
@@ -2245,6 +2270,23 @@ fn component_tags_are_linear() {
     );
 }
 
+#[test]
+fn provider_owner_lookup_is_linear_across_siblings() {
+    assert_linear(
+        "provider owner lookup across sibling tags",
+        512,
+        |n| {
+            let tags = "<Leaf />".repeat(n);
+            format!(
+                "import {{ createContext, useContext }} from 'solid-js';\nconst C = createContext(0);\nfunction Leaf() {{ return useContext(C); }}\nexport function App() {{ void \"@a\"; return <div>{tags}<C value={{1}}><Leaf /></C></div>; }}"
+            )
+        },
+        |source| {
+            assert_eq!(answers(source), ["a P P"]);
+        },
+    );
+}
+
 /// Ruling E's entry stays the store rule's own: run in the same pass after it (the facts
 /// shared, the store rule's vouched executes found first), the shared answer at the same nodes
 /// is unchanged, while the store rule reports the write its timer makes.
@@ -2763,4 +2805,422 @@ fn nested_registrations_are_linear() {
             assert_eq!(answers(source), ["a P U"]);
         },
     );
+}
+
+/// Ruling Mount ([`solid_semantic::executes::Entries::mount`]): reports each `"@key"` string
+/// literal's answers, `key shared mount tag`: the shared answer (`CheckCx::executes`, every
+/// rule's and fact F2's), the answer with Mount opted in, each `client`/`server` `P` or `U`,
+/// and `m` where the opted-in answer rests on Mount (`Executes::mounted`), `-` otherwise.
+struct Mounted;
+
+impl Check for Mounted {
+    fn rule(&self) -> &'static str {
+        "test/executes-mounted"
+    }
+    fn description(&self) -> &'static str {
+        "the executes answers at each marked node, with and without ruling Mount"
+    }
+    fn run(&self, cx: &mut CheckCx<'_, '_>) {
+        use solid_semantic::executes::Entries;
+        let source = cx.source();
+        let mut found = Vec::new();
+        let mut at = 0;
+        while let Some(offset) = source[at..].find("\"@") {
+            let start = at + offset;
+            let end = source[start + 1..].find('"').unwrap() + start + 2;
+            let key = &source[start + 2..end - 1];
+            let span = Span::new(start as u32, end as u32);
+            let letter = |exec: Exec| if exec == Exec::Proven { "P" } else { "U" };
+            let mount = Entries {
+                mount: true,
+                ..Entries::default()
+            };
+            let (client, tag) = cx.executes_entries(span, Build::Client, mount);
+            let (server, server_tag) = cx.executes_entries(span, Build::Server, mount);
+            found.push(format!(
+                "{key} {}{} {}{} {}",
+                letter(cx.executes(span, Build::Client)),
+                letter(cx.executes(span, Build::Server)),
+                letter(client),
+                letter(server),
+                if tag || server_tag { "m" } else { "-" }
+            ));
+            at = end;
+        }
+        for message in found {
+            cx.report(Span::new(0, 0), message, Vec::new());
+        }
+    }
+}
+
+fn mounted(body: &str) -> Vec<String> {
+    let source = format!("{IMPORTS}{body}");
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, &source, SourceType::tsx()).unwrap();
+    let render = support::attesting(Default::default(), &AnalysisOptions::default());
+    let options = AnalysisOptions {
+        host: solid_semantic::host::Host {
+            render: &render,
+            ..Default::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    solid_check::run(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[RuleSetting::new(&Mounted, Severity::Warning)],
+    )
+    .into_iter()
+    .map(|diagnostic| diagnostic.message)
+    .collect()
+}
+
+/// Ruling Mount, the consumed fact: each case's body after [`IMPORTS`], and each key's
+/// `key shared mount tag` ([`Mounted`]).
+const MOUNTS: &[(&str, &str, &[&str])] = &[
+    (
+        "a thunk in a returned array is called (App holds JSX of its own: component-shaped)",
+        "function Kid() { void \"@a\"; return null; }\nexport function App() { void \"@c\"; return [<p />, () => { void \"@b\"; return <Kid />; }]; }",
+        &["a UU PP m", "c PP PP -", "b UU PP m"],
+    ),
+    (
+        "what a thunk returns is read: a thunk in it is called, a component it renders runs",
+        "function Kid() { void \"@a\"; return null; }\nexport function App() { return [<p />, () => () => { void \"@b\"; return 1; }, function () { void \"@c\"; return <Kid />; }]; }",
+        &["a UU PP m", "b UU PP m", "c UU PP m"],
+    ),
+    (
+        "twin: a thunk with a parameter is not called (the client calls length 0 only)",
+        "export function App() { return [<p />, (x) => { void \"@a\"; return 1; }]; }",
+        &["a UU UU -"],
+    ),
+    (
+        "twin: a defaulted or rest parameter (length 0, still not a thunk the ruling grants)",
+        "export function App() { return [<p />, (x = 1) => { void \"@a\"; return 1; }, (...r) => { void \"@b\"; return 1; }]; }",
+        &["a UU UU -", "b UU UU -"],
+    ),
+    (
+        "twin: async and generator thunks",
+        "export function App() { return [<p />, async () => { void \"@a\"; return 1; }, function* () { void \"@b\"; }]; }",
+        &["a UU UU -", "b UU UU -"],
+    ),
+    (
+        "an earlier part that may throw ends the read; a later one does not",
+        "const x = 1;\nexport function App() { return [<p />, () => { void \"@a\"; return 1; }, x, () => { void \"@b\"; return 1; }]; }",
+        &["a UU PP m", "b UU UU -"],
+    ),
+    (
+        "an earlier thunk that may throw ends the read",
+        "export function App() { return [<p />, () => { throw 1; }, () => { void \"@a\"; return 1; }]; }",
+        &["a UU UU -"],
+    ),
+    (
+        "an earlier thunk that completes does not",
+        "export function App() { return [<p />, () => 1, () => { void \"@a\"; return 1; }]; }",
+        &["a UU PP m"],
+    ),
+    (
+        "twin: the return does not complete (a component tag after the thunk may throw)",
+        "function Boom() { throw 1; }\nexport function App() { return [() => { void \"@a\"; return 1; }, <Boom />]; }",
+        &["a UU UU -"],
+    ),
+    (
+        "twin: a step before the return may throw",
+        "export function App() { null.x; return [<p />, () => { void \"@a\"; return 1; }]; }",
+        &["a UU UU -"],
+    ),
+    (
+        "twin: a finally block replaces the returned value",
+        "export function App() { try { return [<p />, () => { void \"@a\"; return 1; }]; } finally { return null; } }",
+        &["a UU UU -"],
+    ),
+    (
+        "twin: a conditional return",
+        "export function App(props) { if (props.x) return [<p />, () => { void \"@a\"; return 1; }]; return <b />; }",
+        &["a UU UU -"],
+    ),
+    (
+        "twin: a value built and dropped (const v = …) is not returned",
+        "export function App() { const v = [<p />, () => { void \"@a\"; return 1; }]; return <b />; }",
+        &["a UU UU -"],
+    ),
+    (
+        "twin: a local component's return is no root",
+        "function Inner() { return [<p />, () => { void \"@a\"; return 1; }]; }\nexport function App() { return <Inner />; }",
+        &["a UU UU -"],
+    ),
+    (
+        "twin: an exported function that is not component-shaped (ruling E) is no root",
+        "export function helper() { return [() => { void \"@a\"; return 1; }]; }",
+        &["a UU UU -"],
+    ),
+    (
+        "twin: an exported let, written",
+        "export let App = () => [<p />, () => { void \"@a\"; return 1; }];\nApp = () => null;",
+        &["a UU UU -"],
+    ),
+    (
+        "twin: an anonymous default export",
+        "export default () => [<p />, () => { void \"@a\"; return 1; }];",
+        &["a UU UU -"],
+    ),
+    (
+        "twin: a return in a nested function is no root",
+        "export function App() { const f = () => [() => { void \"@a\"; return 1; }]; f(); return <p />; }",
+        &["a UU UU -"],
+    ),
+    (
+        "an arrow's expression body is returned",
+        "export const App = () => [<p />, () => { void \"@a\"; return 1; }];",
+        &["a UU PP m"],
+    ),
+    (
+        "fragments and parentheses are looked through",
+        "export function App() { return (<><p />{/* c */}text<>{null}</></>); }\nexport function B() { return (<><i />{() => 1}</>); }",
+        &[],
+    ),
+];
+
+#[test]
+fn mount_reads_what_an_exported_component_returns() {
+    let mut failures = Vec::new();
+    for (name, body, expected) in MOUNTS {
+        let found = mounted(body);
+        if found != *expected {
+            failures.push(format!("{name}: {found:?}, expected {expected:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// M14 K-For: a `<For>` in a consumed value creates its rows ([`Mounted`]'s answers); its tag
+/// completes in every build (the shared answer after it).
+const FORS: &[(&str, &str, &[&str])] = &[
+    (
+        "a For returned runs its rows",
+        "export function App() { return <For each={[1, 2]}>{(item, index) => { void \"@a\"; return null; }}</For>; }",
+        &["a UU PP m"],
+    ),
+    (
+        "keyed literals, a function callback, in a fragment",
+        "export function App() { return <><p /><For each={['x']} keyed={false}>{function (item) { void \"@a\"; return null; }}</For></>; }\nexport function B() { return <For each={[null]} keyed>{(item) => { void \"@b\"; return null; }}</For>; }",
+        &["a UU PP m", "b UU PP m"],
+    ),
+    (
+        "a row's value is read: a For, a thunk it returns",
+        "export function App() { return <For each={[1]}>{(i) => <For each={[2]}>{(j) => () => { void \"@a\"; return 1; }}</For>}</For>; }",
+        &["a UU PP m"],
+    ),
+    (
+        "the For tag completes in every build (no premise)",
+        "export function App() { const v = <For each={[1]}>{() => { throw 1; }}</For>; void \"@a\"; return <p />; }",
+        &["a PP PP -"],
+    ),
+    (
+        "a fallback: never read (the list is not empty), the tag completes",
+        "export function App() { const v = <For each={[1]} fallback={<b />}>{() => null}</For>; void \"@a\"; return <p />; }",
+        &["a PP PP -"],
+    ),
+    (
+        "twin: a fallback that throws, a step of the tag's",
+        "const t = () => { throw 1; };\nexport function App() { const v = <For each={[1]} fallback={t()}>{() => null}</For>; void \"@a\"; return <p />; }",
+        &["a UU UU -"],
+    ),
+    (
+        "twin: a For built and dropped",
+        "export function App() { const v = <For each={[1]}>{(i) => { void \"@a\"; return null; }}</For>; return <p />; }",
+        &["a UU UU -"],
+    ),
+    (
+        "twin: an empty each",
+        "export function App() { return <For each={[]}>{(i) => { void \"@a\"; return null; }}</For>; }",
+        &["a UU UU -"],
+    ),
+    (
+        "an each of any elements, judged at the tag; twins: a binding, a spread",
+        "const list = [1];\nconst one = 1;\nexport function A() { return <For each={list}>{(i) => { void \"@a\"; return null; }}</For>; }\nexport function B() { return <For each={[one]}>{(i) => { void \"@b\"; return null; }}</For>; }\nexport function C() { return <For each={[...[1]]}>{(i) => { void \"@c\"; return null; }}</For>; }\nexport function D() { return <For each={[, 1]}>{(i) => { void \"@d\"; return null; }}</For>; }",
+        &["a UU UU -", "b UU PP m", "c UU UU -", "d UU PP m"],
+    ),
+    (
+        "twin: an each element in its dead zone, one that throws",
+        "const t = () => { throw 1; };\nexport function App() { return [<For each={[late]}>{(i) => { void \"@a\"; return null; }}</For>, <For each={[t()]}>{(i) => { void \"@b\"; return null; }}</For>]; }\nconst late = 1;",
+        &["a UU UU -", "b UU UU -"],
+    ),
+    (
+        "twin: keyed a function, a spread, two each",
+        "const k = (x) => x;\nconst p = {};\nexport function App() { return [<For each={[1]} keyed={k}>{(i) => { void \"@a\"; return null; }}</For>, <For each={[1]} {...p}>{(i) => { void \"@b\"; return null; }}</For>, <For each={[1]} each={[]}>{(i) => { void \"@c\"; return null; }}</For>]; }",
+        &["a UU UU -", "b UU UU -", "c UU UU -"],
+    ),
+    (
+        "a pattern or a default in the callback's parameters: its own steps; an async callback",
+        "export function A() { return <For each={[1]}>{({ a }) => { void \"@a\"; return null; }}</For>; }\nexport function B() { return <For each={[1]}>{(i = 1) => { void \"@b\"; return null; }}</For>; }\nexport function C() { return <For each={[1]}>{async (i) => { void \"@c\"; return null; }}</For>; }",
+        &["a UU UU m", "b UU PP m", "c UU UU -"],
+    ),
+    (
+        "twin: a callback held by a binding, two children",
+        "const row = (i) => { void \"@a\"; return null; };\nexport function App() { return [<For each={[1]}>{row}</For>, <For each={[1]}>{(i) => { void \"@b\"; return null; }}{null}</For>]; }",
+        &["a UU UU -", "b UU UU -"],
+    ),
+    (
+        "twin: inside a native element (M6's), in a local component's return",
+        "function Inner() { return <For each={[1]}>{(i) => { void \"@b\"; return null; }}</For>; }\nexport function App() { return [<div><For each={[1]}>{(i) => { void \"@a\"; return null; }}</For></div>, <Inner />]; }",
+        &["b UU UU -", "a UU UU -"],
+    ),
+    (
+        "a row that may throw ends the read; one that completes does not",
+        "export function App() { return [<For each={[1]}>{(i) => { i.x; return 1; }}</For>, () => { void \"@a\"; return 1; }]; }\nexport function B() { return [<For each={[1]}>{(i) => 1}</For>, () => { void \"@b\"; return 1; }]; }",
+        &["a UU UU -", "b UU PP m"],
+    ),
+    (
+        "twin: a shadowed For",
+        "export function App() { const For = (props) => null; return <For each={[1]}>{(i) => { void \"@a\"; return null; }}</For>; }",
+        &["a UU UU -"],
+    ),
+    (
+        "ruling Mount's F2 twin: the write a row runs, F2's shared answer unchanged",
+        "export function C() { const [o, setO] = createSignal(false); if (o()) return <p />; return <For each={[1]}>{() => { void \"@a\"; setO(true); return null; }}</For>; }\nexport function D() { const [o, setO] = createSignal(false); return <For each={[1]}>{() => { void \"@b\"; setO(true); return null; }}</For>; }",
+        &["a UU UU -", "b UU PP m"],
+    ),
+];
+
+#[test]
+fn for_rows_run_where_their_value_is_read() {
+    let mut failures = Vec::new();
+    for (name, body, expected) in FORS {
+        let found = mounted(body);
+        if found != *expected {
+            failures.push(format!("{name}: {found:?}, expected {expected:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// M14 K-Provider: the head of each [`PROVIDERS`] case (after [`IMPORTS`]): two closed
+/// contexts, a marked component reading neither, one reading `C` (its default `0`), a
+/// throwing component.
+const PROVIDER_HEAD: &str = "import { createContext, useContext } from 'solid-js';\nconst C = createContext(0);\nconst D = createContext();\nfunction Kid() { void \"@k\"; return null; }\nfunction Uses() { void \"@u\"; useContext(C); void \"@v\"; return null; }\nfunction Boom(): any { throw new Error('boom'); }\n";
+
+/// M14 K-Provider: each case's body after [`PROVIDER_HEAD`], and each key's
+/// `key shared mount tag` ([`Mounted`]).
+const PROVIDERS: &[(&str, &str, &[&str])] = &[
+    (
+        "a provider returned runs its children: a local component, under its owner (P1)",
+        "export function App() { return <C value={1}><Uses /></C>; }",
+        &["k UU UU -", "u UU PP m", "v UU PP m"],
+    ),
+    (
+        "a second component child: not proven (W-a's own limit: `<W><Kid /><Kid2 /></W>` too)",
+        "export function App() { return <C value={1}><Kid /><Uses /></C>; }",
+        &["k UU PP m", "u UU UU -", "v UU UU -"],
+    ),
+    (
+        "a context with no default, no value; text, a native element holding the tag",
+        "export function App() { return <D>text<div><Kid /></div></D>; }",
+        &["k UU PP m", "u UU UU -", "v UU UU -"],
+    ),
+    (
+        "the children an exported wrapper is given (the ThemeProvider pattern)",
+        "export function Theme(props: any) { return <C value={2}>{(void \"@a\", props.children)}</C>; }",
+        &["k UU UU -", "u UU UU -", "v UU UU -", "a UU PP m"],
+    ),
+    (
+        "nested providers: the inner one's read too",
+        "export function App() { return <C value={1}><D value={2}><Uses /></D></C>; }",
+        &["k UU UU -", "u UU PP m", "v UU PP m"],
+    ),
+    (
+        "a thunk child is called by the read (flatten)",
+        "export function App() { return <C value={1}>{() => { void \"@a\"; return <Kid />; }}</C>; }",
+        &["k UU PP m", "u UU UU -", "v UU UU -", "a UU PP m"],
+    ),
+    (
+        "the read completes: the part after the provider is read",
+        "export function App() { return [<C value={1}><p /></C>, () => { void \"@a\"; return 1; }]; }",
+        &["k UU UU -", "u UU UU -", "v UU UU -", "a UU PP m"],
+    ),
+    (
+        "the tag completes in every build (the shared answer, no premise)",
+        "export function App() { const v = <C value={1}><Kid /></C>; void \"@a\"; return <p />; }",
+        &["k UU UU -", "u UU UU -", "v UU UU -", "a PP PP -"],
+    ),
+    (
+        "twin: a component among the children may throw, the part after it is not read",
+        "export function App() { return [<C value={1}><Kid /></C>, () => { void \"@a\"; return 1; }]; }",
+        &["k UU PP m", "u UU UU -", "v UU UU -", "a UU UU -"],
+    ),
+    (
+        "twin: a value that throws",
+        "function boom(): number { throw new Error('b'); }\nexport function App() { return <C value={boom()}><Kid /></C>; }",
+        &["k UU UU -", "u UU UU -", "v UU UU -"],
+    ),
+    (
+        "twin: a child that throws before the tag; before a nested provider",
+        "export function App() { return <C value={1}><Boom /><Kid /></C>; }\nexport function B() { return <C value={1}><Boom /><D><Uses /></D></C>; }",
+        &["k UU UU -", "u UU UU -", "v UU UU -"],
+    ),
+    (
+        "twin: a provider under a condition, or returned under one",
+        "const flag = Math.random() > 2;\nexport function App() { return flag ? <C value={1}><Kid /></C> : null; }\nexport function B() { if (flag) return <D><Uses /></D>; return null; }",
+        &["k UU UU -", "u UU UU -", "v UU UU -"],
+    ),
+    (
+        "twin: a provider inside a For's row (not read)",
+        "export function App() { return <For each={[1]}>{() => <C value={1}><Kid /></C>}</For>; }",
+        &["k UU UU -", "u UU UU -", "v UU UU -"],
+    ),
+    (
+        "twin: a spread, a second prop, a children attribute",
+        "export function App() { return <C {...{ value: 1 }}><Kid /></C>; }\nexport function B() { return <C value={1} other={2}><Kid /></C>; }\nexport function E() { return <C value={1} children={<Uses />} />; }",
+        &["k UU UU -", "u UU UU -", "v UU UU -"],
+    ),
+    (
+        "twin: Ctx.Provider (no such member in 2.0)",
+        "export function App() { return <C.Provider value={1}><Kid /></C.Provider>; }",
+        &["k UU UU -", "u UU UU -", "v UU UU -"],
+    ),
+];
+
+/// M14 K-Provider's refusals on the context itself: not `solid-js`'s `createContext`, exported,
+/// referenced otherwise, a `let`, a local one, a function named like a context.
+const PROVIDER_CONTEXTS: &[(&str, &str, &[&str])] = &[
+    (
+        "a foreign createContext",
+        "import { createContext } from './stub';\nconst X = createContext(0);\nfunction Kid() { void \"@k\"; return null; }\nexport function App() { return <X value={1}><Kid /></X>; }",
+        &["k UU UU -"],
+    ),
+    (
+        "exported, referenced otherwise, a let",
+        "import { createContext } from 'solid-js';\nexport const X = createContext(0);\nconst Y = createContext(0);\nexport const alias = Y;\nlet Z = createContext(0);\nfunction Kid() { void \"@k\"; return null; }\nexport function App() { return <X value={1}><Kid /></X>; }\nexport function B() { return <Y value={1}><Kid /></Y>; }\nexport function E() { return <Z value={1}><Kid /></Z>; }",
+        &["k UU UU -"],
+    ),
+    (
+        "a context created in the component",
+        "import { createContext } from 'solid-js';\nfunction Kid() { void \"@k\"; return null; }\nexport function App() { const X = createContext(0); return <X value={1}><Kid /></X>; }",
+        &["k UU UU -"],
+    ),
+    (
+        "a const named like a context, not one",
+        "import { createContext } from 'solid-js';\nconst made = createContext(0);\nconst ThemeContext = { made };\nconst Other = Object.assign((p: any) => null, {});\nfunction Kid() { void \"@k\"; return null; }\nexport function App() { return <Other value={1}><Kid /></Other>; }",
+        &["k UU UU -"],
+    ),
+];
+
+#[test]
+fn provider_children_run_where_their_value_is_read() {
+    let mut failures = Vec::new();
+    for (name, body, expected) in PROVIDERS {
+        let found = mounted(&format!("{PROVIDER_HEAD}{body}"));
+        if found != *expected {
+            failures.push(format!("{name}: {found:?}, expected {expected:?}"));
+        }
+    }
+    for (name, body, expected) in PROVIDER_CONTEXTS {
+        let found = mounted(body);
+        if found != *expected {
+            failures.push(format!("{name}: {found:?}, expected {expected:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
