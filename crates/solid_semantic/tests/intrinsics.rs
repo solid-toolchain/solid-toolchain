@@ -2805,3 +2805,36 @@ fn keys_the_module_cannot_tell() {
         assert!(all_intact(source), "intact expected:\n{source}");
     }
 }
+
+/// M14-P2: the `Proxy` group (`merge` and `omit` build their views with the global `Proxy`):
+/// written as a global, shadowed by any binding, a member so named written on any receiver,
+/// defined by a subclass; a construction, `Proxy.revocable` and `typeof` leave it intact.
+#[test]
+fn the_proxy_group() {
+    check(
+        &[
+            ("Proxy = class {};", Intact(Builtin::Proxy)),
+            ("function Proxy() {}", Intact(Builtin::Proxy)),
+            ("export const f = (Proxy) => Proxy;", Intact(Builtin::Proxy)),
+            ("import { Proxy } from \"./p\";", Intact(Builtin::Proxy)),
+            (
+                "export function f(g) { g.Proxy = class {}; }",
+                Intact(Builtin::Proxy),
+            ),
+            (
+                "export function f(g) { [g.Proxy] = [0]; }",
+                Intact(Builtin::Proxy),
+            ),
+            (
+                "class P extends Object { Proxy() {} }",
+                Intact(Builtin::Proxy),
+            ),
+            ("Object.assign(g, { Proxy: 0 });", Every),
+            ("globalThis.Proxy = 0;", Opaque),
+        ],
+        find,
+    );
+    let found =
+        find("const p = new Proxy({}, {}); const r = Proxy.revocable({}, {}); typeof Proxy;");
+    assert!(!found.opaque() && Builtin::ALL.iter().all(|&group| found.intact(group)));
+}

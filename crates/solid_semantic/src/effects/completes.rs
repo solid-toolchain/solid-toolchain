@@ -78,6 +78,17 @@
 //!     `null` (a symbol or an object would be converted: a throw, a `toString`), where F4
 //!     answers that the module leaves `Symbol` intact ([`CONTEXT`]). A module defining a
 //!     context at its top level is then loaded (ruling L), so its exports are entries;
+//!   - (M14-P2, [`Items::view`]; not a primitive of the call graph's: a value import of that
+//!     name from `solid-js`, proven Solid 2.0.4's by the host, no spread, not optional; F4:
+//!     `Array`, `Object.prototype`, `Proxy`) `merge(…)` of sources each a falsy literal, an
+//!     object or array literal with no `__proto__` key (getters too: neither function reads a
+//!     source at creation), a `const` holding one whose every reference is a fresh view's
+//!     source, or the props parameter; `omit(first, …keys)` of such a first source that is an
+//!     object. Given the props parameter (the first parameter of the function holding the call,
+//!     a plain identifier with no default, never written), only on a chain that handed it a
+//!     render's props ([`Completion::props_given`]: an exported component's entry, or a tag
+//!     with no spread attribute, in a function with no call site); never in a proof that a
+//!     called function returns;
 //!   - a function of the module (a plain binding's, or an IIFE) whose own code is all proven
 //!     to complete normally, that is neither `async` nor a generator: its `return`s are how it
 //!     completes; a `var`'s only once its declarator ran (before, the `var` holds `undefined`):
@@ -160,7 +171,7 @@ use oxc_syntax::{
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{Ask, Builds, Kind, Oracle, Runs};
-use crate::calls::{Calls, FnId, FunctionKind, Site, SolidPrimitive};
+use crate::calls::{Calls, FnId, FunctionKind, Role, Site, SiteKind, SolidPackage, SolidPrimitive};
 use crate::imports::Imports;
 use crate::intrinsics::Builtin;
 use crate::jsx::{JsxFacts, component_child_kept};
@@ -308,6 +319,11 @@ enum Primitive {
     /// creation; the server build's (`serverEffect`) runs both and rethrows.
     Effect(Option<FnId>, Option<FnId>),
     RenderEffect(Option<FnId>, Option<FnId>),
+    /// `merge(…)` or `omit(…)` given the first parameter of the function holding the call
+    /// (M14-P2, [`Items::view`]): completes normally (the claim holds) only on a chain that
+    /// entered that function as a component, with the props a render hands it
+    /// ([`Completion::props_given`]).
+    Props(bool),
 }
 
 /// The built-ins (F4 groups, [`crate::intrinsics::Intrinsics::intact`]) Solid 2.0.4's code
@@ -358,6 +374,12 @@ const CONTEXT: &[Builtin] = &[Builtin::Symbol];
 /// What `const [a, b] = call(…)` relies on to destructure the fresh array a primitive returns:
 /// the built-in array iterator ([`Hazard::Tuple`]).
 const TUPLE: &[Builtin] = &[Builtin::ArrayProto];
+
+/// What `merge` and `omit` rely on to build a view of the sources [`Items::view`] accepts
+/// (M14-P2): `Array` (`new Array(n)`, a `length` written, the server build's spread, a nested
+/// view's keys copied with `slice` and `push`), `Object.prototype` (`$PROXY in source` walks
+/// it) and `Proxy`.
+const VIEWS: &[Builtin] = &[Builtin::ArrayProto, Builtin::ObjectProto, Builtin::Proxy];
 
 #[derive(Clone, Debug)]
 struct Item {
@@ -431,6 +453,12 @@ pub struct Completion {
     templates: template::Templates,
     /// What survival after a template's creation reads (fact M6, P2: [`Oracle::after`]).
     outputs: survival::Outputs,
+    /// The functions whose own code holds a `merge`/`omit` of their first parameter
+    /// ([`Primitive::Props`]), each with the render sites that hand it props, by the function
+    /// holding the site and the site's start: a tag with no spread attribute
+    /// ([`Completion::props_given`]). Only a function every site of which is such a tag's;
+    /// none with a call site (F1-D: `C(5)` hands it anything).
+    props: FxHashMap<FnId, FxHashSet<(FnId, u32)>>,
 }
 
 impl Completion {
@@ -483,6 +511,7 @@ impl Completion {
                 renders: std::cell::OnceCell::new(),
                 templates: template::Templates::default(),
                 outputs: survival::Outputs::default(),
+                props: FxHashMap::default(),
             },
             params: FxHashSet::default(),
             stack: vec![Some(FnId::MODULE)],
@@ -498,9 +527,16 @@ impl Completion {
             holders: FxHashMap::default(),
             destructures: None,
             walk: template::Walk::default(),
+            first: FxHashMap::default(),
+            exporting: false,
+            sources: FxHashMap::default(),
+            closed: FxHashMap::default(),
+            views: Vec::new(),
+            spread_tags: FxHashSet::default(),
         };
         items.record.walked[FnId::MODULE.index()] = true;
         items.visit_program(program);
+        items.close_views();
         items.signals();
         items.bindings();
         let dynamic = items.walk.imports;
@@ -608,6 +644,26 @@ impl Completion {
     /// primitive call `call` ([`premise`]): its compute function runs at creation only then.
     pub fn premised(&self, call: NodeId) -> bool {
         !self.unpremised.contains(&call)
+    }
+
+    /// Whether the chain that reached `function` through `via` (the function holding the site
+    /// and the site's start) handed it, as its first argument, the props object a render does
+    /// (M14-P2, [`Primitive::Props`]): `function` is one of [`Completion::props`]'s, and either
+    /// an importer renders it (`via` is the module past its end, `executes`' exported entry:
+    /// an exported component under the owner's lifetime premise and ruling P2, the unseen
+    /// parent's props an object, `createComponent` passing `props || {}` in every build; ruling
+    /// E's chains never ask, `Oracle::contextual`), or a tag of this module with no spread
+    /// attribute renders it there (Solid's compiler builds an object literal of its props, and
+    /// `createComponent` passes it on as is, in every build).
+    pub fn props_given(&self, function: FnId, via: Option<(FnId, u32)>) -> bool {
+        let Some(sites) = self.props.get(&function) else {
+            return false;
+        };
+        match via {
+            Some((FnId::MODULE, u32::MAX)) => true,
+            Some(site) => sites.contains(&site),
+            None => false,
+        }
     }
 
     /// Whether F4 vouches for the built-ins `createComponent` relies on to call a component
@@ -810,6 +866,12 @@ impl Oracle<'_> {
             // The caller's context unknown: the primitive may throw there (`Oracle::contextual`).
             Hazard::Call(Callee::Primitive(_)) if self.contextual => true,
             Hazard::Call(Callee::Primitive(Primitive::Completes(completes))) => !completes,
+            // M14-P2: only on a chain that handed the function a render's props; never in a
+            // proof that a called function returns (`via` is `None` there: any argument).
+            Hazard::Call(Callee::Primitive(Primitive::Props(completes))) => {
+                !(*completes
+                    && via.is_some_and(|via| completion.props_given(function, via(function))))
+            }
             Hazard::Call(Callee::Primitive(Primitive::Client(completes))) => {
                 !(*completes && ask.builds == Builds::Client)
             }
@@ -1145,6 +1207,35 @@ struct Items<'w> {
     destructures: Option<(NodeId, SymbolId)>,
     /// What recording the templates keeps ([`Oracle::template`]).
     walk: template::Walk,
+    /// Each function's first parameter, where it is a plain identifier with no default, never
+    /// written: the props a render hands a component (M14-P2, [`Items::view`]).
+    first: FxHashMap<FnId, SymbolId>,
+    /// The walk is in an exported variable declaration, outside the functions it holds.
+    exporting: bool,
+    /// The `const` bindings initialized with a [`Source`] (one identifier, not exported), and
+    /// what they hold ([`Items::view`]).
+    sources: FxHashMap<SymbolId, Source>,
+    /// How many references of each of [`Items::sources`] are arguments of a proven `merge` or
+    /// `omit` that returns a fresh view of it ([`Items::view`]): one whose every reference is,
+    /// nothing else holds, so nothing gives its object a prototype (`Object.setPrototypeOf(D,
+    /// proxy)`, which F4 leaves to a literal's `const`) whose `has` trap `merge`'s `in` runs.
+    closed: FxHashMap<SymbolId, u32>,
+    /// The items a `merge` or `omit` of such `const`s recorded: each function's, by index,
+    /// with the `const`s ([`Items::close_views`] withdraws the claim where one is not closed).
+    views: Vec<(FnId, usize, Vec<SymbolId>)>,
+    /// The starts of the names of component tags with a spread attribute: what such a tag
+    /// hands the component is not an object literal of its props ([`Completion::props`]).
+    spread_tags: FxHashSet<u32>,
+}
+
+/// What a `merge` or `omit` source holds (M14-P2, [`Items::view`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Source {
+    /// A falsy literal: `merge` skips it.
+    Falsy,
+    /// An object or array literal (any properties, getters included, no `__proto__` key: its
+    /// prototype the built-in one), or the props a render hands a component.
+    Object,
 }
 
 /// The globals a read of cannot throw in the browser: not `window` or `document`, which a Web
@@ -1190,7 +1281,9 @@ impl Items<'_> {
         claim: Primitive,
     ) -> Primitive {
         let holds = match claim {
-            Primitive::Completes(holds) | Primitive::Client(holds) => holds,
+            Primitive::Completes(holds) | Primitive::Client(holds) | Primitive::Props(holds) => {
+                holds
+            }
             Primitive::Effect(compute, effect) | Primitive::RenderEffect(compute, effect) => {
                 compute.is_some() || effect.is_some()
             }
@@ -1463,7 +1556,13 @@ impl Items<'_> {
             || matches!(argument(0), Some(Expression::FunctionExpression(function))
                 if !function.generator);
         let context = self.context(call);
+        // M14-P2: `merge` and `omit` of `solid-js`, no primitive of the call graph's.
+        let view = self.view(call);
         let callee = match self.calls.primitive(call.node_id()) {
+            _ if view.is_some() => Callee::Primitive(
+                view.as_ref()
+                    .map_or(Primitive::Completes(false), |(claim, _)| *claim),
+            ),
             None if let Some(claim) = context => Callee::Primitive(claim),
             Some(primitive) => Callee::Primitive(self.premised(
                 call.node_id(),
@@ -1577,6 +1676,13 @@ impl Items<'_> {
             Some(read) => self.push_rooted(call.span, Hazard::Read(read), root),
             None => self.push_rooted(call.span, Hazard::Call(callee), root),
         }
+        if let Some((_, consts)) = view
+            && !consts.is_empty()
+            && let Some(Some(function)) = self.stack.last()
+        {
+            let index = self.record.items[function.index()].len() - 1;
+            self.views.push((*function, index, consts));
+        }
         for argument in &call.arguments {
             if let Some(expression) = argument.as_expression()
                 && literal(expression).is_some()
@@ -1636,6 +1742,174 @@ impl Items<'_> {
         Some(Primitive::Completes(holds))
     }
 
+    /// M14-P2: whether a call of `merge` or `omit` completes normally, and the `const`s its
+    /// sources read ([`Items::views`]); `None` for any other call. The callee is the binding
+    /// of a value import of that name from `solid-js` (not a namespace member, not an alias),
+    /// where the host proves `solid-js` is Solid 2.0.4's ([`Calls::solid_js`]); the call is not
+    /// optional and spreads no argument. Then Solid 2.0.4 (`@solidjs/signals`'
+    /// `store/utils.js`, the client's prod and dev builds alike; `server.js`' `merge` wraps
+    /// function sources in memos first and passes the rest on spread) does, at creation:
+    ///
+    /// - `merge(...sources)`: one source not a function, returned as is; otherwise for each
+    ///   source, a falsy one skipped, an object asked `$PROXY in s` (a `TypeError` on a truthy
+    ///   primitive; a proxy's `has` trap), a function made a memo (refused here: development
+    ///   forbids it in an effect's callback); then `new Proxy(new MergeView(…))` over two
+    ///   truthy sources or more, reading none of them (a getter runs at a read of the view,
+    ///   never here). Each source here is a falsy literal (`null`, `false`, `0`, `""`,
+    ///   `undefined`, `void …`), an object or array literal (any properties, getters too; no
+    ///   `__proto__` key), a `const` holding one of these, or the props parameter;
+    /// - `omit(props, ...keys)`: `typeof props`, then `$PROXY in props` (a `TypeError` on
+    ///   `null`, `undefined` or a primitive), then `new Proxy(new OmitView(…))`; the keys are
+    ///   kept, not read (a key function is called at a read). The first argument here is an
+    ///   object literal, a `const` holding one, or the props parameter; the keys anything
+    ///   (their own steps are judged as ever).
+    ///
+    /// `in` on an object literal (or the array or props it is) walks its prototype chain: the
+    /// built-in `Object.prototype` (or `Array.prototype`) gained no `$PROXY` key, so no record
+    /// is read. A `const`'s object is the literal's only where nothing else holds it
+    /// ([`Items::closed`]: `Object.setPrototypeOf` on it is left to the premise by F4). The
+    /// props parameter is the first parameter of the function holding the call, a plain
+    /// identifier with no default and never written ([`Items::first`]): the claim then holds
+    /// only on a chain that handed it a render's props ([`Primitive::Props`]).
+    ///
+    /// F4: `Array` (`new Array(n)`, `length` written, the server's spread, `omit`'s
+    /// `slice`/`push` of a nested view's keys), `Object.prototype` (the `in` above) and
+    /// `Proxy` ([`VIEWS`]).
+    fn view(&mut self, call: &CallExpression<'_>) -> Option<(Primitive, Vec<SymbolId>)> {
+        let Expression::Identifier(callee) = call.callee.get_inner_expression() else {
+            return None;
+        };
+        let import = self
+            .symbol(callee)
+            .and_then(|symbol| self.imports.get(symbol))?;
+        if import.is_namespace() || &*import.source != SolidPackage::SolidJs.specifier() {
+            return None;
+        }
+        let merge = match import.imported.as_str() {
+            "merge" => true,
+            "omit" => false,
+            _ => return None,
+        };
+        let refused = Some((Primitive::Completes(false), Vec::new()));
+        if !self.calls.solid_js()
+            || call.optional
+            || call.arguments.iter().any(Argument::is_spread)
+            || (!merge && call.arguments.is_empty())
+        {
+            return refused;
+        }
+        let function = self.stack.last().copied().flatten();
+        let first = function.and_then(|function| self.first.get(&function).copied());
+        let mut props = false;
+        let mut consts = Vec::new();
+        let mut truthy = 0;
+        for argument in call
+            .arguments
+            .iter()
+            .take(if merge { usize::MAX } else { 1 })
+        {
+            let Some(expression) = argument.as_expression() else {
+                return refused;
+            };
+            let source = match expression.get_inner_expression() {
+                Expression::Identifier(identifier) => match self.symbol(identifier) {
+                    None if identifier.name == "undefined" => Source::Falsy,
+                    Some(symbol) if Some(symbol) == first => {
+                        props = true;
+                        Source::Object
+                    }
+                    Some(symbol) => match self.sources.get(&symbol) {
+                        Some(&source) => {
+                            consts.push(symbol);
+                            source
+                        }
+                        None => return refused,
+                    },
+                    None => return refused,
+                },
+                expression => match source(expression) {
+                    Some(source) => source,
+                    None => return refused,
+                },
+            };
+            if !merge && source != Source::Object {
+                return refused;
+            }
+            if source == Source::Object {
+                truthy += 1;
+            }
+        }
+        if !self.intact(VIEWS) {
+            return refused;
+        }
+        // A fresh view (every `omit`, a `merge` of two truthy sources or more) holds the
+        // `const`s' objects where no code of the module reads them; one source alone is
+        // returned as is, and whoever holds the result holds the object.
+        if !merge || truthy >= 2 {
+            for &symbol in &consts {
+                *self.closed.entry(symbol).or_default() += 1;
+            }
+        }
+        Some((
+            if props {
+                Primitive::Props(true)
+            } else {
+                Primitive::Completes(true)
+            },
+            consts,
+        ))
+    }
+
+    /// Withdraws [`Items::view`]'s claim where a `const` it read holds an object some other
+    /// reference may reach ([`Items::closed`]): not every reference of it is an argument of a
+    /// fresh view. Once, after the walk.
+    fn close_views(&mut self) {
+        for (function, index, consts) in std::mem::take(&mut self.views) {
+            solid_kernel::work::tick();
+            let open = consts.iter().any(|&symbol| {
+                self.sources.get(&symbol) == Some(&Source::Object)
+                    && self.closed.get(&symbol).copied().unwrap_or(0) as usize
+                        != self.scoping.get_resolved_reference_ids(symbol).len()
+            });
+            if open {
+                self.record.items[function.index()][index].hazard =
+                    Hazard::Call(Callee::Primitive(Primitive::Completes(false)));
+            }
+        }
+        // The functions a `merge`/`omit` of their first parameter may complete in: every site
+        // of theirs a tag's, the tags with no spread attribute (no call site: F1-D).
+        let holders: Vec<FnId> = self
+            .calls
+            .ids()
+            .zip(&self.record.items)
+            .filter(|(_, items)| {
+                items.iter().any(|item| {
+                    solid_kernel::work::tick();
+                    matches!(
+                        item.hazard,
+                        Hazard::Call(Callee::Primitive(Primitive::Props(true)))
+                    )
+                })
+            })
+            .map(|(function, _)| function)
+            .collect();
+        for function in holders {
+            solid_kernel::work::tick();
+            let sites = self.calls.sites(function);
+            if sites
+                .iter()
+                .all(|site| site.kind == SiteKind::Callback(Role::Render))
+            {
+                let given = sites
+                    .iter()
+                    .filter(|site| !self.spread_tags.contains(&site.span.start))
+                    .map(|site| (site.from, site.span.start))
+                    .collect();
+                self.record.props.insert(function, given);
+            }
+        }
+    }
+
     fn element(&mut self, element: &JSXElement<'_>) {
         self.template(element);
         let opening = &element.opening_element;
@@ -1680,6 +1954,13 @@ impl Items<'_> {
                         .outputs
                         .tags
                         .insert(name.span.start, element.span.start);
+                    if opening
+                        .attributes
+                        .iter()
+                        .any(|attribute| matches!(attribute, JSXAttributeItem::SpreadAttribute(_)))
+                    {
+                        self.spread_tags.insert(name.span.start);
+                    }
                     self.read(name);
                 }
                 name => self.always(name.span(), Kind::Jsx),
@@ -2209,7 +2490,9 @@ impl<'a> Visit<'a> for Items<'_> {
             function.generator,
         );
         let outer = self.parameters.take();
+        let exporting = std::mem::take(&mut self.exporting);
         walk::walk_function(self, function, flags);
+        self.exporting = exporting;
         self.parameters = outer;
         self.leave();
     }
@@ -2220,7 +2503,9 @@ impl<'a> Visit<'a> for Items<'_> {
             self.returned(Some(body));
         }
         let outer = self.parameters.take();
+        let exporting = std::mem::take(&mut self.exporting);
         walk::walk_arrow_function_expression(self, arrow);
+        self.exporting = exporting;
         self.parameters = outer;
         self.leave();
     }
@@ -2244,6 +2529,20 @@ impl<'a> Visit<'a> for Items<'_> {
                 }
             }
         }
+        // M14-P2: the first parameter, a plain identifier with no default, never written.
+        if let Some(Some(function)) = self.stack.last()
+            && let Some(first) = parameters.items.first()
+            && first.initializer.is_none()
+            && let BindingPattern::BindingIdentifier(identifier) = &first.pattern
+            && let Some(symbol) = identifier.symbol_id.get()
+            && !self
+                .scoping
+                .get_resolved_reference_ids(symbol)
+                .iter()
+                .any(|&reference| self.scoping.get_reference(reference).is_write())
+        {
+            self.first.insert(*function, symbol);
+        }
         let outer = std::mem::replace(&mut self.parameters, self.scopes.last().copied().flatten());
         walk::walk_formal_parameters(self, parameters);
         self.parameters = outer;
@@ -2257,6 +2556,15 @@ impl<'a> Visit<'a> for Items<'_> {
             self.record.declared.insert(symbol, class.span.end);
         }
         walk::walk_class(self, class);
+    }
+
+    fn visit_export_declaration(&mut self, declaration: &ExportDeclaration<'a>) {
+        let outer = std::mem::replace(
+            &mut self.exporting,
+            matches!(declaration.declaration, Declaration::VariableDeclaration(_)),
+        );
+        walk::walk_export_declaration(self, declaration);
+        self.exporting = outer;
     }
 
     fn visit_program(&mut self, program: &Program<'a>) {
@@ -2320,9 +2628,35 @@ impl<'a> Visit<'a> for Items<'_> {
             && let (BindingPattern::BindingIdentifier(identifier), Some(init)) =
                 (&declarator.id, &declarator.init)
             && let Some(symbol) = identifier.symbol_id.get()
-            && let Some(root) = self.root(init)
         {
-            self.holders.insert(symbol, root);
+            if let Some(root) = self.root(init) {
+                self.holders.insert(symbol, root);
+            }
+            // M14-P2: a `const` holding a `merge`/`omit` source; not exported (an importer
+            // holds its object).
+            let held = match init.get_inner_expression() {
+                Expression::Identifier(read)
+                    if read.name == "undefined" && self.symbol(read).is_none() =>
+                {
+                    Some(Source::Falsy)
+                }
+                // Not an accessor: a view reads a key of its source as `source[key]`, so a
+                // getter's `this` is the object, which then escapes `Items::closed`.
+                Expression::ObjectExpression(object)
+                    if object.properties.iter().any(|property| {
+                        matches!(property, ObjectPropertyKind::MethodProperty(method)
+                            if method.kind != ObjectMethodKind::Method)
+                    }) =>
+                {
+                    None
+                }
+                init => source(init),
+            };
+            if let Some(held) = held
+                && !self.exporting
+            {
+                self.sources.insert(symbol, held);
+            }
         }
         self.declared(declarator);
         walk::walk_variable_declarator(self, declarator);
@@ -2582,6 +2916,41 @@ fn ingested(seed: &Expression<'_>) -> bool {
                 })
         }
         _ => false,
+    }
+}
+
+/// What `expression` (TypeScript's wrappers and parentheses aside) holds as a `merge` or `omit`
+/// source ([`Items::view`]), written in place: a falsy literal (`null`, `false`, `0`, `""`,
+/// `void …`; `undefined` is a read, [`Items::view`]'s), or an object or array literal whose
+/// prototype is the built-in one (no `__proto__` key in any form). `None` otherwise.
+fn source(expression: &Expression<'_>) -> Option<Source> {
+    match expression.get_inner_expression() {
+        Expression::NullLiteral(_) => Some(Source::Falsy),
+        Expression::BooleanLiteral(literal) if !literal.value => Some(Source::Falsy),
+        Expression::NumericLiteral(literal) if literal.value == 0.0 => Some(Source::Falsy),
+        Expression::StringLiteral(literal) if literal.value.is_empty() => Some(Source::Falsy),
+        Expression::UnaryExpression(unary) if unary.operator == UnaryOperator::Void => {
+            Some(Source::Falsy)
+        }
+        Expression::ArrayExpression(_) => Some(Source::Object),
+        Expression::ObjectExpression(object)
+            if object.properties.iter().all(|property| match property {
+                // A `__proto__` key in any form (written plainly, it installs a prototype).
+                ObjectPropertyKind::ObjectProperty(property) => property
+                    .key
+                    .static_name()
+                    .is_none_or(|name| name != "__proto__"),
+                // A getter, setter or method: a function, not run at creation.
+                ObjectPropertyKind::MethodProperty(method) => method
+                    .key
+                    .static_name()
+                    .is_none_or(|name| name != "__proto__"),
+                ObjectPropertyKind::SpreadProperty(_) => true,
+            }) =>
+        {
+            Some(Source::Object)
+        }
+        _ => None,
     }
 }
 
