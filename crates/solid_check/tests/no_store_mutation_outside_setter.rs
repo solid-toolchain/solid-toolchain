@@ -11,7 +11,7 @@ use solid_check::types::{Answer, Ask, TypeScope};
 use solid_kernel::{Severity, SourceType};
 use solid_semantic::AnalysisOptions;
 use solid_semantic::calls::Redirected;
-use solid_semantic::host::{Alias, AskRedirects, Build, Host, Known, RenderConfig};
+use solid_semantic::host::{Alias, AskRedirects, Build, Host, Known, OutputMode, RenderConfig};
 use support::scaling::assert_linear;
 
 const RULE: &str = "solid/no-store-mutation-outside-setter";
@@ -477,6 +477,36 @@ fn exported_functions_ruling_e() {
     silent(&format!(
         "\"use server\";\n{STORE}export function start() {{ setTimeout(() => {{ state.count = 2; }}); }}\n"
     ));
+}
+
+/// Ruling E with fact M6's piece P3a in reach (the host attests the DOM's output): a
+/// props-blind local component's tag completes only outside ruling E's context. Before the
+/// registration, development's `createComponent` creates a root, which throws inside an
+/// effect's callback (`PRIMITIVE_IN_EFFECT_CALLBACK`): silent. After it, the timer is
+/// registered first: reported (the twin showing the rule reports under this host).
+#[test]
+fn exported_functions_ruling_e_component_tags() {
+    let dom = Run {
+        render: RenderConfig {
+            build: Ok(Build::Client),
+            generate: Known::Known(OutputMode::Dom),
+            ..RenderConfig::UNKNOWN
+        },
+        ..Run::default()
+    };
+    let child = "function Child() { return null; }\n";
+    assert_eq!(
+        dom.go(&format!(
+            "{STORE}{child}export function start() {{ setTimeout(() => {{ state.count = 2; }}); return <Child />; }}\n"
+        )),
+        ["state.count"]
+    );
+    assert_eq!(
+        dom.go(&format!(
+            "{STORE}{child}export function start() {{ const view = <Child />; setTimeout(() => {{ state.count = 2; }}); return view; }}\n"
+        )),
+        Vec::<String>::new()
+    );
 }
 
 /// Ruling E's reports as whole modules (each a template the delta gate expands into a fixture):

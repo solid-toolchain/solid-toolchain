@@ -1338,6 +1338,23 @@ impl Items<'_> {
         self.scopes.pop();
     }
 
+    /// Records [`Completion::blind`] of the function just entered from its own `parameters`
+    /// (`arguments` is judged once the walk ends). Not from `visit_formal_parameters`: a type's
+    /// method, call or construct signature in its body has parameters too.
+    fn blind(&mut self, parameters: &FormalParameters<'_>) {
+        if let Some(Some(function)) = self.stack.last() {
+            let scoping = self.scoping;
+            self.record.blind[function.index()] = parameters.rest.is_none()
+                && parameters.items.iter().all(|item| {
+                    item.initializer.is_none()
+                        && matches!(&item.pattern, BindingPattern::BindingIdentifier(identifier)
+                        if identifier.symbol_id.get().is_some_and(|symbol| {
+                            scoping.get_resolved_reference_ids(symbol).is_empty()
+                        }))
+                });
+        }
+    }
+
     fn symbol(&self, identifier: &IdentifierReference<'_>) -> Option<SymbolId> {
         self.scoping
             .get_reference(identifier.reference_id())
@@ -2282,6 +2299,7 @@ impl<'a> Visit<'a> for Items<'_> {
             function.r#async,
             function.generator,
         );
+        self.blind(&function.params);
         let outer = self.parameters.take();
         walk::walk_function(self, function, flags);
         self.parameters = outer;
@@ -2290,6 +2308,7 @@ impl<'a> Visit<'a> for Items<'_> {
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
         self.enter(arrow.node_id(), arrow.scope_id.get(), arrow.r#async, false);
+        self.blind(&arrow.params);
         if let Some(body) = arrow.get_expression() {
             self.returned(Some(body));
         }
@@ -2317,17 +2336,6 @@ impl<'a> Visit<'a> for Items<'_> {
                     self.params.insert(symbol);
                 }
             }
-        }
-        if let Some(Some(function)) = self.stack.last() {
-            let scoping = self.scoping;
-            self.record.blind[function.index()] = parameters.rest.is_none()
-                && parameters.items.iter().all(|item| {
-                    item.initializer.is_none()
-                        && matches!(&item.pattern, BindingPattern::BindingIdentifier(identifier)
-                        if identifier.symbol_id.get().is_some_and(|symbol| {
-                            scoping.get_resolved_reference_ids(symbol).is_empty()
-                        }))
-                });
         }
         let outer = std::mem::replace(&mut self.parameters, self.scopes.last().copied().flatten());
         walk::walk_formal_parameters(self, parameters);

@@ -898,6 +898,16 @@ const P3A_CASES: &[(&str, &str, &str)] = &[
         "a U U",
     ),
     (
+        "a parameter with a default, beside an interface's method signature",
+        "function Boom(p = 1) { interface I { m(q: number): void } return null; }\nexport function App() { return <div><Boom /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "a destructured parameter, beside an object type's method signature",
+        "function Boom({ x }) { interface I { new (q: number): I; (r: number): void } return null; }\nexport function App() { return <div><Boom x={null.x} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
         "reading arguments",
         "function Boom() { return arguments[0].x; }\nexport function App() { return <div><Boom x={null.x} /><Child /></div>; }",
         "a U U",
