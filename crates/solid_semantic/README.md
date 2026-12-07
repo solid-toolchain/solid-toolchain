@@ -184,7 +184,8 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   FunctionProto, ObjectStatics, Dom, Symbol}`). `intact(group)` holds unless the module visibly writes
   or shadows one of the group's globals, writes one of its names as a member on any receiver
   (or a subclass defines it), writes a computed member or calls `Object.assign` and its kin on
-  anything but a fresh literal, holds one of those writers other than as a direct callee
+  anything but a fresh literal (`Object.assign` whose sources are object literals of plain,
+  spelled keys writes those names, A1), holds one of those writers other than as a direct callee
   (`const d = Object.defineProperty`, `.call`, `.bind`), holds `Object`, `Reflect` or a
   built-in prototype as a value, or (timers) names a canceller or writes or holds `Promise`, or
   (the DOM) names an observer or a custom element, or (`Symbol`) writes a member of the global

@@ -1720,7 +1720,23 @@ fn dom_globals_installed() {
             false,
         ),
         // Route 5: every name.
-        ("Object.assign(globalThis, { a: {} });", false),
+        ("Object.assign(globalThis, p);", false),
+        ("Object.assign(globalThis, { ...p });", false),
+        // A1: literal sources are named writes (`globalThis.a = {}` installs nothing).
+        ("Object.assign(globalThis, { a: {} });", true),
+        (
+            "Object.assign(globalThis, { a: {} }, { document: {} });",
+            false,
+        ),
+        ("Object.assign(globalThis, { document: {} });", false),
+        (
+            "const k = 'document'; Object.assign(globalThis, { [k]: {} });",
+            false,
+        ),
+        (
+            "Object.assign(globalThis, { ['docu' + 'ment']: {} });",
+            false,
+        ),
         (
             "Object.defineProperty(globalThis, 'document', { value: {} });",
             false,
@@ -2844,7 +2860,7 @@ fn the_proxy_group() {
                 "class P extends Object { Proxy() {} }",
                 Intact(Builtin::Proxy),
             ),
-            ("Object.assign(g, { Proxy: 0 });", Every),
+            ("Object.assign(g, { Proxy: 0 });", Intact(Builtin::Proxy)),
             ("globalThis.Proxy = 0;", Opaque),
         ],
         find,
@@ -4599,4 +4615,264 @@ fn a_falsy_left_and_a_written_conversion() {
         "const v = w[x && \"a\"];\nconst u = w[0];\nconst n = w[null];\nconst f = w[false];\nconst e = w[\"\"];\nconst m = w[NaN];\nconst d = w[undefined];",
         "const p = Object.fromEntries([[x && \"a\", f]]);",
     ]);
+}
+
+/// A1: `Object.assign(t, L1, …)` whose sources are plain object literals with spelled keys is
+/// the named writes `t.k = v`, each judged as route 3 judges them on any receiver, instead of
+/// route 5's every group. Each refusal row fails if its guard is removed.
+#[test]
+fn object_assign_with_literal_sources() {
+    let all_intact = |source: &str| {
+        let found = find(source);
+        !found.opaque() && Builtin::ALL.iter().all(|&group| found.intact(group))
+    };
+    // Gained: nothing a built-in relies on is written.
+    for source in [
+        "import { R, T } from \"./r\"; export const Tabs = Object.assign(R, { Trigger: T });",
+        "function R() {} function T() {} export const Tabs = Object.assign(R, { Trigger: T });",
+        "export function f(el) { Object.assign(el.style, { top: \"0\", left: \"0\" }); }",
+        "export function f(t, a) { Object.assign(t, { a }, { b: 2 }, {}); }",
+        "export function f(t) { const k = \"a\"; Object.assign(t, { [k]: 1, \"a-b\": 2, 0: 3, [\"c\"]: 4 }); }",
+        "export function f(t) { const T = Object.assign(t, { a: 1 }); return T; }",
+        "export function f(t) { (Object.assign as any)(t, { a: 1 }); }",
+        // A `var` holding a literal: named writes.
+        "var o = {}; Object.assign(o, { a: 1 });",
+        "export function f(el) { Object.assign(el, { href: \"/x\", onload: () => 0 }); }",
+    ] {
+        assert!(
+            all_intact(source) || source.contains("onload"),
+            "all intact expected: {source}"
+        );
+    }
+    let onload =
+        find("export function f(el) { Object.assign(el, { href: \"/x\", onload: () => 0 }); }");
+    assert!(!onload.opaque() && onload.intact(Timer) && !onload.intact(Listener));
+    // A key named like a group's member touches that group alone.
+    let one = |source: &str, group: Builtin| {
+        let found = find(source);
+        !found.opaque()
+            && !found.intact(group)
+            && Builtin::ALL
+                .iter()
+                .filter(|&&other| other != group)
+                .all(|&other| found.intact(other))
+    };
+    for (source, group) in [
+        (
+            "export function f(p) { Object.assign(p, { map: () => 0 }); }",
+            ArrayProto,
+        ),
+        (
+            "export function f(p) { Object.assign(p, { then: 1 }); }",
+            Timer,
+        ),
+        (
+            "export function f(p) { Object.assign(p, { clearTimeout: 1 }); }",
+            Timer,
+        ),
+        (
+            "export function f(p) { Object.assign(p, { onclick: () => 0 }); }",
+            Listener,
+        ),
+        (
+            "export function f(g) { Object.assign(g, { Proxy: 0 }); }",
+            Builtin::Proxy,
+        ),
+        (
+            "export function f(p) { Object.assign(p, { appendChild: 0 }); }",
+            Dom,
+        ),
+        (
+            "var o = {}; Object.assign(o, { map: () => 0 });",
+            ArrayProto,
+        ),
+        // An imported receiver may be a built-in (`export const Root = Array`): its keys are
+        // judged as `Root.from = f` is, by name (`from` is an array member's).
+        (
+            "import Root from \"./root\"; Object.assign(Root, { from: (x) => x });",
+            ArrayProto,
+        ),
+    ] {
+        let touched: Vec<Builtin> = Builtin::ALL
+            .iter()
+            .copied()
+            .filter(|&other| !find(source).intact(other))
+            .collect();
+        assert!(
+            one(source, group),
+            "{group:?} alone expected, {touched:?} found: {source}"
+        );
+    }
+    let stringifier = find("export function f(p) { Object.assign(p, { toString: () => \"\" }); }");
+    assert!(stringifier.conversions_written());
+    // A fresh literal target keeps route 5's own answer (a `then` on it touches nothing).
+    for source in [
+        "const o = {}; Object.assign(o, { then: 1 });",
+        "Object.assign({}, { then: 1 });",
+    ] {
+        assert!(all_intact(source), "all intact expected: {source}");
+    }
+    check(
+        &[
+            // Not literal sources: any key.
+            ("export function f(t, s) { Object.assign(t, s); }", Every),
+            (
+                "export function f(t, o) { Object.assign(t, { ...o }); }",
+                Every,
+            ),
+            (
+                "export function f(t, o) { Object.assign(t, { a: 1 }, o); }",
+                Every,
+            ),
+            (
+                "export function f(t, xs) { Object.assign(t, ...xs); }",
+                Every,
+            ),
+            ("export function f(...xs) { Object.assign(...xs); }", Every),
+            ("export function f(t) { Object.assign(t); }", Every),
+            (
+                "export function f(t, k) { Object.assign(t, { [k]: 1 }); }",
+                Every,
+            ),
+            (
+                "export function f(t) { Object.assign(t, { [\"a\" + \"b\"]: 1 }); }",
+                Every,
+            ),
+            // A getter, a setter or a method: copied as values, but kept to route 5.
+            (
+                "export function f(t) { Object.assign(t, { get a() { return 1; } }); }",
+                Every,
+            ),
+            (
+                "export function f(t) { Object.assign(t, { set a(v) {} }); }",
+                Every,
+            ),
+            (
+                "export function f(t) { Object.assign(t, { a() { return super.x; } }); }",
+                Every,
+            ),
+            // `__proto__` (an own key is set through `Object.prototype`'s setter) and
+            // `prototype` (a function's repointed).
+            (
+                "export function f(t) { Object.assign(t, { [\"__proto__\"]: null }); }",
+                Every,
+            ),
+            (
+                "export function f(t, __proto__) { Object.assign(t, { __proto__ }); }",
+                Every,
+            ),
+            (
+                "export function f(t) { Object.assign(t, { __proto__: null }); }",
+                Every,
+            ),
+            (
+                "function R() {} Object.assign(R, { prototype: [].__proto__ }); R.prototype.x = 1;",
+                Every,
+            ),
+            (
+                "export function f(p) { Object.assign(p, { prototype: 1 }); }",
+                Every,
+            ),
+            // The target: a prototype, `Promise`, `Symbol`, the global object.
+            ("Object.assign(Array.prototype, { x: 1 });", Every),
+            (
+                "export function f(x) { Object.assign(Object.getPrototypeOf(x), { x: 1 }); }",
+                Every,
+            ),
+            (
+                "Object.assign(Promise, { resolve: () => 0 });",
+                Intact(Timer),
+            ),
+            ("Object.assign(Symbol, { x: 1 });", Intact(Builtin::Symbol)),
+            // `Math` written: a key from its result may be any (R2).
+            (
+                "Object.assign(Math, { x: 1 }); export const f = (w, x) => w[Math.floor(x)];",
+                Opaque,
+            ),
+            ("Object.assign(window, { a: 1 });", Opaque),
+            ("Object.assign(globalThis, { a: 1 });", Opaque),
+            ("Object.assign(self, { a: 1 });", Opaque),
+            // A code member (G5), a code write, a navigation, a window-reflecting handler.
+            (
+                "export function f(el, s) { Object.assign(el, { innerHTML: s }); }",
+                Opaque,
+            ),
+            (
+                "export function f(el, s) { Object.assign(el, { a: 1 }, { outerHTML: s }); }",
+                Opaque,
+            ),
+            (
+                "export function f(el, s) { Object.assign(el, { textContent: s }); }",
+                Opaque,
+            ),
+            (
+                "export function f(a, s) { Object.assign(a, { href: s }); }",
+                Opaque,
+            ),
+            (
+                "export function f(d, s) { Object.assign(d, { location: s }); }",
+                Opaque,
+            ),
+            (
+                "export function f(b) { Object.assign(b, { onload: (e) => g(e.currentTarget) }); }",
+                Opaque,
+            ),
+            (
+                "export function f(b) { Object.assign(b, { onload: function () { g(this); } }); }",
+                Opaque,
+            ),
+            (
+                "export function f(b, h) { Object.assign(b, { onload: h }); }",
+                Opaque,
+            ),
+            (
+                "export function f(b) { Object.assign(b, { eval: 1 }); }",
+                Opaque,
+            ),
+            // A timer that runs a string, as `p.setTimeout = 1` is.
+            (
+                "export function f(p) { Object.assign(p, { setTimeout: 1 }); }",
+                Opaque,
+            ),
+            (
+                "export function f(b) { Object.assign(b, { Object: 1 }); }",
+                Every,
+            ),
+            // `Object.assign` not the built-in: `Object` written, before or after, or one of
+            // its statics written on any receiver; held, or called through `call`.
+            (
+                "Object = class {}; export function f(t) { Object.assign(t, { a: 1 }); }",
+                Every,
+            ),
+            (
+                "export function f(t) { Object.assign(t, { a: 1 }); } Object = class {};",
+                Every,
+            ),
+            (
+                "export function f(t, x) { x.assign = g; Object.assign(t, { a: 1 }); }",
+                Every,
+            ),
+            (
+                "export function f(t, x) { delete x.keys; Object.assign(t, { a: 1 }); }",
+                Every,
+            ),
+            (
+                "export function f(t) { Object.assign(t, { create: 1 }); }",
+                Every,
+            ),
+            (
+                "export function f(t) { const as = Object.assign; as(t, { a: 1 }); }",
+                Every,
+            ),
+            (
+                "export function f(t) { Object.assign.call(null, t, { a: 1 }); }",
+                Every,
+            ),
+            (
+                "export function f(t) { window.Object.assign(t, { a: 1 }); }",
+                Every,
+            ),
+        ],
+        find,
+    );
 }
