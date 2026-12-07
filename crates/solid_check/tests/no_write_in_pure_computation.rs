@@ -435,10 +435,10 @@ fn scopes_created_on_one_side() {
         found(
             "import { isServer } from \"@solidjs/web\";\nconst [d, setD] = createSignal(0);\nfunction ServerRow() { setD(1); return <i />; }\nfunction ClientRow() { setD(2); return <b />; }\nfunction serverMemo() { return createMemo(() => { setD(3); return 1; }); }\nfunction clientMemo() { return createMemo(() => { setD(4); return 1; }); }\nfunction DataRow() { setD(5); return <i />; }\nfunction EnvRow() { setD(6); return <i />; }\nif (isServer) serverMemo(); else clientMemo();\nconst root = <div>{isServer ? <ServerRow /> : <ClientRow />}{d() ? <DataRow /> : null}{import.meta.env.SSR ? null : <EnvRow />}</div>;"
         ),
-        // Silent: recall losses from `executes`' entry list (fact F1). `clientMemo()` is a
-        // direct call, not an entry; `<ClientRow />` is a render site in a native element's
-        // expression container, which it defers.
-        Vec::<String>::new()
+        // `clientMemo()` is a direct call the client build runs (F1-D): its memo computes at
+        // creation. Silent: `<ClientRow />` is a render site in a native element's expression
+        // container, which `executes` defers (a recall loss of fact F1).
+        ["setD(4)"]
     );
     // A helper a server-only helper calls, through a chain.
     none(

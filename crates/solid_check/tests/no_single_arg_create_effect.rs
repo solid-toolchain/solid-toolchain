@@ -1193,6 +1193,29 @@ fn the_call_must_run() {
             format!("{}throw 0;\n", app("@S@")),
             app("@S@"),
         ),
+        // S3, the bank's: a local function, never called, then called directly (F1-D).
+        (
+            "uncalled-arrow",
+            app("const __bankNever = () => { @S@ };"),
+            app("const __bankNever = () => { @S@ }; __bankNever();"),
+        ),
+        (
+            "uncalled-function",
+            app("function __bankNever() { @S@ }"),
+            app("function __bankNever() { @S@ } __bankNever();"),
+        ),
+        // S3, the checklist's: a generator's call runs none of its body.
+        (
+            "a generator called",
+            app("function* g() { @S@ }\n  g();"),
+            app("function g() { @S@ }\n  g();"),
+        ),
+        // S8, the bank's: a binding written is no plain binding, so no direct call of it.
+        (
+            "reassigned-before-call",
+            app("let __bankF = () => { @S@ }; __bankF = () => {}; __bankF();"),
+            app("let __bankF = () => { @S@ }; __bankF();"),
+        ),
     ] {
         let dead = dead.replace("@S@", site);
         let live = live.replace("@S@", site);
@@ -1205,32 +1228,16 @@ fn the_call_must_run() {
     }
 
     // (shape, the call never runs, the same carrier with the call running): carriers
-    // `executes` does not follow yet (a direct call of a local function, an array method's
-    // callback, `Function.prototype.call`: none is an entry or a site of F1), so the live
-    // carrier is silent too (a missed report), and the twin is the call as written.
+    // `executes` does not follow yet (an array method's callback, `Function.prototype.call`:
+    // neither is an entry or a site of F1), so the live carrier is silent too (a missed report), and the twin is the call as written.
     for (shape, dead, live) in [
         // S3, the bank's.
-        (
-            "uncalled-arrow",
-            app("const __bankNever = () => { @S@ };"),
-            app("const __bankNever = () => { @S@ }; __bankNever();"),
-        ),
-        (
-            "uncalled-function",
-            app("function __bankNever() { @S@ }"),
-            app("function __bankNever() { @S@ } __bankNever();"),
-        ),
         (
             "empty-foreach",
             app("([] as number[]).forEach(() => { @S@ });"),
             app("[0].forEach(() => { @S@ });"),
         ),
         // S3, the checklist's.
-        (
-            "a generator called",
-            app("function* g() { @S@ }\n  g();"),
-            app("function g() { @S@ }\n  g();"),
-        ),
         (
             "sort of one element",
             app("[1].sort(() => { @S@ });"),
@@ -1258,11 +1265,6 @@ fn the_call_must_run() {
             "const Boom = () => null;\nconst Inner = () => { @S@ return null; };\nexport const App = () => <div><Boom /><Inner /></div>;\n".to_owned(),
         ),
         // S8, the bank's and the checklist's.
-        (
-            "reassigned-before-call",
-            app("let __bankF = () => { @S@ }; __bankF = () => {}; __bankF();"),
-            app("let __bankF = () => { @S@ }; __bankF();"),
-        ),
         (
             "a local component replaced before it renders",
             "let Inner = () => { @S@ return null; };\nInner = () => null;\nexport const App = () => <div><Inner /></div>;\n".to_owned(),
