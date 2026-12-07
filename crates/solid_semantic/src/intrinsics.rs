@@ -142,7 +142,11 @@
 //!   the built-in `Symbol` (`x[Symbol.iterator]`, `Symbol("…")`, `Symbol.for(…)`, where
 //!   [`Builtin::Symbol`] is intact), or a binding only ever holding one (declared alone with an
 //!   initializer, never redeclared, every write `=`, `op=` or `++` given one: a loop's counter,
-//!   `for (let i = 0; i < n; i++) x[i]`). Not told: a parameter (`(k) => o[k]`), a call's
+//!   `for (let i = 0; i < n; i++) x[i]`); or a choice among such keys (R1: `c ? "a" : "b"`,
+//!   `k || "a"`, `k ?? "a"`, `x && "a"`, each operand that may be its value told: `&&`'s left
+//!   is its value only when falsy), which names each candidate, through every route a name
+//!   takes (a call's by its callee's name, `Promise` and `Symbol` on any receiver; W1 takes a
+//!   single name). Not told: a parameter (`(k) => o[k]`), a call's
 //!   result, a `for … in` key, an import, a TypeScript assertion (`k as "a" | "b"`). The same
 //!   key given `Reflect.get` or `Object.getOwnPropertyDescriptor` (`Reflect.get(document,
 //!   "default" + "View")`; a told one reads its name on the receiver); `Reflect`'s `get`,
@@ -1420,7 +1424,8 @@ impl<'a> Scan<'_, 'a> {
             || unchained_member(expression).is_some_and(|member| {
                 match member.static_property_name() {
                     Some(static_name) => static_name.as_str() == Some(name),
-                    None => self.told_name(member).as_deref() == Some(name),
+                    // R1: any name a choice of keys may give (`g[c ? "Promise" : "x"]`).
+                    None => self.told_names(member).iter().any(|told| told == name),
                 }
             })
     }
@@ -1433,11 +1438,44 @@ impl<'a> Scan<'_, 'a> {
         })
     }
 
-    /// What a computed key (a member's, a pattern's) may name (#328): `Some(Some(name))` one
+    /// What a computed key (a member's, a pattern's) may name (#328): `Some(names)` the names
     /// the module spells (a string, a `const` holding one, a concatenation or a template it
-    /// folds to one), `Some(None)` none ([harmless](harmless): a number, a boolean, …), `None`
-    /// any (`k`, `["default", "View"].join("")`, a call's result, a parameter).
-    fn computed_key(&mut self, key: &Expression<'a>) -> Option<Option<String>> {
+    /// folds to one), none ([harmless](harmless): a number, a boolean, …), or, R1, a choice
+    /// among keys so told (`c ? "a" : "b"`, `k || "a"` where `k` is told, `a && "b"`: every
+    /// candidate is named); `None` any (`k`, `["default", "View"].join("")`, a call's result,
+    /// a parameter, `k || "a"` where `k` is not told).
+    fn computed_key(&mut self, key: &Expression<'a>) -> Option<Vec<String>> {
+        let mut names = Vec::new();
+        self.key_names(key, &mut names).then_some(names)
+    }
+
+    /// [`Scan::computed_key`], its names pushed on `names`: whether every value is told.
+    fn key_names(&mut self, key: &Expression<'a>, names: &mut Vec<String>) -> bool {
+        solid_kernel::work::tick();
+        if let Some(name) = self.one_key(key) {
+            names.extend(name);
+            return true;
+        }
+        // R1: a choice among told keys. Each operand that may be the value is told: `?:`'s
+        // branches (its test is no key), `||`'s and `??`'s both sides (the left is the value
+        // when truthy or not nullish), `&&`'s right (its left is the value only when falsy:
+        // `""`, `0`, `NaN`, `null`, … name nothing, as [`harmless`] takes it).
+        match key.get_inner_expression() {
+            Expression::ConditionalExpression(conditional) => {
+                self.key_names(&conditional.consequent, names)
+                    && self.key_names(&conditional.alternate, names)
+            }
+            Expression::LogicalExpression(logical) => {
+                (logical.operator == LogicalOperator::And || self.key_names(&logical.left, names))
+                    && self.key_names(&logical.right, names)
+            }
+            _ => false,
+        }
+    }
+
+    /// One computed key's value as [`Scan::computed_key`] tells it without a choice:
+    /// `Some(Some(name))`, `Some(None)` no name, `None` not told.
+    fn one_key(&mut self, key: &Expression<'a>) -> Option<Option<String>> {
         if let Some(name) = self.spelled_key(key) {
             return Some(name.as_str().map(str::to_owned));
         }
@@ -1481,6 +1519,41 @@ impl<'a> Scan<'_, 'a> {
             return Some(None);
         }
         None
+    }
+
+    /// The names a member may have where its key is a choice (R1, [`Scan::computed_key`]):
+    /// its static or told name, else each string a `?:`, `||`, `??` or `&&` over its key may
+    /// give that the module spells or folds to. A candidate not told makes the read opaque
+    /// ([`Scan::computed_key`]), so the names here need not be complete for one.
+    fn told_names(&self, member: &MemberExpression<'a>) -> Vec<String> {
+        if let Some(name) = self.told_name(member) {
+            return vec![name];
+        }
+        let mut names = Vec::new();
+        if let MemberExpression::ComputedMemberExpression(computed) = member {
+            self.candidate_names(&computed.expression, &mut names);
+        }
+        names
+    }
+
+    /// [`Scan::told_names`]' strings of a key, pushed on `names`.
+    fn candidate_names(&self, key: &Expression<'a>, names: &mut Vec<String>) {
+        solid_kernel::work::tick();
+        if let Some(name) = self.told_key(key) {
+            names.push(name);
+            return;
+        }
+        match key.get_inner_expression() {
+            Expression::ConditionalExpression(conditional) => {
+                self.candidate_names(&conditional.consequent, names);
+                self.candidate_names(&conditional.alternate, names);
+            }
+            Expression::LogicalExpression(logical) => {
+                self.candidate_names(&logical.left, names);
+                self.candidate_names(&logical.right, names);
+            }
+            _ => {}
+        }
     }
 
     /// What a JSX attribute's expression folds to in the markup (`solid_plan`'s `fold`): a
@@ -1963,11 +2036,7 @@ impl<'a> Scan<'_, 'a> {
                     // A fresh literal written by a key the module cannot tell is a patch
                     // (`const o = {}; o[k] = f`, as `{ [k]: f }` is: #333); a key deleted
                     // puts nothing.
-                    match self.patch_key(&computed.expression) {
-                        Some(Some(name)) => self.patch_name(&name),
-                        Some(None) => {}
-                        None => self.patch_any(),
-                    }
+                    self.patch(Some(&computed.expression));
                 }
             }
         }
@@ -2333,14 +2402,7 @@ impl<'a> Scan<'_, 'a> {
     /// A patch's key given as a call's argument (`Reflect.set(o, k, f)` on a fresh `o`): a
     /// spread or a missing one may be any name.
     fn patch_argument(&mut self, key: Option<&Argument<'a>>) {
-        match key
-            .and_then(Argument::as_expression)
-            .map(|key| self.patch_key(key))
-        {
-            Some(Some(Some(name))) => self.patch_name(&name),
-            Some(Some(None)) => {}
-            _ => self.patch_any(),
-        }
+        self.patch(key.and_then(Argument::as_expression));
     }
 
     /// A patch's key the module cannot tell (#333): it may name any of route 4's names.
@@ -2394,6 +2456,172 @@ impl<'a> Scan<'_, 'a> {
         None
     }
 
+    /// A patch's computed key (`None`: none given): each name it may be ([`Scan::patch_key`],
+    /// or R1's choice among such keys: `{ [c ? "a" : "b"]: f }`), or any.
+    fn patch(&mut self, key: Option<&Expression<'a>>) {
+        if !key.is_some_and(|key| self.patch_names(key)) {
+            self.patch_any();
+        }
+    }
+
+    /// [`Scan::patch`]: each name `key` may be is patched; whether every value is told.
+    fn patch_names(&mut self, key: &Expression<'a>) -> bool {
+        solid_kernel::work::tick();
+        match self.patch_key(key) {
+            Some(Some(name)) => {
+                self.patch_name(&name);
+                return true;
+            }
+            Some(None) => return true,
+            None => {}
+        }
+        match key.get_inner_expression() {
+            Expression::ConditionalExpression(conditional) => {
+                self.patch_names(&conditional.consequent)
+                    && self.patch_names(&conditional.alternate)
+            }
+            Expression::LogicalExpression(logical) => {
+                (logical.operator == LogicalOperator::And || self.patch_names(&logical.left))
+                    && self.patch_names(&logical.right)
+            }
+            _ => false,
+        }
+    }
+
+    /// A call's routes by its callee's name `name` ([`Visit::visit_call_expression`]), on
+    /// `receiver` when the callee is a member.
+    fn call_named(
+        &mut self,
+        call: &CallExpression<'a>,
+        receiver: Option<&Expression<'a>>,
+        name: &str,
+    ) {
+        let statics = receiver.is_some_and(|receiver| {
+            self.is_global(receiver, "Object") || self.is_global(receiver, "Reflect")
+        });
+        let reflect = receiver.is_some_and(|receiver| self.is_global(receiver, "Reflect"));
+        let object = receiver.is_some_and(|receiver| self.is_global(receiver, "Object"));
+        match Some(name) {
+            // A member read by reflection (#328): `Reflect.get(document, "default" + "View")`,
+            // `Object.getOwnPropertyDescriptor(w, k)`, by the name its key spells, or any.
+            Some(name @ ("get" | "getOwnPropertyDescriptor"))
+                if reflect || (object && name == "getOwnPropertyDescriptor") =>
+            {
+                let target = call.arguments.first().and_then(Argument::as_expression);
+                match (
+                    target,
+                    call.arguments.get(1).and_then(Argument::as_expression),
+                ) {
+                    (Some(target), Some(key)) if call.arguments.len() <= 3 => {
+                        match self.computed_key(key) {
+                            Some(names) => names
+                                .iter()
+                                .for_each(|name| self.named(call.span, target, name)),
+                            None => self.opaque(),
+                        }
+                    }
+                    _ => self.opaque(),
+                }
+            }
+            // An enumerator (#328): its result holds the receiver's own values
+            // (`Object.values(document)[0]` is `location`), any of them: but a literal's,
+            // whose values the module writes.
+            // An accessor looked up by name (`el.__lookupSetter__(k).call(el, s)`): a getter
+            // reads its name, as `Reflect.get`; a setter writes it: opaque unless it names nothing.
+            Some(name @ ("__lookupGetter__" | "__lookupSetter__")) => {
+                let key = call.arguments.first().and_then(Argument::as_expression);
+                match (receiver, key.and_then(|key| self.computed_key(key))) {
+                    (_, Some(names)) if names.is_empty() => {}
+                    (Some(receiver), Some(names)) if name == "__lookupGetter__" => {
+                        names
+                            .iter()
+                            .for_each(|key| self.named(call.span, receiver, key));
+                    }
+                    _ => self.opaque(),
+                }
+            }
+            Some("values" | "entries" | "getOwnPropertyDescriptors") if object => {
+                if !call
+                    .arguments
+                    .first()
+                    .and_then(Argument::as_expression)
+                    .is_some_and(|target| self.literal(target))
+                {
+                    self.opaque();
+                }
+            }
+            Some(name) if statics && listed(KEY_WRITERS, name) => {
+                if !self.fresh(call.arguments.first().and_then(Argument::as_expression)) {
+                    self.all();
+                } else if name == "set" || name == "defineProperty" {
+                    // A fresh literal given a key: a patch, as `o[k] = f` is (#333).
+                    self.patch_argument(call.arguments.get(1));
+                }
+            }
+            Some("__defineGetter__" | "__defineSetter__") => {
+                if !self.fresh(receiver) {
+                    self.all();
+                } else {
+                    self.patch_argument(call.arguments.first());
+                }
+            }
+            Some(
+                name @ ("setAttribute" | "setAttributeNS" | "createAttribute" | "createAttributeNS"
+                | "toggleAttribute"),
+            ) => {
+                let index = usize::from(name.ends_with("NS"));
+                let spelled = Self::spelled(call, index);
+                // A navigating attribute (`href`, `xlink:href`) given a value the module does not
+                // spell (`createAttribute`'s is set later).
+                let navigates = spelled.is_some_and(|attribute| {
+                    let local = attribute.rsplit(':').next().unwrap_or(attribute);
+                    NAVIGATES
+                        .split_ascii_whitespace()
+                        .any(|navigates| local.eq_ignore_ascii_case(navigates))
+                });
+                if spelled.is_none_or(|attribute| {
+                    starts_on(attribute) || attribute.eq_ignore_ascii_case("srcdoc")
+                }) || (navigates && Self::spelled(call, index + 1).is_none())
+                {
+                    self.opaque();
+                }
+            }
+            Some(name @ ("createElement" | "createElementNS")) => {
+                let index = usize::from(name.ends_with("NS"));
+                match Self::spelled(call, index) {
+                    None => self.opaque(),
+                    Some(tag) if tag.contains('-') || call.arguments.len() > index + 1 => {
+                        self.touch(Builtin::Dom);
+                    }
+                    Some(_) => {}
+                }
+            }
+            Some("setTimeout" | "setInterval") => self.callback(call),
+            // `document.open(url, "_self", "")` is `window.open` (#328): a member `open` given
+            // a URL the module does not tell (`xhr.open("GET", u)` is told: its method).
+            Some("open") if receiver.is_some() => {
+                if let Some(first) = call.arguments.first().and_then(Argument::as_expression) {
+                    let mut budget = FOLD_BUDGET;
+                    self.strict = true;
+                    let known = self.url_known(first, &mut budget);
+                    self.strict = false;
+                    if !known {
+                        self.opaque();
+                    }
+                } else if !call.arguments.is_empty() {
+                    self.opaque();
+                }
+            }
+            Some("assign" | "replace")
+                if receiver.is_some_and(|receiver| self.is_location(receiver))
+                    && Self::spelled(call, 0).is_none() =>
+            {
+                self.opaque();
+            }
+            _ => {}
+        }
+    }
+
     /// A key of a destructuring pattern, spelled or computed: a computed one the module
     /// cannot tell may name anything (`const { [k]: w } = document`, #328).
     fn pattern_key(&mut self, key: &PropertyKey<'a>) {
@@ -2407,8 +2635,7 @@ impl<'a> Scan<'_, 'a> {
             return;
         };
         match self.computed_key(key) {
-            Some(Some(name)) => self.pattern(&name),
-            Some(None) => {}
+            Some(names) => names.iter().for_each(|name| self.pattern(name)),
             None => self.opaque(),
         }
     }
@@ -2568,8 +2795,9 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             // tell may be `constructor` (the `Function` constructor), `defaultView` (the global
             // object), a canceller, on any receiver (`(() => {})[k]`, `document[k][j]`).
             match self.computed_key(&member.expression) {
-                Some(Some(name)) => self.named(member.span, object, &name),
-                Some(None) => {}
+                Some(names) => names
+                    .iter()
+                    .for_each(|name| self.named(member.span, object, name)),
                 None => self.opaque(),
             }
         } else if let Some(name) = self.told_key(&member.expression) {
@@ -2682,15 +2910,16 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         let callee = call.callee.get_inner_expression();
         self.callees.insert(callee.span());
         // A member's name folded too (`g["set" + "Timeout"]("…")` runs its string as
-        // `g.setTimeout("…")` does).
-        let told = callee
-            .as_member_expression()
-            .and_then(|member| self.told_name(member));
-        let name = match callee {
+        // `g.setTimeout("…")` does), and each a choice of keys may give (R1:
+        // `g[c ? "setTimeout" : "x"]("…")`).
+        let names = match callee {
             Expression::Identifier(identifier) if self.symbol(identifier).is_none() => {
-                Some(identifier.name.as_str())
+                vec![identifier.name.to_string()]
             }
-            _ => told.as_deref(),
+            _ => callee
+                .as_member_expression()
+                .map(|member| self.told_names(member))
+                .unwrap_or_default(),
         };
         let receiver = callee.as_member_expression().map(MemberExpression::object);
         // A prototype's own method called on it (`Array.prototype.push(f)`,
@@ -2698,126 +2927,8 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         if receiver.is_some_and(|receiver| self.is_prototype(receiver)) {
             self.all();
         }
-        let statics = receiver.is_some_and(|receiver| {
-            self.is_global(receiver, "Object") || self.is_global(receiver, "Reflect")
-        });
-        let reflect = receiver.is_some_and(|receiver| self.is_global(receiver, "Reflect"));
-        let object = receiver.is_some_and(|receiver| self.is_global(receiver, "Object"));
-        match name {
-            // A member read by reflection (#328): `Reflect.get(document, "default" + "View")`,
-            // `Object.getOwnPropertyDescriptor(w, k)`, by the name its key spells, or any.
-            Some(name @ ("get" | "getOwnPropertyDescriptor"))
-                if reflect || (object && name == "getOwnPropertyDescriptor") =>
-            {
-                let target = call.arguments.first().and_then(Argument::as_expression);
-                match (
-                    target,
-                    call.arguments.get(1).and_then(Argument::as_expression),
-                ) {
-                    (Some(target), Some(key)) if call.arguments.len() <= 3 => {
-                        match self.computed_key(key) {
-                            Some(Some(name)) => self.named(call.span, target, &name),
-                            Some(None) => {}
-                            None => self.opaque(),
-                        }
-                    }
-                    _ => self.opaque(),
-                }
-            }
-            // An enumerator (#328): its result holds the receiver's own values
-            // (`Object.values(document)[0]` is `location`), any of them: but a literal's,
-            // whose values the module writes.
-            // An accessor looked up by name (`el.__lookupSetter__(k).call(el, s)`): a getter
-            // reads its name, as `Reflect.get`; a setter writes it: opaque unless it names nothing.
-            Some(name @ ("__lookupGetter__" | "__lookupSetter__")) => {
-                let key = call.arguments.first().and_then(Argument::as_expression);
-                match (receiver, key.map(|key| self.computed_key(key))) {
-                    (Some(receiver), Some(Some(Some(key)))) if name == "__lookupGetter__" => {
-                        self.named(call.span, receiver, &key);
-                    }
-                    (_, Some(Some(None))) => {}
-                    _ => self.opaque(),
-                }
-            }
-            Some("values" | "entries" | "getOwnPropertyDescriptors") if object => {
-                if !call
-                    .arguments
-                    .first()
-                    .and_then(Argument::as_expression)
-                    .is_some_and(|target| self.literal(target))
-                {
-                    self.opaque();
-                }
-            }
-            Some(name) if statics && listed(KEY_WRITERS, name) => {
-                if !self.fresh(call.arguments.first().and_then(Argument::as_expression)) {
-                    self.all();
-                } else if name == "set" || name == "defineProperty" {
-                    // A fresh literal given a key: a patch, as `o[k] = f` is (#333).
-                    self.patch_argument(call.arguments.get(1));
-                }
-            }
-            Some("__defineGetter__" | "__defineSetter__") => {
-                if !self.fresh(receiver) {
-                    self.all();
-                } else {
-                    self.patch_argument(call.arguments.first());
-                }
-            }
-            Some(
-                name @ ("setAttribute" | "setAttributeNS" | "createAttribute" | "createAttributeNS"
-                | "toggleAttribute"),
-            ) => {
-                let index = usize::from(name.ends_with("NS"));
-                let spelled = Self::spelled(call, index);
-                // A navigating attribute (`href`, `xlink:href`) given a value the module does not
-                // spell (`createAttribute`'s is set later).
-                let navigates = spelled.is_some_and(|attribute| {
-                    let local = attribute.rsplit(':').next().unwrap_or(attribute);
-                    NAVIGATES
-                        .split_ascii_whitespace()
-                        .any(|navigates| local.eq_ignore_ascii_case(navigates))
-                });
-                if spelled.is_none_or(|attribute| {
-                    starts_on(attribute) || attribute.eq_ignore_ascii_case("srcdoc")
-                }) || (navigates && Self::spelled(call, index + 1).is_none())
-                {
-                    self.opaque();
-                }
-            }
-            Some(name @ ("createElement" | "createElementNS")) => {
-                let index = usize::from(name.ends_with("NS"));
-                match Self::spelled(call, index) {
-                    None => self.opaque(),
-                    Some(tag) if tag.contains('-') || call.arguments.len() > index + 1 => {
-                        self.touch(Builtin::Dom);
-                    }
-                    Some(_) => {}
-                }
-            }
-            Some("setTimeout" | "setInterval") => self.callback(call),
-            // `document.open(url, "_self", "")` is `window.open` (#328): a member `open` given
-            // a URL the module does not tell (`xhr.open("GET", u)` is told: its method).
-            Some("open") if receiver.is_some() => {
-                if let Some(first) = call.arguments.first().and_then(Argument::as_expression) {
-                    let mut budget = FOLD_BUDGET;
-                    self.strict = true;
-                    let known = self.url_known(first, &mut budget);
-                    self.strict = false;
-                    if !known {
-                        self.opaque();
-                    }
-                } else if !call.arguments.is_empty() {
-                    self.opaque();
-                }
-            }
-            Some("assign" | "replace")
-                if receiver.is_some_and(|receiver| self.is_location(receiver))
-                    && Self::spelled(call, 0).is_none() =>
-            {
-                self.opaque();
-            }
-            _ => {}
+        for name in &names {
+            self.call_named(call, receiver, name);
         }
         walk::walk_call_expression(self, call);
     }
@@ -3078,11 +3189,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             // `class { static [k] = f }`, #333).
             None => {
                 if let Some(expression) = key.as_expression() {
-                    match self.patch_key(expression) {
-                        Some(Some(name)) => self.patch_name(&name),
-                        Some(None) => {}
-                        None => self.patch_any(),
-                    }
+                    self.patch(Some(expression));
                 }
             }
         }

@@ -3223,3 +3223,101 @@ fn a_global_object_read_is_the_bare_global() {
         find,
     );
 }
+
+/// R1: a computed key that is `?:`, `||`, `??` or `&&` over keys the module tells is each of
+/// them, and each goes through the name routes (a read's, a pattern's, a reflective read's, a
+/// call's by its callee's name, `Promise` and `Symbol` on any receiver). `||`'s and `??`'s left
+/// is the value when truthy or not nullish: it must be told too.
+#[test]
+fn a_choice_of_told_keys() {
+    for source in [
+        "const v = w[c ? \"a\" : \"b\"];",
+        "const v = w[c ? \"a\" : 0]; const u = w[c ? 1 : \"size\"];",
+        "const k = \"count\"; const v = w[c ? k : \"size\"];",
+        "const v = w[c ? \"a\" : d ? \"b\" : 1];",
+        "const v = w[x && \"a\"]; const u = w[\"a\" || \"b\"]; const t = w[\"a\" ?? \"b\"];",
+        "const { [c ? \"a\" : \"b\"]: v } = w;",
+        "let v; ({ [c ? \"a\" : \"b\"]: v } = w);",
+        "Reflect.get(o, c ? \"a\" : \"b\");",
+        "const v = w[(c ? \"a\" : \"b\") as \"a\" | \"b\"];",
+        "w[c ? \"push\" : \"pop\"](x);",
+        // The receiver's question, as `p.a` is: a trap or a getter runs the module's own code.
+        "const p = new Proxy(t, h); const v = p[c ? \"a\" : \"b\"];",
+        // A patch's key so chosen (#333) is each name too.
+        "const o = {}; o[c ? \"a\" : \"b\"] = f; const p = { [c ? \"a\" : 1]: f };",
+    ] {
+        assert!(all_intact(source), "intact expected:\n{source}");
+    }
+    check(
+        &[
+            // `||` and `??` are not inert: their left is the value.
+            ("const v = w[k || \"a\"];", Opaque),
+            ("const v = w[k ?? \"a\"];", Opaque),
+            ("const v = w[c ? \"a\" : k];", Opaque),
+            ("const v = w[c ? k : \"a\"];", Opaque),
+            ("const v = w[(c ? \"a\" : \"b\") + k];", Opaque),
+            ("const { [k || \"a\"]: v } = w;", Opaque),
+            ("Reflect.get(o, k ?? \"a\");", Opaque),
+            // Each candidate is named.
+            ("const v = w[c ? \"a\" : \"constructor\"];", Opaque),
+            ("const v = w[c ? \"defaultView\" : \"a\"];", Opaque),
+            ("const v = w[c ? \"a\" : \"constr\" + \"uctor\"];", Opaque),
+            ("const { [c ? \"a\" : \"constructor\"]: F } = w;", Opaque),
+            (
+                "Reflect.get(document, c ? \"a\" : \"defaultView\");",
+                Opaque,
+            ),
+            ("const v = w[c ? \"a\" : \"clearTimeout\"];", Intact(Timer)),
+            ("const v = x[c ? \"a\" : \"__proto__\"];", Every),
+            ("const v = Array[c ? \"a\" : \"prototype\"];", Every),
+            ("const v = w[c ? \"a\" : \"Object\"];", Every),
+            // A call by each name its callee may have.
+            ("g[c ? \"setTimeout\" : \"x\"](\"code\");", Opaque),
+            ("g[c ? \"x\" : \"setInterval\"](s);", Opaque),
+            ("el[c ? \"setAttribute\" : \"x\"](\"onclick\", s);", Opaque),
+            ("document[c ? \"createElement\" : \"x\"](t);", Opaque),
+            ("d[c ? \"open\" : \"x\"](u);", Opaque),
+            ("Reflect[c ? \"get\" : \"has\"](document, k);", Opaque),
+            ("el.__lookupSetter__(c ? \"innerHTML\" : \"x\");", Opaque),
+            ("el.__lookupGetter__(c ? \"a\" : k);", Opaque),
+            (
+                "const o = {}; o[c ? \"a\" : \"setTimeout\"] = f;",
+                Intact(Timer),
+            ),
+            (
+                "const p = { [c ? \"addEventListener\" : \"a\"]: f };",
+                Intact(Listener),
+            ),
+            ("const p = { [k || \"a\"]: f };", Intact(Timer)),
+            // `Promise` and `Symbol` on any receiver.
+            ("g[c ? \"Promise\" : \"x\"].resolve = f;", Intact(Timer)),
+            ("const P = g[c ? \"x\" : \"Promise\"];", Intact(Timer)),
+            (
+                "g[c ? \"Symbol\" : \"x\"].for = f;",
+                Intact(Builtin::Symbol),
+            ),
+            // User code as a key: its conversion may give any name.
+            (
+                "const v = w[c ? \"a\" : { toString() { return \"constructor\"; } }];",
+                Opaque,
+            ),
+            (
+                "const v = w[c ? \"a\" : { [Symbol.toPrimitive]: () => \"constructor\" }];",
+                Opaque,
+            ),
+            (
+                "const o = { toString: () => \"constructor\" }; const v = w[c ? \"a\" : o];",
+                Opaque,
+            ),
+            (
+                "export function f() { return w[c ? \"a\" : arguments[0]]; }",
+                Opaque,
+            ),
+            // W1 takes a single told name: a choice on the global object reaches it, so
+            // GLOBAL_DENIED (`when` included) is never passed by.
+            ("const v = window[c ? \"when\" : \"x\"];", Opaque),
+            ("const v = window[c ? \"setTimeout\" : \"fetch\"];", Opaque),
+        ],
+        find,
+    );
+}
