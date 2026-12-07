@@ -1,0 +1,8 @@
+{
+  "//": "The fixture projects of the delta gate's project pass (crates/solid_diff/tests/projects.rs). `shared`: where each project receives a copy of _shared/.",
+  "vite-app": { "shared": ["src/shared"] },
+  "vite-app-options": { "shared": ["src/shared"] },
+  "workspace": { "shared": ["packages/app/src/shared"] },
+  "ssr-app": { "shared": ["src/shared"] },
+  "no-vite": { "shared": ["src/shared"] }
+}

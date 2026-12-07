@@ -5,12 +5,13 @@
 # and never fails on a change (exit 0); it fails only when it cannot measure a side.
 #
 #   crates/solid_diff/scripts/delta-gate.sh [--base <rev>] [--head <rev>]
-#       [--only corpus|fixtures|matrix]... [--rule <id>]... [--dir <dir>] [--target-dir <dir>]
-#       [--corpus <dir>] [--debug] [--fresh] [--no-client-host] [--no-client-host-corpus]
+#       [--only corpus|fixtures|matrix|projects]... [--rule <id>]... [--dir <dir>]
+#       [--target-dir <dir>] [--corpus <dir>] [--store <dir>] [--debug] [--fresh]
+#       [--no-client-host] [--no-client-host-corpus]
 #
 # --base   default: `git merge-base HEAD origin/main`.
 # --head   default: HEAD (a commit: commit, or make a WIP commit, first).
-# --only   one set, or several (repeat the flag or a comma list); default all three:
+# --only   one set, or several (repeat the flag or a comma list); default all four:
 #          corpus    the fetched corpus (`node packages/compiler/scripts/corpus.mjs fetch`);
 #          fixtures  the in-repo inputs (Babel fixtures, probes, pass fixtures, conformance/),
 #                    every string literal of both sides' `crates/solid_check/tests` (as TSX, as
@@ -18,7 +19,12 @@
 #                    string constants also expanded) and both sides' `crates/solid_fuzz/fixes`;
 #          matrix    the composition matrix (delta-gate.mjs: 5 leaves x 4 siblings, both operand
 #                    orders, in JSX under 6 operators, in a memo, as an early return, as a
-#                    snapshot, after a folded return with a hoisted setter, beside a dead branch).
+#                    snapshot, after a folded return with a hoisted setter, beside a dead branch);
+#          projects  the fixture projects (`crates/solid_diff/projects`, the head's: both sides
+#                    check the same ones), each installed from the repository's pnpm store and
+#                    checked whole by `solid-check` (tests/projects.rs): the `project` pass, the
+#                    one where a project host reads the Vite config, the workspace and
+#                    `solid-check.json` (M4's attested defaults, `hydratable`, M13, ...).
 # --rule   only rows of this rule (repeat, or a comma list).
 # --dir    the gate's own directory (default `target/delta-gate` of this checkout): its worktree
 #          (`worktree/`, checked out at each side in turn), its inputs, reports and tables.
@@ -29,6 +35,9 @@
 #          directory as one, and keeps the other's stale artifacts.
 # --corpus the fetched corpus (default `$SOLID_SCALING_CORPUS`, else this checkout's
 #          `packages/compiler/corpus/.cache`, else the main worktree's).
+# --store  the pnpm store the projects are installed from (default `$SOLID_DIFF_PROJECTS_STORE`,
+#          else this checkout's `node_modules/.pnpm`, else the main worktree's; `pnpm install
+#          --frozen-lockfile` at the root makes it): without one the projects are left out.
 # --debug  a debug build (faster to build, slower to run); default release.
 # --fresh  build and run both sides even where an earlier run's report exists (and run each
 #          side apart when base and head are the same commit: a check of the gate itself).
@@ -39,14 +48,17 @@
 # --no-client-host-corpus  the client-host pass leaves the corpus out (the fixtures and the
 #          matrix only): for a corpus large enough that checking it twice costs.
 #
-# The output: every changed row, labelled by its pass (`compile`, `client-host`), then a summary
+# The output: every changed row, labelled by its pass (`compile`, `client-host`, `project`), then a summary
 # with one line per rule, set and pass (both sides' reports and fixes, and how many were lost,
 # gained or changed), also in `<dir>/delta-<base>-<head>.summary.{md,tsv,json}`.
 #
 # Each side runs `crates/solid_diff/tests/checks.rs`'s `rules_over_every_input` with
 # `SOLID_DIFF_CHECKS_REPORT` (every diagnostic, its span, message and suggestions' edits) and
 # `SOLID_DIFF_CHECKS_INPUTS` (the materialized inputs). A side whose checks.rs predates the
-# report's format gets this checkout's checks.rs for the run. Cargo honours CARGO_BUILD_JOBS
+# report's format gets this checkout's checks.rs for the run. The projects: `tests/projects.rs`'s
+# `projects_over_fixtures` with `SOLID_DIFF_PROJECTS_REPORT`, `SOLID_DIFF_PROJECTS` (the head's
+# projects) and `SOLID_DIFF_PROJECTS_STORE`; a side without it gets this checkout's projects.rs
+# (and its two dev-dependencies). Cargo honours CARGO_BUILD_JOBS
 # (and the test RAYON_NUM_THREADS) as usual; one side builds at a time.
 set -euo pipefail
 
@@ -54,7 +66,7 @@ main() {
   local here root
   here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
   root=$(git -C "$here" rev-parse --show-toplevel)
-  local base="" head="HEAD" dir="$root/target/delta-gate" target="" corpus="" profile=--release
+  local base="" head="HEAD" dir="$root/target/delta-gate" target="" corpus="" store="" profile=--release
   local sets="" rules=() fresh=0 client=1 client_corpus=1
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -65,6 +77,7 @@ main() {
       --dir) dir=$2; shift 2 ;;
       --target-dir) target=$2; shift 2 ;;
       --corpus) corpus=$2; shift 2 ;;
+      --store) store=$2; shift 2 ;;
       --debug) profile=""; shift ;;
       --fresh) fresh=1; shift ;;
       --no-client-host) client=0; shift ;;
@@ -73,19 +86,23 @@ main() {
       *) echo "delta-gate.sh: unknown argument $1 (--help)" >&2; return 2 ;;
     esac
   done
-  sets=${sets:-corpus,fixtures,matrix}
+  sets=${sets:-corpus,fixtures,matrix,projects}
   local set
   for set in ${sets//,/ }; do
     case "$set" in
-      corpus|fixtures|matrix) ;;
-      *) echo "delta-gate.sh: --only corpus, fixtures or matrix, not $set" >&2; return 2 ;;
+      corpus|fixtures|matrix|projects) ;;
+      *) echo "delta-gate.sh: --only corpus, fixtures, matrix or projects, not $set" >&2; return 2 ;;
     esac
   done
   has() { [[ ",$sets," == *",$1,"* ]]; }
-  # The client-host pass's sets: every set asked, the corpus unless left out.
-  local client_sets=""
+  # The checks test's sets (the projects are a test of their own) and the client-host pass's:
+  # every set asked, the corpus unless left out.
+  local check_sets="" client_sets=""
+  for set in ${sets//,/ }; do
+    if [ "$set" != projects ]; then check_sets="${check_sets:+$check_sets,}$set"; fi
+  done
   if [ "$client" = 1 ]; then
-    for set in ${sets//,/ }; do
+    for set in ${check_sets//,/ }; do
       if [ "$set" != corpus ] || [ "$client_corpus" = 1 ]; then client_sets="${client_sets:+$client_sets,}$set"; fi
     done
     [ -n "$client_sets" ] || client=0
@@ -118,6 +135,27 @@ main() {
     fi
   fi
 
+  if has projects; then
+    if [ -z "$store" ]; then
+      store=${SOLID_DIFF_PROJECTS_STORE:-$root/node_modules/.pnpm}
+      if [ ! -d "$store" ]; then
+        local main_tree
+        main_tree=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
+        store="$main_tree/node_modules/.pnpm"
+      fi
+    fi
+    if [ ! -d "$store" ]; then
+      echo "delta gate: no pnpm store ($store; \`pnpm install --frozen-lockfile\`): the projects are left out" >&2
+      sets=$(echo ",$sets," | sed 's/,projects,/,/; s/^,//; s/,$//')
+    else
+      store=$(cd "$store" && pwd)
+    fi
+  fi
+  if [ -z "$sets" ]; then
+    echo "delta gate: nothing left to compare" >&2
+    return 1
+  fi
+
   echo "delta gate: base ${base_sha:0:12}, head ${head_sha:0:12}, sets $sets, client-host pass ${client_sets:-off}, in $dir" >&2
 
   # The worktree: created once, then checked out at each side in turn.
@@ -137,6 +175,17 @@ main() {
   mkdir -p "$sources/base" "$sources/head"
   git archive "$base_sha" crates/solid_check/tests crates/solid_fuzz/fixes | tar -x -C "$sources/base"
   git archive "$head_sha" crates/solid_check/tests crates/solid_fuzz/fixes | tar -x -C "$sources/head"
+  # The projects, the head's (this checkout's where the head has none): both sides check them.
+  local projects=""
+  if has projects; then
+    projects="$sources/projects"
+    if git cat-file -e "$head_sha:crates/solid_diff/projects/fixtures.json" 2>/dev/null; then
+      mkdir -p "$projects"
+      git archive "$head_sha" crates/solid_diff/projects | tar -x -C "$projects" --strip-components 3
+    else
+      cp -R "$root/crates/solid_diff/projects" "$projects"
+    fi
+  fi
   node "$here/delta-gate.mjs" inputs "$inputs" "$sets" \
     --rule-tests "$sources/head/crates/solid_check/tests" \
     --rule-tests "$sources/base/crates/solid_check/tests" \
@@ -145,8 +194,9 @@ main() {
   local extra=()
   has fixtures && extra+=("$inputs/rule-tests" "$inputs/fuzz-fixes")
   has matrix && extra+=("$inputs/matrix")
-  local discovered=1
+  local discovered=1 checks=1
   if ! has corpus && ! has fixtures; then discovered=0; fi
+  [ -n "$check_sets" ] || checks=0
 
   # What a report depends on besides its commit: the inputs, the reporter, the corpus's
   # checkouts, the profile.
@@ -156,30 +206,73 @@ main() {
     echo "$sets $profile $discovered client:$client:$client_sets"
     (cd "$inputs" && find . -type f | LC_ALL=C sort | xargs shasum)
     shasum < "$reporter"
+    if [ -n "$projects" ]; then
+      shasum < "$root/crates/solid_diff/tests/projects.rs"
+      (cd "$projects" && find . -type f | LC_ALL=C sort | xargs shasum)
+      ls "$store"
+    fi
     if has corpus && [ -n "$corpus" ]; then (cd "$corpus" && ls -d ./*/.corpus-complete 2>/dev/null); fi
   } | shasum | cut -c1-16)
   mkdir -p "$dir/reports"
 
-  local side sha report client_report base_report="" head_report="" base_client="" head_client=""
+  local side sha report client_report project_report
+  local base_report="" head_report="" base_client="" head_client="" base_project="" head_project=""
   for side in base head; do
     if [ "$side" = base ]; then sha=$base_sha; else sha=$head_sha; fi
     report="$dir/reports/$sha-$fingerprint.txt"
     if [ "$fresh" = 1 ]; then report="$dir/reports/$sha-$fingerprint.$side.txt"; fi
     client_report="${report%.txt}.client.txt"
-    if [ "$side" = base ]; then base_report=$report; base_client=$client_report
-    else head_report=$report; head_client=$client_report; fi
-    if [ "$fresh" = 0 ] && [ -e "$report" ] && { [ "$client" = 0 ] || [ -e "$client_report" ]; }; then
+    project_report="${report%.txt}.project.txt"
+    if [ "$side" = base ]; then base_report=$report; base_client=$client_report; base_project=$project_report
+    else head_report=$report; head_client=$client_report; head_project=$project_report; fi
+    if [ "$fresh" = 0 ] && { [ "$checks" = 0 ] || [ -e "$report" ]; } \
+      && { [ "$client" = 0 ] || [ -e "$client_report" ]; } \
+      && { [ -z "$projects" ] || [ -e "$project_report" ]; }; then
       echo "delta gate: $side (${sha:0:12}): the report of an earlier run" >&2
       continue
     fi
     echo "delta gate: $side (${sha:0:12}): building and checking (log: $dir/$side.log)" >&2
     git -C "$worktree" checkout --quiet --force --detach "$sha"
-    local checks="$worktree/crates/solid_diff/tests/checks.rs"
-    if ! grep -q SOLID_DIFF_CHECKS_CLIENT_REPORT "$checks"; then
-      echo "delta gate: $side's checks.rs predates the report's format (the client-host pass, \`(unchecked)\`): this checkout's is run" >&2
-      cp "$reporter" "$checks"
-    fi
+    : > "$dir/$side.log"
     local status=0
+    if [ -n "$projects" ]; then
+      local runner="$worktree/crates/solid_diff/tests/projects.rs"
+      if [ ! -e "$runner" ]; then
+        echo "delta gate: $side has no tests/projects.rs: this checkout's is run (with its dev-dependencies)" >&2
+        cp "$root/crates/solid_diff/tests/projects.rs" "$runner"
+        local manifest="$worktree/crates/solid_diff/Cargo.toml"
+        grep -q '^solid_check_cli' "$manifest" \
+          || sed -i.bak 's/^\[dev-dependencies\]$/[dev-dependencies]\nsolid_check_cli.workspace = true/' "$manifest"
+        grep -q '^serde_json' "$manifest" \
+          || sed -i.bak 's/^\[dev-dependencies\]$/[dev-dependencies]\nserde_json.workspace = true/' "$manifest"
+        rm -f "$manifest.bak"
+      fi
+      local started=$SECONDS
+      (
+        cd "$worktree"
+        export CARGO_TARGET_DIR="$target"
+        export SOLID_DIFF_PROJECTS_REPORT="$project_report.partial"
+        export SOLID_DIFF_PROJECTS="$projects" SOLID_DIFF_PROJECTS_STORE="$store"
+        rm -f "$project_report.partial"
+        cargo test -p solid_diff $profile --test projects -- --exact projects_over_fixtures --include-ignored
+      ) >> "$dir/$side.log" 2>&1 || status=$?
+      git -C "$worktree" checkout --quiet --force --detach "$sha"
+      git -C "$worktree" clean --quiet --force -- crates/solid_diff/tests
+      if [ ! -e "$project_report.partial" ]; then
+        echo "delta gate: the $side (${sha:0:12}) wrote no project report (exit $status): see $dir/$side.log" >&2
+        tail -n 20 "$dir/$side.log" >&2
+        return 1
+      fi
+      mv "$project_report.partial" "$project_report"
+      echo "delta gate: $side (${sha:0:12}): the projects in $((SECONDS - started)) s" >&2
+    fi
+    [ "$checks" = 1 ] || continue
+    local checks_rs="$worktree/crates/solid_diff/tests/checks.rs"
+    if ! grep -q SOLID_DIFF_CHECKS_CLIENT_REPORT "$checks_rs"; then
+      echo "delta gate: $side's checks.rs predates the report's format (the client-host pass, \`(unchecked)\`): this checkout's is run" >&2
+      cp "$reporter" "$checks_rs"
+    fi
+    status=0
     (
       cd "$worktree"
       export CARGO_TARGET_DIR="$target"
@@ -196,7 +289,7 @@ main() {
       rm -f "$report.partial" "$client_report.partial"
       # The test's own verdict (the golden, the fixes) is not the gate's: a report is enough.
       cargo test -p solid_diff $profile --test checks -- --exact rules_over_every_input
-    ) > "$dir/$side.log" 2>&1 || status=$?
+    ) >> "$dir/$side.log" 2>&1 || status=$?
     git -C "$worktree" checkout --quiet --force --detach "$sha"
     if [ ! -e "$report.partial" ] || { [ "$client" = 1 ] && [ ! -e "$client_report.partial" ]; }; then
       echo "delta gate: the $side (${sha:0:12}) wrote no report (exit $status): see $dir/$side.log" >&2
@@ -218,6 +311,10 @@ main() {
   if [ "$client" = 1 ]; then
     passes+=(--client-base "$base_client" --client-head "$head_client" --client-sets "$client_sets")
   fi
+  if [ -n "$projects" ]; then
+    passes+=(--project-base "$base_project" --project-head "$head_project")
+  fi
+  if [ "$checks" = 0 ]; then base_report=-; head_report=-; fi
   node "$here/delta-gate.mjs" diff \
     "$base_report" "$head_report" "$out" \
     --sets "$sets" ${filters[@]+"${filters[@]}"} ${passes[@]+"${passes[@]}"}

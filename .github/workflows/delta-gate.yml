@@ -2,7 +2,8 @@ name: delta gate (report)
 
 # The delta gate (crates/solid_diff/README.md, "The delta gate"): every diagnostic and every
 # suggestion that changes between a base and a head, over the fetched corpus, the in-repo inputs,
-# the rules' test sources, the fuzz fix reproductions and the composition matrix. The table is in
+# the rules' test sources, the fuzz fix reproductions, the composition matrix and the fixture
+# projects (crates/solid_diff/projects, installed and checked whole by solid-check). The table is in
 # the job's summary and every row, untruncated, in the `delta-gate` artifact (TSV). Manual only,
 # and it never fails on a change: it reports, it does not gate.
 #
@@ -17,7 +18,7 @@ on:
         type: string
         default: ""
       only:
-        description: "a comma list of corpus, fixtures, matrix (default: all three)"
+        description: "a comma list of corpus, fixtures, matrix, projects (default: all four)"
         type: string
         default: ""
       rule:
@@ -52,9 +53,14 @@ jobs:
           fetch-depth: 0
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
+      - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
+          cache: pnpm
+      # The fixture projects' packages (`@solidjs/vite-plugin` 3.0.x, Solid 2.0.4, Vite) are
+      # linked from this install's store: the project host reads the installed plugin's version.
+      - run: pnpm install --frozen-lockfile
       - uses: actions/cache@v6
         with:
           path: packages/compiler/corpus/.cache

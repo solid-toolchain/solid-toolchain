@@ -4,6 +4,7 @@
 //   node delta-gate.mjs inputs <out> <sets> [--rule-tests <dir>]... [--fixes <dir>]...
 //   node delta-gate.mjs diff <base report> <head report> <out prefix> [--rule <id>]... [--sets <sets>]
 //       [--client-base <report> --client-head <report> [--client-sets <sets>]]
+//       [--project-base <report> --project-head <report>]
 //
 // `inputs` writes the inputs both sides are checked on, once, so the two read the same files:
 // `rule-tests/` (every string literal of the rules' tests that may be a module, from each
@@ -14,7 +15,10 @@
 //
 // `diff` reads two `SOLID_DIFF_CHECKS_REPORT` files (crates/solid_diff/tests/checks.rs), and with
 // `--client-base`/`--client-head` two `SOLID_DIFF_CHECKS_CLIENT_REPORT` files (the client-host
-// pass, over `--client-sets`), and prints one row per change, labelled by its pass: lost report,
+// pass, over `--client-sets`), with `--project-base`/`--project-head` two
+// `SOLID_DIFF_PROJECTS_REPORT` files (tests/projects.rs: the `project` pass over the fixture
+// projects, set `projects`; `-` for both compile reports when only the projects ran), and prints
+// one row per change, labelled by its pass: lost report,
 // gained report, changed message, changed span, lost fix, gained fix, changed fix (a fix of the
 // same message whose edits differ). It writes `<out prefix>.md` (the table) and
 // `<out prefix>.tsv` (the same rows, untruncated), then the per-rule summary (one line per
@@ -457,12 +461,14 @@ const fixText = fix => `${fix.message} [${fix.edits.join("; ")}]`;
 function setOf(file) {
   if (file.startsWith(CORPUS_PREFIX)) return "corpus";
   if (file.startsWith("matrix/")) return "matrix";
+  if (file.startsWith("projects/")) return "projects";
   return "fixtures";
 }
 
 // The passes, in their order: `compile` (the compile API's `check`, no project host) and
-// `client-host` (a client-build project host: checks.rs's `client_host_diagnostics`).
-const PASSES = ["compile", "client-host"];
+// `client-host` (a client-build project host: checks.rs's `client_host_diagnostics`), and
+// `project` (`solid-check` over the installed fixture projects: tests/projects.rs).
+const PASSES = ["compile", "client-host", "project"];
 
 // The changes between two reports' entries (already filtered), as rows: `pass` labels them.
 // Entries are matched by file, position (the start's line and column) and rule; within one key,
@@ -633,13 +639,19 @@ function diff(args) {
   const options = flags(rest);
   const rules = new Set(options.rule ?? []);
   const sets = new Set((options.sets?.[0] ?? "corpus,fixtures,matrix").split(","));
-  // The client-host pass's sets (default: every set of the run).
-  const clientSets = new Set((options["client-sets"]?.[0] ?? [...sets].join(",")).split(","));
+  // The checks test's sets: every set but the projects.
+  const checkSets = new Set([...sets].filter(set => set !== "projects"));
+  // The client-host pass's sets (default: every set of the checks test).
+  const clientSets = new Set((options["client-sets"]?.[0] ?? [...checkSets].join(",")).split(","));
   const keep = (entry, within) => (rules.size === 0 || rules.has(entry.rule)) && within.has(setOf(entry.file));
   const sides = [];
-  const reports = [["compile", baseFile, headFile, sets]];
+  const reports = [];
+  if (baseFile !== "-" && headFile !== "-") reports.push(["compile", baseFile, headFile, checkSets]);
   if (options["client-base"] && options["client-head"]) {
     reports.push(["client-host", options["client-base"][0], options["client-head"][0], clientSets]);
+  }
+  if (options["project-base"] && options["project-head"]) {
+    reports.push(["project", options["project-base"][0], options["project-head"][0], new Set(["projects"])]);
   }
   const rows = [];
   for (const [pass, baseReport, headReport, within] of reports) {

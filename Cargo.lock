@@ -2147,6 +2147,8 @@ dependencies = [
  "oxc_span 0.161.0",
  "oxc_syntax 0.161.0",
  "rustc-hash",
+ "serde_json",
+ "solid_check_cli",
  "solid_compile",
  "solid_kernel",
  "solid_plan",
