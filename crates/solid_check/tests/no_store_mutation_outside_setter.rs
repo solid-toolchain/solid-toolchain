@@ -865,10 +865,14 @@ fn timer_replacement_declines_the_whole_rule() {
         "[w.setTimeout] = [(fn) => fn()];",
         "w[\"setTimeout\"] = (fn) => fn();",
         "w[`setTimeout`] = (fn) => fn();",
-        // A key computed, on anything but a store's proxy.
+        // A key computed the module cannot tell, on any receiver (F4, #328).
         "w[k] = (fn) => fn();",
         "const f = w[k];",
         "const { [k]: f } = w;",
+        // A store's too: F4 makes the module opaque (#328: `state[k]` may be `constructor`,
+        // `Object`, whose statics the module may then call through any name), and F1 proves
+        // nothing in an opaque module.
+        "const read = (key) => state[key];",
         // `Object.assign`, `defineProperty`, `defineProperties`, `Reflect.set`, with a timer's
         // key or any other.
         "Object.assign(w, { setTimeout: (fn) => fn() });",
@@ -916,10 +920,10 @@ fn timer_replacement_declines_the_whole_rule() {
             silent(&format!("{STORE}{live}\n{decline}\n"));
         }
     }
-    // A store's own computed key, a numeric key, a parameter or local named like a route: no
+    // A store's spelled computed key, a numeric key, a parameter or local named like a route: no
     // decline (after the registration: a member read is not in `completes`' list).
     for kept in [
-        "const k = \"count\";\nconst read = (key) => state[key];",
+        "const k = \"count\";\nconst read = () => state[k];",
         "const first = [1][0];",
         "function walk(parent, top) { return parent && top; }",
         "const node = { parent: null };",
