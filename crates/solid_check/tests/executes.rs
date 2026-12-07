@@ -2734,3 +2734,105 @@ fn mount_reads_what_an_exported_component_returns() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// M14 K-For: a `<For>` in a consumed value creates its rows ([`Mounted`]'s answers); its tag
+/// completes in every build (the shared answer after it).
+const FORS: &[(&str, &str, &[&str])] = &[
+    (
+        "a For returned runs its rows",
+        "export function App() { return <For each={[1, 2]}>{(item, index) => { void \"@a\"; return null; }}</For>; }",
+        &["a UU PP m"],
+    ),
+    (
+        "keyed literals, a function callback, in a fragment",
+        "export function App() { return <><p /><For each={['x']} keyed={false}>{function (item) { void \"@a\"; return null; }}</For></>; }\nexport function B() { return <For each={[null]} keyed>{(item) => { void \"@b\"; return null; }}</For>; }",
+        &["a UU PP m", "b UU PP m"],
+    ),
+    (
+        "a row's value is read: a For, a thunk it returns",
+        "export function App() { return <For each={[1]}>{(i) => <For each={[2]}>{(j) => () => { void \"@a\"; return 1; }}</For>}</For>; }",
+        &["a UU PP m"],
+    ),
+    (
+        "the For tag completes in every build (no premise)",
+        "export function App() { const v = <For each={[1]}>{() => { throw 1; }}</For>; void \"@a\"; return <p />; }",
+        &["a PP PP -"],
+    ),
+    (
+        "a fallback: never read (the list is not empty), the tag completes",
+        "export function App() { const v = <For each={[1]} fallback={<b />}>{() => null}</For>; void \"@a\"; return <p />; }",
+        &["a PP PP -"],
+    ),
+    (
+        "twin: a fallback that throws, a step of the tag's",
+        "const t = () => { throw 1; };\nexport function App() { const v = <For each={[1]} fallback={t()}>{() => null}</For>; void \"@a\"; return <p />; }",
+        &["a UU UU -"],
+    ),
+    (
+        "twin: a For built and dropped",
+        "export function App() { const v = <For each={[1]}>{(i) => { void \"@a\"; return null; }}</For>; return <p />; }",
+        &["a UU UU -"],
+    ),
+    (
+        "twin: an empty each",
+        "export function App() { return <For each={[]}>{(i) => { void \"@a\"; return null; }}</For>; }",
+        &["a UU UU -"],
+    ),
+    (
+        "an each of any elements, judged at the tag; twins: a binding, a spread",
+        "const list = [1];\nconst one = 1;\nexport function A() { return <For each={list}>{(i) => { void \"@a\"; return null; }}</For>; }\nexport function B() { return <For each={[one]}>{(i) => { void \"@b\"; return null; }}</For>; }\nexport function C() { return <For each={[...[1]]}>{(i) => { void \"@c\"; return null; }}</For>; }\nexport function D() { return <For each={[, 1]}>{(i) => { void \"@d\"; return null; }}</For>; }",
+        &["a UU UU -", "b UU PP m", "c UU UU -", "d UU PP m"],
+    ),
+    (
+        "twin: an each element in its dead zone, one that throws",
+        "const t = () => { throw 1; };\nexport function App() { return [<For each={[late]}>{(i) => { void \"@a\"; return null; }}</For>, <For each={[t()]}>{(i) => { void \"@b\"; return null; }}</For>]; }\nconst late = 1;",
+        &["a UU UU -", "b UU UU -"],
+    ),
+    (
+        "twin: keyed a function, a spread, two each",
+        "const k = (x) => x;\nconst p = {};\nexport function App() { return [<For each={[1]} keyed={k}>{(i) => { void \"@a\"; return null; }}</For>, <For each={[1]} {...p}>{(i) => { void \"@b\"; return null; }}</For>, <For each={[1]} each={[]}>{(i) => { void \"@c\"; return null; }}</For>]; }",
+        &["a UU UU -", "b UU UU -", "c UU UU -"],
+    ),
+    (
+        "a pattern or a default in the callback's parameters: its own steps; an async callback",
+        "export function A() { return <For each={[1]}>{({ a }) => { void \"@a\"; return null; }}</For>; }\nexport function B() { return <For each={[1]}>{(i = 1) => { void \"@b\"; return null; }}</For>; }\nexport function C() { return <For each={[1]}>{async (i) => { void \"@c\"; return null; }}</For>; }",
+        &["a UU UU m", "b UU PP m", "c UU UU -"],
+    ),
+    (
+        "twin: a callback held by a binding, two children",
+        "const row = (i) => { void \"@a\"; return null; };\nexport function App() { return [<For each={[1]}>{row}</For>, <For each={[1]}>{(i) => { void \"@b\"; return null; }}{null}</For>]; }",
+        &["a UU UU -", "b UU UU -"],
+    ),
+    (
+        "twin: inside a native element (M6's), in a local component's return",
+        "function Inner() { return <For each={[1]}>{(i) => { void \"@b\"; return null; }}</For>; }\nexport function App() { return [<div><For each={[1]}>{(i) => { void \"@a\"; return null; }}</For></div>, <Inner />]; }",
+        &["b UU UU -", "a UU UU -"],
+    ),
+    (
+        "a row that may throw ends the read; one that completes does not",
+        "export function App() { return [<For each={[1]}>{(i) => { i.x; return 1; }}</For>, () => { void \"@a\"; return 1; }]; }\nexport function B() { return [<For each={[1]}>{(i) => 1}</For>, () => { void \"@b\"; return 1; }]; }",
+        &["a UU UU -", "b UU PP m"],
+    ),
+    (
+        "twin: a shadowed For",
+        "export function App() { const For = (props) => null; return <For each={[1]}>{(i) => { void \"@a\"; return null; }}</For>; }",
+        &["a UU UU -"],
+    ),
+    (
+        "ruling Mount's F2 twin: the write a row runs, F2's shared answer unchanged",
+        "export function C() { const [o, setO] = createSignal(false); if (o()) return <p />; return <For each={[1]}>{() => { void \"@a\"; setO(true); return null; }}</For>; }\nexport function D() { const [o, setO] = createSignal(false); return <For each={[1]}>{() => { void \"@b\"; setO(true); return null; }}</For>; }",
+        &["a UU UU -", "b UU PP m"],
+    ),
+];
+
+#[test]
+fn for_rows_run_where_their_value_is_read() {
+    let mut failures = Vec::new();
+    for (name, body, expected) in FORS {
+        let found = mounted(body);
+        if found != *expected {
+            failures.push(format!("{name}: {found:?}, expected {expected:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
