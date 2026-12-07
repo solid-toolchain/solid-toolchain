@@ -568,6 +568,10 @@ every one tested reported and not reported, every fix applied and re-checked):
   or handed on, so a caller it does not see may pass a getter; rendered alone, the per-prop
   constancy decides and what it cannot prove constant is no grant). A signal's read there is
   not evidence: nothing local proves it changes after the component read it.
+  A test every leaf of which is invariant or a read of a plain signal no write of which can change it (fact M1, `CheckCx::unchanging`: every use of its setter may not run, is dead in both builds, `CheckCx::dead`, a branch the constants never take, after a certain throw, a literal `<Show when={false}>`'s children, a slot a local component never reads, an empty array's callback, or writes the value held, the initial literal, `set(s())`, `set((p) => p)`; a setter passed on, exported or aliased is a premise: whoever receives it may write another value) is no change,
+  as one only a setterless signal reads. A write before the read in the same run is no
+  exception (`if ((setS(1), s())) return …`, #240): Solid 2.0.4 stages it, the read returns the
+  committed value, and the flush then changes it.
   A derived accessor's call in an `if`'s test (`const on = () => open(); if (on()) return …`,
   fact C7's `Slots::derived`) is evidence only through fact F2 (`CheckCx::flips_choice`): the
   plain signal it reads is created by the exported component with a literal (a component
@@ -820,7 +824,8 @@ every one tested reported and not reported, every fix applied and re-checked):
   not a compile for the server), the evaluation fact (FACTS2 E, `CheckCx::reruns`:
   `Reruns::Yes`, a proven signal, memo or store read of a source `Calls::changes` shows can
   change; `untrack`, closed data, props, unproven calls, a memo over constants and a signal
-  nothing writes are not; or a derived accessor's call, `const on = () => open()`, fact C7's
+  nothing writes are not, nor a class every leaf of which is invariant or a read of a plain
+  signal no write of which can change it, fact M1's `CheckCx::unchanging`; or a derived accessor's call, `const on = () => open()`, fact C7's
   `Slots::derived`, whose plain signal fact F2 proves flips after the component's run read it,
   `CheckCx::flips`: a lone pointer listener of its calm returned template or a timer it
   registers, nothing in the module able to stop the write; a component creating at most 16
@@ -899,9 +904,8 @@ every one tested reported and not reported, every fix applied and re-checked):
   unbound, a Solid namespace, the memo's binding escaped or not plain). And main's walk of the
   code before the `await` (nested functions included, at most 256 nodes, no code of the
   module's run, the accessor never named): every report is one `main` makes. Known false
-  reports (pre-existing on `main`, #246): a helper that throws after the computation, the writer
-  never mounted or under `<Show when={false}>`, the memo never read, the writer `disabled`, a
-  `ref` that stops the click, a read that does not change the value.
+  reports (pre-existing on `main`, #246): the writer never mounted, the memo never read, the
+  writer `disabled`, a `ref` that stops the click, a read that does not change the value.
   Solid 2.0.4 tracks an async function's reads only until it awaits. No fix.
   A third kind: a member of a rendered component's props object (the parameter, `merge`/`omit`
   of it, an alias) assigned or updated, the object itself the target's object (not a member of a
@@ -915,6 +919,9 @@ every one tested reported and not reported, every fix applied and re-checked):
   does (`Snapshot::folded`), in a component the module does not render alone
   (`CheckCx::renders_alone`). Where only memos are read, the first one decides whether the
   snapshot waits on a change (`Snapshot::waits_on_a_change`), or that grant does.
+  A snapshot every leaf of which is invariant or a read of a plain signal no write of which can change it (fact M1, `CheckCx::unchanging`: every use of its setter may not run, is dead in both builds, `CheckCx::dead`, a branch the constants never take, after a certain throw, a literal `<Show when={false}>`'s children, a slot a local component never reads, an empty array's callback, or writes the value held, the initial literal, `set(s())`, `set((p) => p)`; a setter passed on, exported or aliased is a premise: whoever receives it may write another value) reads no
+  change; nor does a read after an `await` of such a signal (#246: its only writer under
+  `<Show when={false}>`, or after a call of a helper that always throws).
   A product that is `+0` whatever its sources hold reads no change (`Calls::range`: one factor
   only ever `0`, the other only ever a finite literal at least `+0`; `0 * b()`, `n() * m()`
   with `m` always `0`, #207); one that may be `NaN` or `-0` (`Infinity`, a negative or unknown

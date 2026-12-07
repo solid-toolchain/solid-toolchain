@@ -107,7 +107,17 @@ what guarantees a check is read-only.
   no `Never` elsewhere).
   Apart from `CheckCx::reach`, whose answers stay; nothing until asked, then two more walks.
   `solid_equiv`'s `dead` holds each shape and a twin that runs to Solid 2.0.4 in every build.
-  No rule reads it yet.
+  Read by fact M1 (`CheckCx::changes`) and by the rules that adopt ruling M.
+- `CheckCx::changes(symbol)` and `CheckCx::unchanging(getter)` (`src/cx/changes.rs`, fact M1,
+  effective change): `Calls::changes` narrowed to `NotShown(Unshown::Ineffective)` for a plain
+  signal no use of whose setter can change it (`Calls::ineffective`: a use that may not run,
+  dead in both builds by `CheckCx::dead`, or writing the value held: the initial literal,
+  `set(s())`, an identity updater); a setter passed on, exported or aliased stays a change (the
+  premise). Silent tier: read only where the source is the subject (`Slots::never` through
+  `Unchanging::holds_by`, `reactivity`'s after-await read); the evaluation fact, the memos and
+  `Settled` keep `Calls::changes` (a first-witness summary would hide another read, #166). A
+  store setter's call dead in both builds writes no path (`Stores::find`). `solid_equiv`'s
+  `signal_writes` (`m1-*`) holds each shape and its twin against Solid 2.0.4.
 - `CheckCx::effects()` (`cx/effects.rs`, research C5): the effects oracle
   (`solid_semantic::effects`). Of a function body, a range of statements or an expression, in
   one build or every build: `Effect::Pure` (runs no user code and completes normally) or

@@ -64,12 +64,14 @@
 //!   plain binding, or whose binding escapes ([`CheckCx::escaped`]), may be refreshed
 //!   elsewhere.
 //!
-//! Known false reports (pre-existing on `main`, #246): nothing goes stale, though the read is
-//! reported, when a module helper that throws is called after the computation's statement, the
-//! writer's element is created but never mounted or sits under `<Show when={false}>`, the memo
-//! is never read, the writer is `disabled`, a `ref`'s listener stops the click, or the read
-//! does not change the value (`l() ? "x" : "x"`). Each needs a fact the module lacks: that the
-//! code runs (Executes), that the write is delivered and changes the value (C13).
+//! Silent where no write of the signal can change it (fact M1, `CheckCx::changes`: every use of
+//! the setter dead in both builds, as a writer after a call of a helper that always throws, or
+//! under `<Show when={false}>`, #246 shapes 1 and 3). Known false reports (pre-existing on
+//! `main`, #246): nothing goes stale, though the read is reported, when the writer's element
+//! is created but never mounted, the memo is never read, the writer is `disabled`, a `ref`'s
+//! listener stops the click, or the read does not change the value (`l() ? "x" : "x"`). Each
+//! needs a fact the module lacks: that the write's event is delivered (M2), that the
+//! computation runs, that the read changes what it computes.
 //!
 //! The message states only what is always true: this read, after an `await`, does not make
 //! the computation run again. No fix: moving a read before the `await` changes when it, and
@@ -422,7 +424,7 @@ fn changes_by_handler(cx: &CheckCx<'_, '_>, body: &mut Body<'_, '_>, getter: Sym
     };
     let calls = cx.calls();
     if calls.tracked(getter) != Some(Tracked::Accessor)
-        || !matches!(calls.changes(getter), Changes::Shown(_))
+        || !matches!(cx.changes(getter), Changes::Shown(_))
         || cx.escaped(getter)
         || !calls.uses(getter).iter().all(|(_, used)| {
             solid_kernel::work::tick();

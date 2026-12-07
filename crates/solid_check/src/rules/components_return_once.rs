@@ -1194,7 +1194,7 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
         let cx = self.cx;
         cx.slots(test)
             .never
-            .is_some_and(|never| never.holds(cx.calls()))
+            .is_some_and(|never| never.holds_by(|getter| cx.unchanging(getter)))
     }
 
     /// Whether the value of the memo `symbol` changes (`Timing::changes`: its function re-runs

@@ -470,7 +470,10 @@ fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Vec<Group> {
     // Proven last of the snapshot's own premises, where it would be reported: the proof's
     // first question runs a pass over the module (`Unchanging::holds`, #207).
     let narrowed = |snapshot: &Snapshot| {
-        snapshot.member.is_none() && snapshot.never.is_some_and(|never| never.holds(cx.calls()))
+        snapshot.member.is_none()
+            && snapshot
+                .never
+                .is_some_and(|never| never.holds_by(|getter| cx.unchanging(getter)))
     };
     for (symbol, span, shorthand, scope, top, reference) in uses {
         let snapshot = captures.snapshot(symbol).expect("wanted");

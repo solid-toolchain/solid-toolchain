@@ -1466,6 +1466,10 @@ pub enum Unshown {
     /// whenever it runs, an accessor or a memo that changes: given by name, `async`, a
     /// generator, reading a store's member, a prop, another module's accessor, nothing.
     Unread,
+    /// A plain signal's setter is used ([`Changes::Shown`] by [`Calls::changes`]), but no use
+    /// can change it (fact M1, [`Calls::ineffective`]): a host's narrowing (`solid_check`'s
+    /// `CheckCx::changes`), never [`Calls::changes`]' own answer.
+    Ineffective,
 }
 
 /// Why [`Changes::Never`].
@@ -1653,6 +1657,8 @@ pub struct Calls {
     /// The plain signals proven never to change while the facts are built
     /// ([`Never::Setterless`]).
     setterless: FxHashSet<SymbolId>,
+    /// By function: whether it may run ([`may_run`]), found when first asked.
+    live: std::sync::OnceLock<Vec<bool>>,
     /// The accessors of the plain signals [`Calls::never`] may answer [`Never::Inert`] for (a
     /// proven `createSignal` given a value, with a setter that has a use).
     plain_signals: FxHashSet<SymbolId>,
@@ -2359,19 +2365,7 @@ impl Calls {
 
     /// The plain signals [`Never::Inert`] holds of ([`Calls::never`]).
     fn find_inert(&self) -> FxHashSet<SymbolId> {
-        let creators = self
-            .primitives
-            .values()
-            .filter_map(|call| (call.proven && call.setter.is_some()).then_some(call.from));
-        let live = may_run(
-            &self.functions,
-            &self.runs,
-            &self.sites,
-            &self.out,
-            &self.out_at,
-            &self.dormant(),
-            creators,
-        );
+        let live = self.live();
         let mut inert = FxHashSet::default();
         for &getter in &self.plain_signals {
             solid_kernel::work::tick();
@@ -2386,6 +2380,61 @@ impl Calls {
             }
         }
         inert
+    }
+
+    /// By function: whether it may run ([`may_run`], from the creators of the signals and
+    /// stores with a setter), found on the first question.
+    fn live(&self) -> &[bool] {
+        self.live.get_or_init(|| {
+            let creators = self
+                .primitives
+                .values()
+                .filter_map(|call| (call.proven && call.setter.is_some()).then_some(call.from));
+            may_run(
+                &self.functions,
+                &self.runs,
+                &self.sites,
+                &self.out,
+                &self.out_at,
+                &self.dormant(),
+                creators,
+            )
+        })
+    }
+
+    /// Fact M1, effective change: the plain signals [`Calls::never`] may answer
+    /// [`Never::Inert`] for ([`Calls::may_be_inert`]) that no use of their setter can change
+    /// all the same, by the wider rule the host supplies. A use is ruled out when its function
+    /// may not run, when it writes, by a direct call, the initial literal (or a run of writes
+    /// netting to it), as for [`Never::Inert`], or when `ruled_out` says so, given the accessor
+    /// and the use (in `solid_check`: code proven dead in every build where the signal's
+    /// creation is not, a write of the value read, an identity updater). Any
+    /// other use (passed on, exported, aliased, given anything else) is kept: that whatever it
+    /// is handed to calls it with another value is the premise. A plain signal only: a derived
+    /// signal changes with what its function reads, and a memo's [`Changes::Shown`] is the
+    /// first changing read it saw (a read ruled out there may hide another, #166). Nothing in
+    /// an opaque module. One pass over those setters' uses; `ruled_out` once per use at most.
+    pub fn ineffective(&self, ruled_out: &dyn Fn(SymbolId, &Use) -> bool) -> FxHashSet<SymbolId> {
+        let mut ineffective = FxHashSet::default();
+        if self.opaque || self.plain_signals.is_empty() {
+            return ineffective;
+        }
+        let live = self.live();
+        for &getter in &self.plain_signals {
+            solid_kernel::work::tick();
+            let Some(&setter) = self.setters.get(&getter) else {
+                continue;
+            };
+            if !self.uses(setter).iter().any(|(_, used)| {
+                solid_kernel::work::tick();
+                live[used.from.index()]
+                    && !self.unchanged.contains(&used.span.start)
+                    && !ruled_out(getter, used)
+            }) {
+                ineffective.insert(getter);
+            }
+        }
+        ineffective
     }
 
     /// The setter bound beside `getter` in a proven signal's or store's tuple (`const [n, setN]
@@ -6595,6 +6644,7 @@ impl Walk<'_> {
             tracked,
             changing,
             setterless,
+            live: std::sync::OnceLock::new(),
             plain_signals,
             unchanged,
             once,

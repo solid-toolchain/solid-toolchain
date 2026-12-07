@@ -1289,3 +1289,40 @@ fn f2b_literal_sources() {
         assert_eq!(reports(source), 0, "{source}");
     }
 }
+
+/// Fact M1 (effective change): a class whose every read is of a signal no write of which can
+/// change it is computed once, so no "re-runs on every change" is claimed; each twin, one token
+/// apart, re-runs and is reported.
+#[test]
+fn a_signal_no_write_changes_is_no_rerun() {
+    let class = r#"export const El = () => <div class={"btn " + (on() ? "on" : "")} />;"#;
+    for (writer, expected) in [
+        (
+            "import { Show } from \"solid-js\";\nexport const W = () => <Show when={false}><i onClick={() => setOn(true)} /></Show>;",
+            false,
+        ),
+        (
+            "import { Show } from \"solid-js\";\nexport const W = () => <Show when={true}><i onClick={() => setOn(true)} /></Show>;",
+            true,
+        ),
+        (
+            "export const W = () => <i onClick={() => setOn(on())} />;",
+            false,
+        ),
+        (
+            "export const W = () => <i onClick={() => setOn(!on())} />;",
+            true,
+        ),
+        (
+            "export const W = () => <i onClick={() => setOn((p) => p)} />;",
+            false,
+        ),
+        (
+            "export const W = () => <i onClick={() => setOn((p) => !p)} />;",
+            true,
+        ),
+    ] {
+        let body = format!("const [on, setOn] = createSignal(false);\n{writer}\n{class}");
+        assert_eq!(reported(&body), expected, "{body}");
+    }
+}

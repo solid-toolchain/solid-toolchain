@@ -387,10 +387,17 @@ impl Unchanging {
     /// Whether every signal the part reads that may change is proven never to
     /// ([`Calls::never`]; the first ask runs its pass over the module, once).
     pub fn holds(&self, calls: &Calls) -> bool {
+        self.holds_by(|getter| calls.never(getter).is_some())
+    }
+
+    /// [`Unchanging::holds`] by a host's wider answer for each signal (`unchanging`: in
+    /// `solid_check`, [`Calls::never`] or fact M1's [`Calls::ineffective`]). A host's answer
+    /// for a lone source only: the aggregate is every leaf's, so no other read is hidden.
+    pub fn holds_by(&self, unchanging: impl Fn(SymbolId) -> bool) -> bool {
         self.inert
             .iter()
             .flatten()
-            .all(|&getter| calls.never(getter).is_some())
+            .all(|&getter| unchanging(getter))
     }
 }
 

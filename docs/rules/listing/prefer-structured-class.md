@@ -24,7 +24,8 @@
   not a compile for the server), the evaluation fact (FACTS2 E, `CheckCx::reruns`:
   `Reruns::Yes`, a proven signal, memo or store read of a source `Calls::changes` shows can
   change; `untrack`, closed data, props, unproven calls, a memo over constants and a signal
-  nothing writes are not; or a derived accessor's call, `const on = () => open()`, fact C7's
+  nothing writes are not, nor a class every leaf of which is invariant or a read of a plain
+  signal no write of which can change it, fact M1's `CheckCx::unchanging`; or a derived accessor's call, `const on = () => open()`, fact C7's
   `Slots::derived`, whose plain signal fact F2 proves flips after the component's run read it,
   `CheckCx::flips`: a lone pointer listener of its calm returned template or a timer it
   registers, nothing in the module able to stop the write; a component creating at most 16
