@@ -256,7 +256,10 @@
 //!   is not assigned, no member named `Promise` and no key the module does not spell is
 //!   written: the resolving functions): a whitelist, so a call, a member, a `let`, another
 //!   parameter, a global or a spread is taken for a string; an `import()` of a
-//!   specifier the module does not spell, or of a `data:`, `blob:` or `javascript:` one; a
+//!   specifier the module does not spell, or of a `data:`, `blob:` or `javascript:` one (as
+//!   the URL parser reads it: leading C0 controls and spaces, tabs and newlines dropped, any
+//!   case), and the same for each URL of a classic worker's `importScripts` (a global or a
+//!   member, #342), or `importScripts` held other than as a direct callee; a
 //!   navigation to a URL the module does not spell (`location`, `href`, `src`, `action` or
 //!   `formAction`, by name or by a `const` key, written in any position (a pattern, a loop's
 //!   head, an update, a compound assignment) other than a direct `=` or a logical assignment of
@@ -648,6 +651,22 @@ fn resolved(scoping: &Scoping, identifier: &IdentifierReference<'_>) -> Option<S
         .get()
         .and_then(|reference| scoping.get_reference(reference).symbol_id())
         .filter(|&symbol| !ambient(scoping, symbol))
+}
+
+/// A URL whose code is its own text: `data:`, `blob:` or `javascript:` (an `import()`'s, an
+/// `importScripts`'), once the URL parser's leading C0 controls and spaces are stripped and
+/// its tabs and newlines removed, in any case (`" \tDa\nta:…"` is `data:`).
+fn code_scheme(url: &str) -> bool {
+    let url: String = url
+        .trim_start_matches(|c: char| c <= ' ')
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .take(16)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    ["data:", "blob:", "javascript:"]
+        .iter()
+        .any(|scheme| url.starts_with(scheme))
 }
 
 /// An `on…` handler property (`onclick`; not a component's `onClick`).
@@ -2492,12 +2511,13 @@ impl<'a> Scan<'_, 'a> {
 
     /// The `index`th argument of `call` as a string the module spells.
     fn spelled<'c>(call: &'c CallExpression<'_>, index: usize) -> Option<&'c str> {
-        match call
-            .arguments
-            .get(index)?
-            .as_expression()?
-            .get_inner_expression()
-        {
+        Self::spelled_text(call.arguments.get(index)?.as_expression()?)
+    }
+
+    /// `expression` as a string the module spells: a literal, or a template with no
+    /// substitution.
+    fn spelled_text<'c>(expression: &'c Expression<'_>) -> Option<&'c str> {
+        match expression.get_inner_expression() {
             Expression::StringLiteral(literal) => literal.value.as_str(),
             Expression::TemplateLiteral(template) => template.single_quasi()?.as_str(),
             _ => None,
@@ -2704,6 +2724,7 @@ impl<'a> Scan<'_, 'a> {
         if !called
             && (listed(EVALUATORS, name)
                 || listed(SPELLED_CALLS, name)
+                || name == "importScripts"
                 || ((name == "assign" || name == "replace") && self.is_location(object)))
         {
             self.opaque();
@@ -3405,6 +3426,19 @@ impl<'a> Scan<'_, 'a> {
             {
                 self.opaque();
             }
+            // A classic worker's `importScripts(…urls)` runs the code each URL serves (#342):
+            // as `import()`'s, each a URL the module spells (another module's code, the
+            // premise's), not a `data:`, `blob:` or `javascript:` one.
+            Some("importScripts") => {
+                if !call.arguments.iter().all(|argument| {
+                    argument
+                        .as_expression()
+                        .and_then(Self::spelled_text)
+                        .is_some_and(|url| !code_scheme(url))
+                }) {
+                    self.opaque();
+                }
+            }
             // `document.open(url, "_self", "")` is `window.open` (#328): a member `open` given
             // a URL the module does not tell (`xhr.open("GET", u)` is told: its method).
             Some("open") if receiver.is_some() => {
@@ -3468,7 +3502,7 @@ impl<'a> Scan<'_, 'a> {
         {
             self.all();
         }
-        if listed(EVALUATORS, name) || listed(SPELLED_CALLS, name) {
+        if listed(EVALUATORS, name) || listed(SPELLED_CALLS, name) || name == "importScripts" {
             self.opaque();
         }
         // An `EventTarget` method held (`const { addEventListener } = el`, #342).
@@ -3542,6 +3576,10 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             && let Some(&owner) = self.owners.last()
         {
             self.sees_call.insert(owner);
+        }
+        // `importScripts` held: a worker's loader of code from a URL (#342).
+        if name == "importScripts" && !self.callees.contains(&identifier.span) {
+            self.opaque();
         }
         // `prototype = function () {}`: the function's `name` (review of #290, B2).
         if reference.is_write() {
@@ -4246,20 +4284,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         if let Expression::StringLiteral(literal) = expression.source.get_inner_expression() {
             self.specifier = Some(literal.span);
         }
-        let specifier = match expression.source.get_inner_expression() {
-            Expression::StringLiteral(literal) => literal.value.as_str(),
-            Expression::TemplateLiteral(template) => {
-                template.single_quasi().and_then(|quasi| quasi.as_str())
-            }
-            _ => None,
-        };
-        let scheme = |specifier: &str| {
-            let specifier = specifier.trim_start().to_ascii_lowercase();
-            ["data:", "blob:", "javascript:"]
-                .iter()
-                .any(|scheme| specifier.starts_with(scheme))
-        };
-        if specifier.is_none_or(scheme) {
+        if Self::spelled_text(&expression.source).is_none_or(code_scheme) {
             self.opaque();
         }
         walk::walk_import_expression(self, expression);

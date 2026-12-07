@@ -4362,3 +4362,50 @@ fn an_open_given_three_arguments() {
         "const o = { open(a, b, c) { return a; } };\nconst w = o.open(\"/a\", \"_self\", \"\");",
     ]);
 }
+
+/// #342: a classic worker's `importScripts(…urls)` runs the code each URL serves, as
+/// `import()` does: a URL the module does not spell, or a `data:`, `blob:` or `javascript:`
+/// one (as the URL parser reads it), or the loader held, is code from a string.
+#[test]
+fn import_scripts_is_a_code_route() {
+    check(
+        &[
+            ("importScripts(u);", Opaque),
+            ("importScripts(\"/a.js\", u);", Opaque),
+            ("importScripts(...urls);", Opaque),
+            ("importScripts(`/a/${v}.js`);", Opaque),
+            (
+                "importScripts(\"data:text/javascript,setTimeout=0\");",
+                Opaque,
+            ),
+            ("importScripts(\" \\tDa\\nta:text/javascript,x\");", Opaque),
+            ("importScripts(\"\\u0001blob:https://x/1\");", Opaque),
+            ("self.importScripts(u);", Opaque),
+            ("globalThis[\"importScripts\"](u);", Opaque),
+            ("const i = importScripts;", Opaque),
+            (
+                "export function f(o) { const { importScripts: i } = o; }",
+                Opaque,
+            ),
+            ("const i = self.importScripts;", Opaque),
+            ("importScripts.call(null, \"/a.js\");", Opaque),
+            // `import()` reads its specifier as the URL parser does too.
+            ("import(\" \\tDa\\nta:text/javascript,x\");", Opaque),
+        ],
+        find,
+    );
+    check(
+        &[
+            ("importScripts(u);", Opaque),
+            ("const i = importScripts;", Opaque),
+        ],
+        |source| find_in("worker.js", source),
+    );
+    intact_twins(&[
+        "importScripts(\"/worker-lib.js\");",
+        "importScripts(\"/a.js\", `/b.js`);",
+        "self.importScripts(\"/a.js\");",
+        "importScripts();",
+        "export function f(importScripts) { importScripts(u); }",
+    ]);
+}
