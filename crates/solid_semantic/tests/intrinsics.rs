@@ -5408,3 +5408,302 @@ fn n_bound_keys_are_linear() {
         |source: &String| told(source),
     );
 }
+
+/// #314: string code through a JSX spread of an object literal and through Solid's DOM helpers
+/// imported directly. Solid 2.0.4's `assignProp` writes `innerHTML` as the property, an
+/// `on…` key with a lower-case event (`onclick`) and `href` through `setAttribute` (jsdom 26:
+/// `spread(img, { onerror: s })` runs `s`). Each opaque row has an intact twin a token apart.
+#[test]
+fn spreads_and_solid_dom_helpers() {
+    let rows: Vec<(&str, Not)> = [
+        "export const C = (p) => <div {...{ innerHTML: p.x }} />;",
+        "export const C = (p) => <a {...{ href: p.x }} />;",
+        "export const C = (p) => <div {...{ onclick: p.s }} />;",
+        "export const C = (p) => <iframe {...{ srcdoc: p.s }} />;",
+        "export const C = (p) => <div {...{ \"prop:innerHTML\": p.s }} />;",
+        "export const C = (p) => <div {...{ textContent: p.s }} />;",
+        "export const C = (p) => <div {...{ get onclick() { return p.s; } }} />;",
+        "export const C = (p) => <div {...{ [p.k]: p.v }} />;",
+        "export const C = (p) => <div {...{ [`on${p.k}`]: p.v }} />;",
+        "export const C = (p) => <Dynamic {...{ component: \"a\" }} href={p.x} />;",
+        "export const C = (p) => <A {...{ innerHTML: p.x }} />;",
+        "import { setAttribute } from \"@solidjs/web\"; export const f = (el, s) => setAttribute(el, \"onclick\", s);",
+        "import { setAttribute } from \"@solidjs/web\"; export const f = (el, s) => setAttribute(el, \"href\", s);",
+        "import { setAttribute } from \"@solidjs/web\"; export const f = (el, n, s) => setAttribute(el, n, s);",
+        "import { setAttributeNS } from \"@solidjs/web\"; export const f = (el, s) => setAttributeNS(el, \"x\", \"onclick\", s);",
+        "import { setProperty } from \"@solidjs/web\"; export const f = (el, s) => setProperty(el, \"innerHTML\", s);",
+        "import { spread } from \"@solidjs/web\"; export const f = (el, s) => spread(el, { onclick: s });",
+        "import { assign } from \"@solidjs/web\"; export const f = (el, s) => assign(el, { innerHTML: s });",
+        "import { ssrElement } from \"@solidjs/web\"; export const f = (s) => ssrElement(\"img\", { onerror: s });",
+        "import { ssrAttribute } from \"@solidjs/web\"; export const f = (s) => ssrAttribute(\"onclick\", s);",
+        "import { template } from \"@solidjs/web\"; export const f = (s) => template(s);",
+        "import { template } from \"@solidjs/web\"; const t = template(\"<img onerror=go()>\");",
+        "import { template } from \"@solidjs/web\"; const t = template(\"<a/ONCLICK = 'go()'>\");",
+        "import { setAttribute as set } from \"solid-js/web\"; export const f = (el, s) => set(el, \"onclick\", s);",
+        "import * as web from \"@solidjs/web\"; export const f = (el, s) => web.spread(el, { onclick: s });",
+        "import * as web from \"@solidjs/web\"; export const f = (s) => web.template(s);",
+        // Held other than as a direct callee: called with anything.
+        "import { setAttribute } from \"@solidjs/web\"; export const set = setAttribute;",
+        "import { spread } from \"@solidjs/web\"; export { spread };",
+        // `<meta http-equiv="refresh">` navigates to its content's URL.
+        "export const C = (p) => <meta http-equiv=\"refresh\" content={p.c} />;",
+        "export const C = (p) => <meta http-equiv=\"refresh\" content={\"0;url=\" + p.u} />;",
+        "export const C = (p) => <meta http-equiv={p.e} content={p.c} />;",
+        "export const C = (p) => <meta {...p} content={p.c} />;",
+    ]
+    .iter()
+    .map(|row| (*row, Opaque))
+    .collect();
+    check(&rows, find);
+    intact_twins(&[
+        "export const C = (p) => <div {...{ class: p.x }} />;",
+        "export const C = (p) => <a {...{ href: \"/home\" }} />;",
+        "export const C = (p) => <a {...{ href: `/user/${p.id}` }} />;",
+        "export const C = (p) => <div {...{ onClick: p.s }} />;",
+        "export const C = (p) => <div {...{ onclick: () => p.s() }} />;",
+        "export const C = (p) => <div {...{ onclick: null }} />;",
+        "export const C = (p) => <div {...{ onclick() {} }} />;",
+        "export const C = (p) => <div {...{ [`data-${p.k}`]: p.v }} />;",
+        "export const C = (p) => <div {...{ [0]: p.v }} />;",
+        "export const C = (p) => <a {...{ style: p.s, ref: p.r, children: p.c }} />;",
+        "export const C = (p) => <Dynamic {...{ component: \"a\" }} title={p.x} />;",
+        "export const C = (p) => <A {...{ href: p.x, onerror: p.y }} />;",
+        "import { setAttribute } from \"@solidjs/web\"; export const f = (el, s) => setAttribute(el, \"title\", s);",
+        "import { setAttribute } from \"@solidjs/web\"; export const f = (el) => setAttribute(el, \"href\", \"/x\");",
+        "import { setProperty } from \"@solidjs/web\"; export const f = (el, s) => setProperty(el, \"value\", s);",
+        "import { spread } from \"@solidjs/web\"; export const f = (el, s) => spread(el, { title: s });",
+        "import { template } from \"@solidjs/web\"; const t = template(\"<div class=on></div>\");",
+        "import { template } from \"@solidjs/web\"; const t = template(\"<button>turn on</button>\");",
+        "import { className } from \"@solidjs/web\"; export const f = (el, s) => className(el, s);",
+        "import { setAttribute } from \"./web\"; export const f = (el, s) => setAttribute(el, \"onclick\", s);",
+        "export const C = (p) => <meta name=\"viewport\" content={p.c} />;",
+        "export const C = () => <meta http-equiv=\"refresh\" content=\"5\" />;",
+        "export const C = () => <meta http-equiv=\"refresh\" content={\"0;url=/home\"} />;",
+    ]);
+}
+
+/// #283 item 3: a spread object literal's `on…` key with a lower-case event is
+/// `setAttribute`'s: given a string, an inline handler the module forms at runtime.
+#[test]
+fn a_spread_inline_handler() {
+    check(
+        &[
+            (
+                "export const C = () => <img {...{ onerror: \"go()\" }} />;",
+                Opaque,
+            ),
+            (
+                "export const C = (p) => <img {...{ onerror: p.s }} />;",
+                Opaque,
+            ),
+            (
+                "export const C = (p) => <img {...{ ONERROR: p.s }} />;",
+                Opaque,
+            ),
+            (
+                "export const C = (p) => <img {...{ title: p.t, onerror: p.s }} />;",
+                Opaque,
+            ),
+        ],
+        find,
+    );
+    intact_twins(&[
+        "export const C = () => <img {...{ onError: \"go()\" }} />;",
+        "export const C = (p) => <img {...{ onerror: undefined }} />;",
+        "export const C = (p) => <img {...{ onerror: function () {} }} />;",
+        // The spread writes `attr:onerror` as that attribute's name (no namespace of
+        // `Namespaces`): no handler.
+        "export const C = (p) => <img {...{ \"attr:onerror\": p.s }} />;",
+    ]);
+}
+
+/// #348: the follow-ups of #342 and of the A1 review. `open` through a binding that holds it,
+/// called (not `props.open` read: a component's flag); `Object.fromEntries` given pairs the
+/// module builds another way, and `Object.groupBy`'s keys; a computed `prop:` key Solid's
+/// spread may write as a window-reflecting handler; a JSX spread's `onload` string;
+/// `navigation.navigate(u)` (Chrome 152 rejects a `javascript:` URL there; other engines
+/// unverified); Node's `vm` reached (`process.getBuiltinModule("vm")`, an import, a
+/// `require`); G6, `a.protocol = "javascript"` (jsdom 26 and Chrome 152: `a.href =
+/// "x:go()"; a.protocol = "javascript"; a.click()` runs `go()`); an `<object>`'s `data` (Chrome
+/// 152 does not run a `javascript:` URL there; other engines unverified: a navigation); and a
+/// getter source `Object.assign` writes (`get innerHTML() {}`).
+#[test]
+fn follow_ups_of_342() {
+    let opaque: Vec<(&str, Not)> = [
+        // `open` held, then called.
+        "export const f = (d, u, n, ft) => { const o = document.open; o.call(d, u, n, ft); };",
+        "export const f = (d, u, n, ft) => { const o = d.open; return o.call(d, u, n, ft); };",
+        "export const f = (d, u) => { const o = d.open; o.call(d, u); };",
+        "export const f = (u) => { const { open } = document; open.call(document, u, \"\", \"\"); };",
+        "export const f = (d, u) => { const o = document.open; o(u); };",
+        "export const f = (w) => { const o = w.open; return o(\"/\", \"\", \"\"); };",
+        "export const f = (w, u) => { const { open: o = null } = w; o.apply(w, [u]); };",
+        "export const f = (w, u) => { let o; o = w.open; o(u); };",
+        "export const f = (w, u) => { const o = w.open; Reflect.apply(o, w, [u]); };",
+        "export const f = (w, u) => { const o = w.open; return o.bind(w); };",
+        "export const Dialog = ({ open }, id) => { open(id); };",
+        // A computed `prop:` key.
+        "export const f = (k, h) => ({ [`prop:${k}`]: h });",
+        "export const f = (k) => ({ [\"prop:on\" + k]: (e) => e.currentTarget });",
+        "export const f = (k) => ({ [`prop:${k}`]() { return this; } });",
+        // A JSX spread's `onload` string.
+        "export const C = (p) => <img {...{ onload: p.s }} />;",
+        "export const C = (p) => <body {...{ onload: p.s }} />;",
+        // The Navigation API.
+        "export const f = (u) => navigation.navigate(u);",
+        "export const f = (u) => window.navigation.navigate(u, { history: \"push\" });",
+        "export const f = (w, u) => w.navigation.navigate(u);",
+        // Node's evaluator.
+        "export const f = () => process.getBuiltinModule(\"vm\");",
+        "export const f = () => process.getBuiltinModule(\"node:vm\").runInThisContext(\"1\");",
+        "export const f = (m) => process.getBuiltinModule(m);",
+        "import vm from \"node:vm\"; export const f = (s) => vm.runInThisContext(s);",
+        "import { runInThisContext } from \"vm\"; export const f = (s) => runInThisContext(s);",
+        "export { runInThisContext } from \"vm\";",
+        "export const f = (s) => require(\"vm\").runInThisContext(s);",
+        "export const f = async (s) => (await import(\"node:vm\")).runInThisContext(s);",
+        // G6: a URL's scheme written.
+        "export const f = (a) => { a.protocol = \"javascript\"; a.click(); };",
+        "export const f = (a) => { a.protocol = \"JavaScript\"; };",
+        "export const f = (a) => { a.protocol = \"java\\tscript\"; };",
+        "export const f = (a, p) => { a.protocol = p; };",
+        "export const f = (a, p) => { a[\"proto\" + \"col\"] = p; };",
+        "export const f = (a, p) => { [a.protocol] = [p]; };",
+        "export const f = (a) => Object.assign(a, { protocol: \"javascript\" });",
+        "export const f = (a, p) => Object.assign(a, { protocol: p });",
+        "export const C = () => <a prop:protocol=\"javascript\" />;",
+        "export const C = (p) => <a prop:protocol={p.s} />;",
+        "export const C = (p) => <a {...{ \"prop:protocol\": p.s }} />;",
+        "import { setProperty } from \"@solidjs/web\"; export const f = (a) => setProperty(a, \"protocol\", \"javascript\");",
+        // An `<object>`'s `data`.
+        "export const C = (p) => <object data={p.d} />;",
+        "export const C = (p) => <object attr:data={p.d} />;",
+        "export const f = (o, s) => { o.data = s; };",
+        "export const f = (o, s) => Object.assign(o, { data: s });",
+        "export const f = (o, s) => o.setAttribute(\"data\", s);",
+        // A getter source.
+        "export const f = (el, s) => Object.assign(el, { get innerHTML() { return s; } });",
+        "export const f = (el, s) => Object.assign(el, { ...s, innerHTML: \"\" });",
+        "export const f = (el, s) => Object.assign(el, { get href() { return s; } });",
+        "export const f = (el, s) => Object.assign(el, { set textContent(v) {} });",
+    ]
+    .iter()
+    .map(|row| (*row, Opaque))
+    .collect();
+    check(&opaque, find);
+    let patch = [
+        "export const f = (k, f) => { const pairs = [[k, f]]; return Object.fromEntries(pairs); };",
+        "export const f = (k, f) => { const pair = [k, f]; return Object.fromEntries([pair]); };",
+        "export const f = (ks, f) => Object.fromEntries(ks.map((k) => [k, f]));",
+        "export const f = (ks, f) => { const pairs = ks.map((k) => [k, f]); return Object.fromEntries(pairs); };",
+        "export const f = (ks, f) => Object.fromEntries(new Map(ks.flatMap((k) => [[k, f]])));",
+        "export const f = (ks, f) => Object.fromEntries(Array.from(ks, (k) => [k, f]));",
+        "export const f = (xs) => Object.groupBy(xs, (x) => x.k);",
+    ];
+    for group in [Timer, Listener, Builtin::Conversions, Builtin::Error] {
+        let rows: Vec<(&str, Not)> = patch.iter().map(|row| (*row, Intact(group))).collect();
+        check(&rows, find);
+    }
+    intact_twins(&[
+        // A component's `open` read, or a holder never called with a URL.
+        "export const C = (props) => <div>{props.open ? \"a\" : \"b\"}</div>;",
+        "export const f = (p) => { const o = p.open; return o; };",
+        "export const Menu = ({ open, setOpen }) => <div onClick={() => setOpen(!open)}>{open ? 1 : 0}</div>;",
+        "export const f = (p) => { const { open } = p; open(); };",
+        "export const f = (p) => { const { open } = p; open(\"/home\"); };",
+        "export const f = (p) => { const { opened } = p; opened(p.u); };",
+        // Entries the module does not build: an unseen value's.
+        "export const f = (entries) => Object.fromEntries(entries);",
+        "export const f = (form) => Object.fromEntries(new FormData(form));",
+        "export const f = (xs, by) => Object.groupBy(xs, by);",
+        "export const f = (k, h) => ({ [`data-${k}`]: h, [`prop:x${k}`]: h });",
+        "export const f = (u) => router.navigate(u);",
+        "export const f = () => navigation.navigate(\"/home\");",
+        "export const f = () => process.getBuiltinModule(\"fs\");",
+        "import { readFile } from \"node:fs\"; export const f = (p) => readFile(p);",
+        "export const f = (a) => { a.protocol = \"https\"; };",
+        "export const f = (a) => { a.protocol = \"https:\"; };",
+        "export const C = () => <a prop:protocol=\"https\" />;",
+        "export const C = (p) => <a protocol={p.s} />;",
+        "export const C = () => <object data=\"/movie.swf\" />;",
+        "export const f = (s) => { s.data = 5; };",
+        "export const f = (f) => { const o = {}; o.data = f; o.href = f; return o.data; };",
+        "export const f = (s) => ({ get innerHTML() { return s; } });",
+        "export const f = (s) => Object.assign({}, { get innerHTML() { return s; } });",
+    ]);
+}
+
+/// Review of `fix/f4-holes-314-283-348`: a fresh literal's navigation is exempt only while
+/// the literal is not spread onto an element (Solid's `assignProp` writes it there);
+/// Solid's web namespace destructured or read by a spelled computed key; `ssr` and
+/// `ssrElementAttribute`; props an arrow returns; `ssrElement` of an unspelled tag; Node's
+/// `vm` by `export *`, by any call given its specifier, or `require` of one not spelled.
+#[test]
+fn review_f4_holes_followups() {
+    let rows: Vec<(&str, Not)> = [
+        "export const f = (p) => { const o = {}; o.href = p.u; return <a {...o} />; };",
+        "export const f = (p) => { const o = []; o.src = p.u; return <iframe {...o} />; };",
+        "import { spread } from \"@solidjs/web\"; export const f = (el, p) => { const o = {}; o.href = p.u; spread(el, o); };",
+        "export const f = (p) => { const o = {}; o.href = p.u; const q = o; return <a {...q} />; };",
+        "export const f = (p) => { const o = {}; o[\"href\"] = p.u; return <a {...{ ...o }} />; };",
+        "export const o = {}; export const f = (p) => { o.href = p.u; };",
+        "import * as web from \"@solidjs/web\"; export const f = (el, s) => { const { spread } = web; spread(el, { onclick: s }); };",
+        "import * as web from \"@solidjs/web\"; export const f = (el, s) => { const { setAttribute: set } = web; set(el, \"onclick\", s); };",
+        "import * as web from \"@solidjs/web\"; export const f = (el, s) => web[\"spread\"](el, { onclick: s });",
+        "import { ssr } from \"@solidjs/web\"; export const f = (s) => ssr([\"<div>\", \"</div>\"], s);",
+        "import { ssr } from \"@solidjs/web\"; export const f = (s) => ssr(s);",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr(\"<img src=x onerror=go()>\");",
+        "import { ssrElementAttribute } from \"@solidjs/web\"; export const f = (s) => ssrElementAttribute(\"onclick\", s);",
+        "import { ssrElement } from \"@solidjs/web\"; export const f = (t, s) => ssrElement(t, {}, s);",
+        "import { ssrElement } from \"@solidjs/web\"; export const f = (s) => ssrElement(\"img\", () => ({ onerror: s }));",
+        "import { spread } from \"@solidjs/web\"; export const f = (el, s) => spread(el, () => ({ onclick: s }));",
+        "export * from \"vm\";",
+        "export * as vm from \"node:vm\";",
+        "const vm = module.require(\"vm\"); export const x = 1;",
+        "import { createRequire } from \"module\"; const vm = createRequire(import.meta.url)(\"node:vm\"); export const x = 1;",
+        "const r = require; const vm = r(\"vm\"); export const x = 1;",
+        "const vm = require(\"v\" + \"m\"); export const x = 1;",
+        "export const load = (m) => require(m);",
+    ]
+    .iter()
+    .map(|row| (*row, Every))
+    .collect();
+    check(&rows, find);
+    intact_twins(&[
+        "export const f = (p) => { const o = {}; o.href = p.u; return <a title={o.href} />; };",
+        "export const f = (p) => { const o = {}; o.href = \"/x\"; return <a {...o} />; };",
+        "export const f = (p) => { const o = { a: 1 }; o.href = p.u; return [o.a, o[\"href\"]]; };",
+        "import { spread } from \"@solidjs/web\"; export const f = (el, p) => { const o = {}; o.title = p.u; spread(el, o); };",
+        "import * as web from \"@solidjs/web\"; export const f = (el, s) => { const { spread } = web; spread(el, { title: s }); };",
+        "import * as web from \"@solidjs/web\"; export const f = (el, s) => web[\"spread\"](el, { title: s });",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr(\"<!DOCTYPE html>\");",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<div>\", \"</div>\"]);",
+        "import { ssrElementAttribute } from \"@solidjs/web\"; export const f = (s) => ssrElementAttribute(\"title\", s);",
+        "import { ssrElement } from \"@solidjs/web\"; export const f = (s) => ssrElement(\"img\", () => ({ alt: s }));",
+        "export * from \"./vm\";",
+        "const fs = require(\"fs\"); export const x = 1;",
+    ]);
+    // Node's `vm` reached: the DOM globals stay judged by the strings the module spells only
+    // where every use of it runs one (`vm.runInThisContext(s)` may install `document`).
+    let document = |source: &str| find(source).dom_global_intact("document");
+    for source in [
+        "import vm from \"node:vm\"; export const f = (s) => vm.runInThisContext(s);",
+        "import * as vm from \"vm\"; export const f = (s) => new vm.Script(s).runInThisContext();",
+        "import { runInThisContext } from \"vm\"; export const f = (s) => runInThisContext(s);",
+        "import { runInThisContext } from \"vm\"; export const run = runInThisContext;",
+        "import vm from \"vm\"; export const f = (s) => { const run = vm.runInThisContext; run(s); };",
+        "export const f = (s) => require(\"vm\").runInThisContext(s);",
+        "export const f = async (s) => (await import(\"node:vm\")).runInThisContext(s);",
+        "export const f = (s) => process.getBuiltinModule(\"vm\").runInThisContext(s);",
+        "export const load = (m) => require(m);",
+    ] {
+        assert!(!document(source), "document installed expected:\n{source}");
+    }
+    for source in [
+        "import vm from \"node:vm\"; vm.runInThisContext(\"globalThis.documen = {}\");",
+        "import * as vm from \"vm\"; new vm.Script(\"1 + 1\").runInThisContext();",
+        "export { runInThisContext } from \"vm\";",
+    ] {
+        assert!(document(source), "document intact expected:\n{source}");
+    }
+}
