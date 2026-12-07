@@ -2,22 +2,31 @@
 //! `undefined` (eslint-plugin-solid's rule of the same name: ESLint's `no-unassigned-vars`,
 //! with `ref={el}` counted as an assignment).
 //!
-//! **Only where TypeScript checks nothing** (ARCHITECTURE.md D12). In a file TypeScript checks (a
-//! TypeScript dialect, `.tsrx` included, or JavaScript under `// @ts-check`), its control-flow
-//! typing reports such a variable wherever a read can go wrong: TS2454 (a type that excludes
-//! `undefined`), TS2722 and TS18048 (a call or a member read of one that is `undefined`), TS7005
-//! and TS7034 (no type, exported or a script global). The rule reports nothing there; what
-//! TypeScript accepts (`let x; console.log(x);`, `let x: T | undefined` read as such) is a
-//! documented false negative. It reports under `// @ts-nocheck` (every case, in any dialect;
-//! pragmas as TypeScript reads them, `solid_semantic::pragmas`) and in JavaScript with no
-//! pragma, which TypeScript checks when a program with `checkJs` holds it: the shared
-//! coverage fact decides (`TypeScope`, from the host's knowledge of the programs): silent when
-//! the host says checked or cannot tell; where it knows no checking program holds the file, it
-//! still leaves what TypeScript would report under `checkJs` (so its reports did not grow when
-//! the coverage fact replaced the host's boolean; a reviewer may lift this: a JSDoc `@type` tag, not `@typedef`
-//! or `@typeParam`, in the comments before the statement or its `export`, or before the
-//! binding: TS2454; an exported `let`/`var`: TS7005; a script global read in a flow container:
-//! TS7034).
+//! **Where TypeScript checks the file, only what it does not report** (ARCHITECTURE.md D12). In
+//! a file TypeScript checks or may check (a TypeScript dialect, `.tsrx` included, JavaScript
+//! under `// @ts-check`, or JavaScript with no pragma that the host says a checking program may
+//! hold), its control-flow typing reports a variable never assigned (TS2454, at every read,
+//! nested functions' included since TypeScript 5.7: it is never initialized) unless its type
+//! takes `undefined`, and one with no type under `noImplicitAny` when it is exported (TS7005)
+//! or read from a flow container of its own (TS7034). The rule reports there, with no type
+//! layer, what TypeScript leaves: a type that takes `undefined` as written (`any`, `unknown`,
+//! a union with `undefined`, `any` or `unknown`: not `T | null`, nor `void`), a
+//! definite `let x!: T`, and no type (no JSDoc `@type` either) with every read in the
+//! declaration's own flow container and no `export`. Those still ask the type layer whether
+//! TypeScript reports TS2454, TS7005 or TS7034 over the declarator and its references
+//! (`report_unless_rejected`: dropped only on yes). Every other type (an alias, `number`,
+//! `T | null`, a JSDoc `@type`), and no type read from another container or exported, is
+//! reported only where the type layer answers that TypeScript reports none of them there (the
+//! gate `report_where_accepted`: TypeScript silent, as for a type that takes `undefined` or a
+//! project without `strictNullChecks`); with no type layer, nothing. It reports every case
+//! under `// @ts-nocheck` (in any dialect; pragmas as TypeScript reads them,
+//! `solid_semantic::pragmas`), and in JavaScript with no pragma that the host knows no
+//! checking program holds (the shared coverage fact, `TypeScope`, asked only for a variable to
+//! report), where it still leaves what TypeScript would report under `checkJs` (so its reports
+//! did not grow when the coverage fact replaced the host's boolean; a reviewer may lift this: a
+//! JSDoc `@type` tag, not `@typedef` or `@typeParam`, in the comments before the statement or
+//! its `export`, or before the binding: TS2454; an exported `let`/`var`: TS7005; a script
+//! global read in a flow container: TS7034).
 //!
 //! A variable is reported when it is declared without an initializer (not in a `for`-`in`/`of`
 //! head, not `declare`d, not in an ambient `declare module`/`namespace`/`global`), has exactly
@@ -81,22 +90,21 @@ impl Check for NoUnassignedVars {
     }
 
     fn needs(&self) -> Needs {
-        Needs::JSX | Needs::COVERAGE
+        Needs::JSX | Needs::COVERAGE | Needs::TYPES
     }
 
     fn run(&self, cx: &mut CheckCx<'_, '_>) {
         let program = &cx.module.program;
-        // Where TypeScript checks the file, its control-flow typing reports these variables
-        // wherever a read can go wrong (D12): nothing to add. What the file decides alone
-        // here (its pragma, its dialect); for JavaScript with no pragma, read as unchecked
-        // until a report, and the host's answer (it may cost a search of the workspace's
-        // configs) asked only then.
-        let check = match cx.file_type_scope() {
-            Some(scope) if scope.may_be_checked() => return,
+        // Where TypeScript checks the file, it reports these variables (TS2454) unless the
+        // declared type admits `undefined`: only what it leaves is reported (D12). What the
+        // file decides alone here (its pragma, its dialect); for JavaScript with no pragma,
+        // read as unchecked until a report, and the host's answer (it may cost a search of
+        // the workspace's configs) asked only then.
+        let mut check = match cx.file_type_scope() {
+            Some(scope) if scope.may_be_checked() => FileCheck::Checked,
             Some(_) => FileCheck::Unchecked,
             None => FileCheck::MaybeChecked,
         };
-        let mut host_asked = check == FileCheck::Unchecked;
         let scoping = &cx.facts.scoping;
         let source = cx.source();
         // From the scopes alone: a non-`const` variable with one declaration, read, never
@@ -163,7 +171,8 @@ impl Check for NoUnassignedVars {
             scoping,
             source,
             comments: &program.comments,
-            jsdoc: check == FileCheck::MaybeChecked,
+            // TypeScript reads a JSDoc type in JavaScript only.
+            jsdoc: check != FileCheck::Unchecked && !program.source_type.is_typescript(),
             extents: cx.facts.jsx().extents(),
             bindings: &bindings,
             candidates: &candidates,
@@ -175,6 +184,22 @@ impl Check for NoUnassignedVars {
             sloppy: !compiled && (script || commonjs) && !program.has_use_strict_directive(),
         };
         finder.visit_program(program);
+        // The variables the rule may report: read other than as a ref's value.
+        let counted = |declared: &Declared| {
+            !finder.excluded.contains(&declared.symbol)
+                && scoping
+                    .get_resolved_reference_ids(declared.symbol)
+                    .iter()
+                    .any(|&id| scoping.get_reference(id).is_read() && !finder.inert.contains(&id))
+        };
+        // JavaScript with no pragma: the host's answer, asked only for a variable to report.
+        // Where a checking program may hold the file, only what TypeScript leaves.
+        if check == FileCheck::MaybeChecked
+            && finder.declared.iter().any(counted)
+            && cx.type_scope().may_be_checked()
+        {
+            check = FileCheck::Checked;
+        }
         // JavaScript with no pragma may be checked (`checkJs`, which the host may not know):
         // what TypeScript would report there is left to it.
         let maybe_checked = check == FileCheck::MaybeChecked;
@@ -188,17 +213,33 @@ impl Check for NoUnassignedVars {
                 && !declared.jsdoc_typed
                 && scoping.symbol_scope_id(declared.symbol) == root
         };
+        // Where TypeScript checks the file, a variable with no type read in a flow container
+        // of its own may be reported (TS7034 under `noImplicitAny`).
+        let checked = check == FileCheck::Checked;
         let mut containers = FlowContainers {
             symbols: finder
                 .declared
                 .iter()
-                .filter(|declared| maybe_global(declared))
+                .filter(|declared| {
+                    maybe_global(declared) || (checked && declared.annotation == Annotation::None)
+                })
                 .map(|declared| declared.symbol)
                 .collect(),
             depth: 0,
             reads: FxHashSet::default(),
+            spanned: if checked {
+                finder
+                    .declared
+                    .iter()
+                    .flat_map(|declared| scoping.get_resolved_reference_ids(declared.symbol))
+                    .copied()
+                    .collect()
+            } else {
+                FxHashSet::default()
+            },
+            spans: FxHashMap::default(),
         };
-        if !containers.symbols.is_empty() {
+        if !containers.symbols.is_empty() || !containers.spanned.is_empty() {
             containers.visit_program(program);
         }
         // Each scope's answer found once (a read's ancestors are walked only up to a scope
@@ -249,31 +290,61 @@ impl Check for NoUnassignedVars {
                     continue;
                 }
             }
-            if finder.excluded.contains(&declared.symbol)
-                || !scoping
-                    .get_resolved_reference_ids(declared.symbol)
-                    .iter()
-                    .any(|&id| scoping.get_reference(id).is_read() && !finder.inert.contains(&id))
-            {
+            if !counted(&declared) {
                 continue;
             }
-            // JavaScript with no pragma: reported only where the host knows no checking program
-            // holds it.
-            if !host_asked {
-                if cx.type_scope().may_be_checked() {
-                    return;
-                }
-                host_asked = true;
-            }
             let name = scoping.symbol_name(declared.symbol);
-            cx.report(
-                declared.span,
-                format!("'{name}' is always 'undefined' because it's never assigned."),
-                Vec::new(),
-            );
+            let message = format!("'{name}' is always 'undefined' because it's never assigned.");
+            if checked {
+                let references = scoping.get_resolved_reference_ids(declared.symbol);
+                // The declarator and every reference: where TypeScript would report the
+                // variable (TS2454 at a read, TS7005 at a read or the binding, TS7034 at the
+                // binding).
+                let span = references
+                    .iter()
+                    .filter_map(|id| containers.spans.get(id))
+                    .fold(declared.span, |span, read| {
+                        Span::new(span.start.min(read.start), span.end.max(read.end))
+                    });
+                let declaration_container =
+                    in_function.of(scoping.symbol_scope_id(declared.symbol));
+                let silent = match declared.annotation {
+                    // TypeScript assumes the variable initialized (`!`), or its type takes the
+                    // `undefined` it starts with: no TS2454.
+                    Annotation::Admits | Annotation::Definite => true,
+                    // No type: TypeScript reads `undefined` where the declaration's flow
+                    // container reads it; an exported binding (TS7005) or a read from another
+                    // container (TS7034) may be reported under `noImplicitAny`.
+                    Annotation::None => {
+                        !declared.exported
+                            && references.iter().all(|&id| {
+                                !containers.reads.contains(&id)
+                                    && in_function.of(scoping.get_reference(id).scope_id())
+                                        == declaration_container
+                            })
+                    }
+                    Annotation::Other => false,
+                };
+                if silent {
+                    // Unless the type layer finds TypeScript reports it after all.
+                    let diagnostic = cx.diagnostic(declared.span, message, Vec::new());
+                    cx.report_unless_rejected(&TYPESCRIPT_REPORTS, span, diagnostic);
+                } else {
+                    // A type the rule cannot decide: only where the type layer finds
+                    // TypeScript silent.
+                    let diagnostic = cx.diagnostic(declared.span, message, Vec::new());
+                    cx.report_where_accepted(&TYPESCRIPT_REPORTS, span, diagnostic);
+                }
+                continue;
+            }
+            cx.report(declared.span, message, Vec::new());
         }
     }
 }
+
+/// What TypeScript reports of a variable never assigned: TS2454 ("used before being assigned"),
+/// TS7005 and TS7034 (no type, under `noImplicitAny`).
+const TYPESCRIPT_REPORTS: [u32; 3] = [2454, 7005, 7034];
 
 /// The parameters of Node's CommonJS module function.
 const COMMONJS_PARAMETERS: [&str; 5] = ["exports", "require", "module", "__filename", "__dirname"];
@@ -375,6 +446,9 @@ struct FlowContainers {
     symbols: FxHashSet<SymbolId>,
     depth: u32,
     reads: FxHashSet<ReferenceId>,
+    /// The references whose spans to record (in a file TypeScript checks, the candidates').
+    spanned: FxHashSet<ReferenceId>,
+    spans: FxHashMap<ReferenceId, Span>,
 }
 
 impl FlowContainers {
@@ -391,10 +465,13 @@ impl<'a> Visit<'a> for FlowContainers {
     }
 
     fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
-        if self.depth > 0
-            && let Some(reference) = identifier.reference_id.get()
-        {
-            self.reads.insert(reference);
+        if let Some(reference) = identifier.reference_id.get() {
+            if self.depth > 0 {
+                self.reads.insert(reference);
+            }
+            if self.spanned.contains(&reference) {
+                self.spans.insert(reference, identifier.span);
+            }
         }
     }
 
@@ -451,6 +528,38 @@ enum FileCheck {
     MaybeChecked,
     /// `// @ts-nocheck`, in any dialect.
     Unchecked,
+    /// A file TypeScript checks (a TypeScript dialect, `// @ts-check`), or may: only what it
+    /// does not report (no TS2454, TS7005, TS7034).
+    Checked,
+}
+
+/// A declarator's type, as TypeScript reads it for TS2454.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Annotation {
+    /// No type (no annotation, no JSDoc `@type`).
+    None,
+    /// One that takes `undefined`: `any`, `unknown`, or a union with `undefined`, `any` or
+    /// `unknown` (TypeScript reports no TS2454).
+    Admits,
+    /// `let x!: T`: TypeScript assumes it initialized.
+    Definite,
+    /// Any other type (an alias, `T | null`, a JSDoc `@type`): undecided here.
+    Other,
+}
+
+/// Whether `ty` takes `undefined` as written (no alias resolved): `any`, `unknown` (TypeScript
+/// assumes such a variable initialized), or a union with `undefined`, `any` or `unknown` (one
+/// TypeScript's flow typing leaves alone). Not `T | null`, nor `void` in any form (the fuzzer
+/// found TypeScript reporting `T | void`): those wait for the type layer.
+fn admits_undefined(ty: &TSType<'_>) -> bool {
+    match ty {
+        TSType::TSAnyKeyword(_) | TSType::TSUnknownKeyword(_) | TSType::TSUndefinedKeyword(_) => {
+            true
+        }
+        TSType::TSParenthesizedType(inner) => admits_undefined(&inner.type_annotation),
+        TSType::TSUnionType(union) => union.types.iter().any(admits_undefined),
+        _ => false,
+    }
 }
 
 /// Whether `comment` is a JSDoc comment with a `@type` tag (not `@typedef`, `@typeParam`).
@@ -506,6 +615,8 @@ struct Declared {
     jsdoc_typed: bool,
     /// `export let x`: TypeScript does not narrow it.
     exported: bool,
+    /// Its type, as TypeScript reads it.
+    annotation: Annotation,
     /// A `var` in sloppy code (a classic script not under `"use strict"`, outside a class).
     sloppy_var: bool,
 }
@@ -732,11 +843,25 @@ impl<'a> Visit<'a> for Finder<'_> {
                     && (*typed_statement.get_or_insert_with(|| {
                         jsdoc_type_before_statement(self.source, self.comments, statement)
                     }) || jsdoc_type_within(self.source, self.comments, before));
+                let annotation = if declarator.definite {
+                    Annotation::Definite
+                } else if let Some(ty) = &declarator.type_annotation {
+                    if admits_undefined(&ty.type_annotation) {
+                        Annotation::Admits
+                    } else {
+                        Annotation::Other
+                    }
+                } else if jsdoc_typed {
+                    Annotation::Other
+                } else {
+                    Annotation::None
+                };
                 self.declared.push(Declared {
                     symbol,
                     span: declarator.span,
                     jsdoc_typed,
                     exported,
+                    annotation,
                     sloppy_var: self.sloppy && declaration.kind == VariableDeclarationKind::Var,
                 });
             }

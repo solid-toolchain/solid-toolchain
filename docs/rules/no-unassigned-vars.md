@@ -7,16 +7,32 @@ rule, checked against the DOM and universal output. On an element that means thr
 a component, `satisfies` too. A read whose value only becomes a ref (`ref={c ? el : f}`,
 `ref={[el]}`, `ref={el ?? f}`) does not count: `undefined` is no ref there, or the fallback.
 
-Since review round 5, solid-check reports only where TypeScript checks nothing: under
-`// @ts-nocheck`, and in JavaScript with no `// @ts-check` (checked only under `checkJs`, which a
-single-file rule does not see; there it still leaves what `checkJs` would report: a JSDoc
-`@type`, an exported `let`/`var`, a script global read in a function). In a file TypeScript
-checks, its control-flow typing reports a never-assigned variable wherever a read can go wrong:
-TS2454 (a type that excludes `undefined`), TS2722 (a call), TS18048 (a member read), TS7005 and
-TS7034 (no type: exported, or a script global). Each earlier round chased one more of these
-overlaps in checked files; the rule is now silent there instead. The cost is a documented false
-negative: a variable TypeScript accepts (`let x; console.log(x);`, a `T | undefined` read as
-such, `let x!: T`) is not reported in a `.ts`/`.tsx`/`.tsrx` file or under `// @ts-check`.
+Since the recall round, in a file TypeScript checks
+(a `.ts`/`.tsx`/`.tsrx` file, `// @ts-check`, or JavaScript a checking program may hold), the
+rule reports what TypeScript does not. TypeScript reports a never-assigned variable (TS2454 at
+every read; since 5.7 a nested function's read too, as the variable is never initialized) unless
+its type takes `undefined`, and one with no type, under `noImplicitAny`, when it is exported
+(TS7005) or read from a flow container of its own (TS7034). So the rule reports, with no type
+layer:
+
+- a type that takes `undefined` as written: `T | undefined`, `any`, `unknown` (not `T | null`,
+  which TypeScript reports, nor `void` in any form: the fuzzer found `T | void` reported);
+- `let x!: T` (TypeScript assumes it initialized);
+- no type, not exported, every read in the declaration's own flow container (TypeScript reads
+  `undefined` there).
+
+Each still asks the type layer whether TypeScript reports TS2454, TS7005 or TS7034 over the
+declarator and its references, and is dropped on yes. Any other type (an alias, `number`,
+`T | null`, a JSDoc `@type`), and no type exported or read from another container, is reported
+only where the type layer answers that TypeScript reports none of them there (an alias that
+takes `undefined`, a project without `strictNullChecks`). `ref={el}` counts as an assignment
+there too. Under `// @ts-nocheck`, and in JavaScript the host knows no checking program holds,
+the rule reports as before.
+
+Before (round 5 to the recall round), solid-check reported only where TypeScript checks nothing,
+on the reading that TypeScript covers every case in a checked file. It does not: what it accepts
+(`let x; console.log(x);`, `let x: T | undefined` read as such, `let x!: T`) was a documented
+false negative.
 
 | Input | eslint-plugin-solid | solid-check |
 | --- | ---: | ---: |
@@ -27,8 +43,8 @@ such, `let x!: T`) is not reported in a `.ts`/`.tsx`/`.tsrx` file or under `// @
 The plugin's one report was solid-check's too before round 5. `solid-router/src/routing.ts:141`,
 `let TempRoute: RouteContext | undefined;`, is assigned nowhere in the package, so `useRoute()`'s
 `TempRoute ||` never takes it: a leftover. It is in a `.ts` file whose type admits `undefined`,
-which TypeScript accepts: since round 5, one of the documented false negatives (derived, not
-re-run: the rule returns before any work in a TypeScript file). Injected: the 1,066 files of the three inputs that
+which TypeScript accepts: a false negative from round 5 to the recall round, reported again
+since. Injected: the 1,066 files of the three inputs that
 declare a `let`/`var`, types stripped to `.jsx` (each `ref!: HTMLDivElement` becomes `let ref;`,
 371 `ref={…}` attributes), report nothing more. With every single-line `let x = …;`
 initializer then dropped (2,032), both tools report the same 193. The plugin's one more is in a

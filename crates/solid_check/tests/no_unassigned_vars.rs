@@ -107,7 +107,8 @@ fn jsx(source: &str) -> Vec<String> {
     reported_as(&format!("{source}\nexport {{}};"), SourceType::jsx())
 }
 
-/// As [`jsx`], in `.tsx`: a file TypeScript checks, where the rule reports nothing.
+/// As [`jsx`], in `.tsx`: a file TypeScript checks, where the rule reports only what TypeScript
+/// does not (no TS2454, TS7005, TS7034).
 fn tsx(source: &str) -> Vec<String> {
     reported_as(&format!("{source}\nexport {{}};"), SourceType::tsx())
 }
@@ -222,22 +223,39 @@ fn refs_the_compiler_assigns() {
 /// A TypeScript dialect is checked: TypeScript reports a never-assigned variable whose type
 /// excludes `undefined` (TS2454), and one read where `undefined` goes wrong (TS2722, TS18048);
 /// the rule leaves every one to it, those TypeScript accepts too (a documented false negative).
-/// Under `// @ts-nocheck`, every one is reported, annotated or not.
+/// Where TypeScript checks the file, what it does not report (no TS2454): a type that
+/// takes `undefined` (`any`, `unknown`, a union with `undefined`), `!`, or no type read where it
+/// is declared. A type it reports (`number`, `null`, `T | void`), `void`, or one the rule cannot
+/// read (an alias) waits for the type layer. Under `// @ts-nocheck`, every one is
+/// reported, annotated or not.
 #[test]
-fn typescript_dialects_are_left_to_typescript() {
+fn typescript_dialects_report_what_typescript_does_not() {
     let source = "let a; let b: number; let c: number | undefined; let d: any; let e: unknown;
 let f!: number; let g: Maybe<number>; let h: (string | undefined); let i: null; let j: undefined;
-let k: string | void;
-use(a, b, c, d, e, f, g, h, i, j, k);";
-    assert!(tsx(source).is_empty());
-    assert_eq!(tsx_nocheck(source).len(), 11);
+let k: string | void; let l: void; let m: HTMLElement | null;
+use(a, b, c, d, e, f, g, h, i, j, k, l, m);";
+    let silent_to_typescript = [
+        "a",
+        "c: number | undefined",
+        "d: any",
+        "e: unknown",
+        "f!: number",
+        "h: (string | undefined)",
+        "j: undefined",
+    ];
+    assert_eq!(tsx(source), silent_to_typescript);
+    assert_eq!(tsx_nocheck(source).len(), 13);
     // A block comment is no pragma to TypeScript (`solid_semantic::pragmas`): still checked.
-    assert!(tsx(&format!("/* @ts-nocheck */\n{source}")).is_empty());
-    // JavaScript with no pragma: a JSDoc `@type` may be `checkJs`'s.
+    assert_eq!(
+        tsx(&format!("/* @ts-nocheck */\n{source}")),
+        silent_to_typescript
+    );
+    // JavaScript: a JSDoc `@type` may be `checkJs`'s (TS2454 for a type that excludes
+    // `undefined`), which waits for the type layer.
     let js = "/** @type {number} */\nlet a;\n/** A note. */\nlet b;\nlet c;\nuse(a, b, c);";
     assert_eq!(jsx(js), ["b", "c"]);
     assert_eq!(jsx(&format!("// @ts-nocheck\n{js}")), ["a", "b", "c"]);
-    assert!(jsx(&format!("// @ts-check\n{js}")).is_empty());
+    assert_eq!(jsx(&format!("// @ts-check\n{js}")), ["b", "c"]);
     // #170 round 2 review: prose after a canonical `// @ts-nocheck` changes nothing (round 2
     // read it as an unknowable coverage and dropped the report); a malformed directive line
     // makes it unknowable: silent.
@@ -249,6 +267,10 @@ use(a, b, c, d, e, f, g, h, i, j, k);";
         ["value"]
     );
     assert!(tsx(&format!("// @ts-nocheck2\n{component}")).is_empty());
+    // Checked, TypeScript says nothing of `value` (no type, read where declared).
+    assert_eq!(tsx(component), ["value"]);
+    // Read from a function of its own, TypeScript may report it (TS7034): left to the layer.
+    assert!(tsx("let value; export const f = () => value;").is_empty());
 }
 
 #[test]
@@ -294,15 +316,20 @@ fn eslint_plugin_solid() {
     ] {
         assert!(tsx_nocheck(valid).is_empty(), "{valid}");
     }
-    // In `.tsx` only where TypeScript checks nothing (it types the rest itself).
-    for invalid in [
-        "let x; use(x);",
-        "let el; <div ref={() => el} />;",
-        "let el; <Comp elRef={el} />;",
+    // In `.tsx` where TypeScript reports nothing (no type, read where declared); a read from
+    // a function of its own may be TS7034's.
+    for (invalid, typescript_silent) in [
+        ("let x; use(x);", true),
+        ("let el; <div ref={() => el} />;", false),
+        ("let el; <Comp elRef={el} />;", true),
     ] {
         assert_eq!(jsx(invalid).len(), 1, "{invalid}");
         assert_eq!(tsx_nocheck(invalid).len(), 1, "{invalid}");
-        assert!(tsx(invalid).is_empty(), "{invalid}");
+        assert_eq!(
+            tsx(invalid).len(),
+            usize::from(typescript_silent),
+            "{invalid}"
+        );
     }
 }
 
@@ -683,28 +710,63 @@ fn sloppy_scripts() {
 
 // Review fixes round 5 (#27).
 
-/// Round 5: only where TypeScript does not check the file. In a file it checks (a TypeScript
-/// dialect, `.tsrx` included, or JavaScript under `// @ts-check`), its control-flow typing
-/// reports these variables wherever a read can go wrong (TS2454, TS2722, TS18048, TS7005,
-/// TS7034): the rule is silent there, a documented false negative where TypeScript accepts the
-/// read (`let x; console.log(x);`). Under `// @ts-nocheck`, every case, in any dialect.
+/// Round 5, then the recall round: in a file TypeScript checks (a TypeScript dialect, `.tsrx`
+/// included, or JavaScript under `// @ts-check`), only what TypeScript does not report (no
+/// TS2454, TS7005, TS7034). It reports a type that excludes `undefined` (TS2454, a nested
+/// function's read too since TypeScript 5.7: the variable is never initialized), and a variable
+/// with no type that is exported (TS7005) or read from a function of its own (TS7034), under
+/// `noImplicitAny`: those wait for the type layer. Under `// @ts-nocheck`, every case, in any
+/// dialect.
 #[test]
 fn only_where_typescript_does_not_check() {
     let ts = SourceType::from_path("input.ts").expect("a dialect");
-    for (source, source_type) in [
-        ("let x; console.log(x);\nexport {};", ts),
-        ("let x; console.log(x);\nexport {};", SourceType::tsx()),
+    for (source, source_type, reported) in [
+        ("let x; console.log(x);\nexport {};", ts, "x"),
+        ("let x; console.log(x);\nexport {};", SourceType::tsx(), "x"),
         (
             "let x: number | undefined; x?.toFixed();\nexport {};",
             SourceType::tsx(),
+            "x: number | undefined",
         ),
         (
             "// @ts-check\nlet x; console.log(x);\nexport {};",
             SourceType::jsx(),
+            "x",
         ),
-        ("// @ts-check\nlet x; console.log(x);\nexport {};", js()),
+        (
+            "// @ts-check\nlet x; console.log(x);\nexport {};",
+            js(),
+            "x",
+        ),
         (
             "/* @ts-nocheck */\nlet x; console.log(x);\nexport {};",
+            SourceType::tsx(),
+            "x",
+        ),
+    ] {
+        assert_eq!(reported_as(source, source_type), [reported], "{source}");
+    }
+    for (source, source_type) in [
+        ("let x: number; console.log(x);\nexport {};", ts),
+        ("let x: number; export const f = () => x;", ts),
+        ("let x: HTMLElement | null; console.log(x);\nexport {};", ts),
+        (
+            "let x: Props; console.log(x);\nexport {};",
+            SourceType::tsx(),
+        ),
+        ("let x; export const f = () => x;", ts),
+        ("export let x; console.log(x);", ts),
+        (
+            "// @ts-check\n/** @type {number} */\nlet x; console.log(x);\nexport {};",
+            js(),
+        ),
+        // `ref={el}` assigns it, typed or not.
+        (
+            "let el: HTMLDivElement | undefined; <div ref={el} />; el?.focus();\nexport {};",
+            SourceType::tsx(),
+        ),
+        (
+            "let el!: HTMLDivElement; <div ref={el} />; el.focus();\nexport {};",
             SourceType::tsx(),
         ),
     ] {
@@ -715,6 +777,10 @@ fn only_where_typescript_does_not_check() {
         );
     }
     assert!(reported_as_tsrx("let top;\nfunction f() { return top; }\nf();").is_empty());
+    assert_eq!(
+        reported_as_tsrx("export function f() { let x: string | undefined; return x; }"),
+        ["x: string | undefined"]
+    );
     // `// @ts-nocheck`: every case, whatever TypeScript would have said.
     for (source, source_type, reported) in [
         (
@@ -960,15 +1026,27 @@ fn coverage_decides_javascript() {
         reported_under(source, SourceType::mjs(), TypeScope::Unchecked),
         ["x"]
     );
-    assert!(reported_under(source, SourceType::mjs(), TypeScope::Unknown).is_empty());
-    assert!(reported_under(source, SourceType::mjs(), TypeScope::Checked).is_empty());
+    // Checked or unknown: what TypeScript leaves (no type, read where declared).
+    assert_eq!(
+        reported_under(source, SourceType::mjs(), TypeScope::Unknown),
+        ["x"]
+    );
+    assert_eq!(
+        reported_under(source, SourceType::mjs(), TypeScope::Checked),
+        ["x"]
+    );
+    let typed = "export function f() { /** @type {number} */ let x; return x; }";
+    // A JSDoc `@type` waits for the type layer (TS2454 under `checkJs`), whatever the host.
+    for programs in [TypeScope::Unchecked, TypeScope::Unknown, TypeScope::Checked] {
+        assert!(reported_under(typed, SourceType::mjs(), programs).is_empty());
+    }
     // A pragma decides whatever the host knows.
     let nocheck = format!("// @ts-nocheck\n{source}");
     assert_eq!(
         reported_under(&nocheck, SourceType::mjs(), TypeScope::Unknown),
         ["x"]
     );
-    let check = format!("// @ts-check\n{source}");
+    let check = format!("// @ts-check\n{typed}");
     assert!(reported_under(&check, SourceType::mjs(), TypeScope::Unchecked).is_empty());
 }
 
@@ -1008,7 +1086,53 @@ fn coverage_is_asked_only_for_a_report() {
     );
     assert_eq!(
         run("export function f() { let x; return x; }", SourceType::ts()),
-        0
+        1
     );
     assert_eq!(asked.get(), 1);
+}
+
+/// The recall round: in a file TypeScript checks, the type layer decides what the rule cannot
+/// read (TS2454, TS7005, TS7034 asked over the declarator and its references): a gate for an
+/// alias or a type that excludes `undefined` (reported only on no), and a guard for a type the
+/// rule reads as silent (dropped only on yes).
+#[test]
+fn typed_files_ask_the_type_layer() {
+    use solid_check::types::{Answer, Ask};
+    let rule = RULE;
+    let run = |source: &str, rejected: Answer| -> (Vec<String>, Vec<String>) {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let (diagnostics, _) =
+            support::check_typed_as(rule, source, SourceType::tsx(), |ask, text| {
+                let Ask::Rejected(codes) = ask else {
+                    panic!("asked {ask:?}");
+                };
+                assert_eq!(codes.as_slice(), [2454, 7005, 7034]);
+                asked.borrow_mut().push(text.to_owned());
+                rejected
+            });
+        let reported = diagnostics
+            .iter()
+            .map(|diagnostic| {
+                source[diagnostic.span.start as usize..diagnostic.span.end as usize].to_owned()
+            })
+            .collect();
+        (reported, asked.into_inner())
+    };
+    // An alias: reported where TypeScript is silent (it takes `undefined`), not where it
+    // reports, nor with no answer.
+    let alias = "type Maybe<T> = T | undefined;\nlet x: Maybe<number>;\nexport const y = x;";
+    let (reported, asked) = run(alias, Answer::No);
+    assert_eq!(reported, ["x: Maybe<number>"]);
+    assert_eq!(asked, ["x: Maybe<number>;\nexport const y = x"]);
+    assert!(run(alias, Answer::Yes).0.is_empty());
+    assert!(run(alias, Answer::Unknown).0.is_empty());
+    // A read from a nested function, no type: TS7034 under `noImplicitAny`.
+    let nested = "let x;\nexport const f = () => x;";
+    assert_eq!(run(nested, Answer::No).0, ["x"]);
+    assert!(run(nested, Answer::Yes).0.is_empty());
+    // A type that takes `undefined`: reported unless TypeScript reports it after all.
+    let admits = "let x: string | undefined;\nexport const y = x;";
+    assert_eq!(run(admits, Answer::Unknown).0, ["x: string | undefined"]);
+    assert_eq!(run(admits, Answer::No).0, ["x: string | undefined"]);
+    assert!(run(admits, Answer::Yes).0.is_empty());
 }

@@ -1166,12 +1166,12 @@ fn coverage_follows_a_checking_program_s_imports() {
         "through a reached JavaScript file"
     );
     assert_eq!(p.programs("/shared/alone.js"), Unknown);
-    // Silent either way: unknown is read as checked.
+    // Unknown is read as checked: reported, as TypeScript says nothing of `let x; return x;`.
     let file = p.graph().file("/shared/alone.js").unwrap();
     assert!(
         p.diagnostics(file)
             .iter()
-            .all(|diagnostic| diagnostic.code != "solid/no-unassigned-vars")
+            .any(|diagnostic| diagnostic.code == "solid/no-unassigned-vars")
     );
     // The import dropped: no longer in the program, and processed again.
     let update = p.update("/app/main.ts", "export {};\n");
@@ -1213,11 +1213,11 @@ fn coverage_follows_files_that_start_leading_to_a_waiting_file() {
 }
 
 /// A resolver that reads no configuration (`RelativeResolver`): a JavaScript file's coverage
-/// is unknown, so the rules that leave checked files to TypeScript are silent there; a pragma
-/// still decides.
+/// is unknown, so the rules leave there what a checking program would report (a JSDoc `@type`:
+/// TS2454 under `checkJs`); a pragma still decides.
 #[test]
 fn unknown_coverage_is_silent() {
-    let source = "export function f() { let x; return x; }\n";
+    let source = "export function f() { /** @type {number} */ let x; return x; }\n";
     let mut p = Project::with_checks(RelativeResolver::default(), Checks::default());
     p.update_many([
         ("/src/a.js", source),
@@ -1367,8 +1367,9 @@ export const V = () => <a title={count} class={local} data-a={count} />;
 }
 
 /// `solid/no-unassigned-vars` is silent wherever TypeScript checks the file (D12): in
-/// JavaScript, under the resolver's `checkJs` (TS2722, TS18048 and TS2454 report these
-/// there), unless `// @ts-nocheck` turns the check off.
+/// JavaScript, under the resolver's `checkJs`: what TypeScript reports (TS2454, a JSDoc `@type`)
+/// is left to it, unless `// @ts-nocheck` turns the check off; a variable with no type, read
+/// where it is declared, TypeScript does not report (TS2454), so it is reported either way.
 #[test]
 fn no_unassigned_vars_left_to_check_js() {
     let source = "export function f() { let x; x(); let y; return y.value; }
@@ -1391,9 +1392,10 @@ export function h() { let w; console.log(w); }
             .collect::<Vec<_>>()
     };
     assert_eq!(shown(false, source), ["x", "y", "z", "w"]);
-    assert!(shown(true, source).is_empty());
-    let unchecked = format!("// @ts-nocheck\n{source}");
-    assert_eq!(shown(true, &unchecked), ["x", "y", "z", "w"]);
+    assert_eq!(shown(true, source), ["x", "y", "z", "w"]);
+    let typed = "export function f() { /** @type {number} */ let v; return v; }\n";
+    assert!(shown(true, typed).is_empty());
+    assert_eq!(shown(true, &format!("// @ts-nocheck\n{typed}")), ["v"]);
 }
 
 // rule: event-handlers
@@ -1481,7 +1483,9 @@ fn coverage_is_asked_only_when_a_rule_needs_it() {
             .any(|diagnostic| diagnostic.code == "solid/no-unassigned-vars")
     };
     assert!(reported(&p, "/src/nocheck.js"));
-    assert!(!reported(&p, "/src/pragma.js"));
+    // Checked: what TypeScript leaves (no type, read where declared), unasked.
+    assert!(reported(&p, "/src/pragma.js"));
+    assert!(reported(&p, "/src/typed.ts"));
     // A finding in JavaScript with no pragma: asked once, reported where the host says
     // unchecked.
     p.update("/src/found.js", unassigned);
