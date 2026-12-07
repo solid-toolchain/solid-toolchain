@@ -41,12 +41,11 @@
 //!   (`Calls::reaches_itself`: a named function expression, `setTimeout(function tick() { …
 //!   setState(() => tick()) })`, or a function expression in a module that reads
 //!   `arguments`). A microtask's callback is an F1-Q entry too, but not reported (#83).
-//!   The rule declares `Needs::executes(Build::Client)` and opts in to F1-Q's entries
-//!   (`CheckCx::opt_in`): a write is reported only where executes proves it runs, its callback
+//!   The rule declares `Needs::executes(Build::Client)`: a write is reported only where executes proves it runs, its callback
 //!   entered from the event loop where its registration runs and returns (S1, S3: a dead or
 //!   unreached registration, a callback that throws first; a registration inside another
 //!   entered callback, a timer's or a microtask's, counts). It opts in to ruling E's entry
-//!   too (`Entries::exported_functions`): an exported function that is not component-shaped
+//!   (`CheckCx::opt_in`, `Entries::exported_functions`): an exported function that is not component-shaped
 //!   (neither `async` nor a generator, a plain binding never written, the module loaded) is
 //!   invoked by some importer, after the module's own code completed. Only that its own code
 //!   runs: the importer's context is unknown (a setter's or an effect's callback it calls
@@ -115,7 +114,7 @@
 //! its stores; only a module holding a store is walked, once, recording each store call's
 //! root, each depth-one write to a bare identifier and the whole-statement calls; the
 //! completion list's registrations (F4 asked there, one walk, shared); then, where a write is
-//! in a registered timer's callback, executes with F1-Q's entries, once (Starvation and the
+//! in a registered timer's callback, executes with ruling E's entries, once (Starvation and the
 //! canceller scan, one walk each, asked there only where the module holds a registration);
 //! each candidate costs a binary search and constant-time lookups.
 
@@ -249,7 +248,6 @@ impl Check for NoStoreMutationOutsideSetter {
         // the premise is context-free here.
         cx.opt_in(Entries {
             exported_functions: true,
-            timers: true,
         });
         for (target, store) in found {
             if wrapped.contains(&store) && outside_every_setter(cx, &timers, target) {

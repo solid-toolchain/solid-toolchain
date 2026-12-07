@@ -107,6 +107,28 @@ const SILENT: Reports = Reports {
 
 /// (name, source, the runtime, the rule).
 const PROBES: &[(&str, &str, Throws, Reports)] = &[
+    // Fact F1-Q: a timer's or a microtask's callback is entered from the event loop in the
+    // client build, where the one-function call throws.
+    (
+        "effect in a timer's callback (F1-Q)",
+        r#"import { createEffect } from "solid-js";
+export function App() {
+  setTimeout(() => { createEffect(() => 1/*fill*/); });
+  return <p />;
+}"#,
+        CLIENT,
+        IN_CLIENT,
+    ),
+    (
+        "effect in a microtask's callback (F1-Q)",
+        r#"import { createEffect } from "solid-js";
+export function App() {
+  queueMicrotask(() => { createEffect(() => 1/*fill*/); });
+  return <p />;
+}"#,
+        CLIENT,
+        IN_CLIENT,
+    ),
     // An async compute function, alone, in a component.
     (
         "async effect in a component",

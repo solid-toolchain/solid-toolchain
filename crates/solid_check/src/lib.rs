@@ -480,7 +480,7 @@ impl<'c, 'a> CheckCx<'c, 'a> {
 
     /// For a rule that declares [`Needs::executes`]: its later reports are filtered with the
     /// extra `entries` it opts in to (ruling E: only for a claim that holds whatever context
-    /// the entry runs in; fact F1-Q's timers). The claims are the rule's own: they hold for
+    /// the entry runs in). The claims are the rule's own: they hold for
     /// this rule's reports alone. A rule that does not filter: nothing.
     pub(crate) fn opt_in(&mut self, entries: solid_semantic::executes::Entries) {
         if let Some(build) = self.filtered {
