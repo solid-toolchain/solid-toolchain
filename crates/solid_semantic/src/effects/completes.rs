@@ -544,6 +544,25 @@ pub struct Completion {
     blames: RefCell<FxHashMap<(Builds, u8, FnId), Blame>>,
     /// [`Completion::unique_ids`].
     unique_ids: bool,
+    /// Every place the renderer defers ([`Completion::deferred`]'s, the nested ones kept), in
+    /// source order (outer first among those starting together), each with the start of the
+    /// component tag's name whose props and children it is (`None`: a native element's or a
+    /// fragment's expression container), and the index of the innermost one holding it: the
+    /// places are nested in the syntax tree, never overlapping ([`Completion::deferred_unless`]).
+    nested: Vec<(Span, Option<u32>, Option<usize>)>,
+    /// W-a: by the start of a local component tag's name (its render site's), the children its
+    /// `children` getter evaluates as soon as the component reads it
+    /// ([`Completion::wakes`]); only a tag with no spread attribute and no `children`
+    /// attribute.
+    wakes: FxHashMap<u32, Vec<Span>>,
+    /// W-a: by the start of a local component tag's name, the getters the compiler wraps its
+    /// props and children in, in source order ([`Completion::tag_getters`]).
+    tag_getters: FxHashMap<u32, Vec<Span>>,
+    /// W-a: each function's own reads of its props' `children` ([`Completion::children_reads`]):
+    /// `p.children` of its first parameter `p` (a plain identifier with no default, never
+    /// written), not `delete`'s operand; or a pattern whose first property is `children`,
+    /// the first parameter's (no default) or a declarator's whose initializer is `p`.
+    children_reads: FxHashMap<FnId, Vec<Span>>,
 }
 
 /// The callbacks a flush-mode proof ([`Oracle::flushing`]) queued that are not proven to
@@ -582,6 +601,142 @@ impl Yields {
     const PRIMITIVE: u8 = 1;
     const FUNCTION: u8 = 2;
     const OTHER: u8 = 4;
+}
+
+/// W-a: the steps of one function's own code that may complete abruptly on one chain
+/// ([`Oracle::abrupt_steps`]), in the order steps end (among those ending together, the inner
+/// first), for the question of a tag's evaluation inside a getter: which steps before it may
+/// stop it, leaving out its own getters ([`AbruptSteps::before`]).
+pub struct AbruptSteps {
+    /// The walk did not record the function: it stops at its start.
+    unlisted: bool,
+    /// The steps no server build makes eager at a tag ([`Oracle::hoisted`]).
+    plain: Vec<Span>,
+    /// The others: never left out.
+    hoisted: Vec<Span>,
+}
+
+impl AbruptSteps {
+    /// Whether a step before the node at `point` (a tag's evaluation, inside a getter it runs
+    /// in) may complete abruptly, leaving out the steps inside `skip` (that tag's own getters,
+    /// disjoint, in source order: they run when its component reads them,
+    /// [`Completion::tag_getters`]) but for the reads a server build's hoisted props make at
+    /// the tag ([`Oracle::hoisted`]). Every other step before it is judged, those of the getter
+    /// holding the tag included. Each region of `skip` is passed in one search: the steps
+    /// inside it end by its end, after any step holding it that ends there.
+    pub fn before(&self, point: Span, skip: &[Span]) -> bool {
+        if self.unlisted {
+            return before(Span::empty(0), point);
+        }
+        for &step in &self.hoisted {
+            solid_kernel::work::tick();
+            if step.end > point.end {
+                break;
+            }
+            if before(step, point) {
+                return true;
+            }
+        }
+        let key = |span: Span| (span.end, std::cmp::Reverse(span.start));
+        let mut at = 0;
+        while let Some(&step) = self.plain.get(at) {
+            solid_kernel::work::tick();
+            if step.end > point.end {
+                return false;
+            }
+            if !before(step, point) {
+                at += 1;
+                continue;
+            }
+            let region = skip
+                .partition_point(|region| region.start <= step.start)
+                .checked_sub(1)
+                .map(|index| skip[index])
+                .filter(|region| step.end <= region.end);
+            match region {
+                None => return true,
+                // Past every step inside the region (a step empty at its start aside: one
+                // ending there may not be inside it).
+                Some(region) if step.end > region.start => {
+                    at = self
+                        .plain
+                        .partition_point(|&other| key(other) <= key(region));
+                }
+                Some(_) => at += 1,
+            }
+        }
+        false
+    }
+}
+
+/// Where the renderer's deferral of a node stands ([`Completion::deferral`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Deferral {
+    /// Not deferred, or every place holding it excused: it runs where its code does.
+    Runs,
+    /// Deferred until the tag whose name starts here wakes (W-a), at least.
+    Waits(u32),
+    /// Deferred, whatever wakes.
+    Deferred,
+}
+
+/// Whether a place excuses a node in it ([`Completion::excuses`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Excuse {
+    Yes,
+    Waits(u32),
+    Never,
+}
+
+/// No place ([`Excusal`]).
+const NO_PLACE: u32 = u32::MAX;
+
+/// The places the renderer defers known excused for the nodes nested in them, for one set of
+/// woken tags that only grows (one run of `Executes`): by place, the nearest place holding it
+/// not known excused for what it holds ([`Completion::nested`]'s index; [`NO_PLACE`]: none),
+/// shortened as places are found excused, so each place holding many is walked past once
+/// (W-a, [`Completion::deferral`]). A place holding another holds it whole, so whether it
+/// excuses a node is the same for every node in the inner place.
+pub struct Excusal {
+    up: RefCell<Vec<u32>>,
+}
+
+impl Excusal {
+    /// The nearest place holding the place at `index` that does not excuse it now
+    /// ([`Completion::excuses`]), each found excused skipped from now on.
+    fn blocker(
+        &self,
+        completion: &Completion,
+        index: usize,
+        woken: &dyn Fn(u32) -> bool,
+    ) -> Option<usize> {
+        let region = completion.nested[index].0;
+        let mut up = self.up.borrow_mut();
+        if up.is_empty() {
+            up.extend(completion.nested.iter().map(|&(_, _, parent)| {
+                solid_kernel::work::tick();
+                parent.map_or(NO_PLACE, |parent| parent as u32)
+            }));
+        }
+        let mut at = up[index];
+        while at != NO_PLACE {
+            solid_kernel::work::tick();
+            if completion.excuses(at as usize, region, woken) != Excuse::Yes {
+                break;
+            }
+            at = up[at as usize];
+        }
+        // Every place on the way is excused for all it holds: point each at the blocker.
+        let mut on = up[index];
+        while on != at {
+            solid_kernel::work::tick();
+            let next = up[on as usize];
+            up[on as usize] = at;
+            on = next;
+        }
+        up[index] = at;
+        (at != NO_PLACE).then_some(at as usize)
+    }
 }
 
 impl Completion {
@@ -642,6 +797,10 @@ impl Completion {
                 blame: std::cell::Cell::new(Blame::None),
                 blames: RefCell::default(),
                 unique_ids: false,
+                nested: Vec::new(),
+                wakes: FxHashMap::default(),
+                tag_getters: FxHashMap::default(),
+                children_reads: FxHashMap::default(),
             },
             params: FxHashSet::default(),
             stack: vec![Some(FnId::MODULE)],
@@ -664,6 +823,7 @@ impl Completion {
             views: Vec::new(),
             spread_tags: FxHashSet::default(),
             registered: FxHashSet::default(),
+            deleted: FxHashSet::default(),
         };
         items.record.walked[FnId::MODULE.index()] = true;
         items.visit_program(program);
@@ -678,6 +838,7 @@ impl Completion {
         record.getters = outermost(std::mem::take(&mut record.getters));
         record.outputs.jsx = outermost(std::mem::take(&mut record.outputs.jsx));
         record.erased = outermost(std::mem::take(&mut record.erased));
+        record.nest();
         for items in &mut record.items {
             // Among steps ending together, the inner one (it starts later) first: it runs first,
             // and a node's [`before`] reads only the first abrupt step.
@@ -727,6 +888,146 @@ impl Completion {
     /// expression containers (attributes and children an effect applies). Its tag is not.
     pub fn deferred(&self, span: Span) -> bool {
         within(&self.deferred, span.start)
+    }
+
+    /// [`Completion::deferred`], but where each place holding `span` is a component tag's
+    /// props and children whose tag `woken` admits (W-a: a tag of [`Completion::wakes`] whose
+    /// component is proven to read its `children` there), with `span` in one of the children
+    /// its getter evaluates as soon as it is read: those run then, and the places nested in them
+    /// (another tag's, a native element's containers) are judged on their own. `excusal`: the
+    /// places already known excused, for one growing `woken` ([`Excusal`]).
+    pub fn deferred_unless(
+        &self,
+        span: Span,
+        woken: &dyn Fn(u32) -> bool,
+        excusal: &Excusal,
+    ) -> bool {
+        self.deferral(span, woken, excusal) != Deferral::Runs
+    }
+
+    /// [`Completion::deferred_unless`], with what it waits on: the innermost place holding
+    /// `span` that is not excused, when it is a tag's whose waking would excuse it.
+    pub fn deferral(&self, span: Span, woken: &dyn Fn(u32) -> bool, excusal: &Excusal) -> Deferral {
+        if !self.deferred(span) {
+            return Deferral::Runs;
+        }
+        let offset = span.start;
+        // The last place starting at or before `offset`; the innermost holding it is that place
+        // or one holding it (the places nest).
+        let mut at = self
+            .nested
+            .partition_point(|(region, _, _)| region.start <= offset)
+            .checked_sub(1);
+        let innermost = loop {
+            let Some(index) = at else {
+                return Deferral::Runs;
+            };
+            solid_kernel::work::tick();
+            let (region, _, parent) = self.nested[index];
+            if region.start <= offset && offset < region.end {
+                break index;
+            }
+            at = parent;
+        };
+        match self.excuses(innermost, span, woken) {
+            Excuse::Yes => {}
+            Excuse::Waits(tag) => return Deferral::Waits(tag),
+            Excuse::Never => return Deferral::Deferred,
+        }
+        // Every place holding the innermost one holds it whole: `span` is in one of a tag's
+        // children exactly when that place is.
+        let Some(blocker) = excusal.blocker(self, innermost, woken) else {
+            return Deferral::Runs;
+        };
+        match self.excuses(blocker, self.nested[innermost].0, woken) {
+            Excuse::Waits(tag) => Deferral::Waits(tag),
+            Excuse::Yes | Excuse::Never => Deferral::Deferred,
+        }
+    }
+
+    /// Whether the place at `index` of [`Completion::nested`] is excused for `span` inside it:
+    /// a tag's, `span` in one of the children its getter evaluates at the read, the tag
+    /// `woken` (or waiting on it).
+    fn excuses(&self, index: usize, span: Span, woken: &dyn Fn(u32) -> bool) -> Excuse {
+        solid_kernel::work::tick();
+        let (_, tag, _) = self.nested[index];
+        let Some(children) = tag.and_then(|tag| self.wakes.get(&tag)) else {
+            return Excuse::Never;
+        };
+        let tag = tag.expect("a tag's children");
+        // The children are disjoint, in source order: only the last starting at or before
+        // `span` may hold it.
+        let after = children.partition_point(|child| child.start <= span.start);
+        if !after
+            .checked_sub(1)
+            .is_some_and(|last| span.end <= children[last].end)
+        {
+            Excuse::Never
+        } else if woken(tag) {
+            Excuse::Yes
+        } else {
+            Excuse::Waits(tag)
+        }
+    }
+
+    /// An empty [`Excusal`] for this module's places (filled on its first question).
+    pub fn excusal(&self) -> Excusal {
+        Excusal {
+            up: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// W-a: the local component tags (the starts of their names: their render sites') whose
+    /// children getter evaluates some children directly as soon as the component reads it,
+    /// with no spread attribute and no `children` attribute (Solid's compilers write the props
+    /// as one object literal, the children last; `createComponent` passes it on as is, in
+    /// every build of Solid 2.0.4): one element or fragment, or one dynamic expression that is
+    /// not a condition; among several, the elements and fragments. Each dynamic expression
+    /// among several children is wrapped in `memo` (which, with no owner, returns its function
+    /// uncalled). A single condition child, and a single static-marked one (`/*@once*/`), are
+    /// left out though the read runs them (both compilers keep them in the getter, a
+    /// condition's test in a `memo` called in place): conservative, not required
+    /// (`condition_shaped`).
+    pub fn wakes(&self) -> impl Iterator<Item = u32> + '_ {
+        self.wakes.keys().copied()
+    }
+
+    /// W-a: the getters the compiler wraps the props and children of the local component tag
+    /// whose name starts at `tag` in ([`Completion::getter`]), in source order: their steps run
+    /// when the component reads them, not while the tag is evaluated.
+    pub fn tag_getters(&self, tag: u32) -> &[Span] {
+        self.tag_getters.get(&tag).map_or(&[], Vec::as_slice)
+    }
+
+    /// W-a: `function`'s own reads of its props' `children` (each running the getter of the
+    /// props object a tag hands it): `p.children` of its first parameter `p` (a plain
+    /// identifier with no default, never written), not `delete`'s operand; or an object
+    /// pattern whose first property is `children` (non-computed), its first parameter's with no
+    /// default, or a declarator's whose initializer is `p` (asked at its
+    /// [`Completion::anchor`]).
+    pub fn children_reads(&self, function: FnId) -> &[Span] {
+        self.children_reads
+            .get(&function)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Sorts [`Completion::nested`] and links each place to the innermost one holding it.
+    fn nest(&mut self) {
+        self.nested
+            .sort_by_key(|(region, _, _)| (region.start, std::cmp::Reverse(region.end)));
+        let mut open: Vec<usize> = Vec::new();
+        for index in 0..self.nested.len() {
+            solid_kernel::work::tick();
+            let region = self.nested[index].0;
+            while open
+                .last()
+                .is_some_and(|&last| self.nested[last].0.end <= region.start)
+            {
+                open.pop();
+            }
+            self.nested[index].2 = open.last().copied();
+            open.push(index);
+        }
     }
 
     /// Whether `span` sits in a destructuring pattern: it runs after the value destructured,
@@ -1075,6 +1376,41 @@ impl Oracle<'_> {
                     | Hazard::Hoisted(_)
                     | Hazard::Always(Kind::Uninitialized)
             )
+    }
+
+    /// W-a: the steps of `function`'s own code that may complete abruptly on the chain `via`,
+    /// in the order steps end, found once for every node of the function
+    /// ([`AbruptSteps::before`]).
+    pub fn abrupt_steps(
+        &self,
+        completion: &Completion,
+        function: FnId,
+        via: Via<'_>,
+        ask: Ask,
+    ) -> AbruptSteps {
+        let mut steps = AbruptSteps {
+            unlisted: !completion.walked[function.index()],
+            plain: Vec::new(),
+            hoisted: Vec::new(),
+        };
+        if steps.unlisted {
+            return steps;
+        }
+        let mut proving = Vec::new();
+        for item in &completion.items[function.index()] {
+            solid_kernel::work::tick();
+            if self
+                .abrupt(completion, function, item, Some(via), ask, &mut proving)
+                .unwrap_or(true)
+            {
+                if Self::hoisted(item, ask) {
+                    steps.hoisted.push(item.span);
+                } else {
+                    steps.plain.push(item.span);
+                }
+            }
+        }
+        steps
     }
 
     fn first_among(
@@ -1603,6 +1939,9 @@ struct Items<'w> {
     /// The nodes (by span) a timer's registration covers ([`Items::timer`]): the global's
     /// read, `Promise.resolve()` and its members; their steps are the registration's.
     registered: FxHashSet<(u32, u32)>,
+    /// The starts of the static members `delete` removes: no getter runs (W-a,
+    /// [`Completion::children_reads`]).
+    deleted: FxHashSet<u32>,
 }
 
 /// What a `merge` or `omit` source holds (M14-P2, [`Items::view`]).
@@ -1964,6 +2303,18 @@ impl Items<'_> {
             {
                 let symbol = self.symbol(object).expect("resolved above");
                 self.push(member.span, Hazard::Read(Read::Member(symbol)));
+                // W-a: a read of the props' `children`, which runs its getter.
+                if member.property.name == "children"
+                    && !self.deleted.contains(&member.span.start)
+                    && let Some(Some(function)) = self.stack.last()
+                    && self.first.get(function) == Some(&symbol)
+                {
+                    self.record
+                        .children_reads
+                        .entry(*function)
+                        .or_default()
+                        .push(member.span);
+                }
             }
             _ => {
                 let root = self.root(&member.object);
@@ -2558,9 +2909,10 @@ impl Items<'_> {
         // What the renderer defers: a component's props and children (getters), a native
         // element's expression containers (an effect applies them).
         if component {
-            self.record
-                .deferred
-                .push(Span::new(opening.name.span().end, element.span.end));
+            self.defer(
+                Span::new(opening.name.span().end, element.span.end),
+                Some(opening.name.span().start),
+            );
             let local = matches!(&opening.name, JSXElementName::IdentifierReference(name)
                 if self
                     .symbol(name)
@@ -2572,7 +2924,7 @@ impl Items<'_> {
                     && let Some(JSXAttributeValue::ExpressionContainer(container)) =
                         &attribute.value
                 {
-                    self.record.deferred.push(container.span);
+                    self.defer(container.span, None);
                 }
             }
             self.defer_children(&element.children);
@@ -2716,6 +3068,7 @@ impl Items<'_> {
     /// props and children that may be getters (an element or fragment value too), whatever a
     /// comment before them says, are [`Items::hoists`].
     fn getters(&mut self, element: &JSXElement<'_>, local: bool) {
+        let recorded = self.record.getters.len();
         for attribute in &element.opening_element.attributes {
             // An element or fragment value is a getter too (`label=<b />`).
             if let JSXAttributeItem::Attribute(attribute) = attribute
@@ -2774,6 +3127,70 @@ impl Items<'_> {
                     }
                 }
             }
+        }
+        if local {
+            let mut own = self.record.getters[recorded..].to_vec();
+            if !own.is_empty() {
+                own.sort_by_key(|span| span.start);
+                self.record
+                    .tag_getters
+                    .insert(element.opening_element.name.span().start, own);
+            }
+            self.wake(element);
+        }
+    }
+
+    /// W-a: records the children the `children` getter of a local component's `element`
+    /// evaluates as soon as the component reads it ([`Completion::wakes`]).
+    fn wake(&mut self, element: &JSXElement<'_>) {
+        let opening = &element.opening_element;
+        // A spread merges the props (its own `children` may win, a proxy's trap runs); a
+        // `children` attribute is a second source of the key.
+        let plain = opening.attributes.iter().all(|attribute| match attribute {
+            JSXAttributeItem::Attribute(attribute) => {
+                !matches!(&attribute.name, JSXAttributeName::Identifier(name) if name.name == "children")
+            }
+            JSXAttributeItem::SpreadAttribute(_) => false,
+        });
+        if !plain {
+            return;
+        }
+        let kept: Vec<&JSXChild<'_>> = element
+            .children
+            .iter()
+            .filter(|child| component_child_kept(child))
+            .collect();
+        let direct: Vec<Span> = match kept.as_slice() {
+            [] => Vec::new(),
+            [child] => match child {
+                JSXChild::Element(_) | JSXChild::Fragment(_) => vec![child.span()],
+                // Evaluated in the getter. A condition is too (both compilers memo only its
+                // test, called in place), and so is a static-marked child (`self.dynamic`
+                // false: both keep a getter); leaving them out only loses proofs.
+                JSXChild::ExpressionContainer(container)
+                    if self.dynamic(container)
+                        && container
+                            .expression
+                            .as_expression()
+                            .is_some_and(|expression| {
+                                !condition_shaped(expression)
+                                    && !condition_shaped(expression.get_inner_expression())
+                            }) =>
+                {
+                    vec![container.span]
+                }
+                _ => Vec::new(),
+            },
+            // An array of the children: each dynamic expression behind `memo` (with no owner,
+            // its function returned uncalled).
+            several => several
+                .iter()
+                .filter(|child| matches!(child, JSXChild::Element(_) | JSXChild::Fragment(_)))
+                .map(|child| child.span())
+                .collect(),
+        };
+        if !direct.is_empty() {
+            self.record.wakes.insert(opening.name.span().start, direct);
         }
     }
 
@@ -2886,14 +3303,19 @@ impl Items<'_> {
         }
     }
 
+    /// A place the renderer defers ([`Completion::deferred`]); `tag`: the start of the name of
+    /// the component tag whose props and children it is ([`Completion::nested`]).
+    fn defer(&mut self, span: Span, tag: Option<u32>) {
+        self.record.deferred.push(span);
+        self.record.nested.push((span, tag, None));
+    }
+
     /// The expression containers and spreads among `children`: the renderer defers them.
     fn defer_children(&mut self, children: &[JSXChild<'_>]) {
         for child in children {
             match child {
-                JSXChild::ExpressionContainer(container) => {
-                    self.record.deferred.push(container.span);
-                }
-                JSXChild::Spread(spread) => self.record.deferred.push(spread.span),
+                JSXChild::ExpressionContainer(container) => self.defer(container.span, None),
+                JSXChild::Spread(spread) => self.defer(spread.span, None),
                 JSXChild::Text(_) | JSXChild::Element(_) | JSXChild::Fragment(_) => {}
             }
         }
@@ -3017,6 +3439,12 @@ impl Items<'_> {
                 }
             }
             Expression::UnaryExpression(unary) => {
+                if unary.operator == UnaryOperator::Delete
+                    && let Expression::StaticMemberExpression(member) =
+                        unary.argument.get_inner_expression()
+                {
+                    self.deleted.insert(member.span.start);
+                }
                 if !matches!(
                     unary.operator,
                     UnaryOperator::LogicalNot | UnaryOperator::Typeof | UnaryOperator::Void
@@ -3185,6 +3613,18 @@ impl<'a> Visit<'a> for Items<'_> {
         {
             self.first.insert(*function, symbol);
         }
+        // W-a: a first parameter destructuring `children` first, with no default.
+        if let Some(Some(function)) = self.stack.last()
+            && let Some(first) = parameters.items.first()
+            && first.initializer.is_none()
+            && let Some(span) = children_first(&first.pattern)
+        {
+            self.record
+                .children_reads
+                .entry(*function)
+                .or_default()
+                .push(span);
+        }
         let outer = std::mem::replace(&mut self.parameters, self.scopes.last().copied().flatten());
         walk::walk_formal_parameters(self, parameters);
         self.parameters = outer;
@@ -3263,6 +3703,22 @@ impl<'a> Visit<'a> for Items<'_> {
                 .map(Expression::get_inner_expression)
         {
             self.tuple = Some((pattern.node_id(), call.node_id()));
+        }
+        // W-a: `const { children } = p`, `p` the props parameter of the function holding it.
+        if let Some(span) = children_first(&declarator.id)
+            && let Some(Expression::Identifier(init)) = declarator
+                .init
+                .as_ref()
+                .map(Expression::get_inner_expression)
+            && let Some(Some(function)) = self.stack.last().copied()
+            && let Some(symbol) = self.symbol(init)
+            && self.first.get(&function) == Some(&symbol)
+        {
+            self.record
+                .children_reads
+                .entry(function)
+                .or_default()
+                .push(span);
         }
         // The pattern's own step runs once the initializer is evaluated.
         let outer = self.anchor.take();
@@ -3536,6 +3992,30 @@ impl<'a> Visit<'a> for Items<'_> {
     fn visit_ts_type(&mut self, _: &TSType<'a>) {}
 
     fn visit_ts_type_parameter_instantiation(&mut self, _: &TSTypeParameterInstantiation<'a>) {}
+}
+
+/// A conditional or logical expression (`solid_plan`'s `is_condition_shape`, under
+/// `wrap_conditionals`): W-a does not wake a single condition child (`Items::wake`). Not
+/// because it would not run: in Solid 2.0.4 both compilers (ours, and
+/// `@solidjs/babel-plugin` 2.0.3) keep a single condition child plain in the getter and wrap
+/// only its test in `memo`, called in place (`_$memo(() => !!x())() ? … : …`), so the read
+/// runs it. The exclusion is conservative: it only loses proofs. Do not read it as required.
+fn condition_shaped(expression: &Expression<'_>) -> bool {
+    matches!(
+        expression,
+        Expression::ConditionalExpression(_) | Expression::LogicalExpression(_)
+    )
+}
+
+/// Whether `pattern` is an object pattern whose first property is a non-computed `children`
+/// (W-a, [`Completion::children_reads`]): its first read runs the props' `children` getter.
+fn children_first(pattern: &BindingPattern<'_>) -> Option<Span> {
+    let BindingPattern::ObjectPattern(object) = pattern else {
+        return None;
+    };
+    let first = object.properties.first()?;
+    matches!(&first.key, PropertyKey::StaticIdentifier(key) if key.name == "children")
+        .then_some(object.span)
 }
 
 /// The pattern `pattern` is, with the end of what binds it, when it destructures.
