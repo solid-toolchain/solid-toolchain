@@ -17,14 +17,17 @@
 //!   transform puts behind a getter is dead (the compiler's own dynamic test, the module's JSX
 //!   facts): a value it passes as it is (a literal, an identifier, an assignment, `new`) runs
 //!   where the element is created, and a function literal so passed is created, only its
-//!   parameters and body dead. A value any comment precedes is taken as passed as it is: the
-//!   compiler reads the first comment of the run as its static marker, a free string
-//!   (`staticMarker`): the analysis options carry one, attested or not
-//!   (`RenderConfig::static_marker`), and this reading holds under every one, so it needs no
-//!   attestation (where the marker is unattested, `crate::attested` may skip the module).
+//!   parameters and body dead. The compiler reads the first comment of a run as its static
+//!   marker, a free string (`staticMarker`). Where the host attests the build's marker to be
+//!   the analysis's (`RenderConfig::static_marker`: a compile's own, the project's, or a Vite
+//!   config read whole, M13), the JSX facts' own dynamic test decides, the marker honored, so a
+//!   comment that is not the marker (`/* note */`) leaves the value behind its getter. Where
+//!   it does not, a value any comment precedes is taken as passed as it is, which holds under
+//!   every marker (and `crate::attested` may skip the module).
 //! - **Certain throws** (D2, `Modes::find_dead`): what follows, straight-line in its own
 //!   function, a member read of the literal `null` or `undefined` (not a TDZ read: Vite's
-//!   default build deletes one), a call of a
+//!   default build deletes one; not where the host says the production build may delete an
+//!   unused property read, `RenderConfig::property_reads_kept` known `false`, M13), a call of a
 //!   function the binding always holds (or an IIFE) whose own code never completes normally,
 //!   or a component tag naming one (and the later component elements of its JSX list), unless a
 //!   `catch` that completes stands between. A binding named like a component at the module's
@@ -149,6 +152,12 @@ impl CheckCx<'_, '_> {
                 // methods are the built-ins (D4, F4), asked where the walk needs them.
                 let unread = |symbol, key: &str| self.prop_unread(symbol, key);
                 let arrays = || self.intrinsics().intact(Builtin::ArrayProto);
+                // The host's attestations (W4, W5): the build's static marker is the
+                // analysis's, and whether its optimizer may delete a read of `null`'s property.
+                let render = self.options.host.render;
+                let marker_attested = render.static_marker.known().map(String::as_str)
+                    == Some(self.options.static_marker);
+                let nullish_reads = render.property_reads_kept != Known::Known(false);
                 Some(Modes::find_dead(
                     &self.module.program,
                     &self.facts.scoping,
@@ -162,10 +171,12 @@ impl CheckCx<'_, '_> {
                         control: calls.solid_jsx().then_some(LiteralControl {
                             component: &component,
                             jsx: self.facts.jsx(),
+                            marker_attested,
                         }),
                         bound: &bound,
                         unread: Some(&unread),
                         arrays: Some(&arrays),
+                        nullish_reads,
                     },
                 ))
             })

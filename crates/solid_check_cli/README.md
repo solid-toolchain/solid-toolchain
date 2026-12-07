@@ -90,14 +90,19 @@ cargo run --release --manifest-path tools/types/Cargo.toml --bin solid-check -- 
   (or `defineConfig` of one, with no `mode` or `__proto__`) whose `plugins` are calls of known
   plugins (Solid's, `vite-tsconfig-paths`, Tailwind's), `@solidjs/vite-plugin`'s called with an
   object literal of static keys among `ssr`, `start`, `solid` (keys among `generate`,
-  `hydratable`, `effectWrapper`) and `serverFunctions` (`true`, `false`, or keys among
+  `hydratable`, `effectWrapper`, `staticMarker`, `builtIns`) and `serverFunctions` (`true`, `false`, or keys among
   `directive`). Any other key, a `__proto__` included, attests nothing. Then: `generate` is
   each build's own (the DOM's in the client build, the server's in the server build) unless
   `solid.generate` says otherwise;
   `hydratable` is `ssr` (a boolean literal, `false` when absent) unless `solid.hydratable`
   says otherwise; `serverRender` is `true` with `ssr: true` or `start`; `effectWrapper` is
   `solid.effectWrapper` (`true` when absent, the compiler's default; unknown for anything but
-  a boolean literal, with no default under it); and with `serverFunctions` (no `filter`, the default directive) the
+  a boolean literal, with no default under it); `staticMarker` and `builtIns` are
+  `solid.staticMarker` (a non-empty string literal) and `solid.builtIns` (an array of string
+  literals), the compiler's defaults when absent, unknown otherwise; the checks then read
+  those (unless `solid-check.json` states its own). A root Vite config that names
+  `propertyReadSideEffects` or `pure_getters` anywhere (the build may delete `null.x`) stops
+  `null.x` counting as a certain throw; and with `serverFunctions` (no `filter`, the default directive) the
   modules under `src/` the pass's default filter holds are checked with `"use server"` as the
   directive. A test runner's file keeps only `solid.hydratable` (Vitest compiles
   `hydratable: false`), and nothing where Vitest may read another config (a `vitest.*` file at
@@ -205,8 +210,8 @@ A rule reports only what it proves, and three of the compiler's options change w
 means: `effectWrapper` (whether a value re-runs), `staticMarker` (the comment that writes a
 value once) and `builtIns` (which unbound tags are Solid's `<Show>`, `<For>`, …). The compiler's
 defaults are not taken for a build `solid-check` cannot read (#202). A Vite config at the root
-that it reads whole (`@solidjs/vite-plugin` 3.0.x, every option a literal) attests the defaults;
-otherwise say what your build passes in `solid-check.json`:
+that it reads whole (`@solidjs/vite-plugin` 3.0.x, every option a literal) attests what it
+passes (its `solid` object's literals, else the defaults); otherwise say what your build passes in `solid-check.json`:
 
 ```json
 {

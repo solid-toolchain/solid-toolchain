@@ -43,8 +43,13 @@
 //! and `builtIns` left out, and no Vite config read, are unknown. The rules whose premise is the
 //! effect wrapper (`solid/prefer-structured-class`) are silent then, and a module whose meaning
 //! a static marker (a comment in its JSX) or a built-in (an unbound component tag) may change
-//! is not checked (`solid_check::run_typed`). A Vite config read whole attests the compiler's
-//! defaults for the three (Solid's plugin passes none of them).
+//! is not checked (`solid_check::run_typed`). A Vite config read whole attests the three as
+//! the plugin compiles them: the `solid` object's literals, else the compiler's defaults
+//! (Solid's plugin passes none of its own); where the file states no `staticMarker` or
+//! `builtIns`, the analysis then reads the attested ones. A Vite config at the root that names
+//! an option which may make the production build delete an unused property read
+//! (`propertyReadSideEffects`, `pure_getters`) makes `null.x` no certain throw
+//! (`RenderConfig::property_reads_kept`, research D2).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -678,13 +683,25 @@ impl Config {
     /// - what the config proves of the plugin's compiles ([`crate::builds::compile`]: the
     ///   config is the project's one Vite config, every option a literal): `generate`,
     ///   `hydratable`, `serverRender`, `effectWrapper` and the server-function pass's directive
-    ///   where it says so ([`Config::checks`] lays them under `render`). Nothing else is taken
-    ///   from it: unset stays unset.
+    ///   where it says so ([`Config::checks`] lays them under `render`), and the
+    ///   `staticMarker` and `builtIns` it compiles with (also the analysis's own where the file
+    ///   states none). Nothing else is taken from it: unset stays unset;
+    /// - whether the production build may delete an unused property read
+    ///   ([`crate::builds::compile::directory_may_drop_property_reads`]: any config file of
+    ///   the root naming such an option, read or not), into `render` itself.
     pub fn with_vite(&mut self, root: &Path) {
         if self.render.0.generate.known().is_none()
             && crate::builds::directory_declares_universal(root)
         {
             self.render.0.generate = Known::Known(OutputMode::Universal);
+        }
+        // A config that may opt the build into deleting a property read whose value is unused,
+        // in any form (`RenderConfig::property_reads_kept`): research D2's premise does not
+        // stand, whatever else is read.
+        if self.render.0.property_reads_kept.known().is_none()
+            && crate::builds::compile::directory_may_drop_property_reads(root)
+        {
+            self.render.0.property_reads_kept = Known::Known(false);
         }
         self.vite = crate::builds::compile::root_compile(root).map(|compile| {
             (
@@ -768,9 +785,21 @@ impl Config {
             server_functions.map(|(directory, render)| (directory, stated(render))),
             outside.map(|(directory, render)| (directory, stated(render))),
         );
+        // The analysis reads the marker and built-ins the configuration states, else the ones
+        // the Vite config attests (its app's modules then check with the build's own; every
+        // other module's are unattested, `solid_check`'s `attested`), else the compiler's.
+        let vite = self.vite.as_ref().map(|(_, compile)| &compile.render);
+        let static_marker = self
+            .static_marker
+            .clone()
+            .or_else(|| vite.and_then(|render| render.static_marker.known().cloned()));
+        let built_ins = self
+            .built_ins
+            .clone()
+            .or_else(|| vite.and_then(|render| render.built_ins.known().cloned()));
         Checks {
-            built_ins: self.built_ins.clone().unwrap_or(defaults.built_ins),
-            static_marker: self.static_marker.clone().unwrap_or(defaults.static_marker),
+            built_ins: built_ins.unwrap_or(defaults.built_ins),
+            static_marker: static_marker.unwrap_or(defaults.static_marker),
             render,
             runner_render,
             server_functions,
@@ -1088,6 +1117,133 @@ mod tests {
         assert_eq!(plain.runner_render, None);
         assert_eq!(plain.server_functions, None);
         assert_eq!(plain.render.hydratable, Known::Unknown);
+    }
+
+    /// M13: the marker and built-ins a Vite config read whole attests are the analysis's own
+    /// where the file states none, so the app's modules check with the build's; a module
+    /// outside the app has no attestation (the `attested` gate); the file's win.
+    #[test]
+    fn the_vite_marker_is_the_analysis_s() {
+        use crate::builds::compile::Compile;
+        use solid_semantic::host::RenderConfig;
+        let compile = Compile {
+            render: RenderConfig {
+                static_marker: Known::Known("@once".to_owned()),
+                built_ins: Known::Known(vec!["For".to_owned()]),
+                property_reads_kept: Known::Known(true),
+                ..RenderConfig::UNKNOWN
+            },
+            runner: None,
+            server_functions: false,
+        };
+        let mut config = parse("{}").unwrap();
+        config.vite = Some(("/app".to_owned(), compile.clone()));
+        let checks = config.checks();
+        assert_eq!(checks.static_marker, "@once");
+        assert_eq!(checks.built_ins, ["For"]);
+        let inside = checks.render_of("/app/src/a.tsx");
+        assert_eq!(inside.static_marker, Known::Known("@once".to_owned()));
+        assert_eq!(inside.built_ins, Known::Known(vec!["For".to_owned()]));
+        assert_eq!(inside.property_reads_kept, Known::Known(true));
+        let outside = checks.render_of("/lib/b.tsx");
+        assert_eq!(outside.static_marker, Known::Unknown);
+        assert_eq!(outside.property_reads_kept, Known::Unknown);
+        // The file's over the Vite config's.
+        let mut stated = parse(r#"{ "staticMarker": "@static", "builtIns": ["Show"] }"#).unwrap();
+        stated.vite = Some(("/app".to_owned(), compile.clone()));
+        let checks = stated.checks();
+        assert_eq!(checks.static_marker, "@static");
+        assert_eq!(
+            checks.render_of("/app/src/a.tsx").static_marker,
+            Known::Known("@static".to_owned())
+        );
+        // A marker the Vite config leaves unknown: the compiler's default for the analysis,
+        // unattested for the app (the gate).
+        let mut unknown = parse("{}").unwrap();
+        unknown.vite = Some((
+            "/app".to_owned(),
+            Compile {
+                render: RenderConfig {
+                    static_marker: Known::Unknown,
+                    ..compile.render.clone()
+                },
+                ..compile
+            },
+        ));
+        let checks = unknown.checks();
+        assert_eq!(checks.static_marker, solid_compile::DEFAULT_STATIC_MARKER);
+        assert_eq!(
+            checks.render_of("/app/src/a.tsx").static_marker,
+            Known::Unknown
+        );
+    }
+
+    /// M13 (W5): a config at the root naming an option that may delete an unused property read
+    /// makes `property_reads_kept` known `false`, everywhere, over what the reading proves.
+    #[test]
+    fn a_config_naming_an_optimizer_flag() {
+        let base = std::env::temp_dir().join(format!("solid-config-reads-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for (name, file, text, kept) in [
+            (
+                "plain",
+                "vite.config.ts",
+                "export default { plugins: [] };",
+                Known::Unknown,
+            ),
+            (
+                "flag",
+                "vite.config.ts",
+                "export default { build: { rollupOptions: { treeshake: { propertyReadSideEffects: false } } } };",
+                Known::Known(false),
+            ),
+            (
+                "spread",
+                "vite.config.mjs",
+                "const t = { propertyReadSideEffects: false };\nexport default { build: { rolldownOptions: { treeshake: { ...t } } } };",
+                Known::Known(false),
+            ),
+            (
+                "terser",
+                "vite.config.js",
+                "export default { build: { minify: 'terser', terserOptions: { compress: { pure_getters: true } } } };",
+                Known::Known(false),
+            ),
+            (
+                "preset",
+                "vite.config.js",
+                "export default { build: { rollupOptions: { treeshake: 'smallest' } } };",
+                Known::Known(false),
+            ),
+            (
+                "other name",
+                "vite.prod.config.ts",
+                "export default { build: { rollupOptions: { treeshake: { propertyReadSideEffects: false } } } };",
+                Known::Known(false),
+            ),
+            (
+                "vitest only",
+                "vitest.config.ts",
+                "export default { build: { rollupOptions: { treeshake: { propertyReadSideEffects: false } } } };",
+                Known::Unknown,
+            ),
+        ] {
+            let dir = base.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(file), text).unwrap();
+            let mut config = parse("{}").unwrap();
+            config.with_vite(&dir);
+            let checks = config.checks();
+            assert_eq!(checks.render.property_reads_kept, kept, "{name}");
+            assert_eq!(
+                checks
+                    .render_of(&format!("{}/src/a.ts", dir.display()))
+                    .property_reads_kept,
+                kept,
+                "{name}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

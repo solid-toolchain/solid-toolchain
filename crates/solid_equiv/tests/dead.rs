@@ -276,15 +276,37 @@ const PROBES: &[Probe] = &[
         "const f = (v) => v;\nexport function App() { return <div><Show when={false}>{/*@static*/ /* note */ f(S(a))}</Show></div>; }",
         &["a - -"],
     ),
-    // Any comment may be the compiler's marker, a free string no host attests: a compiler on
-    // `staticMarker: "static"` passes the call as it is, which then runs.
+    // The marker attested (M13): only it passes a value as it is. A compiler on
+    // `staticMarker: "static"` passes the call as it is, which then runs; under the default
+    // marker a note is no marker, and the call stays behind its getter.
     (
         "static: twin show false, a comment the compiler reads as its marker",
         "const f = (v) => v;\nexport function App() { return <div><Show when={false}>{/* static */ f(S(a))}</Show></div>; }",
         &["a - -"],
     ),
     (
-        "unclaimed: show false, a note under the default marker",
+        "static: show false, the default marker under another",
+        "const f = (v) => v;\nexport function App() { return <div><Show when={false}>{/*@static*/ f(S(a))}</Show></div>; }",
+        &["a D D"],
+    ),
+    (
+        "show false, a note under the attested default marker",
+        "const f = (v) => v;\nexport function App() { return <div><Show when={false}>{/* note */ f(S(a))}</Show></div>; }",
+        &["a D D"],
+    ),
+    (
+        "show false, a line comment under the attested default marker",
+        "const f = (v) => v;\nexport function App() { return <div><Show when={false}>{// static\n f(S(a))}</Show></div>; }",
+        &["a D D"],
+    ),
+    (
+        "show false, @once under the attested default marker",
+        "const f = (v) => v;\nexport function App() { return <div><Show when={false}>{/*@once*/ f(S(a))}</Show></div>; }",
+        &["a D D"],
+    ),
+    // Unattested, any comment may be the compiler's marker, a free string.
+    (
+        "unattested: unclaimed: show false, a note under an unattested marker",
         "const f = (v) => v;\nexport function App() { return <div><Show when={false}>{/* note */ f(S(a))}</Show></div>; }",
         &["a - -"],
     ),
@@ -987,7 +1009,9 @@ fn source(body: &str) -> (String, Vec<String>) {
 
 /// The fact's answers at each marker of `source` (the assignment inside its parentheses), in
 /// the order written: `key client server`.
-fn answers(source: &str, vite: bool) -> Vec<String> {
+/// `marker`: the static marker the probe compiles with, which the host attests and the
+/// analysis reads (`None`: unattested, the analysis on its default).
+fn answers(source: &str, vite: bool, marker: Option<&str>) -> Vec<String> {
     struct Ask;
     impl Check for Ask {
         fn rule(&self) -> &'static str {
@@ -995,6 +1019,10 @@ fn answers(source: &str, vite: bool) -> Vec<String> {
         }
         fn description(&self) -> &'static str {
             "the dead-code fact at each marker"
+        }
+        // Runs where the marker is unattested too (`attested`'s gate).
+        fn marker_blind(&self) -> bool {
+            true
         }
         fn run(&self, cx: &mut CheckCx<'_, '_>) {
             let source = cx.source();
@@ -1033,7 +1061,7 @@ fn answers(source: &str, vite: bool) -> Vec<String> {
             Known::Unknown
         },
         // A compile's own options: the marker and built-ins are attested (M4).
-        static_marker: Known::Known(AnalysisOptions::default().static_marker.to_owned()),
+        static_marker: marker.map_or(Known::Unknown, |marker| Known::Known(marker.to_owned())),
         built_ins: Known::Known(AnalysisOptions::default().built_ins.to_vec()),
         ..RenderConfig::UNKNOWN
     };
@@ -1042,6 +1070,7 @@ fn answers(source: &str, vite: bool) -> Vec<String> {
             render: &render,
             ..Host::default()
         },
+        static_marker: marker.unwrap_or(AnalysisOptions::default().static_marker),
         ..AnalysisOptions::default()
     };
     let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
@@ -1194,14 +1223,23 @@ fn dead_holds_at_runtime() {
                 failures.push(format!("{name}: {:?}", run.errors));
             }
         }
-        let found = answers(source, name.contains("vite:"));
+        // A probe named `static:` compiles with `staticMarker: "static"`, attested; one named
+        // `unattested:` with the default, not attested.
+        let marker = if name.starts_with("static:") {
+            Some("static")
+        } else if name.contains("unattested:") {
+            None
+        } else {
+            Some(AnalysisOptions::default().static_marker)
+        };
+        let found = answers(source, name.contains("vite:"), marker);
         if found != *declared {
             failures.push(format!(
                 "{name}: the fact says {found:?}, declared {declared:?}"
             ));
         }
         let thrown_by_design = name.starts_with("throws:");
-        let unclaimed = name.starts_with("unclaimed:");
+        let unclaimed = name.contains("unclaimed:");
         for (key, answer) in keys.iter().zip(&found) {
             let mark = format!("s:{key}");
             let hit = |marks: &[String]| marks.contains(&mark);
