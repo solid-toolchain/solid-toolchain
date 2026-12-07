@@ -737,6 +737,14 @@ fn value_kinds_for_returns() {
         1
     );
     assert_eq!(check_in(RULE, script, false, SourceType::jsx()).len(), 1);
+    // The corpus's `.ts` modules (solid-start `apps/tests/src/functions`), which the delta
+    // gate's check pass does not read (it checks `.tsx`/`.jsx`): `isServer` from
+    // `solid-js/web` beside an anonymous default export is reported; under a module-level
+    // directive it is not (the rule reads no module-level directive, `return 1` alike).
+    let anonymous = "import { isServer } from \"solid-js/web\";\n\nexport function serverFnWithIsServer() {\n  \"use server\";\n  return isServer;\n}\n\nexport default function () {\n  return null;\n}\n";
+    assert_eq!(check_in(RULE, anonymous, false, SourceType::ts()).len(), 1);
+    let module_level = "\"use server\";\n\nimport { isServer } from \"solid-js/web\";\n\nexport function serverFnWithIsServer() {\n  return isServer;\n}\n";
+    assert!(check_in(RULE, module_level, false, SourceType::ts()).is_empty());
     // A namespace's exported `const` compiles into a property of the namespace object, which
     // any code may write (`NS.N = 2`): silent; its twin outside a namespace is reported.
     let namespace = "namespace NS { export const N = 1; export function f() { \"use server\"; return N; } }\n(NS as any).N = 2;";
