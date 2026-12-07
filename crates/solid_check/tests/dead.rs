@@ -23,6 +23,11 @@ impl Check for Probe {
     fn description(&self) -> &'static str {
         "the dead-code answer at each marked node"
     }
+    // Runs where the marker is unattested too (`attested`'s gate), so the fact's own reading
+    // there is seen.
+    fn marker_blind(&self) -> bool {
+        true
+    }
     fn run(&self, cx: &mut CheckCx<'_, '_>) {
         let source = cx.source();
         let mut found = Vec::new();
@@ -73,10 +78,24 @@ fn answers_under(body: &str, render: &RenderConfig) -> Vec<String> {
 
 /// [`answers_under`], `test_module` saying whether the host marks the module a test runner's.
 fn answers_hosted(body: &str, render: &RenderConfig, test_module: bool) -> Vec<String> {
+    answers_attested(body, render, test_module, true)
+}
+
+/// [`answers_hosted`], the host attesting the static marker the analysis reads only where
+/// `marker` (the built-ins always).
+fn answers_attested(
+    body: &str,
+    render: &RenderConfig,
+    test_module: bool,
+    marker: bool,
+) -> Vec<String> {
     let source = format!("{IMPORTS}{body}");
     let allocator = Allocator::default();
     let module = solid_syntax::parse_source(&allocator, &source, SourceType::tsx()).unwrap();
-    let render = support::attesting(render.clone(), &AnalysisOptions::default());
+    let mut render = support::attesting(render.clone(), &AnalysisOptions::default());
+    if !marker {
+        render.static_marker = Known::Unknown;
+    }
     let options = AnalysisOptions {
         host: Host {
             render: &render,
@@ -269,17 +288,22 @@ fn cases() -> Vec<(&'static str, String, Vec<&'static str>)> {
         ("isServer", "export function App() { if (isServer) { void \"@a\"; } return <p />; }".to_owned(), vec!["a D - (reach D -)"]),
         // Not in a module Solid's transform does not compile.
         ("twin other jsx runtime", format!("/** @jsxImportSource react */\n{}", show("when={false}")), vec!["a - -"]),
-        // A static marker the compiler may read, whichever it is: passed as it is (N1).
-        ("twin marked child", app("const g = (x) => x;", "<Show when={false}>{/*@once*/ g(\"@a\")}</Show>"), vec!["a - -"]),
-        ("twin marked child, spaced", app("const g = (x) => x;", "<Show when={false}>{/* @once */ g(\"@a\")}</Show>"), vec!["a - -"]),
-        ("twin marked child, then a note", app("const g = (x) => x;", "<Show when={false}>{/*@once*/ /* note */ g(\"@a\")}</Show>"), vec!["a - -"]),
-        ("twin marked child, after a note", app("const g = (x) => x;", "<Show when={false}>{/* note */ /*@once*/ g(\"@a\")}</Show>"), vec!["a - -"]),
-        // Any comment: the compiler's marker is a free string no host attests (`static`, `note`).
-        ("twin a note, which may be the compiler's marker", app("const g = (x) => x;", "<Show when={false}>{/* note */ g(\"@a\")}</Show>"), vec!["a - -"]),
-        ("twin a line comment", app("const g = (x) => x;", "<Show when={false}>{// static\n g(\"@a\")}</Show>"), vec!["a - -"]),
+        // The build's marker attested (`@static`, the analysis's): only it passes a value as it
+        // is (N1); any other comment leaves the value behind its getter (M13). The same shapes
+        // with the marker unattested: `marker_cases`.
+        ("twin static-marked child", app("const g = (x) => x;", "<Show when={false}>{/*@static*/ g(\"@a\")}</Show>"), vec!["a - -"]),
+        ("twin static-marked child, spaced", app("const g = (x) => x;", "<Show when={false}>{/* @static */ g(\"@a\")}</Show>"), vec!["a - -"]),
+        ("twin static-marked child, then a note", app("const g = (x) => x;", "<Show when={false}>{/*@static*/ /* note */ g(\"@a\")}</Show>"), vec!["a - -"]),
+        ("twin static-marked child, in parentheses", app("const g = (x) => x;", "<Show when={false}>{(/*@static*/ g(\"@a\"))}</Show>"), vec!["a - -"]),
+        ("twin static-marked fallback", app("const g = (x) => x;", "<Show when={true} fallback={/*@static*/ g(\"@a\")}><i /></Show>"), vec!["a - -"]),
+        ("@once-marked child, not the build's marker", app("const g = (x) => x;", "<Show when={false}>{/*@once*/ g(\"@a\")}</Show>"), vec!["a D D"]),
+        ("@once-marked child, spaced", app("const g = (x) => x;", "<Show when={false}>{/* @once */ g(\"@a\")}</Show>"), vec!["a D D"]),
+        ("a note, then the marker (the first of the run counts)", app("const g = (x) => x;", "<Show when={false}>{/* note */ /*@static*/ g(\"@a\")}</Show>"), vec!["a D D"]),
+        ("a note", app("const g = (x) => x;", "<Show when={false}>{/* note */ g(\"@a\")}</Show>"), vec!["a D D"]),
+        ("a line comment", app("const g = (x) => x;", "<Show when={false}>{// static\n g(\"@a\")}</Show>"), vec!["a D D"]),
         ("a comment inside the call", app("const g = (x) => x;", "<Show when={false}>{g(/* note */ \"@a\")}</Show>"), vec!["a D D"]),
         ("a comment before the braces", app("const g = (x) => x;", "<Show when={false}>{/* note */}{g(\"@a\")}</Show>"), vec!["a D D"]),
-        ("twin marked fallback", app("const g = (x) => x;", "<Show when={true} fallback={/*@once*/ g(\"@a\")}><i /></Show>"), vec!["a - -"]),
+        ("an @once-marked fallback", app("const g = (x) => x;", "<Show when={true} fallback={/*@once*/ g(\"@a\")}><i /></Show>"), vec!["a D D"]),
         // D2: a certain throw ends the path.
         ("null.x", helper("null.x; void \"@a\";"), vec!["a D D"]),
         ("null[k]", helper("(null)[0]; void \"@a\";"), vec!["a D D"]),
@@ -346,7 +370,8 @@ fn cases() -> Vec<(&'static str, String, Vec<&'static str>)> {
         ("a function child passed as it is, never called", local("const W = (props) => <div />;", "<W>{() => \"@a\"}</W>"), vec!["a D D"]),
         ("twin a function child called", local("const W = (props) => <div>{props.children()}</div>;", "<W>{() => \"@a\"}</W>"), vec!["a - -"]),
         ("a dynamic child, a call", local("const g = (x) => x;\nconst W = (props) => <div />;", "<W>{g(\"@a\")}</W>"), vec!["a D D"]),
-        ("twin a dynamic child marked static", local("const g = (x) => x;\nconst W = (props) => <div />;", "<W>{/*@once*/ g(\"@a\")}</W>"), vec!["a - -"]),
+        ("twin a dynamic child marked static", local("const g = (x) => x;\nconst W = (props) => <div />;", "<W>{/*@static*/ g(\"@a\")}</W>"), vec!["a - -"]),
+        ("a dynamic child, a comment not the build's marker", local("const g = (x) => x;\nconst W = (props) => <div />;", "<W>{/*@once*/ g(\"@a\")}</W>"), vec!["a D D"]),
         ("a children attribute", local("const W = (props) => <div />;", "<W children={<i>{\"@a\"}</i>} />"), vec!["a D D"]),
         ("no parameter", local("function W() { return <div />; }", "<W><i>{\"@a\"}</i></W>"), vec!["a D D"]),
         ("twin no parameter, reading arguments", local("function W() { return <div>{arguments[0].children}</div>; }", "<W><i>{\"@a\"}</i></W>"), vec!["a - -"]),
@@ -522,6 +547,175 @@ fn load_cases() -> Vec<(&'static str, String, Vec<&'static str>)> {
         ("twin a throwing generator, its result dropped (loads)", "export function App() { void \"@a\"; return <p />; }\nfunction* t() { throw 0; }\nt();".to_owned(), vec!["a - -"]),
         ("a cycle: an export const arrow after the throw", "import './b';\nnull.x;\nexport const C = () => { void \"@a\"; return <p />; };".to_owned(), vec!["a D D"]),
     ]
+}
+
+/// The static marker unattested (W4): any comment right before a value may be the build's
+/// marker, a free string, so the value is taken as passed as it is. Each case: the answers
+/// unattested, then attested (`@static`, the analysis's own), where only the marker counts.
+fn marker_cases() -> Vec<(&'static str, String, &'static str, &'static str)> {
+    let g = "const g = (x) => x;";
+    vec![
+        (
+            "marked child",
+            app(g, "<Show when={false}>{/*@once*/ g(\"@a\")}</Show>"),
+            "a - -",
+            "a D D",
+        ),
+        (
+            "marked child, spaced",
+            app(g, "<Show when={false}>{/* @once */ g(\"@a\")}</Show>"),
+            "a - -",
+            "a D D",
+        ),
+        (
+            "marked child, then a note",
+            app(
+                g,
+                "<Show when={false}>{/*@once*/ /* note */ g(\"@a\")}</Show>",
+            ),
+            "a - -",
+            "a D D",
+        ),
+        (
+            "marked child, after a note",
+            app(
+                g,
+                "<Show when={false}>{/* note */ /*@once*/ g(\"@a\")}</Show>",
+            ),
+            "a - -",
+            "a D D",
+        ),
+        (
+            "a note, which may be the compiler's marker",
+            app(g, "<Show when={false}>{/* note */ g(\"@a\")}</Show>"),
+            "a - -",
+            "a D D",
+        ),
+        (
+            "a line comment",
+            app(g, "<Show when={false}>{// static\n g(\"@a\")}</Show>"),
+            "a - -",
+            "a D D",
+        ),
+        (
+            "the analysis's own marker",
+            app(g, "<Show when={false}>{/*@static*/ g(\"@a\")}</Show>"),
+            "a - -",
+            "a - -",
+        ),
+        (
+            "a comment inside the call",
+            app(g, "<Show when={false}>{g(/* note */ \"@a\")}</Show>"),
+            "a D D",
+            "a D D",
+        ),
+        (
+            "a comment before the braces",
+            app(g, "<Show when={false}>{/* note */}{g(\"@a\")}</Show>"),
+            "a D D",
+            "a D D",
+        ),
+        (
+            "marked fallback",
+            app(
+                g,
+                "<Show when={true} fallback={/*@once*/ g(\"@a\")}><i /></Show>",
+            ),
+            "a - -",
+            "a D D",
+        ),
+        // A local component's unread prop (D3), under the same getter condition.
+        (
+            "an unread prop, a note before it",
+            format!(
+                "{g}\n{}",
+                local(
+                    "const Row = (props) => <i>{props.a}</i>;",
+                    "<Row a={1} b={/* note */ g(\"@a\")} />"
+                )
+            ),
+            "a - -",
+            "a D D",
+        ),
+        (
+            "an unread prop, the marker before it",
+            format!(
+                "{g}\n{}",
+                local(
+                    "const Row = (props) => <i>{props.a}</i>;",
+                    "<Row a={1} b={/*@static*/ g(\"@a\")} />"
+                )
+            ),
+            "a - -",
+            "a - -",
+        ),
+    ]
+}
+
+#[test]
+fn dead_answers_by_marker_attestation() {
+    let mut failures = Vec::new();
+    for (name, body, unattested, attested) in marker_cases() {
+        for (marker, expected) in [(false, unattested), (true, attested)] {
+            let found = answers_attested(&body, &RenderConfig::UNKNOWN, false, marker);
+            if found != [expected] {
+                failures.push(format!(
+                    "{name} (marker attested: {marker}): found {found:?}, expected {expected}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// D2's premise withdrawn (W5, M13): where the host says the production build may delete an
+/// unused property read (`RenderConfig::property_reads_kept` known `false`), a read of `null` or
+/// `undefined` is no certain throw; known `true` or unknown, the premise stands.
+#[test]
+fn dead_null_reads_follow_the_optimizer() {
+    let bodies = [
+        helper("null.x; void \"@a\";"),
+        helper("(null)[0]; void \"@a\";"),
+        helper("undefined.x; void \"@a\";"),
+        helper("void null.x; void \"@a\";"),
+        helper("typeof null.x; void \"@a\";"),
+        "export function App() { void \"@a\"; return <p />; }\nnull.x;".to_owned(),
+    ];
+    let mut failures = Vec::new();
+    for body in &bodies {
+        for (kept, dead) in [
+            (Known::Unknown, true),
+            (Known::Known(true), true),
+            (Known::Known(false), false),
+        ] {
+            let render = RenderConfig {
+                property_reads_kept: kept.clone(),
+                ..support::vite_render()
+            };
+            let found = answers_under(body, &render);
+            let want = if dead { vec!["a D D"] } else { vec!["a - -"] };
+            if found != want {
+                failures.push(format!(
+                    "{body} under {kept:?}: found {found:?}, expected {want:?}"
+                ));
+            }
+        }
+    }
+    // Every other certain throw stays: a function that never returns, an explicit `throw`.
+    let render = RenderConfig {
+        property_reads_kept: Known::Known(false),
+        ..RenderConfig::UNKNOWN
+    };
+    for body in [
+        helper("throw 0; void \"@a\";"),
+        "function boom() { throw 0; }\nfunction f() { boom(); void \"@a\"; }\nexport function App() { f(); return <p />; }".to_owned(),
+    ] {
+        let found = answers_under(&body, &render);
+        if found.len() != 1 || !found[0].starts_with("a D D") {
+            failures.push(format!("{body}: found {found:?}, expected a D D"));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
 #[test]

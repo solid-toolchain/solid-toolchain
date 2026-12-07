@@ -45,7 +45,7 @@
 //! with names of [`COMPILER_OPTIONS`], and its `serverFunctions`, `true`, `false` or likewise
 //! with names of [`SERVER_FUNCTION_OPTIONS`]. Any other key may change which modules Solid
 //! compiles, which compiler, or what the rules read of its output (`include`, `extensions`,
-//! `compiler`, `requireImportSource`, `staticMarker`, `components`, …): anything else attests
+//! `compiler`, `requireImportSource`, `moduleName`, `components`, …): anything else attests
 //! nothing.
 //!
 //! # What it proves
@@ -65,9 +65,22 @@
 //! - **`effectWrapper`**: the `solid` object's (a boolean literal); `true` when absent (the
 //!   compiler's default `"effect"`, which the plugin leaves in place); unknown for any other
 //!   value (`null`, a string, a value not written as a literal), and no default fills that in.
-//! - **`staticMarker`** and **`builtIns`**: the compiler's defaults (`@static`, and
-//!   `solid_compile::DEFAULT_BUILT_INS`): the plugin passes neither, and a `solid` object
-//!   naming one is refused above. `crates/solid_equiv/tests/host_attestation.rs` runs it.
+//! - **`staticMarker`**: the `solid` object's, a non-empty string literal (the compiler compares
+//!   it, as written, with the trimmed text of the first comment of a run); the compiler's
+//!   default (`@static`) when absent: the plugin passes none of its own (`getSolidOptions`
+//!   spreads the `solid` object last). Unknown for any other value (a string built at run time,
+//!   a variable, `""`), and no default fills that in.
+//! - **`builtIns`**: the `solid` object's, an array literal of string literals (no spread, no
+//!   hole), the list the compiler uses in place of its own; the compiler's default
+//!   (`solid_compile::DEFAULT_BUILT_INS`) when absent. Unknown for any other value.
+//!   `crates/solid_equiv/tests/host_attestation.rs` runs both with the plugin.
+//! - **`property_reads_kept`** (W5, research D2's premise): `true` where the config names no
+//!   option of the production build's optimizer: no key but those of [`ENV_KEYS`] (no
+//!   `esbuild`, `oxc`, `environments`, `builder`, …), a `build` of only [`OPTIMIZER_BUILD_KEYS`]
+//!   with `minify` absent, a boolean literal, `"oxc"` or `"esbuild"` (both keep a read of
+//!   `null`; Vite's default is Oxc's), and bundler options holding only an `input`. Unknown
+//!   otherwise (a project host lays `false` over it where the config may opt in:
+//!   [`may_drop_property_reads`]).
 //! - **The server-function directive**: `serverFunctions: true`, or an object literal naming
 //!   no `directive` other than `"use server"`, runs its pass on the modules of its default
 //!   filter (`src/**/*.{jsx,tsx,tsrx,ts,js,mjs,cjs}` under the Vite root, which is the config's
@@ -120,9 +133,15 @@ const CODE_EXTENSIONS: [&str; 8] = ["js", "mjs", "cjs", "ts", "mts", "cts", "jsx
 const PLUGIN_OPTIONS: [&str; 4] = ["ssr", "start", "solid", "serverFunctions"];
 
 /// The compiler's options (the `solid` object) read: any other may change what the rules read
-/// of the output (`staticMarker`, `builtIns`, `moduleName`) or whether Solid compiles a module
-/// at all (`requireImportSource`), and refuses.
-const COMPILER_OPTIONS: [&str; 3] = ["generate", "hydratable", "effectWrapper"];
+/// of the output (`moduleName`, `dev`, `validate`) or whether Solid compiles a module at all
+/// (`requireImportSource`), and refuses.
+const COMPILER_OPTIONS: [&str; 5] = [
+    "generate",
+    "hydratable",
+    "effectWrapper",
+    "staticMarker",
+    "builtIns",
+];
 
 /// The server-function pass's options read: any other refuses (`filter` says which modules,
 /// `components` adds the server-components compile, `runtime` swaps what it emits).
@@ -183,6 +202,77 @@ const BUILD_ENV_KEYS: [&str; 12] = [
     "rollupOptions",
     "rolldownOptions",
 ];
+
+/// The `build` keys [`property_reads_kept`] reads past: what is written where, never how the
+/// output is optimized (`minify` and the bundler options read further; no `terserOptions`).
+const OPTIMIZER_BUILD_KEYS: [&str; 12] = BUILD_ENV_KEYS;
+
+/// Whether the production build keeps a read of `null`'s property (see the module
+/// documentation): its keys of [`ENV_KEYS`] alone, and its `build`, when there, an object
+/// literal of [`OPTIMIZER_BUILD_KEYS`], `minify` absent, a boolean literal, `"oxc"` or
+/// `"esbuild"`, and its bundler options only an `input`.
+fn property_reads_kept(config: &ObjectExpression<'_>) -> bool {
+    if !plain_properties(config, Some(&ENV_KEYS)) {
+        return false;
+    }
+    let build = match property(config, "build") {
+        Property::Absent => return true,
+        Property::Value(Expression::ObjectExpression(build)) => build,
+        Property::Value(_) | Property::Unknown => return false,
+    };
+    let minify = match property(build, "minify") {
+        Property::Absent | Property::Value(Expression::BooleanLiteral(_)) => true,
+        Property::Value(minifier) => matches!(string(minifier), Some("oxc" | "esbuild")),
+        Property::Unknown => false,
+    };
+    minify
+        && plain_properties(build, Some(&OPTIMIZER_BUILD_KEYS))
+        && ["rollupOptions", "rolldownOptions"]
+            .iter()
+            .all(|name| match property(build, name) {
+                Property::Absent => true,
+                Property::Value(Expression::ObjectExpression(options)) => {
+                    plain_properties(options, Some(&["input"]))
+                }
+                Property::Value(_) | Property::Unknown => false,
+            })
+}
+
+/// The words of an option that may make the production build delete a property read whose
+/// value is unused: Rollup's and Rolldown's `treeshake.propertyReadSideEffects` (and Rollup's
+/// `smallest` preset, which sets it `false`), Terser's and Oxc's `pure_getters`.
+const DROPS_PROPERTY_READS: [&str; 4] = [
+    "propertyReadSideEffects",
+    "pure_getters",
+    "pureGetters",
+    "smallest",
+];
+
+/// Whether a Vite config's text (`text`) may opt its production build into deleting a property
+/// read whose value is unused ([`DROPS_PROPERTY_READS`]): any mention, wherever and however
+/// written (a variable, a spread, a comment), so that research D2's premise never stands
+/// where the config may contradict it (`RenderConfig::property_reads_kept`).
+pub fn may_drop_property_reads(text: &str) -> bool {
+    DROPS_PROPERTY_READS
+        .iter()
+        .any(|word| memchr::memmem::find(text.as_bytes(), word.as_bytes()).is_some())
+}
+
+/// [`may_drop_property_reads`] for the Vite configs of `directory` (any file of a config's name,
+/// [`is_host_config_name`]: Vite's default names and the ones a command may name).
+pub fn directory_may_drop_property_reads(directory: &Path) -> bool {
+    std::fs::read_dir(directory).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            solid_kernel::work::tick();
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| is_host_config_name(name) && !name.starts_with("vitest."))
+                && std::fs::read_to_string(entry.path())
+                    .is_ok_and(|text| may_drop_property_reads(&text))
+        })
+    })
+}
 
 /// Whether `config` leaves `import.meta.env.SSR` the server build's flag (see [`ENV_KEYS`]):
 /// its `resolve` holds only `dedupe` and aliases that match no Solid specifier, and its
@@ -402,11 +492,35 @@ pub fn compile(path: &str, text: &str) -> Option<Compile> {
         Some(solid) => boolean(solid, "effectWrapper", Some(true)),
     }
     .into();
-    // The plugin passes no `staticMarker` and no `builtIns` of its own (`getSolidOptions`), and
-    // the `solid` object names neither ([`COMPILER_OPTIONS`]): the compiler's defaults, which
-    // the native compiler and the babel one share (`@static`, `DEFAULT_BUILT_INS`).
-    render.static_marker = Known::Known(solid_compile::DEFAULT_STATIC_MARKER.to_owned());
-    render.built_ins = Known::Known(solid_compile::default_built_ins());
+    // The plugin passes no `staticMarker` and no `builtIns` of its own (`getSolidOptions`):
+    // the `solid` object's, written as literals, else the compiler's defaults, which the
+    // native compiler and the babel one share (`@static`, `DEFAULT_BUILT_INS`).
+    render.static_marker = match compiler.map(|solid| property(solid, "staticMarker")) {
+        None | Some(Property::Absent) => {
+            Known::Known(solid_compile::DEFAULT_STATIC_MARKER.to_owned())
+        }
+        Some(Property::Value(marker)) => match string(marker) {
+            Some(marker) if !marker.is_empty() => Known::Known(marker.to_owned()),
+            _ => Known::Unknown,
+        },
+        Some(Property::Unknown) => Known::Unknown,
+    };
+    render.built_ins = match compiler.map(|solid| property(solid, "builtIns")) {
+        None | Some(Property::Absent) => Known::Known(solid_compile::default_built_ins()),
+        Some(Property::Value(Expression::ArrayExpression(names))) => names
+            .elements
+            .iter()
+            .map(|element| {
+                solid_kernel::work::tick();
+                element.as_expression().and_then(string).map(str::to_owned)
+            })
+            .collect::<Option<Vec<_>>>()
+            .map_or(Known::Unknown, Known::Known),
+        Some(Property::Value(_) | Property::Unknown) => Known::Unknown,
+    };
+    if property_reads_kept(config) {
+        render.property_reads_kept = Known::Known(true);
+    }
     if env_aligned(config) {
         render.vite_env = Known::Known(true);
     }
