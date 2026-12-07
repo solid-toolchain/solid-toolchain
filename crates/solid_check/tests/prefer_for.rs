@@ -917,6 +917,19 @@ fn rows_and_snapshots_reachable_elsewhere_stay_reported() {
             "const items = [{ lines: 2 }];\nimport alias = items;\nexport const add = () => alias.push({ lines: 3 });",
             &format!("items.map({inner})"),
         ),
+        // A row handed on through a member `Object.prototype` gives (review of the branch).
+        rows(
+            "const items = [{ lines: 2 }];",
+            "items.map((item) => { Object.defineProperty((item.valueOf as () => { lines: number })(), 'lines', { get: () => t() }); return <ul>{Array.from({ length: item.lines }).map(() => <li />)}</ul>; })",
+        ),
+        rows(
+            "const items = [{ lines: 2 }];",
+            "items.map((item) => { Object.defineProperty(item.valueOf(), 'lines', { get: () => t() }); return <ul>{Array.from({ length: item.lines }).map(() => <li />)}</ul>; })",
+        ),
+        rows(
+            "const items = [{ lines: 2 }];",
+            "items.map((item) => { Object.defineProperty(item.__proto__, 'more', { get: () => t(), configurable: true }); return <ul>{Array.from({ length: item.more }).map(() => <li />)}</ul>; })",
+        ),
         rows(
             "const items = [{ lines: 2 }];\nexport default items;",
             &format!("items.map({inner})"),

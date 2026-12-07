@@ -88,6 +88,13 @@ const PROBES: &[Probe] = &[
         body: "const items = [st.row];\nconst write = () => setSt((d) => { d.row.lines = 3; });\nexport const App = () => <div>{items.map((item) => <ul>{Array.from({ length: item.lines }).map(() => <li />)}</ul>)}</div>;",
         expect: Reported(1),
     },
+    // Review: a getter installed on the rows' prototype through `row.__proto__`, read through
+    // a key the records lack: the inner list re-runs.
+    Probe {
+        name: "row-prototype-getter",
+        body: "const items = [{ lines: 2 }];\nconst write = () => setT(1);\nexport const App = () => <div>{items.map((item) => { Object.defineProperty(item.__proto__, \"more\", { get: () => t() + 2, configurable: true }); return <ul>{Array.from({ length: item.more }).map(() => <li />)}</ul>; })}</div>;",
+        expect: Reported(1),
+    },
     Probe {
         name: "store-array",
         body: "const write = () => setSt((d) => { d.list.push(3); });\nfunction Inv() { return <p>{[...st.list].map((x) => <i>{x}</i>)}</p>; }\nexport const App = () => <Inv />;",

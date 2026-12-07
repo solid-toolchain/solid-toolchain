@@ -192,7 +192,8 @@ impl Rows {
     /// The reference a member's object is, when the member is `name.key` (through
     /// parentheses), not optional.
     fn member_object(expression: &Expression<'_>) -> Option<ReferenceId> {
-        match expression.without_parentheses() {
+        // Through TypeScript's wrappers too: `(row.valueOf as F)()` is `row.valueOf()`.
+        match unwrap_ts(expression) {
             Expression::StaticMemberExpression(member) if !member.optional => {
                 match &member.object {
                     Expression::Identifier(identifier) => identifier.reference_id.get(),
@@ -286,10 +287,16 @@ impl<'a> Visit<'a> for Rows {
     }
 
     fn visit_expression(&mut self, expression: &Expression<'a>) {
-        if let Expression::StaticMemberExpression(_) = expression
+        if let Expression::StaticMemberExpression(member) = expression
             && let Some(reference) = Rows::member_object(expression)
         {
             self.reads.insert(reference);
+            // A member `Object.prototype` gives hands on the record (`valueOf`), its prototype
+            // (`__proto__`, a getter installed there shows through a key the record lacks) or
+            // `Object` (`constructor`): not a read of what the literal wrote.
+            if PROTOTYPE.contains(&member.property.name.as_str()) {
+                self.used.insert(reference);
+            }
         }
         walk::walk_expression(self, expression);
     }
@@ -359,6 +366,22 @@ impl<'a> Visit<'a> for Rows {
         walk::walk_ts_import_equals_declaration(self, declaration);
     }
 }
+
+/// `Object.prototype`'s members.
+const PROTOTYPE: [&str; 12] = [
+    "__proto__",
+    "__defineGetter__",
+    "__defineSetter__",
+    "__lookupGetter__",
+    "__lookupSetter__",
+    "constructor",
+    "hasOwnProperty",
+    "isPrototypeOf",
+    "propertyIsEnumerable",
+    "toLocaleString",
+    "toString",
+    "valueOf",
+];
 
 /// A `.map` callback's item parameter as a row ([`Mapped::row`]).
 fn row(params: &oxc_ast::ast::FormalParameters<'_>) -> Option<Option<SymbolId>> {
