@@ -851,11 +851,16 @@ fn reports_stand_where_typescript_accepts_the_attribute() {
     let resolver = NodeResolver::new(ResolveOptions::default());
     resolver.set_workspace(vec![root.clone()]);
     let rule = solid_check::rule("solid/jsx-no-script-url").expect("the rule");
+    // A compile's own options: the marker and built-ins are attested (M4: an unattested
+    // marker leaves a module with a comment where a marker is read unchecked).
+    let defaults = Checks::default();
     let mut project = Project::with_checks(
         resolver,
         Checks {
             render: RenderConfig {
                 generate: Known::Known(OutputMode::Dom),
+                static_marker: Known::Known(defaults.static_marker.clone()),
+                built_ins: Known::Known(defaults.built_ins.clone()),
                 ..Checks::default_render()
             },
             rules: vec![RuleSetting::new(rule, Severity::Error)],
