@@ -1599,3 +1599,126 @@ export function V() { if (isServer) return <b />; return isServer ? <a href="jav
         &[URL],
     );
 }
+
+/// #261, ruling M: reported unless the dead-code fact proves the element is never built in
+/// every build that may render it (`CheckCx::dead`, per build). Each dead form has a twin a
+/// token apart that runs, reported. `solid_equiv/tests/jsx_no_script_url.rs`
+/// (`dead_forms_never_build_the_sink`) runs each.
+#[test]
+fn code_that_never_runs_is_not_reported() {
+    const SINK: &str = r#"<div><a href="javascript:x">x</a></div>"#;
+    const SPAN: &str = r#"href="javascript:x""#;
+    let lets = |test: &str| {
+        format!(
+            "export const App = () => {{ let v = \"none\"; {test} v = SINK; return <main>{{v}}</main>; }};"
+        )
+    };
+    let tries = |body: &str| {
+        format!(
+            "export const App = () => {{ let v = \"none\"; try {{ {body} v = SINK; }} catch {{}} return <main>{{v}}</main>; }};"
+        )
+    };
+    // (the module, reported).
+    let shapes: Vec<(String, bool)> = vec![
+        // S1, a dead path.
+        (lets("if (false)"), false),
+        (lets("if (true)"), true),
+        (lets("while (false)"), false),
+        ("export const App = () => { let v = \"none\"; false && (v = SINK); return <main>{v}</main>; };".into(), false),
+        ("export const App = () => { let v = \"none\"; true && (v = SINK); return <main>{v}</main>; };".into(), true),
+        // D1, Solid's control flow with a literal condition.
+        ("export const App = () => <main><Show when={false}>{SINK}</Show></main>;".into(), false),
+        ("export const App = () => <main><Show when={true}>{SINK}</Show></main>;".into(), true),
+        ("export const App = () => <main><Show when={false}>{() => SINK}</Show></main>;".into(), false),
+        ("export const App = () => <main><Show when={false} fallback={SINK}>x</Show></main>;".into(), true),
+        ("export const App = () => <main><For each={[]}>{() => SINK}</For></main>;".into(), false),
+        ("export const App = () => <main><For each={[1]}>{() => SINK}</For></main>;".into(), true),
+        // S2 and D2, after an abrupt completion or a certain throw.
+        ("export const App = () => { return <main />; return SINK; };".into(), false),
+        (tries("throw 0;"), false),
+        (tries("void 0;"), true),
+        (tries("(() => { throw 0; })();"), false),
+        (tries("(() => {})();"), true),
+        (tries("null.x;"), false),
+        (tries("void null;"), true),
+        ("export const App = () => { let v = \"none\"; const f = () => { null.x; v = SINK; }; try { f(); } catch {} return <main>{v}</main>; };".into(), false),
+        ("export const App = () => { let v = \"none\"; const f = () => { void null; v = SINK; }; try { f(); } catch {} return <main>{v}</main>; };".into(), true),
+        // S3 and D0, a function never called.
+        ("export const App = () => { let v = \"none\"; const never = () => { v = SINK; }; return <main>{v}</main>; };".into(), false),
+        ("export const App = () => { let v = \"none\"; const once = () => { v = SINK; }; once(); return <main>{v}</main>; };".into(), true),
+        ("function unused() { return SINK; }\nexport const App = () => <main />;".into(), false),
+        ("export function used() { return SINK; }\nexport const App = () => <main />;".into(), true),
+        // D3, a slot a local component never reads.
+        ("const W = (p) => <p />;\nexport const App = () => <main><W>{SINK}</W></main>;".into(), false),
+        ("const W = (p) => <p>{p.children}</p>;\nexport const App = () => <main><W>{SINK}</W></main>;".into(), true),
+        // Still reported: an empty array's callback (D4) needs `Array.prototype` intact (F4),
+        // and a module spelling a `javascript:` URL never is (it may run code).
+        ("export const App = () => { let v = \"none\"; [].forEach(() => { v = SINK; }); return <main>{v}</main>; };".into(), true),
+    ];
+    let mut failures = Vec::new();
+    for (shape, live) in &shapes {
+        let source = format!(
+            "import {{ Show, For }} from \"solid-js\";\n{}\n",
+            shape.replace("SINK", SINK)
+        );
+        let expected: &[&str] = if *live { &[SPAN] } else { &[] };
+        for setup in [&JSX, &TSX] {
+            if reported(setup, &source) != expected {
+                failures.push(format!("expected {expected:?}: {source}"));
+            }
+        }
+    }
+    // A forwarded site (#80 item 1) the fact proves never runs: the site's own build.
+    const LINK: &str = "function Link(props) { return <a href={props.to}>x</a>; }\n";
+    const SITE: &str = r#"<Link to="javascript:x" />"#;
+    for (shape, live) in [
+        (
+            "export const App = () => { let v = \"none\"; const never = () => { v = SITE; }; return <main>{v}</main>; };",
+            false,
+        ),
+        (
+            "export const App = () => { let v = \"none\"; const once = () => { v = SITE; }; once(); return <main>{v}</main>; };",
+            true,
+        ),
+        (
+            "export const App = () => { let v = \"none\"; try { null.x; v = SITE; } catch {} return <main>{v}</main>; };",
+            false,
+        ),
+        (
+            "export const App = () => { let v = \"none\"; try { void null; v = SITE; } catch {} return <main>{v}</main>; };",
+            true,
+        ),
+    ] {
+        let source = format!("{LINK}{}\n", shape.replace("SITE", SITE));
+        let expected: &[&str] = if live { &[r#"to="javascript:x""#] } else { &[] };
+        if reported(&JSX, &source) != expected {
+            failures.push(format!("expected {expected:?}: {source}"));
+        }
+    }
+    // Per build: a throw only the client takes leaves the server's markup reported, silent
+    // where the host says no server renders; one only the server takes leaves the client's.
+    let no_server = RenderConfig {
+        server_render: Known::Known(false),
+        ..dom_render()
+    };
+    for (test, reported, without_server) in [
+        ("if (!isServer) null.x;", 1, 0),
+        ("if (isServer) null.x;", 1, 1),
+    ] {
+        let source = format!(
+            "import {{ isServer }} from \"@solidjs/web\";\n{}\n",
+            tries(test).replace("SINK", SINK)
+        );
+        let found = (
+            run(&JSX, &source).len(),
+            run_under(&JSX, Some(&no_server), &source).len(),
+        );
+        if found != (reported, without_server) {
+            failures.push(format!(
+                "expected {:?}, found {found:?}: {source}",
+                (reported, without_server)
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

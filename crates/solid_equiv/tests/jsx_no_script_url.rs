@@ -26,7 +26,7 @@
 use oxc_allocator::Allocator;
 use solid_check::types::{Answer, TypeScope};
 use solid_diff::{Input, InputKind};
-use solid_equiv::{Backend, CaseInput, Config, run};
+use solid_equiv::{Backend, Build, CaseInput, Config, run, run_in};
 use solid_html::namespace::Namespace;
 use solid_html::url::url_attribute;
 use solid_kernel::{Diagnostic, Severity, SourceType};
@@ -950,6 +950,110 @@ const Inner = () => <Link to={`${"javascript:"}void(0)`} />;"#,
     ),
 ];
 
+/// Code that never runs (ruling M, #261: `CheckCx::dead`): each dead form beside a twin a token
+/// apart that runs, held to the runtime by `the_rule_agrees_with_the_runtime` (production) and
+/// `dead_forms_hold_in_development`.
+const DEAD: &[Probe] = &[
+    // D1, Solid's control flow with a literal condition: never read.
+    probe(
+        r#"import { Show } from "solid-js";
+const Inner = () => <main><Show when={false}><div><a href="javascript:void(0)">x</a></div></Show></main>;"#,
+        Safe,
+    ),
+    probe(
+        r#"import { Show } from "solid-js";
+const Inner = () => <main><Show when={true}><div><a href="javascript:void(0)">x</a></div></Show></main>;"#,
+        Reported(1),
+    ),
+    probe(
+        r#"import { Show } from "solid-js";
+const Inner = () => <main><Show when={false}>{() => <div><a href="javascript:void(0)">x</a></div>}</Show></main>;"#,
+        Safe,
+    ),
+    probe(
+        r#"import { Show } from "solid-js";
+const Inner = () => <main><Show when={false} fallback={<div><a href="javascript:void(0)">x</a></div>}>x</Show></main>;"#,
+        Reported(1),
+    ),
+    probe(
+        r#"import { For } from "solid-js";
+const Inner = () => <main><For each={[]}>{() => <div><a href="javascript:void(0)">x</a></div>}</For></main>;"#,
+        Safe,
+    ),
+    probe(
+        r#"import { For } from "solid-js";
+const Inner = () => <main><For each={[1]}>{() => <div><a href="javascript:void(0)">x</a></div>}</For></main>;"#,
+        Reported(1),
+    ),
+    // S2 and D2, after a certain throw (an IIFE, a member read of `null`, a call of a helper
+    // that always throws).
+    probe(
+        r#"const Inner = () => { let v = "none"; try { (() => { throw 0; })(); v = <div><a href="javascript:void(0)">x</a></div>; } catch {} return <main>{v}</main>; };"#,
+        Safe,
+    ),
+    probe(
+        r#"const Inner = () => { let v = "none"; try { (() => {})(); v = <div><a href="javascript:void(0)">x</a></div>; } catch {} return <main>{v}</main>; };"#,
+        Reported(1),
+    ),
+    probe(
+        r#"const Inner = () => { let v = "none"; try { null.x; v = <div><a href="javascript:void(0)">x</a></div>; } catch {} return <main>{v}</main>; };"#,
+        Safe,
+    ),
+    probe(
+        r#"const Inner = () => { let v = "none"; try { void null; v = <div><a href="javascript:void(0)">x</a></div>; } catch {} return <main>{v}</main>; };"#,
+        Reported(1),
+    ),
+    probe(
+        r#"const Inner = () => { let v = "none"; const f = () => { null.x; v = <div><a href="javascript:void(0)">x</a></div>; }; try { f(); } catch {} return <main>{v}</main>; };"#,
+        Safe,
+    ),
+    probe(
+        r#"const Inner = () => { let v = "none"; const f = () => { void null; v = <div><a href="javascript:void(0)">x</a></div>; }; try { f(); } catch {} return <main>{v}</main>; };"#,
+        Reported(1),
+    ),
+    // S3 and D0, a function never called.
+    probe(
+        r#"const Inner = () => { let v = "none"; const never = () => { v = <div><a href="javascript:void(0)">x</a></div>; }; return <main>{v}</main>; };"#,
+        Safe,
+    ),
+    probe(
+        r#"const Inner = () => { let v = "none"; const once = () => { v = <div><a href="javascript:void(0)">x</a></div>; }; once(); return <main>{v}</main>; };"#,
+        Reported(1),
+    ),
+    // D3, a slot a local component never reads.
+    probe(
+        r#"const W = (p) => <p />;
+const Inner = () => <main><W><div><a href="javascript:void(0)">x</a></div></W></main>;"#,
+        Safe,
+    ),
+    probe(
+        r#"const W = (p) => <p>{p.children}</p>;
+const Inner = () => <main><W><div><a href="javascript:void(0)">x</a></div></W></main>;"#,
+        Reported(1),
+    ),
+    // A forwarded site (#80 item 1) never run.
+    probe(
+        r#"function Link(props) { return <a href={props.to}>link</a>; }
+const Inner = () => { let v = "none"; const never = () => { v = <Link to="javascript:void(0)" />; }; return <main>{v}</main>; };"#,
+        Safe,
+    ),
+    probe(
+        r#"function Link(props) { return <a href={props.to}>link</a>; }
+const Inner = () => { let v = "none"; const once = () => { v = <Link to="javascript:void(0)" />; }; once(); return <main>{v}</main>; };"#,
+        Reported(1),
+    ),
+    probe(
+        r#"function Link(props) { return <a href={props.to}>link</a>; }
+const Inner = () => { let v = "none"; try { null.x; v = <Link to="javascript:void(0)" />; } catch {} return <main>{v}</main>; };"#,
+        Safe,
+    ),
+    probe(
+        r#"function Link(props) { return <a href={props.to}>link</a>; }
+const Inner = () => { let v = "none"; try { void null; v = <Link to="javascript:void(0)" />; } catch {} return <main>{v}</main>; };"#,
+        Reported(1),
+    ),
+];
+
 /// Probes run as a `.tsx` TypeScript checks (no pragma), with a type layer that answers that
 /// TypeScript reports nothing (#244): a value is judged as its own text says, through the local
 /// `const`s it is read from, and nothing else. The dead paths (S1) must stay silent; a value
@@ -1179,6 +1283,7 @@ fn the_rule_agrees_with_the_runtime() {
     let probes: Vec<(&Probe, bool)> = PROBES
         .iter()
         .map(|probe| (probe, false))
+        .chain(DEAD.iter().map(|probe| (probe, false)))
         .chain(CHECKED.iter().map(|probe| (probe, true)))
         .collect();
     let sources: Vec<String> = probes
@@ -1250,5 +1355,54 @@ fn the_rule_agrees_with_the_runtime() {
         "jsx-no-script-url: {checked} of {} probes held to the runtime",
         probes.len()
     );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// [`DEAD`] in the development build (`ours+dev=true`): Solid's development entries read no
+/// child, call no callback and catch no throw the production ones do not, so each dead form
+/// holds no `javascript:` URL there either, and each twin does.
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn dead_forms_hold_in_development() {
+    let backend = Backend::parse("ours+dev=true").unwrap();
+    let config = Config {
+        a: &backend,
+        b: &backend,
+        threads: 8,
+        save_a: None,
+        normalize_keys: false,
+        fix_check: None,
+        dump: true,
+        progress: false,
+    };
+    let sources: Vec<String> = DEAD.iter().map(source).collect();
+    let cases: Vec<CaseInput> = sources
+        .iter()
+        .enumerate()
+        .map(|(at, source)| CaseInput::single(input(&format!("dead-dev-{at}"), source)))
+        .collect();
+    let mut failures = Vec::new();
+    for (probe, result) in DEAD.iter().zip(run_in(&cases, &config, Build::Development)) {
+        assert!(!result.crashed(), "{}: {:?}", probe.source, result.crash);
+        let held = result.logs.as_ref().and_then(|logs| {
+            Some([
+                scans(logs, "client a:dom", "after")?,
+                scans(logs, "hydrate a:domH", "before")?,
+                scans(logs, "hydrate a:domH", "after")?,
+            ])
+        });
+        let Some(held) = held else {
+            failures.push(format!("{}: no scan: {:?}", probe.source, result.logs));
+            continue;
+        };
+        let held = held.map(|scan| holds_script_url(&scan));
+        let any = held.iter().any(|held| *held);
+        if any != matches!(probe.expect, Reported(_)) {
+            failures.push(format!(
+                "{}: a `javascript:` URL in the development DOM, server markup, hydrated DOM: {held:?}, the probe says {:?}",
+                probe.source, probe.expect
+            ));
+        }
+    }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
