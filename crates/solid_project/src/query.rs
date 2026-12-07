@@ -843,6 +843,9 @@ pub struct ConstantQuery<'q, R, S> {
     /// pass with none builds nothing.
     names: Option<std::sync::Arc<rustc_hash::FxHashSet<String>>>,
     shared: Option<&'q std::sync::OnceLock<std::sync::Arc<rustc_hash::FxHashSet<String>>>>,
+    /// Which files are in no import cycle over a complete closure ([`ConstantQuery::acyclic`]),
+    /// as the walk closed them.
+    closure: Closure,
 }
 
 /// What one summary adds to [`constant_names`]: its constants' names and its components' with
@@ -933,6 +936,7 @@ impl<'q, R: Resolver, S: Summaries> ConstantQuery<'q, R, S> {
             exports,
             names: None,
             shared: None,
+            closure: Closure::default(),
         }
     }
 
@@ -962,7 +966,7 @@ impl<'q, R: Resolver, S: Summaries> ConstantQuery<'q, R, S> {
     pub fn answer(&mut self, importer: FileId, specifier: &str, name: &str) -> Option<Constant> {
         match self.fact(importer, specifier, name)? {
             Fact::Constant(constant) => Some(constant),
-            Fact::InPlace(_) | Fact::IsServer => None,
+            Fact::InPlace(_) | Fact::IsServer | Fact::Hoisted | Fact::Evaluated => None,
         }
     }
 
@@ -971,6 +975,9 @@ impl<'q, R: Resolver, S: Summaries> ConstantQuery<'q, R, S> {
     /// component it names inserts in place (#134), under the same resolution.
     pub fn fact(&mut self, importer: FileId, specifier: &str, name: &str) -> Option<Fact> {
         solid_kernel::work::tick();
+        if let Some(name) = name.strip_prefix(INITIALIZED) {
+            return self.initialized(importer, specifier, name);
+        }
         if !relative_specifier(specifier) {
             let (graph, summaries) = (self.exports.graph, self.exports.summaries);
             let shared = self.shared;
@@ -1043,5 +1050,388 @@ impl<'q, R: Resolver, S: Summaries> ConstantQuery<'q, R, S> {
             return None;
         }
         self.exports.summaries.summary(file)?.fact(&name)
+    }
+}
+
+/// The prefix of the name an importer asks [`ConstantQuery::fact`] under for its import's
+/// binding being initialized ([`ConstantQuery::initialized`]): the store keys every answer a
+/// file's checks read by (specifier, name), so this question rides on them (recorded, cached,
+/// asked again when the summaries or the graph move). An export spelled so is asked as this
+/// question (its constant is then no answer: a loss, never a wrong one).
+pub const INITIALIZED: &str = "\0initialized\0";
+
+/// The name [`ConstantQuery::fact`] answers `name`'s binding being initialized under.
+pub fn initialized_key(name: &str) -> String {
+    format!("{INITIALIZED}{name}")
+}
+
+/// Whether `path` has a `node_modules` segment: an installed package's file.
+fn in_node_modules(path: &str) -> bool {
+    path.split('/').any(|segment| segment == "node_modules")
+}
+
+/// What [`ConstantQuery::acyclic`]'s walk knows of each file it reached.
+#[derive(Default)]
+struct Closure {
+    marks: rustc_hash::FxHashMap<FileId, Mark>,
+    next: u32,
+}
+
+#[derive(Clone, Copy)]
+enum Mark {
+    /// On the walk's stack: Tarjan's index and low link.
+    Open { index: u32, low: u32 },
+    /// Its component closed: whether every module it reaches lists its imports, each named
+    /// alike under every host (`complete`), and whether it is in no import cycle (`alone`).
+    Closed { complete: bool, alone: bool },
+}
+
+/// One import of a module, as [`ConstantQuery::acyclic`]'s walk reads it.
+enum Edge {
+    /// It loads nothing that can import a module of the project: an installed package, an
+    /// asset, a builtin.
+    Leaf,
+    /// It loads this project module.
+    Module(FileId),
+    /// It may load a module the walk cannot see.
+    Unknown,
+}
+
+impl<R: Resolver, S: Summaries> ConstantQuery<'_, R, S> {
+    /// Whether the binding `import { name } from "specifier"` reads (`"*"`: a namespace import)
+    /// is initialized wherever `importer`'s code reads it ([`Fact::Hoisted`],
+    /// [`Fact::Evaluated`]; research F1, the read alone):
+    ///
+    /// - the importer, the module the specifier names, and every module the name's re-exports
+    ///   and stars visit on the way are project ES modules ([`Summary::esm`]: no CommonJS
+    ///   interop, where a bundler compiles the read to a member read of an `exports` object,
+    ///   which may run a getter), none a declaration file or a `"use server"` module, each step
+    ///   to the one file every host loads ([`Exports::step`]);
+    /// - [`Fact::Hoisted`]: the binding is a function declaration's ([`Summary::hoisted`]) and
+    ///   no step is an `export default <expression>`'s (that binding is set when its statement
+    ///   runs, [`Summary::snapshot_default`]). Instantiation initializes it before any module
+    ///   of the graph runs, so even inside an import cycle;
+    /// - [`Fact::Evaluated`]: the importer is in no import cycle over a complete closure
+    ///   ([`ConstantQuery::acyclic`]), so every module it reaches finishes running before any
+    ///   of its code runs (none of them can reach a function of it). For a namespace import,
+    ///   every module its re-exports and stars visit is a project ES module.
+    pub fn initialized(&mut self, importer: FileId, specifier: &str, name: &str) -> Option<Fact> {
+        if !self.esm_file(importer) {
+            return None;
+        }
+        let Target::File(imported) = self.exports.step(importer, specifier) else {
+            return None;
+        };
+        if name == "*" {
+            self.reexports_esm(imported, None)?;
+            return self.acyclic(importer).then_some(Fact::Evaluated);
+        }
+        let snapshot = self.reexports_esm(imported, Some(name))?;
+        let Resolved::Export { file, name, kind } = self.exports.resolve(imported, name) else {
+            return None;
+        };
+        if matches!(kind, ExportKind::Type | ExportKind::ServerFunction) {
+            return None;
+        }
+        if !snapshot && self.exports.summaries.summary(file)?.hoisted(&name) {
+            return Some(Fact::Hoisted);
+        }
+        self.acyclic(importer).then_some(Fact::Evaluated)
+    }
+
+    /// Whether `file` is a project ES module with a summary ([`Summary::esm`]), no declaration
+    /// file and no `"use server"` module.
+    fn esm_file(&self, file: FileId) -> bool {
+        let graph = self.exports.graph;
+        graph.path(file).is_some_and(|path| {
+            !in_node_modules(path) && !solid_summary::constants::is_declaration_file(path)
+        }) && self
+            .exports
+            .summaries
+            .summary(file)
+            .is_some_and(|summary| summary.esm() && !summary.server())
+    }
+
+    /// Every module the export `name` of `file` (every export, `None`) is forwarded through
+    /// is an [`ConstantQuery::esm_file`], each step to one file: whether some step is an
+    /// `export default <expression>` of an import ([`Summary::snapshot_default`]); `None`
+    /// otherwise. Over-approximated: every star of a module without the name is visited.
+    fn reexports_esm(&mut self, file: FileId, name: Option<&str>) -> Option<bool> {
+        let mut stack: Vec<(FileId, Option<String>)> = vec![(file, name.map(str::to_owned))];
+        let mut seen: FxHashSet<(FileId, Option<String>)> = FxHashSet::default();
+        let mut snapshot = false;
+        while let Some((file, name)) = stack.pop() {
+            solid_kernel::work::tick();
+            if !seen.insert((file, name.clone())) {
+                continue;
+            }
+            if !self.esm_file(file) {
+                return None;
+            }
+            let summary = self.exports.summaries.summary(file)?;
+            let mut next: Vec<(String, Option<String>)> = Vec::new();
+            let forwarded = |imported: &Imported| match imported {
+                Imported::Name(imported) => Some(imported.clone()),
+                Imported::Namespace => None,
+            };
+            match &name {
+                Some(name) => match summary.export(name).map(|export| &export.binding) {
+                    Some(Binding::Local(_)) => {}
+                    Some(Binding::ReExport {
+                        specifier,
+                        imported,
+                    }) => {
+                        snapshot |= name == "default" && summary.snapshot_default();
+                        next.push((specifier.clone(), forwarded(imported)));
+                    }
+                    // `export *` forwards no default.
+                    None if name != "default" => next.extend(
+                        summary
+                            .stars()
+                            .iter()
+                            .map(|star| (star.clone(), Some(name.clone()))),
+                    ),
+                    None => {}
+                },
+                None => {
+                    for export in summary.exports() {
+                        if let Binding::ReExport {
+                            specifier,
+                            imported,
+                        } = &export.binding
+                        {
+                            next.push((specifier.clone(), forwarded(imported)));
+                        }
+                    }
+                    next.extend(summary.stars().iter().map(|star| (star.clone(), None)));
+                }
+            }
+            for (specifier, name) in next {
+                let Target::File(target) = self.exports.step(file, &specifier) else {
+                    return None;
+                };
+                stack.push((target, name));
+            }
+        }
+        Some(snapshot)
+    }
+
+    /// Whether `file` is in no import cycle over a complete closure: every module it reaches
+    /// (through every import but a type-only one, dynamic ones included) is
+    ///
+    /// - an installed package's file, or a specifier the resolver finds installed under
+    ///   `node_modules` ([`ModuleGraph::deferred`], [`ModuleGraph::unloaded`]): a package
+    ///   imports no module of the project (premise: no bundler alias sends an installed
+    ///   package's name into the project);
+    /// - an asset or a stylesheet the resolver finds on disk under a relative specifier (no
+    ///   query: `?raw`, `?worker` are a plugin's), a `node:` builtin, or one of Solid's
+    ///   packages (whose identity the module's resolver keeps: below), none of which imports a
+    ///   module of the project. Any other specifier the resolver does not send to a project
+    ///   file (a virtual module, a URL, a package that resolves to nothing, which an alias
+    ///   may resolve) leaves the closure incomplete;
+    /// - or a project module whose import list is complete: it parsed, it imports nothing
+    ///   its list does not name ([`Summary::hidden`]), its resolver sends Solid's specifiers
+    ///   to the installed packages (Solid's compiler adds an import of `@solidjs/web` to a
+    ///   module with JSX: [`Resolver::solid_redirects`]), and each import resolves to the one
+    ///   file every host loads ([`Exports::unique`], [`Exports::alias_files`]);
+    ///
+    /// and none of them reaches `file` back, nor does `file` import itself. Then each module
+    /// `file` reaches finishes running before `file` starts (the specification's evaluation
+    /// order, Rolldown's, Vite's module runner's), and no function of `file` exists before
+    /// `file` starts but in a module that imports it, which none of those does: no code of
+    /// `file` runs before them.
+    ///
+    /// One walk (Tarjan's algorithm, iteratively) over what the question reaches, kept for the
+    /// query: each file's imports are read once per query.
+    pub fn acyclic(&mut self, file: FileId) -> bool {
+        if !matches!(self.closure.marks.get(&file), Some(Mark::Closed { .. })) {
+            self.close(file);
+        }
+        matches!(
+            self.closure.marks.get(&file),
+            Some(Mark::Closed {
+                complete: true,
+                alone: true
+            })
+        )
+    }
+
+    /// Tarjan's walk from `root`, closing every component it reaches.
+    fn close(&mut self, root: FileId) {
+        struct Frame {
+            file: FileId,
+            edges: Vec<FileId>,
+            at: usize,
+            /// Its own imports complete, and every component it reaches outside its own.
+            complete: bool,
+            looped: bool,
+        }
+        let mut frames: Vec<Frame> = Vec::new();
+        let mut stack: Vec<FileId> = Vec::new();
+        let open =
+            |query: &mut Self, file: FileId, frames: &mut Vec<Frame>, stack: &mut Vec<FileId>| {
+                let index = query.closure.next;
+                query.closure.next += 1;
+                query
+                    .closure
+                    .marks
+                    .insert(file, Mark::Open { index, low: index });
+                stack.push(file);
+                let (edges, complete) = match query.edges(file) {
+                    Some(edges) => (edges, true),
+                    None => (Vec::new(), false),
+                };
+                let looped = edges.contains(&file);
+                frames.push(Frame {
+                    file,
+                    edges,
+                    at: 0,
+                    complete,
+                    looped,
+                });
+            };
+        open(self, root, &mut frames, &mut stack);
+        while let Some(frame) = frames.last_mut() {
+            solid_kernel::work::tick();
+            if frame.at < frame.edges.len() {
+                let next = frame.edges[frame.at];
+                frame.at += 1;
+                match self.closure.marks.get(&next).copied() {
+                    None => open(self, next, &mut frames, &mut stack),
+                    Some(Mark::Open { index, .. }) => {
+                        let file = frame.file;
+                        if let Some(Mark::Open { low, .. }) = self.closure.marks.get_mut(&file) {
+                            *low = (*low).min(index);
+                        }
+                    }
+                    Some(Mark::Closed { complete, .. }) => frame.complete &= complete,
+                }
+                continue;
+            }
+            let frame = frames.pop().expect("a frame");
+            let Some(Mark::Open { index, low }) = self.closure.marks.get(&frame.file).copied()
+            else {
+                unreachable!("an open file")
+            };
+            if let Some(parent) = frames.last_mut() {
+                let parent_file = parent.file;
+                if let Some(Mark::Open {
+                    low: parent_low, ..
+                }) = self.closure.marks.get_mut(&parent_file)
+                {
+                    *parent_low = (*parent_low).min(low);
+                }
+            }
+            // A member that roots no component: its completeness is its component's, carried
+            // up the walk's tree to the member that roots it (every member of a component is
+            // below its root, through members only).
+            let complete = frame.complete;
+            if low != index {
+                if let Some(parent) = frames.last_mut() {
+                    parent.complete &= complete;
+                }
+                continue;
+            }
+            let start = stack
+                .iter()
+                .rposition(|&member| member == frame.file)
+                .expect("on the stack");
+            let members: Vec<FileId> = stack.drain(start..).collect();
+            let alone = members.len() == 1 && !frame.looped;
+            for member in members {
+                self.closure
+                    .marks
+                    .insert(member, Mark::Closed { complete, alone });
+            }
+            if let Some(parent) = frames.last_mut() {
+                parent.complete &= complete;
+            }
+        }
+    }
+
+    /// The project modules `file` imports ([`ConstantQuery::acyclic`]'s edges), or `None`
+    /// where its imports are not complete.
+    fn edges(&mut self, file: FileId) -> Option<Vec<FileId>> {
+        let graph = self.exports.graph;
+        let path = graph.path(file)?;
+        if in_node_modules(path) || graph.error(file).is_some() {
+            return None;
+        }
+        let summary = self.exports.summaries.summary(file)?;
+        if summary.hidden() || !graph.resolver().solid_redirects(path).is_empty() {
+            return None;
+        }
+        let deferred: FxHashSet<&str> = graph
+            .deferred(file)
+            .map(|record| record.specifier.as_str())
+            .collect();
+        let installed: FxHashSet<&str> = graph
+            .unloaded(file)
+            .filter(|(_, answer)| in_node_modules(answer))
+            .map(|(record, _)| record.specifier.as_str())
+            .collect();
+        let mut edges = Vec::new();
+        let records: Vec<(String, Target)> = graph
+            .imports(file)
+            .filter(|(record, _)| record.kind != ImportKind::TypeOnly)
+            .map(|(record, target)| (record.specifier.clone(), target))
+            .collect();
+        for (specifier, target) in records {
+            solid_kernel::work::tick();
+            let edge = if specifier.contains('?') {
+                Edge::Unknown
+            } else if relative_specifier(&specifier) || specifier.starts_with('/') {
+                match target {
+                    Target::File(next) => self.module_edge(file, &specifier, next),
+                    // A file on disk the resolver reads as no module (a stylesheet, an asset,
+                    // JSON).
+                    Target::External => Edge::Leaf,
+                    Target::Unresolved if installed.contains(specifier.as_str()) => Edge::Leaf,
+                    Target::Unresolved => Edge::Unknown,
+                }
+            } else {
+                match target {
+                    Target::File(next) => self.module_edge(file, &specifier, next),
+                    Target::Unresolved
+                        if deferred.contains(specifier.as_str())
+                            || installed.contains(specifier.as_str()) =>
+                    {
+                        Edge::Leaf
+                    }
+                    Target::External
+                        if specifier.starts_with("node:")
+                            || solid_semantic::is_solid_module(&specifier) =>
+                    {
+                        Edge::Leaf
+                    }
+                    Target::External | Target::Unresolved => Edge::Unknown,
+                }
+            };
+            match edge {
+                Edge::Leaf => {}
+                Edge::Module(next) => edges.push(next),
+                Edge::Unknown => return None,
+            }
+        }
+        Some(edges)
+    }
+
+    /// An import of `file` the graph resolves to `next`: an installed package's file, or a
+    /// project module every host loads for it.
+    fn module_edge(&mut self, file: FileId, specifier: &str, next: FileId) -> Edge {
+        let graph = self.exports.graph;
+        if graph.path(next).is_some_and(in_node_modules) {
+            return Edge::Leaf;
+        }
+        let one = if relative_specifier(specifier) {
+            self.exports.unique(file, specifier, next)
+        } else {
+            self.exports.aliased(file, specifier) && self.exports.unique(file, specifier, next)
+        };
+        if one {
+            Edge::Module(next)
+        } else {
+            Edge::Unknown
+        }
     }
 }

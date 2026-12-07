@@ -508,7 +508,7 @@ fn encodes_canonically_and_round_trips() {
     assert_eq!(
         text,
         format!(
-            "solid-summary {FORMAT_VERSION}\nserver\nreexport \\e ./with\\sspace c\nreexport \\* ./with\\sspace b\nreexport ns ./ns *\nreexport odd\\sname\\\\ ./with\\sspace a\nexport save server-function\nstar ./x\nplain save\n"
+            "solid-summary {FORMAT_VERSION}\nserver\nreexport \\e ./with\\sspace c\nreexport \\* ./with\\sspace b\nreexport ns ./ns *\nreexport odd\\sname\\\\ ./with\\sspace a\nexport save server-function\nstar ./x\nplain save\nesm\nhoisted save\n"
         )
     );
     let decoded = Summary::decode(&text).unwrap();
@@ -1023,5 +1023,82 @@ fn in_place_callee_rounds_are_linear() {
         32,
         module,
         |text| summary(text).in_place_exports().len(),
+    );
+}
+
+/// What an importer's read rests on (`solid_summary::shape`): whether every host compiles the
+/// module as an ES module, whether it may load a module its import list does not name, which
+/// exports are function declarations, and whether its default export is a snapshot.
+#[test]
+fn shape_lines() {
+    let lines = |source: &str, path: &str| -> Vec<String> {
+        let module = solid_summary::summarize(source, path).unwrap();
+        let mut lines = Vec::new();
+        if module.esm() {
+            lines.push("esm".to_owned());
+        }
+        if module.hidden() {
+            lines.push("hidden".to_owned());
+        }
+        if module.snapshot_default() {
+            lines.push("snapshot-default".to_owned());
+        }
+        for export in module.exports() {
+            if module.hoisted(&export.name) {
+                lines.push(format!("hoisted {}", export.name));
+            }
+        }
+        lines
+    };
+    assert_eq!(
+        lines(
+            "export function f() {}\nfunction g() {}\nexport { g, g as h };\nexport const c = () => {};\nexport class K {}\nexport default function () {}\n",
+            "/m.js"
+        ),
+        [
+            "esm",
+            "hoisted default",
+            "hoisted f",
+            "hoisted g",
+            "hoisted h"
+        ]
+    );
+    // `export default f` is the module's own binding, set when the statement runs.
+    assert_eq!(
+        lines("function f() {}\nexport default f;\n", "/m.js"),
+        ["esm", "snapshot-default"]
+    );
+    // No body: an overload, `declare`.
+    assert_eq!(
+        lines(
+            "export function f(a: string): void;\nexport function f(a: unknown) {}\nexport declare function g(): void;\n",
+            "/m.ts"
+        ),
+        ["esm", "hoisted f"]
+    );
+    // CommonJS: by extension, by name, by `export =`; no module syntax at all.
+    assert_eq!(lines("exports.a = 1;\n", "/m.cjs"), Vec::<String>::new());
+    assert_eq!(
+        lines("export const a = 1;\nexports.b = 2;\n", "/m.js"),
+        Vec::<String>::new()
+    );
+    assert_eq!(lines("const a = 1;\nexport = a;\n", "/m.ts"), ["hidden"]);
+    assert_eq!(lines("const a = 1;\n", "/m.js"), Vec::<String>::new());
+    // Hidden imports.
+    for hidden in [
+        "const m = require(\"./a\");\n",
+        "const pages = import.meta.glob(\"./*.js\");\n",
+        "export const load = (name) => import(name);\n",
+        "export const load = (name) => import(`./${name}.js`);\n",
+    ] {
+        assert!(
+            lines(&format!("export const a = 1;\n{hidden}"), "/m.js")
+                .contains(&"hidden".to_owned()),
+            "{hidden}"
+        );
+    }
+    assert_eq!(
+        lines("export const load = () => import(\"./a.js\");\n", "/m.js"),
+        ["esm"]
     );
 }

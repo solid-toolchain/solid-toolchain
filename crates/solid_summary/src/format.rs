@@ -2,7 +2,7 @@
 //! same summary always encodes to the same bytes, which is what [`Summary::hash`] hashes).
 //!
 //! ```text
-//! solid-summary 1.4
+//! solid-summary 1.5
 //! server
 //! export Button component
 //! export LABEL value
@@ -36,11 +36,17 @@
 //! - `inplace <name> <prop>`: the declared export, a component, inserts the prop in place
 //!   ([`Summary::in_place`], [`crate::in_place`]; since 1.3), one line per prop.
 //!
+//! - `esm`, `hidden`, `snapshot-default`: flags, each present when set ([`Summary::esm`],
+//!   [`Summary::hidden`], [`Summary::snapshot_default`], [`crate::shape`]; since 1.5).
+//! - `hoisted <name>`: the declared export is bound to a function declaration with a body
+//!   ([`Summary::hoisted`]; since 1.5).
+//!
 //! 1.4 changes no line: a type-only re-export (`export type { A } from`, `export { type A }
 //! from`) is an `export <name> type` line, no `reexport` (it provides no value).
 //!
 //! `export` and `reexport` lines come sorted by name, then the `star` lines sorted by
-//! specifier, then the `plain` lines sorted by name, then the `const` lines sorted by name, then
+//! specifier, then the `plain` lines sorted by name, then the flags in the order above, then the
+//! `hoisted` lines sorted by name, then the `const` lines sorted by name, then
 //! the `inplace` lines sorted by name, then prop. Fields are separated by one space; a field escapes `\` as `\\`, a space as `\s`,
 //! a newline as `\n`, a carriage return as `\r` and a tab as `\t`, writes the empty string as
 //! `\e`, and a name that is exactly `*` as `\*` (a string export name may be anything). Every
@@ -100,6 +106,21 @@ impl Summary {
         }
         for name in &self.plain {
             out.push_str("plain ");
+            escape(&mut out, name);
+            out.push('\n');
+        }
+        for (flag, set) in [
+            ("esm", self.esm),
+            ("hidden", self.hidden),
+            ("snapshot-default", self.snapshot_default),
+        ] {
+            if set {
+                out.push_str(flag);
+                out.push('\n');
+            }
+        }
+        for name in &self.hoisted {
+            out.push_str("hoisted ");
             escape(&mut out, name);
             out.push('\n');
         }
@@ -165,6 +186,7 @@ impl Summary {
         let mut plain = Vec::new();
         let mut constants = Vec::new();
         let mut in_place: Vec<(String, Vec<String>)> = Vec::new();
+        let mut shape = crate::shape::Shape::default();
         for (index, line) in lines.enumerate() {
             let line_number = index + 2;
             let bad = || DecodeError::Line(line_number);
@@ -202,6 +224,10 @@ impl Summary {
                     });
                 }
                 "star" => stars.push(field()?),
+                "esm" => shape.esm = true,
+                "hidden" => shape.hidden = true,
+                "snapshot-default" => shape.snapshot_default = true,
+                "hoisted" => shape.hoisted.push(field()?),
                 "plain" => plain.push(field()?),
                 "const" => {
                     let name = field()?;
@@ -231,6 +257,7 @@ impl Summary {
         }
         Ok(Summary::new(server, exports, stars)
             .with_plain(plain)
+            .with_shape(shape)
             .with_constants(constants)
             .with_in_place(in_place))
     }

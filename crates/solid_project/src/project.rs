@@ -1635,6 +1635,29 @@ impl<R: Resolver> Project<R> {
         if self.checks.is_none() {
             return Vec::new();
         }
+        // Whether an import's binding is initialized (`query::ConstantQuery::initialized`)
+        // rests on the graph past the importer, not on its imports' summaries alone: an edit
+        // anywhere may close an import cycle through it, or hide an import of a module it
+        // reaches. Every file whose checks asked one is asked again, wherever the change was.
+        let mut files = files.to_vec();
+        let listed: FxHashSet<FileId> = files.iter().copied().collect();
+        for (index, state) in self.files.iter().enumerate() {
+            solid_kernel::work::tick();
+            let file = FileId(index as u32);
+            if !listed.contains(&file)
+                && state
+                    .as_ref()
+                    .and_then(|state| state.checks.as_ref()?.constants.as_ref())
+                    .is_some_and(|asked| {
+                        asked
+                            .iter()
+                            .any(|constant| constant.name.starts_with(query::INITIALIZED))
+                    })
+            {
+                files.push(file);
+            }
+        }
+        let files = &files[..];
         // The files whose recorded answers moved, with the current ones: the same text asks
         // the same imports again, so they are answered here, on this thread (the graph is not
         // shared with a batch's threads).
