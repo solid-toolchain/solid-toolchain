@@ -18,7 +18,9 @@
 //!   data, on data the build may entangle, or on the environment: `location`, `document`,
 //!   `import.meta.env`, none of which proves it never renders). An `isServer` branch the other
 //!   build takes, code after an early exit, an unreferenced function: not reported in that
-//!   build; a fold on replaceable built-ins, a module too deep: silent.
+//!   build; a fold on replaceable built-ins, a module too deep: silent. Nor where the
+//!   dead-code fact proves that build never builds the element ([`CheckCx::dead`], ruling M:
+//!   "Code that never runs" below).
 //! - **Emitted** in that mode (the render facts' `emitted`): not a value the mode drops.
 //! - **A URL sink** in the element's namespace in that mode (the render facts' namespace,
 //!   `RenderFacts::namespace`; the sink catalog `solid_html::url`): HTML's attributes reflected
@@ -62,6 +64,20 @@
 //! method is `dialog`, or on a control whose type does not submit, it never does); and that the attribute holds a URL elsewhere (`cite`,
 //! `longdesc`, media sources, and those inert cases).
 //!
+//! # Code that never runs (ruling M, #261)
+//!
+//! Reported unless the facts prove the element is never built in every build that may render
+//! it ([`CheckCx::dead`], asked per build): Solid's `<Show>`, `<Match>` and `<For>` with a
+//! literal condition (the parts never read), code after a certain throw (`null.x`, an IIFE or a
+//! local function that always throws), a function never called, a slot a local component never
+//! reads, a module that throws at load where nothing can read its exports. Not "proven to run":
+//! a URL in a component that may be rendered is the sink, whoever renders it. A forwarded site
+//! is the same, asked at the site. Still reported where no fact proves it dead: an empty
+//! array's callback (F4 never takes `Array.prototype` as intact in a module that spells a
+//! `javascript:` URL), a function value replaced before its call, an own `forEach` or `call`, a
+//! guard over a constant string (`U.startsWith("javascript:") ? null : <a href={U} />`, #254),
+//! a component the module imports that ignores its children.
+//!
 //! # Forwarded by a component (#80 item 1)
 //!
 //! A component's render site whose attribute passes a `javascript:` URL **written in the
@@ -85,7 +101,8 @@
 //!   `if`, a `ok(props.to) ? … : …`, a throwing check, `props.items.map`); no `arguments`
 //!   read; the element's attribute's whole value is `props.key`.
 //! - **The element** as above, in a build where the site **runs** whenever its function's
-//!   body does and the element whenever the component's does
+//!   body does and the element whenever the component's does, and the dead-code fact does
+//!   not prove the site never runs there
 //!   ([`Run::Runs`](solid_semantic::modes::Run::Runs) both: no condition the build leaves
 //!   undecided on either way, a component element's among them, so neither under `<Show>`,
 //!   `<Match>`, `<For>`, `<Loading>`, a function child, any component's children or a data
@@ -166,7 +183,8 @@
 //! place is judged with no fact, any other value through the constants alone (its result
 //! leaves and starts, kept by node: [`may_be_script`]); only a value that may be a script URL
 //! asks for the call graph's identity, the render facts (planned once per module, on first
-//! use), a hash lookup per mode for the sink's writers and the mode facts' binary search. Linear
+//! use), a hash lookup per mode for the sink's writers, the mode facts' binary search and the
+//! dead-code fact's (computed once per module on its first ask). Linear
 //! in the module; the corpus gate's total moves by +0.043% (the same machine, against main).
 //! A component tag costs a hash lookup of its binding, then the same value gate per
 //! attribute; only a site whose value may be a script URL asks for the forwarding facts (one
@@ -185,6 +203,7 @@ use solid_plan::Confident;
 use solid_plan::effective::print::{Printed, print};
 use solid_plan::effective::{Mode, Reasons, Sink, WritePath, WriteValue};
 use solid_semantic::Needs;
+use solid_semantic::host::Build;
 use solid_semantic::modes;
 use solid_semantic::values::Values;
 
@@ -328,6 +347,14 @@ fn builds(cx: &CheckCx<'_, '_>) -> Vec<(modes::Mode, Mode)> {
     builds
 }
 
+/// The build [`CheckCx::dead`] is asked about for a mode facts' build.
+fn build_of(build: modes::Mode) -> Build {
+    match build {
+        modes::Mode::Client => Build::Client,
+        modes::Mode::Server => Build::Server,
+    }
+}
+
 /// The content attribute `name` (as written) lands in on `tag` in `namespace`, when that is a
 /// URL sink: a `prop:` IDL name the catalog says reflects one, or the attribute itself (its
 /// lowercase name on an HTML element, which lowercases names).
@@ -412,7 +439,8 @@ fn check(
         cx,
         render,
         &sink,
-        |build| reach.of(build).may_run(),
+        // Ruling M (#261): not in a build the dead-code fact proves never builds the element.
+        |build| reach.of(build).may_run() && !cx.dead(element.span, build_of(build)),
         unchecked,
         &|sink, mode| dynamic_script_url(cx, attribute, sink, mode),
         // A value whose own text leaves the scheme open in a mode is not judged there (#244).
@@ -706,7 +734,12 @@ fn forwarded_attribute(
             // component's does: no condition the build leaves undecided on either way, a
             // component element's among them (a `<Show>`, a `<For>`, a wrapper that drops its
             // children, a data condition).
-            |build| site.of(build) == modes::Run::Runs && reach.of(build) == modes::Run::Runs,
+            // Nor a site the dead-code fact proves never runs in the build (ruling M, #261).
+            |build| {
+                site.of(build) == modes::Run::Runs
+                    && reach.of(build) == modes::Run::Runs
+                    && !cx.dead(element.span, build_of(build))
+            },
             unchecked,
             &|sink, mode| forwarded_script_url(cx, attribute, sink, mode),
             // Only a value written in the element is judged ([`forwarded_script_url`]).

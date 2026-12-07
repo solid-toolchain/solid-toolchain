@@ -199,7 +199,7 @@ pub fn unfiltered<R>(run: impl FnOnce() -> R) -> R {
 pub const EXECUTES_OPT_OUTS: &[(&str, &str)] = &[
     (
         "solid/jsx-no-script-url",
-        "a `javascript:` URL ships in the markup or the bundle whether or not the element renders, and a later change may render it",
+        "a `javascript:` URL in code that may run is the sink, not only in code proven to run: ruling M instead, silent only where the dead-code fact proves the element is never built (`CheckCx::dead`)",
     ),
     (
         "solid/reactivity",

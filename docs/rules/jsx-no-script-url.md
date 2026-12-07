@@ -38,6 +38,8 @@ function Link(props) { return <a href={props.to} />; }
 <a href="javascript:x" {...rest}>                 // a spread may replace it
 <a href="javascript:x" prop:href="/">             // the DOM keeps the property; the server's markup of a root is not judged
 if (isServer) return <div/>; return isServer ? <a href="javascript:x"/> : <div/>;  // neither build renders it
+<Show when={false}><a href="javascript:x"/></Show> // never built (below: code that never runs)
+const never = () => { v = <a href="javascript:x"/>; };  // a function never called
 <a href={String("javascript:x")}>                 // a replaceable built-in proves nothing
 export function Link(props) { … }; <Link to="javascript:x" />  // other modules may render it
 <a href={props.to + ""} />, <a href={sanitize(props.to)} />     // the value is not forwarded unchanged
@@ -56,7 +58,7 @@ browser treats as a URL, in a build that may render it. Each step is a fact:
 | --- | --- | --- |
 | Identity | `Calls::solid_jsx` | Solid's transform compiles the JSX (no `@jsx…` pragma, no redirected `@solidjs/web`) |
 | Value gate | the transform's entity decoder; `Values::each_leaf`, `Values::prefix` | a string written in place that is no `javascript:` URL, or a value whose every leaf the constants know is none (a member read, a call, a prop), is dropped before anything is planned |
-| Build | `CheckCx::reach` (M) | the client's (DOM; a hydrating client when the host says so, judged both as it adopts the markup and as it renders fresh) and the server's (unless the host says none renders), each where `Run::may_run` (runtime data, entangled data and environment reads may render) |
+| Build | `CheckCx::reach` (M), `CheckCx::dead` | the client's (DOM; a hydrating client when the host says so, judged both as it adopts the markup and as it renders fresh) and the server's (unless the host says none renders), each where `Run::may_run` (runtime data, entangled data and environment reads may render) and the dead-code fact does not prove the build never builds the element (ruling M, below) |
 | Emitted | `Render::emitted` | the mode emits the element |
 | Sink | `Render::namespace`, `solid_html::url` | the namespace the parser creates the element in, in that mode, makes the attribute a URL sink |
 | Final writer | `Render::writers` | the attribute is the sink's winner; nothing else on the element may write it (a `ref` aside: it runs after the attributes are written) |
@@ -76,6 +78,28 @@ The known start (`Values::prefix`) is new too: the constants' answer for a strin
 is known when the rest is not (a template's quasis and known substitutions up to the first
 unknown one, a `+` after a string, through `const`s), kept by node and computed in one pass
 over the question's parts.
+
+## Code that never runs (ruling M, #261)
+
+Reported unless the facts prove the element is never built in the build judged
+(`CheckCx::dead`, research D0–D4, asked per build): a path the build folds away (`if (false)`,
+`isServer`), code after `return`, `break` or a certain throw (`null.x`, an IIFE or a local
+function that always throws), a function never called, the parts of `<Show>`, `<Match>` and
+`<For>` with a literal condition that are never read (`<Show when={false}>`, `<For each={[]}>`;
+not a `fallback`), a slot a local component never reads, a module that throws at load where
+nothing can read its exports (only where the host attests Vite compiles it, in no import cycle,
+#312; the conditions in `no-innerhtml`'s docs). Not "proven to run": a URL in a component that may be rendered
+is the sink, whoever renders it. A forwarded site (below) is asked at the site. Each dead form
+beside its twin a token apart, run under Solid 2.0.4 in production and development (`DEAD` in
+`crates/solid_equiv/tests/jsx_no_script_url.rs`): the dead one holds no `javascript:` URL in
+any run, the twin does, reported.
+
+Still reported though it never runs, where no fact proves it (the bank audit's rows, #261,
+#254, #230): an empty array's callback (F4 never takes `Array.prototype` as intact in a module
+that spells a `javascript:` URL, which may run code), a function value replaced before its
+call (S8), an own `forEach` or `call` (S9), a guard over a constant string
+(`U.startsWith("javascript:") ? null : <a href={U} />`: no fact folds a string method), a
+component the module imports that ignores its children.
 
 ## Forwarded by a component (#80 item 1)
 
@@ -172,9 +196,10 @@ never more.
 
 ## Runtime agreement
 
-`crates/solid_equiv/tests/jsx_no_script_url.rs` compiles 184 probes (18 as a file TypeScript
+`crates/solid_equiv/tests/jsx_no_script_url.rs` compiles 203 probes (18 as a file TypeScript
 checks, with a type layer that reports nothing: the local `const`s, the dead paths, the misses
-of #244) with this compiler and
+of #244; 20 of code that never runs and its twins, also in the development build) with this
+compiler and
 renders them with Solid 2.0.4 in jsdom: the fresh DOM, the server's markup as the parser builds
 it (the hydrating client's container before hydration) and the hydrated DOM. Every attribute is
 read with its element's `namespaceURI` (an `xlink:href` with its own: the XLink attribute, or
@@ -219,6 +244,9 @@ checklist's probes are among them.
   `<a href>` returned as a root).
 - A value whose scheme only a dynamic part decides; a fold that rests on a replaceable
   built-in; a getter or a `toString` that returns one; a `let` something writes.
+- An element written as an attribute's value with no braces (`<Show when={false}
+  fallback=<a href="javascript:x" />>`): not reported, though the runtime renders it (found
+  in #261's probes, on `main` too).
 
 ## Limits (false positives shared with native elements)
 
@@ -233,8 +261,9 @@ Reported, though no URL lands, on a forwarded site and a native element alike:
 - `<template>` content: `<template><a href="javascript:x" /></template>` (or `href={props.to}`
   forwarded there) is inert, never rendered as a live element.
 - A call that throws before the site or the element (`invariant(false); return <Link
-  to="javascript:x" />`, natively `… return <a href="javascript:x" />`): the modes fact claims
-  nothing about a call that does not return.
+  to="javascript:x" />`, natively `… return <a href="javascript:x" />`) where the callee is
+  not a local function proven never to complete (an import, a parameter, a reassigned
+  binding): the dead-code fact claims nothing about it.
 
 ## Cost
 
