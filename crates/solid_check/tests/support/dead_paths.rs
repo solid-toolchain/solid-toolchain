@@ -74,25 +74,32 @@ pub fn run(
                 .map(move |header| format!("{header}{literal}")),
         )
     });
-    // Every reported literal's mutants, in order; then checked side by side below.
-    let mut all_mutants: Vec<(String, Span)> = Vec::new();
-    for source in candidates {
-        if !seen.insert(source.clone()) || !parses(&source) {
-            continue;
+    // Each distinct literal once, in order; the reported ones' mutants, side by side.
+    let sources: Vec<String> = candidates
+        .filter(|source| seen.insert(source.clone()))
+        .collect();
+    let per_source = par_map(&sources, |source| {
+        if !parses(source) {
+            return None;
         }
-        let diagnostics = reference(rule, &source);
+        let diagnostics = reference(rule, source);
         if diagnostics.is_empty() {
-            continue;
+            return None;
         }
-        tally.reporting += 1;
         let mut mutants: Vec<(String, Span)> = Vec::new();
         for diagnostic in &diagnostics {
-            mutants.extend(statement_mutants(&source, diagnostic.span));
-            mutants.extend(operand_mutants(&source, diagnostic.span));
-            mutants.extend(show_mutant(&source, diagnostic.span));
+            mutants.extend(statement_mutants(source, diagnostic.span));
+            mutants.extend(operand_mutants(source, diagnostic.span));
+            mutants.extend(show_mutant(source, diagnostic.span));
         }
         mutants.sort_by_key(|(mutant, region)| (mutant.clone(), region.start, region.end));
         mutants.dedup();
+        Some(mutants)
+    });
+    // Every reported literal's mutants, in order; then checked side by side below.
+    let mut all_mutants: Vec<(String, Span)> = Vec::new();
+    for mutants in per_source.into_iter().flatten() {
+        tally.reporting += 1;
         all_mutants.extend(mutants);
     }
     /// One mutant's outcome.
