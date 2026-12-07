@@ -64,7 +64,38 @@ impl Input {
 pub const CORPUS_PREFIX: &str = "packages/compiler/corpus/.cache/";
 
 /// Every input the harness knows about. Missing sources (an unfetched corpus) are skipped.
+/// A script (`.ts`, `.js`, `.mts`, `.mjs`) of the conformance checkout or the corpus is one only
+/// where a pass may touch it (it mentions `use server`, `solid-js` or `lazy(`).
 pub fn discover() -> Vec<Input> {
+    discover_with(Scripts::Passes)
+}
+
+/// The inputs the lint rules check (`tests/checks.rs`, the delta gate): [`discover`]'s, with
+/// every script of the conformance checkout and the corpus, whatever it mentions, `.cts` and
+/// `.cjs` too (a declaration file, `.d.ts`/`.d.mts`/`.d.cts`, never). A rule's report on a
+/// server function, a store or a hook in a plain module counts as much as one in a component.
+pub fn discover_checked() -> Vec<Input> {
+    discover_with(Scripts::All)
+}
+
+/// Which scripts of the conformance checkout and the corpus are inputs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scripts {
+    /// Those a compile pass may touch.
+    Passes,
+    /// Every one.
+    All,
+}
+
+/// Whether `name` is a declaration file (`.d.ts`, `.d.mts`, `.d.cts`).
+pub fn is_declaration(name: &str) -> bool {
+    name.ends_with(".d.ts") || name.ends_with(".d.mts") || name.ends_with(".d.cts")
+}
+
+/// The script extensions the lint rules check: `.ts`, `.js`, `.mts`, `.mjs`, `.cts`, `.cjs`.
+pub const SCRIPT_EXTENSIONS: [&str; 6] = ["ts", "js", "mts", "mjs", "cts", "cjs"];
+
+fn discover_with(scripts: Scripts) -> Vec<Input> {
     let compiler = compiler_dir();
     let package = package_dir();
     let upstream = conformance_dir();
@@ -95,7 +126,7 @@ pub fn discover() -> Vec<Input> {
         walk(&root, &mut files);
         files.sort();
         for path in files {
-            if let Some(input) = source_file(&root, &path) {
+            if let Some(input) = source_file(&root, &path, scripts) {
                 inputs.push(input);
             }
         }
@@ -205,20 +236,22 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn source_file(root: &Path, path: &Path) -> Option<Input> {
+fn source_file(root: &Path, path: &Path, scripts: Scripts) -> Option<Input> {
     let name = path.file_name()?.to_string_lossy().into_owned();
-    if name.ends_with(".d.ts") || name.ends_with(".d.mts") || name.ends_with(".d.cts") {
+    if is_declaration(&name) {
         return None;
     }
     let kind = match path.extension()?.to_str()? {
         "tsx" | "jsx" => InputKind::Jsx,
         "tsrx" => InputKind::Tsrx,
         "ts" | "js" | "mts" | "mjs" => InputKind::Script,
+        "cts" | "cjs" if scripts == Scripts::All => InputKind::Script,
         _ => return None,
     };
     let source = read(path)?;
-    // Plain scripts only matter to the passes that read them.
+    // For the passes, plain scripts only matter where they read them.
     if kind == InputKind::Script
+        && scripts == Scripts::Passes
         && !(source.contains("use server")
             || source.contains("solid-js")
             || source.contains("lazy("))

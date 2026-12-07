@@ -270,7 +270,7 @@ function copyFixes(dirs, out) {
       continue;
     }
     for (const name of names.sort()) {
-      if (!/\.(tsx|jsx)$/.test(name)) continue;
+      if (!/\.([cm]?[jt]s|[jt]sx)$/.test(name) || /\.d\.[cm]?ts$/.test(name)) continue;
       const to = path.join(out, name);
       // The head's file wins (it is given first); a file only the base has is kept too.
       if (fs.existsSync(to)) continue;
