@@ -1580,6 +1580,33 @@ const TEMPLATE_PROBES: &[(&str, Runs)] = &[
     // An `<input>`'s `value` is a property write, which throws on a file input.
     (r#"<input @C@ type="file" value={kind()} />"#, Runs::Dead),
     ("<input @C@ value={kind()} />", Runs::Live),
+    // Fact M6, P4: an element in an insert container is created where the insert runs; the
+    // outer template's later parts and its effect still decide whether its owner lives on
+    // (P2 follows no site in an insert container: silent, a recall loss).
+    (
+        "<section>{!isServer ? <div @C@ /> : null}</section>",
+        Runs::Lost,
+    ),
+    (
+        "<section title={kind()}>{!isServer ? <div @C@ /> : null}</section>",
+        Runs::Lost,
+    ),
+    (
+        "<section title={null.x}>{!isServer ? <div @C@ /> : null}</section>",
+        Runs::Dead,
+    ),
+    (
+        "<section>{!isServer ? <div @C@ /> : null}{null.x}</section>",
+        Runs::Dead,
+    ),
+    (
+        "<section>{null.x}{!isServer ? <div @C@ /> : null}</section>",
+        Runs::Dead,
+    ),
+    (
+        "<section onClick={boom()}>{!isServer ? <div @C@ /> : null}</section>",
+        Runs::Dead,
+    ),
     // Positive controls: literals, a literal-only signal's read, a nested native element.
     (r#"<div title="t" lang={"en"} @C@ />"#, Runs::Live),
     (
@@ -1731,5 +1758,5 @@ fn a_throw_elsewhere_in_the_template_stops_the_class_effect() {
     }
     println!("{}", table.join("\n"));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert_eq!(seen, [35, 43, 23], "{seen:?}");
+    assert_eq!(seen, [35, 47, 25], "{seen:?}");
 }

@@ -1418,3 +1418,57 @@ fn a_dead_loop_in_the_registration_statement_does_not_starve_it() {
     let source = "import { createEffect } from \"solid-js\";\nif (true) {\n  if (false) { while (Date.now() > 0) {} }\n  setTimeout(() => { createEffect(() => 1); });\n}";
     assert_eq!(reported(source).len(), 1, "{source}");
 }
+
+/// Fact M6, piece P4: a component an insert container of the client build's template renders
+/// runs there (the client half of `!isServer ? <C /> : null`), once what the template runs
+/// before the insert completes; its dynamic attributes are computed after the inserts where
+/// the host attests the effect wrapper. Runtime twins: `solid_equiv`'s `inserts`.
+#[test]
+fn in_an_insert_container_of_the_client_build() {
+    const HEAD: &str = "// @ts-nocheck\nimport { createEffect, createSignal } from \"solid-js\";\nimport { isServer } from \"@solidjs/web\";\nconst [cond] = createSignal(false);\nfunction C() { createEffect(() => {}); return null; }\n";
+    let dom = |effect_wrapper: Known<bool>| Run {
+        source_type: SourceType::tsx(),
+        render: RenderConfig {
+            build: Ok(Build::Client),
+            generate: Known::Known(OutputMode::Dom),
+            effect_wrapper,
+            ..RenderConfig::UNKNOWN
+        },
+        ..Run::default()
+    };
+    let app = |jsx: &str| format!("{HEAD}export function App() {{ return {jsx}; }}\n");
+    let on = dom(Known::Known(true));
+    for jsx in [
+        "<div>{!isServer ? <C /> : null}</div>",
+        "<div>{!isServer && <C />}</div>",
+        "<div title={null.x}>{!isServer ? <C /> : null}</div>",
+        "<div>{\"t\"}<i />{!isServer ? <C /> : null}{null.x}</div>",
+    ] {
+        assert_eq!(on.reported(&app(jsx)), ["createEffect(() => {})"], "{jsx}");
+    }
+    for jsx in [
+        "<div>{null.x}{!isServer ? <C /> : null}</div>",
+        "<div onClick={null.x}>{!isServer ? <C /> : null}</div>",
+        "<div data-x={/*@static*/ null.x}>{!isServer ? <C /> : null}</div>",
+        "<div><span {...cond} />{!isServer ? <C /> : null}</div>",
+        "<div>{isServer ? <C /> : null}</div>",
+        "<div>{cond() && <C />}</div>",
+        "<div>{() => <C />}</div>",
+    ] {
+        silent(&on, &app(jsx));
+    }
+    // Without the effect wrapper attested, a dynamic attribute may be set before the insert.
+    silent(
+        &dom(Known::Unknown),
+        &app("<div title={null.x}>{!isServer ? <C /> : null}</div>"),
+    );
+    assert_eq!(
+        dom(Known::Unknown).reported(&app("<div>{!isServer ? <C /> : null}</div>")),
+        ["createEffect(() => {})"]
+    );
+    // Without the DOM output attested: silent.
+    silent(
+        &Run::dialect(SourceType::tsx()),
+        &app("<div>{!isServer ? <C /> : null}</div>"),
+    );
+}
