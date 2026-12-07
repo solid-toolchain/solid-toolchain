@@ -437,9 +437,8 @@ impl CheckCx<'_, '_> {
             Build::Server => 1,
         }];
         self.completes_oracle(build, |oracle, ask| {
-            let executes = cell.get_or_init(|| {
-                self.find_executes(completion, oracle, ask, Entries::default(), &[])
-            });
+            let executes = cell
+                .get_or_init(|| self.find_executes(completion, oracle, ask, Entries::default()));
             executes.of(calls, completion, oracle, span)
         })
     }
@@ -467,9 +466,8 @@ impl CheckCx<'_, '_> {
             Build::Server => 1,
         }];
         self.completes_oracle(build, |oracle, ask| {
-            let executes = cell.get_or_init(|| {
-                self.find_executes(completion, oracle, ask, Entries::default(), &[])
-            });
+            let executes = cell
+                .get_or_init(|| self.find_executes(completion, oracle, ask, Entries::default()));
             executes.created(calls, completion, oracle, id)
         })
     }
@@ -497,9 +495,8 @@ impl CheckCx<'_, '_> {
         }
         let cell = &self.shared.modes.executes[0];
         self.completes_oracle(Build::Client, |oracle, ask| {
-            let executes = cell.get_or_init(|| {
-                self.find_executes(completion, oracle, ask, Entries::default(), &[])
-            });
+            let executes = cell
+                .get_or_init(|| self.find_executes(completion, oracle, ask, Entries::default()));
             executes.template(completion, oracle, ask, element, except)
         })
     }
@@ -528,9 +525,8 @@ impl CheckCx<'_, '_> {
         let cell = &self.shared.modes.executes[0];
         let calls = self.calls();
         self.completes_oracle(Build::Client, |oracle, ask| {
-            let executes = cell.get_or_init(|| {
-                self.find_executes(completion, oracle, ask, Entries::default(), &[])
-            });
+            let executes = cell
+                .get_or_init(|| self.find_executes(completion, oracle, ask, Entries::default()));
             executes.survives(calls, completion, oracle, ask, element)
         })
     }
@@ -587,26 +583,19 @@ impl CheckCx<'_, '_> {
         })
     }
 
-    /// [`CheckCx::executes`] for this rule's reports, with the callbacks it vouches are invoked
-    /// once their sites are evaluated (`Executes::find_vouched`): the store rule's global
-    /// timers, under its premise that they are native, and the `entries` it opts in to
-    /// (ruling E's exported functions). Its own, not shared with other rules (nor with
-    /// [`CheckCx::executes`], which opts in to none); `None` where the module's call graph is
-    /// opaque.
-    pub(crate) fn executes_vouched(
-        &self,
-        build: Build,
-        entries: Entries,
-        vouched: &[(solid_semantic::calls::FnId, Span)],
-    ) -> Option<Executes> {
+    /// [`CheckCx::executes`] for this rule's reports, with the `entries` it opts in to (ruling
+    /// E's exported functions, fact F1-Q's timers). Its own, not shared with other rules (nor
+    /// with [`CheckCx::executes`], which opts in to none); `None` where the module's call graph
+    /// is opaque.
+    pub(crate) fn executes_with(&self, build: Build, entries: Entries) -> Option<Executes> {
         let completion = self.completion()?;
         Some(self.completes_oracle(build, |oracle, ask| {
-            self.find_executes(completion, oracle, ask, entries, vouched)
+            self.find_executes(completion, oracle, ask, entries)
         }))
     }
 
     /// Whether the node at `span` runs in `build`, by `executes` (from
-    /// [`CheckCx::executes_vouched`]).
+    /// [`CheckCx::executes_with`]).
     pub(crate) fn executes_by(&self, executes: &Executes, span: Span, build: Build) -> Exec {
         let Some(completion) = self.completion() else {
             return Exec::Unknown(Why::Opaque);
@@ -622,7 +611,6 @@ impl CheckCx<'_, '_> {
         oracle: &Oracle<'_>,
         ask: Ask,
         entries: Entries,
-        vouched: &[(solid_semantic::calls::FnId, Span)],
     ) -> Executes {
         let calls = self.calls();
         // The component shapes, only where an exported function or a direct call's callee may
@@ -634,7 +622,22 @@ impl CheckCx<'_, '_> {
                 .contains(node)
         };
         completion.vouch_renders(&|group| self.intrinsics().intact(group));
-        Executes::find_vouched(calls, completion, oracle, ask, &component, entries, vouched)
+        // Fact F1-Q: the event loop gets to a registered callback where the module's code ends
+        // (fact Starvation) and nothing it shows may cancel a timer F4 leaves to the premise.
+        // Asked only where the module holds a registration.
+        if entries.timers {
+            completion.vouch_event_loop(&|| {
+                !self.starvation().may_starve()
+                    && !solid_semantic::cancellers::reaches_canceller(
+                        &self.module.program,
+                        &self.facts.scoping,
+                        calls,
+                    )
+            });
+        }
+        Executes::find_with(calls, completion, oracle, ask, &component, entries, &|_| {
+            false
+        })
     }
 }
 
