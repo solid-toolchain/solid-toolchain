@@ -1476,6 +1476,187 @@ fn reads_after_await_never_stale() {
     }
 }
 
+/// #246 review: a boolean returned whole renders nothing; a click handler reaches the setter
+/// only as the call it runs first (no branch, no `try`, no earlier call, no generator, not in
+/// another call's arguments); a second `onClick` replaces the first; a read under `hidden` or
+/// an inline `style` may show nothing; a statement between the `await` and the `return` may
+/// reject; a memo given options may keep its value (`equals`). Runtime twins:
+/// `solid_equiv/tests/stale_captures.rs`'s `#246 review` rows.
+#[test]
+fn reads_after_await_never_stale_review() {
+    let module = |initial: &str, ret: &str, options: &str, template: &str| {
+        format!(
+            "import {{ createSignal, createMemo }} from 'solid-js';\nconst allow = () => true;\nconst guard = (ok) => {{ if (!ok) throw 0; }};\nconst fail = async () => {{ throw 0; }};\nexport function App() {{\n  const [s, setS] = createSignal({initial});\n  const m = createMemo(async () => {{ await null; {ret} }}{options});\n  return {template};\n}}"
+        )
+    };
+    let reported = [
+        module(
+            "false",
+            "return `m:${s()}`;",
+            "",
+            "<p><button onClick={() => setS(true)} />{m()}</p>",
+        ),
+        module(
+            "false",
+            "return 'm:' + s();",
+            "",
+            "<p><button onClick={() => setS(true)} />{m()}</p>",
+        ),
+        module(
+            "1",
+            "return s();",
+            "",
+            "<p><button onClick={() => { setS(2); allow(); }} />{m()}</p>",
+        ),
+        module(
+            "1",
+            "return s();",
+            "",
+            "<p><button onClick={async () => { setS(2); await null; }} />{m()}</p>",
+        ),
+        module(
+            "1",
+            "return s();",
+            "",
+            "<p><button onClick={function () { setS(2); }} />{m()}</p>",
+        ),
+        module(
+            "'a'",
+            "return s();",
+            "",
+            "<p><button onClick={() => (setS('b'))} />{m()}</p>",
+        ),
+    ];
+    for source in &reported {
+        assert_eq!(after_await(source), ["s()"], "{source}");
+    }
+    let silent = [
+        module(
+            "false",
+            "return s();",
+            "",
+            "<p><button onClick={() => setS(true)} />{m()}</p>",
+        ),
+        module(
+            "true",
+            "return (s());",
+            "",
+            "<p><button onClick={() => setS(false)} />{m()}</p>",
+        ),
+        module(
+            "1",
+            "return s();",
+            "",
+            "<p><button onClick={() => { if (false) setS(2); }} /><button disabled onClick={() => setS(3)} />{m()}</p>",
+        ),
+        module(
+            "1",
+            "return s();",
+            "",
+            "<p><button onClick={() => { if (!allow()) setS(2); }} />{m()}</p>",
+        ),
+        module(
+            "1",
+            "return s();",
+            "",
+            "<p><button onClick={() => allow() && setS(2)} />{m()}</p>",
+        ),
+        module(
+            "1",
+            "return s();",
+            "",
+            "<p><button onClick={() => { try { guard(false); setS(2); } catch {} }} />{m()}</p>",
+        ),
+        module(
+            "1",
+            "return s();",
+            "",
+            "<p><button onClick={() => { guard(false); setS(2); }} />{m()}</p>",
+        ),
+        module(
+            "1",
+            "return s();",
+            "",
+            "<p><button onClick={() => { return; setS(2); }} />{m()}</p>",
+        ),
+        module(
+            "1",
+            "return s();",
+            "",
+            "<p><button onClick={async () => { await null; setS(2); }} />{m()}</p>",
+        ),
+        module(
+            "1",
+            "return s();",
+            "",
+            "<p><button onClick={() => () => setS(2)} />{m()}</p>",
+        ),
+        module(
+            "1",
+            "return s();",
+            "",
+            "<p><button onClick={function* () { setS(2); }} />{m()}</p>",
+        ),
+        module(
+            "1",
+            "return s();",
+            "",
+            "<p><button onClick={() => [0].forEach(() => 0, setS(2))} />{m()}</p>",
+        ),
+        module(
+            "1",
+            "return s();",
+            "",
+            "<p><button onClick={() => setS(2)} onClick={undefined} />{m()}</p>",
+        ),
+        module(
+            "1",
+            "return s();",
+            "",
+            "<p><button onClick={() => setS(2)} onclick={undefined} />{m()}</p>",
+        ),
+        module(
+            "1",
+            "return s();",
+            "",
+            "<p><button style={{ display: 'none' }} onClick={() => setS(2)} />{m()}</p>",
+        ),
+        module(
+            "1",
+            "return s();",
+            "",
+            "<div><button onClick={() => setS(2)} /><span hidden>{m()}</span></div>",
+        ),
+        module(
+            "1",
+            "return s();",
+            "",
+            "<div><button onClick={() => setS(2)} /><span style={{ display: 'none' }}>{m()}</span></div>",
+        ),
+        module(
+            "1",
+            "await fail(); return s();",
+            "",
+            "<p><button onClick={() => setS(2)} />{m()}</p>",
+        ),
+        module(
+            "1",
+            "const x = 1; return s();",
+            "",
+            "<p><button onClick={() => setS(2)} />{m()}</p>",
+        ),
+        module(
+            "1",
+            "return s();",
+            ", { equals: () => true }",
+            "<p><button onClick={() => setS(2)} />{m()}</p>",
+        ),
+    ];
+    for source in &silent {
+        assert_eq!(after_await(source), Vec::<String>::new(), "{source}");
+    }
+}
+
 /// Main's walk of the code before the `await` stops at 256 nodes (silent past it), which the
 /// effects oracle alone would not (round 5: C5's gain, for a later change); under it, code that
 /// runs nothing is reported, and a step that may run the module's code silences the computation.
@@ -1525,13 +1706,27 @@ export function Data() {
   const [never] = createSignal(1);
   const data = createMemo(async () => {
     await null;
-    never();
     return s();
   });
   return <p><button onClick={() => setS(2)} />{data()}</p>;
 }
 export const App = () => <Data />;";
     assert_eq!(after_await(alone), ["s()"]);
+    // #246 review: a statement between the `await` and the `return` other than a local
+    // signal's read (`never` has no setter: not one the check reads) may throw: silent.
+    let between = alone.replace(
+        "await null;\n    return",
+        "await null;\n    never();\n    return",
+    );
+    assert_ne!(between, alone);
+    assert_eq!(after_await(&between), Vec::<String>::new());
+    let read = alone.replace(
+        "await null;\n    return",
+        "await null;\n    s();\n    return",
+    );
+    assert_ne!(read, alone);
+    // A local signal's read there cannot throw: the returned read stays reported (alone).
+    assert_eq!(after_await(&read), ["s()"]);
     for silent in ["never()", "unused()", "hopeful()", "derived()"] {
         let read = source.replace(
             "return never() + unused() + hopeful() + derived() + s();",

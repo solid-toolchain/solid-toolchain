@@ -2346,6 +2346,138 @@ const Ctx = createContext();"#,
         rule: Rule::Silent,
         runs: Runs::Same,
     },
+    Moved {
+        declare: r#""#,
+        name: "after await: #246 review, a boolean returned whole renders nothing (silent)",
+        original: r#"const [l, setL] = createSignal(false);
+  const m = createMemo(async () => { await null; return l(); });
+  return <p><button onClick={() => setL(true)} />{m()}</p>;"#,
+        moved: r#"const [l, setL] = createSignal(false);
+  const m = createMemo(async () => { const v = l(); await null; return v; });
+  return <p><button onClick={() => setL(true)} />{m()}</p>;"#,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    Moved {
+        declare: r#""#,
+        name: "after await: #246 review, the clicked handler's setter call is dead, the live one disabled (silent)",
+        original: r#"const [l, setL] = createSignal(1);
+  const m = createMemo(async () => { await null; return l(); });
+  return <p><button onClick={() => { if (false) setL(2); }} /><button disabled onClick={() => setL(3)} />{m()}</p>;"#,
+        moved: r#"const [l, setL] = createSignal(1);
+  const m = createMemo(async () => { const v = l(); await null; return v; });
+  return <p><button onClick={() => { if (false) setL(2); }} /><button disabled onClick={() => setL(3)} />{m()}</p>;"#,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    Moved {
+        declare: r#"const allow = () => true;"#,
+        name: "after await: #246 review, the setter behind a condition that never holds (silent)",
+        original: r#"const [l, setL] = createSignal(1);
+  const m = createMemo(async () => { await null; return l(); });
+  return <p><button onClick={() => { if (!allow()) setL(2); }} />{m()}</p>;"#,
+        moved: r#"const [l, setL] = createSignal(1);
+  const m = createMemo(async () => { const v = l(); await null; return v; });
+  return <p><button onClick={() => { if (!allow()) setL(2); }} />{m()}</p>;"#,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    Moved {
+        declare: r#"const guard = (ok) => { if (!ok) throw 0; };"#,
+        name: "after await: #246 review, a call that throws before the setter (silent)",
+        original: r#"const [l, setL] = createSignal(1);
+  const m = createMemo(async () => { await null; return l(); });
+  return <p><button onClick={() => { try { guard(false); setL(2); } catch {} }} />{m()}</p>;"#,
+        moved: r#"const [l, setL] = createSignal(1);
+  const m = createMemo(async () => { const v = l(); await null; return v; });
+  return <p><button onClick={() => { try { guard(false); setL(2); } catch {} }} />{m()}</p>;"#,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    Moved {
+        declare: r#""#,
+        name: "after await: #246 review, a generator handler runs none of its body (silent)",
+        original: r#"const [l, setL] = createSignal(1);
+  const m = createMemo(async () => { await null; return l(); });
+  return <p><button onClick={function* () { setL(2); }} />{m()}</p>;"#,
+        moved: r#"const [l, setL] = createSignal(1);
+  const m = createMemo(async () => { const v = l(); await null; return v; });
+  return <p><button onClick={function* () { setL(2); }} />{m()}</p>;"#,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    Moved {
+        declare: r#""#,
+        name: "after await: #246 review, the setter nested in another call's argument (silent)",
+        original: r#"const [l, setL] = createSignal("OLD");
+  const m = createMemo(async () => { await null; return l(); });
+  return <p><button onClick={() => [0].forEach(() => 0, setL("NEW"))} />{m()}</p>;"#,
+        moved: r#"const [l, setL] = createSignal("OLD");
+  const m = createMemo(async () => { const v = l(); await null; return v; });
+  return <p><button onClick={() => [0].forEach(() => 0, setL("NEW"))} />{m()}</p>;"#,
+        rule: Rule::Silent,
+        runs: Runs::StaleFresh,
+    },
+    Moved {
+        declare: r#""#,
+        name: "after await: #246 review, the read under a `hidden` element (silent: nothing shows)",
+        original: r#"const [l, setL] = createSignal("OLD");
+  const m = createMemo(async () => { await null; return l(); });
+  return <div><button onClick={() => setL("NEW")} /><span hidden>{m()}</span></div>;"#,
+        moved: r#"const [l, setL] = createSignal("OLD");
+  const m = createMemo(async () => { const v = l(); await null; return v; });
+  return <div><button onClick={() => setL("NEW")} /><span hidden>{m()}</span></div>;"#,
+        rule: Rule::Silent,
+        runs: Runs::StaleFresh,
+    },
+    Moved {
+        declare: r#""#,
+        name: "after await: #246 review, the read under an inline `display: none` (silent: nothing shows)",
+        original: r#"const [l, setL] = createSignal("OLD");
+  const m = createMemo(async () => { await null; return l(); });
+  return <div><button onClick={() => setL("NEW")} /><span style={{ display: "none" }}>{m()}</span></div>;"#,
+        moved: r#"const [l, setL] = createSignal("OLD");
+  const m = createMemo(async () => { const v = l(); await null; return v; });
+  return <div><button onClick={() => setL("NEW")} /><span style={{ display: "none" }}>{m()}</span></div>;"#,
+        rule: Rule::Silent,
+        runs: Runs::StaleFresh,
+    },
+    Moved {
+        declare: r#""#,
+        name: "after await: #246 review, a second `onClick` replaces the writer (silent)",
+        original: r#"const [l, setL] = createSignal(1);
+  const m = createMemo(async () => { await null; return l(); });
+  return <p><button onClick={() => setL(2)} onClick={undefined} />{m()}</p>;"#,
+        moved: r#"const [l, setL] = createSignal(1);
+  const m = createMemo(async () => { const v = l(); await null; return v; });
+  return <p><button onClick={() => setL(2)} onClick={undefined} />{m()}</p>;"#,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    Moved {
+        declare: r#"const fail = async () => { throw 0; };"#,
+        name: "after await: #246 review, a later `await` rejects before the return (silent)",
+        original: r#"const [l, setL] = createSignal(1);
+  const m = createMemo(async () => { await null; await fail(); return l(); });
+  return <p><button onClick={() => setL(2)} />{m()}</p>;"#,
+        moved: r#"const [l, setL] = createSignal(1);
+  const m = createMemo(async () => { const v = l(); await null; await fail(); return v; });
+  return <p><button onClick={() => setL(2)} />{m()}</p>;"#,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    Moved {
+        declare: r#""#,
+        name: "after await: #246 review, a memo given options (silent: `equals` may keep the old value)",
+        original: r#"const [l, setL] = createSignal(1);
+  const m = createMemo(async () => { await null; return l(); }, { equals: () => true });
+  return <p><button onClick={() => setL(2)} />{m()}</p>;"#,
+        moved: r#"const [l, setL] = createSignal(1);
+  const m = createMemo(async () => { const v = l(); await null; return v; }, { equals: () => true });
+  return <p><button onClick={() => setL(2)} />{m()}</p>;"#,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
 ];
 
 fn rule(source: &str) -> Vec<Diagnostic> {
