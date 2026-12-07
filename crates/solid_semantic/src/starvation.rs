@@ -14,7 +14,8 @@
 //!   module's code after it (the module runs once, in order; what ran before it ended, or the
 //!   registration never ran: the module's edges and sites before the first such registration
 //!   are cut). A registration in a function: all of the module's code (the function may run
-//!   again, and its callers go on after it).
+//!   again, and its callers go on after it), and every function that may be on the stack when
+//!   it runs, whatever gates it (a user's listener holding the registration included).
 //! - **The free roots**: whatever Solid, the host or another module may run after it, each
 //!   once it may exist: a function another module may run (it escapes, a foreign component's
 //!   props hold it) at once; any other function `Calls::when` does not keep to its holder's run
@@ -1060,6 +1061,21 @@ impl Found {
         let (whole, declined) = if in_functions || !declines.is_empty() {
             let mut roots = free.clone();
             roots.extend(module);
+            // Its callers go on after it, whatever gates them: every function that may be on
+            // the stack when a registration in a function runs (one search back from them),
+            // a user's listener holding it included (`onClick={() => { setTimeout(f); spin(); }}`:
+            // the registration runs only there, and the spin after it). Only the functions
+            // found: the search goes on through the special and name nodes, to the code reading
+            // them, but one as a root would count what any of its readers may run (`LISTENERS`:
+            // every other user's listener, the premise's).
+            let enclosing: Vec<u32> = window
+                .timers
+                .iter()
+                .filter(|(_, registration)| !in_module(*registration))
+                .map(|(_, registration)| calls.enclosing(registration.start).index() as u32)
+                .collect();
+            let callers = reach(&live.back, enclosing);
+            roots.extend((0..self.functions as u32).filter(|&node| callers[node as usize]));
             let reached = reach(&live.next, roots);
             (
                 sites.iter().any(|(node, _)| reached[*node as usize]),
