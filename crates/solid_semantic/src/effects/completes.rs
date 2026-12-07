@@ -115,7 +115,9 @@
 //! **Templates** (fact M6, piece P1: `Oracle::template`, in `template.rs`): the walk also
 //! records each native template of the client build, its parts and what their values may be;
 //! a question about one judges its parts' own steps by this list, vouching besides for a plain
-//! signal's read and a conversion of primitives. No other question reads them.
+//! signal's read and a conversion of primitives. No other question reads them. Piece P2
+//! (`Oracle::after`, in `survival.rs`) asks what a function's steps after a point do, a
+//! `return` being how it completes, and what its `return`s hand the caller.
 //!
 //! A destructuring pattern's own step (the properties it reads, the iterator it takes) ends
 //! with the declarator or parameter binding it ([`Completion::anchor`]): after its initializer
@@ -164,6 +166,7 @@ use crate::intrinsics::Builtin;
 use crate::jsx::{JsxFacts, component_child_kept};
 use crate::modes::Run;
 
+mod survival;
 mod template;
 pub use template::Stops;
 
@@ -426,6 +429,8 @@ pub struct Completion {
     renders: std::cell::OnceCell<bool>,
     /// The client build's templates (fact M6, [`Oracle::template`]).
     templates: template::Templates,
+    /// What survival after a template's creation reads (fact M6, P2: [`Oracle::after`]).
+    outputs: survival::Outputs,
 }
 
 impl Completion {
@@ -477,6 +482,7 @@ impl Completion {
                 unpremised: FxHashSet::default(),
                 renders: std::cell::OnceCell::new(),
                 templates: template::Templates::default(),
+                outputs: survival::Outputs::default(),
             },
             params: FxHashSet::default(),
             stack: vec![Some(FnId::MODULE)],
@@ -496,12 +502,14 @@ impl Completion {
         items.record.walked[FnId::MODULE.index()] = true;
         items.visit_program(program);
         items.signals();
+        items.bindings();
         let dynamic = items.walk.imports;
         let mut record = items.record;
         record.templates.hook(program, scoping, dynamic);
         record.deferred = outermost(std::mem::take(&mut record.deferred));
         record.reordered = outermost(std::mem::take(&mut record.reordered));
         record.getters = outermost(std::mem::take(&mut record.getters));
+        record.outputs.jsx = outermost(std::mem::take(&mut record.outputs.jsx));
         for items in &mut record.items {
             // Among steps ending together, the inner one (it starts later) first: it runs first,
             // and a node's [`before`] reads only the first abrupt step.
@@ -1668,6 +1676,10 @@ impl Items<'_> {
             match &opening.name {
                 JSXElementName::IdentifierReference(name) => {
                     self.record.ends.insert(name.span.start, element.span.end);
+                    self.record
+                        .outputs
+                        .tags
+                        .insert(name.span.start, element.span.start);
                     self.read(name);
                 }
                 name => self.always(name.span(), Kind::Jsx),
@@ -1746,6 +1758,7 @@ impl Items<'_> {
                     };
                     if !plain {
                         self.always(container.span, Kind::Jsx);
+                        self.insert(container);
                     }
                 }
                 JSXChild::Spread(spread) => self.always(spread.span, Kind::Jsx),
@@ -1972,6 +1985,7 @@ impl Items<'_> {
     }
 
     fn assignment(&mut self, assignment: &AssignmentExpression<'_>) {
+        self.assigned(assignment);
         // A compound or logical assignment reads its target before the right-hand side runs.
         if assignment.operator != AssignmentOperator::Assign {
             match &assignment.left {
@@ -2139,6 +2153,7 @@ impl<'a> Visit<'a> for Items<'_> {
     }
 
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
+        self.record.outputs.jsx.push(element.span);
         self.element(element);
         let raw = self.entered(element);
         walk::walk_jsx_element(self, element);
@@ -2146,6 +2161,7 @@ impl<'a> Visit<'a> for Items<'_> {
     }
 
     fn visit_jsx_fragment(&mut self, fragment: &JSXFragment<'a>) {
+        self.record.outputs.jsx.push(fragment.span);
         self.defer_children(&fragment.children);
         walk::walk_jsx_fragment(self, fragment);
     }
@@ -2200,6 +2216,9 @@ impl<'a> Visit<'a> for Items<'_> {
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
         self.enter(arrow.node_id(), arrow.scope_id.get(), arrow.r#async, false);
+        if let Some(body) = arrow.get_expression() {
+            self.returned(Some(body));
+        }
         let outer = self.parameters.take();
         walk::walk_arrow_function_expression(self, arrow);
         self.parameters = outer;
@@ -2305,6 +2324,7 @@ impl<'a> Visit<'a> for Items<'_> {
         {
             self.holders.insert(symbol, root);
         }
+        self.declared(declarator);
         walk::walk_variable_declarator(self, declarator);
         self.anchor = outer;
         self.tuple = None;
@@ -2382,6 +2402,7 @@ impl<'a> Visit<'a> for Items<'_> {
 
     fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
         self.push(statement.span, Hazard::Exit(Kind::Leaves));
+        self.returned(statement.argument.as_ref());
         walk::walk_return_statement(self, statement);
     }
 
@@ -2401,6 +2422,7 @@ impl<'a> Visit<'a> for Items<'_> {
     }
 
     fn visit_for_in_statement(&mut self, statement: &ForInStatement<'a>) {
+        self.head(&statement.left);
         self.always(statement.span, Kind::Control);
         self.region(statement.span, |walk| {
             walk::walk_for_in_statement(walk, statement)
@@ -2408,6 +2430,7 @@ impl<'a> Visit<'a> for Items<'_> {
     }
 
     fn visit_for_of_statement(&mut self, statement: &ForOfStatement<'a>) {
+        self.head(&statement.left);
         self.always(statement.span, Kind::Control);
         self.region(statement.span, |walk| {
             walk::walk_for_of_statement(walk, statement)

@@ -873,7 +873,11 @@ every one tested reported and not reported, every fix applied and re-checked):
   not a compile for the server), the template's other parts (fact M6, piece P1, #277:
   `CheckCx::template`, `Oracle::template`: each eager part, insert and attribute of the
   element's template proven to complete with a value the renderer takes without running code,
-  under an attested DOM output), the evaluation fact (FACTS2 E, `CheckCx::reruns`:
+  under an attested DOM output), survival after creation (fact M6, piece P2: `CheckCx::survives`,
+  `Oracle::after`: each step from the JSX holding the template, and from the JSX holding each
+  site on every way up to the module or an exported component, proven to complete, each
+  function on the way returning what the renderer takes as is, and every effect half of the
+  module proven to return), the evaluation fact (FACTS2 E, `CheckCx::reruns`:
   `Reruns::Yes`, a proven signal, memo or store read of a source `Calls::changes` shows can
   change; `untrack`, closed data, props, unproven calls, a memo over constants and a signal
   nothing writes are not, nor a class every leaf of which is invariant or a read of a plain

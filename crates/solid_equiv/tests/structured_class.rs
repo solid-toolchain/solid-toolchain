@@ -1316,10 +1316,6 @@ enum Runs {
     Dead,
     /// Silent, yet the effect re-runs at each write: a part not proven (a recall loss).
     Lost,
-    /// Reported, yet a throw outside the template disposes the effect after it is computed
-    /// once: what the check does not judge (the module documentation of
-    /// `solid_check::cx::template_stops`), a false positive kept on record.
-    Outside,
 }
 
 /// Issue #277's probes (fact M6, P1: `Oracle::template`): the element's JSX (`@C@` its class
@@ -1383,8 +1379,129 @@ const TEMPLATE_PROBES: &[(&str, Runs)] = &[
     ("<div title={props.t.x} @C@ />", Runs::Lost),
     ("<div @C@>{props.children}</div>", Runs::Lost),
     ("<div @C@>{props.children.x}</div>", Runs::Lost),
-    // Outside the template: what the check does not judge, kept on record.
-    ("[<div @C@ />, <Boom />]", Runs::Outside),
+    // P2 (survival after creation): a throw after the template, up to the entry, disposes
+    // its effect after one computation.
+    ("[<div @C@ />, <Boom />]", Runs::Dead),
+    ("{ const t = <div @C@ />; null.x; return t; }", Runs::Dead),
+    ("{ const t = <div @C@ />; return t; }", Runs::Live),
+    (
+        "{ const Kid = () => <div @C@ />; return <section><Kid /><Boom /></section>; }",
+        Runs::Dead,
+    ),
+    (
+        "{ const Kid = () => <div @C@ />; return <section><Kid /></section>; }",
+        Runs::Live,
+    ),
+    (
+        "{ const Kid = () => <div @C@ />; return <section><Kid />{null.x}</section>; }",
+        Runs::Dead,
+    ),
+    (
+        "{ try { return <div @C@ />; } finally { null.x; } }",
+        Runs::Dead,
+    ),
+    ("{ try { return <div @C@ />; } finally {} }", Runs::Live),
+    // Under `<Errored>` the effect lives on past the throw: silent all the same (completion is
+    // required either way; a recall loss).
+    (
+        "{ const Kid = () => { const t = <div @C@ />; null.x; return t; }; return <Errored fallback={<i />}><Kid /></Errored>; }",
+        Runs::Lost,
+    ),
+    (
+        "<Errored fallback={<i />}>{[<div @C@ />, <Boom />]}</Errored>",
+        Runs::Lost,
+    ),
+    // Rendered twice, the first render's later code throwing.
+    (
+        "{ const Kid = () => <div @C@ />; const Two = () => { const k = <Kid />; null.x; return k; }; return <section><Two /><Kid /></section>; }",
+        Runs::Dead,
+    ),
+    // Every site must survive, but one in a function that never runs.
+    (
+        "{ const Kid = () => <div @C@ />; const Two = () => { const k = <Kid />; null.x; return k; }; return <section><Kid /></section>; }",
+        Runs::Live,
+    ),
+    // What the function returns: an insert reads `nodeType`, calls a function.
+    ("{ const t = <div @C@ />; return odd; }", Runs::Dead),
+    (
+        "{ const t = <div @C@ />; return [t, () => null.x]; }",
+        Runs::Dead,
+    ),
+    (
+        "{ const t = <div @C@ />; let v = odd; return <section>{t}{v}</section>; }",
+        Runs::Dead,
+    ),
+    // Each guard alone: a local binding the insert calls, a local object whose `nodeType`
+    // throws.
+    (
+        "{ const t = <div @C@ />; let v = () => null.x; return <section>{t}{v}</section>; }",
+        Runs::Dead,
+    ),
+    (
+        "{ const t = <div @C@ />; const o = { get nodeType() { throw 0; } }; return o; }",
+        Runs::Dead,
+    ),
+    (
+        "{ const t = <div @C@ />; return <section>{t}</section>; }",
+        Runs::Live,
+    ),
+    (
+        "{ let v = 1; v = <div @C@ />; return <section>{v}</section>; }",
+        Runs::Live,
+    ),
+    (
+        r#"{ let v = <div @C@ />; if (kind() === "z") v = () => null.x; return <section>{v}</section>; }"#,
+        Runs::Lost,
+    ),
+    // An effect half runs at the flush, after the render: its throw disposes the template,
+    // wherever the effect is created. A compute half's or a memo's throw is caught.
+    (
+        "{ createEffect(() => 0, () => { null.x; }); return <div @C@ />; }",
+        Runs::Dead,
+    ),
+    (
+        "{ const t = <div @C@ />; createEffect(() => 0, () => { null.x; }); return t; }",
+        Runs::Dead,
+    ),
+    (
+        "{ const t = <div @C@ />; createEffect(() => 0, () => () => null.x); return t; }",
+        Runs::Lost,
+    ),
+    (
+        "{ const t = <div @C@ />; createEffect(() => 0, () => {}); return t; }",
+        Runs::Live,
+    ),
+    // Caught, but logged by the error handler, which an unseen `<Errored>` answers.
+    (
+        "{ const t = <div @C@ />; createEffect(() => null.x, () => {}); return t; }",
+        Runs::Lost,
+    ),
+    // A store's derive function: caught, and handed to no handler.
+    (
+        "{ const t = <div @C@ />; createStore(() => { null.x; }, {}); return t; }",
+        Runs::Live,
+    ),
+    (
+        "{ const t = <div @C@ />; createProjection(() => { null.x; }, {}); return t; }",
+        Runs::Live,
+    ),
+    (
+        "{ const t = <div @C@ />; createMemo(() => null.x); return t; }",
+        Runs::Live,
+    ),
+    (
+        "{ const t = <div @C@ />; createRenderEffect(() => 0, () => {}); return t; }",
+        Runs::Live,
+    ),
+    // A call F1 does not prove completes: silent (recall losses).
+    (
+        "{ function* g() { null.x; } const t = <div @C@ />; g(); return t; }",
+        Runs::Lost,
+    ),
+    (
+        "{ const t = <div @C@ />; onCleanup(() => {}); return t; }",
+        Runs::Lost,
+    ),
     // The design's live twins: an insert calls a function, walks an array, reads `nodeType`.
     ("<div @C@>{() => null.x}</div>", Runs::Dead),
     ("<div @C@>{fnVar}</div>", Runs::Dead),
@@ -1444,7 +1561,7 @@ fn node(script: &str, input: &str) -> Vec<u8> {
 /// A #277 probe's module, its class `class`: the signals, the writer, the helpers and `El`.
 fn template_module(jsx: &str, class: &str) -> String {
     format!(
-        "// @ts-nocheck\nimport {{ createSignal, flush }} from \"solid-js\";\nimport {{ render, isServer }} from \"@solidjs/web\";\nconst [active, setActive] = createSignal(false);\nconst [kind, setKind] = createSignal(\"a\");\nexport const flip = () => {{ setActive(!active()); setKind(\"b\"); }};\nfunction fail() {{ throw new Error(\"x\"); }}\nfunction boom() {{ throw new Error(\"boom\"); }}\nconst fnVar = () => null.x;\nconst odd = {{ get nodeType() {{ throw new Error(\"n\"); }} }};\nconst sp = {{}};\nfunction Boom() {{ throw new Error(\"boom\"); }}\nfunction Pass() {{ return <i />; }}\nexport const El = (props) => {};\n",
+        "// @ts-nocheck\nimport {{ createSignal, flush, onCleanup, Errored, createEffect, createMemo, createRenderEffect, createStore, createProjection }} from \"solid-js\";\nimport {{ render, isServer }} from \"@solidjs/web\";\nconst [active, setActive] = createSignal(false);\nconst [kind, setKind] = createSignal(\"a\");\nexport const flip = () => {{ setActive(!active()); setKind(\"b\"); }};\nfunction fail() {{ throw new Error(\"x\"); }}\nfunction boom() {{ throw new Error(\"boom\"); }}\nconst fnVar = () => null.x;\nconst odd = {{ get nodeType() {{ throw new Error(\"n\"); }} }};\nconst sp = {{}};\nfunction Boom() {{ throw new Error(\"boom\"); }}\nfunction Pass() {{ return <i />; }}\nexport const El = (props) => {};\n",
         jsx.replace("@C@", &format!("class={{{class}}}"))
     )
 }
@@ -1516,10 +1633,10 @@ fn a_throw_elsewhere_in_the_template_stops_the_class_effect() {
     let results: Vec<serde_json::Value> = serde_json::from_slice(&stdout).unwrap();
     let mut failures = Vec::new();
     let mut table = Vec::new();
-    let mut seen = [0usize; 4];
+    let mut seen = [0usize; 3];
     for (index, (jsx, runs)) in TEMPLATE_PROBES.iter().enumerate() {
         let lint = reported(&template_module(jsx, CHECKED), &host(None, true));
-        if lint != matches!(runs, Runs::Live | Runs::Outside) {
+        if lint != (*runs == Runs::Live) {
             failures.push(format!("{jsx}: reported {lint}, expected {runs:?}"));
         }
         let mut counts = Vec::new();
@@ -1536,7 +1653,7 @@ fn a_throw_elsewhere_in_the_template_stops_the_class_effect() {
                 counts.push(format!("{env} {build} {count}"));
                 let expected = match runs {
                     Runs::Live | Runs::Lost => count == 4,
-                    Runs::Dead | Runs::Outside => count <= 1,
+                    Runs::Dead => count <= 1,
                 };
                 if !expected {
                     failures.push(format!(
@@ -1561,5 +1678,5 @@ fn a_throw_elsewhere_in_the_template_stops_the_class_effect() {
     }
     println!("{}", table.join("\n"));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert_eq!(seen, [16, 23, 15, 1], "{seen:?}");
+    assert_eq!(seen, [27, 36, 22], "{seen:?}");
 }

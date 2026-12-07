@@ -38,6 +38,14 @@
 //!   renderer takes without running code, under a host that attests the DOM output (a
 //!   universal or dynamic renderer, or one the host does not name, is silent). A `ref`, a
 //!   spread, a component, a props member, a value that may be a function or an object is not.
+//! - **Its template's owner lives on** (#277, fact M6's piece P2: `CheckCx::survives`): a
+//!   throw after the template, before the render that created it returns, disposes the
+//!   effect after one computation. Every step evaluated after the template in the function
+//!   holding it, and after the site in each function on every way up to an entry (the module,
+//!   or an exported component, whose importer is the lifetime premise), must be proven to
+//!   complete, and each must return what the renderer takes as is (a primitive, an element,
+//!   not an array, a fragment or a function). A component rendered twice needs both renders
+//!   to survive; a visible `<Errored>` or `try` changes nothing.
 //! - **It re-runs** (the evaluation fact, FACTS2 E: `CheckCx::reruns`): `Reruns::Yes`, a proven
 //!   accessor's, memo's or store's read that runs whenever the expression does, of a source
 //!   the module shows can change (a signal or store whose setter is used; a memo that reads
@@ -220,6 +228,11 @@ impl Check for PreferStructuredClass {
         // completes: the compiler runs the template's eager parts and inserts, then one effect
         // with every attribute of the template (#277). Fact M6 (P1) proves each one does.
         if cx.template(node, Some(expression.span())).is_some() {
+            return;
+        }
+        // And computes it again only while the template's owner lives: nothing after the
+        // template, up to the entry, may throw (fact M6, P2).
+        if cx.survives(node).is_some() {
             return;
         }
         // The claim is about runtime: the value is computed when the element's effect is
