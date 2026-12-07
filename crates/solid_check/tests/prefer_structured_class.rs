@@ -1611,3 +1611,107 @@ fn a_throw_elsewhere_in_the_template_is_silent() {
     assert!(check_with(RULE, &universal, true).is_empty());
     assert_eq!(check(RULE, &universal).len(), 1);
 }
+
+/// Issue #277, fact M6's piece P2 (`CheckCx::survives`): a throw after the template, up to
+/// the entry, disposes its effect after one computation (`solid_equiv`'s `structured_class`
+/// probes). Each row's live twin reports.
+#[test]
+fn a_throw_after_the_template_is_silent() {
+    const CLASS: &str = r#"class={`btn ${active() ? "on" : ""}`}"#;
+    let head = "import { createEffect, Errored } from \"solid-js\";\nfunction Boom() { throw new Error(\"boom\"); }\nconst odd = { get nodeType() { throw new Error(\"n\"); } };\n";
+    let component = |body: &str| {
+        module(&format!(
+            "{head}export const El = (props) => {};",
+            body.replace("@C@", CLASS)
+        ))
+    };
+    for (row, silent, live) in [
+        (
+            "a later sibling in an array",
+            "[<div @C@ />, <Boom />]",
+            "<div @C@ />",
+        ),
+        (
+            "a statement after the template",
+            "{ const t = <div @C@ />; null.x; return t; }",
+            "{ const t = <div @C@ />; return t; }",
+        ),
+        (
+            "the parent's later component",
+            "{ const Kid = () => <div @C@ />; return <section><Kid /><Boom /></section>; }",
+            "{ const Kid = () => <div @C@ />; return <section><Kid /></section>; }",
+        ),
+        (
+            "the parent's later insert",
+            "{ const Kid = () => <div @C@ />; return <section><Kid />{null.x}</section>; }",
+            r#"{ const Kid = () => <div @C@ />; return <section><Kid />{"x"}</section>; }"#,
+        ),
+        (
+            "a finally that throws",
+            "{ try { return <div @C@ />; } finally { null.x; } }",
+            "{ try { return <div @C@ />; } finally {} }",
+        ),
+        (
+            "rendered twice, the first render's later code throwing",
+            "{ const Kid = () => <div @C@ />; const Two = () => { const k = <Kid />; null.x; return k; }; return <section><Two /><Kid /></section>; }",
+            "{ const Kid = () => <div @C@ />; const Two = () => { const k = <Kid />; null.x; return k; }; return <section><Kid /></section>; }",
+        ),
+        (
+            "a local Errored around the component",
+            "{ const Kid = () => { const t = <div @C@ />; null.x; return t; }; return <Errored fallback={<i />}><Kid /></Errored>; }",
+            "{ const Kid = () => <div @C@ />; return <section><Kid /></section>; }",
+        ),
+        (
+            "a returned object whose nodeType throws",
+            "{ const t = <div @C@ />; return odd; }",
+            "{ const t = <div @C@ />; return null; }",
+        ),
+        (
+            "a returned array",
+            "{ const t = <div @C@ />; return [t, () => null.x]; }",
+            "{ const t = <div @C@ />; return true ? t : null; }",
+        ),
+        (
+            "an insert of a binding holding a function",
+            "{ const t = <div @C@ />; let v = () => null.x; return <section>{t}{v}</section>; }",
+            "{ let v = 1; v = <div @C@ />; return <section>{v}</section>; }",
+        ),
+        (
+            "an effect half that throws at the flush",
+            "{ createEffect(() => 0, () => { null.x; }); return <div @C@ />; }",
+            "{ createEffect(() => 0, () => {}); return <div @C@ />; }",
+        ),
+        (
+            "an effect's compute half that throws",
+            "{ const t = <div @C@ />; createEffect(() => null.x, () => {}); return t; }",
+            "{ const t = <div @C@ />; createMemo(() => null.x); return t; }",
+        ),
+        (
+            "an async function",
+            "{ const Kid = async () => <div @C@ />; return <section><Kid /></section>; }",
+            "{ const Kid = () => <div @C@ />; return <section><Kid /></section>; }",
+        ),
+        (
+            "a generator called after",
+            "{ function* g() {} const t = <div @C@ />; g(); return t; }",
+            "{ function g() {} const t = <div @C@ />; g(); return t; }",
+        ),
+        (
+            "a component reached by a compute function",
+            "{ const m = createMemo(() => <div @C@ />); return <section>{m()}</section>; }",
+            "<section><div @C@ /></section>",
+        ),
+    ] {
+        assert!(check(RULE, &component(silent)).is_empty(), "{row}");
+        assert_eq!(check(RULE, &component(live)).len(), 1, "{row}: live twin");
+    }
+    // The parent template's attribute, written before the site, is computed after its inserts:
+    // every step from the start of the JSX holding the site counts.
+    let parent = |title: &str| {
+        module(&format!(
+            "const Kid = () => <div {CLASS} />;\nexport const El = () => <main><Kid /></main>;\nexport const Two = () => <section title={{{title}}}><Kid /></section>;"
+        ))
+    };
+    assert!(check(RULE, &parent("null.x")).is_empty());
+    assert_eq!(check(RULE, &parent(r#""t""#)).len(), 1);
+}
