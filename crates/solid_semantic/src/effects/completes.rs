@@ -41,11 +41,16 @@
 //!   built-in one, [`TUPLE`]); a call of
 //!   - (each with no options argument at all, not even `undefined`, and no spread argument:
 //!     Solid reads options, given or inherited, and acts on them: `lazy`, `name`,
-//!     `_extraConfig`; #105 round 4)
+//!     `_extraConfig`; #105 round 4; but the options named below)
 //!   - (each only where F4 answers that the module leaves intact the built-ins Solid's code
 //!     for it relies on, [`premise`]: `Array` and `Function.prototype`, and the timers for
 //!     `createMemo`, either effect and a store given a derive function)
-//!   - `createSignal(value)`, or `createStore` over an array literal or an object literal
+//!   - `createSignal(value)` and `createSignal(value, options)`, the value no function (a
+//!     literal, a template, an object or array literal, an operation, or the global
+//!     `undefined`) and the options a [`signal_options`] object (`{ ownedWrite: true }`: a
+//!     plain object literal holding only `ownedWrite`, a primitive literal) where F4 answers
+//!     that the module leaves `Object.prototype` intact (an absent option reads it); or
+//!     `createStore` over an array literal or an object literal
 //!     [`plain_object`] accepts (over `null` or a primitive it throws in the browser; it reads
 //!     the seed's prototype);
 //!   - in the client build only (Solid's client entry passes these on spread), with such a
@@ -1937,9 +1942,29 @@ impl Items<'_> {
                             .map(|(_, function)| *function)
                     };
                     match primitive.primitive {
-                        SolidPrimitive::CreateSignal => Primitive::Completes(
-                            primitive.value_first && matches!(primitive.arity, Some(0 | 1)),
-                        ),
+                        // S1: a seed that is no function (`value_first`, or the global
+                        // `undefined`: Solid 2.0.4 tests `typeof` first), and options a
+                        // [`signal_options`] object. Every build stores what it reads of
+                        // them (`equals`, `ownedWrite` tested for truth, `_noSnapshot`,
+                        // `name`, `loc`, `unobserved`) and calls nothing; the server build
+                        // reads none for such a seed. An absent key reads
+                        // `Object.prototype`'s: F4 answers the module leaves it intact
+                        // ([`Builtin::ObjectProto`]).
+                        SolidPrimitive::CreateSignal => {
+                            let seeded = primitive.value_first
+                                || matches!(argument(0), Some(Expression::Identifier(seed))
+                                    if seed.name == "undefined" && self.symbol(seed).is_none());
+                            Primitive::Completes(match primitive.arity {
+                                Some(0 | 1) => seeded,
+                                Some(2) => {
+                                    seeded
+                                        && matches!(argument(1), Some(Expression::ObjectExpression(options))
+                                            if signal_options(options))
+                                        && self.intact(&[Builtin::ObjectProto])
+                                }
+                                _ => false,
+                            })
+                        }
                         SolidPrimitive::CreateStore
                             if primitive.value_first && object && primitive.arity == Some(1) =>
                         {
@@ -3277,6 +3302,30 @@ fn store_options(options: &ObjectExpression<'_>) -> Option<bool> {
         }
     }
     Some(shallow)
+}
+
+/// A signal's options Solid 2.0.4 reads at creation without running code (S1): a
+/// [`plain_object`] whose every property is `ownedWrite` (only tested for truth) holding a
+/// primitive literal. Any other key is refused until probed (`equals` is called on a write,
+/// `name` may be converted in development).
+fn signal_options(options: &ObjectExpression<'_>) -> bool {
+    plain_object(options)
+        && options.properties.iter().all(|property| {
+            let ObjectPropertyKind::ObjectProperty(property) = property else {
+                return false;
+            };
+            property
+                .key
+                .static_name()
+                .is_some_and(|name| name == "ownedWrite")
+                && matches!(
+                    property.value.get_inner_expression(),
+                    Expression::BooleanLiteral(_)
+                        | Expression::NullLiteral(_)
+                        | Expression::NumericLiteral(_)
+                        | Expression::StringLiteral(_)
+                )
+        })
 }
 
 /// A seed whose values a shallow store ingests without running code or throwing (Solid 2.0.4's
