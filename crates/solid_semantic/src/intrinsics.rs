@@ -209,7 +209,13 @@
 //!   `view` (`UIEvent.view`), `contentWindow`, `opener`, `composedPath`, `constructor` (the
 //!   `Function` constructor), `eval`, `Function`, `prepareStackTrace`, `getThis` or
 //!   `getFunction` (a V8 call site's receiver); a `with` statement; `this` in a possible classic script (sloppy code's `this`
-//!   is the global object: [`crate::script::is_script`]).
+//!   is the global object: [`crate::script::is_script`]); in one, a top-level `var` named like
+//!   one of those globals (`var self; g(self)`, `var window`: the global object's own
+//!   property, which the `var` leaves as it is, #342), counted as that global for every route,
+//!   and so are `location` and the `on…` handlers, whose setters its initializer or loop head
+//!   calls (`var location = u` navigates, `var onload = f` is the window's handler).
+//!   F4 knows a file is a module only by its module syntax: no `import` or `export`, it may
+//!   be loaded as a classic script.
 //! - **Code from a string**: a member `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `srcdoc`,
 //!   `createContextualFragment`, `setHTMLUnsafe`, `parseHTMLUnsafe`, `parseFromString`,
 //!   `execCommand`, `write` or `writeln`, or `textContent`, `innerText`, `text` or `nodeValue`
@@ -920,6 +926,8 @@ impl Intrinsics {
             member_objects: FxHashMap::default(),
             self_bound: FxHashMap::default(),
             bound_receivers: Vec::new(),
+            script_globals: FxHashSet::default(),
+            head_declarations: FxHashSet::default(),
         };
         for symbol in scoping.symbol_ids() {
             for reference in scoping.get_resolved_references(symbol) {
@@ -928,6 +936,19 @@ impl Intrinsics {
                     scan.written.insert(symbol);
                     break;
                 }
+            }
+            // A classic script's top-level `var self` (`window`, `globalThis`, …) declares
+            // nothing new: the name is the global object's property (#342).
+            if scan.script
+                && scoping.symbol_scope_id(symbol) == scoping.root_scope_id()
+                && scoping
+                    .symbol_flags(symbol)
+                    .contains(SymbolFlags::FunctionScopedVariable)
+                && (listed(GLOBAL_ROUTES, scoping.symbol_name(symbol))
+                    || scoping.symbol_name(symbol) == "location"
+                    || handler(scoping.symbol_name(symbol)))
+            {
+                scan.script_globals.insert(symbol);
             }
             if shadows(scoping, symbol) {
                 let name = scoping.symbol_name(symbol);
@@ -1569,6 +1590,13 @@ struct Scan<'s, 'a> {
     /// [`Scan::self_bound`]'s bindings an `EventTarget` method was held for: written, the
     /// receiver may be another value (`null`: the global object).
     bound_receivers: Vec<SymbolId>,
+    /// A possible classic script's top-level `var`s named like a global object or a route
+    /// to it ([`GLOBAL_ROUTES`]): the global object's own property, not a binding of the
+    /// module (#342: `var self; self` is the window; `var window = x` keeps the unforgeable
+    /// window).
+    script_globals: FxHashSet<SymbolId>,
+    /// The declarations (by span) a `for … in/of` head makes: each iteration writes them.
+    head_declarations: FxHashSet<Span>,
     /// R6: each `for … of` loop's variable over an array of strings the module spells, with
     /// those strings and the array's binding (`None`: a literal in place).
     loop_keys: FxHashMap<SymbolId, (Vec<String>, Option<SymbolId>)>,
@@ -2151,7 +2179,7 @@ impl<'a> Scan<'_, 'a> {
     /// The binding `identifier` resolves to; `None` for a global, an ambient binding's too
     /// ([`resolved`]).
     fn symbol(&self, identifier: &IdentifierReference<'_>) -> Option<SymbolId> {
-        resolved(self.scoping, identifier)
+        resolved(self.scoping, identifier).filter(|symbol| !self.script_globals.contains(symbol))
     }
 
     /// `expression` is the unresolved global `name`, or a read of that name on the global
@@ -4129,7 +4157,17 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         walk::walk_switch_statement(self, statement);
     }
 
+    fn visit_for_in_statement(&mut self, statement: &ForInStatement<'a>) {
+        if let ForStatementLeft::VariableDeclaration(declaration) = &statement.left {
+            self.head_declarations.insert(declaration.span);
+        }
+        walk::walk_for_in_statement(self, statement);
+    }
+
     fn visit_for_of_statement(&mut self, statement: &ForOfStatement<'a>) {
+        if let ForStatementLeft::VariableDeclaration(declaration) = &statement.left {
+            self.head_declarations.insert(declaration.span);
+        }
         // R6: `for (const k of ["a", "b"])`, `for (const k of KEYS)`: `k` is each string.
         if !statement.r#await
             && let ForStatementLeft::VariableDeclaration(declaration) = &statement.left
@@ -4219,6 +4257,47 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     }
 
     fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
+        // A classic script's top-level `var location = s` or `var onload = f` writes the
+        // global object's property, as `location = s` does (#342).
+        for declarator in &declaration.declarations {
+            for binding in declarator.id.get_binding_identifiers() {
+                let Some(symbol) = binding.symbol_id.get() else {
+                    continue;
+                };
+                if !self.script_globals.contains(&symbol) {
+                    continue;
+                }
+                let name = binding.name.as_str();
+                let value = match (&declarator.id, &declarator.init) {
+                    _ if self.head_declarations.contains(&declaration.span) => None,
+                    (BindingPattern::BindingIdentifier(_), Some(init)) => Some(Some(init)),
+                    (BindingPattern::BindingIdentifier(_), None) => Some(None),
+                    _ => None,
+                };
+                match value {
+                    // `var onload;`, `var location;`: nothing written.
+                    Some(None) => {}
+                    // A handler written: route 1's (`onclick = …`), and what it is given.
+                    Some(Some(init)) if handler(name) => {
+                        self.touch(Builtin::Listener);
+                        self.handler_value(init);
+                    }
+                    Some(Some(init)) if name == "location" => {
+                        if Self::spelled_text(init).is_none() {
+                            self.opaque();
+                        }
+                    }
+                    Some(Some(_)) => {}
+                    // A pattern's or a loop head's value: any.
+                    None if handler(name) => {
+                        self.touch(Builtin::Listener);
+                        self.reach();
+                    }
+                    None if name == "location" => self.opaque(),
+                    None => {}
+                }
+            }
+        }
         let constant = declaration.kind == VariableDeclarationKind::Const;
         for declarator in &declaration.declarations {
             let BindingPattern::BindingIdentifier(binding) = &declarator.id else {

@@ -4409,3 +4409,68 @@ fn import_scripts_is_a_code_route() {
         "export function f(importScripts) { importScripts(u); }",
     ]);
 }
+
+/// #342: in a possible classic script (no `import`, no `export`: `script::is_script`, the
+/// one definition; F4 is not told the file's extension, its package's `type` nor how a page
+/// loads it, so a file with no module syntax is taken for a script), a top-level `var` named
+/// like the global object or a route to it declares nothing new: it is the global object's
+/// property (`var self; self` is the window; `var window = x` is ignored, `window` being
+/// unforgeable). A function's `var`, a `let` or a module's `var` is a binding of its own.
+#[test]
+fn a_classic_script_var_of_the_global_object() {
+    let script = |source: &str| find_in("probe.js", source);
+    check(
+        &[
+            ("var self;\ng(self);", Opaque),
+            ("var globalThis;\ng(globalThis);", Opaque),
+            ("var window = {};\ng(window);", Opaque),
+            ("var self;\nself.addEventListener(\"x\", h);", Opaque),
+            ("var top;\ng(top);", Opaque),
+            ("var parent, frames;\ng(parent);", Opaque),
+            ("if (c) { var self; }\ng(self);", Opaque),
+            ("for (var self of xs);\ng(self);", Opaque),
+            ("var self;\nfunction f() { return self; }", Opaque),
+            ("var event;\ng(event);", Opaque),
+            ("var window;\nwindow.Promise.resolve = f;", Intact(Timer)),
+            // The window's setters a `var` leaves in place (jsdom 26: `var onresize = f`
+            // is the window's handler, called with the window as `this`).
+            ("var onresize = function () { g(this); };", Opaque),
+            ("var onmessage = (e) => g(e.source);", Opaque),
+            ("var onclick = h;", Opaque),
+            ("for (var onload of hs);", Opaque),
+            ("var { h: onload } = o;", Opaque),
+            ("var onload;\nonload = function () { g(this); };", Opaque),
+            ("var onload = () => 0;", Intact(Listener)),
+            ("var location = u;", Opaque),
+            ("var location = `/a/${u}`;", Opaque),
+            ("for (var location in o);", Opaque),
+            ("var location;\nlocation = u;", Opaque),
+            ("var location;\ng(location);", Opaque),
+        ],
+        script,
+    );
+    let failures: Vec<&str> = [
+        "function f() { var self = {}; return self; }",
+        "let self = {};\ng(self);",
+        "const window = {};\ng(window);",
+        "var self;\nself.x;",
+        "var selfish;\ng(selfish);",
+        "var location = \"/a\";",
+        "function f() { var onload = h; var location = u; return [onload, location]; }",
+    ]
+    .into_iter()
+    .filter(|source| {
+        let found = script(source);
+        found.opaque() || !Builtin::ALL.iter().all(|&group| found.intact(group))
+    })
+    .collect();
+    assert!(
+        failures.is_empty(),
+        "intact expected:\n{}",
+        failures.join("\n\n")
+    );
+    // A handler the window calls that reads nothing it is given (the listeners' route 1).
+    assert!(!script("var onresize = () => done();\nvar onload = null;").opaque());
+    // A module's `var` is its own.
+    intact_twins(&["var self = {};\ng(self);", "var window;\ng(window);"]);
+}
