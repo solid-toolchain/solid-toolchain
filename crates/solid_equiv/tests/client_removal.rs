@@ -107,6 +107,20 @@ const TYPED: &[&str] = &[
     "interface a {}\nclass a { y = db.find(); }\nexport function reset() { a = class {}; }",
 ];
 
+/// #226: `import x = a.b` compiles to `var x = a.b`, a read of `a` the scoping leaves unresolved
+/// when `a` is not a namespace (tsc rejects these, esbuild and oxc compile them): the client
+/// build keeps `a`. TypeScript only, like [`TYPED`].
+const IMPORT_EQUALS: &[&str] = &[
+    "const a = { b: helper() };\nimport x = a.b;\nexport const use = () => x;",
+    "interface a {}\nconst a = { b: helper() };\nimport x = a.b;\nexport const use = () => x;",
+    "const a = helper();\nimport x = a;\nexport const use = () => x;",
+    "const a = { b: helper() };\nexport import x = a.b;",
+    "const a = { b: { c: helper() } };\nimport x = a.b.c;\nexport const use = () => x;",
+    "let a = { b: helper() };\nimport x = a.b;\nexport const use = () => x;",
+    "function a() { return helper(); }\nimport x = a;\nexport const use = () => x();",
+    "class a { static b = helper(); }\nimport x = a.b;\nexport const use = () => x;",
+];
+
 /// Server functions in a removed element's default: the generated `createServerReference`
 /// call goes with it, and the generated import stays for `read`.
 const GENERATED: &[&str] = &[
@@ -287,5 +301,17 @@ fn a_value_named_like_a_type_goes_past_it() {
         true,
         "async (m) => [m.client(), m.reset?.() ?? null, typeof m.typed, m.n ?? null]",
         "async (m) => [m.client(), m.reset?.() ?? null, typeof m.typed, m.n ?? null, await m.list()]",
+    );
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn an_import_equals_keeps_what_it_names() {
+    let sources: Vec<String> = IMPORT_EQUALS.iter().map(|shape| source(shape)).collect();
+    check(
+        &sources,
+        true,
+        "async (m) => [m.client(), String(m.use?.() ?? m.x)]",
+        "async (m) => [m.client(), String(m.use?.() ?? m.x), await m.list()]",
     );
 }
