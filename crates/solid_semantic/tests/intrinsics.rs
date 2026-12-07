@@ -4474,3 +4474,71 @@ fn a_classic_script_var_of_the_global_object() {
     // A module's `var` is its own.
     intact_twins(&["var self = {};\ng(self);", "var window;\ng(window);"]);
 }
+
+/// #342: `Object.fromEntries` given pairs written in place builds the patch `{ [k]: f }`
+/// does (#333): a key the module cannot tell may be any of route 4's names, one it spells is
+/// that name. Entries it does not write in place are an unseen value's, as `JSON.parse`'s.
+#[test]
+fn from_entries_builds_a_patch() {
+    check(
+        &[
+            (
+                "export const p = Object.fromEntries([[k, f]]);",
+                Intact(Timer),
+            ),
+            (
+                "export const p = Object.fromEntries([[k, f]]);",
+                Intact(Listener),
+            ),
+            (
+                "export const p = Object.fromEntries([[k, f]]);",
+                Intact(Builtin::Conversions),
+            ),
+            (
+                "export const p = Object.fromEntries([[k, f]]);",
+                Intact(Builtin::Error),
+            ),
+            (
+                "const p = Object.fromEntries([[\"a\", 1], [k, f]]);",
+                Intact(Timer),
+            ),
+            (
+                "const p = Object.fromEntries(new Map([[k, f]]));",
+                Intact(Timer),
+            ),
+            ("const p = Object.fromEntries([[...kv]]);", Intact(Timer)),
+            (
+                "const p = Object.fromEntries([[g(), f]]);",
+                Intact(Listener),
+            ),
+            (
+                "const p = Object.fromEntries([[\"setTimeout\", f]]);",
+                Intact(Timer),
+            ),
+            (
+                "const p = Object.fromEntries([[\"set\" + \"Timeout\", f]]);",
+                Intact(Timer),
+            ),
+            (
+                "const p = Object.fromEntries([[c ? \"x\" : \"addEventListener\", f]]);",
+                Intact(Listener),
+            ),
+            (
+                "const p = Object.fromEntries([[\"stringify\", f]]);",
+                Intact(Builtin::Conversions),
+            ),
+            (
+                "const p = window.Object.fromEntries([[k, f]]);",
+                Intact(Timer),
+            ),
+        ],
+        find,
+    );
+    intact_twins(&[
+        "const p = Object.fromEntries([[\"a\", f], [\"b\", 1]]);",
+        "const p = Object.fromEntries([[`data-${k}`, f]]);",
+        "const p = Object.fromEntries([[0, f], [, f]]);",
+        "export const p = (entries) => Object.fromEntries(entries);",
+        "const p = O.fromEntries([[k, f]]);",
+    ]);
+}

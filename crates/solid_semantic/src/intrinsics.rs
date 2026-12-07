@@ -23,7 +23,8 @@
 //!    object key (`{ setTimeout: … }`, a patch for `Object.assign`). A computed key the module
 //!    cannot tell is any of those names (#333): an object's or a class member's (`{ [k]: f }`,
 //!    `class { static [k] = f }`), or a fresh literal's written member (`const o = {}; o[k] =
-//!    f`; a `delete` puts nothing). Told are the keys [`Intrinsics::opaque`]'s list tells, and a
+//!    f`; a `delete` puts nothing), or a pair's key given `Object.fromEntries` written in place
+//!    (`Object.fromEntries([[k, f]])`, `new Map([[k, f]])`: #342). Told are the keys [`Intrinsics::opaque`]'s list tells, and a
 //!    text with a character no name has (`` `data-${k}` ``, `"aria-" + k`); a binding or a
 //!    symbol that may not name nothing there makes the key any.
 //! 5. **Every group at once**: a computed member written with a key the module does not spell
@@ -3109,6 +3110,45 @@ impl<'a> Scan<'_, 'a> {
             && self.member_reads.get(&symbol).copied() == Some(references)
     }
 
+    /// The pairs `Object.fromEntries` is given, written in place (an array literal, or the
+    /// global `Map` constructed with one): each pair's key is a patch's ([`Scan::patch`]); a
+    /// spread key may be any.
+    fn entries_patch(&mut self, entries: &Expression<'a>) {
+        let entries = match entries.get_inner_expression() {
+            Expression::NewExpression(new) if self.is_global(&new.callee, "Map") => {
+                match new
+                    .arguments
+                    .first()
+                    .and_then(Argument::as_expression)
+                    .map(Expression::get_inner_expression)
+                {
+                    Some(Expression::ArrayExpression(array)) => array,
+                    _ => return,
+                }
+            }
+            Expression::ArrayExpression(array) => array,
+            _ => return,
+        };
+        for element in &entries.elements {
+            solid_kernel::work::tick();
+            let Some(Expression::ArrayExpression(pair)) = element
+                .as_expression()
+                .map(Expression::get_inner_expression)
+            else {
+                continue;
+            };
+            match pair.elements.first() {
+                Some(ArrayExpressionElement::SpreadElement(_)) => self.patch_any(),
+                Some(key) => {
+                    if let Some(key) = key.as_expression() {
+                        self.patch(Some(key));
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+
     /// A member `open` on `receiver` that may return a window (#342): reached, unless
     /// `receiver` is a binding whose `open` is its literal's own ([`Scan::own_open`]).
     fn open_window(&mut self, receiver: Option<&Expression<'a>>) {
@@ -3405,6 +3445,14 @@ impl<'a> Scan<'_, 'a> {
                         self.touch(Builtin::Dom);
                     }
                     Some(_) => {}
+                }
+            }
+            // `Object.fromEntries([[k, f]])` builds the patch `{ [k]: f }` does (#342): each
+            // pair written in place gives its key (an entries argument the module does not
+            // write in place is an unseen value's, as `JSON.parse`'s).
+            Some("fromEntries") if object => {
+                if let Some(entries) = call.arguments.first().and_then(Argument::as_expression) {
+                    self.entries_patch(entries);
                 }
             }
             Some("setTimeout" | "setInterval") => self.callback(call),
