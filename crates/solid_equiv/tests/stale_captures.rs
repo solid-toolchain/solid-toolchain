@@ -1848,7 +1848,7 @@ function Retry(p) { return <button onClick={() => p.reset()}>retry</button>; }"#
     },
     Moved {
         declare: r#""#,
-        name: "after await: local, a memo reads a signal the body creates, written by a click",
+        name: "after await: local, a memo reads a signal the body creates, written by a click (silent since #246: an effect observes the memo, not proven to show it)",
         original: r#"const [l, setL] = createSignal("OLD");
   const m = createMemo(async () => { await null; return "m:" + l(); });
   createEffect(() => m(), (v) => { log("read " + v); });
@@ -1857,31 +1857,31 @@ function Retry(p) { return <button onClick={() => p.reset()}>retry</button>; }"#
   const m = createMemo(async () => { const v = l(); await null; return "m:" + v; });
   createEffect(() => m(), (v) => { log("read " + v); });
   return <button onClick={() => setL("NEW")} />;"#,
-        rule: Rule::Unfixed(AFTER_AWAIT_PHRASE),
+        rule: Rule::Silent,
         runs: Runs::StaleFresh,
     },
     Moved {
         declare: r#""#,
-        name: "after await: local, an effect's compute function reads it",
+        name: "after await: local, an effect's compute function reads it (silent since #246: an effect observes the memo, not proven to show it)",
         original: r#"const [l, setL] = createSignal("OLD");
   createEffect(async () => { await null; return "e:" + l(); }, (v) => { log("read " + v); });
   return <button onClick={() => setL("NEW")} />;"#,
         moved: r#"const [l, setL] = createSignal("OLD");
   createEffect(async () => { const v = l(); await null; return "e:" + v; }, (v) => { log("read " + v); });
   return <button onClick={() => setL("NEW")} />;"#,
-        rule: Rule::Unfixed(AFTER_AWAIT_PHRASE),
+        rule: Rule::Silent,
         runs: Runs::StaleFresh,
     },
     Moved {
         declare: r#""#,
-        name: "after await: local, a render effect's compute function reads it",
+        name: "after await: local, a render effect's compute function reads it (silent since #246: an effect observes the memo, not proven to show it)",
         original: r#"const [l, setL] = createSignal("OLD");
   createRenderEffect(async () => { await null; return "e:" + l(); }, (v) => { log("read " + v); });
   return <button onClick={() => setL("NEW")} />;"#,
         moved: r#"const [l, setL] = createSignal("OLD");
   createRenderEffect(async () => { const v = l(); await null; return "e:" + v; }, (v) => { log("read " + v); });
   return <button onClick={() => setL("NEW")} />;"#,
-        rule: Rule::Unfixed(AFTER_AWAIT_PHRASE),
+        rule: Rule::Silent,
         runs: Runs::StaleFresh,
     },
     Moved {
@@ -2046,7 +2046,7 @@ function Inner() {
     },
     Moved {
         declare: r#"import { Show } from "solid-js";"#,
-        name: "after await: local, S7: a component under a keyed `Show` over the module's signal, its own signal",
+        name: "after await: local, S7: a component under a keyed `Show` over the module's signal, its own signal (silent since #246: an effect observes the memo, not proven to show it)",
         original: r#"function Inner() {
     const [l, setL] = createSignal("OLD");
     const m = createMemo(async () => { await null; return "m:" + l(); });
@@ -2061,12 +2061,12 @@ function Inner() {
     return <button onClick={() => setL("NEW")} />;
   }
   return <Show when={s()} keyed><Inner /></Show>;"#,
-        rule: Rule::Unfixed(AFTER_AWAIT_PHRASE),
+        rule: Rule::Silent,
         runs: Runs::StaleFresh,
     },
     Moved {
         declare: r#""#,
-        name: "after await: local, the component rendered directly",
+        name: "after await: local, the component rendered directly (silent since #246: an effect observes the memo, not proven to show it)",
         original: r#"function Inner() {
     const [l, setL] = createSignal("OLD");
     const m = createMemo(async () => { await null; return "m:" + l(); });
@@ -2081,7 +2081,7 @@ function Inner() {
     return <button onClick={() => setL("NEW")} />;
   }
   return <Inner />;"#,
-        rule: Rule::Unfixed(AFTER_AWAIT_PHRASE),
+        rule: Rule::Silent,
         runs: Runs::StaleFresh,
     },
     Moved {
@@ -2173,7 +2173,7 @@ const Ctx = createContext();"#,
     },
     Moved {
         declare: r#"const then = Promise.prototype.then; Promise.prototype.then = function (a, b) { return then.call(this, a, b); };"#,
-        name: "after await: local, S9: `Promise.prototype.then` replaced",
+        name: "after await: local, S9: `Promise.prototype.then` replaced (silent since #246: an effect observes the memo, not proven to show it)",
         original: r#"const [l, setL] = createSignal("OLD");
   const m = createMemo(async () => { await null; return "m:" + l(); });
   createEffect(() => m(), (v) => { log("read " + v); });
@@ -2182,7 +2182,7 @@ const Ctx = createContext();"#,
   const m = createMemo(async () => { const v = l(); await null; return "m:" + v; });
   createEffect(() => m(), (v) => { log("read " + v); });
   return <button onClick={() => setL("NEW")} />;"#,
-        rule: Rule::Unfixed(AFTER_AWAIT_PHRASE),
+        rule: Rule::Silent,
         runs: Runs::StaleFresh,
     },
     Moved {
@@ -2254,6 +2254,97 @@ const Ctx = createContext();"#,
   return <button onClick={() => setL("NEW")} />;"#,
         rule: Rule::Silent,
         runs: Runs::StaleFresh,
+    },
+    // #246: reported only where the stale value shows: the memo returns the read, a mounted
+    // component shows it in its returned template, a click handler there writes the signal.
+    // The issue's shapes 2-7, where nothing goes stale, are silent: their runs are the same
+    // (shape 1, a render that throws, is fact M1's on main: the development runner stops at the
+    // throw, so it is held by `solid_check/tests/reactivity.rs` alone).
+    Moved {
+        declare: r#""#,
+        name: "after await: #246, shown in the template, written by a button before it",
+        original: r#"const [l, setL] = createSignal("OLD");
+  const m = createMemo(async () => { await null; return "m:" + l(); });
+  return <p><button onClick={() => setL("NEW")} />{m()}</p>;"#,
+        moved: r#"const [l, setL] = createSignal("OLD");
+  const m = createMemo(async () => { const v = l(); await null; return "m:" + v; });
+  return <p><button onClick={() => setL("NEW")} />{m()}</p>;"#,
+        rule: Rule::Unfixed(AFTER_AWAIT_PHRASE),
+        runs: Runs::StaleFresh,
+    },
+    Moved {
+        declare: r#""#,
+        name: "after await: #246 shape 2, the writer created, never mounted (silent)",
+        original: r#"const [l, setL] = createSignal("OLD");
+  const m = createMemo(async () => { await null; return "m:" + l(); });
+  const unused = <button onClick={() => setL("NEW")} />;
+  return <p>{m()}</p>;"#,
+        moved: r#"const [l, setL] = createSignal("OLD");
+  const m = createMemo(async () => { const v = l(); await null; return "m:" + v; });
+  const unused = <button onClick={() => setL("NEW")} />;
+  return <p>{m()}</p>;"#,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    Moved {
+        declare: r#"import { Show } from "solid-js";"#,
+        name: "after await: #246 shape 3, the writer under `<Show when={false}>` (silent)",
+        original: r#"const [l, setL] = createSignal("OLD");
+  const m = createMemo(async () => { await null; return "m:" + l(); });
+  return <p><Show when={false}><button onClick={() => setL("NEW")} /></Show>{m()}</p>;"#,
+        moved: r#"const [l, setL] = createSignal("OLD");
+  const m = createMemo(async () => { const v = l(); await null; return "m:" + v; });
+  return <p><Show when={false}><button onClick={() => setL("NEW")} /></Show>{m()}</p>;"#,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    Moved {
+        declare: r#""#,
+        name: "after await: #246 shape 4, the memo never read (silent)",
+        original: r#"const [l, setL] = createSignal("OLD");
+  const m = createMemo(async () => { await null; return "m:" + l(); });
+  return <p><button onClick={() => setL("NEW")} /></p>;"#,
+        moved: r#"const [l, setL] = createSignal("OLD");
+  const m = createMemo(async () => { const v = l(); await null; return "m:" + v; });
+  return <p><button onClick={() => setL("NEW")} /></p>;"#,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    Moved {
+        declare: r#""#,
+        name: "after await: #246 shape 5, the writer disabled (silent)",
+        original: r#"const [l, setL] = createSignal("OLD");
+  const m = createMemo(async () => { await null; return "m:" + l(); });
+  return <p><button disabled onClick={() => setL("NEW")} />{m()}</p>;"#,
+        moved: r#"const [l, setL] = createSignal("OLD");
+  const m = createMemo(async () => { const v = l(); await null; return "m:" + v; });
+  return <p><button disabled onClick={() => setL("NEW")} />{m()}</p>;"#,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    Moved {
+        declare: r#""#,
+        name: "after await: #246 shape 6, a capture listener stops the click (silent)",
+        original: r#"const [l, setL] = createSignal("OLD");
+  const m = createMemo(async () => { await null; return "m:" + l(); });
+  return <p ref={(el) => el.addEventListener("click", (e) => e.stopImmediatePropagation(), true)}><button onClick={() => setL("NEW")} />{m()}</p>;"#,
+        moved: r#"const [l, setL] = createSignal("OLD");
+  const m = createMemo(async () => { const v = l(); await null; return "m:" + v; });
+  return <p ref={(el) => el.addEventListener("click", (e) => e.stopImmediatePropagation(), true)}><button onClick={() => setL("NEW")} />{m()}</p>;"#,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    Moved {
+        declare: r#""#,
+        name: "after await: #246 shape 7, the same value for every value (silent)",
+        original: r#"const [l, setL] = createSignal("OLD");
+  const m = createMemo(async () => { await null; return l() ? "x" : "x"; });
+  return <p><button onClick={() => setL("NEW")} />{m()}</p>;"#,
+        moved: r#"const [l, setL] = createSignal("OLD");
+  const m = createMemo(async () => { const v = l(); await null; return v ? "x" : "x"; });
+  return <p><button onClick={() => setL("NEW")} />{m()}</p>;"#,
+        rule: Rule::Silent,
+        runs: Runs::Same,
     },
 ];
 

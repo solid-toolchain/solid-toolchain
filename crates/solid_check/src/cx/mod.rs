@@ -28,6 +28,7 @@ mod origins;
 mod props;
 mod render;
 mod retained;
+mod returned;
 mod server;
 mod server_dom;
 mod show;
@@ -99,6 +100,7 @@ pub struct Shared {
     caught: caught::Cells,
     server_dom: server_dom::Cells,
     delivery: delivery::Cells,
+    returned: returned::Cells,
 }
 
 impl Shared {

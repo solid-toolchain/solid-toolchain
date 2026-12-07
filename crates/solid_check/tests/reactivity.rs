@@ -804,10 +804,11 @@ fn unchanged_values_not_reported() {
         assert_none(RULE, source);
     }
     // An async memo that reads its source only after its `await` never runs again: `late` is
-    // no stale capture. The read itself is the after-`await` kind's report, and the only one.
+    // no stale capture. Nothing shows the memo (#246 shape 4: `late` is read once), so the read
+    // is not the after-`await` kind's report either.
     let source = "import { createSignal, createMemo } from 'solid-js';\nexport function Probe() { const [s, setS] = createSignal('OLD'); const m = createMemo(async () => { await 0; return s(); }); const late = m(); return <button onClick={() => { setS('NEW'); log(late); }} />; }";
-    assert_eq!(after_await(source), ["s()"]);
-    assert_eq!(check(RULE, source).len(), 1);
+    assert_eq!(after_await(source), Vec::<String>::new());
+    assert_eq!(check(RULE, source).len(), 0);
     // The same shapes at a path the module writes.
     for source in [
         "import { createStore } from 'solid-js';\nconst [table, setTable] = createStore({ n: 'OLD', fixed: 'FIXED' });\nexport const write = () => setTable((d) => { d.n = 'NEW'; });\nexport function Probe() { const n = table.n; return <i>{n}</i>; }",
@@ -1385,25 +1386,94 @@ fn reads_after_await_reported() {
   {LOCAL}
   const data = createMemo(async () => {{
     const response = await null;
-    return s() + String(response);
+    return \"d:\" + s();
   }});
   const more = createMemo(async () => {{
     await null;
     return props.suffix + st.v + props.key + mm();
   }});
-  createEffect(async () => {{ await null; return s(); }}, (v) => console.log(v));
-  createRenderEffect(async function () {{ await 1; return s(); }}, (v) => console.log(v));
-  return <p>{{data()}}{{more()}}{WRITER}</p>;
+  return <p>{WRITER}{{data()}}</p>;
 }}
 export const App = () => <Data />;"
     );
     // A signal's read only: not a prop's, a store's member, a memo's.
-    assert_eq!(after_await(&source), ["s()", "s()", "s()"]);
+    assert_eq!(after_await(&source), ["s()"]);
     let message = &check(RULE, &source)[0].message;
     assert_eq!(
         message,
         "`s()` is read after an `await`: Solid tracks an async memo's reads only until its first `await`, so this read does not make the memo run again when it changes. Read it before the first `await` (or wrap it in `untrack()` if a one-time value is meant)"
     );
+}
+
+/// #246: reported only where the stale value shows (`stale_shows`, `returned_read`): the memo
+/// returns the read (whole, joined to a string literal, a template's only substitution), a
+/// mounted component shows it (`{m()}` in its returned template) or an effect hands it on, and
+/// a click handler on an element of that template, nothing making it inert, writes the signal.
+/// Each silent shape (the issue's 2, 4, 5, 6 and 7, and the narrowings around them) beside a
+/// reported twin.
+#[test]
+fn reads_after_await_never_stale() {
+    const MEMO: &str = "const m = createMemo(async () => { await null; return s(); });";
+    let module = |body: &str, app: &str| {
+        format!(
+            "{AWAIT_PRELUDE}function Data(props) {{\n  {LOCAL}\n  {body}\n}}\nexport const App = {app};"
+        )
+    };
+    let direct = "() => <Data />";
+    let reported = [
+        (format!("{MEMO}\n  return <p>{WRITER}{{m()}}</p>;"), direct),
+        (format!("{MEMO}\n  return <div><span onClick={{() => setS(2)}}>x</span><b>{{m()}}</b></div>;"), direct),
+        ("const m = createMemo(async () => { await null; return 'm:' + s(); });\n  return <p>WRITER{m()}</p>;".replace("WRITER", WRITER), direct),
+        ("const m = createMemo(async () => { await null; return `m:${s()}`; });\n  return <p>WRITER{m()}</p>;".replace("WRITER", WRITER), direct),
+        (format!("{MEMO}\n  return <p>{WRITER}{{m()}}</p>;"), "function () { return <Data />; }"),
+    ];
+    for (body, app) in &reported {
+        let source = module(body, app);
+        assert_eq!(after_await(&source), ["s()"], "{source}");
+    }
+    let silent = [
+        // Shape 2: the writer created, never mounted.
+        (format!("{MEMO}\n  const unused = {WRITER};\n  return <p>{{m()}}</p>;"), direct),
+        // Shape 4: the memo never read, or read once.
+        (format!("{MEMO}\n  return <p>{WRITER}</p>;"), direct),
+        (format!("{MEMO}\n  const once = m();\n  return <p>{WRITER}{{once}}</p>;"), direct),
+        // An effect that reads the memo: its effect half is not proven to complete (M6 P2: a
+        // throw there disposes of the owner), nor to observe anything.
+        (format!("{MEMO}\n  createEffect(() => m(), () => {{}});\n  return {WRITER};"), direct),
+        (format!("{MEMO}\n  createEffect(() => m(), (v) => {{ console.log('read ' + v); }});\n  return {WRITER};"), direct),
+        // An async effect's compute: its effect half is not proven to observe (#246).
+        ("createEffect(async () => { await null; return s(); }, (v) => console.log(v));\n  return WRITER;".replace("WRITER", WRITER), direct),
+        // Shape 5: the writer disabled, inert, hidden, a submit button, in a form.
+        (format!("{MEMO}\n  return <p><button disabled onClick={{() => setS(2)}} />{{m()}}</p>;"), direct),
+        (format!("{MEMO}\n  return <p><div inert><button onClick={{() => setS(2)}} /></div>{{m()}}</p>;"), direct),
+        (format!("{MEMO}\n  return <p><button hidden onClick={{() => setS(2)}} />{{m()}}</p>;"), direct),
+        (format!("{MEMO}\n  return <p><button type=\"submit\" onClick={{() => setS(2)}} />{{m()}}</p>;"), direct),
+        (format!("{MEMO}\n  return <form><button onClick={{() => setS(2)}} />{{m()}}</form>;"), direct),
+        // Shape 6: a `ref` (a capture listener may stop the click), a spread.
+        (format!("{MEMO}\n  return <p ref={{(el) => el.addEventListener('click', (e) => e.stopImmediatePropagation(), true)}}>{WRITER}{{m()}}</p>;"), direct),
+        (format!("{MEMO}\n  return <p {{...props}}>{WRITER}{{m()}}</p>;"), direct),
+        // Shape 7: the same value both ways, or a value not proven to change with the read.
+        ("const m = createMemo(async () => { await null; return s() ? 'x' : 'x'; });\n  return <p>WRITER{m()}</p>;".replace("WRITER", WRITER), direct),
+        ("const m = createMemo(async () => { await null; return s() + 1; });\n  return <p>WRITER{m()}</p>;".replace("WRITER", WRITER), direct),
+        ("const m = createMemo(async () => { await null; if (true) return s(); return 1; });\n  return <p>WRITER{m()}</p>;".replace("WRITER", WRITER), direct),
+        // A write of another type: `1` and `\"1\"` print the same.
+        (format!("{MEMO}\n  return <p><button onClick={{() => setS('1')}} />{{m()}}</p>;"), direct),
+        // F1's order: the writer after the read (the read's insert is not proven to complete).
+        (format!("{MEMO}\n  return <p>{{m()}}{WRITER}</p>;"), direct),
+        // The writer or the read in a component's children, or behind a condition.
+        (format!("{MEMO}\n  return <p><Show when={{true}}>{WRITER}</Show>{{m()}}</p>;"), direct),
+        (format!("{MEMO}\n  return <p>{WRITER}{{props.on && m()}}</p>;"), direct),
+        // The component not kept mounted: rendered under a wrapper or a condition, not exported
+        // nor rendered as an export's whole JSX, its JSX not returned last.
+        (format!("{MEMO}\n  return <p>{WRITER}{{m()}}</p>;"), "() => <main><Data /></main>"),
+        (format!("{MEMO}\n  return <p>{WRITER}{{m()}}</p>;"), "() => <Show when={k()}><Data /></Show>"),
+        (format!("{MEMO}\n  return <p>{WRITER}{{m()}}</p>;"), "() => <p />; const x = <Data />"),
+        (format!("{MEMO}\n  if (props.x) return null;\n  return <p>{WRITER}{{m()}}</p>;"), direct),
+    ];
+    for (body, app) in &silent {
+        let source = format!("import {{ Show }} from 'solid-js';\n{}", module(body, app));
+        assert_eq!(after_await(&source), Vec::<String>::new(), "{source}");
+    }
 }
 
 /// Main's walk of the code before the `await` stops at 256 nodes (silent past it), which the
@@ -1418,7 +1488,7 @@ fn reads_after_await_past_a_long_prefix() {
     ] {
         let zeros = "0, ".repeat(count);
         let source = format!(
-            "{AWAIT_PRELUDE}export function Data(props) {{\n  {LOCAL}\n  const m = createMemo(async () => {{ const a = [{zeros}{last}]; await null; return a.length + s(); }});\n  return <p>{{m()}}{WRITER}</p>;\n}}\nexport const App = () => <Data />;"
+            "{AWAIT_PRELUDE}export function Data(props) {{\n  {LOCAL}\n  const m = createMemo(async () => {{ const a = [{zeros}{last}]; await null; return s(); }});\n  return <p>{WRITER}{{m()}}</p>;\n}}\nexport const App = () => <Data />;"
         );
         assert_eq!(after_await(&source), reported, "{count} {last}");
     }
@@ -1444,43 +1514,70 @@ export function Data() {
   return <p onClick={() => { setS(2); setHopeful(2); setDerived(2); }}>{data()}</p>;
 }
 export const App = () => <Data />;";
-    assert_eq!(after_await(source), ["s()"]);
+    // #246 shape 7: a sum is not proven to change with `s()` (silent); returned alone, it is.
+    assert_eq!(after_await(source), Vec::<String>::new());
+    // Returned alone, with nothing F1 does not prove before the memo (an optimistic or a
+    // derived signal's creation), and the handler on a `button` beside the read (M6 P1 does not
+    // vouch for one on the read's own element): reported.
+    let alone = "import { createSignal, createMemo } from 'solid-js';
+export function Data() {
+  const [s, setS] = createSignal(1);
+  const [never] = createSignal(1);
+  const data = createMemo(async () => {
+    await null;
+    never();
+    return s();
+  });
+  return <p><button onClick={() => setS(2)} />{data()}</p>;
+}
+export const App = () => <Data />;";
+    assert_eq!(after_await(alone), ["s()"]);
+    for silent in ["never()", "unused()", "hopeful()", "derived()"] {
+        let read = source.replace(
+            "return never() + unused() + hopeful() + derived() + s();",
+            &format!("return {silent};"),
+        );
+        assert_eq!(after_await(&read), Vec::<String>::new(), "{silent}");
+    }
 }
 
 /// Fact M1 (#246 shapes 1 and 3): a read after an `await` of a signal no write of which can
 /// change it is silent: the only writer is under a literal `<Show when={false}>` (D1), or after
 /// a call of a helper that always throws (D2), so the computation never sees a stale value.
 /// Each twin, one token apart, keeps the report. Shapes 4 (a memo never read) and 7 (`l() ?
-/// "x" : "x"`) are not M1's (the write runs and changes the signal) and stay reported.
+/// "x" : "x"`) are not M1's (the write runs and changes the signal); `stale_shows` and
+/// `returned_read` silence them (`reads_after_await_never_stale`).
 #[test]
 fn reads_after_await_of_signals_no_write_changes() {
     let memo = "const m = createMemo(async () => { await null; return s(); });";
     for (prefix, body, reported) in [
         (
             "",
-            "return <p>{m()}<Show when={false}>WRITER</Show></p>;",
+            "return <p><Show when={false}>WRITER</Show>{m()}</p>;",
             false,
         ),
+        // A component's children (even Solid's `<Show when={true}>`) are not walked (#246).
         (
             "",
-            "return <p>{m()}<Show when={true}>WRITER</Show></p>;",
-            true,
+            "return <p><Show when={true}>WRITER</Show>{m()}</p>;",
+            false,
         ),
+        ("", "return <p>WRITER{m()}</p>;", true),
         (
             "function boom() { throw new Error(); }",
-            "boom();\n  return <p>{m()}WRITER</p>;",
+            "boom();\n  return <p>WRITER{m()}</p>;",
             false,
         ),
         (
             "function boom() { throw new Error(); }",
-            "boom;\n  return <p>{m()}WRITER</p>;",
+            "boom;\n  return <p>WRITER{m()}</p>;",
             true,
         ),
         // Shape 7: the write changes the signal; what the memo computes of it does not.
         (
             "",
-            "const n = createMemo(async () => { await null; return s() ? 'x' : 'x'; });\n  return <p>{n()}{m()}WRITER</p>;",
-            true,
+            "const n = createMemo(async () => { await null; return s() ? 'x' : 'x'; });\n  return <p>WRITER{n()}</p>;",
+            false,
         ),
     ] {
         let body = body.replace("WRITER", WRITER);
@@ -1497,7 +1594,7 @@ fn reads_after_await_of_signals_no_write_changes() {
 #[test]
 fn reads_after_await_rerun_by_hand_not_reported() {
     let body = format!(
-        "{LOCAL}\n  const m = createMemo(async () => {{ await null; return s(); }});\n  return <p>{{m()}}{WRITER}</p>;"
+        "{LOCAL}\n  const m = createMemo(async () => {{ await null; return s(); }});\n  return <p>{WRITER}{{m()}}</p>;"
     );
     for imports in [
         "import { refresh as again } from 'solid-js';",
@@ -1707,15 +1804,10 @@ fn reads_after_await_not_reported() {
             "const m = createMemo(async () => { const q = props; await null; return s(); });",
             "s()",
         ),
-        // Reached in the client build: a condition the mode facts fold in its favour.
-        (
-            "const m = createMemo(async () => { await null; if (true) return s(); return 1; });",
-            "s()",
-        ),
     ];
     for (body, read) in reported {
         let source = format!(
-            "{AWAIT_PRELUDE}import {{ runWithOwner }} from 'solid-js';\nimport {{ load, config }} from './load';\nexport function Data(props) {{\n  {LOCAL}\n  {body}\n  return {WRITER};\n}}\nexport const App = () => <Data />;"
+            "{AWAIT_PRELUDE}import {{ runWithOwner }} from 'solid-js';\nimport {{ load, config }} from './load';\nexport function Data(props) {{\n  {LOCAL}\n  {body}\n  return <p>{WRITER}{{m()}}</p>;\n}}\nexport const App = () => <Data />;"
         );
         assert_eq!(after_await(&source), [read], "{body}");
     }
@@ -2071,24 +2163,26 @@ fn reads_after_await_of_signals_not_local_not_reported() {
         );
         assert_eq!(after_await(&source), Vec::<String>::new(), "{body}");
     }
-    // Reported: the getter read in native JSX, the setter called by two handlers, a `function`
-    // handler.
+    // Reported: the setter called by two handlers, a `function` handler (each shown, #246: the
+    // memo in the template after the writer). The getter read in native JSX too
+    // (`<p>{s()}…{m()}</p>`) is not an escape, but F1 does not prove its insert completes, so
+    // the writer after it is not proven to get its handler (`reads_after_await_never_stale`).
     for (declare, body, jsx) in [
         (
             "",
             format!("{LOCAL}\n  {memo}"),
-            "<p>{s()}<button onClick={() => setS(2)} /></p>".to_owned(),
+            "<p><button onClick={() => setS(2)} />{m()}</p>".to_owned(),
         ),
         (
             "",
             format!("{LOCAL}\n  {memo}"),
-            "<><button onClick={() => setS(2)} /><button onClick={() => { setS(3); }} /></>"
+            "<p><button onClick={() => setS(2)} /><button onClick={() => { setS(3); }} />{m()}</p>"
                 .to_owned(),
         ),
         (
             "",
             format!("{LOCAL}\n  {memo}"),
-            "<button onClick={function () { setS('x'); }} />".to_owned(),
+            "<p><button onClick={function () { setS(3); }} />{m()}</p>".to_owned(),
         ),
     ] {
         let source = format!(
