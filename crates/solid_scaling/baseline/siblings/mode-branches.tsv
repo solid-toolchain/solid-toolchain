@@ -1,7 +1,7 @@
 # The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
 # workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
 # Written by `solid-scaling work --record`; review its diff.
-siblings/mode-branches@top	607 3184838 -3 65	607 3184838 -3 65	607 3295319 -3 70	607 3190669 -3 62	607 3190669 -3 62	607 3184839 -3 65	483 3554727 -10 337
+siblings/mode-branches@top	607 3184838 -3 65	607 3184838 -3 65	607 3295319 -3 70	607 3190669 -3 62	607 3190669 -3 62	607 3184839 -3 65	384 6986635 -10 337
 siblings/mode-branches@function	607 3271516 -3 65	607 3271516 -3 65	607 3381088 -3 70	607 3277321 -3 62	607 3277321 -3 62	607 3271517 -3 65	438 4961312 -20 20524
 siblings/mode-branches@component-body	494 3926203 -4 162	492 3926874 -4 165	494 4036977 -4 167	490 3931888 -4 152	494 3933442 -4 168	490 3925431 -4 148	429 5611419 -22 22634
 siblings/mode-branches@effect	632 3275428 -2 66	632 3275428 -2 66	632 3385174 -2 71	632 3281238 -2 63	632 3281238 -2 63	632 3275429 -2 66	463 4967537 -19 20531

@@ -30,7 +30,8 @@ use solid_frontend::{FrontEnd, LoadOptions};
 use solid_kernel::{Diagnostic, Edit};
 use solid_semantic::calls::Redirected;
 use solid_semantic::host::{
-    AskImport, AskPrograms, AskRedirects, Host, Known, Platform, RenderConfig, TypeScope,
+    AskImport, AskInitialized, AskPrograms, AskRedirects, Host, Initialized, Known, Platform,
+    RenderConfig, TypeScope,
 };
 use solid_summary::{Constant, Fact, Summary, analysis_options, summarize_checked, wants_analysis};
 
@@ -479,6 +480,18 @@ impl<'a> Coverage<'a> {
         self.answer(specifier, name, false)
     }
 
+    /// What the module summaries and the graph prove of the binding `import { name } from
+    /// "specifier"` reads (`"*"`: a namespace import) being initialized
+    /// ([`crate::query::ConstantQuery::initialized`]): asked, recorded and answered again as a
+    /// constant is, under its own name ([`crate::query::initialized_key`]).
+    pub(crate) fn initialized(&self, specifier: &str, name: &str) -> Option<Initialized> {
+        match self.answer(specifier, &crate::query::initialized_key(name), false)? {
+            Fact::Hoisted => Some(Initialized::Hoisted),
+            Fact::Evaluated => Some(Initialized::Evaluated),
+            _ => None,
+        }
+    }
+
     /// [`Coverage::constant`] for the import a component tag names: recorded as such
     /// ([`AskedConstant::component`]).
     pub(crate) fn component(&self, specifier: &str, name: &str) -> Option<Fact> {
@@ -657,6 +670,8 @@ fn process_on_stack(
             .constant(specifier, name)
             .and_then(|constant| exported(&constant))
     };
+    // Whether an import's binding is initialized where the module reads it (research F1).
+    let initialized = |specifier: &str, name: &str| coverage.initialized(specifier, name);
     // The same, for the import a component tag names (`solid_semantic::in_place`, #134).
     let component = |specifier: &str, name: &str| {
         coverage
@@ -670,6 +685,7 @@ fn process_on_stack(
             ask_redirects: Some(AskRedirects(&resolve)),
             ask_import: Some(AskImport(&imported)),
             ask_component: Some(AskImport(&component)),
+            ask_initialized: Some(AskInitialized(&initialized)),
             // The graph's build fact settles `Ask::Loaded` and `Ask::Rendered` after the checks
             // (`crate::rules::settle_imported`).
             answers_loaded: true,
@@ -793,6 +809,7 @@ pub(crate) fn exported(fact: &Fact) -> Option<solid_semantic::values::Exported> 
         Fact::Constant(constant) => Exported::Constant(constant.value()?),
         Fact::InPlace(keys) => Exported::InPlace(keys.clone()),
         Fact::IsServer => Exported::IsServer,
+        Fact::Hoisted | Fact::Evaluated => return None,
     })
 }
 

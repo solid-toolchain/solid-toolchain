@@ -38,7 +38,7 @@ use solid_semantic::calls::{Calls, FnId, FunctionKind, Scheduled, Unrun, UseKind
 use solid_semantic::components::ComponentShapes;
 use solid_semantic::effects::{Ask, Attests, Builds, Completion, Context, Kind, Oracle, Runs};
 use solid_semantic::executes::{Entries, Exec, Executes, Why};
-use solid_semantic::host::{Build, Known, OutputMode};
+use solid_semantic::host::{Build, Initialized, Known, OutputMode};
 use solid_semantic::modes::{MetaEnv, Modes, Reach, ServerDom};
 use solid_semantic::values::Exported;
 use solid_semantic::writes::{Choice, Flip, Module, Writes};
@@ -67,6 +67,9 @@ pub(crate) struct Cells {
     choices: RefCell<FxHashMap<(SymbolId, FnId), Option<Choice>>>,
     /// [`CheckCx::settle_writes`], on first use.
     settle_writes: OnceCell<bool>,
+    /// [`CheckCx::import_initialized`], by import binding: the oracles ask it at every read
+    /// they judge, and the host's answer resolves the specifier each time.
+    initialized: RefCell<FxHashMap<SymbolId, bool>>,
     /// [`CheckCx::settle_writes_of`], by setter, on first use.
     settle_writes_of: RefCell<FxHashMap<SymbolId, bool>>,
     /// The plain bindings by the function they hold, on first use.
@@ -367,7 +370,8 @@ impl CheckCx<'_, '_> {
     /// the build's reach ([`CheckCx::reach`]), and an import proven initialized where it is one
     /// of Solid's own packages' and the host proves Solid's identity
     /// ([`CheckCx::solid_host`]), or the host proves it is `isServer` re-exported (Solid's
-    /// packages import nothing of the module); an import foreign (ruling L,
+    /// packages import nothing of the module), or the host proves its binding initialized
+    /// wherever the module reads it ([`CheckCx::import_initialized`]); an import foreign (ruling L,
     /// `Oracle::foreign`) where the host proves Solid's identity and its specifier is none of
     /// Solid's packages. Always the same for a build: what it proves of a
     /// module function is kept per build.
@@ -385,6 +389,7 @@ impl CheckCx<'_, '_> {
             solid_proven
                 && (self.imports().from_solid(symbol)
                     || self.imported(symbol) == Some(Exported::IsServer))
+                || self.import_initialized(symbol)
         };
         // Ruling L: an import of another module than Solid's is unseen code. Leaving Solid's own
         // packages (and every import, where the host proves no Solid identity) out is caution,
@@ -418,6 +423,67 @@ impl CheckCx<'_, '_> {
             suspends: false,
         };
         run(&oracle, ask)
+    }
+
+    /// Whether the host proves the binding the import `symbol` reads initialized wherever the
+    /// module's code reads it (research F1, the read alone;
+    /// [`solid_semantic::host::Host::initialized`]):
+    ///
+    /// - [`Initialized::Hoisted`]: a function declaration's binding, through ES modules alone,
+    ///   initialized when its module is instantiated, inside an import cycle too (native ES
+    ///   modules, Rolldown's output, Vite's dev server; a loader that reuses a module whose
+    ///   evaluation failed reuses its hoisted functions too);
+    /// - [`Initialized::Evaluated`]: a binding of a module that finishes running before any
+    ///   code of this one runs (no import cycle through this module, over a complete graph),
+    ///   where no loader hands out a module whose evaluation failed (were one to, its unset
+    ///   `const` would throw where read, cycle or not: webpack under its defaults): the host
+    ///   attests Vite (`RenderConfig::vite_env`; never a test runner's module, whose loader is
+    ///   not attested), for Solid's own renderer (the compiler adds an import of its runtime
+    ///   module, which the host's graph does not list: Solid's packages import nothing of the
+    ///   project, a renderer's module may).
+    ///
+    /// Not proven: an import the host does not resolve (a CommonJS module, read through a
+    /// getter in a bundle), a package's, a namespace whose modules are not all ES modules.
+    pub fn import_initialized(&self, symbol: SymbolId) -> bool {
+        // A host that answers nothing (a single file, no project): the module's imports are
+        // not indexed for it.
+        if self.options.host.ask_initialized.is_none() {
+            return false;
+        }
+        if let Some(&known) = self.shared.modes.initialized.borrow().get(&symbol) {
+            return known;
+        }
+        let known = self.ask_import_initialized(symbol);
+        self.shared
+            .modes
+            .initialized
+            .borrow_mut()
+            .insert(symbol, known);
+        known
+    }
+
+    /// [`CheckCx::import_initialized`], asked of the host.
+    fn ask_import_initialized(&self, symbol: SymbolId) -> bool {
+        let Some(import) = self.imports().get(symbol) else {
+            return false;
+        };
+        match self
+            .options
+            .host
+            .initialized(&import.source, &import.imported)
+        {
+            Some(Initialized::Hoisted) => true,
+            Some(Initialized::Evaluated) => {
+                let render = self.render_config();
+                render.vite_env == Known::Known(true)
+                    && !self.options.host.test_module
+                    && matches!(
+                        render.generate,
+                        Known::Known(OutputMode::Dom | OutputMode::Ssr | OutputMode::Web)
+                    )
+            }
+            None => false,
+        }
     }
 
     /// Whether the node at `span` runs at least once in `build` (`solid_semantic::executes`,

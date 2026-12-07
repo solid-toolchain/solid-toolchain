@@ -90,6 +90,8 @@ pub struct ModuleGraph<R> {
     order: OnceLock<Order>,
     /// How many times a held file's specifiers changed ([`ModuleGraph::specifier_edits`]).
     specifier_edits: u64,
+    /// Bumped by every edit ([`ModuleGraph::revision`]).
+    revision: u64,
 }
 
 impl<R: Resolver> ModuleGraph<R> {
@@ -103,6 +105,7 @@ impl<R: Resolver> ModuleGraph<R> {
             allocator: Allocator::default(),
             order: OnceLock::new(),
             specifier_edits: 0,
+            revision: 0,
         }
     }
 
@@ -127,6 +130,7 @@ impl<R: Resolver> ModuleGraph<R> {
         path: &str,
         scanned: Result<Vec<ImportRecord>, Diagnostic>,
     ) -> Change {
+        self.revision += 1;
         let path = normalize_path(path);
         match scanned {
             Ok(imports) => self.set(path, imports, None),
@@ -167,6 +171,7 @@ impl<R: Resolver> ModuleGraph<R> {
         &mut self,
         files: impl IntoIterator<Item = (String, Result<Vec<ImportRecord>, Diagnostic>)>,
     ) -> Change {
+        self.revision += 1;
         let mut change = Change::default();
         let mut added = Vec::new();
         for (path, scanned) in files {
@@ -237,6 +242,7 @@ impl<R: Resolver> ModuleGraph<R> {
         imports: Vec<ImportRecord>,
         error: Option<Diagnostic>,
     ) -> Change {
+        self.revision += 1;
         let mut change = Change::default();
         let id = match self.by_path.get(&path) {
             Some(&id) => {
@@ -302,6 +308,7 @@ impl<R: Resolver> ModuleGraph<R> {
     /// Removes a file. Its importers re-resolve (to another file the path now falls through
     /// to, or to nothing) and are the change's roots.
     pub fn remove(&mut self, path: &str) -> Option<Change> {
+        self.revision += 1;
         let path = normalize_path(path);
         let id = *self.by_path.get(&path)?;
         self.unwatch_all(id);
@@ -332,6 +339,7 @@ impl<R: Resolver> ModuleGraph<R> {
     /// that asked about the new path may now find it. A file already at `to` is replaced, as a
     /// filesystem rename replaces it.
     pub fn rename(&mut self, from: &str, to: &str) -> Option<Change> {
+        self.revision += 1;
         let from = normalize_path(from);
         let to = normalize_path(to);
         let &id = self.by_path.get(&from)?;
@@ -355,6 +363,7 @@ impl<R: Resolver> ModuleGraph<R> {
 
     /// Replaces the resolver (a new configuration) and re-resolves every file.
     pub fn set_resolver(&mut self, resolver: R) -> Change {
+        self.revision += 1;
         self.resolver = resolver;
         self.resolve_all()
     }
@@ -363,6 +372,7 @@ impl<R: Resolver> ModuleGraph<R> {
     /// from disk did (a config created or deleted): the resolver drops its caches first
     /// ([`Resolver::invalidate_all`]). A file whose imports answer differently is a root.
     pub fn resolve_all(&mut self) -> Change {
+        self.revision += 1;
         self.resolver.invalidate_all();
         let mut change = Change::default();
         for index in 0..self.files.len() {
@@ -386,6 +396,7 @@ impl<R: Resolver> ModuleGraph<R> {
     /// asked about one of them are resolved again. A project file's own edits go through
     /// [`ModuleGraph::update`] and friends instead.
     pub fn invalidate(&mut self, paths: &[&str]) -> Change {
+        self.revision += 1;
         let paths: Vec<String> = paths.iter().map(|path| normalize_path(path)).collect();
         let borrowed: Vec<&str> = paths.iter().map(String::as_str).collect();
         self.resolver.invalidate(&borrowed);
@@ -449,6 +460,7 @@ impl<R: Resolver> ModuleGraph<R> {
     /// the resolver deferred: a question needs their answer. The file is the change's root
     /// (its imports answer differently) unless none was deferred.
     pub fn resolve_deferred(&mut self, id: FileId, specifier: &str) -> Change {
+        self.revision += 1;
         let Some(record) = self.record(id) else {
             return Change::default();
         };
@@ -473,6 +485,7 @@ impl<R: Resolver> ModuleGraph<R> {
     /// ahead ([`Resolver::prepare`], in parallel), and one change holds every file whose imports
     /// answer differently.
     pub fn resolve_deferred_many(&mut self, requests: &[(FileId, String)]) -> Change {
+        self.revision += 1;
         let mut by_file: rustc_hash::FxHashMap<FileId, Vec<u32>> = Default::default();
         let mut prepared: Vec<(String, String)> = Vec::new();
         for (id, specifier) in requests {
@@ -725,6 +738,13 @@ impl<R: Resolver> ModuleGraph<R> {
     }
 
     /// The files that import `id`, sorted.
+    /// A count every edit of the graph bumps (a file set, scanned again, removed or renamed,
+    /// the resolver replaced, imports resolved again): what was computed from the graph at one
+    /// revision holds at the same one.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn importers(&self, id: FileId) -> &[FileId] {
         self.importers.get(id.index()).map_or(&[], Vec::as_slice)
     }

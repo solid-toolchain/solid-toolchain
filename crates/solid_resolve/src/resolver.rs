@@ -162,10 +162,11 @@ pub fn in_node_modules(path: &str) -> bool {
 ///   file the host has not loaded (an editor's import closure, a file outside the checked
 ///   directory). The graph lists those in `ModuleGraph::unloaded`; [`crate::Packages`] loads
 ///   them.
-/// - [`Resolution::External`] for builtins, non-module files (CSS, JSON, assets), a package
-///   that resolves to nothing, and URLs or virtual ids.
+/// - [`Resolution::External`] for builtins, non-module files on disk (CSS, JSON, assets), a
+///   package that resolves to nothing, and URLs or virtual ids.
 /// - [`Resolution::Unresolved`] when resolution failed after probing paths outside
-///   `node_modules` (a `paths` alias or `#import` whose file does not exist yet).
+///   `node_modules` (a `paths` alias or `#import` whose file does not exist yet), or for a
+///   relative or absolute path that names no file on disk.
 ///
 /// # Invalidation
 ///
@@ -1430,6 +1431,10 @@ impl NodeResolver {
             {
                 Outcome::Unresolved
             }
+            // A relative or absolute path that names no file on disk: nothing a host loads
+            // (no module, and no asset or stylesheet either), not a package's. A file there may
+            // appear (its probes are watched).
+            Err(_) if is_path_specifier(specifier) => Outcome::Unresolved,
             Err(_) => Outcome::External,
         };
         probes.sort_unstable();
