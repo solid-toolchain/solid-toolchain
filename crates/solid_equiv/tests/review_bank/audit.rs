@@ -100,6 +100,8 @@ const IN_PLACE_SKIP: &[(&str, &str)] = &[(
 /// A component that renders `v`, which the site writes (a JSX value, a string).
 const VALUE: &str = r#"// @ts-nocheck
 import { createSignal } from "solid-js";
+// A `let` the module never writes stands for outside text: ruling P makes literals static.
+let X = "<b>x</b>";
 const [on, setOn] = createSignal(true);
 const C = (props) => {
   let v = "none";
@@ -108,12 +110,12 @@ const C = (props) => {
 };
 export const App = () => (
   <main>
-    <C html={on() ? "<b>x</b>" : "<i>y</i>"} />
+    <C html={on() ? X : "<i>y</i>"} />
     <button onClick={() => setOn(!on())}>t</button>
   </main>
 );
 "#;
-const VALUE_ELEMENT: &str = r#"<C html={on() ? "<b>x</b>" : "<i>y</i>"} />"#;
+const VALUE_ELEMENT: &str = r#"<C html={on() ? X : "<i>y</i>"} />"#;
 
 const fn value(name: &'static str, site: &'static str) -> Snippet {
     Snippet {
