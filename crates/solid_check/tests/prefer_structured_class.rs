@@ -1418,7 +1418,7 @@ fn a_signal_no_write_changes_is_no_rerun() {
 #[test]
 fn a_throw_elsewhere_in_the_template_is_silent() {
     const CLASS: &str = r#"class={`btn ${active() ? "on" : ""}`}"#;
-    let head = "function fail() { throw new Error(\"x\"); }\nfunction boom() { throw new Error(\"boom\"); }\nfunction Boom() { throw new Error(\"boom\"); }\nfunction Pass() { return <i />; }\nconst fnVar = () => null.x;\nconst odd = { get nodeType() { throw new Error(\"n\"); } };\nconst sp = {};\n";
+    let head = "function fail() { throw new Error(\"x\"); }\nfunction boom() { throw new Error(\"boom\"); }\nfunction Boom() { throw new Error(\"boom\"); }\nfunction Pass() { return <i />; }\nfunction Reads(props) { return props.a; }\nfunction Fn() { return () => null.x; }\nconst fnVar = () => null.x;\nconst odd = { get nodeType() { throw new Error(\"n\"); } };\nconst sp = {};\n";
     let component = |jsx: &str| {
         module(&format!(
             "{head}export const El = (props) => {};",
@@ -1575,6 +1575,27 @@ fn a_throw_elsewhere_in_the_template_is_silent() {
             "<section><div @C@ /><Pass a={null.x} /></section>",
             "<section><div @C@ /><i a={kind()} /></section>",
         ),
+        // Fact M6, P3a: a props-blind local component returning what the renderer takes.
+        (
+            "a component child that throws",
+            "<section><div @C@ /><Boom /></section>",
+            "<section><div @C@ /><Pass /></section>",
+        ),
+        (
+            "a component child reading its props",
+            "<section><div @C@ /><Reads a={kind()} /></section>",
+            "<section><div @C@ /><Pass a={kind()} /></section>",
+        ),
+        (
+            "a component child returning a function",
+            "<section><div @C@ /><Fn /></section>",
+            "<section><div @C@ /><Pass>{kind()}</Pass></section>",
+        ),
+        (
+            "a component child given a spread",
+            "<section><div @C@ /><Pass {...sp} /></section>",
+            "<div @C@><Pass /><b /></div>",
+        ),
         (
             "a props member",
             "<div title={props.t} @C@ />",
@@ -1618,7 +1639,7 @@ fn a_throw_elsewhere_in_the_template_is_silent() {
 #[test]
 fn a_throw_after_the_template_is_silent() {
     const CLASS: &str = r#"class={`btn ${active() ? "on" : ""}`}"#;
-    let head = "import { createEffect, Errored } from \"solid-js\";\nfunction Boom() { throw new Error(\"boom\"); }\nconst odd = { get nodeType() { throw new Error(\"n\"); } };\n";
+    let head = "import { createEffect, Errored } from \"solid-js\";\nfunction Boom() { throw new Error(\"boom\"); }\nfunction Pass() { return <i />; }\nfunction Reads(props) { return props.a; }\nconst odd = { get nodeType() { throw new Error(\"n\"); } };\n";
     let component = |body: &str| {
         module(&format!(
             "{head}export const El = (props) => {};",
@@ -1630,6 +1651,12 @@ fn a_throw_after_the_template_is_silent() {
             "a later sibling in an array",
             "[<div @C@ />, <Boom />]",
             "<div @C@ />",
+        ),
+        // Fact M6, P3a: a later props-blind component that completes.
+        (
+            "a later sibling component that reads its props",
+            "{ const Kid = () => <div @C@ />; return <section><Kid /><Reads a={1} /></section>; }",
+            "{ const Kid = () => <div @C@ />; return <section><Kid /><Pass /></section>; }",
         ),
         (
             "a statement after the template",

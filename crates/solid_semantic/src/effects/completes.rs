@@ -127,14 +127,24 @@
 //!     written directly in its function's body and ending before the call on the chain, as a
 //!     lexical binding's initialization; a binding it reads from an enclosing function counts as uninitialized (the
 //!     proof is not tied to one chain); a recursive call is not proven, nor a chain of such
-//!     calls deeper than [`DEEPEST`].
+//!     calls deeper than [`DEEPEST`];
+//!   - a component tag `<C …/>` (fact M6, piece P3a, [`Hazard::Component`]), where the host
+//!     attests the DOM's or the server's output and Solid's JSX transform, F4 vouches for
+//!     `createComponent`'s built-ins, and outside ruling E's context: `C` a function of the
+//!     module held by a plain binding, never written, that does not escape (every use a call
+//!     or a tag of this module), neither `async`, a generator nor in a derived class's
+//!     constructor, props-blind (plain parameters, none referenced, no `arguments`), with no
+//!     spread among the tag's props or children, whose call completes as above and which
+//!     returns a value the renderer takes as is ([`Completion::delivers`], for the DOM's
+//!     normalization and the server's `escape` alike). The tag's binding, the props' eager
+//!     values are steps of their own; its getters never run (nothing reads them).
 //! - **Everything else may not**: `throw`; `return`, `break` and `continue` in the chain's own
 //!   code (a fold the facts do not decide may leave there); loops (they may not end); `await`,
 //!   `yield`; other operators (`+`, `<`, `==`, unary `-`: `valueOf`), templates with
 //!   substitutions (`toString`), member reads (getters), `new`, tagged templates, `import()`,
 //!   spreads, destructuring (iterators, getters), classes, decorators, `enum`s, TypeScript
 //!   namespaces; every other call: a setter, a function from another module, a method, Solid's
-//!   other primitives; a component or custom element; a native element with a `ref`, a
+//!   other primitives; any other component, a custom element; a native element with a `ref`, a
 //!   directive, a spread or a dynamic attribute or child; any other global (`process` throws
 //!   in the browser).
 //!
@@ -299,6 +309,10 @@ enum Hazard {
     /// A timer's or a microtask's registration ([`Items::timer`], F1-T): it returns in the
     /// client build, where F4 vouches for the timers; abrupt in any other.
     Timer,
+    /// A component tag `<C …/>` of a props-blind function of the module (fact M6, piece P3a,
+    /// [`Items::component`]): it completes where `C`, called, completes and returns a value the
+    /// renderer takes as is ([`Completion::delivers`]), outside ruling E's context.
+    Component(FnId),
     /// Abrupt in the client build only: a native element where F4 does not answer that the
     /// module leaves intact the DOM the client build's template clones (`document`,
     /// `cloneNode`, `importNode`: [`Builtin::Dom`]) and, with an `on…` attribute, the
@@ -418,6 +432,17 @@ fn premise(primitive: SolidPrimitive, derive: bool) -> &'static [Builtin] {
         }
         _ => &[Builtin::ArrayProto, Builtin::FunctionProto, Builtin::Timer],
     }
+}
+
+/// What the host attests that [`Completion::of`] reads.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Attests {
+    /// Vite replaces `import.meta.env.*`.
+    pub meta_env: bool,
+    /// The DOM's or the server's output (`generate` `dom`, `ssr` or the web's: not a universal
+    /// or dynamic renderer's), where a props-blind component's tag may complete
+    /// ([`Hazard::Component`], fact M6's piece P3a).
+    pub components: bool,
 }
 
 /// What `createComponent` relies on to call a component at once ([`Completion::renders`]) (Solid 2.0.4's client build:
@@ -573,6 +598,10 @@ pub struct Completion {
     /// dynamic child; not a `<Show>`'s arrow child, whose body is JSX), the outermost only, in source order
     /// ([`Completion::in_woken_expression`]).
     woken_expressions: Vec<Span>,
+    /// Each function's parameters are plain identifiers, no default, no rest, none of them
+    /// referenced, and no `arguments` is read inside it: called, it reads nothing of what it
+    /// is given (fact M6, P3a: [`Completion::blind`]).
+    blind: Vec<bool>,
 }
 
 /// What a tag of one of Solid's own components runs of this module's code as it is created
@@ -765,7 +794,7 @@ impl Excusal {
 impl Completion {
     /// The record of `program`, whose call graph is `calls`, imports `imports` and JSX facts
     /// `jsx` (whether a component's prop or child is dynamic: [`Completion::getter`]);
-    /// `meta_env`: the host attests Vite replaces `import.meta.env.*`; `intact`: whether F4
+    /// `attests`: what the host attests ([`Attests`]); `intact`: whether F4
     /// answers that the module leaves a group of built-ins intact ([`premise`], [`TUPLE`],
     /// [`RENDERS`], [`Hazard::Client`]), each group asked at most once, only where a claim
     /// needs it. One walk of the
@@ -777,9 +806,13 @@ impl Completion {
         calls: &Calls,
         imports: &Imports,
         jsx: &JsxFacts,
-        meta_env: bool,
+        attests: Attests,
         intact: &dyn Fn(Builtin) -> bool,
     ) -> Self {
+        let Attests {
+            meta_env,
+            components,
+        } = attests;
         let count = calls.functions().len();
         let mut items = Items {
             scoping,
@@ -791,6 +824,8 @@ impl Completion {
             hoists: FxHashSet::default(),
             hoist: None,
             meta_env,
+            components,
+            arguments: Vec::new(),
             intact,
             asked: crate::intrinsics::Answers::default(),
             record: Completion {
@@ -826,6 +861,7 @@ impl Completion {
                 children_reads: FxHashMap::default(),
                 hops: Vec::new(),
                 woken_expressions: Vec::new(),
+                blind: vec![false; count],
             },
             params: FxHashSet::default(),
             stack: vec![Some(FnId::MODULE)],
@@ -860,7 +896,21 @@ impl Completion {
         items.signals();
         items.bindings();
         let dynamic = items.walk.imports;
+        let mut arguments = std::mem::take(&mut items.arguments);
         let mut record = items.record;
+        // A function reading `arguments` (its own, or an enclosing one's in an arrow, or a
+        // nested function's: not told apart) reads what it is given.
+        arguments.sort_unstable();
+        for id in calls.ids() {
+            solid_kernel::work::tick();
+            if record.blind[id.index()] {
+                let span = calls.get(id).span;
+                let after = arguments.partition_point(|&start| start < span.start);
+                if arguments.get(after).is_some_and(|&start| start < span.end) {
+                    record.blind[id.index()] = false;
+                }
+            }
+        }
         record.templates.hook(program, scoping, dynamic);
         record.deferred = outermost(std::mem::take(&mut record.deferred));
         record.reordered = outermost(std::mem::take(&mut record.reordered));
@@ -1244,6 +1294,13 @@ impl Completion {
     pub fn settled(&self) -> &[(FnId, Span)] {
         &self.settled
     }
+
+    /// Whether `function`, called, reads nothing of its arguments (fact M6, P3a): its
+    /// parameters are plain identifiers with no default and no rest, none referenced, and no
+    /// `arguments` is read inside it.
+    pub fn blind(&self, function: FnId) -> bool {
+        self.blind[function.index()]
+    }
 }
 
 /// Whether one of `regions` (disjoint, in source order) holds `offset`.
@@ -1626,6 +1683,10 @@ impl Oracle<'_> {
                 Some(callee) => !self.prove(completion, *callee, ask, proving)?.returns(),
                 None => true,
             },
+            Hazard::Component(component) => {
+                !self.renders_at_once(completion, *component)
+                    || !self.prove(completion, *component, ask, proving)?.returns()
+            }
             Hazard::Tuple(proven) => !proven,
             Hazard::Client(_) => ask.builds != Builds::Server,
             Hazard::Timer => ask.builds != Builds::Client,
@@ -1827,7 +1888,10 @@ impl Oracle<'_> {
             solid_kernel::work::tick();
             let abrupt = match &item.hazard {
                 // The chain of calls below: its length decides, not the depth asked from.
-                Hazard::Call(Callee::Function(Some(callee)))
+                Hazard::Component(callee) if !self.renders_at_once(completion, *callee) => {
+                    Some(true)
+                }
+                Hazard::Call(Callee::Function(Some(callee))) | Hazard::Component(callee)
                     if (self.reach)(item.span) != Run::Never =>
                 {
                     match self.prove(completion, *callee, ask, proving) {
@@ -1894,6 +1958,15 @@ impl Oracle<'_> {
         )
     }
 
+    /// What a props-blind component's tag needs besides its body's proof (fact M6, P3a,
+    /// [`Hazard::Component`]): a context where `createComponent` completes (outside ruling
+    /// E's: development's `createRoot` throws inside an effect's callback or under an owner
+    /// forbidding children, as a primitive does), a function that reads nothing it is given,
+    /// and a value the renderer takes as is.
+    fn renders_at_once(&self, completion: &Completion, component: FnId) -> bool {
+        !self.contextual && completion.blind(component) && completion.delivers(component)
+    }
+
     fn keep(&self, completion: &Completion, function: FnId, ask: Ask, proof: Proof) -> Proof {
         completion
             .returns
@@ -1919,6 +1992,7 @@ impl Item {
             Hazard::Read(Read::Member(_)) => Kind::Getter,
             Hazard::Tuple(_) => Kind::Iterator,
             Hazard::Client(kind) => kind.clone(),
+            Hazard::Component(_) => Kind::Jsx,
         }
     }
 }
@@ -1941,6 +2015,10 @@ struct Items<'w> {
     /// and its span.
     hoist: Option<(usize, Span)>,
     meta_env: bool,
+    /// The host attests an output whose components' tags may complete ([`Completion::of`]).
+    components: bool,
+    /// The starts of the reads of an unresolved `arguments`.
+    arguments: Vec<u32>,
     /// F4's `intact` ([`Completion::of`]), and its answers once asked: the groups asked, and
     /// those intact among them.
     intact: &'w dyn Fn(Builtin) -> bool,
@@ -2203,6 +2281,23 @@ impl Items<'_> {
     fn yield_bits(&mut self, bits: u8) {
         if let Some(Some(function)) = self.stack.last() {
             self.record.yields[function.index()] |= bits;
+        }
+    }
+
+    /// Records [`Completion::blind`] of the function just entered from its own `parameters`
+    /// (`arguments` is judged once the walk ends). Not from `visit_formal_parameters`: a type's
+    /// method, call or construct signature in its body has parameters too.
+    fn blind(&mut self, parameters: &FormalParameters<'_>) {
+        if let Some(Some(function)) = self.stack.last() {
+            let scoping = self.scoping;
+            self.record.blind[function.index()] = parameters.rest.is_none()
+                && parameters.items.iter().all(|item| {
+                    item.initializer.is_none()
+                        && matches!(&item.pattern, BindingPattern::BindingIdentifier(identifier)
+                        if identifier.symbol_id.get().is_some_and(|symbol| {
+                            scoping.get_resolved_reference_ids(symbol).is_empty()
+                        }))
+                });
         }
     }
 
@@ -3015,7 +3110,13 @@ impl Items<'_> {
             self.defer_children(&element.children);
         }
         if !native {
-            self.always(element.span, Kind::Jsx);
+            match &opening.name {
+                JSXElementName::IdentifierReference(name) => match self.component(element, name) {
+                    Some(component) => self.push(element.span, Hazard::Component(component)),
+                    None => self.always(element.span, Kind::Jsx),
+                },
+                _ => self.always(element.span, Kind::Jsx),
+            }
             // The tag is read before the props (a binding in its temporal dead zone throws);
             // a member tag may run a getter.
             match &opening.name {
@@ -3117,6 +3218,49 @@ impl Items<'_> {
                 JSXChild::Text(_) | JSXChild::Element(_) | JSXChild::Fragment(_) => {}
             }
         }
+    }
+
+    /// Fact M6, piece P3a: the function of the module the component tag `name` of `element`
+    /// renders, when the tag's step is [`Hazard::Component`]'s, proven where the function's
+    /// body is (Solid 2.0.4's `createComponent` calls it at once in every build and mode:
+    /// `untrack(() => Comp(props || {}))` in the client's, `Comp(props || {})` on the server,
+    /// development's under an owner of its own, `Object.assign`ing a marker to it first). Here:
+    /// the host attests an output whose tags compile to `createComponent`
+    /// ([`Completion::of`]'s `components`) and Solid's JSX transform
+    /// ([`crate::calls::Calls::solid_jsx`]); the tag names a plain binding, never written,
+    /// holding a function that does not escape (every use is a call or this module's tag: no
+    /// importer, no alias, no `Object.freeze` sees it), neither `async`, a generator nor in a
+    /// derived class's constructor; no spread among the props or children (the props object
+    /// is then a literal whose getters nothing evaluates: the function is props-blind,
+    /// [`Completion::blind`], decided once the walk ends); F4 vouches for what
+    /// `createComponent` relies on ([`RENDERS`]). The props' eager values are steps of their
+    /// own, before the tag's.
+    fn component(&self, element: &JSXElement<'_>, name: &IdentifierReference<'_>) -> Option<FnId> {
+        if !self.components || !self.calls.solid_jsx() || element.span.is_empty() {
+            return None;
+        }
+        let opening = &element.opening_element;
+        if opening
+            .attributes
+            .iter()
+            .any(|attribute| matches!(attribute, JSXAttributeItem::SpreadAttribute(_)))
+            || element
+                .children
+                .iter()
+                .any(|child| matches!(child, JSXChild::Spread(_)))
+        {
+            return None;
+        }
+        let function = self.calls.bound(self.symbol(name)?)?;
+        let info = self.calls.get(function);
+        if info.kind != FunctionKind::Function
+            || info.deferred
+            || info.derived
+            || info.escape.is_some()
+        {
+            return None;
+        }
+        self.intact(RENDERS).then_some(function)
     }
 
     /// The import whose value the pattern at `node` destructures, when it is
@@ -3821,6 +3965,9 @@ impl<'a> Visit<'a> for Items<'_> {
         {
             *self.tag_uses.entry(symbol).or_default() += 1;
         }
+        if identifier.name == "arguments" && self.symbol(identifier).is_none() {
+            self.arguments.push(identifier.span.start);
+        }
         if self.hoist.is_some() {
             self.captured(identifier);
         }
@@ -3847,6 +3994,7 @@ impl<'a> Visit<'a> for Items<'_> {
             function.r#async,
             function.generator,
         );
+        self.blind(&function.params);
         let outer = self.parameters.take();
         let exporting = std::mem::take(&mut self.exporting);
         walk::walk_function(self, function, flags);
@@ -3857,6 +4005,7 @@ impl<'a> Visit<'a> for Items<'_> {
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
         self.enter(arrow.node_id(), arrow.scope_id.get(), arrow.r#async, false);
+        self.blind(&arrow.params);
         if let Some(body) = arrow.get_expression() {
             self.returned(Some(body));
             // An expression body is what the arrow completes with.

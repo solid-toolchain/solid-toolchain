@@ -36,7 +36,7 @@ fn answers(body: &str) -> Vec<String> {
         &calls,
         &imports,
         &solid_semantic::JsxFacts::default(),
-        false,
+        solid_semantic::effects::Attests::default(),
         &|group| intrinsics.intact(group),
     );
     let shapes = ComponentShapes::find_used(program, &calls);

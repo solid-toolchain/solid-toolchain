@@ -44,12 +44,17 @@
 //!   element (inserts); `?:`, `&&`, `||`, `??` and sequences over those;
 //! - an event handler (`on` and an upper-case letter) holds what F1's `Items::handler` admits:
 //!   a function literal, `null`, a string or number literal, a binding holding a function of
-//!   the module.
+//!   the module;
+//! - a component child (fact M6, piece P3a) is an insert of what `createComponent` returns:
+//!   its steps (the tag's binding, the props' eager values, the tag's own step) complete, the
+//!   tag's own step only where F1 proves it (`Hazard::Component`: a props-blind local
+//!   component whose body returns a value the renderer takes as is). Its getters' steps are
+//!   judged too, though nothing runs them (a recall loss).
 //!
 //! Anything else in the template is not proven: a `ref`, a spread (on any element), a
 //! namespaced attribute or tag, `children` or `is` as an attribute, an attribute whose value
-//! is JSX, a component, a fragment or a spread child, a custom element (cloning one runs its
-//! constructor).
+//! is JSX, an imported or member component, a fragment or a spread child, a custom element
+//! (cloning one runs its constructor).
 //!
 //! **Premises**, each checked, the template not proven where one fails: F4 answers that the
 //! module leaves intact the built-ins the template's code relies on (the DOM, listeners,
@@ -142,6 +147,9 @@ struct Part {
     value: Span,
     /// Its value is of a kind the renderer takes without running code.
     safe: bool,
+    /// A component child (fact M6, P3a): its own step is the tag's, proven only as
+    /// [`super::Hazard::Component`].
+    component: bool,
 }
 
 /// What the walk keeps while recording templates.
@@ -292,6 +300,7 @@ impl Items<'_> {
                         span: attribute.span,
                         value: expression.span(),
                         safe: kind == PRIMITIVE && !(file && name == "value"),
+                        component: false,
                     });
                 }
                 Some(_) => fail(template, attribute.span),
@@ -318,9 +327,26 @@ impl Items<'_> {
                         span: container.span,
                         value: expression.span(),
                         safe: kind != 0 && kind & OTHER == 0,
+                        component: false,
                     });
                 }
-                // A component, a member or namespaced tag; a fragment, a spread: P1 proves none.
+                // A component of the module (fact M6, P3a): an insert of what `createComponent`
+                // returns, proven where its tag's step is ([`super::Hazard::Component`]: the
+                // value then one the renderer takes as is). Its props' steps are the part's.
+                JSXChild::Element(child)
+                    if matches!(
+                        child.opening_element.name,
+                        JSXElementName::IdentifierReference(_)
+                    ) =>
+                {
+                    template.parts.push(Part {
+                        span: child.span,
+                        value: child.span,
+                        safe: true,
+                        component: true,
+                    });
+                }
+                // A member or namespaced tag; a fragment, a spread: P1 proves none.
                 JSXChild::Element(_) | JSXChild::Fragment(_) | JSXChild::Spread(_) => {
                     fail(template, child.span());
                 }
@@ -614,7 +640,7 @@ impl Oracle<'_> {
                 }
                 let proven = match &item.hazard {
                     // The part itself, which F1 does not prove: this fact does.
-                    Hazard::Always(Kind::Jsx) => item.span == part.span,
+                    Hazard::Always(Kind::Jsx) => item.span == part.span && !part.component,
                     Hazard::Always(Kind::Conversion) => templates.discharged.contains(&item.span),
                     Hazard::Read(Read::Call(getter)) => {
                         vouched && templates.signals.contains(getter)

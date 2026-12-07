@@ -91,7 +91,7 @@ fn questions<T>(
         &calls,
         &imports,
         &solid_semantic::JsxFacts::default(),
-        false,
+        solid_semantic::effects::Attests::default(),
         &|group| solid_semantic::intrinsics::Intrinsics::find(program, &scoping).intact(group),
     );
     let context = Context::default();

@@ -1332,8 +1332,19 @@ const TEMPLATE_PROBES: &[(&str, Runs)] = &[
     ("<section><div @C@ />{null.x}</section>", Runs::Dead),
     ("<section><div @C@ />{kind()}</section>", Runs::Live),
     ("<section><div @C@ /><Boom /></section>", Runs::Dead),
-    // A component: P1 proves none (P3 will).
-    ("<section><div @C@ /><Pass /></section>", Runs::Lost),
+    // A component child: a props-blind local one whose body returns what the renderer takes
+    // (fact M6, P3a); one reading its props, returning a function, given a spread: not.
+    ("<section><div @C@ /><Pass /></section>", Runs::Live),
+    (
+        "<section><div @C@ /><Reads a={null.x} /></section>",
+        Runs::Dead,
+    ),
+    (
+        "<section><div @C@ /><Reads a={kind()} /></section>",
+        Runs::Lost,
+    ),
+    ("<section><div @C@ /><Fn /></section>", Runs::Dead),
+    ("<section><div @C@ /><Pass {...sp} /></section>", Runs::Lost),
     ("<div @C@ id={null.x} />", Runs::Dead),
     ("<div @C@ id={kind()} />", Runs::Live),
     ("<div @C@><span title={null.x} /></div>", Runs::Dead),
@@ -1364,7 +1375,7 @@ const TEMPLATE_PROBES: &[(&str, Runs)] = &[
     ),
     (
         "<section><div @C@ /><Pass a={kind()} /></section>",
-        Runs::Lost,
+        Runs::Live,
     ),
     (
         "<section><div @C@ /><Pass>{null.x}</Pass></section>",
@@ -1372,7 +1383,7 @@ const TEMPLATE_PROBES: &[(&str, Runs)] = &[
     ),
     (
         "<section><div @C@ /><Pass>{kind()}</Pass></section>",
-        Runs::Lost,
+        Runs::Live,
     ),
     // A props member's value may be an object or a function: not proven.
     ("<div title={props.t} @C@ />", Runs::Lost),
@@ -1391,6 +1402,14 @@ const TEMPLATE_PROBES: &[(&str, Runs)] = &[
     (
         "{ const Kid = () => <div @C@ />; return <section><Kid /></section>; }",
         Runs::Live,
+    ),
+    (
+        "{ const Kid = () => <div @C@ />; return <section><Kid /><Pass /></section>; }",
+        Runs::Live,
+    ),
+    (
+        "{ const Kid = () => <div @C@ />; return <section><Kid /><Reads a={null.x} /></section>; }",
+        Runs::Dead,
     ),
     (
         "{ const Kid = () => <div @C@ />; return <section><Kid />{null.x}</section>; }",
@@ -1561,7 +1580,7 @@ fn node(script: &str, input: &str) -> Vec<u8> {
 /// A #277 probe's module, its class `class`: the signals, the writer, the helpers and `El`.
 fn template_module(jsx: &str, class: &str) -> String {
     format!(
-        "// @ts-nocheck\nimport {{ createSignal, flush, onCleanup, Errored, createEffect, createMemo, createRenderEffect, createStore, createProjection }} from \"solid-js\";\nimport {{ render, isServer }} from \"@solidjs/web\";\nconst [active, setActive] = createSignal(false);\nconst [kind, setKind] = createSignal(\"a\");\nexport const flip = () => {{ setActive(!active()); setKind(\"b\"); }};\nfunction fail() {{ throw new Error(\"x\"); }}\nfunction boom() {{ throw new Error(\"boom\"); }}\nconst fnVar = () => null.x;\nconst odd = {{ get nodeType() {{ throw new Error(\"n\"); }} }};\nconst sp = {{}};\nfunction Boom() {{ throw new Error(\"boom\"); }}\nfunction Pass() {{ return <i />; }}\nexport const El = (props) => {};\n",
+        "// @ts-nocheck\nimport {{ createSignal, flush, onCleanup, Errored, createEffect, createMemo, createRenderEffect, createStore, createProjection }} from \"solid-js\";\nimport {{ render, isServer }} from \"@solidjs/web\";\nconst [active, setActive] = createSignal(false);\nconst [kind, setKind] = createSignal(\"a\");\nexport const flip = () => {{ setActive(!active()); setKind(\"b\"); }};\nfunction fail() {{ throw new Error(\"x\"); }}\nfunction boom() {{ throw new Error(\"boom\"); }}\nconst fnVar = () => null.x;\nconst odd = {{ get nodeType() {{ throw new Error(\"n\"); }} }};\nconst sp = {{}};\nfunction Boom() {{ throw new Error(\"boom\"); }}\nfunction Pass() {{ return <i />; }}\nfunction Reads(props) {{ return props.a; }}\nfunction Fn() {{ return () => null.x; }}\nexport const El = (props) => {};\n",
         jsx.replace("@C@", &format!("class={{{class}}}"))
     )
 }
@@ -1678,5 +1697,5 @@ fn a_throw_elsewhere_in_the_template_stops_the_class_effect() {
     }
     println!("{}", table.join("\n"));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert_eq!(seen, [27, 36, 22], "{seen:?}");
+    assert_eq!(seen, [31, 39, 21], "{seen:?}");
 }
