@@ -1210,3 +1210,17 @@ fn section_s_rows_are_silent() {
         );
     }
 }
+
+/// Fact F1-Q gains nothing here, by construction: a setter called in a scope this rule judges
+/// (a compute function, a component Solid renders) is code Solid may re-run, so fact Starvation
+/// says the module may not end (production's flush re-run) and no timer's callback is entered.
+/// A write in a memo created in a timer's callback stays silent.
+#[test]
+fn a_scope_in_a_timer_callback_stays_silent_f1q() {
+    none(
+        "const [n, setN] = createSignal(0);\nsetTimeout(() => { createMemo(() => { setN(1); return n(); }); });",
+    );
+    none(
+        "const [n, setN] = createSignal(0);\nconst Bye = () => { setN(1); return null; };\nconst App = () => <div><Bye /></div>;\nsetTimeout(() => { const v = <App />; });",
+    );
+}

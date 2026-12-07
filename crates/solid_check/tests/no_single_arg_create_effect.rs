@@ -1360,3 +1360,32 @@ fn merge_and_omit_before_the_call() {
         assert_eq!(run.reported(&live).len(), 1, "{shape}: {live}");
     }
 }
+
+/// Fact F1-Q: a call in a timer's or a microtask's callback runs in the client build (entered
+/// from the event loop), so it is reported there; its twins (cleared, a module that may not
+/// end) are not.
+#[test]
+fn in_a_timer_callback_f1q() {
+    let header = "// @ts-nocheck\nimport { createEffect } from \"solid-js\";\n";
+    for (code, expected) in [
+        ("setTimeout(() => { createEffect(() => 1); });", 1),
+        ("queueMicrotask(() => { createEffect(() => 1); });", 1),
+        (
+            "export function App() { setTimeout(() => { createEffect(() => 1); }); return <p />; }",
+            1,
+        ),
+        (
+            "const id = setTimeout(() => { createEffect(() => 1); });\nclearTimeout(id);",
+            0,
+        ),
+        (
+            "setTimeout(() => { createEffect(() => 1); });\nwhile (true) {}",
+            0,
+        ),
+        ("setTimeout(() => { null.x; createEffect(() => 1); });", 0),
+    ] {
+        let source = format!("{header}{code}\n");
+        let (found, _) = Run::dialect(SourceType::jsx()).go(&source);
+        assert_eq!(found.len(), expected, "{code}: {found:?}");
+    }
+}

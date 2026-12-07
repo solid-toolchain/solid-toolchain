@@ -686,9 +686,9 @@ const EXECUTES: &[Probe] = &[
         &["a U U"],
     ),
     (
-        "queueMicrotask's callback",
+        "queueMicrotask's callback (F1-Q: entered from the event loop, client build)",
         "export function App() { queueMicrotask(() => { S(a); }); return <p />; }",
-        &["a U U"],
+        &["a P U"],
     ),
     (
         "createRoot with an immediately disposed root",
@@ -1560,6 +1560,50 @@ const VIEWS: &[Anchored] = &[
         "T twin: a shadowed timer that throws",
         "export function App() { const setTimeout = (f: any) => { throw new Error(\"shadow\"); }; try { setTimeout(() => {}); S(a); } catch {} return <p />; }",
         &[("a U U", "- -")],
+    ),
+    // F1-Q: a timer's or a microtask's callback is an entry, entered from the event loop once
+    // its registration runs and returns (the client build). Each observed within the one
+    // task the harness waits (a delay of 0, a microtask).
+    (
+        "Q timers' and microtasks' callbacks are entered from the event loop (client build: F1-Q)",
+        "setTimeout(() => { S(a); });\nqueueMicrotask(() => { S(b); });\nPromise.resolve().then(() => { S(c); });\nsetInterval(() => { S(d); });\nsetTimeout(() => { S(e); }, 0, 1, \"x\");",
+        &[
+            ("a P U", "R R"),
+            ("b P U", "R R"),
+            ("c P U", "R R"),
+            ("d P U", "R R"),
+            ("e P U", "R R"),
+        ],
+    ),
+    (
+        "Q in an exported component, by name, and a direct call out of the callback",
+        "function h() { S(b); }\nconst later = () => { S(c); h(); };\nexport function App() { setTimeout(() => { S(a); }); queueMicrotask(later); return <p />; }",
+        &[("b P U", "R R"), ("c P U", "R R"), ("a P U", "R R")],
+    ),
+    (
+        "Q nested: a microtask registered by an entered timer's callback",
+        "setTimeout(() => { queueMicrotask(() => { S(a); }); });\nqueueMicrotask(() => { Promise.resolve().then(() => { S(b); }); });",
+        &[("a P U", "R R"), ("b P U", "R R")],
+    ),
+    (
+        "Q a callback that throws before the node",
+        "setTimeout(() => { S(a); try { null.x; S(b); } catch {} });",
+        &[("a P U", "R R"), ("b U U", "- -")],
+    ),
+    (
+        "Q twin: cleared by name",
+        "const id = setTimeout(() => { S(a); });\nclearTimeout(id);",
+        &[("a U U", "- -")],
+    ),
+    (
+        "Q twin: a shadowed Promise",
+        "export function App() { const Promise = { resolve: () => ({ then() {} }) }; Promise.resolve().then(() => { S(a); }); return <p />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "Q a missed answer: a canceller's name in a string (F4 declines the module)",
+        "setTimeout(() => { S(a); });\nexport const name = \"clearTimeout\";",
+        &[("a U U", "R R")],
     ),
 ];
 

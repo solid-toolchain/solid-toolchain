@@ -465,7 +465,7 @@ impl CheckCx<'_, '_> {
     }
 
     /// [`CheckCx::executes`] for this rule's reports, with the `entries` it opts in to (ruling
-    /// E's exported functions, fact F1-Q's timers). Its own, not shared with other rules (nor
+    /// E's exported functions). Its own, not shared with other rules (nor
     /// with [`CheckCx::executes`], which opts in to none); `None` where the module's call graph
     /// is opaque.
     pub(crate) fn executes_with(&self, build: Build, entries: Entries) -> Option<Executes> {
@@ -486,6 +486,22 @@ impl CheckCx<'_, '_> {
         })
     }
 
+    /// Fact F1-Q's premise for `completion` (`Completion::vouch_event_loop`): the event loop
+    /// gets to a registered callback where the module's code ends (fact Starvation) and nothing
+    /// it shows may cancel a timer F4 leaves to the premise
+    /// (`solid_semantic::cancellers::reaches_canceller`). Asked only where the module holds a
+    /// registration; answered once.
+    pub(crate) fn vouch_event_loop(&self, completion: &Completion) {
+        completion.vouch_event_loop(&|| {
+            !self.starvation().may_starve()
+                && !solid_semantic::cancellers::reaches_canceller(
+                    &self.module.program,
+                    &self.facts.scoping,
+                    self.calls(),
+                )
+        });
+    }
+
     fn find_executes(
         &self,
         completion: &Completion,
@@ -503,19 +519,7 @@ impl CheckCx<'_, '_> {
                 .contains(node)
         };
         completion.vouch_renders(&|group| self.intrinsics().intact(group));
-        // Fact F1-Q: the event loop gets to a registered callback where the module's code ends
-        // (fact Starvation) and nothing it shows may cancel a timer F4 leaves to the premise.
-        // Asked only where the module holds a registration.
-        if entries.timers {
-            completion.vouch_event_loop(&|| {
-                !self.starvation().may_starve()
-                    && !solid_semantic::cancellers::reaches_canceller(
-                        &self.module.program,
-                        &self.facts.scoping,
-                        calls,
-                    )
-            });
-        }
+        self.vouch_event_loop(completion);
         Executes::find_with(calls, completion, oracle, ask, &component, entries, &|_| {
             false
         })

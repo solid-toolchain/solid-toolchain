@@ -128,8 +128,7 @@
 //!      `Loading` boundary whose fallback never reveals, or disposing of it before the flush;
 //!      another export of the module the importer renders first, whose queued code throws;
 //!
-//!    - fact F1-Q, in the client build only, where the reader opts in ([`Entries::timers`]):
-//!      a timer's or a microtask's callback ([`Entry::Timer`]), entered from the event loop.
+//!    - fact F1-Q, in the client build only: a timer's or a microtask's callback ([`Entry::Timer`]), entered from the event loop.
 //!      Its registration is one F1-T proves returns (`Completion::registrations`: the global
 //!      `setTimeout` or `setInterval` given the callback and at most a number literal delay
 //!      of at most 2^31 - 1 ms, then any arguments; `queueMicrotask(callback)`;
@@ -374,8 +373,7 @@ pub enum Entry {
     /// Fact F1-Q: a timer's or a microtask's callback, entered from the event loop once the
     /// module's code and the task registering it end: it runs with no owner and no listener,
     /// outside any setter's write scope or batch (they are synchronous), the context the
-    /// module's own code has. What it reaches is followed as from the module. Only where the
-    /// reader opts in ([`Entries::timers`]).
+    /// module's own code has. What it reaches is followed as from the module.
     Timer,
 }
 
@@ -391,10 +389,6 @@ pub struct Entries {
     /// callback the function registers, which the event loop runs. Never a signal's change
     /// (`Calls::changes`, fact F2: `Writes` asks the shared executes, which never opts in).
     pub exported_functions: bool,
-    /// Fact F1-Q: a timer's or a microtask's callback registered where F1 proves the
-    /// registration runs and returns (F1-T), in the client build, where the caller vouches
-    /// the event loop gets to it ([`Completion::vouch_event_loop`]) ([`Entry::Timer`]).
-    pub timers: bool,
 }
 
 impl Chains {
@@ -556,6 +550,73 @@ impl Chains {
             oracle,
             ask,
         );
+    }
+
+    /// Fact F1-Q (module documentation, point 1): enters, in the client build, the callbacks of
+    /// the registrations F1-T proves return ([`Completion::registrations`]) whose call runs
+    /// and returns where it is written, as [`Entry::Timer`] chains from the call, then follows
+    /// them as `accept` admits; again, until none is left, for a registration a callback holds.
+    /// Nothing outside the client build, nor where the caller did not vouch that the event loop
+    /// gets to a registered callback ([`Completion::vouch_event_loop`]).
+    pub fn enter_timers(
+        &mut self,
+        calls: &Calls,
+        completion: &Completion,
+        oracle: &Oracle<'_>,
+        ask: Ask,
+        accept: &dyn Fn(&Site) -> bool,
+    ) {
+        if ask.builds != Builds::Client || !completion.event_loop() {
+            return;
+        }
+        let mut left: Vec<&Registration> = completion
+            .registrations()
+            .iter()
+            .filter(|registration| registration.fires)
+            .collect();
+        loop {
+            let count = left.len();
+            left.retain(|registration| {
+                solid_kernel::work::tick();
+                let (callback, call) = (registration.callback, registration.call);
+                let holder = calls.enclosing(call.start);
+                if !self.reached(holder) {
+                    return true;
+                }
+                let info = calls.get(callback);
+                // The registration's own step returns (F1-T), with everything before it.
+                let returns = self
+                    .first_at(completion, holder, call)
+                    .is_none_or(|runs| !before(runs.span, call) && runs.span != call);
+                if !self.reached(callback)
+                    && info.kind == FunctionKind::Function
+                    && !info.deferred
+                    && !info.derived
+                    && !completion.lazy(callback)
+                    && returns
+                    && !completion.looped(calls, call.start)
+                    && !completion.reordered(call)
+                    && !completion.deferred(call)
+                    && !completion.erased(call)
+                    && (oracle.reach)(call) == Run::Runs
+                {
+                    self.enter_as(
+                        callback,
+                        Some((holder, call.start)),
+                        Entry::Timer,
+                        completion,
+                        oracle,
+                        ask,
+                    );
+                }
+                false
+            });
+            if left.len() == count {
+                break;
+            }
+            self.spread(calls, completion, oracle, ask, accept);
+        }
+        self.pending.clear();
     }
 
     /// The first step of a reached function's own code that may complete abruptly on its
@@ -816,9 +877,7 @@ impl Executes {
         if ask.builds == Builds::Client {
             Self::settled(&mut chains, calls, completion, oracle, ask);
             chains.spread(calls, completion, oracle, ask, &accept);
-            if entries.timers && completion.event_loop() {
-                Self::timers(&mut chains, calls, completion, oracle, ask, &accept);
-            }
+            chains.enter_timers(calls, completion, oracle, ask, &accept);
         }
         Executes {
             chains,
@@ -929,68 +988,6 @@ impl Executes {
                 ask,
             );
         }
-    }
-
-    /// Fact F1-Q (module documentation, point 1): enters, in the client build, the callbacks of
-    /// the registrations F1-T proves return ([`Completion::registrations`]) whose call runs
-    /// and returns where it is written, as [`Entry::Timer`] chains from the call, then follows
-    /// them as `accept` admits; again, until none is left, for a registration a callback holds.
-    fn timers(
-        chains: &mut Chains,
-        calls: &Calls,
-        completion: &Completion,
-        oracle: &Oracle<'_>,
-        ask: Ask,
-        accept: &dyn Fn(&Site) -> bool,
-    ) {
-        let mut left: Vec<&Registration> = completion
-            .registrations()
-            .iter()
-            .filter(|registration| registration.fires)
-            .collect();
-        loop {
-            let count = left.len();
-            left.retain(|registration| {
-                solid_kernel::work::tick();
-                let (callback, call) = (registration.callback, registration.call);
-                let holder = calls.enclosing(call.start);
-                if !chains.reached(holder) {
-                    return true;
-                }
-                let info = calls.get(callback);
-                // The registration's own step returns (F1-T), with everything before it.
-                let returns = chains
-                    .first_at(completion, holder, call)
-                    .is_none_or(|runs| !before(runs.span, call) && runs.span != call);
-                if !chains.reached(callback)
-                    && info.kind == FunctionKind::Function
-                    && !info.deferred
-                    && !info.derived
-                    && !completion.lazy(callback)
-                    && returns
-                    && !completion.looped(calls, call.start)
-                    && !completion.reordered(call)
-                    && !completion.deferred(call)
-                    && !completion.erased(call)
-                    && (oracle.reach)(call) == Run::Runs
-                {
-                    chains.enter_as(
-                        callback,
-                        Some((holder, call.start)),
-                        Entry::Timer,
-                        completion,
-                        oracle,
-                        ask,
-                    );
-                }
-                false
-            });
-            if left.len() == count {
-                break;
-            }
-            chains.spread(calls, completion, oracle, ask, accept);
-        }
-        chains.pending.clear();
     }
 
     /// The entry the chain that invoked `function` starts from ([`Chains::entry`]).
