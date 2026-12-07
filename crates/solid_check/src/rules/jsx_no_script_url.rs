@@ -439,8 +439,17 @@ fn check(
         &sink,
         // #230: only where the element lands in that build: no condition the build leaves
         // undecided between it and an entry ([`CheckCx::lands`]); ruling M's dead code among
-        // them.
-        |build| cx.lands(element.span, build),
+        // them. Nor in a template an insert of which certainly throws ([`CheckCx::unmounted`]).
+        |build| {
+            cx.lands(element.span, build)
+                && !cx.unmounted(
+                    element.span,
+                    match build {
+                        modes::Mode::Client => solid_semantic::host::Build::Client,
+                        modes::Mode::Server => solid_semantic::host::Build::Server,
+                    },
+                )
+        },
         unchecked,
         &|sink, mode| dynamic_script_url(cx, attribute, sink, mode),
         // A value whose own text leaves the scheme open in a mode is not judged there (#244).

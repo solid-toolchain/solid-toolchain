@@ -1014,6 +1014,83 @@ const Inner = () => <main><For each={[1]}>{() => <div><a href="javascript:void(0
         r#"const Inner = () => { const f = () => { void null; return <div><a href="javascript:void(0)">x</a></div>; }; try { return <main>{f()}</main>; } catch {} return <main />; };"#,
         Reported(1),
     ),
+    // An insert of the same template that always throws (D2's call, read at a native
+    // element's child): with no boundary above, the client's render effect throws out of the
+    // template's code (with one, it routes the throw there and the boundary shows its
+    // fallback), and the server's `ssr` call throws, so the template is in no output, before
+    // or after the insert, at any depth of the template.
+    probe(
+        r#"const boom = () => { throw new Error("b"); };
+const T = () => <main><a href="javascript:void(0)">x</a>{boom()}</main>;
+const Inner = () => { try { return T(); } catch { return <b>e</b>; } };"#,
+        Safe,
+    ),
+    probe(
+        r#"function boom(n) { throw new Error("b" + n); }
+const T = () => <main>{boom(1)}<div><p><a href="javascript:void(0)">x</a></p></div></main>;
+const Inner = () => { try { return T(); } catch { return <b>e</b>; } };"#,
+        Safe,
+    ),
+    probe(
+        r#"const boom = () => { throw new Error("b"); };
+const T = () => <main><div><a href="javascript:void(0)">x</a></div><p>{boom()}</p></main>;
+const Inner = () => { try { return T(); } catch { return <b>e</b>; } };"#,
+        Safe,
+    ),
+    probe(
+        r#"const fine = () => "y";
+const T = () => <main><a href="javascript:void(0)">x</a>{fine()}</main>;
+const Inner = () => { try { return T(); } catch { return <b>e</b>; } };"#,
+        Reported(1),
+    ),
+    // A ref takes the element before the insert runs: under a boundary (where the insert does
+    // not throw) its fallback may mount it. The rule declines a template with a ref; here it
+    // is silent as a component's children (#230).
+    probe(
+        r#"import { Errored } from "solid-js";
+let keep = null;
+const boom = () => { throw new Error("b"); };
+const T = () => <main><a ref={(el) => (keep = el)} href="javascript:void(0)">x</a>{boom()}</main>;
+const Inner = () => <Errored fallback={() => keep}><T /></Errored>;"#,
+        Missed,
+    ),
+    // The same under a boundary, with no ref: the fallback in place of the template.
+    probe(
+        r#"import { Errored } from "solid-js";
+const boom = () => { throw new Error("b"); };
+const T = () => <main><a href="javascript:void(0)">x</a>{boom()}</main>;
+const Inner = () => <Errored fallback={<b>e</b>}><T /></Errored>;"#,
+        Safe,
+    ),
+    // A component child that never returns, under the client's eager `createComponent`.
+    probe(
+        r#"const Inner = () => { const B = () => { throw new Error("b"); }; const T = () => <main><a href="javascript:void(0)">x</a><B /></main>; try { return T(); } catch { return <b>e</b>; } };"#,
+        Safe,
+    ),
+    // #261 S9: an own `forEach` replacing the built-in; #254: a guard over a constant string.
+    probe(
+        r#"const Inner = () => { let v = "none"; const xs = [0]; xs.forEach = () => {}; xs.forEach(() => { v = <a href="javascript:void(0)">x</a>; }); return <main>{v}</main>; };"#,
+        Safe,
+    ),
+    probe(
+        r#"const Inner = () => { let v = "none"; [].forEach(() => { v = <a href="javascript:void(0)">x</a>; }); return <main>{v}</main>; };"#,
+        Safe,
+    ),
+    probe(
+        r#"const U = "javascript:void(0)"; const Inner = () => U.startsWith("javascript:") ? <b>blocked</b> : <a href={U}>x</a>;"#,
+        Safe,
+    ),
+    // Under a boundary the client's insert does not throw: the template is returned, and code
+    // that mounts it itself holds the URL (the premise: only Solid's render mounts what an
+    // entry returns). Silent here as a component's children (#230).
+    probe(
+        r#"import { Errored } from "solid-js";
+const boom = () => { throw new Error("b"); };
+const T = () => <main><a href="javascript:void(0)">x</a>{boom()}</main>;
+const U = () => { const el = T(); queueMicrotask(() => document.body.append(el)); return el; };
+const Inner = () => <Errored fallback={<b>e</b>}><U /></Errored>;"#,
+        Missed,
+    ),
     // S3 and D0, a function never called.
     probe(
         r#"const Inner = () => { const never = () => <div><a href="javascript:void(0)">x</a></div>; return <main />; };"#,
