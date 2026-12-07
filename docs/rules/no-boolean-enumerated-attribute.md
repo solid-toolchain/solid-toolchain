@@ -41,7 +41,7 @@ There is no fix: the keyword is not an equivalent rewrite of what Solid prints.
 | Is it an HTML element? | `solid_plan::breaks_out`: a tag the HTML parser makes an HTML element of wherever it is written (the tree builder's breakout list: `div`, `span`, `li`, `p`, `img`, ...); not a universal renderer's (`universal_tag`, `RenderConfig::dom_tag`) | any other tag (`button`, `a`, `section`, an SVG or MathML element, a custom element, a component) |
 | Is the value the boolean? | `CheckCx::attribute_value`: `Value::Known(Const::Bool(..))`, or a bare attribute | a choice (`Value::OneOf`), a signal, a prop, a call, a fold through a built-in a program may replace (`Values::relies_on_builtins`: `String(true) === "true"`) |
 | Does the state differ? | `true` on a tag whose `auto` state is not draggable (not `img`, `embed`); `false` on `img` | the states agree |
-| Is the element built? | `Render::built_as_written(node, Dom)`: the tree as a fresh client builds it, before user code at mount (a `ref`, a spread or a custom element elsewhere may change it afterwards, as any later code may: #85 item 4) | dropped or replaced by the parser (`<select>`, `<option>`, an ancestor's `innerHTML`, `ref` or spread, `<template>`, `<noscript>`, HTML in foreign content, a client property that may replace children) |
+| Is the element built? | `Render::built_where_placed(node, Dom)`: the tree as a fresh client builds it, before user code at mount (a `ref`, a spread or a custom element elsewhere may change it afterwards, as any later code may: #85 item 4), read from the element's own template: in a component's JSX child or prop (imported or not, the component unread), a conditional's branch or a `<Show>`'s body, from that template's root down (the client clones it as written and the component inserts the clone through the DOM; whether the component renders it is the reach question, as for any root); not where this module inserts that template below an element that may not render it as built (a `<template>`, a `<noscript>`, a `<select>`, SVG or MathML content, a custom element, an ancestor's spread, `ref` or content writer: review of the recall round) | dropped or replaced by the parser within that template (`<select>`, `<option>`, an ancestor's `innerHTML`, `ref` or spread, `<template>`, `<noscript>`, HTML in foreign content, a client property that may replace children) |
 | Is this attribute what every web mode leaves? | per mode (DOM, hydratable DOM, SSR, hydratable SSR): `Render::emitted`, `Writers::of(Sink::Attribute("draggable"))` with this attribute the winner and no reason (a hydrating client's `ADOPTED` aside: it keeps the hydratable server's markup) | a spread, a ref on the element, another spelling (`Draggable`, `prop:draggable`), a custom element, a family the parser may rebuild (`MARKUP_ATTRIBUTE`, `MARKUP_FOREIGN`); raw server HTML elsewhere (`MARKUP_RAW`: a spread or a custom element anywhere, an `innerHTML`, a `<script>`) is no reason, as it may keep the parser from building the element but never builds it with another `draggable` |
 | What does it print? | `effective::print(Sink::Attribute, mode, value)`: `""` for `true`, absent for `false` | (always answered for a boolean) |
 | Does a build render it? | `CheckCx::reach` (`Run::possible`) | both builds `Never` or unknown (an unreferenced function, a dead branch) |
@@ -61,12 +61,29 @@ parser reconstructs around it), the element keeps the printed state; where a sib
 writes the attribute at mount, the server's markup holds the printed state and the clients the
 `ref`'s write (reported: the report is what Solid prints, not what later code does).
 
+## `autocorrect` (#85 item 1)
+
+The other attributes the plugin names, measured against HTML and Solid 2.0.4's runtime
+(`setAttribute`: `true` writes `""`, `false` removes the attribute, `aria-*` included; the server
+the same):
+
+| Attribute | `true` prints `""` | `false` removes it | Reported |
+| --- | --- | --- | --- |
+| `spellcheck`, `contenteditable`, `writingsuggestions` | the empty value default, True: right | Default/Inherit: the parent (any ancestor of a root is unknown) or the user agent | never |
+| `translate` | the empty value default, Yes: right | Inherit: the parent | never |
+| `autocorrect` | the empty value default, On: right | the used autocorrection state: an inheriting element (`button`, `fieldset`, `input`, `output`, `select`, `textarea`) takes its form owner's (an ancestor `form`, or `form="id"` anywhere), every other element is On | `false` on an element that inherits nothing |
+| `aria-*` (true/false states) | no empty value in WAI-ARIA 1.2; the role, a native state or an ancestor may decide | the role's default | never |
+
+`<div contenteditable autocorrect={false}>` is reported ("`false` on `autocorrect` renders no
+`autocorrect` attribute, which leaves autocorrection on; write `autocorrect="off"`"). Solid
+2.0.4's types accept `false` there (`"on" | "off" | undefined | false`): in a checked file the
+type layer's gate decides, as for `draggable`.
+
 ## Not reported (false negatives)
 
-- The other attributes the plugin names: `spellcheck`, `contenteditable`, `translate`,
-  `autocorrect`, `writingsuggestions` (removed is "inherit" or "default": an ancestor, the input
-  type decide) and `aria-*` (an empty value or none is the role's default, which the role, a
-  native state or an ancestor may make the same: sol-pr22 P2).
+- `spellcheck`, `contenteditable`, `translate`, `writingsuggestions`, `autocorrect` on an
+  inheriting element, and `aria-*` (above): an ancestor, a form owner, the role or a native state
+  decide (sol-pr22 P2).
 - `draggable` on a tag that is no breakout tag (`button`, `a`, `section`, `label`, ...), whose
   namespace depends on its parent (#19's namespace fact will decide it).
 - An element under an ancestor's `ref` or spread (a writer of the ancestor's content), or

@@ -27,8 +27,11 @@
 //!   (`Value::OneOf`) is not proof that the boolean is ever written, nor a fold that holds only
 //!   while the realm's built-ins are intact (`Values::relies_on_builtins`: `String(x)`,
 //!   `.join()`, ...), which a program may replace.
-//! - **The element is built**: it is in its root's tree as a fresh client builds it
-//!   (`Render::built_as_written`: not where the parser drops or replaces it, `<select>`,
+//! - **The element is built**: it is in its template's tree as a fresh client builds it
+//!   (`Render::built_where_placed`: a component's JSX child or prop, imported or not, a
+//!   conditional's branch, read from that template's root down, as the client clones it and
+//!   the component inserts the clone through the DOM; whether the component renders it is the
+//!   reach question, as for any root. Not where the parser drops or replaces it, `<select>`,
 //!   `<option>`, an ancestor's `innerHTML` or spread, `<template>`, `<noscript>`, a family with
 //!   an HTML element in foreign content, a client property that may replace children). Code a
 //!   `ref`, a spread or a custom element elsewhere in the module runs at mount is not asked
@@ -66,11 +69,21 @@
 //! No fix: the keyword is not what Solid prints for the boolean, so not an equivalent
 //! rewrite.
 //!
+//! # `autocorrect`
+//!
+//! `false` on `autocorrect` removes it, and an element that does not take it from a form owner
+//! (not `button`, `fieldset`, `input`, `output`, `select`, `textarea`: HTML's
+//! "autocapitalize-and-autocorrect inheriting" elements) is then On (HTML, "used autocorrection
+//! state"), the other state than `false` names; `true` prints `""`, its empty value default,
+//! On. The same facts decide the rest.
+//!
 //! # Not reported
 //!
-//! Every other attribute the plugin names (`spellcheck`, `contenteditable`, `translate`,
-//! `autocorrect`, `writingsuggestions`, `aria-*`): their state without a keyword depends on
-//! the ancestors, the input type or the role, which no fact here decides (sol-pr22 P2). An
+//! The other attributes the plugin names (`spellcheck`, `contenteditable`, `translate`,
+//! `writingsuggestions`, `aria-*`, and `autocorrect` on an inheriting element): `true` prints
+//! `""`, the true state's empty value default (for all but `aria-*`, which has none), and a
+//! removed one inherits from an ancestor or a form owner, or the role or a native state decides
+//! it, which no fact here does (sol-pr22 P2). An
 //! `<a>`/`<area>` (whether it has an `href`), an element in an SVG or MathML parent, a value
 //! the constants do not know.
 //!
@@ -151,17 +164,28 @@ impl Check for NoBooleanEnumeratedAttribute {
             let JSXAttributeName::Identifier(name) = &attribute.name else {
                 continue;
             };
-            if name.name == "draggable" {
-                check(cx, element, tag, attribute);
+            if let Some(attribute_name) = ENUMERATED.iter().find(|known| **known == name.name) {
+                check(cx, element, tag, attribute_name, attribute);
             }
         }
     }
 }
 
+/// The enumerated attributes checked (`AUTOCORRECT_INHERITING` for `autocorrect`).
+const ENUMERATED: [&str; 2] = ["draggable", "autocorrect"];
+
+/// The elements that take `autocorrect` from their form owner when they have none of their own
+/// (HTML, "autocapitalize-and-autocorrect inheriting" elements): the form owner may be any
+/// form of the document (`form="id"`), which no fact decides.
+const AUTOCORRECT_INHERITING: [&str; 6] = [
+    "button", "fieldset", "input", "output", "select", "textarea",
+];
+
 fn check(
     cx: &mut CheckCx<'_, '_>,
     element: &JSXElement<'_>,
     tag: &str,
+    name: &str,
     attribute: &JSXAttribute<'_>,
 ) {
     let value = match attribute.value.as_ref() {
@@ -181,11 +205,15 @@ fn check(
             _ => return,
         },
     };
-    // `true` on an element whose `auto` state is not draggable; `false` on an `<img>`.
-    let reported = if value {
-        !DRAGGABLE_BY_DEFAULT.contains(&tag)
-    } else {
-        tag == "img"
+    let reported = match (name, value) {
+        // `true` on an element whose `auto` state is not draggable; `false` on an `<img>`.
+        ("draggable", true) => !DRAGGABLE_BY_DEFAULT.contains(&tag),
+        ("draggable", false) => tag == "img",
+        // `""` is `autocorrect`'s empty value default, On, as `true` means. With no attribute,
+        // an element that does not inherit it from a form owner is On ("used autocorrection
+        // state", whose first step, Off for some `<input>` types, is an inheriting element's).
+        ("autocorrect", false) => !AUTOCORRECT_INHERITING.contains(&tag),
+        _ => false,
     };
     if !reported {
         return;
@@ -203,13 +231,19 @@ fn check(
     if reach.client.possible() != Some(true) && reach.server.possible() != Some(true) {
         return;
     }
-    if !kept_everywhere(cx, element, attribute, value) {
+    if !kept_everywhere(cx, element, name, attribute, value) {
         return;
     }
-    let message = if value {
-        "`true` on `draggable` renders `draggable=\"\"`, which is not a `draggable` keyword; write `draggable=\"true\"`."
-    } else {
-        "`false` on `draggable` renders no `draggable` attribute, so no `draggable` keyword; write `draggable=\"false\"`."
+    let message = match (name, value) {
+        ("draggable", true) => {
+            "`true` on `draggable` renders `draggable=\"\"`, which is not a `draggable` keyword; write `draggable=\"true\"`."
+        }
+        ("draggable", false) => {
+            "`false` on `draggable` renders no `draggable` attribute, so no `draggable` keyword; write `draggable=\"false\"`."
+        }
+        _ => {
+            "`false` on `autocorrect` renders no `autocorrect` attribute, which leaves autocorrection on; write `autocorrect=\"off\"`."
+        }
     };
     let diagnostic = cx.diagnostic(attribute.span, message.to_owned(), Vec::new());
     cx.report_where_accepted(&REJECTED, attribute.span, diagnostic);
@@ -221,6 +255,7 @@ fn check(
 fn kept_everywhere(
     cx: &CheckCx<'_, '_>,
     element: &JSXElement<'_>,
+    name: &str,
     attribute: &JSXAttribute<'_>,
     value: bool,
 ) -> bool {
@@ -233,10 +268,13 @@ fn kept_everywhere(
     // `<noscript>` (the render facts' tree membership as the fresh client builds it, before
     // user code at mount, which may change anything afterwards; the server's markup is the
     // same layout, parsed by the same rules).
-    if render.built_as_written(node, Mode::Dom) != Some(true) {
+    // In a component's JSX child or prop (imported or not), read from the template's own root:
+    // whether the component renders it is not asked, as for any root, and the report is of
+    // the attribute wherever the element renders.
+    if render.built_where_placed(node, Mode::Dom) != Some(true) {
         return false;
     }
-    let sink = Sink::Attribute("draggable".to_owned());
+    let sink = Sink::Attribute(name.to_owned());
     let expected = if value {
         Printed::Text("".into())
     } else {

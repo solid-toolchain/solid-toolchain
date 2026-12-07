@@ -112,6 +112,17 @@ impl<'c> Render<'c> {
         self.facts.built_as_written(self.plans, node, mode)
     }
 
+    /// [`Render::built_as_written`] within the element's own template, wherever the template
+    /// is placed (`RenderFacts::built_where_placed`: a component's JSX child or prop, a nested
+    /// root, read from its own root down); `None` when not known.
+    pub fn built_where_placed(
+        self,
+        node: oxc_syntax::node::NodeId,
+        mode: solid_plan::effective::Mode,
+    ) -> Option<bool> {
+        self.facts.built_where_placed(self.plans, node, mode)
+    }
+
     /// The backend's verdicts on the native element at `node` in `mode`.
     pub fn verdicts(
         self,

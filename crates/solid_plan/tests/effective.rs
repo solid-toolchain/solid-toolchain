@@ -2898,3 +2898,61 @@ fn built_as_written_lifts_only_code_at_mount() {
         assert_eq!(rendered, built, "{mode:?}");
     }
 }
+
+/// Recall round: `built_where_placed` is `built_as_written` read from the element's own
+/// template, wherever it is placed: a component's JSX child or prop (imported or not), a nested
+/// root (a conditional's branch). What the template's own tree decides still decides it, and
+/// the client alone answers.
+#[test]
+fn built_where_placed_reads_a_component_s_children_from_their_own_root() {
+    let answers = |source: &str| {
+        let planned = plan_of(source);
+        let b = nodes(&planned.plans, "b")[0];
+        let facts = facts_for(&planned);
+        WEB.map(|mode| {
+            (
+                facts.built_as_written(&planned.plans, b, mode),
+                facts.built_where_placed(&planned.plans, b, mode),
+            )
+        })
+    };
+    let fresh = |built: Option<bool>, placed: Option<bool>| {
+        WEB.map(|mode| {
+            if mode == Mode::Dom {
+                (built, placed)
+            } else {
+                (None, None)
+            }
+        })
+    };
+    for source in [
+        r#"const v = <Card><b /></Card>;"#,
+        r#"const v = <Card header={<b />} />;"#,
+        r#"const v = <Card><div><b /></div></Card>;"#,
+        r#"const v = <div><Card><b /></Card></div>;"#,
+        r#"const v = <div>{c() && <b />}</div>;"#,
+    ] {
+        assert_eq!(answers(source), fresh(None, Some(true)), "{source}");
+    }
+    // A top-level root: the two agree.
+    assert_eq!(
+        answers(r#"const v = <div><b /></div>;"#),
+        fresh(Some(true), Some(true))
+    );
+    // Still unanswered within the template: the parser's drops, an ancestor's content writer,
+    // a spread, HTML in foreign content.
+    for source in [
+        r#"const v = <Card><select><option><b /></option></select></Card>;"#,
+        r#"const v = <Card><template><b /></template></Card>;"#,
+        r#"const v = <Card><p innerHTML={h}><b /></p></Card>;"#,
+        r#"const v = <Card><div {...p}><b /></div></Card>;"#,
+        r#"const v = <Card><div ref={r}><b /></div></Card>;"#,
+        r#"const v = <Card><svg><div><b /></div></svg></Card>;"#,
+    ] {
+        let placed = answers(source).map(|(_, placed)| placed);
+        assert!(
+            placed.iter().all(|placed| *placed != Some(true)),
+            "{source}: {placed:?}"
+        );
+    }
+}
