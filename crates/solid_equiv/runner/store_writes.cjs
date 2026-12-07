@@ -56,6 +56,8 @@ for (const call of window.__calls || []) {
 }
 step("flush", () => flush());
 window.__click = () => {
+  // A window the probe closed (\`close()\`) has no document left to click.
+  if (!document) return;
   for (const element of document.querySelectorAll("[data-probe]")) step("click", () => element.click());
   step("flush", () => flush());
 };

@@ -14,6 +14,9 @@
 //! - a computed key of an object or a pattern (`const { [k]: w } = document`,
 //!   `{ [Symbol.iterator]() {} }`);
 //! - `Reflect`, unshadowed (`Reflect.get(document, k)`);
+//! - the global `close`, unshadowed, read at all (`close()`: a worker's discards every task it
+//!   queued, a window's closes it, and jsdom's stops its timers; `self.close` and
+//!   `window.close` are F4's, which reads the global object as opaque);
 //! - a member named like an enumerator: `values`, `entries`, `getOwnPropertyDescriptor(s)`
 //!   (`Object.values(document)[0]` is `location`, whose `assign` may navigate to a
 //!   `javascript:` URL; a descriptor's getter the global object).
@@ -86,7 +89,7 @@ impl Scan<'_> {
 
 impl<'a> Visit<'a> for Scan<'_> {
     fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
-        if identifier.name == "Reflect"
+        if (identifier.name == "Reflect" || identifier.name == "close")
             && identifier.reference_id.get().is_some_and(|reference| {
                 self.scoping.get_reference(reference).symbol_id().is_none()
             })

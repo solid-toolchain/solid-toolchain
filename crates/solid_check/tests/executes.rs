@@ -1334,6 +1334,16 @@ const CASES: &[(&str, &str, &[&str])] = &[
         &["a U U"],
     ),
     (
+        "F1-Q twin: the global `close` (a worker's discards its tasks, jsdom's stops its timers)",
+        "setTimeout(() => { void \"@a\"; });\nclose();\nexport function B() { queueMicrotask(() => { void \"@b\"; }); return <p />; }",
+        &["a U U", "b U U"],
+    ),
+    (
+        "F1-Q control: a `close` of the module's own, a member `close`",
+        "setTimeout(() => { void \"@a\"; });\nfunction close() {}\nclose();\nexport function shut(d) { d.close(); }",
+        &["a P U"],
+    ),
+    (
         "F1-Q control: a spelled computed read",
         "setTimeout(() => { void \"@a\"; });\nconst o = { k: 1 };\no[\"k\"];",
         &["a P U"],

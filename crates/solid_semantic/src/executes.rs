@@ -201,7 +201,8 @@
 //!      and nothing the module shows may cancel it where F4 leaves the value to the premise
 //!      (`crate::cancellers::reaches_canceller`: a computed member read whose key it does not
 //!      spell, on anything but a store's proxy; a computed key of an object or a pattern;
-//!      `Reflect`; the enumerators `values`, `entries`, `getOwnPropertyDescriptor(s)`).
+//!      `Reflect`; the global `close`; the enumerators `values`, `entries`,
+//!      `getOwnPropertyDescriptor(s)`).
 //!      The callback then runs at least once (a `setInterval`'s too), after the module's code
 //!      and the registering task end, with no owner and no listener, outside any setter's
 //!      write scope or batch: the context the module's own code has, so it is judged as the
