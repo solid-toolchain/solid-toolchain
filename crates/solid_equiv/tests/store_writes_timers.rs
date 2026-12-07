@@ -555,6 +555,31 @@ const PROBES: &[(&str, &str)] = &[
         "274 twin set forEach, deleting",
         "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst s = new Set([0]);\ns.forEach((v) => { s.delete(v); });\nexport const App = () => <p />;\nexport const result = () => state.count;",
     ),
+    // F1-T: a registration returns in the client build, so the code after it runs (L1).
+    (
+        "T L1 second timer, exported component",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nexport function App() { setTimeout(() => {}); setTimeout(() => { state.count = 1; }); return <p />; }\nexport const result = () => state.count;",
+    ),
+    (
+        "T L1 after setInterval",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nexport function App() { setInterval(() => {}, 1000); setTimeout(() => { state.count = 1; }); return <p />; }\nexport const result = () => state.count;",
+    ),
+    (
+        "T L1 after queueMicrotask",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nqueueMicrotask(() => {});\nsetTimeout(() => { state.count = 1; });\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "T L1 after Promise.resolve().then",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nPromise.resolve().then(() => {});\nsetTimeout(() => { state.count = 1; });\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "T twin object delay before",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nconst o = { valueOf() { throw new Error(\"o\"); } };\ntry { setTimeout(() => {}, o); setTimeout(() => { state.count = 1; }); } catch {}\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "T twin microtask given no function before",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nvar v;\ntry { queueMicrotask(v); setTimeout(() => { state.count = 1; }); } catch {}\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
 ];
 
 /// The probes the rule must report (live controls: the whitelisted registrations).
@@ -598,6 +623,15 @@ const REPORTED: &[&str] = &[
     "274 twin escaped array element, finite",
     "274 twin escaped self-application, finite",
     "274 twin set forEach, deleting",
+    // F1-T: the first registration returns.
+    "SR second registration",
+    // F1-T: `App2()` at module level returns (its registration does), so the module loads
+    // and the exported `App2` is an entry.
+    "SR component by-name control",
+    "T L1 second timer, exported component",
+    "T L1 after setInterval",
+    "T L1 after queueMicrotask",
+    "T L1 after Promise.resolve().then",
 ];
 
 /// The #274 probes the rule must leave silent whose write never ran (the timer cancelled first),
