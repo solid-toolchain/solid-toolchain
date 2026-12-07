@@ -1265,6 +1265,11 @@ const CASES: &[(&str, &str, &[&str])] = &[
         &["a U U", "b U U"],
     ),
     (
+        "F1-Q twin: the global `close` declared ambient (TypeScript erases the declaration)",
+        "declare function close(): void;\nsetTimeout(() => { void \"@a\"; });\nexport function bye() { close(); }",
+        &["a U U"],
+    ),
+    (
         "F1-Q control: a `close` of the module's own, a member `close`",
         "setTimeout(() => { void \"@a\"; });\nfunction close() {}\nclose();\nexport function shut(d) { d.close(); }",
         &["a P U"],
