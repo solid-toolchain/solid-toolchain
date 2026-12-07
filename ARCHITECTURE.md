@@ -870,7 +870,10 @@ every one tested reported and not reported, every fix applied and re-checked):
   other spelling or refused form, not a custom element; no class token written apart; its one
   write is this value, not under a static marker, `WriteValue::Dynamic { marked }`, and bound
   in an effect, `WritePath::Unknown { effect }` under the host's `RenderConfig::effect_wrapper`;
-  not a compile for the server), the evaluation fact (FACTS2 E, `CheckCx::reruns`:
+  not a compile for the server), the template's other parts (fact M6, piece P1, #277:
+  `CheckCx::template`, `Oracle::template`: each eager part, insert and attribute of the
+  element's template proven to complete with a value the renderer takes without running code,
+  under an attested DOM output), the evaluation fact (FACTS2 E, `CheckCx::reruns`:
   `Reruns::Yes`, a proven signal, memo or store read of a source `Calls::changes` shows can
   change; `untrack`, closed data, props, unproven calls, a memo over constants and a signal
   nothing writes are not, nor a class every leaf of which is invariant or a read of a plain

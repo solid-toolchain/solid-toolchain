@@ -450,6 +450,46 @@ fn a_switch_discriminant_is_reported_once() {
     assert!(diagnostics[0].suggestions.is_empty(), "{diagnostics:?}");
 }
 
+/// Fact M6 (P1, #277): an `@if` inside a class's template lowers to `<Show>`, a component
+/// with no source span of its own, which the template's parts do not prove: silent, where the
+/// same template with a literal child reports.
+#[test]
+fn a_tsrx_if_in_a_class_template_is_not_proven() {
+    let checks = attested();
+    let checks = Checks {
+        render: solid_semantic::host::RenderConfig {
+            generate: solid_semantic::host::Known::Known(solid_semantic::host::OutputMode::Dom),
+            effect_wrapper: solid_semantic::host::Known::Known(true),
+            ..checks.render.clone()
+        },
+        ..checks
+    };
+    let module = |child: &str| {
+        format!(
+            "import {{ createSignal }} from 'solid-js';
+const [on, setOn] = createSignal(false);
+export const flip = () => setOn(true);
+
+export function El() @{{
+  <div class={{`btn ${{on() ? 'on' : ''}}`}}>
+    {child}
+  </div>
+}}
+"
+        )
+    };
+    let class = |child: &str| {
+        let mut project = Project::with_checks(RelativeResolver::default(), checks.clone());
+        project.update_many([("/src/El.tsrx", module(child).as_str())]);
+        reported(&project, "/src/El.tsrx")
+            .into_iter()
+            .filter(|(rule, _)| rule == "solid/prefer-structured-class")
+            .count()
+    };
+    assert_eq!(class("<b>{'x'}</b>"), 1);
+    assert_eq!(class("@if (on()) {\n      <b>{'x'}</b>\n    }"), 0);
+}
+
 #[test]
 fn a_tsrx_file_that_does_not_lower_is_its_error() {
     let p = checked(&[("/src/bad.tsrx", "export function V() @{\n  @if (x) {\n")]);
