@@ -2177,7 +2177,14 @@ impl<'a> Template<'_, '_, 'a> {
                 Some(_) => self.calm = false,
             }
         }
+        // A void element's children are dropped unevaluated in every build (#282): none is a
+        // read.
+        let void = matches!(&opening.name, JSXElementName::Identifier(tag)
+            if solid_html::is_void_element(tag.name.as_str()));
+        let sure = self.sure;
+        self.sure = sure && !void;
         self.children(&element.children);
+        self.sure = sure;
     }
 
     fn children(&mut self, children: &[JSXChild<'a>]) {
