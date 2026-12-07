@@ -526,6 +526,31 @@ const CASES: &[(&str, &str, &[&str])] = &[
         &["a U U"],
     ),
     (
+        "P1 useContext of a closed context with a default: past it in an exported component, a local component, a compute function, a helper",
+        "import { createContext, useContext } from 'solid-js';\nconst C = createContext(0);\nfunction use() { useContext(C); void \"@c\"; }\nfunction Row() { useContext(C); void \"@a\"; return null; }\nexport function App() { createMemo(() => { useContext(C); void \"@b\"; }); return <div><Row /><C value={1} /></div>; }\nexport function Other() { use(); return <p />; }",
+        &["c P P", "a P P", "b P P"],
+    ),
+    (
+        "P1 twin: no default, undefined, void 0",
+        "import { createContext, useContext } from 'solid-js';\nconst C = createContext();\nconst D = createContext(undefined);\nconst E = createContext(void 0);\nexport function App() { useContext(C); void \"@a\"; return <p />; }\nexport function B() { useContext(D); void \"@b\"; return <p />; }\nexport function E2() { useContext(E); void \"@c\"; return <p />; }",
+        &["a U U", "b U U", "c U U"],
+    ),
+    (
+        "P1 twin: at the top level, a component rendered there, an exported function (E), an effect's apply half",
+        "import { createContext, useContext } from 'solid-js';\nconst C = createContext(0);\nfunction Row() { useContext(C); void \"@b\"; return null; }\nconst v = <Row />;\nexport function useIt() { useContext(C); void \"@c\"; }\nexport function App() { createEffect(() => 1, () => { useContext(C); void \"@d\"; }); return <p />; }\nuseContext(C); void \"@a\";",
+        &["b U U", "c U U", "d U U", "a U U"],
+    ),
+    (
+        "P1 twin: a context imported, exported, written, handed on, a let",
+        "import { createContext, useContext } from 'solid-js';\nimport { Imported, unset } from './stub';\nexport const X = createContext(0);\nconst W = createContext(0);\ntry { (W as any).defaultValue = undefined; } catch (e) {}\nconst H = createContext(0);\nunset(H);\nlet L = createContext(0);\nexport function App() { useContext(Imported); void \"@a\"; return <p />; }\nexport function B() { useContext(X); void \"@b\"; return <p />; }\nexport function C2() { useContext(W); void \"@c\"; return <p />; }\nexport function D() { useContext(H); void \"@d\"; return <p />; }\nexport function E() { useContext(L); void \"@e\"; return <p />; }",
+        &["a U U", "b U U", "c U U", "d U U", "e U U"],
+    ),
+    (
+        "P1 twin: TypeScript's import-equals reads the context unresolved",
+        "import { createContext, useContext } from 'solid-js';\nconst C = createContext(0);\nimport D = C;\nexport { D };\nexport function App() { useContext(C); void \"@a\"; return <p />; }",
+        &["a U U"],
+    ),
+    (
         "L a context at the top level (M14 P0): the module is loaded",
         "import { createContext } from 'solid-js';\nconst Ctx = createContext({ mode: 'a' }, { name: 'mode' });\nexport function C() { void \"@a\"; return <p />; }",
         &["a P P"],

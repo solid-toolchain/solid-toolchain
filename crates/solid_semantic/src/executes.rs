@@ -486,10 +486,13 @@ impl Chains {
             contextual: true,
             ..*oracle
         };
-        let oracle = if matches!(entry, Entry::ExportedFunction | Entry::Settled) {
-            &contextual
-        } else {
-            oracle
+        // Every kind decides here (no wildcard): only the module and an exported component
+        // run in the plain mode, so `Completion::owned`, which takes a chain reaching the
+        // module past its end as an importer's render, is asked only on an exported
+        // component's (M14 P1); the others are contextual, where no primitive completes.
+        let oracle = match entry {
+            Entry::Module | Entry::ExportedComponent => oracle,
+            Entry::ExportedFunction | Entry::Settled => &contextual,
         };
         let (first, eager) = {
             let chain = |function: FnId| self.via[function.index()];
