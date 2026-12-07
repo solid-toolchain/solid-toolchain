@@ -663,6 +663,17 @@ const a = <div><br/><hr class={c()}/><input type="text" value={v()}/><meta chars
 const a = <input>{value()}</input>;
 const b = <br>text</br>;
 `,
+  // #282: nested, the children are dropped in DOM too (the SSR build always dropped them).
+  "nested void elements discard children": `
+const a = <div><input>x</input><span>{a()}</span></div>;
+const b = <div><br>{a()}</br>{b()}</div>;
+const c = <div><img><b>{a()}</b></img></div>;
+const d = <div><br>{open() ? "a" : "b"}</br></div>;
+const e = <img><b/></img>;
+const f = <div><hr>text</hr><wbr><i /></wbr>tail</div>;
+const g = <br>{c() && <i>{x()}</i>}</br>;
+const h = <div><input>{c() ? <b /> : <i />}</input>{y()}</div>;
+`,
 
   // Round 4: generated-uid collisions with user code, whitespace idioms,
   // child-property/children conflicts, duplicate attributes, stateful DOM

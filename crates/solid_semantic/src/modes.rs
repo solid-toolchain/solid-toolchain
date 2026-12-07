@@ -804,6 +804,7 @@ impl Modes {
             pending: Vec::new(),
             optional: None,
             components: Vec::new(),
+            voids: Vec::new(),
             control: control.map(|control| control.component),
             jsx: control.map(|control| control.jsx),
             marker_attested: control.is_some_and(|control| control.marker_attested),
@@ -1724,6 +1725,8 @@ struct Walk<'s> {
     optional: Option<Reach>,
     /// The reach and the recorded answer around each component element the walk is in.
     components: Vec<(Reach, Reach)>,
+    /// For each JSX element entered, its tag's span when it is a void element's (#282).
+    voids: Vec<Option<Span>>,
     /// Which of Solid's components a JSX element renders, proven ([`Modes::find_with_control`]);
     /// `None`: literal control flow is not read.
     control: Option<&'s dyn Fn(NodeId) -> Option<SolidComponent>>,
@@ -2453,6 +2456,18 @@ impl<'a> Visit<'a> for Walk<'_> {
                 _ => {}
             }
         }
+        match kind {
+            AstKind::JSXElement(element) => {
+                self.voids.push(match &element.opening_element.name {
+                    JSXElementName::Identifier(tag) if solid_html::is_void_element(&tag.name) => {
+                        Some(tag.span)
+                    }
+                    _ => None,
+                });
+            }
+            AstKind::JSXFragment(_) => self.voids.push(None),
+            _ => {}
+        }
         // A component's props and children run when the component reads them.
         if let AstKind::JSXElement(element) = kind
             && is_component_tag(&element.opening_element.name)
@@ -2494,6 +2509,9 @@ impl<'a> Visit<'a> for Walk<'_> {
         {
             self.parts.pop();
         }
+        if matches!(kind, AstKind::JSXElement(_) | AstKind::JSXFragment(_)) {
+            self.voids.pop();
+        }
         if let AstKind::JSXElement(element) = kind
             && is_component_tag(&element.opening_element.name)
             && let Some((reach, scope)) = self.components.pop()
@@ -2509,6 +2527,26 @@ impl<'a> Visit<'a> for Walk<'_> {
     /// a function literal the transform passes as it is: created, never called), `Match`
     /// elements held, the function literals a `<For each={[]}>` never calls.
     fn visit_jsx_children(&mut self, children: &oxc_allocator::Vec<'a, JSXChild<'a>>) {
+        // A void element's children (`<br>{x}</br>`): the DOM and SSR transforms drop them
+        // unevaluated (#282), the universal one keeps them, and these facts do not know the
+        // output: whether they run is the build's, never a `Runs`.
+        if let Some(Some(tag)) = self.voids.last().copied()
+            && let (Some(first), Some(last)) = (children.first(), children.last())
+        {
+            let reach = self.reach;
+            let unknown = Run::Unknown(Why::Environment(tag));
+            let built = |run: Run| if run == Run::Never { run } else { unknown };
+            let dropped = Reach {
+                client: built(reach.client),
+                server: built(reach.server),
+            };
+            let span = Span::new(first.span().start, last.span().end);
+            self.voids.push(None);
+            self.with_reach(span, dropped, |walk| walk.visit_jsx_children(children));
+            self.voids.pop();
+            self.reach = reach;
+            return;
+        }
         let control = self.parts.last().copied().unwrap_or_default();
         if control.children
             && self.children_deferred(children)

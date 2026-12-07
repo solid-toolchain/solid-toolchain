@@ -1047,3 +1047,33 @@ export function f(document: unknown) { if (typeof document === "undefined") m("l
         "DD"
     );
 }
+
+/// #282: the DOM and SSR transforms drop a void element's children unevaluated, the universal
+/// one keeps them: never `Runs`, whatever the build (a `Never` around them stays). Its
+/// attributes, its siblings and a fragment in its attribute are unaffected.
+#[test]
+fn a_void_elements_children_are_the_builds() {
+    check(
+        &format!(
+            "{WEB}const a = <br>{{m(\"a\")}}</br>;
+            const b = <div><input title={{m(\"b\")}}>{{m(\"c\")}}<b>{{m(\"d\")}}</b></input>{{m(\"e\")}}</div>;
+            const c = <img alt={{<>{{m(\"f\")}}</>}}><>{{m(\"g\")}}</></img>;
+            const d = <hr>{{isServer ? m(\"h\") : null}}{{false && m(\"i\")}}</hr>;
+            const e = <wbr>text</wbr>;
+            const g = <Br>{{m(\"j\")}}</Br>;"
+        ),
+        &[
+            ("a", "EE"),
+            ("b", "RR"),
+            ("c", "EE"),
+            ("d", "EE"),
+            ("e", "RR"),
+            ("f", "RR"),
+            ("g", "EE"),
+            ("h", "NE"),
+            ("i", "NN"),
+            // A component's children (the module reads `isServer`: entangled).
+            ("j", "YY"),
+        ],
+    );
+}

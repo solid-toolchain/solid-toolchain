@@ -2780,7 +2780,7 @@ jsx/dom	crates/solid_diff/probes/dom-show-nested.tsx	87cf14d51ded232b - - - - -
 jsx/dom	crates/solid_diff/probes/dom-small-forms.tsx	2f7f82b13bc436a1 - - - - -
 jsx/dom	crates/solid_diff/probes/dom-static-attributes.tsx	1bbe22f2eae1525d - - - - -
 jsx/dom	crates/solid_diff/probes/dom-static-child-marker-reused.tsx	92257eadf8f00ddf - - - - -
-jsx/dom	crates/solid_diff/probes/dom-static-closing.tsx	fff483415d49b760 - - - - -
+jsx/dom	crates/solid_diff/probes/dom-static-closing.tsx	e92d316bdf782814 - - - - -
 jsx/dom	crates/solid_diff/probes/dom-static-dedup.tsx	7a50c1462e0bdcb8 - - - - -
 jsx/dom	crates/solid_diff/probes/dom-static-fallback-namespace.tsx	0f7ac8a0fd2f63a3 - - - - -
 jsx/dom	crates/solid_diff/probes/dom-static-fallback-split.tsx	a06784dcb197d442 - - - - -
@@ -4120,7 +4120,7 @@ jsx/dom-hydratable	crates/solid_diff/probes/dom-show-nested.tsx	878da76253654c62
 jsx/dom-hydratable	crates/solid_diff/probes/dom-small-forms.tsx	39dfcf4a02cdfdaa - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/dom-static-attributes.tsx	ea0984f56710ccf3 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/dom-static-child-marker-reused.tsx	5c4a52022a23ed0d - - - - -
-jsx/dom-hydratable	crates/solid_diff/probes/dom-static-closing.tsx	3bb741238408ad22 - - - - -
+jsx/dom-hydratable	crates/solid_diff/probes/dom-static-closing.tsx	9396df64c0bc6e36 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/dom-static-dedup.tsx	471b1494d5ec2510 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/dom-static-fallback-namespace.tsx	fa7f2e00cad7ac57 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/dom-static-fallback-split.tsx	61bff3bc314b0ee2 - - - - -
@@ -5460,7 +5460,7 @@ jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-show-nested.tsx	af38e940c476
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-small-forms.tsx	07f2ec1ad92c9256 - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-static-attributes.tsx	ea0984f56710ccf3 - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-static-child-marker-reused.tsx	8672a971ecf567c7 - - - - -
-jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-static-closing.tsx	3bb741238408ad22 - - - - -
+jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-static-closing.tsx	9396df64c0bc6e36 - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-static-dedup.tsx	471b1494d5ec2510 - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-static-fallback-namespace.tsx	fa7f2e00cad7ac57 - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-static-fallback-split.tsx	61bff3bc314b0ee2 - - - - -
@@ -6800,7 +6800,7 @@ jsx/dom/built-ins	crates/solid_diff/probes/dom-show-nested.tsx	87cf14d51ded232b 
 jsx/dom/built-ins	crates/solid_diff/probes/dom-small-forms.tsx	2f7f82b13bc436a1 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/dom-static-attributes.tsx	1bbe22f2eae1525d - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/dom-static-child-marker-reused.tsx	92257eadf8f00ddf - - - - -
-jsx/dom/built-ins	crates/solid_diff/probes/dom-static-closing.tsx	fff483415d49b760 - - - - -
+jsx/dom/built-ins	crates/solid_diff/probes/dom-static-closing.tsx	e92d316bdf782814 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/dom-static-dedup.tsx	7a50c1462e0bdcb8 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/dom-static-fallback-namespace.tsx	0f7ac8a0fd2f63a3 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/dom-static-fallback-split.tsx	a06784dcb197d442 - - - - -
@@ -8140,7 +8140,7 @@ jsx/dom/delegated-events	crates/solid_diff/probes/dom-show-nested.tsx	87cf14d51d
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-small-forms.tsx	2f7f82b13bc436a1 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-static-attributes.tsx	1bbe22f2eae1525d - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-static-child-marker-reused.tsx	92257eadf8f00ddf - - - - -
-jsx/dom/delegated-events	crates/solid_diff/probes/dom-static-closing.tsx	fff483415d49b760 - - - - -
+jsx/dom/delegated-events	crates/solid_diff/probes/dom-static-closing.tsx	e92d316bdf782814 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-static-dedup.tsx	7a50c1462e0bdcb8 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-static-fallback-namespace.tsx	0f7ac8a0fd2f63a3 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-static-fallback-split.tsx	a06784dcb197d442 - - - - -
@@ -9480,7 +9480,7 @@ jsx/dom/dev	crates/solid_diff/probes/dom-show-nested.tsx	5576a0a097c6337c - - - 
 jsx/dom/dev	crates/solid_diff/probes/dom-small-forms.tsx	6b982a48c1873de9 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/dom-static-attributes.tsx	1bbe22f2eae1525d - - - - -
 jsx/dom/dev	crates/solid_diff/probes/dom-static-child-marker-reused.tsx	dade74c5fe774ea2 - - - - -
-jsx/dom/dev	crates/solid_diff/probes/dom-static-closing.tsx	fff483415d49b760 - - - - -
+jsx/dom/dev	crates/solid_diff/probes/dom-static-closing.tsx	e92d316bdf782814 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/dom-static-dedup.tsx	7a50c1462e0bdcb8 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/dom-static-fallback-namespace.tsx	0f7ac8a0fd2f63a3 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/dom-static-fallback-split.tsx	a06784dcb197d442 - - - - -
@@ -10820,7 +10820,7 @@ jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-show-nested.tsx	87cf14
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-small-forms.tsx	2f7f82b13bc436a1 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-static-attributes.tsx	1bbe22f2eae1525d - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-static-child-marker-reused.tsx	b6c4fd93eca38355 - - - - -
-jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-static-closing.tsx	fff483415d49b760 - - - - -
+jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-static-closing.tsx	e92d316bdf782814 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-static-dedup.tsx	7a50c1462e0bdcb8 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-static-fallback-namespace.tsx	0f7ac8a0fd2f63a3 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-static-fallback-split.tsx	a06784dcb197d442 - - - - -
@@ -12160,7 +12160,7 @@ jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-show-nested.tsx	87cf14d5
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-small-forms.tsx	2f7f82b13bc436a1 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-static-attributes.tsx	1bbe22f2eae1525d - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-static-child-marker-reused.tsx	362976068ece00fc - - - - -
-jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-static-closing.tsx	fff483415d49b760 - - - - -
+jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-static-closing.tsx	e92d316bdf782814 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-static-dedup.tsx	7a50c1462e0bdcb8 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-static-fallback-namespace.tsx	0f7ac8a0fd2f63a3 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-static-fallback-split.tsx	a06784dcb197d442 - - - - -
@@ -13500,7 +13500,7 @@ jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-show-nested.tsx	87cf14d51de
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-small-forms.tsx	2f7f82b13bc436a1 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-static-attributes.tsx	1bbe22f2eae1525d - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-static-child-marker-reused.tsx	92257eadf8f00ddf - - - - -
-jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-static-closing.tsx	fff483415d49b760 - - - - -
+jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-static-closing.tsx	e92d316bdf782814 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-static-dedup.tsx	7a50c1462e0bdcb8 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-static-fallback-namespace.tsx	0f7ac8a0fd2f63a3 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-static-fallback-split.tsx	a06784dcb197d442 - - - - -
@@ -14840,7 +14840,7 @@ jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-show-nested.tsx	deaa1
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-small-forms.tsx	dcde6f836c49c37a - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-static-attributes.tsx	c19ff6cbed434115 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-static-child-marker-reused.tsx	ee83af9ff7d60789 - - - - -
-jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-static-closing.tsx	92873bbce513f99f - - - - -
+jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-static-closing.tsx	ed5337df0038f059 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-static-dedup.tsx	ed0d544da1a485f0 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-static-fallback-namespace.tsx	06fa64dbb20656d0 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-static-fallback-split.tsx	02f5f33cb5268d47 - - - - -
@@ -16180,7 +16180,7 @@ jsx/dom/lower-show-off	crates/solid_diff/probes/dom-show-nested.tsx	4247fbfdc562
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-small-forms.tsx	2f7f82b13bc436a1 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-static-attributes.tsx	1bbe22f2eae1525d - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-static-child-marker-reused.tsx	92257eadf8f00ddf - - - - -
-jsx/dom/lower-show-off	crates/solid_diff/probes/dom-static-closing.tsx	fff483415d49b760 - - - - -
+jsx/dom/lower-show-off	crates/solid_diff/probes/dom-static-closing.tsx	e92d316bdf782814 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-static-dedup.tsx	7a50c1462e0bdcb8 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-static-fallback-namespace.tsx	0f7ac8a0fd2f63a3 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-static-fallback-split.tsx	a06784dcb197d442 - - - - -
@@ -17520,7 +17520,7 @@ jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-show-nested.tsx	a5187557
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-small-forms.tsx	b88d3a4890e208d3 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-static-attributes.tsx	1bbe22f2eae1525d - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-static-child-marker-reused.tsx	92257eadf8f00ddf - - - - -
-jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-static-closing.tsx	fff483415d49b760 - - - - -
+jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-static-closing.tsx	e92d316bdf782814 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-static-dedup.tsx	7a50c1462e0bdcb8 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-static-fallback-namespace.tsx	0f7ac8a0fd2f63a3 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-static-fallback-split.tsx	a06784dcb197d442 - - - - -
@@ -18860,7 +18860,7 @@ jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-show-nested.tsx	c486f538f7
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-small-forms.tsx	2b1b967fe211060f - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-static-attributes.tsx	1bbe22f2eae1525d - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-static-child-marker-reused.tsx	92257eadf8f00ddf - - - - -
-jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-static-closing.tsx	fff483415d49b760 - - - - -
+jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-static-closing.tsx	e92d316bdf782814 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-static-dedup.tsx	7a50c1462e0bdcb8 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-static-fallback-namespace.tsx	0f7ac8a0fd2f63a3 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-static-fallback-split.tsx	a06784dcb197d442 - - - - -
@@ -20200,7 +20200,7 @@ jsx/dom/module-name	crates/solid_diff/probes/dom-show-nested.tsx	4ee99425a59b23f
 jsx/dom/module-name	crates/solid_diff/probes/dom-small-forms.tsx	e463ff8d468c1779 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/dom-static-attributes.tsx	5a7ad28bdf56caed - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/dom-static-child-marker-reused.tsx	3c83b56f0ec124cf - - - - -
-jsx/dom/module-name	crates/solid_diff/probes/dom-static-closing.tsx	227e47608bb4a5c0 - - - - -
+jsx/dom/module-name	crates/solid_diff/probes/dom-static-closing.tsx	455d9245151ddff4 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/dom-static-dedup.tsx	1e98410027de92e8 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/dom-static-fallback-namespace.tsx	87a868f9f53312e3 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/dom-static-fallback-split.tsx	b8f98b6d7d6b98d2 - - - - -
@@ -21540,7 +21540,7 @@ jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-show-nested.tsx	
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-small-forms.tsx	2f7f82b13bc436a1 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-static-attributes.tsx	45864349aac4ca43 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-static-child-marker-reused.tsx	92257eadf8f00ddf - - - - -
-jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-static-closing.tsx	fff483415d49b760 - - - - -
+jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-static-closing.tsx	e92d316bdf782814 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-static-dedup.tsx	0e9cca51ee5ecb6d - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-static-fallback-namespace.tsx	0f7ac8a0fd2f63a3 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-static-fallback-split.tsx	1f16c413462bf5db - - - - -
@@ -22880,7 +22880,7 @@ jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-show-nested.tsx	69e12be7
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-small-forms.tsx	2f7f82b13bc436a1 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-static-attributes.tsx	1bbe22f2eae1525d - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-static-child-marker-reused.tsx	92257eadf8f00ddf - - - - -
-jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-static-closing.tsx	fff483415d49b760 - - - - -
+jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-static-closing.tsx	e92d316bdf782814 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-static-dedup.tsx	7a50c1462e0bdcb8 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-static-fallback-namespace.tsx	0f7ac8a0fd2f63a3 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-static-fallback-split.tsx	a06784dcb197d442 - - - - -
@@ -24220,7 +24220,7 @@ jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-show-nested.tsx	87cf14d51d
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-small-forms.tsx	2f7f82b13bc436a1 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-static-attributes.tsx	ca486113c241a4fe - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-static-child-marker-reused.tsx	92257eadf8f00ddf - - - - -
-jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-static-closing.tsx	fff483415d49b760 - - - - -
+jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-static-closing.tsx	e92d316bdf782814 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-static-dedup.tsx	7a50c1462e0bdcb8 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-static-fallback-namespace.tsx	0f7ac8a0fd2f63a3 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-static-fallback-split.tsx	a06784dcb197d442 - - - - -
@@ -25560,7 +25560,7 @@ jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-show-nested.tsx	5259f3
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-small-forms.tsx	2f7f82b13bc436a1 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-static-attributes.tsx	1bbe22f2eae1525d - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-static-child-marker-reused.tsx	92257eadf8f00ddf - - - - -
-jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-static-closing.tsx	fff483415d49b760 - - - - -
+jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-static-closing.tsx	e92d316bdf782814 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-static-dedup.tsx	7a50c1462e0bdcb8 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-static-fallback-namespace.tsx	0f7ac8a0fd2f63a3 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-static-fallback-split.tsx	a06784dcb197d442 - - - - -
@@ -26900,7 +26900,7 @@ jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-show-nested.tsx	
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-small-forms.tsx	2f7f82b13bc436a1 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-static-attributes.tsx	95027ea07aa703b1 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-static-child-marker-reused.tsx	92257eadf8f00ddf - - - - -
-jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-static-closing.tsx	fff483415d49b760 - - - - -
+jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-static-closing.tsx	e92d316bdf782814 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-static-dedup.tsx	7a50c1462e0bdcb8 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-static-fallback-namespace.tsx	0f7ac8a0fd2f63a3 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-static-fallback-split.tsx	a06784dcb197d442 - - - - -
@@ -28240,7 +28240,7 @@ jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-show-nested.tsx	87
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-small-forms.tsx	2f7f82b13bc436a1 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-static-attributes.tsx	1bbe22f2eae1525d - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-static-child-marker-reused.tsx	92257eadf8f00ddf - - - - -
-jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-static-closing.tsx	007a181fa55c1aae - - - - -
+jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-static-closing.tsx	94e53b8dbd9174de - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-static-dedup.tsx	7a50c1462e0bdcb8 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-static-fallback-namespace.tsx	0f7ac8a0fd2f63a3 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-static-fallback-split.tsx	a06784dcb197d442 - - - - -
@@ -29580,7 +29580,7 @@ jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-show-nested.tsx	87cf14d51de
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-small-forms.tsx	2f7f82b13bc436a1 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-static-attributes.tsx	8c068ffc1bc4ec73 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-static-child-marker-reused.tsx	92257eadf8f00ddf - - - - -
-jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-static-closing.tsx	6f1e73a490fbf356 - - - - -
+jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-static-closing.tsx	5daf6bf064268d06 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-static-dedup.tsx	66299f932feaf88e - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-static-fallback-namespace.tsx	0f7ac8a0fd2f63a3 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-static-fallback-split.tsx	a06784dcb197d442 - - - - -
@@ -32260,7 +32260,7 @@ jsx/dom/source-map	crates/solid_diff/probes/dom-show-nested.tsx	87cf14d51ded232b
 jsx/dom/source-map	crates/solid_diff/probes/dom-small-forms.tsx	2f7f82b13bc436a1 99d259acf9c903db - - - -
 jsx/dom/source-map	crates/solid_diff/probes/dom-static-attributes.tsx	1bbe22f2eae1525d 343d7120f283922a - - - -
 jsx/dom/source-map	crates/solid_diff/probes/dom-static-child-marker-reused.tsx	92257eadf8f00ddf eaf752adc9c26961 - - - -
-jsx/dom/source-map	crates/solid_diff/probes/dom-static-closing.tsx	fff483415d49b760 4f413660c0618654 - - - -
+jsx/dom/source-map	crates/solid_diff/probes/dom-static-closing.tsx	e92d316bdf782814 4f413660c0618654 - - - -
 jsx/dom/source-map	crates/solid_diff/probes/dom-static-dedup.tsx	7a50c1462e0bdcb8 3b6f4716dd615134 - - - -
 jsx/dom/source-map	crates/solid_diff/probes/dom-static-fallback-namespace.tsx	0f7ac8a0fd2f63a3 d6488cf46e229976 - - - -
 jsx/dom/source-map	crates/solid_diff/probes/dom-static-fallback-split.tsx	a06784dcb197d442 1979acd8bf37cdab - - - -
@@ -33600,7 +33600,7 @@ jsx/dom/source-names	crates/solid_diff/probes/dom-show-nested.tsx	c39c738fba0997
 jsx/dom/source-names	crates/solid_diff/probes/dom-small-forms.tsx	6b982a48c1873de9 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/dom-static-attributes.tsx	1bbe22f2eae1525d - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/dom-static-child-marker-reused.tsx	dade74c5fe774ea2 - - - - -
-jsx/dom/source-names	crates/solid_diff/probes/dom-static-closing.tsx	fff483415d49b760 - - - - -
+jsx/dom/source-names	crates/solid_diff/probes/dom-static-closing.tsx	e92d316bdf782814 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/dom-static-dedup.tsx	7a50c1462e0bdcb8 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/dom-static-fallback-namespace.tsx	0f7ac8a0fd2f63a3 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/dom-static-fallback-split.tsx	a06784dcb197d442 - - - - -
@@ -34940,7 +34940,7 @@ jsx/dom/static-marker	crates/solid_diff/probes/dom-show-nested.tsx	87cf14d51ded2
 jsx/dom/static-marker	crates/solid_diff/probes/dom-small-forms.tsx	2f7f82b13bc436a1 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/dom-static-attributes.tsx	1bbe22f2eae1525d - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/dom-static-child-marker-reused.tsx	92257eadf8f00ddf - - - - -
-jsx/dom/static-marker	crates/solid_diff/probes/dom-static-closing.tsx	fff483415d49b760 - - - - -
+jsx/dom/static-marker	crates/solid_diff/probes/dom-static-closing.tsx	e92d316bdf782814 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/dom-static-dedup.tsx	7a50c1462e0bdcb8 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/dom-static-fallback-namespace.tsx	0f7ac8a0fd2f63a3 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/dom-static-fallback-split.tsx	a06784dcb197d442 - - - - -
@@ -36280,7 +36280,7 @@ jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-show-nested.tsx	87cf14d51ded232b
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-small-forms.tsx	2f7f82b13bc436a1 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-static-attributes.tsx	1bbe22f2eae1525d - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-static-child-marker-reused.tsx	92257eadf8f00ddf - - - - -
-jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-static-closing.tsx	fff483415d49b760 - - - - -
+jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-static-closing.tsx	e92d316bdf782814 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-static-dedup.tsx	7a50c1462e0bdcb8 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-static-fallback-namespace.tsx	0f7ac8a0fd2f63a3 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-static-fallback-split.tsx	a06784dcb197d442 - - - - -
@@ -37620,7 +37620,7 @@ jsx/dom/validate-off	crates/solid_diff/probes/dom-show-nested.tsx	87cf14d51ded23
 jsx/dom/validate-off	crates/solid_diff/probes/dom-small-forms.tsx	2f7f82b13bc436a1 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/dom-static-attributes.tsx	1bbe22f2eae1525d - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/dom-static-child-marker-reused.tsx	92257eadf8f00ddf - - - - -
-jsx/dom/validate-off	crates/solid_diff/probes/dom-static-closing.tsx	fff483415d49b760 - - - - -
+jsx/dom/validate-off	crates/solid_diff/probes/dom-static-closing.tsx	e92d316bdf782814 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/dom-static-dedup.tsx	7a50c1462e0bdcb8 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/dom-static-fallback-namespace.tsx	0f7ac8a0fd2f63a3 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/dom-static-fallback-split.tsx	a06784dcb197d442 - - - - -
@@ -97806,7 +97806,7 @@ vite/client-dev	crates/solid_diff/probes/dom-show-nested.tsx	43ad191fb4da5a21 67
 vite/client-dev	crates/solid_diff/probes/dom-small-forms.tsx	07f2ec1ad92c9256 dc4d356b5f2f92a4 - - - -
 vite/client-dev	crates/solid_diff/probes/dom-static-attributes.tsx	ea0984f56710ccf3 99bf741dc25becbb - - - -
 vite/client-dev	crates/solid_diff/probes/dom-static-child-marker-reused.tsx	8672a971ecf567c7 49dd41ece39f829a - - - -
-vite/client-dev	crates/solid_diff/probes/dom-static-closing.tsx	3bb741238408ad22 3161b505a9d58287 - - - -
+vite/client-dev	crates/solid_diff/probes/dom-static-closing.tsx	9396df64c0bc6e36 3161b505a9d58287 - - - -
 vite/client-dev	crates/solid_diff/probes/dom-static-dedup.tsx	471b1494d5ec2510 8dc0f23bf622cc3d - - - -
 vite/client-dev	crates/solid_diff/probes/dom-static-fallback-namespace.tsx	fa7f2e00cad7ac57 4b91dd81c67c1df2 - - - -
 vite/client-dev	crates/solid_diff/probes/dom-static-fallback-split.tsx	61bff3bc314b0ee2 77daeeaa87495235 - - - -

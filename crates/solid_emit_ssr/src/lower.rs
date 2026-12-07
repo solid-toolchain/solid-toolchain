@@ -437,6 +437,10 @@ impl<'e, 'o, 'n, 't, 'p> Lowering<'e, 'o, 'n, 't, 'p> {
         }
         parts.push_str(">");
         if solid_html::is_void_element(tag) {
+            // A void element has no children: they are dropped, with the roots in them (#282).
+            for child in &element.children {
+                child.source_nodes(&mut |node| self.drop_source(node));
+            }
             return Ok(());
         }
         // HTML's `<script>` and `<style>` are raw text, and `innerHTML` is markup: their children
