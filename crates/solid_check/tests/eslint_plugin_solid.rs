@@ -157,6 +157,18 @@ fn components_return_once_invalid() {
             assert_eq!(found, [], "invalid[{index}]: {source}");
             continue;
         }
+        // 6-8 (`function Component(props)`) are in an ES module that neither renders, exports
+        // nor calls `Component`: it never runs (#260, ruling M), not reported. Exported, each
+        // is reported and fixed as before.
+        let exported;
+        let source = if matches!(index, 6..=8) {
+            assert_eq!(found, [], "invalid[{index}]: {source}");
+            exported = source.replace("\nfunction Component", "\nexport function Component");
+            &exported
+        } else {
+            source
+        };
+        let found = reported_by(source, &["solid/components-return-once"]);
         assert_eq!(found.len(), 1, "invalid[{index}]: {source}");
         // A guard (`if (c) return a;` right before the final return) and a conditional return
         // get `<Show>`/`<Switch>` (when they are the built-ins) and a fragment; `a || b` a
