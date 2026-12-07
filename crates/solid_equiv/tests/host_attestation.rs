@@ -21,9 +21,13 @@
 //!   `<mesh onclick={f}>`'s function written as an attribute;
 //! - a test runner's compile (Vite's `mode: "test"`, Vitest's): the client claims server markup
 //!   exactly as the runner's `hydratable` says where it is known;
-//! - `staticMarker` and `builtIns` (W4): the compiler's defaults, which the plugin passes
-//!   through untouched: `/*@static*/` writes a value once, `/*@once*/` does not, and an unbound
-//!   `<Show>` is Solid's.
+//! - `staticMarker` and `builtIns` (W4, M13): the `solid` object's literals, else the compiler's
+//!   defaults, which the plugin passes through untouched: only the attested marker writes a
+//!   value once (`/*@static*/` by default, `/*@once*/` under `staticMarker: '@once'`), and an
+//!   unbound `<Show>` is Solid's exactly when the attested list names it;
+//! - `property_reads_kept` (W5, M13): a production build (`vite build`) of a module reading
+//!   `null.x` keeps the read wherever the reader says `true`, and drops it under each option
+//!   the text check names ([`OPTIMIZER`]).
 //!
 //! And where the reader proves nothing, the plugin compiles otherwise than a reading of the
 //! options it does read would say ([`REFUSED`]; and a config other than the root's
@@ -81,11 +85,10 @@ struct Seen {
     lib_extracted: bool,
     /// The client claims server markup in a test runner's compile (`mode: "test"`).
     test_hydrates: bool,
-    /// `title={/*@static*/ props.t}` is written once, outside any effect (`@static` is the
-    /// marker).
+    /// `title={/*@static*/ props.t}` is written once, outside any effect.
     marked_once: bool,
-    /// `data-once={/*@once*/ props.t}` is bound in an effect (`@once` is no marker).
-    once_in_effect: bool,
+    /// `data-once={/*@once*/ props.t}` is written once, outside any effect.
+    once_once: bool,
     /// An unbound `<Show>` is Solid's (imported or lowered), not a reference to a free `Show`.
     show_built_in: bool,
 }
@@ -117,13 +120,13 @@ impl Seen {
             lib_extracted: flag("lib_extracted"),
             test_hydrates: flag("test_hydrates"),
             marked_once: flag("marked_once"),
-            once_in_effect: flag("once_in_effect"),
+            once_once: flag("once_once"),
             show_built_in: flag("show_built_in"),
         }
     }
 }
 
-const CONFIGS: [&str; 12] = [
+const CONFIGS: [&str; 17] = [
     "solid()",
     "solid({ start: true })",
     "solid({ start: true, ssr: true, solid: { hydratable: true } })",
@@ -140,6 +143,13 @@ const CONFIGS: [&str; 12] = [
     "solid({ solid: { generate: 'dom' } })",
     "solid({ serverFunctions: true })",
     "solid({ serverFunctions: { directive: 'use server' }, ssr: true })",
+    // M13: the marker and built-ins as written; a marker built at run time stays unknown (here
+    // it is `@once`, which the default would contradict).
+    "solid({ solid: { staticMarker: '@once' } })",
+    "solid({ ssr: true, solid: { staticMarker: `@once`, builtIns: ['For'] } })",
+    "solid({ solid: { builtIns: [] } })",
+    "solid({ solid: { builtIns: ['Show', 'For'] } })",
+    "solid({ solid: { staticMarker: '@' + 'once' } })",
 ];
 
 /// Options the reader refuses, each with what a reading of only the options it does read
@@ -372,7 +382,7 @@ for (const configFile of {configs}) {{
       lib_extracted: lib.includes("createServerReference"),
       test_hydrates,
       marked_once: /setAttribute\(\s*_el\$\w*,\s*"title",\s*\/\*@static\*\/\s*props\.t\s*\)/.test(marker),
-      once_in_effect: /"data-once", _v\$/.test(marker),
+      once_once: /setAttribute\(\s*_el\$\w*,\s*"data-once",\s*\/\*@once\*\/\s*props\.t\s*\)/.test(marker),
       show_built_in: !/createComponent\(\s*Show\b/.test(marker),
     }});
   }} finally {{
@@ -439,25 +449,44 @@ console.log(JSON.stringify(out));
                 assert!(!seen.client_effect, "{plugin}: {seen:?}");
             }
         }
-        // `staticMarker` and `builtIns`: the reader says the compiler's defaults, which the
-        // plugin compiled with: `@static` marks a value written once, `@once` does not, and an
-        // unbound `<Show>` is Solid's.
+        // `staticMarker` and `builtIns`: what the reader says is what the plugin compiled with.
+        // Only the attested marker writes a value once (where values are bound in an effect at
+        // all), and an unbound `<Show>` is Solid's exactly when the list names it.
+        match render.static_marker.known().map(String::as_str) {
+            Some(marker) if seen.client_effect => {
+                assert_eq!(seen.marked_once, marker == "@static", "{plugin}: {seen:?}");
+                assert_eq!(seen.once_once, marker == "@once", "{plugin}: {seen:?}");
+            }
+            Some(_) => {}
+            None => {
+                assert!(plugin.contains("'@' + 'once'"), "{plugin}");
+                // The default would say `@static`: the plugin compiled `@once`.
+                assert!(seen.once_once && !seen.marked_once, "{plugin}: {seen:?}");
+            }
+        }
+        if !plugin.contains("staticMarker") && !plugin.contains("builtIns") {
+            assert_eq!(
+                render.static_marker,
+                Known::Known("@static".to_owned()),
+                "{plugin}"
+            );
+            assert_eq!(
+                render.built_ins,
+                Known::Known(solid_project::Checks::default().built_ins),
+                "{plugin}"
+            );
+        }
+        let built_ins = render.built_ins.known().expect("written as literals");
         assert_eq!(
-            render.static_marker,
-            Known::Known("@static".to_owned()),
-            "{plugin}"
-        );
-        assert_eq!(
-            render.built_ins,
-            Known::Known(solid_project::Checks::default().built_ins),
-            "{plugin}"
-        );
-        assert!(seen.marked_once, "{plugin}: {seen:?}");
-        assert_eq!(
-            seen.once_in_effect, seen.client_effect,
+            seen.show_built_in,
+            built_ins.iter().any(|name| name == "Show"),
             "{plugin}: {seen:?}"
         );
-        assert!(seen.show_built_in, "{plugin}: {seen:?}");
+        // The test runner's compile spreads the same `solid` object.
+        if let Some(runner) = &read.runner {
+            assert_eq!(runner.static_marker, render.static_marker, "{plugin}");
+            assert_eq!(runner.built_ins, render.built_ins, "{plugin}");
+        }
         assert_eq!(
             read.server_functions, seen.src_extracted,
             "{plugin}: {seen:?}"
@@ -675,6 +704,102 @@ console.log(JSON.stringify(out));
             assert_eq!(read.render.vite_env, Known::Unknown, "{rest}");
             // The flag and Solid's entry apart in the SSR environment.
             assert_ne!(flag("ssr_flag"), flag("ssr_server"), "{rest}: {seen}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Configs' text after their plugins, for the optimizer (M13, W5), each with whether Vite 8's
+/// production build of `null.x` deletes the read: the reader's `property_reads_kept` `true`
+/// must keep it, and the text check must name every config that deletes it.
+const OPTIMIZER: [(&str, bool); 12] = [
+    ("", false),
+    (", build: { sourcemap: true }", false),
+    (", build: { minify: false }", false),
+    (", build: { minify: true }", false),
+    (", build: { minify: 'oxc' }", false),
+    (", build: { minify: 'esbuild' }", false),
+    (
+        ", build: { rollupOptions: { input: 'src/throw.js' } }",
+        false,
+    ),
+    (
+        ", build: { rollupOptions: { treeshake: { propertyReadSideEffects: false } } }",
+        true,
+    ),
+    (
+        ", build: { rolldownOptions: { treeshake: { propertyReadSideEffects: false } } }",
+        true,
+    ),
+    (
+        ", build: { rolldownOptions: { output: { minify: { compress: { treeshake: { propertyReadSideEffects: false } } } } } }",
+        true,
+    ),
+    // Through a variable: the reader proves nothing of it, the text check still names it.
+    (", build: { rolldownOptions: { treeshake } }", true),
+    (
+        ", build: { rolldownOptions: { treeshake: { ...treeshake } } }",
+        true,
+    ),
+];
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn the_attested_optimizer_is_the_build_s() {
+    use solid_project::builds::compile::may_drop_property_reads;
+    let dir = std::env::temp_dir().join(format!("solid-equiv-optimizer-{}", std::process::id()));
+    project(&dir);
+    std::fs::write(
+        dir.join("src/throw.js"),
+        "export function f() { null.x; return 'AFTER'; }\nexport function g() { undefined.y; return 'AFTER2'; }\n",
+    )
+    .unwrap();
+    let mut configs = Vec::new();
+    for (index, (rest, _)) in OPTIMIZER.iter().enumerate() {
+        let path = dir.join(format!("vite.config.{index}.js"));
+        let text = format!(
+            "import solid from '@solidjs/vite-plugin';\nconst treeshake = {{ propertyReadSideEffects: false }};\nexport default {{ plugins: [solid()]{rest} }};\n"
+        );
+        std::fs::write(&path, &text).unwrap();
+        configs.push((path, text));
+    }
+    let script = format!(
+        r#"import {{ build }} from "vite";
+const out = [];
+for (const configFile of {configs}) {{
+  const result = await build({{
+    root: {root:?}, configFile, logLevel: "silent",
+    build: {{ write: false, lib: {{ entry: "src/throw.js", formats: ["es"] }} }},
+  }});
+  const code = (Array.isArray(result) ? result[0] : result).output[0].code;
+  out.push({{ kept: code.includes("null.x") && code.includes(".y"), code }});
+}}
+console.log(JSON.stringify(out));
+"#,
+        configs = serde_json::to_string(
+            &configs
+                .iter()
+                .map(|(path, _)| path.display().to_string())
+                .collect::<Vec<_>>()
+        )
+        .unwrap(),
+        root = dir.display().to_string(),
+    );
+    let seen = node(&dir, &script);
+    assert_eq!(seen.len(), OPTIMIZER.len());
+    for (((path, text), seen), (rest, drops)) in configs.iter().zip(&seen).zip(OPTIMIZER) {
+        let kept = seen["kept"].as_bool().expect("kept");
+        // The table is the build's (so the probe is not vacuous: some configs drop the read).
+        assert_eq!(kept, !drops, "{rest}: {}", seen["code"]);
+        let read = compile(&path.to_string_lossy(), text);
+        if read.as_ref().map(|read| &read.render.property_reads_kept) == Some(&Known::Known(true)) {
+            assert!(kept, "{rest}: attested kept, the build drops it");
+        }
+        if !kept {
+            assert!(
+                may_drop_property_reads(text),
+                "{rest}: the text check misses it"
+            );
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
