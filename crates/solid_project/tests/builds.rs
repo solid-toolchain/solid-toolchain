@@ -2336,6 +2336,218 @@ fn the_root_s_vite_config_alone() {
 
 /// N-a: a committed bundle on one line (`dist/`, many `__vitePreload`) is read in one pass,
 /// not scanned back to the line's start for each `vite`.
+/// #338: the single root's reading refuses what the workspace's does (`RepositoryFiles`): a
+/// Babel configuration, another compiler of Solid's JSX, a script of any package running
+/// `vite` with another config, root or mode, a link the walk does not follow; and Yarn's
+/// Plug'n'Play (the plugin's version is not the one in `node_modules`).
+#[test]
+fn the_root_s_vite_config_refuses_what_the_workspace_refuses() {
+    use solid_project::builds::compile::root_compile;
+    const CONFIG: &str = "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid({ ssr: true })] };\n";
+    const PLUGIN: &str = r#"{ "name": "@solidjs/vite-plugin", "version": "3.0.1" }"#;
+    let base = std::env::temp_dir().join(format!("solid-root-refusals-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let project = |name: &str, extra: &[(&str, &str)]| {
+        let dir = base.join(name).join("app");
+        let mut files = vec![
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            ("vite.config.js", CONFIG),
+            ("node_modules/@solidjs/vite-plugin/package.json", PLUGIN),
+            (
+                "package.json",
+                r#"{ "scripts": { "build": "vite build" } }"#,
+            ),
+            ("src/a.jsx", "export const A = () => <li />;\n"),
+        ];
+        files.extend_from_slice(extra);
+        for (path, text) in files {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        dir
+    };
+    assert!(root_compile(&project("plain", &[])).is_some());
+    for (name, extra) in [
+        // Babel's configuration, as data, as code, or a manifest's key: Solid's preset by its
+        // short name.
+        (
+            "babelrc",
+            &[(".babelrc", r#"{ "presets": ["solid"] }"#)][..],
+        ),
+        (
+            "babel-config-json",
+            &[("web/babel.config.json", r#"{ "presets": ["solid"] }"#)],
+        ),
+        (
+            "babel-config-js",
+            &[(
+                "babel.config.js",
+                "module.exports = { presets: ['solid'] };\n",
+            )],
+        ),
+        (
+            "babel-key",
+            &[(
+                "package.json",
+                r#"{ "scripts": { "build": "vite build" }, "babel": { "presets": ["solid"] } }"#,
+            )],
+        ),
+        (
+            "nested-babel-key",
+            &[(
+                "lib/package.json",
+                r#"{ "babel": { "presets": ["solid"] } }"#,
+            )],
+        ),
+        // Code naming another compiler of Solid's JSX (or a Babel runner).
+        (
+            "tsdown",
+            &[(
+                "tsdown.config.ts",
+                "import solid from 'unplugin-solid/rolldown';\nexport default { plugins: [solid()] };\n",
+            )],
+        ),
+        (
+            "babel-preset",
+            &[(
+                "scripts/build.mjs",
+                "import { transformAsync } from '@babel/core';\nawait transformAsync('', { presets: ['solid'] });\n",
+            )],
+        ),
+        (
+            "vinxi",
+            &[(
+                "app.config.ts",
+                "import { defineConfig } from '@solidjs/start/config';\nexport default defineConfig({});\n",
+            )],
+        ),
+        (
+            "astro",
+            &[(
+                "astro.config.mjs",
+                "import solid from '@astrojs/solid-js';\nexport default { integrations: [solid()] };\n",
+            )],
+        ),
+        (
+            "farm",
+            &[(
+                "farm.config.ts",
+                "import solid from '@farmfe/js-plugin-solid';\nexport default { plugins: [solid()] };\n",
+            )],
+        ),
+        // A script of another package running `vite` with another config, root or mode.
+        (
+            "nested-script-config",
+            &[(
+                "lib/package.json",
+                r#"{ "scripts": { "build": "vite build -c ../vite.config.js" } }"#,
+            )],
+        ),
+        (
+            "nested-script-mode",
+            &[(
+                "lib/package.json",
+                r#"{ "scripts": { "e2e": "vite --mode test" } }"#,
+            )],
+        ),
+        (
+            "nested-script-root",
+            &[(
+                "lib/package.json",
+                r#"{ "scripts": { "build": "vite build .." } }"#,
+            )],
+        ),
+        ("nested-unread-manifest", &[("lib/package.json", "{")]),
+        // Yarn's Plug'n'Play, at the root or above it (outside the repository too).
+        ("pnp-cjs", &[(".pnp.cjs", "module.exports = {};\n")]),
+        ("pnp-js", &[(".pnp.js", "module.exports = {};\n")]),
+        ("pnp-above", &[("../.pnp.cjs", "module.exports = {};\n")]),
+    ] {
+        assert_eq!(root_compile(&project(name, extra)), None, "{name}");
+    }
+    // Twins: a Babel configuration in `node_modules` or ignored, code naming only Solid, a
+    // nested package building plainly, a link to a document.
+    for (name, extra) in [
+        (
+            "dependency-babel",
+            &[("node_modules/x/.babelrc", r#"{ "presets": ["solid"] }"#)][..],
+        ),
+        (
+            "ignored-babel",
+            &[
+                (".gitignore", "babel.config.js\n"),
+                (
+                    "babel.config.js",
+                    "module.exports = { presets: ['solid'] };\n",
+                ),
+            ],
+        ),
+        (
+            "solid-only",
+            &[("src/b.tsx", "import { createSignal } from 'solid-js';\n")],
+        ),
+        (
+            "nested-plain-script",
+            &[(
+                "lib/package.json",
+                r#"{ "scripts": { "build": "vite build --outDir dist" } }"#,
+            )],
+        ),
+    ] {
+        assert!(root_compile(&project(name, extra)).is_some(), "{name}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("vite.config.js"), CONFIG).unwrap();
+        std::fs::write(
+            outside.join("build.mjs"),
+            "import { build } from 'vite';\nawait build({ configFile: false });\n",
+        )
+        .unwrap();
+        std::fs::write(outside.join("package.json"), r#"{ "scripts": {} }"#).unwrap();
+        std::fs::write(outside.join("AGENTS.md"), "notes\n").unwrap();
+        // A linked config, manifest, code file or directory: the walk follows none.
+        let linked = |name: &str, target: &std::path::Path, link: &str, remove: Option<&str>| {
+            let dir = project(name, &[]);
+            if let Some(remove) = remove {
+                std::fs::remove_file(dir.join(remove)).unwrap();
+            }
+            symlink(target, dir.join(link)).unwrap();
+            root_compile(&dir)
+        };
+        assert_eq!(
+            linked(
+                "link-config",
+                &outside.join("vite.config.js"),
+                "vite.config.js",
+                Some("vite.config.js")
+            ),
+            None
+        );
+        assert_eq!(
+            linked(
+                "link-manifest",
+                &outside.join("package.json"),
+                "package.json",
+                Some("package.json")
+            ),
+            None
+        );
+        assert_eq!(
+            linked("link-code", &outside.join("build.mjs"), "src/b.mjs", None),
+            None
+        );
+        assert_eq!(linked("link-dir", &outside, "shared", None), None);
+        // A document is no input.
+        assert!(linked("link-doc", &outside.join("AGENTS.md"), "CLAUDE.md", None).is_some());
+    }
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
 #[test]
 fn naming_vite_is_linear_on_one_long_line() {
     use solid_project::builds::compile::names_vite;
