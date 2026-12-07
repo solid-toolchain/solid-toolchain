@@ -37,7 +37,7 @@ use solid_semantic::called::Called;
 use solid_semantic::calls::{FnId, FunctionKind};
 use solid_semantic::components::ComponentShapes;
 use solid_semantic::effects::{Ask, Builds, Completion, Context, Oracle};
-use solid_semantic::executes::{Exec, Executes, Why};
+use solid_semantic::executes::{Entries, Exec, Executes, Why};
 use solid_semantic::host::{Build, Known};
 use solid_semantic::modes::{MetaEnv, Modes, Reach, ServerDom};
 use solid_semantic::values::Exported;
@@ -282,6 +282,7 @@ impl CheckCx<'_, '_> {
             foreign: &foreign,
             suspends: false,
             allow: None,
+            contextual: false,
         };
         let ask = Ask {
             builds: match build {
@@ -310,7 +311,9 @@ impl CheckCx<'_, '_> {
             Build::Server => 1,
         }];
         self.completes_oracle(build, |oracle, ask| {
-            let executes = cell.get_or_init(|| self.find_executes(completion, oracle, ask, &[]));
+            let executes = cell.get_or_init(|| {
+                self.find_executes(completion, oracle, ask, Entries::default(), &[])
+            });
             executes.of(calls, completion, oracle, span)
         })
     }
@@ -338,7 +341,9 @@ impl CheckCx<'_, '_> {
             Build::Server => 1,
         }];
         self.completes_oracle(build, |oracle, ask| {
-            let executes = cell.get_or_init(|| self.find_executes(completion, oracle, ask, &[]));
+            let executes = cell.get_or_init(|| {
+                self.find_executes(completion, oracle, ask, Entries::default(), &[])
+            });
             executes.created(calls, completion, oracle, id)
         })
     }
@@ -397,16 +402,19 @@ impl CheckCx<'_, '_> {
 
     /// [`CheckCx::executes`] for this rule's reports, with the callbacks it vouches are invoked
     /// once their sites are evaluated (`Executes::find_vouched`): the store rule's global
-    /// timers, under its premise that they are native. Its own, not shared with other rules;
-    /// `None` where the module's call graph is opaque.
+    /// timers, under its premise that they are native, and the `entries` it opts in to
+    /// (ruling E's exported functions). Its own, not shared with other rules (nor with
+    /// [`CheckCx::executes`], which opts in to none); `None` where the module's call graph is
+    /// opaque.
     pub(crate) fn executes_vouched(
         &self,
         build: Build,
+        entries: Entries,
         vouched: &[(solid_semantic::calls::FnId, Span)],
     ) -> Option<Executes> {
         let completion = self.completion()?;
         Some(self.completes_oracle(build, |oracle, ask| {
-            self.find_executes(completion, oracle, ask, vouched)
+            self.find_executes(completion, oracle, ask, entries, vouched)
         }))
     }
 
@@ -426,6 +434,7 @@ impl CheckCx<'_, '_> {
         completion: &Completion,
         oracle: &Oracle<'_>,
         ask: Ask,
+        entries: Entries,
         vouched: &[(solid_semantic::calls::FnId, Span)],
     ) -> Executes {
         let calls = self.calls();
@@ -436,6 +445,6 @@ impl CheckCx<'_, '_> {
                 .get_or_init(|| ComponentShapes::find_used(&self.module.program, calls))
                 .contains(node)
         };
-        Executes::find_vouched(calls, completion, oracle, ask, &component, vouched)
+        Executes::find_vouched(calls, completion, oracle, ask, &component, entries, vouched)
     }
 }

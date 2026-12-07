@@ -371,10 +371,94 @@ const PROBES: &[(&str, &str)] = &[
         "SR requestAnimationFrame",
         "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nrequestAnimationFrame(() => { state.count = 1; });\nexport const App = () => <p />;\nexport const result = () => state.count;",
     ),
+    // Ruling E (an importer calls each exported function once the module loaded: `CALLS`).
+    (
+        "E exported function, literal",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nexport function start() { setTimeout(() => { state.count = 1; }); }\nexport const App = () => <p />;\nexport const result = () => state.count;\nexport { setState };",
+    ),
+    (
+        "E exported function, by name",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nexport function start() { const tick = () => { state.count = 1; }; setTimeout(tick); }\nexport const App = () => <p />;\nexport const result = () => state.count;\nexport { setState };",
+    ),
+    (
+        "E exported arrow, interval",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nexport const start = () => { setInterval(() => { state.count = 1; }, 1); };\nexport const App = () => <p />;\nexport const result = () => state.count;\nexport { setState };",
+    ),
+    (
+        "E exported function, called in a setter",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nexport function start() { setTimeout(() => { state.count = 1; }); }\nexport const App = () => <p />;\nexport const result = () => state.count;\nexport { setState };",
+    ),
+    (
+        "E exported function, parameter read after",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nexport function start(e) { setTimeout(() => { state.count = 1; }); return e; }\nexport const App = () => <p />;\nexport const result = () => state.count;\nexport { setState };",
+    ),
+    (
+        "E twin async export",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nexport async function start() { setTimeout(() => { state.count = 1; }); }\nexport const App = () => <p />;\nexport const result = () => state.count;\nexport { setState };",
+    ),
+    (
+        "E twin export let written",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nexport let start = () => { setTimeout(() => { state.count = 1; }); };\nif (false) start = () => {};\nexport const App = () => <p />;\nexport const result = () => state.count;\nexport { setState };",
+    ),
+    (
+        "E twin class method",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nexport class Api { static start() { setTimeout(() => { state.count = 1; }); } }\nexport const start = () => Api.start();\nexport const App = () => <p />;\nexport const result = () => state.count;\nexport { setState };",
+    ),
+    (
+        "E twin object method",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nexport const api = { start() { setTimeout(() => { state.count = 1; }); } };\nexport const start = () => api.start();\nexport const App = () => <p />;\nexport const result = () => state.count;\nexport { setState };",
+    ),
+    (
+        "E twin anonymous default",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nexport default function () { setTimeout(() => { state.count = 1; }); }\nexport const App = () => <p />;\nexport const result = () => state.count;\nexport { setState };",
+    ),
+    (
+        "E twin parameter read before",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nexport function start(e) { e.target; setTimeout(() => { state.count = 1; }); }\nexport const App = () => <p />;\nexport const result = () => state.count;\nexport { setState };",
+    ),
+    (
+        "E twin this read before",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nexport function start() { this.name; setTimeout(() => { state.count = 1; }); }\nexport const App = () => <p />;\nexport const result = () => state.count;\nexport { setState };",
+    ),
+    (
+        "E twin never imported control",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nfunction start() { setTimeout(() => { state.count = 1; }); }\nexport const App = () => <p />;\nexport const result = () => state.count;\nexport { setState };",
+    ),
+    // Ruling E, called from an effect's callback: Solid's primitives depend on the caller.
+    (
+        "E exported function, called in an effect callback",
+        "import { createStore, createMemo, createEffect, createRenderEffect } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nexport function start() { setTimeout(() => { state.count = 1; }); }\nexport const App = () => <p />;\nexport const result = () => state.count;\nexport { setState };",
+    ),
+    (
+        "E twin memo before, in an effect callback",
+        "import { createStore, createMemo, createEffect, createRenderEffect } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nexport function start() { createMemo(() => 1); setTimeout(() => { state.count = 1; }); }\nexport const App = () => <p />;\nexport const result = () => state.count;\nexport { setState };",
+    ),
+    (
+        "E twin memo holding, in an effect callback",
+        "import { createStore, createMemo, createEffect, createRenderEffect } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nexport function start() { createMemo(() => { setTimeout(() => { state.count = 1; }); }); }\nexport const App = () => <p />;\nexport const result = () => state.count;\nexport { setState };",
+    ),
+    (
+        "E twin effect before, in an effect callback",
+        "import { createStore, createMemo, createEffect, createRenderEffect } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nexport function start() { createEffect(() => 1, () => {}); setTimeout(() => { state.count = 1; }); }\nexport const App = () => <p />;\nexport const result = () => state.count;\nexport { setState };",
+    ),
+    (
+        "E twin render effect before, in an effect callback",
+        "import { createStore, createMemo, createEffect, createRenderEffect } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nexport function start() { createRenderEffect(() => 1, () => {}); setTimeout(() => { state.count = 1; }); }\nexport const App = () => <p />;\nexport const result = () => state.count;\nexport { setState };",
+    ),
+    (
+        "E twin render effect holding, in an effect callback",
+        "import { createStore, createMemo, createEffect, createRenderEffect } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nexport function start() { createRenderEffect(() => { setTimeout(() => { state.count = 1; }); }, () => {}); }\nexport const App = () => <p />;\nexport const result = () => state.count;\nexport { setState };",
+    ),
 ];
 
 /// The probes the rule must report (live controls: the whitelisted registrations).
 const REPORTED: &[&str] = &[
+    "E exported function, literal",
+    "E exported function, by name",
+    "E exported arrow, interval",
+    "E exported function, called in a setter",
+    "E exported function, parameter read after",
+    "E exported function, called in an effect callback",
     "S5 same value by-name",
     "S5 same value literal",
     "SR literal control",
@@ -389,6 +473,49 @@ const REPORTED: &[&str] = &[
     "CT local component given children, literal",
     "CT self-closing twin",
 ];
+
+/// The exports an importer calls once the module loaded (ruling E), by probe: `name`, or
+/// `name@setter` inside the probe's `setState` callback, or `name@effect` inside an effect's
+/// callback; every other `E` probe calls `start`.
+/// Each call gets a `this` and an argument whose every trap throws.
+const CALLS: &[(&str, &[&str])] = &[
+    (
+        "E exported function, called in an effect callback",
+        &["start@effect"],
+    ),
+    (
+        "E twin memo before, in an effect callback",
+        &["start@effect"],
+    ),
+    (
+        "E twin memo holding, in an effect callback",
+        &["start@effect"],
+    ),
+    (
+        "E twin effect before, in an effect callback",
+        &["start@effect"],
+    ),
+    (
+        "E twin render effect before, in an effect callback",
+        &["start@effect"],
+    ),
+    (
+        "E twin render effect holding, in an effect callback",
+        &["start@effect"],
+    ),
+    ("E exported function, called in a setter", &["start@setter"]),
+    ("E twin anonymous default", &["default"]),
+    ("E twin never imported control", &[]),
+];
+
+/// [`CALLS`] for the probe `name`.
+fn calls(name: &str) -> &'static [&'static str] {
+    match CALLS.iter().find(|(probe, _)| *probe == name) {
+        Some((_, calls)) => calls,
+        None if name.starts_with("E ") => &["start"],
+        None => &[],
+    }
+}
 
 /// The rule's report texts on `source`, as unchecked JavaScript in the client build.
 fn reported(source: &str) -> Vec<String> {
@@ -441,7 +568,7 @@ fn run(dev: bool) -> Vec<Ran> {
             let compiled = backend
                 .compile(name, "probe.jsx", source, Mode::Dom)
                 .unwrap_or_else(|error| panic!("{name}: {error}"));
-            serde_json::json!({ "key": name, "probe": compiled, "dev": dev })
+            serde_json::json!({ "key": name, "probe": compiled, "dev": dev, "calls": calls(name) })
         })
         .collect();
     let mut child = std::process::Command::new("node")

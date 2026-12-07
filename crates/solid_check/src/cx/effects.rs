@@ -175,6 +175,7 @@ impl Effects<'_, '_, '_> {
             foreign: &|_| false,
             suspends: ask.suspends,
             allow,
+            contextual: false,
         };
         run(&oracle)
     }

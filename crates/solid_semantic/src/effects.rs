@@ -434,6 +434,7 @@ impl<'a> Visit<'a> for Scan {
 pub type Allow<'c> = dyn Fn(&Kind, &Expression<'_>) -> bool + 'c;
 
 /// The effects oracle over one module (module documentation).
+#[derive(Clone, Copy)]
 pub struct Oracle<'s> {
     pub scoping: &'s Scoping,
     pub context: &'s Context,
@@ -467,6 +468,14 @@ pub struct Oracle<'s> {
     /// short-circuit. What the caller accepts is its own claim: the answer is then "the first
     /// step not accepted". `None` accepts nothing.
     pub allow: Option<&'s Allow<'s>>,
+    /// The caller's context is unknown (an exported function's chain under ruling E,
+    /// `executes::Entries::exported_functions`): no call of a Solid primitive completes. Solid
+    /// 2.0.4 throws creating a memo, an effect, a projection or a root inside an effect's
+    /// callback (development: `PRIMITIVE_IN_EFFECT_CALLBACK`) or under an owner that forbids
+    /// children (`PRIMITIVE_IN_FORBIDDEN_SCOPE`), wherever the caller is; the list's other
+    /// primitives fall with them, as a caution. Its function proofs are kept apart from the
+    /// others'.
+    pub contextual: bool,
 }
 
 /// A step that may stop the walk: `Err` holds the first evaluation not pure.
