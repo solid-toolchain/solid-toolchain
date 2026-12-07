@@ -15,8 +15,10 @@
 //!
 //! Controls, where the rule's own fix (`FIX`, applied) renders the same: nothing handed on, and
 //! the local's own value handed on, the parent passing object literals of data (the moved read
-//! returns the object the call mutated), a parameter's array read once by the parent, and a
-//! parameter passed a signal's read, one JSX node among them.
+//! returns the object the call mutated). The parameter's controls (an array read once by the
+//! parent, a signal's read, one JSX node among them) hold main's fix written out: it renders the
+//! same first, yet the rule withholds it since #247 (a key that follows a signal changes, after
+//! a write, more than the attribute or text: `later_reads_the_fix_would_change`).
 //!
 //! Compared as lint fixes are (`solid_fuzz::fixes`): one build's server and client from one
 //! source. Cross-build hydration (`A→B`, `B→A`) is printed but not held to: it breaks with any
@@ -397,7 +399,17 @@ function Mailbox({ inbox }) {
 }
 export const App = () => <Mailbox inbox={box()} />;
 "#,
-        fixed: FIX,
+        fixed: r#"import { createSignal } from "solid-js";
+const [box, setBox] = createSignal({ value: "v" });
+export { setBox };
+function mutate(b) { b.value = "after"; }
+function Mailbox(props) {
+  const initial = props.inbox;
+  mutate(props.inbox);
+  return <p>{props.inbox.value}|{String(props.inbox === initial)}</p>;
+}
+export const App = () => <Mailbox inbox={box()} />;
+"#,
         differs: false,
     },
     // Controls of the self-review: values the same at every read. A value passed plain whose
@@ -414,7 +426,16 @@ function Mailbox({ inbox, label }) {
 }
 export const App = () => <Mailbox inbox={OBJ} label={label()} />;
 "#,
-        fixed: FIX,
+        fixed: r#"import { createSignal } from "solid-js";
+const OBJ = { n: 0, get value() { this.n++; return "v" + this.n; } };
+const [label, setLabel] = createSignal("x");
+export { setLabel };
+function Mailbox(props) {
+  const initial = props.inbox;
+  return <p>{props.inbox.value}|{props.inbox.value}|{String(props.inbox === initial)}{props.label}</p>;
+}
+export const App = () => <Mailbox inbox={OBJ} label={label()} />;
+"#,
         differs: false,
     },
     // A signal holding an object whose getter counts, compared and read twice.
@@ -429,7 +450,15 @@ function Mailbox({ inbox }) {
 }
 export const App = () => <Mailbox inbox={box()} />;
 "#,
-        fixed: FIX,
+        fixed: r#"import { createSignal } from "solid-js";
+const [box, setBox] = createSignal({ n: 0, get value() { this.n++; return "v" + this.n; } });
+export { setBox };
+function Mailbox(props) {
+  const initial = props.inbox;
+  return <p>{props.inbox.value}|{props.inbox.value}|{String(props.inbox === initial)}</p>;
+}
+export const App = () => <Mailbox inbox={box()} />;
+"#,
         differs: false,
     },
     // A signal holding one JSX node, inserted twice: the same node at every read, the same in
@@ -448,7 +477,15 @@ export const App = () => {
   return <Twice icon={icon()} />;
 };
 "#,
-        fixed: FIX,
+        fixed: r#"import { createSignal } from "solid-js";
+function Twice(props) {
+  return <><div>{props.icon}</div><div>{props.icon}</div></>;
+}
+export const App = () => {
+  const [icon, setIcon] = createSignal(<b>x</b>);
+  return <Twice icon={icon()} />;
+};
+"#,
         differs: false,
     },
     // One DOM node inserted at two places through an alias, a function, two render sites, the
@@ -465,7 +502,16 @@ export const App = () => {
   return <Twice icon={icon()} />;
 };
 "#,
-        fixed: FIX,
+        fixed: r#"import { createSignal } from "solid-js";
+function Twice(props) {
+  const again = props.icon;
+  return <><div>{props.icon}</div><div>{again}</div></>;
+}
+export const App = () => {
+  const [icon, setIcon] = createSignal(<b>x</b>);
+  return <Twice icon={icon()} />;
+};
+"#,
         differs: false,
     },
     // Read inside a function written in place: withheld since #224 (such a function may run
@@ -503,7 +549,15 @@ export const App = () => {
   return <><Once icon={icon()} /><Once icon={icon()} /></>;
 };
 "#,
-        fixed: FIX,
+        fixed: r#"import { createSignal } from "solid-js";
+function Once(props) {
+  return <div>{props.icon}</div>;
+}
+export const App = () => {
+  const [icon, setIcon] = createSignal(<b>x</b>);
+  return <><Once icon={icon()} /><Once icon={icon()} /></>;
+};
+"#,
         differs: false,
     },
     Probe {
@@ -519,7 +573,17 @@ export const App = () => {
   return <><Once icon={node} label={s()} /><Once icon={node} label={s()} /></>;
 };
 "#,
-        fixed: FIX,
+        fixed: r#"import { createSignal } from "solid-js";
+const [s, setS] = createSignal("x");
+export { setS };
+function Once(props) {
+  return <div>{props.icon}{props.label}</div>;
+}
+export const App = () => {
+  const node = <b>x</b>;
+  return <><Once icon={node} label={s()} /><Once icon={node} label={s()} /></>;
+};
+"#,
         differs: false,
     },
     // A signal holding a node, inserted once at one site. Kept.
@@ -534,7 +598,15 @@ export const App = () => {
   return <Once icon={icon()} />;
 };
 "#,
-        fixed: FIX,
+        fixed: r#"import { createSignal } from "solid-js";
+function Once(props) {
+  return <div>{props.icon}</div>;
+}
+export const App = () => {
+  const [icon, setIcon] = createSignal(<b>x</b>);
+  return <Once icon={icon()} />;
+};
+"#,
         differs: false,
     },
     // A primitive signal inserted as it is, twice, at two render sites: text, never a shared
@@ -550,7 +622,15 @@ function Twice({ label }) {
 }
 export const App = () => <><Twice label={s()} /><Twice label={s()} /></>;
 "#,
-        fixed: FIX,
+        fixed: r#"import { createSignal } from "solid-js";
+const [s, setS] = createSignal("x");
+export { setS };
+function Twice(props) {
+  const again = props.label;
+  return <><div>{props.label}</div><div>{props.label}{again}</div></>;
+}
+export const App = () => <><Twice label={s()} /><Twice label={s()} /></>;
+"#,
         differs: false,
     },
     // A spread of the module's object at the tag: the moved read runs `P.inbox` again, after a
@@ -639,7 +719,15 @@ function Box({ children, label }) {
 }
 export const App = () => <Box label={label()}>AB</Box>;
 "#,
-        fixed: FIX,
+        fixed: r#"import { createSignal } from "solid-js";
+const [label, setLabel] = createSignal("x");
+export { setLabel };
+function Box(props) {
+  const initial = props.children;
+  return <p>{String(props.children === initial)}|{props.label}</p>;
+}
+export const App = () => <Box label={label()}>AB</Box>;
+"#,
         differs: false,
     },
     // A function child, passed plain, called twice.
@@ -654,7 +742,15 @@ function List({ children, label }) {
 }
 export const App = () => <List label={label()}>{(n) => <i>{n}:{++calls}</i>}</List>;
 "#,
-        fixed: FIX,
+        fixed: r#"import { createSignal } from "solid-js";
+const [label, setLabel] = createSignal("x");
+export { setLabel };
+let calls = 0;
+function List(props) {
+  return <p>{(0, props.children)(1)}{(0, props.children)(2)}{props.label}</p>;
+}
+export const App = () => <List label={label()}>{(n) => <i>{n}:{++calls}</i>}</List>;
+"#,
         differs: false,
     },
     // A reactive write in the component's setup before the moved read: the fix shows the
@@ -670,7 +766,14 @@ function Mailbox({ inbox }) {
 }
 export const App = () => <Mailbox inbox={box()} />;
 "#,
-        fixed: FIX,
+        fixed: r#"import { createSignal } from "solid-js";
+const [box, setBox] = createSignal("before");
+function Mailbox(props) {
+  setBox("after");
+  return <p>{props.inbox}</p>;
+}
+export const App = () => <Mailbox inbox={box()} />;
+"#,
         differs: true,
     },
     // The same node passed plain, inserted twice: kept as above.
@@ -687,7 +790,17 @@ export const App = () => {
   return <Twice icon={node} label={label()} />;
 };
 "#,
-        fixed: FIX,
+        fixed: r#"import { createSignal } from "solid-js";
+const [label, setLabel] = createSignal("x");
+export { setLabel };
+function Twice(props) {
+  return <><div>{props.icon}</div><div>{props.icon}</div>{props.label}</>;
+}
+export const App = () => {
+  const node = <b>x</b>;
+  return <Twice icon={node} label={label()} />;
+};
+"#,
         differs: false,
     },
     // Inserted once: the same in every mode.
@@ -704,7 +817,17 @@ export const App = () => {
   return <One icon={node} label={label()} />;
 };
 "#,
-        fixed: FIX,
+        fixed: r#"import { createSignal } from "solid-js";
+const [label, setLabel] = createSignal("x");
+export { setLabel };
+function One(props) {
+  return <div>{props.icon}{props.label}</div>;
+}
+export const App = () => {
+  const node = <b>x</b>;
+  return <One icon={node} label={label()} />;
+};
+"#,
         differs: false,
     },
     // A node passed on once as a component's child: the same in every mode.
@@ -722,7 +845,18 @@ export const App = () => {
   return <One icon={node} label={label()} />;
 };
 "#,
-        fixed: FIX,
+        fixed: r#"import { createSignal } from "solid-js";
+const [label, setLabel] = createSignal("x");
+export { setLabel };
+function Frame(props) { return <section>{props.children}</section>; }
+function One(props) {
+  return <Frame>{props.icon}{props.label}</Frame>;
+}
+export const App = () => {
+  const node = <b>x</b>;
+  return <One icon={node} label={label()} />;
+};
+"#,
         differs: false,
     },
     // A literal spread at the render site, of a signal's read and a constant: evaluated again at
@@ -738,7 +872,15 @@ function Mailbox({ inbox, n }) {
 }
 export const App = () => <Mailbox {...{ inbox: box(), n: 1 }} />;
 "#,
-        fixed: FIX,
+        fixed: r#"import { createSignal } from "solid-js";
+const [box, setBox] = createSignal({ value: "v" });
+export { setBox };
+function Mailbox(props) {
+  const initial = props.inbox;
+  return <p>{props.inbox.value}{props.n}{String(props.inbox === initial)}</p>;
+}
+export const App = () => <Mailbox {...{ inbox: box(), n: 1 }} />;
+"#,
         differs: false,
     },
     // The control: a value read once (`items={LIST}`), the same array at every read.
@@ -754,7 +896,16 @@ function Mailbox({ items, label }) {
 }
 export const App = () => <Mailbox items={LIST} label={label()} />;
 "#,
-        fixed: FIX,
+        fixed: r#"import { createSignal } from "solid-js";
+const LIST = ["b", "a"];
+const [label, setLabel] = createSignal("x");
+export { setLabel };
+function Mailbox(props) {
+  props.items.sort();
+  return <p>{props.items.join(",")}{props.label}</p>;
+}
+export const App = () => <Mailbox items={LIST} label={label()} />;
+"#,
         differs: false,
     },
     // #195: two props alias one object, and the component hands on the other one.
@@ -1322,5 +1473,274 @@ fn dead_forms_never_destructure() {
         }
     }
     eprintln!("no-destructure dead forms: {} probes", probes.len());
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// #247: what main's parameter fix (`open` read as `props.open`) changes after a write of the
+/// signal the key follows, beyond the attribute or text following the prop. Each twin is two
+/// modules run with the harness's update step (timers fired in order, then each element's
+/// events): `(name, a, b, beyond)`, where `beyond` says whether the sides differ in more than
+/// the DOM the fix is for.
+///
+/// - **Observers and patches** (side A as written, side B main's fix): a `MutationObserver`
+///   named by a computed key and a patched `Element.prototype.setAttribute` log at the update,
+///   in B only (`console`). The control, the same component with nothing observing, differs in
+///   the DOM alone: the update the fix is for.
+/// - **Falsy `style`, a `children` attribute** (both sides the fixed component, both ending with
+///   the same prop): A reaches it through the falsy value, B through a truthy one. Were the fix
+///   only "the attribute follows the prop", they would end alike: the falsy `style` removes the
+///   attribute and puts it back last (another attribute order than the first render's); the
+///   `children` attribute's empty string removes the text node and inserts a new one (a node
+///   held from the first render is gone). The controls, a truthy `style` and a non-empty text
+///   child, end alike.
+///
+/// The rule reports each side-A component and offers no fix (`solid_check`'s
+/// `later_reads_the_fix_would_change_withhold_it`). The member fix, kept, reads only what the
+/// tag passed plain or constant: a write elsewhere changes nothing it reads (`member-kept`).
+const LATER: &[(&str, &str, &str, bool)] = &[
+    (
+        "observer-computed",
+        r#"import { createSignal } from "solid-js";
+new globalThis["Mutation" + "Observer"](() => console.log("mutated")).observe(document, { attributes: true, subtree: true });
+const [o, setO] = createSignal(false);
+setTimeout(() => setO(true));
+const Child = ({ open }) => <i title={open ? "a" : "b"}>x</i>;
+export const App = () => <main><Child open={o()} /></main>;
+"#,
+        r#"import { createSignal } from "solid-js";
+new globalThis["Mutation" + "Observer"](() => console.log("mutated")).observe(document, { attributes: true, subtree: true });
+const [o, setO] = createSignal(false);
+setTimeout(() => setO(true));
+const Child = (props) => <i title={props.open ? "a" : "b"}>x</i>;
+export const App = () => <main><Child open={o()} /></main>;
+"#,
+        true,
+    ),
+    (
+        "patched-set-attribute",
+        r#"import { createSignal } from "solid-js";
+const set = Element.prototype.setAttribute;
+Element.prototype.setAttribute = function (n, v) { console.log("set", n, v); return set.call(this, n, v); };
+const [o, setO] = createSignal(false);
+setTimeout(() => setO(true));
+const Child = ({ open }) => <i data-x={open ? "a" : "b"}>x</i>;
+export const App = () => <main><Child open={o()} /></main>;
+"#,
+        r#"import { createSignal } from "solid-js";
+const set = Element.prototype.setAttribute;
+Element.prototype.setAttribute = function (n, v) { console.log("set", n, v); return set.call(this, n, v); };
+const [o, setO] = createSignal(false);
+setTimeout(() => setO(true));
+const Child = (props) => <i data-x={props.open ? "a" : "b"}>x</i>;
+export const App = () => <main><Child open={o()} /></main>;
+"#,
+        true,
+    ),
+    (
+        "control",
+        r#"import { createSignal } from "solid-js";
+const [o, setO] = createSignal(false);
+setTimeout(() => setO(true));
+const Child = ({ open }) => <i title={open ? "a" : "b"}>x</i>;
+export const App = () => <main><Child open={o()} /></main>;
+"#,
+        r#"import { createSignal } from "solid-js";
+const [o, setO] = createSignal(false);
+setTimeout(() => setO(true));
+const Child = (props) => <i title={props.open ? "a" : "b"}>x</i>;
+export const App = () => <main><Child open={o()} /></main>;
+"#,
+        false,
+    ),
+    (
+        "style-falsy",
+        r#"import { createSignal } from "solid-js";
+const [o, setO] = createSignal(true);
+setTimeout(() => setO(false));
+setTimeout(() => setO(true));
+const Child = (props) => <i style={props.open ? "color: red" : ""} title={props.open ? "a" : "b"}>x</i>;
+setTimeout(() => console.log("order", document.querySelector("i")?.getAttributeNames().join(",")));
+export const App = () => <main><Child open={o()} /></main>;
+"#,
+        r#"import { createSignal } from "solid-js";
+const [o, setO] = createSignal(true);
+setTimeout(() => setO(true));
+setTimeout(() => setO(true));
+const Child = (props) => <i style={props.open ? "color: red" : ""} title={props.open ? "a" : "b"}>x</i>;
+setTimeout(() => console.log("order", document.querySelector("i")?.getAttributeNames().join(",")));
+export const App = () => <main><Child open={o()} /></main>;
+"#,
+        true,
+    ),
+    (
+        "style-truthy-control",
+        r#"import { createSignal } from "solid-js";
+const [o, setO] = createSignal(true);
+setTimeout(() => setO(false));
+setTimeout(() => setO(true));
+const Child = (props) => <i style={props.open ? "color: red" : "color: blue"} title={props.open ? "a" : "b"}>x</i>;
+setTimeout(() => console.log("order", document.querySelector("i")?.getAttributeNames().join(",")));
+export const App = () => <main><Child open={o()} /></main>;
+"#,
+        r#"import { createSignal } from "solid-js";
+const [o, setO] = createSignal(true);
+setTimeout(() => setO(true));
+setTimeout(() => setO(true));
+const Child = (props) => <i style={props.open ? "color: red" : "color: blue"} title={props.open ? "a" : "b"}>x</i>;
+setTimeout(() => console.log("order", document.querySelector("i")?.getAttributeNames().join(",")));
+export const App = () => <main><Child open={o()} /></main>;
+"#,
+        false,
+    ),
+    (
+        "children-attribute",
+        r#"import { createSignal } from "solid-js";
+const [o, setO] = createSignal(false);
+let held;
+setTimeout(() => setO(true));
+setTimeout(() => setO(false));
+setTimeout(() => console.log("same node", held === document.querySelector("i")?.firstChild));
+const Child = (props) => <i ref={(el) => queueMicrotask(() => { held = el.firstChild; })} children={props.open ? "" : "b"} />;
+export const App = () => <main><Child open={o()} /></main>;
+"#,
+        r#"import { createSignal } from "solid-js";
+const [o, setO] = createSignal(false);
+let held;
+setTimeout(() => setO(false));
+setTimeout(() => setO(false));
+setTimeout(() => console.log("same node", held === document.querySelector("i")?.firstChild));
+const Child = (props) => <i ref={(el) => queueMicrotask(() => { held = el.firstChild; })} children={props.open ? "" : "b"} />;
+export const App = () => <main><Child open={o()} /></main>;
+"#,
+        true,
+    ),
+    (
+        "children-text-control",
+        r#"import { createSignal } from "solid-js";
+const [o, setO] = createSignal(false);
+let held;
+setTimeout(() => setO(true));
+setTimeout(() => setO(false));
+setTimeout(() => console.log("same node", held === document.querySelector("i")?.firstChild));
+const Child = (props) => <i ref={(el) => queueMicrotask(() => { held = el.firstChild; })} children={props.open ? "c" : "b"} />;
+export const App = () => <main><Child open={o()} /></main>;
+"#,
+        r#"import { createSignal } from "solid-js";
+const [o, setO] = createSignal(false);
+let held;
+setTimeout(() => setO(false));
+setTimeout(() => setO(false));
+setTimeout(() => console.log("same node", held === document.querySelector("i")?.firstChild));
+const Child = (props) => <i ref={(el) => queueMicrotask(() => { held = el.firstChild; })} children={props.open ? "c" : "b"} />;
+export const App = () => <main><Child open={o()} /></main>;
+"#,
+        false,
+    ),
+    (
+        "member-kept",
+        r#"import { createSignal } from "solid-js";
+const [s, setS] = createSignal("x");
+setTimeout(() => setS("y"));
+function Mailbox(props) {
+  const { value } = props.inbox;
+  return <p title={props.label}>{value}</p>;
+}
+export const App = () => <Mailbox inbox={{ value: "v" }} label={s()} />;
+"#,
+        "<the rule's fix>",
+        false,
+    ),
+];
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn later_reads_the_fix_would_change() {
+    let mut failures = Vec::new();
+    let mut runs: Vec<(&str, String, String, bool)> = Vec::new();
+    for &(name, a, b, beyond) in LATER {
+        // Each destructured side is reported with no fix; the member fix is kept.
+        if a.contains("({ open })") {
+            let found = rule(a);
+            if found.len() != 1 || !found[0].suggestions.is_empty() {
+                failures.push(format!("{name}: expected a report, no fix: {found:#?}"));
+            }
+        }
+        let b = if b == FIX {
+            match rule(a).as_slice() {
+                [found] if found.suggestions.len() == 1 => found.suggestions[0].apply(a),
+                found => {
+                    failures.push(format!("{name}: expected the member fix: {found:#?}"));
+                    continue;
+                }
+            }
+        } else {
+            b.to_owned()
+        };
+        runs.push((name, a.to_owned(), b, beyond));
+    }
+    let ours = Backend::parse("ours").unwrap();
+    let config = Config {
+        a: &ours,
+        b: &ours,
+        threads: 4,
+        save_a: None,
+        normalize_keys: true,
+        fix_check: None,
+        dump: true,
+        progress: false,
+    };
+    let cases: Vec<CaseInput> = runs
+        .iter()
+        .map(|(name, a, b, _)| pair(name, a, b))
+        .collect();
+    for ((name, _, _, beyond), result) in runs.iter().zip(run(&cases, &config)) {
+        if result.crash.is_some() {
+            failures.push(format!("{name}: crashed: {:?}", result.crash));
+            continue;
+        }
+        let logs = result
+            .logs
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        if result.stats["rendered"].as_bool() != Some(true) || logs.contains("\"error ") {
+            failures.push(format!("{name}: did not render cleanly: {logs}"));
+        }
+        // One build's server and client from one source (cross-build hydration is not held to,
+        // as above).
+        let same_build: Vec<_> = result
+            .differences
+            .iter()
+            .filter(|difference| {
+                !difference.scenario.contains("A→B") && !difference.scenario.contains("B→A")
+            })
+            .collect();
+        eprintln!(
+            "{name}: {:?}",
+            same_build
+                .iter()
+                .map(|difference| (&difference.scenario, &difference.category))
+                .collect::<Vec<_>>()
+        );
+        // Side A as written against main's fix: the DOM the update changes is the fix's
+        // purpose. Both sides fixed (style, children): what the probes log (the attribute
+        // order, which the harness's DOM text sorts; whether the first render's text node is
+        // still there) tells them apart. A `style` written again reads back as its CSSOM text
+        // (`color: red;`) where hydration kept the server's (`color: red`): a DOM difference
+        // the truthy control shows too, not the one at stake.
+        let more = same_build
+            .iter()
+            .any(|difference| difference.category != "dom");
+        if more != *beyond {
+            failures.push(format!(
+                "{name}: expected {}, got {same_build:#?}",
+                if *beyond {
+                    "a difference beyond the updated DOM"
+                } else {
+                    "none beyond the updated DOM"
+                }
+            ));
+        }
+    }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

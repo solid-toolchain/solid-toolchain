@@ -77,6 +77,62 @@ fn not_components() {
         shapes("const row = function Row() { return <li />; };"),
         ["function Row() { return <li />; }"]
     );
+    // #109: an object literal's property is no candidate whatever its key, PascalCase
+    // (`dynamic-tag.bench.tsx`'s `<For>` row) or computed, unless the key names a component,
+    // the literal is passed directly to a call, or the function's own name is PascalCase.
+    assert!(shapes("const forms = { Dynamic: ({ label }) => <b>{label()}</b> };").is_empty());
+    assert!(shapes("const forms = { [k]: (row) => <b>{row}</b> };").is_empty());
+    assert_eq!(
+        shapes("const o = { errorComponent: () => <b />, Row: function Row() { return <i />; } };"),
+        ["() => <b />", "function Row() { return <i />; }"]
+    );
+    assert_eq!(shapes("route({ Row: () => <b /> });"), ["() => <b />"]);
+}
+
+/// #109: a property's function is a component where the call graph proves a Solid render site
+/// renders it (`ComponentShapes::find_used`): a member tag of a `const` object nothing else
+/// reaches. A `<For>` row, an exported object's key: no proof, no component.
+#[test]
+fn a_keyed_function_is_a_component_where_rendered() {
+    fn used(source: &str) -> Vec<String> {
+        let allocator = Allocator::default();
+        let document = Document::new(source, "test.tsx");
+        let module = solid_syntax::parse(&allocator, &document).unwrap();
+        let scoping = build_scoping(&module);
+        let imports = solid_semantic::Imports::find(&module.program);
+        let calls = solid_semantic::calls::Calls::find(
+            &module.program,
+            &scoping,
+            &imports,
+            solid_semantic::calls::Host::SOLID,
+        );
+        let mut spans = ComponentShapes::find_used(&module.program, &calls)
+            .spans()
+            .to_vec();
+        spans.sort_by_key(|span| span.start);
+        spans
+            .iter()
+            .map(|span| source[span.start as usize..span.end as usize].to_owned())
+            .collect()
+    }
+    assert_eq!(
+        used(
+            "const ui = { Card: (p) => <b>{p.t}</b> };\nexport const App = () => <ui.Card t=\"x\" />;"
+        ),
+        ["(p) => <b>{p.t}</b>", "() => <ui.Card t=\"x\" />"]
+    );
+    assert_eq!(
+        used(
+            "import { For } from 'solid-js';\nconst forms = { Dynamic: ({ label }) => <b>{label()}</b> };\nexport const App = (p) => <For each={p.rows}>{forms.Dynamic}</For>;"
+        ),
+        ["(p) => <For each={p.rows}>{forms.Dynamic}</For>"]
+    );
+    assert_eq!(
+        used(
+            "export const ui = { Card: (p) => <b>{p.t}</b> };\nexport const App = () => <ui.Card t=\"x\" />;"
+        ),
+        ["() => <ui.Card t=\"x\" />"]
+    );
 }
 
 #[test]
@@ -134,8 +190,9 @@ fn the_finder_reads_only_its_nodes() {
     let mut only = Only(Finder::default(), Vec::new());
     only.visit_program(&module.program);
     assert_eq!(only.1, ComponentShapes::find(&module.program).spans());
-    // `F`, and `f` in the object passed to a call: a lowercase key elsewhere is a helper.
-    assert_eq!(only.1.len(), 4);
+    // `f` in the object passed to a call: any other key, `F` included (#109), names no
+    // component.
+    assert_eq!(only.1.len(), 3);
 }
 
 /// Many server functions and many queries: each query is a binary search over the outermost

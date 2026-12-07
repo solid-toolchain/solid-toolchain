@@ -22,7 +22,9 @@
 //!   written nor handed on (`CheckCx::props_unwritten`); a plain local, or a default the
 //!   evaluation fact proves constant; a rest only when every prop is): each local holds what `props.key` reads at every read, which never
 //!   changes. Setup code counts: what it computes from the local is stale (a
-//!   runtime oracle rendered both forms and updated the props). Fixed when it can be written faithfully: every property a
+//!   runtime oracle rendered both forms and updated the props). Fixed (since #247, in effect
+//!   never: every key it may fix must be constant, and then the pattern is not reported; below)
+//!   when it can be written faithfully: every property a
 //!   plain `key` or `key: local` (no default, no nested pattern, no rest, no computed key but a
 //!   string literal), every use of the locals a read (`local` becomes `props.key`, a shorthand
 //!   `{ local }` becomes `{ local: props.key }`), and the name `props` bound or read nowhere in
@@ -118,26 +120,30 @@
 //! lost to the moved reads), or computes in a getter, a method or a proxy trap of its own that
 //! the component's code runs in between (an object spread runs the getters, bound or not).
 //!
-//! The parameter fix may change what renders only by following a reactive write: it moves each
-//! read (`props.inbox`) to every use, where the parent's expression runs again. So it is
-//! offered only where every key the pattern takes is proven the same value, the same object,
-//! at every read until a reactive write (`CheckCx::prop_stable`): the component rendered by
-//! this module's tags alone, its props neither written nor handed on, and every tag passing the
-//! key nothing, a string, a value the compiler passes plain (evaluated once), a constant that
-//! builds no object, or a bare read of a signal holding a value (`count()`,
-//! `Origins::value_signal`). Anything else may give each read a new object (`item={{ id }}`:
-//! `item === initial` turns false, a mutation of the local's object is lost, a getter or trap
-//! runs once per read: #192), a new JSX node (`icon={<b />}` rendered twice: one node moves,
-//! two do not), or plain data a call of the component's changed in between
-//! (`inbox={BOX.inner}`, then `swap()`: #195). A prop forwarded from the parent's own props,
-//! a memo and a derived signal are not proven (a memo or a derived signal may be pending where
-//! the destructuring read was not). Where every key is constant the pattern is not reported at
-//! all, so the fix remains only where some key is a signal's read. The report stays.
+//! The parameter fix is offered only where every key the pattern takes is proven the same
+//! value, the same object, at every read, forever (`CheckCx::prop_stable` and
+//! `CheckCx::prop_constant`): the component rendered by this module's tags alone, its props
+//! neither written nor handed on, and every tag passing the key nothing, a string, a value the
+//! compiler passes plain (evaluated once), or a constant that builds no object. Anything else
+//! may give each read a new object (`item={{ id }}`: `item === initial` turns false, a
+//! mutation of the local's object is lost, a getter or trap runs once per read: #192), a new
+//! JSX node (`icon={<b />}` rendered twice: one node moves, two do not), or plain data a call
+//! of the component's changed in between (`inbox={BOX.inner}`, then `swap()`: #195).
 //!
-//! A key that is not constant keeps the parameter fix only where its local is not read in a
-//! function written in the component (a handler, a timer, a callback): run after a write of
-//! the signal, the function would read the signal's value then through the moved read, the
-//! first one through the local (#224). And a local that is a `ref`'s whole value refuses every
+//! A key that follows a signal (`open={o()}`) gets no fix either (#247), though the moved read
+//! returns what the local held until the signal is written: after the write, the effects the
+//! compiler writes for the moved read run again, and what they do is more than the attribute or
+//! text following the prop. A falsy `style` (`""`, `0`) removes the attribute and puts it back
+//! last; a `children` attribute on a native element inserts and removes nodes; a
+//! `MutationObserver` the module names by a computed key, or that an imported helper makes,
+//! runs its callback; a DOM method or built-in patched in this module or another
+//! (`Element.prototype.setAttribute`, the `CharacterData.prototype.data` setter,
+//! `Array.prototype.push`, which Solid's scheduler calls) runs at each update; a sibling
+//! attribute's call runs again; a handler reads the new value where the local kept the first
+//! one (#224). Which of these a module holds is not decidable from the module. Where every key
+//! is constant the pattern is not reported at all, so the parameter fix is in effect never
+//! offered: the report stays, the rewrite is the author's (`solid_equiv/tests/no_destructure.rs`,
+//! `later_reads_the_fix_would_change`). A local that is a `ref`'s whole value refuses every
 //! fix: the compiler assigns the element to a value that is no function (`ref={r}` compiles to
 //! `r = el`), and `props.r = el` writes a getter that drops it.
 //!
@@ -684,21 +690,30 @@ impl<'a> Scan<'_, '_, 'a> {
         })
     }
 
-    /// Whether every key `pattern` takes is proven to read the same value, the same object, at
-    /// every read until a reactive write, at every render site: the component rendered by this
-    /// module's tags alone, its props neither written nor handed on, and each key passed plain,
-    /// a constant that builds no object or a bare read of a signal holding a value
-    /// (`CheckCx::prop_stable`). The parameter fix moves each read (`props.inbox`) from the
-    /// destructuring to every use, so the parent's expression runs again there; it may change
-    /// what renders only by following a reactive write. Anything else may give each read a new
-    /// object (an alias's identity, a mutation of the local's, a getter run per read: #192), a
-    /// new JSX node (one node inserted twice moves, two do not), or plain data a call of the
-    /// component's changed in between (#195). Asked last.
+    /// Whether every key `pattern` takes is proven the same value, the same object, at every
+    /// read, forever: the component rendered by this module's tags alone, its props neither
+    /// written nor handed on, and each key stable (`CheckCx::prop_stable`: passed plain, or a
+    /// constant that builds no object) and constant (`CheckCx::prop_constant`). The parameter
+    /// fix moves each read (`props.inbox`) from the destructuring to every use, so the parent's
+    /// expression runs again there. Anything else may give each read a new object (an alias's
+    /// identity, a mutation of the local's, a getter run per read: #192), a new JSX node (one
+    /// node inserted twice moves, two do not), or plain data a call of the component's changed
+    /// in between (#195).
+    ///
+    /// A key that follows a signal (`open={o()}`, stable but not constant) is refused too
+    /// (#247): after a write the moved read changes what the effects the compiler wrote do, and
+    /// that is more than the attribute or text following the prop. A falsy `style` removes the
+    /// attribute and puts it back last; a `children` attribute inserts and removes nodes; a
+    /// `MutationObserver` (named by a computed key, or made by an imported helper) runs its
+    /// callback; a patched DOM method or built-in (`Element.prototype.setAttribute`,
+    /// `Array.prototype.push`, which Solid's scheduler calls) runs its code at each update; a
+    /// sibling attribute's call runs again (C1's reproductions). None of it is decidable from
+    /// one module. Since every key constant is not reported ([`Scan::constant_pattern`]), the
+    /// parameter fix is in effect withheld wherever the rule reports. Asked last.
     fn stable_parameter(
         &self,
         component: ComponentFn<'_, 'a>,
         pattern: &ObjectPattern<'a>,
-        in_functions: &FxHashSet<SymbolId>,
     ) -> bool {
         let cx = self.cx;
         let Some(id) = cx.calls().function(component.node_id()) else {
@@ -708,20 +723,8 @@ impl<'a> Scan<'_, '_, 'a> {
             && cx.props_unwritten(component, id, &cx.captures(component))
             && pattern.properties.iter().all(|property| {
                 solid_kernel::work::tick();
-                // A local used in a function written in the component needs its key constant:
-                // a signal's (`open={closed()}`) may change before the function runs (#224).
-                let late = property
-                    .value
-                    .get_binding_identifiers()
-                    .iter()
-                    .any(|local| {
-                        local
-                            .symbol_id
-                            .get()
-                            .is_some_and(|symbol| in_functions.contains(&symbol))
-                    });
                 static_key(&property.key).is_some_and(|key| {
-                    cx.prop_stable(id, key) && (!late || cx.prop_constant(id, key).is_constant())
+                    cx.prop_stable(id, key) && cx.prop_constant(id, key).is_constant()
                 })
             })
     }
@@ -855,7 +858,7 @@ impl<'a> Scan<'_, '_, 'a> {
         // cannot name but through `arguments` (refused above). Handing on a local, or a member
         // of it, gives the code the object `props.inbox` returns, which the moved read sees as
         // the local did, unless the parent's getter builds a new one at each read (#192).
-        if !self.stable_parameter(component, pattern, &uses.in_functions) {
+        if !self.stable_parameter(component, pattern) {
             return None;
         }
         let mut edits = uses.edits;
@@ -916,10 +919,6 @@ struct Uses<'s, 'c, 'a> {
     props: Option<&'s FxHashSet<SymbolId>>,
     scopes: Scopes,
     refused: bool,
-    /// The locals used in a function written in the component (a handler, a callback): it may
-    /// run after a write of the signal its key follows, where the local holds what the
-    /// component read and the moved read what the signal holds then (#224).
-    in_functions: FxHashSet<SymbolId>,
 }
 
 /// What TypeScript narrows in a component (#170), for [`Uses::narrowing_lost`]. A local is a
@@ -1050,15 +1049,11 @@ impl<'s, 'c, 'a> Uses<'s, 'c, 'a> {
             props: None,
             scopes: Scopes::default(),
             refused: false,
-            in_functions: FxHashSet::default(),
         }
     }
 
     /// A use of `symbol` replaced here.
     fn used(&mut self, symbol: SymbolId) {
-        if self.functions > 1 {
-            self.in_functions.insert(symbol);
-        }
         if let Some(narrow) = &mut self.narrow {
             narrow.uses.push((symbol, self.functions));
         }
