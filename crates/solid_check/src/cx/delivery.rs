@@ -2,8 +2,8 @@
 //!
 //! Question: can the user agent never deliver the event of this handler attribute (on a native
 //! element) to it? Answer: `true` only where a basis of `solid_semantic::delivery` holds in
-//! every client build the host makes; `false` is "not proven", never "delivered". No rule reads
-//! it yet (fact M1 will).
+//! every client build the host makes; `false` is "not proven", never "delivered". Read by
+//! `solid/reactivity`'s writes ([`CheckCx::in_undelivered_handler`], #259 S4).
 //!
 //! Cost: nothing until asked; on the first ask, one walk of the module
 //! (`solid_semantic::delivery::Delivery::find`), F4 and the render facts (planned on first use);
@@ -11,6 +11,11 @@
 //! client mode.
 
 use std::cell::OnceCell;
+
+use oxc_ast::ast::{
+    Expression, JSXAttributeItem, JSXAttributeName, JSXAttributeValue, JSXOpeningElement,
+};
+use oxc_ast_visit::{Visit, walk};
 
 use solid_html::namespace::Namespace;
 use solid_kernel::Span;
@@ -21,7 +26,55 @@ use solid_semantic::intrinsics::Builtin;
 use super::Render;
 use crate::CheckCx;
 
-pub(crate) type Cells = OnceCell<Delivery>;
+#[derive(Default)]
+pub(crate) struct Cells {
+    delivery: OnceCell<Delivery>,
+    /// [`Handlers`], on first use.
+    handlers: OnceCell<Handlers>,
+}
+
+/// Each function literal written as the whole value of a handler attribute of a native
+/// element (`onClick={() => …}`, through parentheses): (the function's span, the attribute's),
+/// sorted by the function's start.
+#[derive(Default)]
+struct Handlers(Vec<(Span, Span)>);
+
+impl<'a> Visit<'a> for Handlers {
+    fn visit_jsx_opening_element(&mut self, it: &JSXOpeningElement<'a>) {
+        solid_kernel::work::tick();
+        if !solid_semantic::jsx::is_component_tag(&it.name) {
+            for item in &it.attributes {
+                let JSXAttributeItem::Attribute(attribute) = item else {
+                    continue;
+                };
+                let handler = match &attribute.name {
+                    JSXAttributeName::Identifier(name) => name
+                        .name
+                        .get(..2)
+                        .is_some_and(|start| start.eq_ignore_ascii_case("on")),
+                    JSXAttributeName::NamespacedName(name) => name.namespace.name == "on",
+                };
+                let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value
+                else {
+                    continue;
+                };
+                let function = match container
+                    .expression
+                    .as_expression()
+                    .map(|expression| expression.without_parentheses())
+                {
+                    Some(Expression::ArrowFunctionExpression(arrow)) => arrow.span,
+                    Some(Expression::FunctionExpression(function)) => function.span,
+                    _ => continue,
+                };
+                if handler {
+                    self.0.push((function, attribute.span));
+                }
+            }
+        }
+        walk::walk_jsx_opening_element(self, it);
+    }
+}
 
 impl CheckCx<'_, '_> {
     /// Whether the user agent can never deliver the event of the handler attribute at
@@ -111,8 +164,51 @@ impl CheckCx<'_, '_> {
             || !intrinsics.intact(Builtin::Dom)
     }
 
+    /// Whether the code at `span` lies in a function literal written as the whole value of a
+    /// handler attribute of a native element whose event is never delivered
+    /// ([`CheckCx::never_delivered`]): only the runtime's listener holds that function (an
+    /// inline literal no code names), and it calls it only for that event, so nothing in it
+    /// runs in a client build; a server build attaches no handler.
+    pub fn in_undelivered_handler(&self, span: Span) -> bool {
+        let handlers = self.shared.delivery.handlers.get_or_init(|| {
+            if self.depth().is_err() {
+                return Handlers::default();
+            }
+            let mut handlers = Handlers::default();
+            handlers.visit_program(&self.module.program);
+            handlers
+                .0
+                .sort_unstable_by_key(|(function, _)| function.start);
+            handlers
+        });
+        if handlers.0.is_empty() {
+            return false;
+        }
+        // Each function holding `span`, innermost first (the call graph's parents: as many as
+        // the nesting, which the depth gate bounds), looked up among the literals.
+        let calls = self.calls();
+        let mut current = Some(calls.enclosing(span.start));
+        while let Some(id) = current {
+            solid_kernel::work::tick();
+            let info = calls.get(id);
+            let function = info.span;
+            let at = handlers
+                .0
+                .partition_point(|(literal, _)| literal.start < function.start);
+            if let Some(&(literal, attribute)) = handlers.0.get(at)
+                && literal == function
+                && function.end >= span.end
+                && self.never_delivered(attribute)
+            {
+                return true;
+            }
+            current = info.parent;
+        }
+        false
+    }
+
     fn delivery(&self) -> &Delivery {
-        self.shared.delivery.get_or_init(|| {
+        self.shared.delivery.delivery.get_or_init(|| {
             if self.depth().is_err() {
                 return Delivery::unknown();
             }

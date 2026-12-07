@@ -74,6 +74,12 @@ pub struct Placement {
     pub tracked: bool,
     /// Inside a JSX expression marked static.
     pub marked: bool,
+    /// Inside the value of a property of a `style` or `class` object written in place on a
+    /// native element (through parentheses), a value a static-marker comment precedes:
+    /// (the element's `JSXElement`, the value's node). Whether the compiler honours the marker
+    /// there is the render facts' (it does only where it splits the object, on the DOM): the
+    /// consumer asks them (`solid_check`'s `CheckCx::written_once_marked`, #323).
+    pub part: Option<(NodeId, NodeId)>,
 }
 
 /// One function of the module that may be a component ([`crate::components`]): whether it is
@@ -116,6 +122,9 @@ impl Placements {
             results: sources.solid().sources,
             container: None,
             marked: 0,
+            element: None,
+            part: None,
+            parts: Vec::new(),
             found: Placements::default(),
         };
         walk.visit_program(program);
@@ -172,6 +181,13 @@ struct Walk<'s> {
     container: Option<u32>,
     /// The marked JSX expressions entered.
     marked: u32,
+    /// The native element whose attributes the walk is in.
+    element: Option<NodeId>,
+    /// [`Placement::part`] where the walk is.
+    part: Option<(NodeId, NodeId)>,
+    /// The parts of the `style` or `class` object the walk is in: each value's span, and its
+    /// [`Placement::part`].
+    parts: Vec<(Span, (NodeId, NodeId))>,
     found: Placements,
 }
 
@@ -189,6 +205,7 @@ impl<'a> Walk<'_> {
             read,
             tracked: self.container == Some(0),
             marked: self.marked > 0,
+            part: self.part,
         });
     }
 
@@ -349,7 +366,18 @@ impl<'a> Visit<'a> for Walk<'_> {
 
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
         self.finder.enter(AstKind::JSXElement(element));
-        walk::walk_jsx_element(self, element);
+        solid_kernel::work::tick();
+        let native = !crate::jsx::is_component_tag(&element.opening_element.name);
+        let outer = std::mem::replace(&mut self.element, native.then(|| element.node_id()));
+        self.visit_jsx_opening_element(&element.opening_element);
+        self.element = None;
+        for child in &element.children {
+            self.visit_jsx_child(child);
+        }
+        if let Some(closing) = &element.closing_element {
+            self.visit_jsx_closing_element(closing);
+        }
+        self.element = outer;
     }
 
     fn visit_jsx_fragment(&mut self, fragment: &JSXFragment<'a>) {
@@ -384,12 +412,80 @@ impl<'a> Visit<'a> for Walk<'_> {
         walk::walk_jsx_expression_container(self, container);
     }
 
+    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+        let part = self
+            .parts
+            .iter()
+            .find(|(span, _)| *span == property.value.span())
+            .map(|&(_, part)| part);
+        let Some(part) = part else {
+            if property.shorthand
+                && let Expression::Identifier(value) = &property.value
+            {
+                self.place(value, Read::Shorthand);
+                return;
+            }
+            walk::walk_object_property(self, property);
+            return;
+        };
+        self.visit_property_key(&property.key);
+        let outer = self.part.replace(part);
+        self.visit_expression(&property.value);
+        self.part = outer;
+    }
+
     fn visit_jsx_attribute(&mut self, attribute: &JSXAttribute<'a>) {
         if let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value
             && let Some(expression) = container.expression.as_expression()
         {
             let tracked = !untracked_attribute(&attribute.name);
+            // A `style` or `class` object on a native element: each property value a comment
+            // precedes ([`Placement::part`]).
+            let object = match (&attribute.name, self.element) {
+                (JSXAttributeName::Identifier(name), Some(element))
+                    if matches!(name.name.as_str(), "style" | "class") =>
+                {
+                    match expression.without_parentheses() {
+                        Expression::ObjectExpression(object) => Some((element, object)),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            let Some((element, object)) = object else {
+                self.contained(container, expression, tracked);
+                return;
+            };
+            let parts: Vec<(Span, NodeId)> = object
+                .properties
+                .iter()
+                .filter_map(|property| match property {
+                    ObjectPropertyKind::ObjectProperty(property)
+                        if !property.shorthand
+                            && self
+                                .jsx
+                                .get(property.value.node_id())
+                                .is_some_and(|dynamic| dynamic.marked) =>
+                    {
+                        Some((property.value.span(), property.value.node_id()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            if parts.is_empty() {
+                self.contained(container, expression, tracked);
+                return;
+            }
+            // Each identifier placed in a part's value is the part's ([`Walk::parts`]).
+            let outer = std::mem::replace(
+                &mut self.parts,
+                parts
+                    .into_iter()
+                    .map(|(span, value)| (span, (element, value)))
+                    .collect(),
+            );
             self.contained(container, expression, tracked);
+            self.parts = outer;
             return;
         }
         walk::walk_jsx_attribute(self, attribute);
@@ -457,16 +553,6 @@ impl<'a> Visit<'a> for Walk<'_> {
                 .map_or(&[][..], |body| &body.statements);
             self.component(arrow.node_id(), shape, &arrow.params, body);
         }
-    }
-
-    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
-        if property.shorthand
-            && let Expression::Identifier(value) = &property.value
-        {
-            self.place(value, Read::Shorthand);
-            return;
-        }
-        walk::walk_object_property(self, property);
     }
 
     fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {

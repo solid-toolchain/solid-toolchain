@@ -322,6 +322,38 @@ pub const DEAD_FORMS: &[(Form, Form)] = &[
     ),
 ];
 
+/// The site in a handler whose event is never delivered (fact M2, #259 S4), each beside its
+/// twin, which only the client builds run (a server render attaches no handler): (dead, twin).
+/// The handlers are Solid's delegated `onClick`, which the harness's dispatched click reaches
+/// only on an enabled control (Solid's `eventHandler` skips a disabled node; a user's click on
+/// one is never dispatched, HTML's "disabled" rule, and `click()` returns at once).
+pub const UNDELIVERED_FORMS: &[(Form, Form)] = &[
+    (
+        Form {
+            kinds: "W",
+            inner: "<button disabled onClick={() => USE}>x</button>",
+            ..FORM
+        },
+        Form {
+            kinds: "W",
+            inner: "<button onClick={() => USE}>x</button>",
+            ..FORM
+        },
+    ),
+    (
+        Form {
+            kinds: "W",
+            inner: "<input type=\"button\" disabled onClick={(function () { return USE; })} />",
+            ..FORM
+        },
+        Form {
+            kinds: "W",
+            inner: "<input type=\"button\" onClick={(function () { return USE; })} />",
+            ..FORM
+        },
+    ),
+];
+
 /// Where the site of a form still reported runs, per scenario (client DOM, SSR, hydratable SSR,
 /// hydration).
 pub type Runs = [bool; 4];
@@ -551,8 +583,14 @@ pub fn probe(kind: char, form: Form, marked: bool) -> String {
         ),
         app => format!("export const App = () => <main>{app}{writer}</main>;"),
     };
+    // `children` only where a form calls it: the name is one by which code may reach an
+    // element (fact M2's `REACH`), which would withhold the handler forms' basis.
+    let used = [form.module, form.inner, form.app, form.post, &app]
+        .iter()
+        .any(|text| text.contains("children("));
+    let children = if used { "children, " } else { "" };
     format!(
-        "// @ts-nocheck\nimport {{ children, createEffect, createSignal, For, Match, merge, omit, Show, Switch, untrack }} from \"solid-js\";\nimport {{ isServer }} from \"@solidjs/web\";\nconst [n, setN] = createSignal(\"a\");\n{}\n{component}\n{app}\n{}\n",
+        "// @ts-nocheck\nimport {{ {children}createEffect, createSignal, For, Match, merge, omit, Show, Switch, untrack }} from \"solid-js\";\nimport {{ isServer }} from \"@solidjs/web\";\nconst [n, setN] = createSignal(\"a\");\n{}\n{component}\n{app}\n{}\n",
         form.module, form.post
     )
     .replace("TAG", tag)
