@@ -580,6 +580,100 @@ const PROBES: &[(&str, &str)] = &[
         "T twin microtask given no function before",
         "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nvar v;\ntry { queueMicrotask(v); setTimeout(() => { state.count = 1; }); } catch {}\nexport const App = () => <p />;\nexport const result = () => state.count;",
     ),
+    // #329: code outside the timer's window (never run, a user's listener, the timer's own
+    // code after its write): reported, the write ignored. Their starved twins are in [`STARVED`].
+    (
+        "329 twin loop in a never-called function",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nfunction spin() { while (Date.now() > 0) {} }\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 twin loop in a click listener, never clicked",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nexport const App = () => <button onClick={() => { while (Date.now() > 0) {} }}>x</button>;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 twin loop in the timer's own callback, after the write",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; let k = 0; while (k < 3) k++; }, 20);\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 twin microtask chain from a click listener, never clicked",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst walk = () => { queueMicrotask(() => walk()); };\nexport const App = () => <button onClick={() => walk()}>x</button>;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 twin setter as a click listener",
+        "import { createStore, createSignal, createEffect } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nconst [n, setN] = createSignal(0);\nsetTimeout(() => { state.count = 1; }, 20);\nexport const App = () => <button onClick={setN}>{n()}</button>;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 twin let-bound setter, called",
+        "import { createStore, createSignal, createEffect } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nlet [n, setN] = createSignal(0);\nsetTimeout(() => { state.count = 1; }, 20);\nsetN(1);\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 twin thenable in a never-called function",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nfunction never() { return { then(resolve) { resolve(this); } }; }\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 twin mutation observer in a click listener, never clicked",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nexport const App = () => <button onClick={() => { const i = document.createElement(\"i\"); new MutationObserver(() => i.append(\"x\")).observe(i, { childList: true }); i.append(\"x\"); }}>x</button>;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 twin Proxy trap in a never-called function",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nfunction never() { const p = new Proxy({}, { get(t, k, r) { queueMicrotask(() => r.x); return 1; } }); return p.x; }\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 twin component timer, loop in a click listener",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nexport const App = () => { setTimeout(() => { state.count = 1; }, 20); return <button onClick={() => { for (const x of document.body.children) x.id; }}>x</button>; };\nexport const result = () => state.count;",
+    ),
+    // F1-Q: a timer's callback is an F1 entry, entered from the event loop.
+    (
+        "Q timer entry, literal",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; });\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "Q nested timer inside a timer",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { setTimeout(() => { state.count = 1; }); });\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "Q nested timer inside a microtask",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nqueueMicrotask(() => { setTimeout(() => { state.count = 1; }); });\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "Q nested timer inside a promise reaction",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nPromise.resolve().then(() => { setTimeout(() => { state.count = 1; }); });\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "Q twin nested timer after a throw in the outer callback",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { null.x; setTimeout(() => { state.count = 1; }); });\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "Q twin callback throws before the write",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { null.x; state.count = 1; });\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "Q twin Promise replaced",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nPromise.resolve = () => ({ then() {} });\nsetTimeout(() => { state.count = 1; });\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "Q twin the global close() before the timer fires",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; });\nclose();\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "Q setInterval runs at least once",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetInterval(() => { state.count = 1; }, 5);\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    // F1-Q × #329: F1-Q's registrations, each vouched on its own window (never the module's):
+    // starving code outside the timer's window, reported and ignored. Their starved twins are
+    // in [`STARVED`] (`Q329 …`).
+    (
+        "Q329 twin nested timer inside a microtask, loop in a never-called function",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nqueueMicrotask(() => { setTimeout(() => { state.count = 1; }, 20); });\nfunction spin() { while (Date.now() > 0) {} }\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "Q329 twin nested timer inside a timer, loop in a click listener, never clicked",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { setTimeout(() => { state.count = 1; }, 20); }, 0);\nexport const B = () => <button onClick={() => { while (Date.now() > 0) {} }}>x</button>;\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "Q329 twin per callback, the timer's own loop after its write",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; let k = 0; while (k < 3) k++; }, 5);\nsetTimeout(() => { document.title = \"x\"; }, 20);\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
 ];
 
 /// The probes the rule must report (live controls: the whitelisted registrations).
@@ -632,6 +726,26 @@ const REPORTED: &[&str] = &[
     "T L1 after setInterval",
     "T L1 after queueMicrotask",
     "T L1 after Promise.resolve().then",
+    // #329: outside the window.
+    "329 twin loop in a never-called function",
+    "329 twin loop in a click listener, never clicked",
+    "329 twin loop in the timer's own callback, after the write",
+    "329 twin microtask chain from a click listener, never clicked",
+    "329 twin setter as a click listener",
+    "329 twin let-bound setter, called",
+    "329 twin thenable in a never-called function",
+    "329 twin mutation observer in a click listener, never clicked",
+    "329 twin Proxy trap in a never-called function",
+    "329 twin component timer, loop in a click listener",
+    // F1-Q.
+    "Q timer entry, literal",
+    "Q nested timer inside a timer",
+    "Q nested timer inside a microtask",
+    "Q nested timer inside a promise reaction",
+    "Q setInterval runs at least once",
+    "Q329 twin nested timer inside a microtask, loop in a never-called function",
+    "Q329 twin nested timer inside a timer, loop in a click listener, never clicked",
+    "Q329 twin per callback, the timer's own loop after its write",
 ];
 
 /// The #274 probes the rule must leave silent whose write never ran (the timer cancelled first),
@@ -745,6 +859,60 @@ const STARVED: &[(&str, &str)] = &[
     (
         "274 map forEach re-setting",
         "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst m = new Map([[0, 0]]);\nm.forEach((v, k) => { m.delete(k); m.set(k, v); });\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    // #329: each window's code, next to its twin outside the window in [`PROBES`].
+    (
+        "329 loop in a function called after",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nfunction spin() { while (Date.now() > 0) {} }\nsetTimeout(() => { state.count = 1; }, 20);\nspin();\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 loop in a click listener, clicked in a microtask",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nlet el;\nqueueMicrotask(() => el.click());\nexport const App = () => <button ref={el} onClick={() => { while (Date.now() > 0) {} }}>x</button>;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 loop in an earlier timer",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { while (Date.now() > 0) {} }, 0);\nsetTimeout(() => { state.count = 1; }, 20);\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 microtask chain from a click listener, clicked in a microtask",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst walk = () => { queueMicrotask(() => walk()); };\nlet el;\nqueueMicrotask(() => el.click());\nexport const App = () => <button ref={el} onClick={() => walk()}>x</button>;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 setter as a click listener, an effect clicking",
+        "import { createStore, createSignal, createEffect } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nconst [n, setN] = createSignal(0);\nsetTimeout(() => { state.count = 1; }, 20);\nlet el;\ncreateEffect(() => n(), () => el.click());\nexport const App = () => <button ref={el} onClick={setN}>{n()}</button>;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 let-bound setter feeding its effect",
+        "import { createStore, createSignal, createEffect } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nlet [n, setN] = createSignal(0);\nsetTimeout(() => { state.count = 1; }, 20);\ncreateEffect(() => n(), (v) => { setN(v + 1); });\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 thenable from a function called after",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nfunction make() { return { then(resolve) { resolve(this); } }; }\nPromise.resolve(make());\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 mutation observer in a click listener, clicked in a microtask",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nlet el;\nqueueMicrotask(() => el.click());\nexport const App = () => <button ref={el} onClick={() => { const i = document.createElement(\"i\"); new MutationObserver(() => i.append(\"x\")).observe(i, { childList: true }); i.append(\"x\"); }}>x</button>;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 Proxy trap re-reading in a microtask",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst p = new Proxy({}, { get(t, k, r) { queueMicrotask(() => r.x); return 1; } });\np.x;\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 component timer, loop after it",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nexport const App = () => { setTimeout(() => { state.count = 1; }, 20); while (Date.now() > 0) {} return <p />; };\nexport const result = () => state.count;",
+    ),
+    // F1-Q × #329: each nested registration's window, next to its twin in [`PROBES`].
+    (
+        "Q329 nested timer inside a microtask that loops after it",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nqueueMicrotask(() => { setTimeout(() => { state.count = 1; }, 20); while (Date.now() > 0) {} });\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "Q329 nested timer inside a timer that loops after it",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { setTimeout(() => { state.count = 1; }, 20); while (Date.now() > 0) {} }, 0);\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "Q329 per callback, the earlier timer's own loop",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { document.title = \"x\"; while (Date.now() > 0) {} }, 5);\nsetTimeout(() => { state.count = 1; }, 20);\nexport const App = () => <p />;\nexport const result = () => state.count;",
     ),
 ];
 
@@ -969,6 +1137,11 @@ enum Alone {
     HungAfterWrite,
     /// The case ended.
     Done { warned: bool },
+    /// The runner exited unsuccessfully or failed to mark the probe done.
+    Failed {
+        status: std::process::ExitStatus,
+        stream: String,
+    },
     /// Killed before the probe's code started (bundling took the deadline): proves nothing.
     NotStarted,
 }
@@ -1000,14 +1173,14 @@ fn run_alone(name: &str, source: &str, dev: bool) -> std::process::Child {
 
 /// Waits for `child` until `deadline`, kills it past it, and reads its stream.
 fn settle(mut child: std::process::Child, deadline: std::time::Instant) -> Alone {
-    let finished = loop {
-        if child.try_wait().unwrap().is_some() {
-            break true;
+    let exit = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
         }
         if std::time::Instant::now() >= deadline {
             child.kill().unwrap();
             child.wait().unwrap();
-            break false;
+            break None;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
@@ -1024,19 +1197,21 @@ fn settle(mut child: std::process::Child, deadline: std::time::Instant) -> Alone
     let warned = stream.lines().any(|line| line.starts_with("WARN "));
     let done = stream.lines().any(|line| line.starts_with("DONE "));
     let started = stream.lines().any(|line| line.starts_with("STARTED "));
-    match (finished && done, warned) {
-        (true, warned) => Alone::Done { warned },
-        // A hang counts only once the probe's code started (not a slow bundle).
-        (false, false) if !started => Alone::NotStarted,
-        (false, false) => Alone::Hung,
-        (false, true) => Alone::HungAfterWrite,
+    if done && exit.is_none_or(|status| status.success()) {
+        return Alone::Done { warned };
+    }
+    match exit {
+        Some(status) => Alone::Failed { status, stream },
+        None if warned => Alone::HungAfterWrite,
+        None if started => Alone::Hung,
+        None => Alone::NotStarted,
     }
 }
 
 /// #274: each starved probe's write never runs in production (its process never ends, nothing
 /// warned); in development it never runs either (where Solid's development build throws
 /// "Potential Infinite Loop" out of a feedback, the effect's or the JSX's, the loop may end and
-/// the ignored write warn: accepted there). The rule reports none of them; their finite
+/// the ignored write warn, the case then ending or feeding again: accepted there). The rule reports none of them; their finite
 /// twins (`274 twin …` in [`PROBES`]) are reported and ignored.
 #[test]
 #[ignore = "needs Node and `pnpm install`"]
@@ -1049,7 +1224,44 @@ fn starved_timers_never_run() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Runs `batch` alone (both builds of each at once) and records what failed.
+/// How many more attempts a build that timed out before starting can get.
+const STARVED_RETRIES: usize = 2;
+
+/// Preserve any observed result and retry only a build that timed out before starting.
+fn retry_unstarted(mut outcome: Alone, mut run: impl FnMut() -> Alone) -> Alone {
+    for _ in 0..STARVED_RETRIES {
+        if outcome != Alone::NotStarted {
+            break;
+        }
+        outcome = run();
+    }
+    outcome
+}
+
+#[test]
+fn retry_preserves_observed_results() {
+    let finished = Alone::Done { warned: true };
+    assert_eq!(
+        retry_unstarted(finished, || panic!("a finished build must not be rerun")),
+        Alone::Done { warned: true },
+    );
+    let mut runs = [Alone::NotStarted, Alone::Hung].into_iter();
+    assert_eq!(
+        retry_unstarted(Alone::NotStarted, || runs.next().unwrap()),
+        Alone::Hung,
+    );
+    let mut attempts = 0;
+    assert_eq!(
+        retry_unstarted(Alone::NotStarted, || {
+            attempts += 1;
+            Alone::NotStarted
+        }),
+        Alone::NotStarted,
+    );
+    assert_eq!(attempts, 2);
+}
+
+/// Runs the batch, then retries each unstarted build alone.
 fn starve(batch: &[(&str, &str)], failures: &mut Vec<String>) {
     let started: Vec<_> = batch
         .iter()
@@ -1063,16 +1275,40 @@ fn starve(batch: &[(&str, &str)], failures: &mut Vec<String>) {
         })
         .collect();
     let deadline = std::time::Instant::now() + DEADLINE;
-    for (name, source, production, development) in started {
-        let production = settle(production, deadline);
-        let development = settle(development, deadline);
+    let settled: Vec<_> = started
+        .into_iter()
+        .map(|(name, source, production, development)| {
+            (
+                name,
+                source,
+                settle(production, deadline),
+                settle(development, deadline),
+            )
+        })
+        .collect();
+    for (name, source, production, development) in settled {
+        let retry = |outcome, dev| {
+            retry_unstarted(outcome, || {
+                println!("STARVED | {name} | dev={dev} did not start, run again");
+                let child = run_alone(name, source, dev);
+                settle(child, std::time::Instant::now() + DEADLINE)
+            })
+        };
+        let production = retry(production, false);
+        let development = retry(development, true);
         let reports = reported(source);
         println!(
             "STARVED | {name} | reports {reports:?} | prod {production:?} | dev {development:?}"
         );
         let feedback = name.contains("effect") || name.contains("JSX");
-        let development_ok =
-            development == Alone::Hung || (feedback && development == Alone::Done { warned: true });
+        // A feedback's development build may end the loop and warn the ignored write, then
+        // feed again (its effect re-queued): `HungAfterWrite`, the same accepted outcome.
+        let development_ok = development == Alone::Hung
+            || (feedback
+                && matches!(
+                    development,
+                    Alone::Done { warned: true } | Alone::HungAfterWrite
+                ));
         if !reports.is_empty() || production != Alone::Hung || !development_ok {
             failures.push(format!(
                 "{name}: reports {reports:?}, production {production:?}, development {development:?}"

@@ -39,7 +39,9 @@ use solid_semantic::components::ComponentShapes;
 use solid_semantic::effects::{Ask, Attests, Builds, Completion, Context, Kind, Oracle, Runs};
 use solid_semantic::executes::{Entries, Exec, Executes, Why};
 use solid_semantic::host::{Build, Initialized, Known, OutputMode};
+use solid_semantic::intrinsics::Builtin;
 use solid_semantic::modes::{MetaEnv, Modes, Reach, ServerDom};
+use solid_semantic::starvation::Window;
 use solid_semantic::values::Exported;
 use solid_semantic::writes::{Choice, Flip, Module, Writes};
 
@@ -509,9 +511,8 @@ impl CheckCx<'_, '_> {
             Build::Server => 1,
         }];
         self.completes_oracle(build, |oracle, ask| {
-            let executes = cell.get_or_init(|| {
-                self.find_executes(completion, oracle, ask, Entries::default(), &[])
-            });
+            let executes = cell
+                .get_or_init(|| self.find_executes(completion, oracle, ask, Entries::default()));
             executes.of(calls, completion, oracle, span)
         })
     }
@@ -539,9 +540,8 @@ impl CheckCx<'_, '_> {
             Build::Server => 1,
         }];
         self.completes_oracle(build, |oracle, ask| {
-            let executes = cell.get_or_init(|| {
-                self.find_executes(completion, oracle, ask, Entries::default(), &[])
-            });
+            let executes = cell
+                .get_or_init(|| self.find_executes(completion, oracle, ask, Entries::default()));
             executes.created(calls, completion, oracle, id)
         })
     }
@@ -569,9 +569,8 @@ impl CheckCx<'_, '_> {
         }
         let cell = &self.shared.modes.executes[0];
         self.completes_oracle(Build::Client, |oracle, ask| {
-            let executes = cell.get_or_init(|| {
-                self.find_executes(completion, oracle, ask, Entries::default(), &[])
-            });
+            let executes = cell
+                .get_or_init(|| self.find_executes(completion, oracle, ask, Entries::default()));
             executes.template(completion, oracle, ask, element, except)
         })
     }
@@ -600,9 +599,8 @@ impl CheckCx<'_, '_> {
         let cell = &self.shared.modes.executes[0];
         let calls = self.calls();
         self.completes_oracle(Build::Client, |oracle, ask| {
-            let executes = cell.get_or_init(|| {
-                self.find_executes(completion, oracle, ask, Entries::default(), &[])
-            });
+            let executes = cell
+                .get_or_init(|| self.find_executes(completion, oracle, ask, Entries::default()));
             executes.survives(calls, completion, oracle, ask, element)
         })
     }
@@ -659,26 +657,19 @@ impl CheckCx<'_, '_> {
         })
     }
 
-    /// [`CheckCx::executes`] for this rule's reports, with the callbacks it vouches are invoked
-    /// once their sites are evaluated (`Executes::find_vouched`): the store rule's global
-    /// timers, under its premise that they are native, and the `entries` it opts in to
-    /// (ruling E's exported functions). Its own, not shared with other rules (nor with
-    /// [`CheckCx::executes`], which opts in to none); `None` where the module's call graph is
-    /// opaque.
-    pub(crate) fn executes_vouched(
-        &self,
-        build: Build,
-        entries: Entries,
-        vouched: &[(solid_semantic::calls::FnId, Span)],
-    ) -> Option<Executes> {
+    /// [`CheckCx::executes`] for this rule's reports, with the `entries` it opts in to (ruling
+    /// E's exported functions). Its own, not shared with other rules (nor
+    /// with [`CheckCx::executes`], which opts in to none); `None` where the module's call graph
+    /// is opaque.
+    pub(crate) fn executes_with(&self, build: Build, entries: Entries) -> Option<Executes> {
         let completion = self.completion()?;
         Some(self.completes_oracle(build, |oracle, ask| {
-            self.find_executes(completion, oracle, ask, entries, vouched)
+            self.find_executes(completion, oracle, ask, entries)
         }))
     }
 
     /// Whether the node at `span` runs in `build`, by `executes` (from
-    /// [`CheckCx::executes_vouched`]).
+    /// [`CheckCx::executes_with`]).
     pub(crate) fn executes_by(&self, executes: &Executes, span: Span, build: Build) -> Exec {
         let Some(completion) = self.completion() else {
             return Exec::Unknown(Why::Opaque);
@@ -688,13 +679,58 @@ impl CheckCx<'_, '_> {
         })
     }
 
+    /// Fact F1-Q's premise for `completion` (`Completion::vouch_event_loop`), per registration:
+    /// the event loop gets to its callback where the code that may run between the
+    /// registration and the callback ends (fact Starvation's window, `Starvation::starving`,
+    /// #329, judged on the dead-code fact in the client build and F4 for an array literal's
+    /// iterator; never the module-wide `Starvation::may_starve`, which any starving code
+    /// anywhere would answer for every timer) and nothing the module shows may cancel a timer
+    /// F4 leaves to the premise (`solid_semantic::cancellers::reaches_canceller`). Asked only
+    /// where the module holds a registration; answered once.
+    ///
+    /// Every registration is one window entry: a timer's as the fact reads it; a microtask's
+    /// (`queueMicrotask`, `Promise.resolve().then`) as a timer's registered at the same call,
+    /// whose window holds the rest of its registering task and the jobs already ahead of it
+    /// in the microtask queue. Work those jobs enqueue after the registration goes behind the
+    /// target microtask but can still delay a timer. One question for all registrations
+    /// (linear): the fact's answers only grow with the other entries (the earliest cut in the
+    /// module's body, every registering function's callers).
+    pub(crate) fn vouch_event_loop(&self, completion: &Completion) {
+        completion.vouch_event_loop(&|registrations| {
+            if solid_semantic::cancellers::reaches_canceller(
+                &self.module.program,
+                &self.facts.scoping,
+                self.calls(),
+            ) {
+                return vec![false; registrations.len()];
+            }
+            let timers: Vec<(FnId, Span)> = registrations
+                .iter()
+                .map(|registration| (registration.callback, registration.call))
+                .collect();
+            let dead = |span: Span| self.dead(span, Build::Client);
+            let arrays_intact = || self.intrinsics().intact(Builtin::ArrayProto);
+            self.starvation()
+                .starving(
+                    self.calls(),
+                    &Window {
+                        timers: &timers,
+                        dead: &dead,
+                        arrays_intact: &arrays_intact,
+                    },
+                )
+                .into_iter()
+                .map(|starving| !starving)
+                .collect()
+        });
+    }
+
     fn find_executes(
         &self,
         completion: &Completion,
         oracle: &Oracle<'_>,
         ask: Ask,
         entries: Entries,
-        vouched: &[(solid_semantic::calls::FnId, Span)],
     ) -> Executes {
         let calls = self.calls();
         // The component shapes, only where an exported function or a direct call's callee may
@@ -706,7 +742,10 @@ impl CheckCx<'_, '_> {
                 .contains(node)
         };
         completion.vouch_renders(&|group| self.intrinsics().intact(group));
-        Executes::find_vouched(calls, completion, oracle, ask, &component, entries, vouched)
+        self.vouch_event_loop(completion);
+        Executes::find_with(calls, completion, oracle, ask, &component, entries, &|_| {
+            false
+        })
     }
 }
 

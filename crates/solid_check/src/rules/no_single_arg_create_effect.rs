@@ -50,8 +50,10 @@
 //!   does everything its function evaluates before it (#253: a caught IIFE that throws, a
 //!   helper that throws, an earlier one-function effect), in a function an entry invokes (the
 //!   module, an exported component under the owner's lifetime premise, a local component a
-//!   render that runs creates, a compute function Solid runs at creation; no callback, no
-//!   direct call of a local function yet). A report that rests on the server build's run
+//!   render that runs creates, a compute function Solid runs at creation, a local function a
+//!   direct call runs (F1-D), an effect's apply half or an `onSettled` callback (F1-S), a
+//!   timer's or a microtask's callback the event loop enters in the client build (F1-Q); no
+//!   other callback). A report that rests on the server build's run
 //!   (`@solidjs/signals` in a server build, or with the build unknown) asks `executes` there
 //!   too; a call only the server build runs is never reported. Missed reports, never false
 //!   ones: a spread argument (the array's iterator, a built-in the module may replace), a
