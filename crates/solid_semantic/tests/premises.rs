@@ -303,3 +303,128 @@ fn a_native_element_needs_the_dom_in_the_client_build() {
         ),
     ]);
 }
+
+/// M14 P0: `createContext(d[, o])` imported from `solid-js` completes (Solid 2.0.4:
+/// `Symbol(o && o.name || "")`, two writes on a fresh function) where F4 leaves `Symbol`
+/// intact, its options absent or a plain literal whose `name` converts without code, no spread,
+/// at most two arguments. `solid_equiv`'s `tests/executes.rs` (the `P0` anchors) runs each
+/// shape that throws under Solid 2.0.4.
+#[test]
+fn a_context_needs_symbol() {
+    let import = "import { createContext } from \"solid-js\";\n";
+    let row = |call: &str| format!("{import}{call}; void \"@a\";");
+    let mut rows: Vec<(&str, String, &[&str])> = vec![
+        ("a default", row("const C = createContext(1)"), &["a P P"]),
+        ("no default", row("createContext()"), &["a P P"]),
+        (
+            "a named one",
+            row("createContext(null, { name: \"x\", other: [1] })"),
+            &["a P P"],
+        ),
+        (
+            "a template name, a number name",
+            row("createContext(0, { name: `x` }); createContext(0, { name: 1 })"),
+            &["a P P"],
+        ),
+        (
+            "an alias of the import",
+            "import { createContext as cc } from \"solid-js\";\ncc(1); void \"@a\";".to_owned(),
+            &["a P P"],
+        ),
+        (
+            "twin: the timers touched",
+            format!("{TIMERS}{}", row("createContext(1)")),
+            &["a P P"],
+        ),
+        (
+            "twin: a default that throws",
+            row("createContext(t())"),
+            &["a U U"],
+        ),
+        (
+            "twin: a name that is not a literal",
+            row("createContext(1, { name: n })"),
+            &["a U U"],
+        ),
+        (
+            "twin: a getter",
+            row("createContext(1, { get name() { return \"x\"; } })"),
+            &["a U U"],
+        ),
+        (
+            "twin: a method, a spread, a computed key, __proto__",
+            row(
+                "createContext(1, { name() {} }); createContext(1, { ...o }); createContext(1, { [\"name\"]: 1 }); createContext(1, { __proto__: p })",
+            ),
+            &["a U U"],
+        ),
+        (
+            "twin: options not a literal",
+            row("createContext(1, o)"),
+            &["a U U"],
+        ),
+        (
+            "twin: options undefined",
+            row("createContext(1, undefined)"),
+            &["a U U"],
+        ),
+        (
+            "twin: three arguments",
+            row("createContext(1, {}, 2)"),
+            &["a U U"],
+        ),
+        ("twin: a spread", row("createContext(...xs)"), &["a U U"]),
+        (
+            "twin: Symbol's member written",
+            format!("Symbol.for = () => 0;\n{}", row("createContext(1)")),
+            &["a U U"],
+        ),
+        (
+            "twin: Symbol held",
+            format!("export const S = Symbol;\n{}", row("createContext(1)")),
+            &["a U U"],
+        ),
+        (
+            "twin: Symbol written",
+            format!(
+                "export function later() {{ Symbol = 0 as any; }}\n{}",
+                row("createContext(1)")
+            ),
+            &["a U U"],
+        ),
+        (
+            "twin: a prototype written (every group)",
+            format!("{ITERATOR}{}", row("createContext(1)")),
+            &["a U U"],
+        ),
+    ];
+    for (name, source) in [
+        (
+            "signals' createContext",
+            "import { createContext } from '@solidjs/signals';\n",
+        ),
+        (
+            "another package's",
+            "import { createContext } from \"solid-js/store\";\n",
+        ),
+        (
+            "a local module's",
+            "import { createContext } from \"./context\";\n",
+        ),
+        (
+            "a namespace's member",
+            "import * as S from \"solid-js\";\nconst createContext = S.createContext;\n",
+        ),
+        (
+            "a local function that throws",
+            "function createContext(d?: unknown) { throw d; }\n",
+        ),
+    ] {
+        rows.push((
+            name,
+            format!("{source}createContext(1); void \"@a\";"),
+            &["a U U"],
+        ));
+    }
+    check(&rows);
+}

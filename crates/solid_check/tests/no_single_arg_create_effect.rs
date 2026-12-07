@@ -1307,3 +1307,22 @@ fn the_call_must_run() {
         "const Inner = () => {{ {site} return null; }};\nexport const App = () => <div><Inner /></div>;\n"
     ));
 }
+
+/// M14 P0: a module defining a context at its top level is loaded (`createContext` of `solid-js`
+/// completes where F4 vouches for `Symbol`), so its exported component is an entry and its
+/// one-function effect, which throws in the client build, is reported; not where the module
+/// may replace `Symbol` (`createContext` may then throw at load: nothing renders).
+#[test]
+fn a_context_module_is_loaded() {
+    let context = "import { createContext } from \"solid-js\";\nconst Ctx = createContext(0);\n";
+    let source = format!(
+        "{EFFECT}{context}export const App = () => {{ createEffect(run); return <p />; }};\n"
+    );
+    assert_eq!(reported(&source), ["createEffect(run)"]);
+    silent(
+        &Run::default(),
+        &format!(
+            "{EFFECT}{context}export const S = Symbol;\nexport const App = () => {{ createEffect(run); return <p />; }};\n"
+        ),
+    );
+}
