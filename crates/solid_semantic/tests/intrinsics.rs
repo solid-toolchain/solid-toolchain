@@ -5627,8 +5627,83 @@ fn follow_ups_of_342() {
         "export const C = (p) => <a protocol={p.s} />;",
         "export const C = () => <object data=\"/movie.swf\" />;",
         "export const f = (s) => { s.data = 5; };",
-        "export const f = (f) => { const o = {}; o.data = f; o.href = f; return o; };",
+        "export const f = (f) => { const o = {}; o.data = f; o.href = f; return o.data; };",
         "export const f = (s) => ({ get innerHTML() { return s; } });",
         "export const f = (s) => Object.assign({}, { get innerHTML() { return s; } });",
     ]);
+}
+
+/// Review of `fix/f4-holes-314-283-348`: a fresh literal's navigation is exempt only while
+/// the literal is not spread onto an element (Solid's `assignProp` writes it there);
+/// Solid's web namespace destructured or read by a spelled computed key; `ssr` and
+/// `ssrElementAttribute`; props an arrow returns; `ssrElement` of an unspelled tag; Node's
+/// `vm` by `export *`, by any call given its specifier, or `require` of one not spelled.
+#[test]
+fn review_f4_holes_followups() {
+    let rows: Vec<(&str, Not)> = [
+        "export const f = (p) => { const o = {}; o.href = p.u; return <a {...o} />; };",
+        "export const f = (p) => { const o = []; o.src = p.u; return <iframe {...o} />; };",
+        "import { spread } from \"@solidjs/web\"; export const f = (el, p) => { const o = {}; o.href = p.u; spread(el, o); };",
+        "export const f = (p) => { const o = {}; o.href = p.u; const q = o; return <a {...q} />; };",
+        "export const f = (p) => { const o = {}; o[\"href\"] = p.u; return <a {...{ ...o }} />; };",
+        "export const o = {}; export const f = (p) => { o.href = p.u; };",
+        "import * as web from \"@solidjs/web\"; export const f = (el, s) => { const { spread } = web; spread(el, { onclick: s }); };",
+        "import * as web from \"@solidjs/web\"; export const f = (el, s) => { const { setAttribute: set } = web; set(el, \"onclick\", s); };",
+        "import * as web from \"@solidjs/web\"; export const f = (el, s) => web[\"spread\"](el, { onclick: s });",
+        "import { ssr } from \"@solidjs/web\"; export const f = (s) => ssr([\"<div>\", \"</div>\"], s);",
+        "import { ssr } from \"@solidjs/web\"; export const f = (s) => ssr(s);",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr(\"<img src=x onerror=go()>\");",
+        "import { ssrElementAttribute } from \"@solidjs/web\"; export const f = (s) => ssrElementAttribute(\"onclick\", s);",
+        "import { ssrElement } from \"@solidjs/web\"; export const f = (t, s) => ssrElement(t, {}, s);",
+        "import { ssrElement } from \"@solidjs/web\"; export const f = (s) => ssrElement(\"img\", () => ({ onerror: s }));",
+        "import { spread } from \"@solidjs/web\"; export const f = (el, s) => spread(el, () => ({ onclick: s }));",
+        "export * from \"vm\";",
+        "export * as vm from \"node:vm\";",
+        "const vm = module.require(\"vm\"); export const x = 1;",
+        "import { createRequire } from \"module\"; const vm = createRequire(import.meta.url)(\"node:vm\"); export const x = 1;",
+        "const r = require; const vm = r(\"vm\"); export const x = 1;",
+        "const vm = require(\"v\" + \"m\"); export const x = 1;",
+        "export const load = (m) => require(m);",
+    ]
+    .iter()
+    .map(|row| (*row, Every))
+    .collect();
+    check(&rows, find);
+    intact_twins(&[
+        "export const f = (p) => { const o = {}; o.href = p.u; return <a title={o.href} />; };",
+        "export const f = (p) => { const o = {}; o.href = \"/x\"; return <a {...o} />; };",
+        "export const f = (p) => { const o = { a: 1 }; o.href = p.u; return [o.a, o[\"href\"]]; };",
+        "import { spread } from \"@solidjs/web\"; export const f = (el, p) => { const o = {}; o.title = p.u; spread(el, o); };",
+        "import * as web from \"@solidjs/web\"; export const f = (el, s) => { const { spread } = web; spread(el, { title: s }); };",
+        "import * as web from \"@solidjs/web\"; export const f = (el, s) => web[\"spread\"](el, { title: s });",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr(\"<!DOCTYPE html>\");",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<div>\", \"</div>\"]);",
+        "import { ssrElementAttribute } from \"@solidjs/web\"; export const f = (s) => ssrElementAttribute(\"title\", s);",
+        "import { ssrElement } from \"@solidjs/web\"; export const f = (s) => ssrElement(\"img\", () => ({ alt: s }));",
+        "export * from \"./vm\";",
+        "const fs = require(\"fs\"); export const x = 1;",
+    ]);
+    // Node's `vm` reached: the DOM globals stay judged by the strings the module spells only
+    // where every use of it runs one (`vm.runInThisContext(s)` may install `document`).
+    let document = |source: &str| find(source).dom_global_intact("document");
+    for source in [
+        "import vm from \"node:vm\"; export const f = (s) => vm.runInThisContext(s);",
+        "import * as vm from \"vm\"; export const f = (s) => new vm.Script(s).runInThisContext();",
+        "import { runInThisContext } from \"vm\"; export const f = (s) => runInThisContext(s);",
+        "import { runInThisContext } from \"vm\"; export const run = runInThisContext;",
+        "import vm from \"vm\"; export const f = (s) => { const run = vm.runInThisContext; run(s); };",
+        "export const f = (s) => require(\"vm\").runInThisContext(s);",
+        "export const f = async (s) => (await import(\"node:vm\")).runInThisContext(s);",
+        "export const f = (s) => process.getBuiltinModule(\"vm\").runInThisContext(s);",
+        "export const load = (m) => require(m);",
+    ] {
+        assert!(!document(source), "document installed expected:\n{source}");
+    }
+    for source in [
+        "import vm from \"node:vm\"; vm.runInThisContext(\"globalThis.documen = {}\");",
+        "import * as vm from \"vm\"; new vm.Script(\"1 + 1\").runInThisContext();",
+        "export { runInThisContext } from \"vm\";",
+    ] {
+        assert!(document(source), "document intact expected:\n{source}");
+    }
 }
