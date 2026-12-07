@@ -176,6 +176,56 @@ const COMPLETES: &[Probe] = &[
         "const [s] = createSignal(0, { get equals() { throw 0; } }); S(a);",
         &["a U U"],
     ),
+    // S1: a seed that is no function (the global `undefined` too) and `{ ownedWrite }` options
+    // of a primitive literal: Solid 2.0.4 stores what it reads of them, and the server build
+    // reads none for such a seed.
+    (
+        "S1 createSignal(undefined | literal, { ownedWrite }), createSignal(), createSignal(undefined)",
+        "const [a1, b1] = createSignal<number>(undefined, { ownedWrite: true }); createSignal<string>(); createSignal(0, { ownedWrite: true }); createSignal(undefined); createSignal(\"x\", { \"ownedWrite\": false }); createSignal(null, {}); createSignal(1, { ownedWrite: 0 } as const); S(a);",
+        &["a P P"],
+    ),
+    (
+        "S1 twin: an ownedWrite getter",
+        "createSignal(undefined, { get ownedWrite() { throw new Error(\"g\"); } }); S(a);",
+        &["a U U"],
+    ),
+    (
+        "S1 twin: options spread from an object with a getter",
+        "const o = { get ownedWrite() { throw new Error(\"g\"); } };\ncreateSignal(undefined, { ...o }); S(a);",
+        &["a U U"],
+    ),
+    // (One probe per key where a later step throws: the harness logs a module's markers only
+    // once the module completes.)
+    (
+        "S1 twin: options from a binding",
+        "const opts = { get equals() { throw new Error(\"g\"); } };\ncreateSignal(undefined, opts); S(a);",
+        &["a U U"],
+    ),
+    (
+        "S1 twin: ownedWrite from a binding (completes at runtime: refused, values are literals only)",
+        "const w = true;\ncreateSignal(undefined, { ownedWrite: w }); S(a);",
+        &["a U U"],
+    ),
+    (
+        "S1 twin: options whose __proto__ holds a getter",
+        "createSignal(0, { __proto__: { get equals() { throw new Error(\"g\"); } }, ownedWrite: true }); S(a);",
+        &["a U U"],
+    ),
+    (
+        "S1 twin: another option (equals, name)",
+        "createSignal(0, { ownedWrite: true, equals: false }); S(a); createSignal(0, { name: \"n\" }); S(b);",
+        &["a U U", "b U U"],
+    ),
+    (
+        "S1 twin: a shadowed undefined",
+        "(() => { var undefined = () => 1; createSignal(undefined, { ownedWrite: true }); })(); S(a);",
+        &["a U U"],
+    ),
+    (
+        "S1 twin: a shadowed createSignal",
+        "((createSignal) => { createSignal(undefined, { ownedWrite: true }); })(() => { throw new Error(\"c\"); }); S(a);",
+        &["a U U"],
+    ),
     (
         "createStore over literals",
         "const [s1, set1] = createStore([1]); const [s2, set2] = createStore({ a: 1 }); S(a);",
@@ -874,6 +924,16 @@ const EXECUTES: &[Probe] = &[
         "function Row() { S(a); return <i />; }\nexport function App() { Row(); return <p />; }",
         &["a U U"],
     ),
+    (
+        "S1 past createSignal(undefined, { ownedWrite: true }) in a component",
+        "export function App() { const [value, setValue] = createSignal<string>(undefined, { ownedWrite: true }); S(a); return <p>{value()}</p>; }",
+        &["a P P"],
+    ),
+    (
+        "S1 twin: past createSignal(undefined, options) with options a parameter",
+        "function Field(props) { const [value] = createSignal(undefined, props.options); S(a); return <p />; }\nexport function App() { return <Field options={{ get ownedWrite() { throw new Error(\"g\"); } }} />; }",
+        &["a U U"],
+    ),
 ];
 
 /// (name, body after [`HEADER`], each key's answers `key client server` and runtime `client
@@ -1129,6 +1189,11 @@ const ANCHORS: &[Anchored] = &[
     (
         "F4 cloneNode replaced: a native element in the client build",
         "import { run } from \"@TESTS@/foreign-stub.ts\";\nrun(() => { if (typeof window === \"undefined\") return; let k = 1; const c = Node.prototype.cloneNode; Node.prototype.cloneNode = function (this: any, d?: boolean) { if (k) { k = 0; throw new Error(\"clone\"); } return c.call(this, d); }; });\nexport function App() { S(z); const el = <div />; S(a); return <p />; }",
+        &[("z U U", "R R"), ("a U U", "- R")],
+    ),
+    (
+        "F4 Object.prototype given a throwing option: a signal's options read it (S1)",
+        "import { run } from \"@TESTS@/foreign-stub.ts\";\nrun(() => { if (typeof window === \"undefined\") return; Object.defineProperty(Object.prototype, \"unobserved\", { get(this: any) { if (Object.prototype.hasOwnProperty.call(this, \"ownedWrite\")) throw new Error(\"u\"); }, configurable: true }); });\nexport function App() { S(z); const [v] = createSignal<number>(undefined, { ownedWrite: true }); S(a); return <p />; }",
         &[("z U U", "R R"), ("a U U", "- R")],
     ),
     (

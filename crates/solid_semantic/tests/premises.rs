@@ -101,6 +101,9 @@ const DOM: &str = "export function later() { const o: any = {}; o.cloneNode = 0;
 const ARRAYS: &str = "export function later() { const o: any = {}; o.at = 0; }\n";
 /// Touches `Object`'s statics alone (a member `assign` written).
 const STATICS: &str = "export function later() { const o: any = {}; o.assign = 0; }\n";
+/// Touches `Object.prototype` alone (a string holding `__proto__`, code an unseen evaluator
+/// may run).
+const PROTO: &str = "export function later() { return JSON.parse(\"{\\\"__proto__\\\": {}}\"); }\n";
 
 fn check(rows: &[(&str, String, &[&str])]) {
     let mut failures = Vec::new();
@@ -300,6 +303,35 @@ fn a_native_element_needs_the_dom_in_the_client_build() {
             "twin: the timers touched",
             format!("{TIMERS}{elements}"),
             &["a P P", "b P P"],
+        ),
+    ]);
+}
+
+/// S1: a signal's options object reads an absent option through `Object.prototype`
+/// (`equals`, `unobserved`, `_noSnapshot`, `name`, `loc`); a signal without options reads none.
+#[test]
+fn a_signal_given_options_needs_the_object_prototype_too() {
+    let signals = "createSignal(0); void \"@b\";\ncreateSignal(undefined, { ownedWrite: true }); void \"@a\";";
+    check(&[
+        (
+            "twin: nothing touched",
+            signals.to_owned(),
+            &["b P P", "a P P"],
+        ),
+        (
+            "Object.prototype touched",
+            format!("{PROTO}{signals}"),
+            &["b P P", "a U U"],
+        ),
+        (
+            "twin: the statics touched",
+            format!("{STATICS}{signals}"),
+            &["b P P", "a P P"],
+        ),
+        (
+            "the iterator replaced",
+            format!("{ITERATOR}{signals}"),
+            &["b U U", "a U U"],
         ),
     ]);
 }
