@@ -36,6 +36,28 @@
 //!      importing Solid through a barrel of its own is foreign the same way (the exemption of
 //!      Solid's own packages is caution, not this premise's boundary). Premise gap: an import
 //!      cycle reaching an import before its module initialized it;
+//!    - only where the reader opts in ([`Entries::exported_functions`]), ruling E: an exported
+//!      function that is not component-shaped, under the same conditions as an exported
+//!      component, the component test aside (not `async`, not a generator, not in a derived
+//!      class's constructor, held by a plain binding never written: no `export let` written,
+//!      no anonymous default; the module loaded as above). The premise: some importer calls
+//!      it at least once, synchronously, after the module's own code completed. It proves its
+//!      own code is invoked, nothing of the context: the owner, a tracking or setter scope,
+//!      whether it runs inside an effect's callback, `this`, its arguments (a parameter's
+//!      member stays a hazard, `Read::Member`, as for any function), how often, when. So its
+//!      chain is judged with that context unknown ([`Oracle::contextual`]): no call of a Solid
+//!      primitive completes there (Solid 2.0.4 throws creating a memo, an effect, a projection
+//!      or a root inside an effect's callback, `PRIMITIVE_IN_EFFECT_CALLBACK`, or under an
+//!      owner forbidding children), in its own code or a local function it calls; and no site
+//!      is followed out of it (a local component, a compute function): its own code only,
+//!      and the callbacks a reader vouches for from there. Only a claim that holds in any
+//!      context may opt in (the store rule's timer callbacks, which the event loop runs);
+//!      fact F2 (`Calls::changes`, `Writes`) never does. A method of an exported object, a
+//!      class member, a binding another module exports (`export { f } from`) is none.
+//!      Premise gap, as for a component: an import cycle calling a hoisted `export function`
+//!      during the module's evaluation, before the bindings it reads are initialized; the
+//!      temporal dead zone then throws before the reported code runs, so the answer is
+//!      vacuous there, never observed false;
 //!    - a local component (a function a tag of this module renders, `Role::Render`, that does
 //!      not escape, neither `async` nor a generator nor in a derived class's constructor) from
 //!      a render site that runs: Solid 2.0.4's `createComponent` calls it at once, in both
@@ -233,6 +255,34 @@ pub struct Chains {
     eager: Vec<Option<Runs>>,
     /// Entered and not yet spread from, in order.
     pending: Vec<FnId>,
+    /// The entry each reached function's chain starts from.
+    entry: Vec<Option<Entry>>,
+}
+
+/// The kind of entry a chain of [`Chains`] starts from ([module documentation](self), point 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Entry {
+    /// The module body, and what its own code reaches.
+    Module,
+    /// An exported component, under the owner's lifetime premise.
+    ExportedComponent,
+    /// An exported function that is not component-shaped, under ruling E: only where the
+    /// reader opts in ([`Entries::exported_functions`]).
+    ExportedFunction,
+}
+
+/// The entries beyond the default ones a reader opts in to ([`Executes::find_vouched`]).
+/// Each is a premise only some claims may rest on: the reader that opts in answers for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Entries {
+    /// Ruling E: some importer calls each exported function that is not component-shaped at
+    /// least once, synchronously, after the module's own code completed. Only that the
+    /// function's own code is invoked: never the context it runs in (the owner, a tracking or
+    /// setter scope, `this`, its arguments, how often, when). A reader may opt in only for a
+    /// claim that holds whatever that context is: the store rule's writes in a timer's
+    /// callback the function registers, which the event loop runs. Never a signal's change
+    /// (`Calls::changes`, fact F2: `Writes` asks the shared executes, which never opts in).
+    pub exported_functions: bool,
 }
 
 impl Chains {
@@ -244,6 +294,7 @@ impl Chains {
             first: vec![None; count],
             eager: vec![None; count],
             pending: Vec::new(),
+            entry: vec![None; count],
         }
     }
 
@@ -257,8 +308,37 @@ impl Chains {
         oracle: &Oracle<'_>,
         ask: Ask,
     ) {
+        // A chain's entry is its first function's.
+        let entry = match via {
+            Some((from, _)) => self.entry[from.index()].unwrap_or(Entry::Module),
+            None => Entry::Module,
+        };
+        self.enter_as(function, via, entry, completion, oracle, ask);
+    }
+
+    /// [`Chains::enter`], the chain starting from `entry`. Ruling E's chains are judged with
+    /// the caller's context unknown ([`Oracle::contextual`]: no Solid primitive completes).
+    fn enter_as(
+        &mut self,
+        function: FnId,
+        via: Option<(FnId, u32)>,
+        entry: Entry,
+        completion: &Completion,
+        oracle: &Oracle<'_>,
+        ask: Ask,
+    ) {
         self.reached[function.index()] = true;
         self.via[function.index()] = via;
+        self.entry[function.index()] = Some(entry);
+        let contextual = Oracle {
+            contextual: true,
+            ..*oracle
+        };
+        let oracle = if entry == Entry::ExportedFunction {
+            &contextual
+        } else {
+            oracle
+        };
         let (first, eager) = {
             let chain = |function: FnId| self.via[function.index()];
             let first = oracle.first_abrupt(completion, function, Some(&chain), ask);
@@ -291,6 +371,12 @@ impl Chains {
         let mut stack = std::mem::take(&mut self.pending);
         while let Some(function) = stack.pop() {
             solid_kernel::work::tick();
+            // Nothing is followed out of ruling E's chains: whether a site there runs, and what
+            // it runs, may depend on the importer's context (a memo's compute function is never
+            // run where its creation throws, inside an effect's callback).
+            if self.entry[function.index()] == Some(Entry::ExportedFunction) {
+                continue;
+            }
             for site in calls.sites_from(function) {
                 solid_kernel::work::tick();
                 let to = site.to;
@@ -322,6 +408,32 @@ impl Chains {
     /// Whether `function` was reached.
     pub fn reached(&self, function: FnId) -> bool {
         self.reached[function.index()]
+    }
+
+    /// The entry the chain that reached `function` starts from; `None` where it was not
+    /// reached.
+    pub fn entry(&self, function: FnId) -> Option<Entry> {
+        self.entry[function.index()]
+    }
+
+    /// Enters `function` as an entry of kind `entry`, reached from the module once its own
+    /// code completed ([`Chains::enter`] with the module's site past its end).
+    fn enter_entry(
+        &mut self,
+        function: FnId,
+        entry: Entry,
+        completion: &Completion,
+        oracle: &Oracle<'_>,
+        ask: Ask,
+    ) {
+        self.enter_as(
+            function,
+            Some((FnId::MODULE, u32::MAX)),
+            entry,
+            completion,
+            oracle,
+            ask,
+        );
     }
 
     /// The first step of a reached function's own code that may complete abruptly on its
@@ -388,19 +500,29 @@ impl Executes {
         ask: Ask,
         component: &dyn Fn(NodeId) -> bool,
     ) -> Self {
-        Self::find_with(calls, completion, oracle, ask, component, &|_| false)
+        Self::find_with(
+            calls,
+            completion,
+            oracle,
+            ask,
+            component,
+            Entries::default(),
+            &|_| false,
+        )
     }
 
     /// [`Executes::find`], following also every site `also` admits (a caller's invocation
     /// kinds beyond the module documentation's: F2's listeners and timers), from any function
     /// reached, when it runs there (completion, not in a loop or a `catch`, the mode facts).
     /// `also` makes its own premises: it is asked only of a site the default rejects.
+    /// `entries`: the entries beyond the default ones the reader opts in to.
     pub fn find_with(
         calls: &Calls,
         completion: &Completion,
         oracle: &Oracle<'_>,
         ask: Ask,
         component: &dyn Fn(NodeId) -> bool,
+        entries: Entries,
         also: &dyn Fn(&Site) -> bool,
     ) -> Self {
         let mut chains = Chains::new(calls);
@@ -415,17 +537,26 @@ impl Executes {
             for id in calls.ids() {
                 solid_kernel::work::tick();
                 let info = calls.get(id);
-                if info.kind == FunctionKind::Function
+                if !(info.kind == FunctionKind::Function
                     && info.escape == Some(Escape::Exported)
                     // `Escape` keeps the first reason: a binding written too (`App = …`, here
-                    // or in a function of the module) is not what importers render.
+                    // or in a function of the module) is not what importers render or call.
                     && calls.plainly_bound(id)
                     && !info.deferred
-                    && !info.derived
-                    && info.node.is_some_and(component)
+                    && !info.derived)
                 {
-                    chains.enter(id, Some((FnId::MODULE, u32::MAX)), completion, oracle, ask);
+                    continue;
                 }
+                // The component test, then ruling E's entry for every other one, where the
+                // reader opts in: the same conditions, the component test aside.
+                let entry = if info.node.is_some_and(component) {
+                    Entry::ExportedComponent
+                } else if entries.exported_functions {
+                    Entry::ExportedFunction
+                } else {
+                    continue;
+                };
+                chains.enter_entry(id, entry, completion, oracle, ask);
             }
         }
         let computes: FxHashMap<FnId, NodeId> = calls
@@ -456,9 +587,9 @@ impl Executes {
         Executes { chains }
     }
 
-    /// [`Executes::find`], with `vouched`: callbacks the reader claims are invoked once the site
-    /// at each span (in the function holding it) is evaluated, in order (a callback a vouched
-    /// one holds comes after it). Each is entered when its site runs (the mode facts, not in a
+    /// [`Executes::find`] with the opted-in `entries`, and `vouched`: callbacks the reader
+    /// claims are invoked once the site at each span (in the function holding it) is
+    /// evaluated, in order (a callback a vouched one holds comes after it). Each is entered when its site runs (the mode facts, not in a
     /// loop, a `catch`, a destructuring pattern or where the renderer defers it), and nothing
     /// its function evaluates before the site's start may complete abruptly (the site's own
     /// evaluation is the reader's claim). Nothing is followed from a vouched callback.
@@ -468,9 +599,13 @@ impl Executes {
         oracle: &Oracle<'_>,
         ask: Ask,
         component: &dyn Fn(NodeId) -> bool,
+        entries: Entries,
         vouched: &[(FnId, Span)],
     ) -> Self {
-        let Executes { mut chains } = Self::find(calls, completion, oracle, ask, component);
+        let Executes { mut chains } =
+            Self::find_with(calls, completion, oracle, ask, component, entries, &|_| {
+                false
+            });
         for &(callback, site) in vouched {
             solid_kernel::work::tick();
             let holder = calls.enclosing(site.start);
@@ -501,6 +636,11 @@ impl Executes {
         }
         chains.pending.clear();
         Executes { chains }
+    }
+
+    /// The entry the chain that invoked `function` starts from ([`Chains::entry`]).
+    pub fn entry(&self, function: FnId) -> Option<Entry> {
+        self.chains.entry(function)
     }
 
     /// Whether the node at `span` runs ([module documentation](self)); `oracle` asks about the

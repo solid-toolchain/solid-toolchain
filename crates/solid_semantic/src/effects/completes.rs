@@ -341,7 +341,7 @@ pub struct Completion {
     /// The function each function scope is, by the scope.
     homes: FxHashMap<ScopeId, FnId>,
     /// Whether each function returns, per build: decided once, whatever asks first.
-    returns: RefCell<FxHashMap<(Builds, FnId), Proof>>,
+    returns: RefCell<FxHashMap<(Builds, bool, FnId), Proof>>,
 }
 
 impl Completion {
@@ -686,6 +686,8 @@ impl Oracle<'_> {
                 !self.initialized(completion, *symbol, function, item.span.start, via)
             }
             Hazard::Import(symbol) => !(self.ready)(*symbol),
+            // The caller's context unknown: the primitive may throw there (`Oracle::contextual`).
+            Hazard::Call(Callee::Primitive(_)) if self.contextual => true,
             Hazard::Call(Callee::Primitive(Primitive::Completes(completes))) => !completes,
             Hazard::Call(Callee::Primitive(Primitive::Client(completes))) => {
                 !(*completes && ask.builds == Builds::Client)
@@ -878,7 +880,12 @@ impl Oracle<'_> {
         proving: &mut Vec<FnId>,
     ) -> Option<Proof> {
         let index = function.index();
-        if let Some(&known) = completion.returns.borrow().get(&(ask.builds, function)) {
+        if let Some(&known) =
+            completion
+                .returns
+                .borrow()
+                .get(&(ask.builds, self.contextual, function))
+        {
             return Some(known);
         }
         if proving.contains(&function) {
@@ -934,7 +941,7 @@ impl Oracle<'_> {
         completion
             .returns
             .borrow_mut()
-            .insert((ask.builds, function), proof);
+            .insert((ask.builds, self.contextual, function), proof);
         proof
     }
 }

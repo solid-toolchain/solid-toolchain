@@ -3,15 +3,17 @@
 // browser entries (`solid-js`, `@solidjs/web`, `@solidjs/signals`), in development (the
 // `development` condition) or production, and reads back whether its write took effect.
 //
-// Input (stdin): a JSON array of cases `{ key, probe, dev }`, `probe` the compiled module (DOM),
-// which exports `App` and `result()` (the probed value, read after the run). Output (stdout): a
+// Input (stdin): a JSON array of cases `{ key, probe, dev, calls? }`, `probe` the compiled module
+// (DOM), which exports `App` and `result()` (the probed value, read after the run); `calls`: the
+// exports an importer calls once the module loaded (`name`, `name@setter` inside the probe's
+// exported `setState`, or `name@effect` inside an effect's callback). Output (stdout): a
 // JSON array of `{ key, value, warnings, errors }`:
 //   value     `JSON.stringify(result())` at the end of the run,
 //   warnings  the diagnostics Solid reported with `STORE_WRITE_OUTSIDE_SETTER`,
 //   errors    what threw or was logged as an error.
 //
 // Each case: `App` is rendered under `createRoot` into the document and flushed (phase
-// `render`); then every element with `data-probe` is clicked from the runner's own stack, as a
+// `render`), and the importer's `calls` run and are flushed; then every element with `data-probe` is clicked from the runner's own stack, as a
 // browser's dispatch starts, with nothing of the probe's on it (`click`), and flushed; then
 // the host's timers and microtasks run (`timers`) and the probe is flushed again.
 
@@ -21,7 +23,7 @@ const esbuild = requireFromCompiler("esbuild");
 const { JSDOM } = requireFromCompiler("jsdom");
 
 const ENTRY = `
-import { createRoot, flush } from "solid-js";
+import { createRoot, createEffect, flush } from "solid-js";
 import { render } from "@solidjs/web";
 import * as probe from "./probe.js";
 const log = window.__log;
@@ -29,6 +31,22 @@ const step = (name, fn) => {
   try { fn(); } catch (error) { log.errors.push(name + ": " + (error && error.message || String(error))); }
 };
 step("render", () => render(() => probe.App({}), document.body));
+step("flush", () => flush());
+// An importer's calls of the probe's exports, after the module loaded (ruling E): each with a
+// \`this\` and an argument whose every trap throws, as foreign code may pass; "name@setter"
+// calls it inside the probe's exported \`setState\` callback, "name@effect" inside an effect's
+// callback (\`createEffect(() => 1, () => start())\` under a root, run at the flush), where
+// Solid's development build throws creating a memo, an effect or a root.
+const hostile = new Proxy({}, { get() { throw new Error("hostile get"); }, has() { throw new Error("hostile has"); } });
+for (const call of window.__calls || []) {
+  const [name, where] = call.split("@");
+  const invoke = () => probe[name].call(hostile, hostile);
+  step("call " + call, () => {
+    if (where === "setter") probe.setState(() => { invoke(); });
+    else if (where === "effect") createRoot(() => createEffect(() => 1, () => { invoke(); }));
+    else invoke();
+  });
+}
 step("flush", () => flush());
 window.__click = () => {
   for (const element of document.querySelectorAll("[data-probe]")) step("click", () => element.click());
@@ -81,6 +99,7 @@ async function run(testCase) {
   const dom = new JSDOM("<!doctype html><html><body></body></html>", { runScripts: "outside-only", pretendToBeVisual: true });
   const { window } = dom;
   window.__log = out;
+  window.__calls = testCase.calls || [];
   const text = (args) => args.map((arg) => (arg && arg.message) || String(arg)).join(" ");
   window.console.warn = (...args) => {
     const message = text(args);

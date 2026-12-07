@@ -332,10 +332,10 @@ fn timer_callbacks_by_name() {
             "export const App = () => { const tick = () => { state.count = 2; }; setTimeout(tick); return <p />; };",
             true,
         ),
-        // Lost: `start` is no entry of executes (not component-shaped: who calls it is unseen).
+        // Ruling E: some importer calls `start` (the rule opts in to the entry).
         (
             "export function start() { const tick = () => { state.count = 2; }; setTimeout(tick); }",
-            false,
+            true,
         ),
         // The function also runs elsewhere, or may.
         (
@@ -354,6 +354,8 @@ fn timer_callbacks_by_name() {
             "const named = () => { state.count = 2; };\nconst alias = named;\nsetTimeout(alias);",
             false,
         ),
+        // Fact C4 reads a `const` registered in the function declaring it only, whatever
+        // ruling E says of `start`.
         (
             "const named = () => { state.count = 2; };\nexport function start() { setTimeout(named); }",
             false,
@@ -401,6 +403,104 @@ fn timer_callbacks_by_name() {
         let found = reported(&format!("{STORE}{code}\n"));
         assert_eq!(found.len(), usize::from(expected), "{code}: {found:?}");
     }
+}
+
+/// Ruling E (`Entries::exported_functions`): some importer calls each exported function that is
+/// not component-shaped, after the module loaded. Only its own code is proven invoked: a timer
+/// it registers runs its callback from the event loop, whatever the importer's context. Every
+/// twin that is no such entry, or whose registration may not run, is silent.
+#[test]
+fn exported_functions_ruling_e() {
+    for code in [
+        "export function start() { setTimeout(() => { state.count = 2; }); }",
+        "export const start = () => { setTimeout(() => { state.count = 2; }); };",
+        "export const start = function () { setInterval(() => { state.count = 2; }, 10); };",
+        "export default function start() { setTimeout(() => { state.count = 2; }); }",
+        "function start() { setTimeout(() => { state.count = 2; }); }\nexport { start };",
+        "function start() { setTimeout(() => { state.count = 2; }); }\nexport { start as begin };",
+        // A Solid primitive after the registration does not stop it.
+        "import { createMemo } from \"solid-js\";\nexport function start() { setTimeout(() => { state.count = 2; }); createMemo(() => 1); }",
+        // Its parameters are opaque, but read nowhere before the registration.
+        "export function start(e) { setTimeout(() => { state.count = 2; }); return e.target.name; }",
+    ] {
+        let found = reported(&format!("{STORE}{code}\n"));
+        assert_eq!(found, ["state.count"], "{code}");
+    }
+    for code in [
+        // Not entries: deferred, written, anonymous, a member, another module's.
+        "export async function start() { setTimeout(() => { state.count = 2; }); }",
+        "export function* start() { setTimeout(() => { state.count = 2; }); }",
+        "export let start = () => { setTimeout(() => { state.count = 2; }); };\nstart = () => {};",
+        "export function start() { setTimeout(() => { state.count = 2; }); }\nstart = () => {};",
+        "export default function () { setTimeout(() => { state.count = 2; }); }",
+        "export default () => { setTimeout(() => { state.count = 2; }); };",
+        "export const api = { start() { setTimeout(() => { state.count = 2; }); } };",
+        "export const api = { start: () => { setTimeout(() => { state.count = 2; }); } };",
+        "export class Api { start() { setTimeout(() => { state.count = 2; }); } }",
+        "export class Api { static start() { setTimeout(() => { state.count = 2; }); } }",
+        "export { start } from \"./other\";\nexport * from \"./other\";",
+        "function start() { setTimeout(() => { state.count = 2; }); }",
+        // A function the export calls is not followed into by E's premise alone.
+        "function inner() { setTimeout(() => { state.count = 2; }); }\nexport function start() { return [inner]; }",
+        // The registration may not run: a parameter's member, `this`, a call before it.
+        "export function start(e) { e.target.name; setTimeout(() => { state.count = 2; }); }",
+        "export function start({ name }) { setTimeout(() => { state.count = 2; }); }",
+        "export function start() { this.name; setTimeout(() => { state.count = 2; }); }",
+        "import { prep } from \"./prep\";\nexport function start() { prep(); setTimeout(() => { state.count = 2; }); }",
+        "export function start(n) { if (n) setTimeout(() => { state.count = 2; }); }",
+        "export function start() { return; setTimeout(() => { state.count = 2; }); }",
+        // The importer's context is unknown: a Solid primitive created before the registration
+        // throws inside an effect's callback (development: `PRIMITIVE_IN_EFFECT_CALLBACK`), in
+        // its own code or a local function's, and a compute function is not followed into.
+        "import { createMemo } from \"solid-js\";\nexport function start() { createMemo(() => 1); setTimeout(() => { state.count = 2; }); }",
+        "import { createMemo } from \"solid-js\";\nexport function start() { createMemo(() => { setTimeout(() => { state.count = 2; }); }); }",
+        "import { createEffect } from \"solid-js\";\nexport function start() { createEffect(() => 1, () => {}); setTimeout(() => { state.count = 2; }); }",
+        "import { createRenderEffect } from \"solid-js\";\nexport function start() { createRenderEffect(() => 1, () => {}); setTimeout(() => { state.count = 2; }); }",
+        "import { createRenderEffect } from \"solid-js\";\nexport function start() { createRenderEffect(() => { setTimeout(() => { state.count = 2; }); }, () => {}); }",
+        "import { createEffect } from \"solid-js\";\nexport function start() { createEffect(() => { setTimeout(() => { state.count = 2; }); }, () => {}); }",
+        "import { createSignal } from \"solid-js\";\nexport function start() { const [a] = createSignal(0); setTimeout(() => { state.count = 2; }); }",
+        "import { createMemo } from \"solid-js\";\nfunction make() { createMemo(() => 1); }\nexport function start() { make(); setTimeout(() => { state.count = 2; }); }",
+        "export function start() { const s = createStore({ n: 0 }); setTimeout(() => { state.count = 2; }); }",
+        // A local component it renders is not followed into either.
+        "function Child() { setTimeout(() => { state.count = 2; }); return null; }\nexport function start() { return <Child />; }",
+        // The module may not load: nothing calls its exports. A call of a local function at
+        // its top level is a step the facts do not prove completes (as for a component).
+        "export function start() { setTimeout(() => { state.count = 2; }); }\nstart();",
+        "null.x;\nexport function start() { setTimeout(() => { state.count = 2; }); }",
+        "throw new Error(\"no\");\nexport function start() { setTimeout(() => { state.count = 2; }); }",
+        // The module reads `later` in its temporal dead zone: it never loads.
+        "later;\nconst later = 1;\nexport function start() { setTimeout(() => { state.count = 2; }); }",
+    ] {
+        silent(&format!("{STORE}{code}\n"));
+    }
+    // A server-function module: its exports are the server's, never the client's.
+    silent(&format!(
+        "\"use server\";\n{STORE}export function start() {{ setTimeout(() => {{ state.count = 2; }}); }}\n"
+    ));
+}
+
+/// Ruling E's reports as whole modules (each a template the delta gate expands into a fixture):
+/// a declaration and an arrow, each registering a timer an importer's call starts.
+#[test]
+fn exported_function_timers_as_modules() {
+    assert_eq!(
+        reported(&format!(
+            r#"{STORE}export function start() {{
+  setTimeout(() => {{ state.count = 1; }});
+}}
+"#
+        )),
+        ["state.count"]
+    );
+    assert_eq!(
+        reported(&format!(
+            r#"{STORE}export const start = () => {{
+setTimeout(() => {{ state.count = 1; }});
+}};
+"#
+        )),
+        ["state.count"]
+    );
 }
 
 /// Writes elsewhere: the module body, a component's body, an effect, a cleanup, a memo.

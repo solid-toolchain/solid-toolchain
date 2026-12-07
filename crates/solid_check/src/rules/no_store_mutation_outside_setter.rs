@@ -42,7 +42,19 @@
 //!   The rule declares `Needs::executes(Build::Client)` and vouches these registrations
 //!   (`CheckCx::vouch_invoked`): a write is reported only where executes proves it runs, the
 //!   callback invoked where its registration runs (S1, S3: a dead or unreached registration, a
-//!   callback that throws first). In a module that may replace or cancel a timer, or reach the
+//!   callback that throws first). It opts in to ruling E's entry
+//!   (`Entries::exported_functions`): an exported function that is not component-shaped
+//!   (neither `async` nor a generator, a plain binding never written, the module loaded) is
+//!   invoked by some importer, after the module's own code completed. Only that its own code
+//!   runs: the importer's context is unknown (a setter's or an effect's callback it calls
+//!   from, its arguments, `this`), so executes judges that chain as if any: a parameter's
+//!   member or a Solid primitive before the registration stops it (a memo, an effect or a root
+//!   created inside an effect's callback throws in development), and no local component or
+//!   compute function is followed out of it. The context does not matter to a write in the
+//!   own code of a timer's callback, which the event loop runs. Import-cycle gap: a cycle
+//!   calling a hoisted `export function` before the module's bindings are initialized throws
+//!   in their temporal dead zone, before the registration: vacuous, the write never runs.
+//!   In a module that may replace or cancel a timer, or reach the
 //!   global object or code in a string, the rule is silent (`Writes::decline`'s callers: a
 //!   member, key or string naming a timer or a canceller, a computed key but on a store's
 //!   proxy, a route to the global object, `Object.assign` and its kin, markup and script sinks). The premise
@@ -81,6 +93,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use solid_kernel::Span;
 use solid_semantic::Needs;
 use solid_semantic::calls::{FnId, Scheduled, SolidPrimitive, Tracked, When};
+use solid_semantic::executes::Entries;
 use solid_semantic::host::Build;
 
 use crate::{Check, CheckCx};
@@ -176,7 +189,15 @@ impl Check for NoStoreMutationOutsideSetter {
         if registered.is_empty() {
             return;
         }
-        cx.vouch_invoked(&registered);
+        // Ruling E: an exported function's own code is invoked by some importer. Only its
+        // timers' callbacks are reported, run by the event loop whatever the importer's
+        // context (a setter it calls from included), so the premise is context-free here.
+        cx.vouch_invoked(
+            Entries {
+                exported_functions: true,
+            },
+            &registered,
+        );
         let timers: FxHashSet<FnId> = registered.iter().map(|(timer, _)| *timer).collect();
         for (target, store) in found {
             if wrapped.contains(&store) && outside_every_setter(cx, &timers, target) {

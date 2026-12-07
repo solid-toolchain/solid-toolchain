@@ -134,6 +134,13 @@ const CASES: &[(&str, &str, &[&str])] = &[
         "export function App() { void \"@a\"; return <p />; }",
         &["a P P"],
     ),
+    // Ruling E is opt-in (`Entries::exported_functions`): the shared answer, every rule's but
+    // the store rule's, never counts an exported function that is not component-shaped.
+    (
+        "an exported function (ruling E, not opted in)",
+        "export function start() { void \"@a\"; createMemo(() => { void \"@b\"; return 1; }); setTimeout(() => { void \"@c\"; }); }",
+        &["a U U", "b U U", "c U U"],
+    ),
     (
         "an exported arrow component",
         "export const App = () => { void \"@a\"; return <p />; };",
@@ -1025,5 +1032,61 @@ fn anchors_and_getters_are_linear() {
             let found = answers(source);
             assert!(found.len() >= 2 * 128, "{}", found.len());
         },
+    );
+}
+
+/// Ruling E's entry stays the store rule's own: run in the same pass after it (the facts
+/// shared, the store rule's vouched executes found first), the shared answer at the same nodes
+/// is unchanged, while the store rule reports the write its timer makes.
+#[test]
+fn ruling_e_does_not_leak_into_the_shared_answer() {
+    use solid_semantic::calls::Redirected;
+    use solid_semantic::host::{AskRedirects, Host, RenderConfig, TypeScope};
+    let source = "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nexport function start() { void \"@a\"; setTimeout(() => { void \"@c\"; state.count = 2; }); }\n";
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, source, SourceType::jsx()).unwrap();
+    let render = RenderConfig {
+        build: Ok(Build::Client),
+        ..RenderConfig::UNKNOWN
+    };
+    let redirects = || Redirected::NONE;
+    let options = AnalysisOptions {
+        host: Host {
+            programs: TypeScope::Unchecked,
+            render: &render,
+            ask_redirects: Some(AskRedirects(&redirects)),
+            ..Host::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let store = solid_check::rule("solid/no-store-mutation-outside-setter").unwrap();
+    let found: Vec<String> = solid_check::run(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[
+            RuleSetting::new(store, Severity::Warning),
+            RuleSetting::new(&Probe, Severity::Warning),
+        ],
+    )
+    .into_iter()
+    .map(|diagnostic| match diagnostic.code {
+        "test/executes" => diagnostic.message,
+        code => format!(
+            "{code} {}",
+            &source[diagnostic.span.start as usize..diagnostic.span.end as usize]
+        ),
+    })
+    .collect();
+    assert_eq!(
+        found,
+        [
+            "a U U",
+            "c U U",
+            "solid/no-store-mutation-outside-setter state.count"
+        ],
+        "{found:?}"
     );
 }
