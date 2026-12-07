@@ -1385,8 +1385,35 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
     /// test decides the same way on every run. An aggregate of every leaf: one leaf's proof
     /// counts only when every other leaf has one too, so a read that may change beside or
     /// behind a narrowed one keeps the evaluation fact's answer (#166; research 2.9).
+    ///
+    /// Of a sequence, only its last expression is the value (#240): `(setS((p) => p), s())`
+    /// and `(setS(1), setS(0), s())` read a signal whose every write is ruled out (fact M1:
+    /// the module's setter uses, these among them, write the value held or net to it), so the
+    /// test decides the same way on every run (`solid_equiv` `signal_writes` `w240-*`: no
+    /// difference). A discarded part changes the value only through a write, and every write
+    /// is one of the setter uses fact M1 rules on. Through a `!` too: `!(setS(1), setS(0),
+    /// s())`.
     fn narrowed_read(&self, test: &Expression<'_>) -> bool {
         let cx = self.cx;
+        let mut test = test;
+        loop {
+            test = match super::unwrap_ts(test) {
+                Expression::SequenceExpression(sequence) => match sequence.expressions.last() {
+                    Some(last) => last,
+                    None => return false,
+                },
+                Expression::UnaryExpression(unary)
+                    if unary.operator == UnaryOperator::LogicalNot
+                        && matches!(
+                            super::unwrap_ts(&unary.argument),
+                            Expression::SequenceExpression(_) | Expression::UnaryExpression(_)
+                        ) =>
+                {
+                    &unary.argument
+                }
+                _ => break,
+            };
+        }
         cx.slots(test)
             .never
             .is_some_and(|never| never.holds_by(|getter| cx.unchanging(getter)))

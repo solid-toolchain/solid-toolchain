@@ -157,7 +157,7 @@ struct Probe {
     stale: bool,
 }
 
-const IMPORTS: &str = r#"import { createSignal, createStore, createMemo, createOptimistic, merge, omit } from "solid-js";
+const IMPORTS: &str = r#"import { createSignal, createStore, createMemo, createOptimistic, merge, omit, flush } from "solid-js";
 import { isServer } from "@solidjs/web";
 "#;
 
@@ -270,6 +270,65 @@ setTimeout(() => setS(1));"#,
         rule: CRO,
         reported: false,
         stale: false,
+    },
+    // #240, the rest: of a sequence only the last expression is the value, so a test whose
+    // signal no write changes (fact M1) is narrowed whatever the discarded parts do. An
+    // identity updater, or a run of literal writes netting to the value held (no code runs
+    // between two parts of a sequence, as between two statements): silent, no difference
+    // (main reported both). Their twins: a run ending at another value, and a `flush()` that
+    // commits the write before the read (the client reads the new value; the server's HTML
+    // reads the old, and hydration then differs): reported, stale.
+    Probe {
+        name: "w240-identity-then-read",
+        declarations: "",
+        local: r#"const [s, setS] = createSignal(0);"#,
+        condition: "(setS((p) => p), s())",
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "w240-write-back-then-read",
+        declarations: "",
+        local: r#"const [s, setS] = createSignal(0);"#,
+        condition: "(setS(1), setS(0), s())",
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "w240-write-run-then-read",
+        declarations: "",
+        local: r#"const [s, setS] = createSignal(0);"#,
+        condition: "(setS(0), setS(1), s())",
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "w240-flush-then-read",
+        declarations: "",
+        local: r#"const [s, setS] = createSignal(0);"#,
+        condition: "(setS(1), flush(), s())",
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "w240-statement-flush",
+        declarations: "",
+        local: r#"const [s, setS] = createSignal(0);
+setS(1);
+flush();"#,
+        condition: "s()",
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
     },
     // Never changes.
     Probe {
