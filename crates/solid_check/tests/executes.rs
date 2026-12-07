@@ -1734,3 +1734,31 @@ fn merge_and_omit_complete() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// F1-Q's nested registrations (review of F1-Q): each is read once, when its function is
+/// reached, whatever the order the module writes them in. Written last-reached first (each
+/// function registers the one declared before it), a pass per level over every registration
+/// was quadratic.
+#[test]
+fn nested_registrations_are_linear() {
+    assert_linear(
+        "nested timer registrations, declared in reverse",
+        128,
+        |n| {
+            let mut source = String::new();
+            for index in (1..n).rev() {
+                source.push_str(&format!(
+                    "function f{index}() {{ setTimeout(f{}); }}\n",
+                    index + 1
+                ));
+            }
+            source.push_str(&format!(
+                "function f{n}() {{ void \"@a\"; }}\nsetTimeout(f1);\n"
+            ));
+            source
+        },
+        |source| {
+            assert_eq!(answers(source), ["a P U"]);
+        },
+    );
+}
