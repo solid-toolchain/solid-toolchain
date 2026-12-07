@@ -258,6 +258,42 @@ pub fn before(step: Span, node: Span) -> bool {
 /// declaration ends before the site that leads out of it.
 pub type Via<'v> = &'v dyn Fn(FnId) -> Option<(FnId, u32)>;
 
+/// A registration F1-T proves returns in the client build ([`Completion::registrations`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Registration {
+    /// The callback: a function or arrow literal in place, or a function of the module a plain
+    /// binding holds.
+    pub callback: FnId,
+    /// The registration's call.
+    pub call: Span,
+    pub kind: Scheduler,
+    /// The call's argument count (the callback, the delay and what is handed to the callback).
+    pub arguments: usize,
+    /// The delay, if any, is a number literal of at most 2^31 - 1 ms: the host waits that long
+    /// (a longer one wraps in its conversion to a 32-bit integer).
+    pub fires: bool,
+}
+
+/// How a [`Registration`] queues its callback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scheduler {
+    /// `setTimeout(callback, …)`: a task, once.
+    Timeout,
+    /// `setInterval(callback, …)`: a task, at least once (nothing of the module clears it).
+    Interval,
+    /// `queueMicrotask(callback)`.
+    Microtask,
+    /// `Promise.resolve().then(callback)`: a microtask (a promise reaction).
+    Reaction,
+}
+
+impl Scheduler {
+    /// A task the host's timer queues (not a microtask).
+    pub fn task(self) -> bool {
+        matches!(self, Scheduler::Timeout | Scheduler::Interval)
+    }
+}
+
 /// What may complete abruptly in a function's own code.
 #[derive(Clone, Debug)]
 enum Hazard {
@@ -538,6 +574,12 @@ pub struct Completion {
     /// Each `onSettled(fn)` call the list proves completes ([`Primitive::Settled`]): `fn`, and
     /// the call's span, in source order.
     settled: Vec<(FnId, Span)>,
+    /// Each registration F1-T proves returns in the client build ([`Items::timer`]), in source
+    /// order: fact F1-Q's candidates ([`Completion::registrations`]).
+    registrations: Vec<Registration>,
+    /// The caller vouches that the event loop gets to a registered callback
+    /// ([`Completion::vouch_event_loop`]); unset (not vouched) otherwise.
+    event_loop: std::cell::OnceCell<bool>,
     /// The flush mode's callbacks not proven to complete ([`Blame`]), for the proof running.
     blame: std::cell::Cell<Blame>,
     /// [`Completion::blame`] of each function proof kept in the flush mode.
@@ -639,6 +681,8 @@ impl Completion {
                 yields: vec![0; count],
                 runs_code: FxHashSet::default(),
                 settled: Vec::new(),
+                registrations: Vec::new(),
+                event_loop: std::cell::OnceCell::new(),
                 blame: std::cell::Cell::new(Blame::None),
                 blames: RefCell::default(),
                 unique_ids: false,
@@ -879,6 +923,29 @@ impl Completion {
     /// the call's span, in source order.
     pub fn settled(&self) -> &[(FnId, Span)] {
         &self.settled
+    }
+
+    /// The registrations F1-T proves return in the client build where they run ([`Items::timer`],
+    /// module documentation), in source order: fact F1-Q's candidates
+    /// (`crate::executes::Entry::Timer`).
+    pub fn registrations(&self) -> &[Registration] {
+        &self.registrations
+    }
+
+    /// Whether the caller vouched that the event loop gets to a registered callback
+    /// ([`Completion::vouch_event_loop`]); `false` until it answers.
+    pub fn event_loop(&self) -> bool {
+        self.event_loop.get().copied().unwrap_or(false)
+    }
+
+    /// Answers [`Completion::event_loop`] with `ends`, once, and only where the module holds
+    /// a registration (a module without one never pays for `ends`): the module's own code ends
+    /// (fact Starvation) and nothing it shows may cancel a timer where F4 leaves the value to
+    /// the premise (`crate::cancellers::reaches_canceller`).
+    pub fn vouch_event_loop(&self, ends: &dyn Fn() -> bool) {
+        if !self.registrations.is_empty() {
+            self.event_loop.get_or_init(ends);
+        }
     }
 }
 
@@ -1998,6 +2065,7 @@ impl Items<'_> {
         }
         if self.timer(call) {
             self.push(call.span, Hazard::Timer);
+            self.registration(call);
             for argument in &call.arguments {
                 if let Some(expression) = argument.as_expression()
                     && literal(expression).is_some()
@@ -2542,6 +2610,53 @@ impl Items<'_> {
             }),
             _ => false,
         }
+    }
+
+    /// Records the registration `call` ([`Items::timer`] holds) and its callback, a function of
+    /// the module ([`Completion::registrations`]).
+    fn registration(&mut self, call: &CallExpression<'_>) {
+        let Some(callback) = call.arguments.first().and_then(Argument::as_expression) else {
+            return;
+        };
+        let callback = match callback.get_inner_expression() {
+            Expression::ArrowFunctionExpression(arrow) => self.calls.function(arrow.node_id()),
+            Expression::FunctionExpression(function) => self.calls.function(function.node_id()),
+            Expression::Identifier(identifier) => self
+                .symbol(identifier)
+                .and_then(|symbol| self.calls.bound(symbol)),
+            _ => None,
+        };
+        let Some(callback) = callback else {
+            return;
+        };
+        let callee = call.callee.get_inner_expression();
+        let kind = match callee {
+            Expression::Identifier(identifier) if identifier.name == "setTimeout" => {
+                Scheduler::Timeout
+            }
+            Expression::Identifier(identifier) if identifier.name == "setInterval" => {
+                Scheduler::Interval
+            }
+            Expression::Identifier(_) => Scheduler::Microtask,
+            _ => Scheduler::Reaction,
+        };
+        // A delay past 2^31 - 1 ms wraps in its conversion to a 32-bit integer (`1e10` waits
+        // some 16 days): the page may be gone by then.
+        let fires = call
+            .arguments
+            .get(1)
+            .and_then(Argument::as_expression)
+            .is_none_or(|delay| {
+                matches!(delay.get_inner_expression(), Expression::NumericLiteral(delay)
+                    if delay.value <= 2_147_483_647.0)
+            });
+        self.record.registrations.push(Registration {
+            callback,
+            call: call.span,
+            kind,
+            arguments: call.arguments.len(),
+            fires,
+        });
     }
 
     fn element(&mut self, element: &JSXElement<'_>) {

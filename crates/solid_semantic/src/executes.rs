@@ -52,7 +52,7 @@
 //!      or a root inside an effect's callback, `PRIMITIVE_IN_EFFECT_CALLBACK`, or under an
 //!      owner forbidding children), in its own code or a local function it calls; and no site
 //!      is followed out of it (a local component, a compute function): its own code only,
-//!      and the callbacks a reader vouches for from there. Only a claim that holds in any
+//!      and the timers' callbacks it registers (F1-Q) from there. Only a claim that holds in any
 //!      context may opt in (the store rule's timer callbacks, which the event loop runs);
 //!      fact F2 (`Calls::changes`, `Writes`) never does. A method of an exported object, a
 //!      class member, a binding another module exports (`export { f } from`) is none.
@@ -128,16 +128,45 @@
 //!      `Loading` boundary whose fallback never reveals, or disposing of it before the flush;
 //!      another export of the module the importer renders first, whose queued code throws;
 //!
-//!    - a callback the reader vouches for ([`Executes::find_vouched`]: the function and the
-//!      site that registers it), from a site that runs with nothing before its start in the
-//!      function holding it that may complete abruptly: the reader claims the site's own
-//!      evaluation completes and the callback is then invoked, at once or later (the store
-//!      rule's global timers, under its premise that they are the host's native ones). Nothing
-//!      is followed from it: its own code, not the sites it holds. A registration has no site
-//!      in the call graph ([`Site`]), so [`Executes::find_with`]'s `also` never sees one.
+//!    - fact F1-Q, in the client build only, where the reader opts in ([`Entries::timers`]):
+//!      a timer's or a microtask's callback ([`Entry::Timer`]), entered from the event loop.
+//!      Its registration is one F1-T proves returns (`Completion::registrations`: the global
+//!      `setTimeout` or `setInterval` given the callback and at most a number literal delay
+//!      of at most 2^31 - 1 ms, then any arguments; `queueMicrotask(callback)`;
+//!      `Promise.resolve().then(callback)`; the callback a function or arrow literal, or a
+//!      function of the module a plain binding holds; F4 answers `intact(Timer)`: no timer,
+//!      canceller or `Promise` of the module's, none written or held, no canceller named
+//!      anywhere, no timer given a string), in a function a chain reached, where its call
+//!      runs and returns there: nothing up to and including its own step may complete
+//!      abruptly, not in a loop, a `catch`, a destructuring pattern or where the renderer
+//!      defers it, and the mode facts prove it runs. The callback is neither `async` nor a
+//!      generator, nor in a derived class's constructor. And the caller vouches that the event
+//!      loop gets to it (`Completion::vouch_event_loop`): the module's code ends (fact
+//!      Starvation: no loop it does not prove ends, no cycle, no flush re-run, no host loop),
+//!      and nothing the module shows may cancel it where F4 leaves the value to the premise
+//!      (`crate::cancellers::reaches_canceller`: a computed member read whose key it does not
+//!      spell, on anything but a store's proxy; a computed key of an object or a pattern;
+//!      `Reflect`; the enumerators `values`, `entries`, `getOwnPropertyDescriptor(s)`).
+//!      The callback then runs at least once (a `setInterval`'s too), after the module's code
+//!      and the registering task end, with no owner and no listener, outside any setter's
+//!      write scope or batch: the context the module's own code has, so it is judged as the
+//!      module's (not [`Oracle::contextual`]), and what it reaches is followed as from the
+//!      module. Its chain goes through the registration (`via` its call): a binding declared
+//!      after it is judged in its temporal dead zone, and F1-S's flush premise
+//!      (`Chains::flushes`) never holds through it. A callback a chain reached first keeps that
+//!      chain's entry: a reader that needs the event loop's context asks the entry. The server
+//!      build is left out (F1-T: workerd throws on a timer set at global scope).
+//!      `requestAnimationFrame` (a worker lacks it) and `requestIdleCallback` (Safari lacks
+//!      it) are none. Premises, the store rule's (#274): the host's timers are native and run
+//!      their callbacks where the module does not replace or cancel them (another module may);
+//!      the page stays loaded until they fire (a navigation the module spells may unload it
+//!      first, or not, depending on the network; a modal dialog the user answers); another
+//!      module's code ends (an endless loop, a microtask chain it runs is its own). A
+//!      registration has no site in the call graph ([`Site`]), so [`Executes::find_with`]'s
+//!      `also` never sees one.
 //!
-//!    Not a call of any other kind, a callback of any other kind (an event handler, a timer no
-//!    reader vouches for, an array method, `createRoot`), a function stored or passed:
+//!    Not a call of any other kind, a callback of any other kind (an event handler, a timer
+//!    F1-Q does not enter, an array method, `createRoot`), a function stored or passed:
 //!    `Unknown`.
 //! 2. **Reach and place.** The node is not in code TypeScript erases (`Completion::erased`:
 //!    `declare` code, an ambient module or `declare global`, a body-less function's
@@ -180,7 +209,7 @@ use crate::calls::{
     Calls, Escape, FnId, FunctionKind, PrimitiveCall, Rendered, Role, Site, SiteKind,
     SolidPrimitive,
 };
-use crate::effects::{Ask, Blame, Builds, Completion, Oracle, Runs, Stops, before};
+use crate::effects::{Ask, Blame, Builds, Completion, Oracle, Registration, Runs, Stops, before};
 use crate::modes::Run;
 
 /// Whether a node runs ([module documentation](self)).
@@ -342,9 +371,15 @@ pub enum Entry {
     /// effect callback (its context: no primitive completes there, [`Oracle::contextual`]).
     /// Only direct calls are followed out of it.
     Settled,
+    /// Fact F1-Q: a timer's or a microtask's callback, entered from the event loop once the
+    /// module's code and the task registering it end: it runs with no owner and no listener,
+    /// outside any setter's write scope or batch (they are synchronous), the context the
+    /// module's own code has. What it reaches is followed as from the module. Only where the
+    /// reader opts in ([`Entries::timers`]).
+    Timer,
 }
 
-/// The entries beyond the default ones a reader opts in to ([`Executes::find_vouched`]).
+/// The entries beyond the default ones a reader opts in to ([`Executes::find_with`]).
 /// Each is a premise only some claims may rest on: the reader that opts in answers for it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Entries {
@@ -356,6 +391,10 @@ pub struct Entries {
     /// callback the function registers, which the event loop runs. Never a signal's change
     /// (`Calls::changes`, fact F2: `Writes` asks the shared executes, which never opts in).
     pub exported_functions: bool,
+    /// Fact F1-Q: a timer's or a microtask's callback registered where F1 proves the
+    /// registration runs and returns (F1-T), in the client build, where the caller vouches
+    /// the event loop gets to it ([`Completion::vouch_event_loop`]) ([`Entry::Timer`]).
+    pub timers: bool,
 }
 
 impl Chains {
@@ -777,6 +816,9 @@ impl Executes {
         if ask.builds == Builds::Client {
             Self::settled(&mut chains, calls, completion, oracle, ask);
             chains.spread(calls, completion, oracle, ask, &accept);
+            if entries.timers && completion.event_loop() {
+                Self::timers(&mut chains, calls, completion, oracle, ask, &accept);
+            }
         }
         Executes {
             chains,
@@ -889,62 +931,66 @@ impl Executes {
         }
     }
 
-    /// [`Executes::find`] with the opted-in `entries`, and `vouched`: callbacks the reader
-    /// claims are invoked once the site at each span (in the function holding it) is
-    /// evaluated, in order (a callback a vouched one holds comes after it). Each is entered when its site runs (the mode facts, not in a
-    /// loop, a `catch`, a destructuring pattern or where the renderer defers it), and nothing
-    /// its function evaluates before the site's start may complete abruptly (the site's own
-    /// evaluation is the reader's claim). Nothing is followed from a vouched callback.
-    pub fn find_vouched(
+    /// Fact F1-Q (module documentation, point 1): enters, in the client build, the callbacks of
+    /// the registrations F1-T proves return ([`Completion::registrations`]) whose call runs
+    /// and returns where it is written, as [`Entry::Timer`] chains from the call, then follows
+    /// them as `accept` admits; again, until none is left, for a registration a callback holds.
+    fn timers(
+        chains: &mut Chains,
         calls: &Calls,
         completion: &Completion,
         oracle: &Oracle<'_>,
         ask: Ask,
-        component: &dyn Fn(NodeId) -> bool,
-        entries: Entries,
-        vouched: &[(FnId, Span)],
-    ) -> Self {
-        let Executes { mut chains, .. } =
-            Self::find_with(calls, completion, oracle, ask, component, entries, &|_| {
+        accept: &dyn Fn(&Site) -> bool,
+    ) {
+        let mut left: Vec<&Registration> = completion
+            .registrations()
+            .iter()
+            .filter(|registration| registration.fires)
+            .collect();
+        loop {
+            let count = left.len();
+            left.retain(|registration| {
+                solid_kernel::work::tick();
+                let (callback, call) = (registration.callback, registration.call);
+                let holder = calls.enclosing(call.start);
+                if !chains.reached(holder) {
+                    return true;
+                }
+                let info = calls.get(callback);
+                // The registration's own step returns (F1-T), with everything before it.
+                let returns = chains
+                    .first_at(completion, holder, call)
+                    .is_none_or(|runs| !before(runs.span, call) && runs.span != call);
+                if !chains.reached(callback)
+                    && info.kind == FunctionKind::Function
+                    && !info.deferred
+                    && !info.derived
+                    && !completion.lazy(callback)
+                    && returns
+                    && !completion.looped(calls, call.start)
+                    && !completion.reordered(call)
+                    && !completion.deferred(call)
+                    && !completion.erased(call)
+                    && (oracle.reach)(call) == Run::Runs
+                {
+                    chains.enter_as(
+                        callback,
+                        Some((holder, call.start)),
+                        Entry::Timer,
+                        completion,
+                        oracle,
+                        ask,
+                    );
+                }
                 false
             });
-        for &(callback, site) in vouched {
-            solid_kernel::work::tick();
-            let holder = calls.enclosing(site.start);
-            let info = calls.get(callback);
-            if chains.reached(callback)
-                || !chains.reached(holder)
-                || info.kind != FunctionKind::Function
-                || info.deferred
-                || info.derived
-                || completion.lazy(callback)
-                || chains
-                    .first_at(completion, holder, site)
-                    .is_some_and(|runs| runs.span.start < site.start)
-                || completion.looped(calls, site.start)
-                || completion.reordered(site)
-                || completion.deferred(site)
-                || completion.erased(site)
-                || (oracle.reach)(site) != Run::Runs
-            {
-                continue;
+            if left.len() == count {
+                break;
             }
-            chains.enter(
-                callback,
-                Some((holder, site.start)),
-                completion,
-                oracle,
-                ask,
-            );
+            chains.spread(calls, completion, oracle, ask, accept);
         }
         chains.pending.clear();
-        Executes {
-            chains,
-            templates: Default::default(),
-            callers: Default::default(),
-            survival: Default::default(),
-            effects: Default::default(),
-        }
     }
 
     /// The entry the chain that invoked `function` starts from ([`Chains::entry`]).

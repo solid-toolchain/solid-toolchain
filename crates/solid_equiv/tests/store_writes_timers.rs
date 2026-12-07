@@ -580,6 +580,39 @@ const PROBES: &[(&str, &str)] = &[
         "T twin microtask given no function before",
         "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nvar v;\ntry { queueMicrotask(v); setTimeout(() => { state.count = 1; }); } catch {}\nexport const App = () => <p />;\nexport const result = () => state.count;",
     ),
+    // F1-Q: a timer's callback is an F1 entry, entered from the event loop.
+    (
+        "Q timer entry, literal",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; });\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "Q nested timer inside a timer",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { setTimeout(() => { state.count = 1; }); });\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "Q nested timer inside a microtask",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nqueueMicrotask(() => { setTimeout(() => { state.count = 1; }); });\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "Q nested timer inside a promise reaction",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nPromise.resolve().then(() => { setTimeout(() => { state.count = 1; }); });\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "Q twin nested timer after a throw in the outer callback",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { null.x; setTimeout(() => { state.count = 1; }); });\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "Q twin callback throws before the write",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { null.x; state.count = 1; });\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "Q twin Promise replaced",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nPromise.resolve = () => ({ then() {} });\nsetTimeout(() => { state.count = 1; });\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "Q setInterval runs at least once",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetInterval(() => { state.count = 1; }, 5);\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
 ];
 
 /// The probes the rule must report (live controls: the whitelisted registrations).
@@ -632,6 +665,12 @@ const REPORTED: &[&str] = &[
     "T L1 after setInterval",
     "T L1 after queueMicrotask",
     "T L1 after Promise.resolve().then",
+    // F1-Q.
+    "Q timer entry, literal",
+    "Q nested timer inside a timer",
+    "Q nested timer inside a microtask",
+    "Q nested timer inside a promise reaction",
+    "Q setInterval runs at least once",
 ];
 
 /// The #274 probes the rule must leave silent whose write never ran (the timer cancelled first),
