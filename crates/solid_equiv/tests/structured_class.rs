@@ -787,6 +787,11 @@ fn checked(source: &str) -> String {
             line.replace("__states[(__at + 3) % __states.length]", "null")
                 .replace("__states[(__at + 2) % __states.length]", "null")
                 .replace("__states[__at]", "null")
+                // F4 (#328): a computed read whose key the module cannot tell is opaque; the
+                // checked module reads the states by a method instead, the same value.
+                .replace("__states[r]", "__states.at(r)")
+                .replace("__states[a]", "__states.at(a)")
+                .replace("__states[m]", "__states.at(m)")
                 .replace(
                     r#"<section data-from={isServer ? "server" : "client"} ref={(el: any) => (__el = el.firstChild)}>"#,
                     "<section>",
