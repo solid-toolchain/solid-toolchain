@@ -251,6 +251,7 @@ crates/solid_diff/probes/dom-static-child-marker-reused.tsx	hydrate A→B vs A/A
 crates/solid_diff/probes/dom-static-child-marker-reused.tsx	hydrate B/B vs A/A	calls
 crates/solid_diff/probes/dom-static-child-marker-reused.tsx	hydrate B/B vs A/A	dom
 crates/solid_diff/probes/dom-static-child-marker-reused.tsx	hydrate B/B vs A/A	error
+crates/solid_diff/probes/dom-static-closing.tsx	client	dom
 crates/solid_diff/probes/dom-static-fallback-namespace.tsx	client	calls
 crates/solid_diff/probes/dom-static-fallback-namespace.tsx	client	dom
 crates/solid_diff/probes/dom-static-fallback-namespace.tsx	hydrate A→B vs A/A	calls

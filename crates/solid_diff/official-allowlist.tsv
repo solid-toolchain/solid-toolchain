@@ -41,6 +41,7 @@ jsx/,vite/	*	/dom-export-in-block-spans.tsx,/dom-labeled-import.tsx,/ssr-export-
 jsx/ssr,vite/ssr	*	/ssr-option-several-values.tsx,/ssr-select-several-values-runtime.tsx	*	batch 4 step 12: of several `<option>`/`<select>` values, SSR selection reads the last
 *	*	/dom-attrs-object-method.tsx,/dom-attrs-object-getter.tsx,/dom-attrs-object-handler-fold.tsx	*	batch 4: objects holding a method or accessor are not split; handler objects are not folded
 jsx/dynamic*dev*	*	*	*	batch 4 step 19: dynamic mode's DOM half compiles as `generate: "dom"` (dev checks and source names in dev)
+*	code	/dom-static-closing.tsx	*	#282: a void element's children are dropped in every mode (`<br>ignored</br>`); upstream 2.0.3's DOM template writes them (`<br>ignored`, which the browser parses as the `<br>`'s next sibling) while its SSR and hydration drop them, so its client renders text the server never sent
 *	*	/dom-nested-late-binding.tsx,/dom-static-fallback-namespace.tsx,/dom-static-fallback-split.tsx	*	batch 4: static values follow scoping and source order
 *	code	/dom-static-values-scoping.tsx,/dom-nested-bindings.tsx,/ssr-holes-statements.tsx	*	batch 7: static values by one rule in every mode (scoping decides the declaration; a `const`/`let` is seen wherever a read can succeed; function declarations are hoisted; a `var` only where provably assigned)
 vite/client-dev	code	/ssr-nested-ref-dropped.tsx	*	batch 7: a component refresh hoists sees a later `const` (a nested function), so dev applies the ref as production does
