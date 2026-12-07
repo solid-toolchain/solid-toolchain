@@ -39,6 +39,18 @@
 //!   content in the DOM and the server's markup in a `<table>` (foster parenting) and a void
 //!   element.
 //!
+//! - **module-closed literals (ruling P)**: a signal whose every write is a literal, a store with
+//!   no setter, a local function returning literals and a forwarded prop every tag gives one
+//!   hold only the module's literals in every snapshot of every run (mount, after the clicks
+//!   and ticks, the server's markup, hydration and after its clicks), and each escape twin a
+//!   single module can run (the setter passed on, aliased, `.call`ed, the tuple held whole, a
+//!   write from a `let`, an updater over it, a derived signal, a bound store setter,
+//!   `snapshot(store)` mutated, `createStore(store)` re-wrapped, a getter, a value, a prototype
+//!   or a spread in the store's literal, a function returning its argument or reassigned, a
+//!   forwarded component given as a value, spread over or called) lets the payload in. The
+//!   twins the ruling reports with no input (an updater returning a literal, `ref={set}`, an
+//!   `async` function) leave the literal or no markup; an export's twin needs another module.
+//!
 //! sol-pr20's and sol-pr20-r2's reproducers are among the probes. What no runtime decides is not
 //! probed here: TypeScript's answers (`solid_check/tests/no_innerhtml.rs` and the type layer's
 //! own tests), a universal renderer.
@@ -831,7 +843,9 @@ const PROBES: &[Probe] = &[
 ];
 
 const PRELUDE: &str = r#"import { createSignal } from "solid-js";
-const PWN = '<img id="pwn">';
+// A `let`: input from outside. A `const` literal passed to `Inner` (unexported, rendered
+// only by its tag) is the module's own text (ruling P's forwarded prop), never input.
+let PWN = '<img id="pwn">';
 const [c] = createSignal(false);
 const H = "<b>x</b>";
 const TEXT = "plain";
@@ -1310,7 +1324,7 @@ fn dead_forms_never_build_the_sink() {
         for ((kind_name, sink), reported) in DEAD_SINKS.iter().zip(kinds) {
             let body = form.replace("SINK", sink);
             let source = format!(
-                "import {{ Show }} from \"solid-js\";\nimport {{ isServer }} from \"@solidjs/web\";\nconst PWN = '<img id=\"pwn\">';\nconst H = \"<b>x</b>\";\nconst Inner = (props) => {body};\nexport const App = () => <Inner html={{PWN}} />;\n"
+                "import {{ Show }} from \"solid-js\";\nimport {{ isServer }} from \"@solidjs/web\";\nlet PWN = '<img id=\"pwn\">';\nconst H = \"<b>x</b>\";\nconst Inner = (props) => {body};\nexport const App = () => <Inner html={{PWN}} />;\n"
             );
             let found: Vec<&str> = rule(&source, false)
                 .iter()
@@ -1347,4 +1361,306 @@ fn dead_forms_never_build_the_sink() {
     }
     eprintln!("no-innerhtml dead forms: {} probes", probes.len());
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Ruling P: what the runtime leaves at a module-closed sink, and at each escape twin.
+#[derive(Clone, Copy, Debug)]
+enum Closed {
+    /// In every snapshot of every run (the client's mount, after its clicks and ticks, the
+    /// server's markup plain and hydratable, the hydrated DOM and after its clicks), the sink
+    /// holds one of these markups: the module's own literals.
+    Literal(&'static [&'static str]),
+    /// The payload reaches the sink in some snapshot.
+    Payload,
+    /// The sink holds something else than the module's literals in some snapshot (not markup
+    /// an attacker chose: the value of an escape twin the ruling reports though it is no input).
+    Other(&'static [&'static str]),
+}
+
+/// (the module after the prelude, the rule reports `dangerous`, what the runs leave at
+/// `id="sink"`). Every write runs in a click handler (the harness clicks every element) or at
+/// load; `PWN`, a `let` holding the payload, stands for input from outside (the rule calls a
+/// `let` dynamic).
+const CLOSED_PROBES: &[(&str, bool, Closed)] = &[
+    // A signal: seed and every write a literal, the setter only ever called.
+    (
+        "const [html, setHtml] = createSignal(\"<b>a</b>\");\nexport const App = () => <div id=\"sink\" onClick={() => setHtml(\"<i>b</i>\")} innerHTML={html()} />;",
+        false,
+        Closed::Literal(&["<b>\"a\"</b>", "<i>\"b\"</i>"]),
+    ),
+    (
+        "const [html] = createSignal(\"<b>a</b>\");\nexport const App = () => <div id=\"sink\" innerHTML={html()} />;",
+        false,
+        Closed::Literal(&["<b>\"a\"</b>"]),
+    ),
+    (
+        "const [count, setCount] = createSignal(0);\nexport const App = () => <div id=\"sink\" onClick={() => setCount(1)} innerHTML={`<b>${count()}</b>`} />;",
+        false,
+        Closed::Literal(&["<b>\"0\"</b>", "<b>\"1\"</b>"]),
+    ),
+    // A store with no setter, read at a key of its literal.
+    (
+        "const [store] = createStore({ html: \"<b>s</b>\", n: 1 });\nexport const App = () => <div id=\"sink\" innerHTML={store.html} />;",
+        false,
+        Closed::Literal(&["<b>\"s\"</b>"]),
+    ),
+    // A local function whose every return is a literal.
+    (
+        "const pick = (key) => { if (key === \"a\") return \"<b>a</b>\"; return `<i>b</i>`; };\nexport const App = () => <div id=\"sink\" innerHTML={pick(PWN)} />;",
+        false,
+        Closed::Literal(&["<i>\"b\"</i>"]),
+    ),
+    // A forwarded prop every tag gives a literal or a closed signal.
+    (
+        "const [html, setHtml] = createSignal(\"<b>a</b>\");\nfunction Html(props) { return <div id=\"sink\" innerHTML={props.content} />; }\nexport const App = () => <main onClick={() => setHtml(\"<i>b</i>\")}><Html content={html()} /></main>;",
+        false,
+        Closed::Literal(&["<b>\"a\"</b>", "<i>\"b\"</i>"]),
+    ),
+    (
+        "function Html(props) { return <div id=\"sink\" innerHTML={props.content} />; }\nexport const App = () => <Html content=\"<b>x</b>\" />;",
+        false,
+        Closed::Literal(&["<b>\"x\"</b>"]),
+    ),
+    // The escape twins: the setter escapes (a prop, an alias, `.call`, the tuple held whole).
+    (
+        "const [html, setHtml] = createSignal(\"<b>a</b>\");\nconst Editor = (p) => <button onClick={() => p.onChange(PWN)} />;\nexport const App = () => <main><Editor onChange={setHtml} /><div id=\"sink\" innerHTML={html()} /></main>;",
+        true,
+        Closed::Payload,
+    ),
+    (
+        "const [html, setHtml] = createSignal(\"<b>a</b>\");\nconst set = setHtml;\nexport const App = () => <div id=\"sink\" onClick={() => set(PWN)} innerHTML={html()} />;",
+        true,
+        Closed::Payload,
+    ),
+    (
+        "const [html, setHtml] = createSignal(\"<b>a</b>\");\nexport const App = () => <div id=\"sink\" onClick={() => setHtml.call(null, PWN)} innerHTML={html()} />;",
+        true,
+        Closed::Payload,
+    ),
+    (
+        "const pair = createSignal(\"<b>a</b>\");\npair[1](PWN);\nexport const App = () => <div id=\"sink\" innerHTML={pair[0]()} />;",
+        true,
+        Closed::Payload,
+    ),
+    // A write of anything but a literal; an updater.
+    (
+        "const [html, setHtml] = createSignal(\"<b>a</b>\");\nexport const App = () => <div id=\"sink\" onClick={() => setHtml(PWN)} innerHTML={html()} />;",
+        true,
+        Closed::Payload,
+    ),
+    (
+        "const [html, setHtml] = createSignal(\"<b>a</b>\");\nexport const App = () => <div id=\"sink\" onClick={() => setHtml((p) => p + PWN)} innerHTML={html()} />;",
+        true,
+        Closed::Payload,
+    ),
+    // The ruling reports every updater, even one returning a literal: the runtime stays
+    // literal (a kept report, not an input).
+    (
+        "const [html, setHtml] = createSignal(\"<b>a</b>\");\nexport const App = () => <div id=\"sink\" onClick={() => setHtml(() => \"<i>b</i>\")} innerHTML={html()} />;",
+        true,
+        Closed::Literal(&["<b>\"a\"</b>", "<i>\"b\"</i>"]),
+    ),
+    // `ref={setHtml}`: the element itself is written.
+    (
+        "const [html, setHtml] = createSignal(\"<b>a</b>\");\nexport const App = () => <main><i ref={setHtml} /><div id=\"sink\" innerHTML={html()} /></main>;",
+        true,
+        Closed::Other(&["<b>\"a\"</b>"]),
+    ),
+    // The function form (derived from a prop).
+    (
+        "const Inner = (props) => { const [html] = createSignal(() => props.html); return <div id=\"sink\" innerHTML={html()} />; };\nexport const App = () => <Inner html={PWN} />;",
+        true,
+        Closed::Payload,
+    ),
+    // A store whose setter is bound, whose raw object is shared, or which is re-wrapped
+    // (Solid 2.0.4 exports no `unwrap`: `snapshot` is its raw read).
+    (
+        "const [store, setStore] = createStore({ html: \"<b>s</b>\" });\nexport const App = () => <div id=\"sink\" onClick={() => setStore((s) => { s.html = PWN; })} innerHTML={store.html} />;",
+        true,
+        Closed::Payload,
+    ),
+    (
+        "const [store] = createStore({ html: \"<b>s</b>\" });\nsnapshot(store).html = PWN;\nexport const App = () => <div id=\"sink\" innerHTML={store.html} />;",
+        true,
+        Closed::Payload,
+    ),
+    (
+        "const [store] = createStore({ html: \"<b>s</b>\" });\nconst [again, setAgain] = createStore(store);\nsetAgain((s) => { s.html = PWN; });\nexport const App = () => <div id=\"sink\" innerHTML={store.html} />;",
+        true,
+        Closed::Payload,
+    ),
+    // A literal with a getter, a value from a prop, a prototype, a spread. (A key the literal
+    // does not hold reads `Object.prototype`, which the harness's shared realm cannot pollute:
+    // the rule's own test holds that twin.)
+    (
+        "const Inner = (props) => { const [store] = createStore({ get html() { return props.html; } }); return <div id=\"sink\" innerHTML={store.html} />; };\nexport const App = () => <Inner html={PWN} />;",
+        true,
+        Closed::Payload,
+    ),
+    (
+        "const Inner = (props) => { const [store] = createStore({ html: props.html }); return <div id=\"sink\" innerHTML={store.html} />; };\nexport const App = () => <Inner html={PWN} />;",
+        true,
+        Closed::Payload,
+    ),
+    (
+        "const Inner = (props) => { const [store] = createStore({ __proto__: { html: props.html } }); return <div id=\"sink\" innerHTML={store.html} />; };\nexport const App = () => <Inner html={PWN} />;",
+        true,
+        Closed::Payload,
+    ),
+    (
+        "const Inner = (props) => { const [store] = createStore({ ...props.extra }); return <div id=\"sink\" innerHTML={store.html} />; };\nexport const App = () => <Inner extra={{ html: PWN }} />;",
+        true,
+        Closed::Payload,
+    ),
+    // A function returning anything but a literal, or written.
+    (
+        "const pick = (value) => { if (value === \"a\") return \"<b>a</b>\"; return value; };\nexport const App = () => <div id=\"sink\" innerHTML={pick(PWN)} />;",
+        true,
+        Closed::Payload,
+    ),
+    (
+        "function pick() { return \"<b>a</b>\"; }\npick = () => PWN;\nexport const App = () => <div id=\"sink\" innerHTML={pick()} />;",
+        true,
+        Closed::Payload,
+    ),
+    // `async`: not markup, but not the literal (a kept report).
+    (
+        "const pick = async () => \"<b>a</b>\";\nexport const App = () => <div id=\"sink\" innerHTML={pick()} />;",
+        true,
+        Closed::Other(&["<b>\"a\"</b>"]),
+    ),
+    // A forwarded prop given as a value, a site with a spread or another value, a direct call.
+    (
+        "function Html(props) { return <div id=\"sink\" innerHTML={props.content} />; }\nexport const App = () => <main><Html content=\"<b>x</b>\" /><Dynamic component={Html} content={PWN} /></main>;",
+        true,
+        Closed::Payload,
+    ),
+    (
+        "function Html(props) { return <div id=\"sink\" innerHTML={props.content} />; }\nconst Outer = (props) => <Html content=\"<b>x</b>\" {...props} />;\nexport const App = () => <Outer content={PWN} />;",
+        true,
+        Closed::Payload,
+    ),
+    (
+        "function Html(props) { return <div id=\"sink\" innerHTML={props.content} />; }\nexport const App = () => <main><Html content=\"<b>x</b>\" /><Html content={PWN} /></main>;",
+        true,
+        Closed::Payload,
+    ),
+    (
+        "function Html(props) { return <div id=\"sink\" innerHTML={props.content} />; }\nexport const App = () => <main><Html content=\"<b>x</b>\" />{Html({ content: PWN })}</main>;",
+        true,
+        Closed::Payload,
+    ),
+];
+
+/// The sink's content in each `dom …` snapshot and server markup of a run's logs: the text
+/// between `id="sink">` and the next `</div>` (no probe's literal holds a `div`).
+fn sinks(logs: &serde_json::Value) -> Vec<String> {
+    let mut found = Vec::new();
+    let Some(runs) = logs.as_object() else {
+        return found;
+    };
+    for (name, lines) in runs {
+        for line in lines
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|l| l.as_str())
+        {
+            let observed = (line.starts_with("dom ") && !line.starts_with("dom disposed"))
+                || (name.starts_with("server") && line.starts_with("html "));
+            if !observed {
+                continue;
+            }
+            let line = without_keys(line);
+            let mut rest = line.as_str();
+            while let Some(at) = rest.find("id=\"sink\">") {
+                let after = &rest[at + "id=\"sink\">".len()..];
+                let end = after.find("</div>").unwrap_or(after.len());
+                found.push(format!("{name}: {}", &after[..end]));
+                rest = &after[end..];
+            }
+        }
+    }
+    found
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn module_closed_literals() {
+    let ours = Backend::parse("ours").unwrap();
+    let config = Config {
+        a: &ours,
+        b: &ours,
+        threads: 8,
+        save_a: None,
+        normalize_keys: false,
+        fix_check: None,
+        dump: true,
+        progress: false,
+    };
+    let mut failures = Vec::new();
+    let sources: Vec<String> = CLOSED_PROBES
+        .iter()
+        .map(|(body, ..)| {
+            format!(
+                "import {{ createSignal, createStore, snapshot }} from \"solid-js\";\nimport {{ Dynamic }} from \"@solidjs/web\";\nlet PWN = '<img id=\"pwn\">';\n{body}\n"
+            )
+        })
+        .collect();
+    for ((body, reported, _), source) in CLOSED_PROBES.iter().zip(&sources) {
+        let found: Vec<&str> = rule(source, false)
+            .iter()
+            .map(|diagnostic| kind(&diagnostic.message))
+            .collect();
+        let expected: &[&str] = if *reported { &["dangerous"] } else { &[] };
+        if found != expected {
+            failures.push(format!(
+                "{body}: the rule reports {found:?}, the probe says {expected:?}"
+            ));
+        }
+    }
+    let cases: Vec<CaseInput> = sources
+        .iter()
+        .enumerate()
+        .map(|(at, source)| CaseInput::single(input(&format!("closed-{at}"), source, false)))
+        .collect();
+    for ((body, _, expect), result) in CLOSED_PROBES.iter().zip(run(&cases, &config)) {
+        if result.crashed() {
+            failures.push(format!("{body}: crashed: {:?}", result.crash));
+            continue;
+        }
+        let logs = result.logs.as_ref().expect("the logs");
+        let seen = sinks(logs);
+        // Each snapshot's content, without its run's name.
+        let contents: Vec<&str> = seen
+            .iter()
+            .map(|one| {
+                one.split_once(": ")
+                    .map_or(one.as_str(), |(_, content)| content)
+            })
+            .collect();
+        let payload = contents
+            .iter()
+            .any(|content| content.contains("id=\"pwn\""));
+        let held = match expect {
+            Closed::Literal(allowed) => {
+                // Every run seen: the client, the server (plain and hydratable), hydration.
+                let runs = ["client", "server a:ssr #", "server a:ssrH", "hydrate"]
+                    .iter()
+                    .all(|run| seen.iter().any(|one| one.starts_with(run)));
+                runs && !payload && contents.iter().all(|content| allowed.contains(content))
+            }
+            Closed::Payload => payload,
+            Closed::Other(allowed) => {
+                !payload && contents.iter().any(|content| !allowed.contains(content))
+            }
+        };
+        if !held {
+            failures.push(format!(
+                "{body}: the probe says {expect:?}, the runs leave {seen:#?}"
+            ));
+        }
+    }
+    eprintln!("no-innerhtml module-closed: {} probes", CLOSED_PROBES.len());
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }

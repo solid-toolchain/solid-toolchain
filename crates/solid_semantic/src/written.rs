@@ -38,11 +38,17 @@
 //!   - a `+` or a template the constants do not fold (a part too long to hold) whose every
 //!     operand is, by these same rules, a constant: the text is made of texts the module
 //!     writes;
+//!   - a leaf the reader's `closed` test ties to the module's own literals
+//!     ([`written_where`], ruling P): a read of a signal, a store or a local function every
+//!     value of which is a primitive literal this module writes, through bindings nothing
+//!     outside the module can reach ([`crate::module_closed`]), or a prop every site of the
+//!     module passes as such a value;
 //! - [`Written::Dynamic`] with the first other leaf (its span) and its [`Source`] (a parameter, a
 //!   member read, a call, an import, a `let`...): the constants do not know its value. A `+`
 //!   or a template the constants call dynamic is looked into: the first such operand is the
 //!   leaf (`ICONS.home + H` is a constant, `H + props.html` is `props.html`'s). It says
-//!   where the value comes from, not that it varies (`f()` may always return the same text).
+//!   where the value comes from, not that it varies (`f()` may always return the same text),
+//!   unless the reader's `closed` test proves it module-closed.
 //!   An operand of a `+` or a template the constants do not fold is looked at too, so a text
 //!   too long to hold never hides the dynamic operand beside it (`LONG + read()`);
 //! - [`Written::Unknown`] with the reason ([`Unwritten`]) when no leaf is dynamic and the facts
@@ -99,6 +105,20 @@ pub fn written(
     scoping: &Scoping,
     expression: &Expression<'_>,
 ) -> Written {
+    written_where(values, calls, scoping, expression, &mut |_| false)
+}
+
+/// [`written`], where `closed` may tie a leaf the constants call dynamic to the module's own
+/// literals (ruling P: a module-closed literal, [`crate::module_closed::ModuleClosed::holds`],
+/// or a prop every site of the module passes as one): that leaf is then a constant. Asked once
+/// per such leaf, after the closed-data test.
+pub fn written_where(
+    values: &Values,
+    calls: &Calls,
+    scoping: &Scoping,
+    expression: &Expression<'_>,
+    closed: &mut dyn FnMut(&Expression<'_>) -> bool,
+) -> Written {
     let mut dynamic: Option<(Span, Source)> = None;
     let mut unfolded: Option<Span> = None;
     // The expressions whose result leaves are still to read: the expression, then the operands
@@ -121,6 +141,7 @@ pub fn written(
                 // A `+` or a template: its operands say where its text comes from.
                 Value::Dynamic(_) if concatenation(leaf_expression) => parts.push(leaf_expression),
                 Value::Dynamic(Source::Member) if closed_read(calls, scoping, leaf_expression) => {}
+                Value::Dynamic(_) if closed(leaf_expression) => {}
                 Value::Dynamic(source) => dynamic = Some((leaf.span, source)),
             }
         });

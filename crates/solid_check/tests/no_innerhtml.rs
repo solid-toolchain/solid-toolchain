@@ -290,6 +290,155 @@ fn static_values() {
     }
 }
 
+/// Ruling P: a value is static when every value it can give is a literal this module writes,
+/// through bindings nothing outside the module can reach: a signal, a store, a local function
+/// or a forwarded prop (`solid_semantic::module_closed`, `CheckCx::written`). Each shape has
+/// escape twins below, reported. `solid_equiv/tests/no_innerhtml.rs`
+/// (`module_closed_literals`) renders the shapes and the twins a single module can run in
+/// every build.
+const CLOSED_PRELUDE: &str = "import { createSignal, createStore, unwrap, snapshot, lazy } from \"solid-js\";\nimport { Dynamic } from \"@solidjs/web\";\n";
+
+fn closed_kinds(body: &str) -> Vec<&'static str> {
+    let source = format!("{CLOSED_PRELUDE}{body}\n");
+    reports(&JSX, &source)
+        .into_iter()
+        .map(|(kind, ..)| kind)
+        .collect()
+}
+
+/// The module-closed shapes of ruling P (gaps-no-innerhtml's five false positives and the
+/// forwarded prop), each silent.
+pub(crate) const MODULE_CLOSED: &[&str] = &[
+    // A signal: seed and every write a literal, the setter only ever called.
+    "const [html, setHtml] = createSignal(\"<b>a</b>\");\nexport const App = () => <div onClick={() => setHtml(\"<i>b</i>\")} innerHTML={html()} />;",
+    // No setter bound, or bound and never used.
+    "const [html] = createSignal(\"<b>a</b>\");\nexport const App = () => <div innerHTML={html()} />;",
+    "const [html, setHtml] = createSignal(\"<b>a</b>\");\nexport const App = () => <div innerHTML={html()} />;",
+    // A number signal in a template: digits.
+    "const [count, setCount] = createSignal(0);\nexport const App = () => <div onClick={() => setCount(1)} innerHTML={`<b>${count()}</b>`} />;",
+    // A store with no setter, read at a key of its literal.
+    "const [store] = createStore({ html: \"<b>s</b>\", n: 1 });\nexport const App = () => <div innerHTML={store.html} />;",
+    // A local function whose every return is a literal (a fall-through is `undefined`).
+    "const pick = (key) => { if (key === \"a\") return \"<b>a</b>\"; return `<i>b</i>`; };\nexport const App = (props) => <div innerHTML={pick(props.key)} />;",
+    "function pick(key) { switch (key) { case 1: return \"<b>a</b>\"; } }\nexport const App = (props) => <div innerHTML={pick(props.key)} />;",
+    "const pick = () => \"<b>a</b>\";\nexport const App = () => <div innerHTML={pick()} />;",
+    // A forwarded prop every tag of the module gives as such a value.
+    "function Html(props) { return <div innerHTML={props.content} />; }\nexport const App = () => <main><Html content=\"<b>x</b>\" /><Html content={\"<i>y</i>\"} /></main>;",
+    "const [html, setHtml] = createSignal(\"<b>a</b>\");\nfunction Html(props) { return <div innerHTML={props.content} />; }\nexport const App = () => <main onClick={() => setHtml(\"<i>b</i>\")}><Html content={html()} /></main>;",
+];
+
+/// The escape twins of [`MODULE_CLOSED`], one change each (ruling P's "where it is false"):
+/// each reported.
+pub(crate) const MODULE_OPEN: &[&str] = &[
+    // The setter escapes: a prop, an export, a ref, an alias, `.call`.
+    "const [html, setHtml] = createSignal(\"<b>a</b>\");\nconst Editor = (p) => <input onInput={(e) => p.onChange(e.target.value)} />;\nexport const App = () => <main><Editor onChange={setHtml} /><div innerHTML={html()} /></main>;",
+    "const [html, setHtml] = createSignal(\"<b>a</b>\");\nexport { setHtml };\nexport const App = () => <div innerHTML={html()} />;",
+    "const [html, setHtml] = createSignal(\"<b>a</b>\");\nexport const App = () => <div ref={setHtml} innerHTML={html()} />;",
+    "const [html, setHtml] = createSignal(\"<b>a</b>\");\nconst set = setHtml;\nexport const App = (props) => <div onClick={() => set(props.x)} innerHTML={html()} />;",
+    "const [html, setHtml] = createSignal(\"<b>a</b>\");\nexport const App = (props) => <div onClick={() => setHtml.call(null, props.x)} innerHTML={html()} />;",
+    // A write of anything but a literal, an updater, no argument.
+    "const [html, setHtml] = createSignal(\"<b>a</b>\");\nexport const App = (props) => <div onClick={() => setHtml(props.x)} innerHTML={html()} />;",
+    "const [html, setHtml] = createSignal(\"<b>a</b>\");\nexport const App = () => <div onClick={async () => setHtml(await (await fetch(\"/x\")).text())} innerHTML={html()} />;",
+    "const [html, setHtml] = createSignal(\"<b>a</b>\");\nexport const App = (props) => <div onClick={() => setHtml((p) => p + props.x)} innerHTML={html()} />;",
+    "const [html, setHtml] = createSignal(\"<b>a</b>\");\nexport const App = () => <div onClick={() => setHtml(() => \"<i>b</i>\")} innerHTML={html()} />;",
+    // The tuple held whole, a rest, a `let`.
+    "const pair = createSignal(\"<b>a</b>\");\nexport const App = () => <div innerHTML={pair[0]()} />;",
+    "const [html, ...rest] = createSignal(\"<b>a</b>\");\nexport const App = () => <div innerHTML={html()} />;",
+    "let [html, setHtml] = createSignal(\"<b>a</b>\");\nexport const App = () => <div innerHTML={html()} />;",
+    // The function form (derived), a seed that is no literal, an options spread.
+    "export const App = (props) => { const [html] = createSignal(() => props.x); return <div innerHTML={html()} />; };",
+    "export const App = (props) => { const [html] = createSignal(props.x); return <div innerHTML={html()} />; };",
+    "const opts = [{}];\nconst [html] = createSignal(\"<b>a</b>\", ...opts);\nexport const App = () => <div innerHTML={html()} />;",
+    // A store whose setter is bound, or whose raw object is shared or re-wrapped.
+    "const [store, setStore] = createStore({ html: \"<b>s</b>\" });\nexport const App = (props) => <div onClick={() => setStore(\"html\", props.x)} innerHTML={store.html} />;",
+    "const [store] = createStore({ html: \"<b>s</b>\" });\nexport const App = (props) => <div onClick={() => { unwrap(store).html = props.x; }} innerHTML={store.html} />;",
+    "const [store] = createStore({ html: \"<b>s</b>\" });\nexport const App = (props) => <div onClick={() => { snapshot(store).html = props.x; }} innerHTML={store.html} />;",
+    "const [store] = createStore({ html: \"<b>s</b>\" });\nconst [again, setAgain] = createStore(store);\nexport const App = (props) => <div onClick={() => setAgain(\"html\", props.x)} innerHTML={store.html} />;",
+    "const [store] = createStore({ html: \"<b>s</b>\" });\nexport { store };\nexport const App = () => <div innerHTML={store.html} />;",
+    "const [store] = createStore({ html: \"<b>s</b>\" });\nconst RAW = Symbol.for(\"raw\");\nexport const App = (props) => <div onClick={() => { const raw = store[RAW]; raw.html = props.x; }} innerHTML={store.html} />;",
+    // A literal with a getter, a computed key, `__proto__`, a spread; a key it does not hold.
+    "export const App = (props) => { const [store] = createStore({ html: props.x }); return <div innerHTML={store.html} />; };",
+    "export const App = (props) => { const [store] = createStore({ get html() { return props.x; } }); return <div innerHTML={store.html} />; };",
+    "const K = \"html\";\nexport const App = (props) => { const [store] = createStore({ [K]: props.x }); return <div innerHTML={store.html} />; };",
+    "export const App = (props) => { const [store] = createStore({ __proto__: { html: props.x } }); return <div innerHTML={store.html} />; };",
+    "export const App = (props) => { const [store] = createStore({ ...props.x }); return <div innerHTML={store.html} />; };",
+    "const [store] = createStore({ html: \"<b>s</b>\" });\nexport const App = () => <div innerHTML={store.other} />;",
+    // A function returning anything but a literal, `async`, exported, written, redeclared.
+    "const pick = (props) => props.x;\nexport const App = (props) => <div innerHTML={pick(props)} />;",
+    "const pick = (props) => { if (props.a) return \"<b>a</b>\"; return props.x; };\nexport const App = (props) => <div innerHTML={pick(props)} />;",
+    "export const pick = () => \"<b>a</b>\";\nexport const App = () => <div innerHTML={pick()} />;",
+    "export function pick() { return \"<b>a</b>\"; }\nexport const App = () => <div innerHTML={pick()} />;",
+    "function pick() { return \"<b>a</b>\"; }\nexport const App = (props) => { pick = () => props.x; return <div innerHTML={pick()} />; };",
+    "let pick = () => \"<b>a</b>\";\nexport const App = () => <div innerHTML={pick()} />;",
+    "const pick = async () => \"<b>a</b>\";\nexport const App = () => <div innerHTML={pick()} />;",
+    "function* pick() { return \"<b>a</b>\"; }\nexport const App = () => <div innerHTML={pick()} />;",
+    // A forwarded prop's component exported, given as a value, a site with a spread or
+    // another value, a `mergeProps` default.
+    "export function Html(props) { return <div innerHTML={props.content} />; }\nexport const App = () => <Html content=\"<b>x</b>\" />;",
+    "function Html(props) { return <div innerHTML={props.content} />; }\nexport const App = (props) => <main><Html content=\"<b>x</b>\" /><Dynamic component={Html} content={props.x} /></main>;",
+    "function Html(props) { return <div innerHTML={props.content} />; }\nexport const App = (props) => <main><Html content=\"<b>x</b>\" {...props} /></main>;",
+    "function Html(props) { return <div innerHTML={props.content} />; }\nexport const App = (props) => <main><Html content=\"<b>x</b>\" /><Html content={props.x} /></main>;",
+    "function Html(props) { return <div innerHTML={props.content} />; }\nexport const App = (props) => <main><Html content=\"<b>x</b>\" />{Html({ content: props.x })}</main>;",
+    "function Html(props) { return <div innerHTML={props.content} />; }\nexport const Lazy = lazy(async () => ({ default: Html }));\nexport const App = () => <Html content=\"<b>x</b>\" />;",
+];
+
+#[test]
+fn module_closed_literals_are_static() {
+    for body in MODULE_CLOSED {
+        assert_eq!(closed_kinds(body), [] as [&str; 0], "{body}");
+    }
+}
+
+/// Review of P (nit): a setter's write is a literal through parentheses and TypeScript's
+/// wrappers, or no argument at all (`undefined`); a wrapper over anything else stays open.
+#[test]
+fn a_setter_write_through_typescript_wrappers() {
+    let kinds_of = |write: &str| -> Vec<&'static str> {
+        let source = format!(
+            "// @ts-nocheck\n{CLOSED_PRELUDE}const [html, setHtml] = createSignal(\"<b>a</b>\");\nexport const App = (props: any) => <div onClick={{() => {write}}} innerHTML={{html()}} />;\n"
+        );
+        reports(&TSX, &source)
+            .into_iter()
+            .map(|(kind, ..)| kind)
+            .collect()
+    };
+    // The report itself, in this setup.
+    let probe = format!(
+        "// @ts-nocheck\n{CLOSED_PRELUDE}export const App = (props: any) => <div innerHTML={{props.x}} />;\n"
+    );
+    assert_eq!(reports(&TSX, &probe).len(), 1, "{probe}");
+    for write in [
+        "setHtml(\"<i>b</i>\" as string)",
+        "setHtml(\"<i>b</i>\" satisfies string)",
+        "setHtml((\"<i>b</i>\")!)",
+        "setHtml((`<i>b</i>`))",
+        "setHtml()",
+    ] {
+        assert_eq!(kinds_of(write), [] as [&str; 0], "{write}");
+    }
+    for write in [
+        "setHtml(props.x as string)",
+        "setHtml(props.x satisfies string)",
+        "setHtml(props.x!)",
+        "setHtml((() => \"<i>b</i>\") as any)",
+        "setHtml(\"<i>b</i>\", props.x)",
+        "setHtml(...[props.x])",
+        "new (setHtml as any)(props.x)",
+    ] {
+        assert_eq!(kinds_of(write), ["dangerous"], "{write}");
+    }
+}
+
+#[test]
+fn values_that_leave_the_module_stay_dangerous() {
+    for body in MODULE_OPEN {
+        assert_eq!(closed_kinds(body), ["dangerous"], "{body}");
+    }
+    // An opaque module: `eval` may rebind anything, the facts answer nothing (as on main).
+    let opaque = "const [html, setHtml] = createSignal(\"<b>a</b>\");\neval(\"\");\nexport const App = (props) => <div innerHTML={html() + props.x} />;";
+    assert_eq!(closed_kinds(opaque), [] as [&str; 0], "{opaque}");
+}
+
 #[test]
 fn a_universal_renderer_is_not_reported() {
     let universal = Setup {
@@ -988,6 +1137,59 @@ fn linear() {
             ))
         },
         check,
+    );
+    // Ruling P: closed signals, stores, functions and forwarded props, each sink's leaf
+    // judged against facts found once per module; many tags of one forwarding component.
+    let closed_check = |source: &String| closed_kinds(source).len();
+    let closed_module = |n: usize| {
+        let mut body = String::new();
+        for i in 0..n {
+            body.push_str(&format!(
+                    "const [s{i}, set{i}] = createSignal(\"<b>{i}</b>\");\nconst [t{i}] = createStore({{ h: \"<i>{i}</i>\" }});\nconst f{i} = () => \"<u>{i}</u>\";\nfunction C{i}(props) {{ return <p innerHTML={{props.h}} />; }}\n"
+                ));
+        }
+        let sinks: String = (0..n)
+                .map(|i| format!("<p onClick={{() => set{i}(\"x\")}} innerHTML={{s{i}() + t{i}.h + f{i}()}} /><C{i} h={{s{i}()}} /><C{i} h=\"<b/>\" />"))
+                .collect();
+        format!("{body}export const App = () => <div>{sinks}</div>;")
+    };
+    assert_eq!(closed_check(&closed_module(4)), 0, "{}", closed_module(4));
+    assert_linear(
+        "no-innerhtml: module-closed literals",
+        300,
+        closed_module,
+        closed_check,
+    );
+    let forwarding = |n: usize| {
+        let tags: String = (0..n)
+            .map(|i| format!("<Html content={{\"<b>{i}</b>\"}} a{i}={{{i}}} />"))
+            .collect();
+        format!(
+            "function Html(props) {{ return <p innerHTML={{props.content}} />; }}\nexport const App = () => <div>{tags}</div>;"
+        )
+    };
+    assert_eq!(closed_check(&forwarding(4)), 0, "{}", forwarding(4));
+    // Review of P, B1: many sinks of one forwarding component, beside as many of its tags:
+    // each sink's leaf asks the component's sites once in all, not once per leaf.
+    let sinks_and_tags = |n: usize| {
+        let sinks: String = (0..n).map(|_| "<p innerHTML={props.c} />").collect();
+        let tags: String = (0..n).map(|_| "<Html c=\"<b/>\" />").collect();
+        format!(
+            "function Html(props) {{ return <div>{sinks}</div>; }}\nexport const App = () => <div>{tags}</div>;"
+        )
+    };
+    assert_eq!(closed_check(&sinks_and_tags(4)), 0, "{}", sinks_and_tags(4));
+    assert_linear(
+        "no-innerhtml: sinks of a forwarding component beside its tags",
+        1_000,
+        sinks_and_tags,
+        closed_check,
+    );
+    assert_linear(
+        "no-innerhtml: tags of one forwarding component",
+        1_000,
+        forwarding,
+        closed_check,
     );
     assert_linear(
         "no-innerhtml: spreads",

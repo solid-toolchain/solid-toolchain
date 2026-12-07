@@ -14,13 +14,19 @@
 //! The plugin reports every `innerHTML` whose value is not a constant: markup that may come from
 //! outside the program is the sink, and the rule cannot tell a safe dynamic value (a sanitizer's
 //! result, a prop the app always fills itself) from an unsafe one. A value is **static**, and not
-//! reported, only when the constants prove every string it can produce is one the program
-//! writes ([`CheckCx::written`] is `Constant`, `solid_semantic::written`: every result leaf of
-//! `&&`, `||`, `??`, `?:` is known to the constants, or is the result only as no string but `""`
-//! (`c() && "<b/>"`), or reads closed data no code writes (`ICONS.home`, `Calls::data`) or an
-//! array of literals written in place, or is a text too long for the constants to hold).
-//! Reported is what comes from elsewhere ([`Written::Dynamic`]: a prop, a call, an import, a
-//! `let`, a member of an object some code of the module writes with a value from anywhere).
+//! reported, only when every value it can give is a literal this module writes, through
+//! bindings nothing outside the module can reach ([`CheckCx::written`] is `Constant`,
+//! `solid_semantic::written`: every result leaf of `&&`, `||`, `??`, `?:` is known to the
+//! constants, or is the result only as no string but `""` (`c() && "<b/>"`), or reads closed
+//! data no code writes (`ICONS.home`, `Calls::data`) or an array of literals written in place,
+//! or is a text too long for the constants to hold, or is a module-closed literal, ruling P: a
+//! read of a signal, a store or a local function that only ever holds or returns the module's
+//! literals, `solid_semantic::module_closed`, or a prop of a component every site of this
+//! module gives such a value). Reported is what comes from elsewhere ([`Written::Dynamic`]: a
+//! prop, a call, an import, a `let`, a member of an object some code of the module writes with
+//! a value from anywhere; a signal whose setter escapes or is given anything but a literal, a
+//! store whose setter is bound or raw object shared, a component exported or used as a value).
+//! P changes only this classification: the conflict and "not HTML" keep the constants' values.
 //! What the facts do not answer is not reported ([`Written::Unknown`], #73 and #65: an opaque
 //! module, a leaf the constants do not fold, the module's own data literal exported or passed
 //! on with no write seen): the value may well be the program's own text, and a report there
