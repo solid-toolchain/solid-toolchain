@@ -703,6 +703,11 @@ impl Completion {
             && self.yields[index] & (Yields::OTHER | Yields::PRIMITIVE) == 0
     }
 
+    /// Whether `function` may complete with a function literal ([`Yields`]).
+    pub fn may_return_function(&self, function: FnId) -> bool {
+        self.yields[function.index()] & Yields::FUNCTION != 0
+    }
+
     /// The `onSettled(fn)` calls the list proves complete ([`Primitive::Settled`]): `fn` and
     /// the call's span, in source order.
     pub fn settled(&self) -> &[(FnId, Span)] {
@@ -988,7 +993,13 @@ impl Oracle<'_> {
             Hazard::Call(Callee::Primitive(Primitive::Settled(callback))) => match callback {
                 None => true,
                 Some(callback) => {
-                    if self.flushing && !self.flushes(completion, *callback, ask, proving)? {
+                    // Unowned (the module's own code, not an exported component's: not
+                    // `Oracle::loaded`), development throws on any cleanup the callback
+                    // returns, a function too, and the queue's later runs are dropped.
+                    if self.flushing
+                        && (!self.flushes(completion, *callback, ask, proving, true)?
+                            || (!self.loaded && completion.may_return_function(*callback)))
+                    {
                         Self::blame(completion, *callback);
                     }
                     false
@@ -999,7 +1010,9 @@ impl Oracle<'_> {
             {
                 match (compute, effect) {
                     (Some(compute), Some(effect)) => {
-                        if self.flushing && !self.flushes(completion, *effect, ask, proving)? {
+                        if self.flushing
+                            && !self.flushes(completion, *effect, ask, proving, true)?
+                        {
                             Self::blame(completion, *effect);
                         }
                         self.flushing && !self.prove(completion, *compute, ask, proving)?.returns()
@@ -1028,7 +1041,8 @@ impl Oracle<'_> {
                     return Some(true);
                 }
                 if render && ask.builds != Builds::Server {
-                    !self.flushes(completion, *effect, ask, proving)?
+                    // At creation, not at a flush: while the module may still be loading.
+                    !self.flushes(completion, *effect, ask, proving, false)?
                 } else {
                     !self.prove(completion, *effect, ask, proving)?.returns()
                 }
@@ -1280,19 +1294,20 @@ impl Oracle<'_> {
     /// Whether `callback`, run as an effect callback (an apply half, an `onSettled` callback),
     /// completes normally: proven to return with no Solid primitive completing in its code
     /// ([`Oracle::contextual`]: development throws creating one there), with `undefined` or
-    /// a function only ([`Completion::cleans`]: development throws on any other cleanup). It
-    /// runs at the flush, after the module loaded ([`Oracle::loaded`]).
+    /// a function only ([`Completion::cleans`]: development throws on any other cleanup).
+    /// `at_flush`: it runs at the flush, after the module loaded ([`Oracle::loaded`]); a
+    /// render effect's apply half runs at its creation instead, maybe while the module loads.
     fn flushes(
         &self,
         completion: &Completion,
         callback: FnId,
         ask: Ask,
         proving: &mut Vec<FnId>,
+        at_flush: bool,
     ) -> Option<bool> {
-        // It runs at the flush, once the module has loaded.
         let contextual = Oracle {
             contextual: true,
-            loaded: true,
+            loaded: at_flush || self.loaded,
             ..*self
         };
         Some(

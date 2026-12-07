@@ -273,6 +273,16 @@ const CASES: &[(&str, &str, &[&str])] = &[
         &["b U U", "a U U", "d U U", "c U U"],
     ),
     (
+        "F1-S twin (review): an unowned onSettled returning a cleanup (development throws, the queue's later runs dropped)",
+        "onSettled(() => { void \"@s\"; return () => {}; });\ncreateEffect(() => 1, () => { void \"@a\"; });\nexport function App() { createEffect(() => 1, () => { void \"@b\"; }); return <p />; }",
+        &["s P U", "a U U", "b U U"],
+    ),
+    (
+        "F1-S twin (review): a render effect's apply half runs at creation, while the module loads",
+        "createRenderEffect(() => 1, () => { g(); });\nconst g = () => {};\nvoid \"@a\";",
+        &["a U U"],
+    ),
+    (
         "F1-S an onSettled callback in the module body",
         "onSettled(() => { void \"@a\"; });",
         &["a P U"],
