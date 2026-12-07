@@ -167,7 +167,9 @@ async function main() {
   const cases = JSON.parse(input);
   const results = [];
   for (const testCase of cases) results.push(await run(testCase));
-  process.stdout.write(JSON.stringify(results));
+  // Exit once the results are flushed: a probe's server run may leave a timer pending in this
+  // process (an interval it registers), which would keep it alive.
+  process.stdout.write(JSON.stringify(results), () => process.exit(0));
 }
 
 main().catch((error) => {

@@ -106,6 +106,21 @@
 //!     render's props ([`Completion::props_given`]: an exported component's entry, or a tag
 //!     with no spread attribute, in a function with no call site); never in a proof that a
 //!     called function returns;
+//!   - in the client build only, where F4 answers that the module leaves the timers intact
+//!     (`intact(Timer)`: no timer, canceller or `Promise` of the module's, none written, no
+//!     timer given a string), a registration ([`Items::timer`], F1-T): a call of the global
+//!     `setTimeout` or `setInterval` given a callback and at most a number literal as its
+//!     delay, then any arguments, of the global `queueMicrotask` given a callback alone, or
+//!     `Promise.resolve().then(callback)`; the callback a function or arrow literal, or a
+//!     binding holding a function of the module that is a function declaration, a `let` or a
+//!     `const` (never a `var`: `undefined` before its declarator ran), no spread, no `?.`.
+//!     The registration returns (a handle, `undefined`, a promise): every browser and worker
+//!     has the three globals (premise: the host's timers are native, as the store rule's),
+//!     a function callback is accepted as is, and a number delay converts without running
+//!     code (an object delay runs its `valueOf`; a callback that is no function throws in
+//!     Node, and in browsers' and jsdom's `queueMicrotask` too). The callback runs later, if ever: nothing here claims it runs. The server
+//!     build is left out: workerd throws on a timer set at global scope, and which server
+//!     runtime deploys is not attested (`RenderConfig::server_runtime` names a build target);
 //!   - a function of the module (a plain binding's, or an IIFE) whose own code is all proven
 //!     to complete normally, that is neither `async` nor a generator: its `return`s are how it
 //!     completes; a `var`'s only once its declarator ran (before, the `var` holds `undefined`):
@@ -278,6 +293,9 @@ enum Hazard {
     /// depth). Recorded in the function holding the tag, at the getter: in its temporal dead
     /// zone unless initialized first; nothing in the client build.
     Hoisted(SymbolId),
+    /// A timer's or a microtask's registration ([`Items::timer`], F1-T): it returns in the
+    /// client build, where F4 vouches for the timers; abrupt in any other.
+    Timer,
     /// Abrupt in the client build only: a native element where F4 does not answer that the
     /// module leaves intact the DOM the client build's template clones (`document`,
     /// `cloneNode`, `importNode`: [`Builtin::Dom`]) and, with an `on…` attribute, the
@@ -645,6 +663,7 @@ impl Completion {
             closed: FxHashMap::default(),
             views: Vec::new(),
             spread_tags: FxHashSet::default(),
+            registered: FxHashSet::default(),
         };
         items.record.walked[FnId::MODULE.index()] = true;
         items.visit_program(program);
@@ -1210,6 +1229,7 @@ impl Oracle<'_> {
             },
             Hazard::Tuple(proven) => !proven,
             Hazard::Client(_) => ask.builds != Builds::Server,
+            Hazard::Timer => ask.builds != Builds::Client,
             Hazard::Read(_) => true,
             Hazard::Hoisted(symbol) => {
                 ask.builds != Builds::Client
@@ -1496,7 +1516,7 @@ impl Item {
         match &self.hazard {
             Hazard::Always(kind) | Hazard::Exit(kind) => kind.clone(),
             Hazard::Lexical(_) | Hazard::Import(_) | Hazard::Hoisted(_) => Kind::Uninitialized,
-            Hazard::Call(_) | Hazard::Read(Read::Call(_)) => Kind::Call,
+            Hazard::Call(_) | Hazard::Read(Read::Call(_)) | Hazard::Timer => Kind::Call,
             Hazard::Read(Read::Member(_)) => Kind::Getter,
             Hazard::Tuple(_) => Kind::Iterator,
             Hazard::Client(kind) => kind.clone(),
@@ -1580,6 +1600,9 @@ struct Items<'w> {
     /// The starts of the names of component tags with a spread attribute: what such a tag
     /// hands the component is not an object literal of its props ([`Completion::props`]).
     spread_tags: FxHashSet<u32>,
+    /// The nodes (by span) a timer's registration covers ([`Items::timer`]): the global's
+    /// read, `Promise.resolve()` and its members; their steps are the registration's.
+    registered: FxHashSet<(u32, u32)>,
 }
 
 /// What a `merge` or `omit` source holds (M14-P2, [`Items::view`]).
@@ -1856,6 +1879,9 @@ impl Items<'_> {
     /// A read of `identifier`.
     fn read(&mut self, identifier: &IdentifierReference<'_>) {
         let span = identifier.span;
+        if self.covered(span) {
+            return;
+        }
         let Some(symbol) = self.symbol(identifier) else {
             if !GLOBALS.contains(&identifier.name.as_str()) {
                 self.always(
@@ -1900,6 +1926,9 @@ impl Items<'_> {
     /// namespace has no accessors; initialized where the oracle vouches for the import),
     /// `import.meta`'s, or `import.meta.env`'s where the host attests Vite replaces it.
     fn member(&mut self, member: &StaticMemberExpression<'_>) {
+        if self.covered(member.span) {
+            return;
+        }
         let plain = match &member.object {
             Expression::Identifier(object) => match self.symbol(object) {
                 Some(symbol)
@@ -1964,6 +1993,22 @@ impl Items<'_> {
     }
 
     fn call(&mut self, call: &CallExpression<'_>) {
+        if self.covered(call.span) {
+            return;
+        }
+        if self.timer(call) {
+            self.push(call.span, Hazard::Timer);
+            for argument in &call.arguments {
+                if let Some(expression) = argument.as_expression()
+                    && literal(expression).is_some()
+                {
+                    self.record
+                        .ends
+                        .insert(expression.without_parentheses().span().start, call.span.end);
+                }
+            }
+            return;
+        }
         let argument = |index: usize| {
             call.arguments
                 .get(index)
@@ -2394,6 +2439,108 @@ impl Items<'_> {
                     .collect();
                 self.record.props.insert(function, given);
             }
+        }
+    }
+
+    /// Whether the node at `span` is covered by a registration's step ([`Items::registered`]),
+    /// once.
+    fn covered(&mut self, span: Span) -> bool {
+        !self.registered.is_empty() && self.registered.remove(&(span.start, span.end))
+    }
+
+    /// Whether `call` is a registration F1-T proves returns in the client build (module
+    /// documentation: the global `setTimeout(callback[, delay, …])`,
+    /// `setInterval(callback[, delay, …])`, `queueMicrotask(callback)`, or
+    /// `Promise.resolve().then(callback)`, where F4 vouches for the timers). Records the nodes
+    /// its step covers ([`Items::registered`]); its arguments are steps of their own.
+    fn timer(&mut self, call: &CallExpression<'_>) -> bool {
+        if call.optional
+            || call.arguments.is_empty()
+            || call.arguments.iter().any(Argument::is_spread)
+            || !call
+                .arguments
+                .first()
+                .and_then(Argument::as_expression)
+                .is_some_and(|callback| self.callback(callback))
+        {
+            return false;
+        }
+        let global = |walk: &Self, expression: &Expression<'_>, name: &str| {
+            matches!(expression.get_inner_expression(), Expression::Identifier(identifier)
+                if identifier.name == name && walk.symbol(identifier).is_none())
+        };
+        let callee = call.callee.get_inner_expression();
+        let covered: Vec<Span> = if global(self, callee, "queueMicrotask") {
+            if call.arguments.len() != 1 {
+                return false;
+            }
+            vec![callee.span()]
+        } else if global(self, callee, "setTimeout") || global(self, callee, "setInterval") {
+            let delay = call.arguments.get(1).and_then(Argument::as_expression);
+            if delay.is_some_and(|delay| {
+                !matches!(delay.get_inner_expression(), Expression::NumericLiteral(_))
+            }) {
+                return false;
+            }
+            vec![callee.span()]
+        } else {
+            // `Promise.resolve().then(callback)`.
+            let Expression::StaticMemberExpression(then) = callee else {
+                return false;
+            };
+            let Expression::CallExpression(resolved) = then.object.get_inner_expression() else {
+                return false;
+            };
+            let Expression::StaticMemberExpression(resolve) =
+                resolved.callee.get_inner_expression()
+            else {
+                return false;
+            };
+            if then.optional
+                || then.property.name != "then"
+                || call.arguments.len() != 1
+                || resolved.optional
+                || !resolved.arguments.is_empty()
+                || resolve.optional
+                || resolve.property.name != "resolve"
+                || !global(self, &resolve.object, "Promise")
+            {
+                return false;
+            }
+            vec![
+                then.span,
+                resolved.span,
+                resolve.span,
+                resolve.object.get_inner_expression().span(),
+            ]
+        };
+        if !self.intact(&[Builtin::Timer]) {
+            return false;
+        }
+        self.registered
+            .extend(covered.into_iter().map(|span| (span.start, span.end)));
+        true
+    }
+
+    /// A timer's callback F1-T accepts ([`Items::timer`]): a function or arrow literal, or a
+    /// binding holding a function of the module (a plain one: one declaration, never written)
+    /// that is a function declaration, a `let` or a `const` (its read is a step of its own,
+    /// in its temporal dead zone until declared), never a `var` (`undefined` before its
+    /// declarator ran: a callback that is no function throws, in Node and in browsers' and
+    /// jsdom's `queueMicrotask` alike).
+    fn callback(&self, callback: &Expression<'_>) -> bool {
+        match callback.get_inner_expression() {
+            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) => true,
+            Expression::Identifier(identifier) => self.symbol(identifier).is_some_and(|symbol| {
+                let flags = self.scoping.symbol_flags(symbol);
+                self.calls.bound(symbol).is_some()
+                    && !flags.is_ambient()
+                    && (flags.contains(SymbolFlags::Function)
+                        || flags.intersects(
+                            SymbolFlags::BlockScopedVariable | SymbolFlags::ConstVariable,
+                        ))
+            }),
+            _ => false,
         }
     }
 

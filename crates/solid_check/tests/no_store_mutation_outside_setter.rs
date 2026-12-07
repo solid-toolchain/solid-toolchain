@@ -267,9 +267,9 @@ const [b, setB] = createStore({ n: 0 });
 setTimeout(() => { a.n = 1; });
 setTimeout(() => { b.n = 1; });
 "#;
-    // The second registration follows the first's read of the global timer, not in
-    // `completes`' list: lost.
-    assert_eq!(reported(source), ["a.n"]);
+    // The second registration follows the first, which returns in the client build (F1-T:
+    // the global timer given a function, F4 vouching for the timers).
+    assert_eq!(reported(source), ["a.n", "b.n"]);
     let source = r#"import { createStore } from "@solidjs/signals";
 const [b, setB] = createStore({ n: 0 });
 setTimeout(() => { b.n = 1; });
