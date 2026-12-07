@@ -104,7 +104,10 @@ what guarantees a check is read-only.
   function literal given to an empty array literal's `map`, `forEach` and the other per-element
   methods (`reduce` with an initial value), with `Array.prototype` intact (D4, F4); and the call
   graph on those answers in every module (`Called::find_every`: a function with no site needs
-  no `Never` elsewhere).
+  no `Never` elsewhere), in the closed world on function values (M10, `solid_semantic::closed`:
+  a `let` function value overwritten before any read, an own method replaced by an arrow that
+  ignores its parameters, a generator call whose result is dropped, `async` functions and
+  generators escaping by nothing but their sites).
   Apart from `CheckCx::reach`, whose answers stay; nothing until asked, then two more walks.
   `solid_equiv`'s `dead` holds each shape and a twin that runs to Solid 2.0.4 in every build.
   Read by fact M1 (`CheckCx::changes`) and by the rules that adopt ruling M.

@@ -47,14 +47,24 @@
 //!   site of the module that never runs, read on these answers, and in every module
 //!   (`Called::find_every`: a function with no site needs no `Never` elsewhere), where
 //!   [`CheckCx::reach`] reads it only in a module with a `Never`.
+//! - **The closed world on function values** (M10, `solid_semantic::closed`, fed to the call
+//!   graph): a function literal no code can obtain (a `let` overwritten before any read, S8; an
+//!   own method replaced by an arrow that ignores its parameters, and what calls of it are
+//!   handed, S9, an array's or a function's only where F4 leaves some group intact: no route that
+//!   may redefine or freeze a built-in prototype); a generator call written as a whole statement,
+//!   which runs nothing of a generator with plain parameters (S3); an `async` function or a
+//!   generator escapes by nothing but its sites. It adds no certain throw: D2's steps, and so
+//!   [`Modes::load`] and ruling L's blockers (`solid_semantic::executes`), are unchanged.
 //!
 //! [`CheckCx::reach`] and every rule reading it keep their answers: this fact is apart, asked
 //! by the rules that adopt ruling M. Every part's `Never` feeds the call graph: a function
 //! whose only sites are in a dead getter or an empty array's callback never runs either.
 //!
-//! Cost: nothing until asked. On the first ask, two walks of the module (the first records
+//! Cost: nothing until asked. On the first ask, three walks of the module (the first records
 //! which functions never return, the second reads literal control flow, unread slots, empty
-//! arrays' callbacks and every certain throw), and one pass of the call graph; at the first
+//! arrays' callbacks and every certain throw, the third the closed world, with one pass over
+//! each candidate binding's references), and one pass of the call graph; at the first
+//! replaced method of an array or a function, F4; at the first
 //! local component element, one walk recording each function's parameters, then one pass per
 //! component over its parameter's uses; at the first empty array's callback, F4. A query is
 //! two binary searches.
@@ -63,6 +73,7 @@ use std::cell::OnceCell;
 
 use solid_kernel::Span;
 use solid_semantic::called::Called;
+use solid_semantic::closed::Closed;
 use solid_semantic::host::{Build, Known, OutputMode};
 use solid_semantic::intrinsics::Builtin;
 use solid_semantic::modes::{Dead, LiteralControl, Mode, Modes, Reach, Run};
@@ -76,6 +87,9 @@ pub(crate) struct Cells {
     /// The functions proven never run on those answers, in every module; `None` where nothing
     /// is.
     called: OnceCell<Option<Called>>,
+    /// The closed world on function values (M10); `None`: not read (an opaque module, or past
+    /// the depth gate).
+    closed: OnceCell<Option<Closed>>,
 }
 
 impl CheckCx<'_, '_> {
@@ -165,7 +179,8 @@ impl CheckCx<'_, '_> {
     fn dead_called(&self) -> Option<&Called> {
         let modes = self.dead_modes();
         let own = self.shared.dead.modes.get().is_some_and(Option::is_some);
-        if !own && modes.any_never() {
+        let closed = self.dead_closed();
+        if !own && closed.is_none() && modes.any_never() {
             return self.called();
         }
         self.shared
@@ -180,7 +195,33 @@ impl CheckCx<'_, '_> {
                     // Read only where the module's body never completes in a build.
                     [modes.load().client, modes.load().server].contains(&Run::Never)
                         && self.sealed(),
+                    closed,
                 )
+            })
+            .as_ref()
+    }
+
+    /// The closed world on function values (`solid_semantic::closed`, research M10), computed
+    /// on first use; `None` in an opaque module and past the depth gate. A replaced method of an array or a function is read only where F4 sees no
+    /// route that may redefine or freeze a built-in prototype: such a route (or an opaque
+    /// module) leaves no group intact, so one intact group is the witness.
+    fn dead_closed(&self) -> Option<&Closed> {
+        self.shared
+            .dead
+            .closed
+            .get_or_init(|| {
+                if self.depth().is_err() || self.calls().opaque() {
+                    return None;
+                }
+                let intact = || {
+                    let intrinsics = self.intrinsics();
+                    Builtin::ALL.iter().any(|&group| intrinsics.intact(group))
+                };
+                Some(Closed::find(
+                    &self.module.program,
+                    &self.facts.scoping,
+                    &intact,
+                ))
             })
             .as_ref()
     }

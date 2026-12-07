@@ -131,9 +131,11 @@ configured, as the table shows, so the message makes no claim about the server's
   callback, under `if (isServer)`) is silent, and so is one created in a helper only server code
   references (`ServerOnly`, #287 P-2: the client build drops the helper with the server code).
   `crates/solid_equiv/tests/server_functions_dead.rs` runs each dead form and its twin in both
-  builds: no client call in the dead forms, a client Promise in every twin. A generator whose
-  result is discarded, a function value replaced before its call, or a replaced
-  `forEach`/`call` that never calls it, is still reported: no fact proves those dead yet.
+  builds: no client call in the dead forms, a client Promise in every twin. Silent too in the
+  closed world on function values (M10): a generator whose result is discarded (its body never
+  starts), a function value replaced before its call, and a function handed to a `forEach` or a
+  `call` the module replaced with one that ignores its arguments; each beside a twin that runs
+  (iterated, not replaced), reported.
 - Nothing is reported where a redirect of Solid's packages may apply (`CheckCx::solid_host`),
   because the generated reference imports `@solidjs/web/server-functions`.
 - **No fix.** Adding `async` turns a synchronous throw into a rejection: a caller's `try`

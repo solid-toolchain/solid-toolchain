@@ -49,9 +49,11 @@ Reported unless the facts prove the element is never built (`CheckCx::dead`, res
 a path the build folds away (`if (false)`, `isServer`), code after `return`, `break` or a
 certain throw (`null.x`, a call of a function that always throws), a function never called,
 the parts of `<Show>`, `<Match>` and `<For>` with a literal condition that are never read, a
-slot a local component never reads, an empty array's callback. Not "proven to run": an
-`innerHTML` in a component that may be rendered is the sink, whoever renders it. The conflict
-and `prop:innerHTML` (a client property) are what the browser writes, so they are silent where
+slot a local component never reads, an empty array's callback, a function value replaced before
+any read (S8), a function literal passed to an object literal's own method that an arrow
+ignoring its parameters replaces (S9), a generator whose result is discarded. Not "proven to
+run": an `innerHTML` in a component that may be rendered is the sink, whoever renders it. The
+conflict and `prop:innerHTML` (a client property) are what the browser writes, so they are silent where
 the client build never builds the element; `innerHTML`'s dangerous value, text written as HTML
 and React's form reach the server's markup too, so they are silent only where neither build
 builds it. Each dead form beside its twin a token
@@ -79,9 +81,10 @@ Elsewhere no export is dead but one the throw keeps from being created (an arrow
 after it). Probed in Node with real import cycles (`dead_cycle_runs_an_export`).
 
 Still reported though it never runs, where no fact proves it (the bank audit's rows): an empty
-array's callback holding an `innerHTML` attribute (F4 does not take `Array.prototype` as intact
-in a module that writes markup, which may run code), a function replaced before its call (S8),
-a built-in the module replaces (S9).
+array's callback holding an `innerHTML` attribute, and a function handed to a `forEach` or a
+`call` the module replaced (S9): F4 takes no built-in prototype as intact in a module that
+writes markup, which may run code (one could freeze `Array.prototype`, and the replacement
+would throw instead).
 
 ## The premise of "dangerous"
 
