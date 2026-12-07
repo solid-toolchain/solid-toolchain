@@ -66,12 +66,42 @@
 //!
 //! Silent where no write of the signal can change it (fact M1, `CheckCx::changes`: every use of
 //! the setter dead in both builds, as a writer after a call of a helper that always throws, or
-//! under `<Show when={false}>`, #246 shapes 1 and 3). Known false reports (pre-existing on
-//! `main`, #246): nothing goes stale, though the read is reported, when the writer's element
-//! is created but never mounted, the memo is never read, the writer is `disabled`, a `ref`'s
-//! listener stops the click, or the read does not change the value (`l() ? "x" : "x"`). Each
-//! needs a fact the module lacks: that the write's event is delivered (M2), that the
-//! computation runs, that the read changes what it computes.
+//! under `<Show when={false}>`, #246 shapes 1 and 3).
+//!
+//! **The stale value shows (#246)**: reported only where each of these is proven, silent
+//! otherwise (the issue's shapes 2, 4, 5, 6 and 7 among the silent):
+//!
+//! - **The value changes with the read** ([`returned_read`], shape 7): the first top-level
+//!   statement after the `await`'s (local signal reads aside: [`local_read`]) is a `return` of
+//!   the read whole (not of a boolean signal: Solid renders no boolean), joined to a string
+//!   literal (`"m:" + s()`), or as a template's only substitution; and every write is of the
+//!   initial value's type ([`Writes`]), so the two values print differently. The memo is
+//!   given no options (an `equals` may keep the old value). `s() ? "x" : "x"`, `s() + 1`, a read in
+//!   a branch: silent.
+//! - **A memo, shown** ([`stale_shows`], shape 4): an effect's compute is not reported (its
+//!   effect half is not proven to complete or to observe anything); the memo is created (F1)
+//!   in a component kept mounted ([`mounted`]: an exported entry, or a local component an
+//!   entry returns whole), whose returned template shows it as the whole child `{m()}` of a
+//!   native element that F1 creates, every other part of whose template completes (M6 P1) and
+//!   whose owner lives on (M6 P2). A memo read once, never, or by an effect: silent.
+//! - **The write delivered** (shapes 2, 5, 6): a setter call that an `onClick` handler written
+//!   in place on an element of that template runs first whenever it fires ([`first_call`]: its
+//!   expression body or first statement, no generator; the element's only `onClick`), F1
+//!   proving its tag created and M6 P2 its owner kept, no `disabled`, `inert`, `hidden`,
+//!   `popover`, `style`, `ref`, spread or namespaced attribute on it or its template ancestors
+//!   (nor on the read's: a hidden read shows nothing), only plain flow tags on the way (no
+//!   `form`, `label`, `dialog`...; a `button` of `type` `"button"` or none); in a module whose
+//!   code reaches no element and leaves the listeners and the DOM intact
+//!   ([`CheckCx::may_reach_elements`]). A writer never mounted, disabled, behind a branch or a
+//!   call that may throw, or behind a `ref` that may stop the click: silent. A writer after the
+//!   read in the template is not proven (F1 does not prove the read's insert completes before
+//!   the handler is set): silent.
+//!
+//! Premises: the importer renders an exported component and keeps it mounted (F1's, F2's);
+//! the awaited promise fulfills (premise gap: a local `async` helper that always rejects,
+//! awaited by the statement that awaits); a user can click an element the page shows (no page style hides
+//! it). Runtime twins: `solid_equiv/tests/stale_captures.rs`'s `#246` rows (the reported shape
+//! is stale against the read moved before the `await`; each silent shape runs the same).
 //!
 //! The message states only what is always true: this read, after an `await`, does not make
 //! the computation run again. No fix: moving a read before the `await` changes when it, and
@@ -82,12 +112,15 @@ use std::cell::RefCell;
 use oxc_ast::ast::{
     Argument, ArrowFunctionBody, ArrowFunctionExpression, AssignmentTarget, AwaitExpression,
     BindingPattern, CallExpression, Class, Expression, FormalParameters, Function,
-    IdentifierReference, JSXElement, JSXFragment, MemberExpression, NewExpression,
+    IdentifierReference, JSXAttributeItem, JSXAttributeName, JSXAttributeValue, JSXChild,
+    JSXElement, JSXElementName, JSXFragment, MemberExpression, NewExpression,
     SimpleAssignmentTarget, Statement, TaggedTemplateExpression, UnaryExpression, UnaryOperator,
     VariableDeclarationKind,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::{SymbolFlags, SymbolId};
+use oxc_span::GetSpan;
+use oxc_syntax::node::NodeId;
 use oxc_syntax::scope::ScopeFlags;
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_kernel::Span;
@@ -128,6 +161,7 @@ pub(super) fn after_await(cx: &mut CheckCx<'_, '_>, component: ComponentFn<'_, '
         signals: FxHashMap::default(),
         changes: FxHashMap::default(),
         writes: None,
+        shown: None,
     };
     for (index, statement) in statements.iter().enumerate() {
         solid_kernel::work::tick();
@@ -165,6 +199,9 @@ struct Body<'b, 'a> {
     /// Each setter's calls given a primitive literal other than its initial value, counted in
     /// one walk of the body on first need ([`Writes`]).
     writes: Option<FxHashMap<SymbolId, usize>>,
+    /// What the component's returned template shows and lets a user click ([`shown`]), on
+    /// first need; `None` inside where it is not one this check reads.
+    shown: Option<Option<Shown>>,
 }
 
 /// The call a top-level statement is, when its first argument is an `async` function written
@@ -237,7 +274,8 @@ fn computation(
             return;
         }
         let what = match primitive.primitive {
-            SolidPrimitive::CreateMemo => "memo",
+            // #246: no options (an `equals` may keep the old value), no spread.
+            SolidPrimitive::CreateMemo if !primitive.spread && primitive.arity == Some(1) => "memo",
             SolidPrimitive::CreateEffect | SolidPrimitive::CreateRenderEffect
                 if !primitive.spread && primitive.arity >= Some(2) =>
             {
@@ -251,6 +289,11 @@ fn computation(
     if what == "memo" && result.is_none_or(|memo| cx.escaped(memo)) {
         return;
     }
+    // #246: only a memo whose staleness shows ([`stale_shows`]); an effect's is not proven
+    // (its effect half may observe nothing).
+    let Some(memo) = result.filter(|_| what == "memo") else {
+        return;
+    };
     // The signals created by a top-level statement of the same body before it.
     if !body.signals.values().any(|&(at, _)| at < index) {
         return;
@@ -295,6 +338,23 @@ fn computation(
     if found.is_empty() {
         return;
     }
+    // #246 shape 7: the value the memo computes changes with the read only where it returns
+    // it whole, or joined to a string literal ([`returned_read`]), as a top-level statement
+    // after the `await` (each written literal is another value of the initial one's type, so
+    // it prints differently too: [`Writes`]).
+    // The `return` is the first statement after the `await`'s but for reads of the body's
+    // local signals (`l();`, which cannot throw): nothing between them may throw or await a
+    // promise that rejects (a later `await fail()` leaves the memo errored, showing no value).
+    let returned: Option<(Span, bool)> = statements[at + 1..]
+        .iter()
+        .find(|statement| !local_read(cx, &body.signals, statement))
+        .and_then(|statement| match statement {
+            Statement::ReturnStatement(statement) => statement
+                .argument
+                .as_ref()
+                .and_then(|argument| returned_read(argument.get_inner_expression())),
+            _ => None,
+        });
     let mut reports = Vec::new();
     for read in found {
         if named.contains(&read.root)
@@ -304,6 +364,16 @@ fn computation(
             || cx.reach(read.span).client != Run::Runs
             || super::never_runs(cx, read.span)
             || !delivered(cx, body, read.root)
+            || !returned.is_some_and(|(span, whole)| {
+                // A boolean returned whole renders nothing (Solid's insert omits `true` and
+                // `false`): nothing stale shows. Joined to a string it prints.
+                span == read.span
+                    && !(whole
+                        && body.signals.get(&read.root).is_some_and(|(_, signal)| {
+                            matches!(signal.initial, Literal::Boolean(_))
+                        }))
+            })
+            || !stale_shows(cx, body, call, memo, read.root)
         {
             continue;
         }
@@ -326,6 +396,330 @@ fn computation(
     }
     for (span, message) in reports {
         cx.report(span, message, Vec::new());
+    }
+}
+
+/// The span of the read a returned `expression` changes with every value of the signal
+/// (#246 shape 7): the expression itself, the other operand of a `+` with a string literal
+/// (`"m:" + s()`, `s() + "!"`), or a template literal's only substitution (`` `m:${s()}` ``).
+/// Two values of one primitive type convert to two strings, so the result differs too.
+/// Whether `statement` is `l();`, a call of a local signal's getter: it cannot throw.
+fn local_read(
+    cx: &CheckCx<'_, '_>,
+    signals: &FxHashMap<SymbolId, (usize, Signal<'_>)>,
+    statement: &Statement<'_>,
+) -> bool {
+    matches!(statement, Statement::ExpressionStatement(statement)
+        if matches!(statement.expression.get_inner_expression(), Expression::CallExpression(call)
+            if call.arguments.is_empty()
+                && !call.optional
+                && matches!(&call.callee, Expression::Identifier(callee)
+                    if symbol(cx, callee).is_some_and(|getter| signals.contains_key(&getter)))))
+}
+
+/// `true` with the span when the read is returned whole.
+fn returned_read(expression: &Expression<'_>) -> Option<(Span, bool)> {
+    match expression {
+        Expression::BinaryExpression(binary)
+            if binary.operator == oxc_syntax::operator::BinaryOperator::Addition =>
+        {
+            match (
+                binary.left.get_inner_expression(),
+                binary.right.get_inner_expression(),
+            ) {
+                (Expression::StringLiteral(_), read) | (read, Expression::StringLiteral(_)) => {
+                    Some((read.span(), false))
+                }
+                _ => None,
+            }
+        }
+        Expression::TemplateLiteral(template) => match template.expressions.as_slice() {
+            [read] => Some((read.get_inner_expression().span(), false)),
+            _ => None,
+        },
+        _ => Some((expression.span(), true)),
+    }
+}
+
+/// Whether the memo's stale value shows (#246 shapes 2, 4, 5 and 6), each step a fact or a
+/// check of the tree:
+///
+/// - **The memo is created**: F1 proves its call runs in the client build
+///   ([`CheckCx::executes`]), in a component kept mounted ([`mounted`]).
+/// - **It is shown**: its getter is called as the whole child `{m()}` of a native element of
+///   the component's returned template ([`shown`]), whose tag F1 proves created
+///   ([`CheckCx::executes`]), whose every other part completes (M6 P1, [`CheckCx::template`])
+///   and whose owner lives on (M6 P2, [`CheckCx::survives`]): the insert computes again on a
+///   change of the memo, so the page shows what the memo holds.
+/// - **The write is delivered**: one of the setter's calls is in the own code of an `onClick`
+///   handler written in place on an element of that template (a tag of [`FOLLOWED`]; a
+///   `button`'s `type` absent or `"button"`),
+///   whose tag F1 proves created (its handler set with it) and whose owner lives on (M6 P2), that neither it nor an ancestor of the template makes inert
+///   (`disabled`, `inert`, `hidden`, `popover`, a `ref`, a spread, a namespaced attribute; only
+///   tags of [`FOLLOWED`] on the way), in a module whose own code reaches no element and leaves the listeners and the DOM
+///   intact ([`CheckCx::may_reach_elements`]: shape 6's `ref` with a capture listener). A
+///   premise: a user can click a button the page shows (no page style hides it).
+fn stale_shows(
+    cx: &CheckCx<'_, '_>,
+    body: &mut Body<'_, '_>,
+    call: &CallExpression<'_>,
+    memo: SymbolId,
+    getter: SymbolId,
+) -> bool {
+    use solid_semantic::executes::Exec;
+    use solid_semantic::host::Build;
+    let calls = cx.calls();
+    let Some(component) = calls.function(body.component.node_id()) else {
+        return false;
+    };
+    if !mounted(cx, component) {
+        return false;
+    }
+    if cx.executes(call.span, Build::Client) != Exec::Proven || cx.may_reach_elements() {
+        return false;
+    }
+    let Some(&(_, Signal { setter, .. })) = body.signals.get(&getter) else {
+        return false;
+    };
+    let component = body.component;
+    let Some(shown) = body.shown.get_or_insert_with(|| shown(cx, component)) else {
+        return false;
+    };
+    // Created, and kept while its owner lives (M6 P2).
+    let kept = |node: NodeId, tag: Span| {
+        cx.executes(tag, Build::Client) == Exec::Proven && cx.survives(node).is_none()
+    };
+    // The read's insert computes at creation too, every other part of its template completing
+    // (M6 P1).
+    let read = shown.reads.iter().any(|&(symbol, node, tag, read)| {
+        solid_kernel::work::tick();
+        symbol == memo && kept(node, tag) && cx.template(node, Some(read)).is_none()
+    });
+    read && calls.uses(setter).iter().any(|(_, used)| {
+        shown.clicks.iter().any(|&(handler, node, tag)| {
+            solid_kernel::work::tick();
+            // The setter is that call's callee (not a call nested in its arguments).
+            handler == used.span && kept(node, tag)
+        })
+    })
+}
+
+/// Whether the component `id` is rendered and kept mounted, under the owner's premise (F1's,
+/// F2's: an importer renders an exported component and keeps it mounted): an exported entry
+/// held by a plain binding whose only escape is the export; or a component that does not
+/// escape, one of whose render sites (a tag, outside any component's props or children) is
+/// the whole JSX such an entry returns as its last word ([`CheckCx::returned_root`]), run
+/// there whenever its body runs ([`CheckCx::reach`]) and proven to run by F1
+/// ([`CheckCx::executes`]).
+fn mounted(cx: &CheckCx<'_, '_>, id: solid_semantic::calls::FnId) -> bool {
+    use solid_semantic::calls::{Escape, FnId, Role, SiteKind};
+    use solid_semantic::executes::Exec;
+    use solid_semantic::host::Build;
+    let calls = cx.calls();
+    let entry =
+        |id: FnId| calls.get(id).escape == Some(Escape::Exported) && calls.exported_only(id);
+    match calls.get(id).escape {
+        Some(_) => entry(id),
+        None => calls.sites(id).iter().any(|site| {
+            solid_kernel::work::tick();
+            if site.kind != SiteKind::Callback(Role::Render) || site.props {
+                return false;
+            }
+            let holder = calls.enclosing(site.span.start);
+            holder != FnId::MODULE
+                && entry(holder)
+                // The site is the tag's name: the root element's, written right after its `<`.
+                && cx
+                    .returned_root(calls.get(holder).span.start)
+                    .is_some_and(|root| root.start + 1 == site.span.start && site.span.end <= root.end)
+                && cx.reach(site.span).client == Run::Runs
+                && cx.executes(site.span, Build::Client) == Exec::Proven
+        }),
+    }
+}
+
+/// What a component's returned template shows and lets a user click ([`stale_shows`]).
+struct Shown {
+    /// Each getter called as the whole child `{m()}` of a native element: the getter, the
+    /// element's node, its tag's span and the call's (M6 P1 judges every other part).
+    reads: Vec<(SymbolId, NodeId, Span, Span)>,
+    /// Each `onClick` handler written in place on an element nothing makes inert: the span of
+    /// the call it runs first whenever it fires ([`first_call`]), the element's node and its
+    /// tag's span.
+    clicks: Vec<(Span, NodeId, Span)>,
+}
+
+/// The tags the walk follows (an allowlist): in flow, each drawn with its content and
+/// hit-tested, none submitting, activating, hiding or replacing what it holds (no `form`,
+/// `label`, `a`, `dialog`, `details`, `select`, `template`, media or custom element). A click
+/// handler is read on any of them; a `button` is also given no `type` but `"button"`.
+const FOLLOWED: [&str; 25] = [
+    "article", "aside", "b", "button", "code", "div", "em", "footer", "h1", "h2", "h3", "h4", "h5",
+    "h6", "header", "i", "li", "main", "nav", "ol", "p", "section", "span", "strong", "ul",
+];
+
+/// [`Shown`] of `component`: its last top-level statement is `return <…>;` (an element or a
+/// fragment), run whenever the body runs ([`CheckCx::reach`]); the template is walked through
+/// fragments and the native elements of [`FOLLOWED`] only (a component element's children
+/// run as it decides).
+fn shown(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Option<Shown> {
+    let Some(Statement::ReturnStatement(statement)) = component.statements().last() else {
+        return None;
+    };
+    if cx.reach(statement.span).client != Run::Runs {
+        return None;
+    }
+    let mut shown = Shown {
+        reads: Vec::new(),
+        clicks: Vec::new(),
+    };
+    match statement.argument.as_ref()?.get_inner_expression() {
+        Expression::JSXElement(element) => walk_shown(cx, element, true, &mut shown),
+        Expression::JSXFragment(fragment) => {
+            walk_children(cx, &fragment.children, None, true, &mut shown);
+        }
+        _ => return None,
+    }
+    Some(shown)
+}
+
+fn walk_shown(cx: &CheckCx<'_, '_>, element: &JSXElement<'_>, clean: bool, shown: &mut Shown) {
+    solid_kernel::work::tick();
+    let opening = &element.opening_element;
+    let JSXElementName::Identifier(tag) = &opening.name else {
+        return;
+    };
+    let tag_name = tag.name.as_str();
+    if !FOLLOWED.contains(&tag_name) {
+        return;
+    }
+    let mut clean = clean;
+    let mut click = None;
+    let mut typed = true;
+    let mut clicks = 0;
+    for item in &opening.attributes {
+        solid_kernel::work::tick();
+        let JSXAttributeItem::Attribute(attribute) = item else {
+            clean = false;
+            continue;
+        };
+        let JSXAttributeName::Identifier(name) = &attribute.name else {
+            clean = false;
+            continue;
+        };
+        let name = name.name.as_str();
+        if ["ref", "disabled", "inert", "hidden", "popover"]
+            .iter()
+            .any(|blocked| name.eq_ignore_ascii_case(blocked))
+        {
+            clean = false;
+        }
+        if name.eq_ignore_ascii_case("type") {
+            typed = matches!(
+                &attribute.value,
+                Some(JSXAttributeValue::StringLiteral(value)) if value.value == "button"
+            );
+        }
+        if name.eq_ignore_ascii_case("style") {
+            // An inline style may hide it (`display: none`); the page's own styles are the
+            // premise's.
+            clean = false;
+        }
+        if name.eq_ignore_ascii_case("onclick") {
+            // A second `onClick` (or `onclick`) replaces the first: none is read then.
+            clicks += 1;
+            click = (name == "onClick")
+                .then_some(attribute.value.as_ref())
+                .flatten()
+                .and_then(|value| match value {
+                    JSXAttributeValue::ExpressionContainer(container) => {
+                        container.expression.as_expression()
+                    }
+                    _ => None,
+                })
+                .and_then(|expression| first_call(expression.without_parentheses()));
+        }
+    }
+    if clean
+        && clicks == 1
+        && (typed || tag_name != "button")
+        && let Some(handler) = click
+    {
+        shown
+            .clicks
+            .push((handler, element.node_id(), opening.name.span()));
+    }
+    walk_children(
+        cx,
+        &element.children,
+        Some((element.node_id(), opening.name.span())),
+        clean,
+        shown,
+    );
+}
+
+/// The callee's span of the call a click handler written in place runs first, whenever it fires (#246):
+/// an arrow's expression body that is a call, or the call that is the first statement of its
+/// body (nothing runs before it: no branch, no `try`, no earlier call that may throw). A
+/// generator runs none of its body when called; an `async` function runs up to its first
+/// `await`, which comes after its first statement.
+fn first_call(handler: &Expression<'_>) -> Option<Span> {
+    let statements = match handler {
+        Expression::ArrowFunctionExpression(arrow) => match &arrow.body {
+            ArrowFunctionBody::FunctionBody(body) => &body.statements,
+            body => return body.as_expression().and_then(call_span),
+        },
+        Expression::FunctionExpression(function) if !function.generator => {
+            &function.body.as_ref()?.statements
+        }
+        _ => return None,
+    };
+    match statements.first() {
+        Some(Statement::ExpressionStatement(statement)) => call_span(&statement.expression),
+        _ => None,
+    }
+}
+
+fn call_span(expression: &Expression<'_>) -> Option<Span> {
+    match expression.get_inner_expression() {
+        Expression::CallExpression(call)
+            if !call.optional && matches!(call.callee, Expression::Identifier(_)) =>
+        {
+            Some(call.callee.span())
+        }
+        _ => None,
+    }
+}
+
+fn walk_children(
+    cx: &CheckCx<'_, '_>,
+    children: &[JSXChild<'_>],
+    parent: Option<(NodeId, Span)>,
+    clean: bool,
+    shown: &mut Shown,
+) {
+    for child in children {
+        solid_kernel::work::tick();
+        match child {
+            JSXChild::Element(element) => walk_shown(cx, element, clean, shown),
+            JSXChild::Fragment(fragment) => {
+                walk_children(cx, &fragment.children, parent, clean, shown);
+            }
+            JSXChild::ExpressionContainer(container) => {
+                if let Some((node, tag)) = parent
+                    && clean
+                    && let Some(Expression::CallExpression(call)) =
+                        container.expression.as_expression()
+                    && call.arguments.is_empty()
+                    && !call.optional
+                    && let Expression::Identifier(callee) = &call.callee
+                    && let Some(getter) = symbol(cx, callee)
+                {
+                    shown.reads.push((getter, node, tag, call.span));
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -466,7 +860,8 @@ fn changes_by_handler(cx: &CheckCx<'_, '_>, body: &mut Body<'_, '_>, getter: Sym
 }
 
 /// Counts, for each local signal's setter, its direct calls given one primitive literal other
-/// than the signal's initial value.
+/// than the signal's initial value, of the same type (a string for a string, ...): distinct
+/// values of one type also convert to distinct strings.
 struct Writes<'c, 'x, 'y, 'a> {
     cx: &'c CheckCx<'x, 'y>,
     initials: FxHashMap<SymbolId, Literal<'a>>,
@@ -490,7 +885,12 @@ impl<'a> Visit<'a> for Writes<'_, '_, '_, '_> {
             && call.arguments[0]
                 .as_expression()
                 .and_then(Literal::of)
-                .is_some_and(|written| written != initial)
+                .is_some_and(|written| {
+                    // #246: of the initial value's type too, so that the two print differently
+                    // (`1` and `"1"` are other values, and the same text).
+                    written != initial
+                        && std::mem::discriminant(&written) == std::mem::discriminant(&initial)
+                })
         {
             *self.counts.entry(setter).or_default() += 1;
         }

@@ -100,6 +100,17 @@ impl CheckCx<'_, '_> {
     }
 
     /// The walk [`CheckCx::never_delivered`] reads, on first use; nothing above the depth gate.
+    /// Whether code of the module may reach an element (`Delivery::reached`: a `ref`, a spread
+    /// on a native element, `document`, `target`, `dispatchEvent`, an event handed on, ...),
+    /// or F4 does not leave the listeners and the DOM intact: where it does not, nothing of
+    /// the module's own can stop, remove or redirect a native element's event (#246).
+    pub fn may_reach_elements(&self) -> bool {
+        let intrinsics = self.intrinsics();
+        self.delivery().reached()
+            || !intrinsics.intact(Builtin::Listener)
+            || !intrinsics.intact(Builtin::Dom)
+    }
+
     fn delivery(&self) -> &Delivery {
         self.shared.delivery.get_or_init(|| {
             if self.depth().is_err() {
