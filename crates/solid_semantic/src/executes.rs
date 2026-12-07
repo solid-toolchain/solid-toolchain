@@ -71,7 +71,23 @@
 //!      spread: a `lazy` memo runs when read), from a call that runs: both builds compute it at
 //!      creation ([`computes_at_creation`]), where F4 vouches for the built-ins Solid's code
 //!      for the call relies on (`Completion::premised`: the client entry's spread, a bound
-//!      accessor, a scheduled flush).
+//!      accessor, a scheduled flush);
+//!    - fact F1-D, a direct call: a site [`Site::direct`] (`f(…)` of a plain binding holding
+//!      the function, through plain aliases, or an IIFE; never `f?.()`, `new f()`, a tagged
+//!      template, `f.call`, `f.apply` or `f.bind`) from a function a chain reached, where
+//!      the site runs there: nothing before its call step may complete abruptly (its callee's
+//!      read and its arguments included: a `let` or `const` in its temporal dead zone, a `var`
+//!      before its declarator, an earlier call not proven to return), not in a loop, a `catch`,
+//!      a destructuring pattern or where the renderer defers it, and the mode facts prove it
+//!      runs (both builds' `isServer` reach included). Its callee is then called, whatever
+//!      it does itself. The callee is neither `async` nor a generator (a generator's call runs
+//!      none of its body, an `async` function's only up to its first `await`), nor in a
+//!      derived class's constructor, nor component-shaped or rendered by a tag here: a
+//!      component is invoked only as one (rendered by its tag, or by an importer), never by a
+//!      direct call, whose body runs then without the owner and the props a render gives it.
+//!      It runs in its caller's context (the owner, the tracking scope), as the caller's own
+//!      code would, and each callee is entered once, by the first chain found: recursion
+//!      ends there;
 //!
 //!    - a callback the reader vouches for ([`Executes::find_vouched`]: the function and the
 //!      site that registers it), from a site that runs with nothing before its start in the
@@ -81,8 +97,9 @@
 //!      is followed from it: its own code, not the sites it holds. A registration has no site
 //!      in the call graph ([`Site`]), so [`Executes::find_with`]'s `also` never sees one.
 //!
-//!    Not a direct call, a callback of any other kind (an event handler, a timer no reader
-//!    vouches for, an array method, `createRoot`), a function stored or passed: `Unknown`.
+//!    Not a call of any other kind, a callback of any other kind (an event handler, a timer no
+//!    reader vouches for, an array method, `createRoot`), a function stored or passed:
+//!    `Unknown`.
 //! 2. **Reach and place.** The mode facts prove the node runs whenever its function's body runs
 //!    to it (`Run::Runs`), it is not where the renderer defers it (a component's props or
 //!    children, a native element's expression container: `Completion::deferred`), and not in
@@ -118,7 +135,8 @@ use oxc_syntax::node::NodeId;
 use rustc_hash::FxHashMap;
 
 use crate::calls::{
-    Calls, Escape, FnId, FunctionKind, PrimitiveCall, Role, Site, SiteKind, SolidPrimitive,
+    Calls, Escape, FnId, FunctionKind, PrimitiveCall, Rendered, Role, Site, SiteKind,
+    SolidPrimitive,
 };
 use crate::effects::{Ask, Completion, Oracle, Runs, before};
 use crate::modes::Run;
@@ -498,7 +516,7 @@ pub struct Executes {
 impl Executes {
     /// The invoked functions of the module whose call graph is `calls` (not opaque), in the
     /// build `ask` and `oracle` ask about; `component`: whether a function node is
-    /// component-shaped (asked only of an exported function).
+    /// component-shaped (asked of an exported function and of every direct call's callee).
     pub fn find(
         calls: &Calls,
         completion: &Completion,
@@ -588,6 +606,15 @@ impl Executes {
                             call.proven && !call.spread && computes_at_creation(call)
                         })
                 }),
+                // F1-D: a direct call runs its callee once its callee and arguments are
+                // evaluated, in the caller's own context; never a component's body (a
+                // component is invoked only as one: rendered, or by an importer).
+                SiteKind::Call => {
+                    site.direct
+                        && !completion.lazy(site.to)
+                        && to.rendered != Rendered::Written
+                        && !to.node.is_some_and(component)
+                }
                 _ => false,
             }
         };

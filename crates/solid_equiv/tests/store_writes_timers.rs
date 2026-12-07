@@ -472,6 +472,8 @@ const REPORTED: &[&str] = &[
     "CT local component given children, by name",
     "CT local component given children, literal",
     "CT self-closing twin",
+    // F1-D (M7): the module's direct call `App2()` runs the registration.
+    "Q3 same function",
 ];
 
 /// The exports an importer calls once the module loaded (ruling E), by probe: `name`, or

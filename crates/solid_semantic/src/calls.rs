@@ -873,6 +873,13 @@ pub struct Site {
     pub kind: SiteKind,
     /// The site runs whenever `from` runs up to it (see the module documentation).
     pub certain: bool,
+    /// A direct call (fact F1-D): a call expression, neither optional (`f?.()`) nor `new` nor
+    /// a tagged template, of the function written in place (an IIFE) or of a plain binding
+    /// holding it (through plain aliases) where no unresolved reference of the module spells
+    /// the called name or the function's own binding's (TypeScript's `import D = f` leaves its
+    /// `f` unresolved: an unseen use). Once its callee and arguments are evaluated, it calls
+    /// the function.
+    pub direct: bool,
     /// Written in `from`'s own code inside the props or children of a component element that
     /// is not one of Solid's own that reads them under its own owner
     /// ([`SolidComponent::trusted`]): the compiler wraps them in
@@ -2840,6 +2847,9 @@ struct CallRecord {
     plain: bool,
     /// `new`: the function it runs escapes ([`Escape::Constructed`]).
     construct: bool,
+    /// A call expression that always calls its callee once its operands are evaluated: not
+    /// optional (`f?.()`), not `new`, not a tagged template ([`Site::direct`]).
+    direct: bool,
     /// Runs whenever its function runs up to it (not `new`).
     certain: bool,
     /// Its function evaluates everything before this offset before the site runs: the site's
@@ -4430,6 +4440,7 @@ impl Walk<'_> {
             arity: spread_arity(arguments),
             plain,
             construct,
+            direct: !plain,
             certain: !construct && self.flow.certain(),
             after: span.end.max(self.flow.runs_after),
             value_first,
@@ -4571,7 +4582,7 @@ impl<'a> Visit<'a> for Walk<'_> {
         {
             self.eval = true;
         }
-        self.record_call(
+        let index = self.record_call(
             call.node_id(),
             call.span,
             &call.callee,
@@ -4579,6 +4590,10 @@ impl<'a> Visit<'a> for Walk<'_> {
             false,
             false,
         );
+        // `f?.()` may skip its call (an optional call is no direct call: `Site::direct`).
+        if call.optional {
+            self.calls[index as usize].direct = false;
+        }
         walk::walk_call_expression(self, call);
     }
 
@@ -5936,6 +5951,7 @@ impl Walk<'_> {
                             span: record.span,
                             kind: SiteKind::Call,
                             certain: false,
+                            direct: record.direct,
                             props: record.props,
                         });
                     }
@@ -5956,6 +5972,7 @@ impl Walk<'_> {
                                     span: functions[id.index()].span,
                                     kind: SiteKind::Callback(role),
                                     certain,
+                                    direct: false,
                                     props: record.props,
                                 });
                                 callbacks.push((id, role, record.node, index));
@@ -6047,12 +6064,20 @@ impl Walk<'_> {
                     if record.construct {
                         escape(&mut functions, id, Escape::Constructed);
                     }
+                    // Spelled by no unresolved reference: neither its name nor the canonical
+                    // binding's (`import D = f`'s `f` is one, an unseen use of it).
+                    let unresolved = scoping.root_unresolved_references();
+                    let spelled =
+                        |symbol: SymbolId| unresolved.contains_key(scoping.symbol_name(symbol));
                     sites.push(Site {
                         from: used.from,
                         to: id,
                         span: record.span,
                         kind: SiteKind::Call,
                         certain: false,
+                        direct: record.direct
+                            && !spelled(raw.symbol)
+                            && !spelled(canonical(raw.symbol)),
                         props: record.props,
                     });
                 }
@@ -6068,6 +6093,7 @@ impl Walk<'_> {
                         span: used.span,
                         kind: SiteKind::Callback(Role::Render),
                         certain: false,
+                        direct: false,
                         props: !self.props_tags.is_empty()
                             && self.props_tags.binary_search(&(index as u32)).is_ok(),
                     });

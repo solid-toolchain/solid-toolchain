@@ -164,9 +164,8 @@ const PROBES: &[Probe] = &[
     (
         "a helper called on the client only",
         "function clientMemo() { createMemo(() => { W(a); return 1; }); }\nconst App = () => { if (!isServer) clientMemo(); return <p />; };",
-        // Silent (it threw): a recall loss from `executes`' entry list (fact F1), a direct
-        // call. Reported under every host before.
-        &[],
+        // Reported again: `executes` follows the direct call (F1-D, M7).
+        &[("a", ALL)],
     ),
     (
         "a chain of helpers on the server only",
