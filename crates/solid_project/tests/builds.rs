@@ -1718,6 +1718,73 @@ fn what_a_vite_config_proves_of_solid_s_compiles() {
             "{wrapper}"
         );
     }
+    // `staticMarker` and `builtIns` (M13): the `solid` object's literals, over the compiler's
+    // defaults (the plugin passes none of its own); anything else unknown, and no default fills
+    // that in.
+    assert_eq!(
+        none.render.static_marker,
+        Known::Known(solid_compile::DEFAULT_STATIC_MARKER.to_owned())
+    );
+    assert_eq!(
+        none.render.built_ins,
+        Known::Known(solid_compile::default_built_ins())
+    );
+    for (marker, known) in [
+        ("staticMarker: '@once'", Known::Known("@once".to_owned())),
+        ("staticMarker: \"once\"", Known::Known("once".to_owned())),
+        ("staticMarker: `@once`", Known::Known("@once".to_owned())),
+        (
+            "staticMarker: ' @once '",
+            Known::Known(" @once ".to_owned()),
+        ),
+        ("staticMarker: ''", Known::Unknown),
+        ("staticMarker: `@${tag}`", Known::Unknown),
+        ("staticMarker: '@' + 'once'", Known::Unknown),
+        ("staticMarker: marker", Known::Unknown),
+        ("staticMarker: null", Known::Unknown),
+        ("staticMarker: ('@once')", Known::Known("@once".to_owned())),
+        ("staticMarker: '@once' as const", Known::Unknown),
+        (
+            "staticMarker: env.DEV ? '@once' : '@static'",
+            Known::Unknown,
+        ),
+        // The last of a repeated key is the one the plugin reads.
+        (
+            "staticMarker: '@a', staticMarker: '@b'",
+            Known::Known("@b".to_owned()),
+        ),
+    ] {
+        let found = read(&plugin(&format!("{{ solid: {{ {marker} }} }}"))).unwrap();
+        assert_eq!(found.render.static_marker, known, "{marker}");
+        // The runner's compile spreads the same object.
+        assert_eq!(
+            found.runner.as_ref().unwrap().static_marker,
+            known,
+            "{marker}"
+        );
+        // The other options keep their defaults.
+        assert_eq!(found.render.effect_wrapper, Known::Known(true), "{marker}");
+    }
+    let names =
+        |names: &[&str]| Known::Known(names.iter().map(|name| (*name).to_owned()).collect());
+    for (built_ins, known) in [
+        ("builtIns: ['For']", names(&["For"])),
+        ("builtIns: []", names(&[])),
+        ("builtIns: ['Show', `For`]", names(&["Show", "For"])),
+        ("builtIns: [...defaults, 'Mine']", Known::Unknown),
+        ("builtIns: ['For', , 'Show']", Known::Unknown),
+        ("builtIns: ['For', name]", Known::Unknown),
+        ("builtIns: names", Known::Unknown),
+        ("builtIns: 'For'", Known::Unknown),
+    ] {
+        let found = read(&plugin(&format!("{{ solid: {{ {built_ins} }} }}"))).unwrap();
+        assert_eq!(found.render.built_ins, known, "{built_ins}");
+        assert_eq!(
+            found.render.static_marker,
+            Known::Known(solid_compile::DEFAULT_STATIC_MARKER.to_owned()),
+            "{built_ins}"
+        );
+    }
     for (generate, mode) in [
         ("'universal'", Known::Known(OutputMode::Universal)),
         ("'ssr'", Known::Known(OutputMode::Ssr)),
@@ -1809,6 +1876,15 @@ fn what_a_vite_config_proves_of_solid_s_compiles() {
         // A config not read.
         "export default ({ mode }) => ({ plugins: [] });".to_owned(),
         "import solid from '@solidjs/vite-plugin';\nconst plugins = [solid()];\nexport default { plugins };".to_owned(),
+        // M13's attacks: a function config (async too), a merge, options in a variable, a
+        // conditional, a plugin in a wrapper, a conditional plugin list.
+        "import { defineConfig } from 'vite';\nimport solid from '@solidjs/vite-plugin';\nexport default defineConfig(async () => ({ plugins: [solid()] }));".to_owned(),
+        "import { defineConfig } from 'vite';\nimport solid from '@solidjs/vite-plugin';\nexport default defineConfig(({ mode }) => ({ plugins: [solid({ solid: { staticMarker: mode } })] }));".to_owned(),
+        "import { mergeConfig } from 'vite';\nimport solid from '@solidjs/vite-plugin';\nimport base from './base';\nexport default mergeConfig(base, { plugins: [solid()] });".to_owned(),
+        "import solid from '@solidjs/vite-plugin';\nconst options = { solid: { staticMarker: '@once' } };\nexport default { plugins: [solid(options)] };".to_owned(),
+        "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [process.env.SSR ? solid({ ssr: true }) : solid()] };".to_owned(),
+        "import solid from '@solidjs/vite-plugin';\nimport wrap from 'vite-plugin-wrap';\nexport default { plugins: [wrap(solid())] };".to_owned(),
+        "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid({ solid: { staticMarker: '@once' } }), solid()] };".to_owned(),
     ]
     .into_iter()
     .chain(
@@ -1827,9 +1903,9 @@ fn what_a_vite_config_proves_of_solid_s_compiles() {
             // The compiler's options not read: whether it compiles a module, and what the
             // rules read of its output.
             "{ solid: { requireImportSource: 'solid-js' } }",
-            "{ solid: { staticMarker: '@once' } }",
-            "{ solid: { builtIns: [] } }",
             "{ solid: { moduleName: './r', generate: 'universal' } }",
+            "{ solid: { validate: false } }",
+            "{ solid: { dev: true } }",
             "{ solid: { __proto__: { hydratable: true } } }",
             "{ solid: compilerOptions }",
             "{ solid: { ...base } }",
@@ -1846,6 +1922,89 @@ fn what_a_vite_config_proves_of_solid_s_compiles() {
     );
     for text in refused {
         assert_eq!(read(&text), None, "{text}");
+    }
+}
+
+/// M13 (W5): whether a Vite config read whole proves the production build keeps a read of
+/// `null`'s property (`RenderConfig::property_reads_kept`), and the text check that withdraws
+/// research D2's premise (`may_drop_property_reads`). `solid_equiv`'s `host_attestation` builds
+/// each shape with Vite 8.
+#[test]
+fn what_a_vite_config_proves_of_the_optimizer() {
+    use solid_project::builds::compile::{compile, may_drop_property_reads};
+    use solid_semantic::host::Known;
+    let config = |rest: &str| {
+        format!(
+            "import {{ defineConfig }} from 'vite';\nimport solid from '@solidjs/vite-plugin';\nexport default defineConfig({{ plugins: [solid()]{rest} }});"
+        )
+    };
+    for (rest, kept) in [
+        ("", Known::Known(true)),
+        (
+            ", build: { outDir: 'dist', sourcemap: true }",
+            Known::Known(true),
+        ),
+        (", build: { minify: false }", Known::Known(true)),
+        (", build: { minify: true }", Known::Known(true)),
+        (", build: { minify: 'oxc' }", Known::Known(true)),
+        (", build: { minify: 'esbuild' }", Known::Known(true)),
+        (
+            ", build: { rollupOptions: { input: 'index.html' } }",
+            Known::Known(true),
+        ),
+        (
+            ", server: { port: 3000 }, test: { environment: 'jsdom' }",
+            Known::Known(true),
+        ),
+        // Anything the optimizer may read, or not read whole: unknown.
+        (", build: { minify: 'terser' }", Known::Unknown),
+        (
+            ", build: { minify: 'terser', terserOptions: { compress: { pure_getters: true } } }",
+            Known::Unknown,
+        ),
+        (", build: { minify: mode }", Known::Unknown),
+        (
+            ", build: { rollupOptions: { treeshake: { propertyReadSideEffects: false } } }",
+            Known::Unknown,
+        ),
+        (
+            ", build: { rolldownOptions: { treeshake: false } }",
+            Known::Unknown,
+        ),
+        (
+            ", build: { rolldownOptions: { output: { minify: { compress: {} } } } }",
+            Known::Unknown,
+        ),
+        (
+            ", build: { rollupOptions: { plugins: [] } }",
+            Known::Unknown,
+        ),
+        (", build: { rollupOptions: options }", Known::Unknown),
+        (", build: { ...shared }", Known::Unknown),
+        (", build", Known::Unknown),
+        (", esbuild: { minifySyntax: true }", Known::Unknown),
+        (", oxc: {}", Known::Unknown),
+        (", environments: { client: { build: {} } }", Known::Unknown),
+        (", builder: {}", Known::Unknown),
+    ] {
+        let found = compile("/app/vite.config.ts", &config(rest)).expect(rest);
+        assert_eq!(found.render.property_reads_kept, kept, "{rest}");
+        // The text check: every option that may delete the read, however written.
+        let named = ["propertyReadSideEffects", "pure_getters"]
+            .iter()
+            .any(|word| rest.contains(word));
+        assert_eq!(may_drop_property_reads(&config(rest)), named, "{rest}");
+    }
+    // A config not read whole proves nothing at all.
+    assert_eq!(compile("/app/vite.config.ts", &config(", ...base")), None);
+    for text in [
+        "const t = { propertyReadSideEffects: false };",
+        "// treeshake: { propertyReadSideEffects: false }",
+        "build: { rollupOptions: { treeshake: 'smallest' } }",
+        "terserOptions: { compress: { pure_getters: 'strict' } }",
+        "minify: { compress: { pureGetters: true } }",
+    ] {
+        assert!(may_drop_property_reads(text), "{text}");
     }
 }
 
@@ -1886,6 +2045,15 @@ fn the_root_s_vite_config_alone() {
     let read = |name: &str, files: &[(&str, &str)]| root_compile(&project(name, files));
     let found = read("plain", &app(&[])).expect("the root's config");
     assert!(found.runner.is_some());
+    // SolidStart's (Vinxi's) `app.config.ts` in place of a Vite config: nothing read.
+    let start: Vec<(&str, &str)> = app(&[(
+        "app.config.ts",
+        "import { defineConfig } from '@solidjs/start/config';\nexport default defineConfig({});\n",
+    )])
+    .into_iter()
+    .filter(|(path, _)| *path != "vite.config.js")
+    .collect();
+    assert_eq!(read("start", &start), None);
     // Code that names Vite only as types, or Vitest: no build of its own.
     for (name, extra) in [
         (

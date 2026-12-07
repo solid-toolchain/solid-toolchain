@@ -325,6 +325,15 @@ pub struct RenderConfig {
     /// The components the compiler imports for an unbound tag (`builtIns`), attested as
     /// [`RenderConfig::static_marker`] is (the analysis's own: `AnalysisOptions::built_ins`).
     pub built_ins: Known<Vec<String>>,
+    /// Whether the production build keeps a property read whose value is unused, so that a
+    /// read of `null` or `undefined` still throws there (research D2's premise, W5):
+    /// `Known(false)` where the project's Vite config may opt into deleting it (Rollup's or
+    /// Rolldown's `treeshake.propertyReadSideEffects: false`, a minifier's `pure_getters`, the
+    /// `smallest` preset; `solid_project`'s `Config::with_vite`), `Known(true)` where a Vite
+    /// config read whole names no option of the build's optimizer but `minify` (Oxc's and
+    /// esbuild's defaults keep the read; `solid_project::builds::compile`). Unknown otherwise,
+    /// where the premise stands alone.
+    pub property_reads_kept: Known<bool>,
     /// The build that runs this module ([`Build`]), which picks the entry of Solid's packages
     /// it runs, or why the host does not know it ([`Unbuilt`]). A compile knows its own
     /// (`generate`: the DOM's is the client build's, `ssr` the server build's;
@@ -533,6 +542,7 @@ impl RenderConfig {
         effect_wrapper: Known::Unknown,
         static_marker: Known::Unknown,
         built_ins: Known::Unknown,
+        property_reads_kept: Known::Unknown,
         build: Err(Unbuilt::Unstated),
     };
 
@@ -572,6 +582,7 @@ impl RenderConfig {
             effect_wrapper: self.effect_wrapper.or(under.effect_wrapper),
             static_marker: self.static_marker.or(under.static_marker),
             built_ins: self.built_ins.or(under.built_ins),
+            property_reads_kept: self.property_reads_kept.or(under.property_reads_kept),
             // A known build first; else the first reason that says more than "unstated".
             build: match (self.build, under.build) {
                 (Err(Unbuilt::Unstated), under) => under,

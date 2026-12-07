@@ -183,9 +183,10 @@
 //!
 //! - a member read, not optional, of the literal `null` or of `undefined` no binding declares
 //!   (`null.x`, `null[k]`, under `void`, `typeof` or `delete` too; `null?.x` does not throw).
-//!   A premise: no optimizer of the build deletes the read (Rolldown's and esbuild's defaults
-//!   keep it; Rollup's or Rolldown's `treeshake.propertyReadSideEffects: false` and terser's
-//!   `pure_getters`, both opt-in, do not);
+//!   A premise: no optimizer of the build deletes the read (Rolldown's, Oxc's and esbuild's
+//!   defaults keep it; Rollup's or Rolldown's `treeshake.propertyReadSideEffects: false` and
+//!   terser's `pure_getters`, both opt-in, do not). Not read where the host says the build may
+//!   ([`Dead::nullish_reads`]: `RenderConfig::property_reads_kept` known `false`);
 //! - a call, not optional, of a function literal (an IIFE) or of a binding the caller proves
 //!   always holds one function ([`Dead::bound`]), neither `async` nor a generator nor holding a
 //!   directive but `"use strict"` (a pass may leave a stub in its place), whose own
@@ -258,6 +259,11 @@ pub struct LiteralControl<'a> {
     /// The module's JSX facts, whose dynamic test decides which props the transform puts
     /// behind a getter.
     pub jsx: &'a JsxFacts,
+    /// The host attests that the build's static marker is the one the JSX facts read
+    /// (`RenderConfig::static_marker`): their dynamic test, the marker honored, is the
+    /// compiler's. Otherwise any comment before a value is taken for the marker
+    /// ([`Walk::deferred`]).
+    pub marker_attested: bool,
 }
 
 /// What [`Modes::find_dead`] reads certain throws with (see the module documentation, "Certain
@@ -278,6 +284,10 @@ pub struct Dead<'a> {
     /// once, at the first empty array literal's method call given a function literal (`None`:
     /// not read).
     pub arrays: Option<&'a dyn Fn() -> bool>,
+    /// Whether a member read of `null` or `undefined` counts as a certain throw: `false` where
+    /// the host says the production build may delete such a read
+    /// (`RenderConfig::property_reads_kept` known `false`), the premise otherwise.
+    pub nullish_reads: bool,
 }
 
 /// [`Dead::bound`].
@@ -294,6 +304,8 @@ struct Extra<'a> {
     bound: Option<Holds<'a>>,
     unread: Option<Unread<'a>>,
     arrays: Option<&'a dyn Fn() -> bool>,
+    /// [`Dead::nullish_reads`].
+    nullish_reads: bool,
     /// The functions the host's server-function pass extracts, sorted
     /// ([`Modes::find_extracted`]); empty: none read.
     extracted: &'a [NodeId],
@@ -335,6 +347,8 @@ struct Throws<'s> {
     /// Inside JSX, a class, or a pattern or assignment target: evaluated later than written, or
     /// not with the code around it. No throw there is read.
     nested: u32,
+    /// [`Dead::nullish_reads`].
+    nullish_reads: bool,
 }
 
 /// Whether a node runs in one build (see the module documentation).
@@ -687,6 +701,7 @@ impl Modes {
                 bound: module.then_some(dead.bound),
                 unread: dead.unread.filter(|_| module),
                 arrays: dead.arrays,
+                nullish_reads: dead.nullish_reads,
                 extracted: &[],
                 entangled: None,
             },
@@ -710,6 +725,7 @@ impl Modes {
             bound: binding,
             unread,
             arrays,
+            nullish_reads,
             extracted,
             entangled,
         } = extra;
@@ -790,6 +806,7 @@ impl Modes {
             components: Vec::new(),
             control: control.map(|control| control.component),
             jsx: control.map(|control| control.jsx),
+            marker_attested: control.is_some_and(|control| control.marker_attested),
             parts: Vec::new(),
             held: false,
             uncalled: None,
@@ -811,6 +828,7 @@ impl Modes {
             first,
             returned: [false; 2],
             nested: 0,
+            nullish_reads,
         };
         let mut walk = new(binding.map(|bound| {
             let mut first = new(Some(throws(bound, true, FxHashMap::default())));
@@ -1712,6 +1730,8 @@ struct Walk<'s> {
     /// With `control`: the module's JSX facts, whose dynamic test decides which of a
     /// component's props the transform puts behind a getter ([`Walk::deferred`]).
     jsx: Option<&'s JsxFacts>,
+    /// [`LiteralControl::marker_attested`].
+    marker_attested: bool,
     /// With `control`: for each JSX element and fragment the walk is in, the parts it never
     /// renders ([`Control`]).
     parts: Vec<Control>,
@@ -2168,10 +2188,11 @@ impl Walk<'_> {
     /// (`solid_plan::component`). A value that is not dynamic (a literal, an identifier, an
     /// assignment, `new`, a function literal) is evaluated where the props object is built,
     /// whatever the component does with it.
-    /// An expression any comment precedes is taken as passed as it is, whatever marker the
-    /// facts were given: the compiler's may differ from the check's ([`Walk::marked`]).
+    /// Unless the host attests the build's marker ([`LiteralControl::marker_attested`]), an
+    /// expression any comment precedes is taken as passed as it is, whatever marker the facts
+    /// were given: the compiler's may differ from the check's ([`Walk::marked`]).
     fn deferred(&self, expression: &Expression<'_>, spread: bool) -> bool {
-        !self.marked(expression.span().start)
+        (self.marker_attested || !self.marked(expression.span().start))
             && self
                 .jsx
                 .and_then(|jsx| jsx.get(expression.node_id()))
@@ -2182,7 +2203,8 @@ impl Walk<'_> {
     /// `...` between): the compiler reads the first of the run, trimmed, as the static marker
     /// (`Module::is_marked`). Its marker is a free string (`staticMarker`): this reading takes
     /// any comment for it, so it holds under every marker, attested or not
-    /// (`RenderConfig::static_marker`).
+    /// (`RenderConfig::static_marker`); [`Walk::deferred`] reads it only where the marker is
+    /// not attested.
     fn marked(&self, position: u32) -> bool {
         let trivia = |c: char| c.is_whitespace() || matches!(c, '(' | '.' | '\u{feff}');
         let index = self
@@ -3223,10 +3245,10 @@ impl Walk<'_> {
         let both = |certain: bool| [certain; 2];
         match expression {
             Expression::StaticMemberExpression(member) if !member.optional => {
-                both(self.nullish_literal(&member.object))
+                both(throws.nullish_reads && self.nullish_literal(&member.object))
             }
             Expression::ComputedMemberExpression(member) if !member.optional => {
-                both(self.nullish_literal(&member.object))
+                both(throws.nullish_reads && self.nullish_literal(&member.object))
             }
             Expression::CallExpression(call) if !call.optional && !throws.first => {
                 let start = match call.callee.get_inner_expression() {

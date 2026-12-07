@@ -3402,7 +3402,8 @@ export function G() { return <Show when={kind() === 'b'}><i /></Show>; }
 /// generated `<Show>`, `<For>` and `<Switch>` (no span of their own), and a `/*@once*/` inside
 /// the real element they hold is where the compiler reads a marker. With `builtIns` attested
 /// and `staticMarker` not, the module is not checked; attested `@static`, the class re-runs
-/// and is reported; attested `@once`, it is written once.
+/// and is reported (where survival after creation is proven: `@if`'s twin); attested `@once`,
+/// it is written once.
 #[cfg(feature = "tsrx")]
 #[test]
 fn an_unattested_marker_reaches_tsrx_lowerings() {
@@ -3447,12 +3448,11 @@ fn an_unattested_marker_reaches_tsrx_lowerings() {
         found.sort();
         (found, out)
     };
+    // Attested `@static`, only `@if`'s twin is reported: the `@for` and `@switch` lowerings
+    // hold the element where survival after creation (M6 P2, `Executes::survives`) is not
+    // proven, so the rule keeps them silent whatever the marker (merge train 3).
     let (attested, out) = rows(Some("@static"));
-    assert_eq!(
-        attested,
-        ["src/For.tsrx", "src/If.tsrx", "src/Switch.tsrx"],
-        "{out}"
-    );
+    assert_eq!(attested, ["src/If.tsrx"], "{out}");
     let (unattested, out) = rows(None);
     assert_eq!(unattested, Vec::<String>::new(), "{out}");
     assert!(out.contains("3 files not checked"), "{out}");
