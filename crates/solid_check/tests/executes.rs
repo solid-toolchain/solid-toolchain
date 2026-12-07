@@ -2332,6 +2332,11 @@ const INSERTS: &[(&str, &str, &[&str])] = &[
         &["a U U", "b U U", "c U U", "d U U"],
     ),
     (
+        "a fragment's sibling written against the template's root runs before it: proven only where it completes",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction KidD() { void \"@d\"; return null; }\nfunction Th() { throw new Error(); }\nfunction Reads(props) { return props.x; }\nfunction Ok() { return <i />; }\nfunction A(props) { return <><Th /><div>{props.children}</div></>; }\nfunction B(props) { return <><Reads x={null.x} /><div>{props.children}</div></>; }\nfunction C(props) { return <><Ok /><div>{props.children}</div></>; }\nfunction D(props) { return <><p /><div>{props.children}</div></>; }\nexport function P() { return <A><Kid /></A>; }\nexport function Q() { return <B><KidB /></B>; }\nexport function R() { return <C><KidC /></C>; }\nexport function S() { return <D><KidD /></D>; }",
+        &["a U U", "b U U", "c P U", "d P U"],
+    ),
+    (
         "a component sibling before the hole: proven only where P3a proves its tag",
         "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction KidD() { void \"@d\"; return null; }\nfunction Ok() { return <i />; }\nfunction Reads(props) { return props.x; }\nfunction A(props) { return <div><Ok />{props.children}</div>; }\nfunction B(props) { return <div><Reads x={null.x} />{props.children}</div>; }\nexport function P() { return <A><Kid /></A>; }\nexport function Q() { return <B><KidB /></B>; }",
         &["a P U", "b U U", "c U U", "d U U"],

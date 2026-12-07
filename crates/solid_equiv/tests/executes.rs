@@ -1747,6 +1747,16 @@ const INSERTS: &[Anchored] = &[
         &[("a P U", "R R")],
     ),
     (
+        "W-b twin: a fragment's component written against the template's root throws",
+        "function Kid() { S(a); return null; }\nfunction Th() { throw new Error(\"th\"); }\nfunction Wrap(props) { return <><Th /><div>{props.children}</div></>; }\nexport function App() { return <Wrap><Kid /></Wrap>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "W-b a fragment's element written against the template's root",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { return <><p /><div>{props.children}</div></>; }\nexport function App() { return <Wrap><Kid /></Wrap>; }",
+        &[("a P U", "R R")],
+    ),
+    (
         "W-b twin: an insert before the hole throws",
         "function Kid() { S(a); return null; }\nfunction boom() { throw new Error(\"boom\"); }\nfunction Wrap(props) { return <div>{boom()}{props.children}</div>; }\nexport function App() { return <Wrap><Kid /></Wrap>; }",
         &[("a U U", "- -")],

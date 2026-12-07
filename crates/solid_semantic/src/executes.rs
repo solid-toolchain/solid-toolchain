@@ -1168,14 +1168,13 @@ impl Wake {
             }
             // M14 W-b: the read is a child insert of a template of the component's own code.
             // Nothing before the template's root may complete abruptly (what the template
-            // evaluates is its parts').
+            // evaluates is its parts'): a step ending where the root starts is before it (a
+            // fragment's sibling written against it, `<><Th /><div>…`).
             !anchored
                 && self
                     .inserted(calls, completion, oracle, ask, chains, component, read, via)
                     .is_some_and(|root| {
-                        first
-                            .as_ref()
-                            .is_none_or(|runs| !before(runs.span, Span::empty(root.start)))
+                        first.as_ref().is_none_or(|runs| runs.span.end > root.start)
                     })
         })
     }
