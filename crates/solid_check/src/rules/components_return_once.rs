@@ -88,6 +88,23 @@
 //! ([`Evidence::stale`]: `const ok = !props.user`, `({ on }) => …`): in JSX it reads the same
 //! snapshot, so the fix would change nothing at run time and only silence the report (#149).
 //! The report stands: the source it was read from is what to move into JSX.
+//!
+//! # Code that never runs (ruling M, #260)
+//!
+//! Reported unless the facts prove the return never runs ([`CheckCx::dead`]: a path the build
+//! folds away, Solid's control flow with a literal condition, a loop never entered, code after
+//! `return`, `break label;` or a certain throw (caught or not), a component never rendered or a
+//! function never called, a slot a local component never reads, an empty array's callback),
+//! and then neither reported nor fixed. Not "proven to run": the claim is about the branch
+//! decided when the component runs, true wherever it does, whoever renders it. Silent only
+//! where neither build runs the return: one the server alone runs is still decided once there,
+//! where a condition in JSX would be decided again when async data it read settles (Solid
+//! 2.0.4's server build runs a computation again then); one the client alone runs is the case
+//! the report describes. Asked only for a finding: the fact is computed once per module on the
+//! first ask, then binary searches; it reads the imports' constants, so a project rechecks the
+//! file when they change. `solid_check/tests/support/cro_dead_forms.rs` lists each dead form
+//! beside a twin a token apart, and the forms still reported where no fact proves them dead;
+//! `solid_equiv/tests/components_return_once.rs` runs them under Solid 2.0.4.
 
 use std::cell::OnceCell;
 use std::rc::Rc;
@@ -101,6 +118,7 @@ use oxc_syntax::symbol::SymbolId;
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_kernel::{Edit, Span, Suggestion};
 use solid_semantic::calls::{Changes, SolidPrimitive, Tracked};
+use solid_semantic::host::Build;
 use solid_semantic::snapshots::Captures;
 use solid_semantic::writes::{
     Choice, QUIET_TAGS, RENDERS, Returned, Via, branches_differ, static_markup,
@@ -155,6 +173,11 @@ impl Check for ComponentsReturnOnce {
         }
         .component(component, component.statements(), component.scope());
         for (span, message, suggestions) in found {
+            // Ruling M (the module documentation, "Code that never runs"): silent, and so
+            // unfixed, only where neither build runs the return.
+            if cx.dead(span, Build::Client) && cx.dead(span, Build::Server) {
+                continue;
+            }
             cx.report(span, message, suggestions);
         }
     }

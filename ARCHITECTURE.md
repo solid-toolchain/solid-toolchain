@@ -597,6 +597,7 @@ every one tested reported and not reported, every fix applied and re-checked):
   its parent unmounts before the source changes (a `<Show>` closed first) is reported too;
   whether a caller the module does not see renders it conditionally is not decidable from the
   module.
+  Reported unless the dead-code fact proves the return never runs in either build.
 - `solid/event-handlers` (rule: event-handlers): an attribute named like an event handler that
   Solid 2 does not bind as one or binds to an event no browser fires, from the compiler's own
   event rule (`solid_semantic::events`, `jsx::is_event_name`): a function written as

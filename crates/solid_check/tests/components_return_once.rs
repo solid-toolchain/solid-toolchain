@@ -1,4 +1,6 @@
 mod support;
+use solid_kernel::SourceType;
+use solid_semantic::host::RenderConfig;
 use support::*;
 
 const RULE: &str = "solid/components-return-once";
@@ -2717,5 +2719,69 @@ fn the_and_show_fix_only_where_falsy_renders_nothing() {
             messages.iter().any(|message| message.contains("fragment")),
             "{source}: {messages:?}"
         );
+    }
+}
+
+#[path = "support/cro_dead_forms.rs"]
+mod cro_dead_forms;
+use cro_dead_forms::{DEAD_FORMS, STILL_REPORTED, dead_form_probe};
+
+/// The probe without its reach markers.
+fn plain_probe(fields: [&str; 5]) -> String {
+    dead_form_probe(fields)
+        .replace("    SITE\n", "")
+        .replace("HOST\n", "")
+}
+
+#[test]
+fn code_that_never_runs_is_not_reported() {
+    let mut failures = Vec::new();
+    for (dead, twin) in DEAD_FORMS {
+        let source = plain_probe(*dead);
+        if !check(RULE, &source).is_empty() {
+            failures.push(format!("dead form reported:\n{source}"));
+        }
+        let source = plain_probe(*twin);
+        if spans(&source, &check(RULE, &source)) != ["return <b>early</b>;"] {
+            failures.push(format!("twin not reported:\n{source}"));
+        }
+    }
+    for (form, _) in STILL_REPORTED {
+        let source = plain_probe(*form);
+        if spans(&source, &check(RULE, &source)) != ["return <b>early</b>;"] {
+            failures.push(format!("not reported:\n{source}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// #260, D2: a module whose body throws at load never runs the components it only renders or
+/// exports, where Vite is attested and no import cycle may read them first; reported where the
+/// module loads, may be in a cycle, or no bundler is attested.
+#[test]
+fn a_module_that_throws_at_load() {
+    let vite = vite_render();
+    let under = |render: &RenderConfig, source: &str| -> Vec<String> {
+        let found = check_under(RULE, source, false, SourceType::tsx(), render);
+        spans(source, &found)
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    };
+    let local = plain_probe(["", "", "", "TAG", "null.x;"]);
+    let twin = plain_probe(["", "", "", "TAG", "void null;"]);
+    let hoisted = "// @ts-nocheck\nimport { createSignal } from \"solid-js\";\nconst [on, setOn] = createSignal(true);\nexport function C() {\n  if (on()) return <b>early</b>;\n  return <i>late</i>;\n}\nexport function App() {\n  return <main><C /><button onClick={() => setOn(!on())}>t</button></main>;\n}\nnull.x;\n";
+    let cycle = |source: &str| source.replacen("const [on", "import \"./b\";\nconst [on", 1);
+    // Vite attested, no cycle: dead.
+    assert!(under(&vite, &local).is_empty(), "{local}");
+    assert!(under(&vite, hoisted).is_empty(), "{hoisted}");
+    for (render, source) in [
+        (&vite, twin.clone()),
+        (&vite, cycle(&local)),
+        (&vite, cycle(hoisted)),
+        (&dom_render(), local.clone()),
+        (&dom_render(), hoisted.to_owned()),
+    ] {
+        assert_eq!(under(render, &source), ["return <b>early</b>;"], "{source}");
     }
 }

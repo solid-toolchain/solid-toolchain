@@ -82,7 +82,7 @@ not an ESLint config, and an ESLint config's `rules` do not all carry over:
 | Plugin rule | v2-strict | solid-check | Plan |
 | --- | --- | --- | --- |
 | `action-yield-after-await` | not in a preset | — | not planned |
-| `components-return-once` | warn | ✅ shipped | — |
+| `components-return-once` | warn | ✅ shipped (nothing the facts prove never runs) | — |
 | `event-handlers` | error | ✅ shipped (scoped to what TypeScript accepts: unchecked JavaScript, object literal spreads, `any` spreads; behaviour-identical forms not reported) | — |
 | `imports` | warn | ✅ shipped, narrowed (an import proven not to link under every installed copy and `exports` condition set, only in JavaScript that TypeScript neither checks nor can emit: TS2305 otherwise; a name the module re-exports is the same binding, not reported) ([`docs/rules/imports.md`](rules/imports.md)) | — |
 | `jsx-no-duplicate-props` | error | TypeScript duplicate (TS17001) | not shipped |
