@@ -28,6 +28,7 @@ mod origins;
 mod props;
 mod render;
 mod retained;
+mod rows;
 mod server;
 mod server_dom;
 mod show;
@@ -65,6 +66,7 @@ pub struct Shared {
     identity_rules: std::cell::RefCell<Vec<&'static str>>,
     render: render::Cells,
     retained: retained::Cells,
+    rows: rows::Cells,
     imports: imports::Cells,
     literal_consts: literal_consts::Cells,
     modes: modes::Cells,

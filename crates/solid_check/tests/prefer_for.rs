@@ -830,3 +830,112 @@ fn receivers_and_callbacks_the_rows_differ_for_keep_the_fix_off() {
         );
     }
 }
+
+/// recall-map §3 (ark toc examples): a list made from a member of a literal list's row
+/// (`Array.from({ length: item.lines })` inside `ITEMS.map((item) => …)`) reads a primitive the
+/// literal wrote, the same at every run; a `const` snapshot of a plain signal (`const inv =
+/// list()`) never changes, and the child re-runs only if the value held then is reactive, which
+/// no fact proves (silence): neither child re-runs here, so `.map` keeps its rows as `<For>` would (recall-map/fp1.jsx:
+/// the same nodes after unrelated updates). Not reported, typed or not; nor the literal list
+/// itself under `as const`, which `Origins` does not see through.
+#[test]
+fn rows_of_literal_lists_and_array_snapshots_not_reported() {
+    let prelude = "import { createSignal } from 'solid-js';\nconst [t, setT] = createSignal(0);\nexport const bump = () => setT(1);\n";
+    for body in [
+        "const items = [{ lines: 2 }, { lines: 3 }];\nexport function App() { return <div><b>{t()}</b>{items.map((item) => <ul>{Array.from({ length: item.lines }).map(() => <li />)}</ul>)}</div>; }",
+        // `as const`, a string key, a template, the index, a `function`, `Array(n)` and `Array.of`.
+        "const items = [{ \"lines\": 2, label: `a` }] as const;\nexport function App() { return <div>{items.map(function (item, i) { return <ul data-i={i}>{Array.from({ length: item.lines }).map(() => <li>{item.label}</li>)}</ul>; })}{items.map((row) => <ol>{Array(row.lines).map(() => <li />)}{Array.of(row.label, row.lines).map((v) => <li>{v}</li>)}</ol>)}</div>; }",
+        // A literal list of anything, only mapped: iterating it reads what the literal made.
+        "const [st] = createStore({ row: { lines: 2 } });\nconst items = [st.row, { lines: 1 }, , ...[3]];\nexport function App() { return <div><b>{t()}</b>{items.map(({ lines }) => <i>{lines}</i>)}</div>; }",
+        // A row read again elsewhere, as a plain member read.
+        "const items = [{ lines: 2 }];\nexport function App() { return <div>{items.map((item) => <ul title={String(item.lines)}>{[item.lines, 1].map(() => <li />)}</ul>)}</div>; }",
+        "const [l, setL] = createSignal([1, 2]);\nexport const grow = () => setL((p) => [...p, 3]);\nexport function App() { const inv = l(); return <p><b>{t()}</b>{inv.map((x) => <i>{x}</i>)}{inv?.map((x) => <i>{x}</i>)}</p>; }",
+    ] {
+        let source = format!("{prelude}{body}");
+        assert_none(RULE, &source);
+        assert!(arrays(&source).is_empty(), "{source}");
+    }
+}
+
+/// Controls for [`rows_of_literal_lists_and_array_snapshots_not_reported`]: a list or a record
+/// something else can reach or change (exported, mutated, handed on, the list handed to the
+/// callback as `.map`'s third argument, a record value not a primitive literal, a getter, a row
+/// written or handed on, a namespace member), or a snapshot of anything but a plain signal's
+/// accessor (a store's member, a memo, a `let`), stays reported.
+#[test]
+fn rows_and_snapshots_reachable_elsewhere_stay_reported() {
+    let prelude = "import { createSignal, createStore, createMemo } from 'solid-js';\nconst [t, setT] = createSignal(0);\nexport const bump = () => setT(1);\nconst [st, setSt] = createStore({ list: [1, 2] });\nexport const write = () => setSt((s) => { s.list.push(3); });\n";
+    let inner = "(item) => <ul>{Array.from({ length: item.lines }).map(() => <li />)}</ul>";
+    let rows = |declaration: &str, map: &str| {
+        format!(
+            "{prelude}{declaration}\nexport function App() {{ return <div><b>{{t()}}</b>{{{map}}}</div>; }}"
+        )
+    };
+    let mut sources = vec![
+        rows(
+            "export const items = [{ lines: 2 }];",
+            &format!("items.map({inner})"),
+        ),
+        rows(
+            "const items = [{ lines: 2 }];\nexport const add = () => items.push({ lines: 3 });",
+            &format!("items.map({inner})"),
+        ),
+        rows(
+            "const items = [{ lines: 2 }];\nexport const peek = () => items;",
+            &format!("items.map({inner})"),
+        ),
+        rows(
+            "const items = [{ lines: 2 }];\nexport const set = () => { items[0].lines = 4; };",
+            &format!("items.map({inner})"),
+        ),
+        rows(
+            "const items = [{ lines: t() }];",
+            &format!("items.map({inner})"),
+        ),
+        rows(
+            "const items = [{ get lines() { return t(); } }];",
+            &format!("items.map({inner})"),
+        ),
+        rows(
+            "const items = [{ lines: 2 }];",
+            "items.map((item, i, all) => <ul>{Array.from({ length: item.lines }).map(() => <li>{all.length}</li>)}</ul>)",
+        ),
+        rows(
+            "const items = [{ lines: 2 }];\nlet kept;",
+            "items.map((item) => <ul ref={() => (kept = item)}>{Array.from({ length: item.lines }).map(() => <li />)}</ul>)",
+        ),
+        rows(
+            "const items = [{ lines: 2 }];",
+            "items.map((item) => { item.lines = t(); return <ul>{Array.from({ length: item.lines }).map(() => <li />)}</ul>; })",
+        ),
+        rows(
+            "namespace N { export const items = [{ lines: 2 }]; }\nconst items = N.items;",
+            &format!("items.map({inner})"),
+        ),
+    ];
+    for (declaration, snapshot) in [
+        ("", "const inv = st.list;"),
+        ("const l = createMemo(() => st.list);", "const inv = l();"),
+        (
+            "const [l, setL] = createSignal([1, 2]);\nexport const swap = () => setL(st.list);",
+            "let inv = l();",
+        ),
+        (
+            "const [l, setL] = createSignal(() => st.list);",
+            "const inv = l();",
+        ),
+        ("const l = () => st.list;", "const inv = l();"),
+    ] {
+        sources.push(format!("{prelude}{declaration}\nexport function App() {{ {snapshot} return <p>{{inv.map((x) => <i>{{x}}</i>)}}</p>; }}"));
+    }
+    // The inner list's report (the outer list, now reachable, may be reported besides).
+    for source in &sources {
+        let reported = spans(source, &arrays(source));
+        assert!(
+            reported
+                .iter()
+                .any(|span| span.starts_with("Array.from") || span.starts_with("inv.")),
+            "{source}\n{reported:?}"
+        );
+    }
+}

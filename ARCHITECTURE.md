@@ -874,7 +874,12 @@ every one tested reported and not reported, every fix applied and re-checked):
   it subscribes to nothing, and its mutation re-runs nothing; a literal of constants, or a
   `const` holding one: `Origins::constant_array`; a fresh array the built-ins make from values
   that read nothing, `Array.from({ length: 5 })`, `[...Array(3)]`, `Object.keys(CONFIG)`:
-  `Origins::built_array`, the evaluation fact; Solid 2.0.4 runs each row of such a `.map`
+  `Origins::built_array`, the evaluation fact; a `const` array literal only `.map` callbacks
+  reach, `as const` too: `CheckCx::literal_list`; a list made from a member of such a list's
+  row when its records hold primitive literals, `Array.from({ length: item.lines })`:
+  `CheckCx::literal_row`; a `const` snapshot of a plain signal, `const inv = list()`:
+  `CheckCx::call_snapshot` and `Calls::plain_signal`, silence, since no fact proves the value
+  then held is not reactive, recall-map §3; Solid 2.0.4 runs each row of such a `.map`
   once, as `<For>` does); fixed to `<For each>` only over a dense array made where it is
   written (an array literal without a hole, `Array.from`, `Object.keys`/`values`/`entries`, an
   array method of one: no type trusted, no binding followed), when `For` is the
