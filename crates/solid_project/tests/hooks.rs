@@ -5,6 +5,9 @@
 //! anywhere re-asks the importers that asked (`Project::propagate`'s `hook_readers`).
 //! `solid_equiv`'s `context_hooks` runs the shapes under Vite.
 
+#[path = "../../solid_check/tests/support/scaling.rs"]
+mod scaling;
+
 use std::collections::BTreeMap;
 
 use solid_project::query::{ConstantQuery, hook_key};
@@ -246,4 +249,104 @@ export const DialogContext = createContext();
 export function useDialog() { const c = useContext(DialogContext); if (c === undefined) throw new Error('x'); return c.value; }",
     );
     assert!(reported(&project, content).is_empty());
+}
+
+/// `n` components, each importing the hook through a chain of `n` barrels, and the provider's
+/// module importing the context through the same chain, loaded at once: every answer is
+/// resolved once per pass (the query's resolutions, its chains' ES-module walks, and N1's
+/// closures shared), so the load is linear in the files, not in importers × chain (the walk
+/// of the chain per importer was quadratic, initialized questions included). Then an edit of
+/// the provider's module asks every reader again, once each, in one pass. Files arriving one
+/// at a time each walk the chain in their own pass: linear in the importers over a chain of
+/// fixed depth (`solid_scaling`'s `imports-context-hook`), importers × depth where both grow,
+/// as the base's initialized and constant questions are.
+#[test]
+fn many_importers_over_a_deep_chain_are_linear() {
+    let sources = |n: usize| sources(n, n);
+    let count = |project: &Project<Disk>, n: usize| {
+        (0..n)
+            .map(|i| reported(project, &format!("/spa/src/C{i}.jsx")).len())
+            .sum::<usize>()
+    };
+    scaling::assert_linear(
+        "ruling UC's load: importers × chain",
+        16,
+        sources,
+        |files| {
+            let borrowed: Vec<(&str, &str)> = files
+                .iter()
+                .map(|(path, text)| (path.as_str(), text.as_str()))
+                .collect();
+            let project = spa(&borrowed);
+            let n = files.iter().filter(|(path, _)| path.contains("/C")).count();
+            assert_eq!(count(&project, n), n);
+        },
+    );
+    scaling::assert_linear(
+        "ruling UC's edit of the provider",
+        16,
+        |n| {
+            let files = sources(n);
+            let borrowed: Vec<(&str, &str)> = files
+                .iter()
+                .map(|(path, text)| (path.as_str(), text.as_str()))
+                .collect();
+            (std::cell::RefCell::new(spa(&borrowed)), n)
+        },
+        |(project, n)| {
+            let mut project = project.borrow_mut();
+            project.update(
+                "/spa/src/Dialog.jsx",
+                "// @ts-nocheck\nexport function Dialog(props) { return props.children; }",
+            );
+            assert_eq!(count(&project, *n), 0);
+            project.update(
+                "/spa/src/Dialog.jsx",
+                "// @ts-nocheck\nimport { DialogContext } from './b0.js';\nexport function Dialog(props) { return <DialogContext value={2}>{props.children}</DialogContext>; }",
+            );
+            assert_eq!(count(&project, *n), *n);
+        },
+    );
+}
+
+/// `importers` components importing the hook through a chain of `chain` barrels, the
+/// provider's module importing the context through it too, and the page rendering them all
+/// inside the provider.
+fn sources(importers: usize, chain: usize) -> Vec<(String, String)> {
+    let mut files: Vec<(String, String)> = vec![
+        ("/spa/vite.config.js".into(), SPA_CONFIG.into()),
+        ("/spa/src/dialog.jsx".into(), HOOK.into()),
+    ];
+    for i in 0..chain {
+        let next = if i + 1 == chain {
+            "./dialog.jsx".to_owned()
+        } else {
+            format!("./b{}.js", i + 1)
+        };
+        files.push((
+            format!("/spa/src/b{i}.js"),
+            format!("export * from '{next}';"),
+        ));
+    }
+    files.push((
+        "/spa/src/Dialog.jsx".into(),
+        "// @ts-nocheck\nimport { DialogContext } from './b0.js';\nexport function Dialog(props) { return <DialogContext value={1}>{props.children}</DialogContext>; }".into(),
+    ));
+    let mut index = String::from(
+        "// @ts-nocheck\nimport { render } from '@solidjs/web';\nimport { Dialog } from './Dialog.jsx';\n",
+    );
+    for i in 0..importers {
+        files.push((
+            format!("/spa/src/C{i}.jsx"),
+            format!("// @ts-nocheck\nimport {{ createEffect }} from 'solid-js';\nimport {{ useDialog }} from './b0.js';\nexport function C{i}() {{ useDialog(); createEffect(() => {i}); return <p />; }}"),
+        ));
+        index.push_str(&format!("import {{ C{i} }} from './C{i}.jsx';\n"));
+    }
+    index.push_str("render(() => <Dialog>");
+    for i in 0..importers {
+        index.push_str(&format!("<C{i} />"));
+    }
+    index.push_str("</Dialog>, document.getElementById('app'));");
+    files.push(("/spa/src/index.jsx".into(), index));
+    files
 }

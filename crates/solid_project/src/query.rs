@@ -16,7 +16,7 @@
 
 use std::collections::BTreeMap;
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use solid_summary::{Binding, Constant, ExportKind, Fact, Imported, Summary};
 
 use crate::graph::{FileId, ModuleGraph, Target};
@@ -852,6 +852,10 @@ pub struct ConstantQuery<'q, R, S> {
     /// first hook question (in the host's cell when given: [`ConstantQuery::with_providers`]).
     providers: Option<std::sync::Arc<ProviderIndex>>,
     shared_providers: Option<&'q std::sync::OnceLock<std::sync::Arc<ProviderIndex>>>,
+    /// [`ConstantQuery::reexports_esm`]'s answers, by the question: the importers of one
+    /// export through a chain of barrels ask the same one (n importers over a chain of n were
+    /// n² steps).
+    esm_chains: FxHashMap<(FileId, Option<String>), Option<bool>>,
 }
 
 /// Ruling UC's provider tags of the project ([`solid_summary::Provider::Import`]), by the name
@@ -974,6 +978,7 @@ impl<'q, R: Resolver, S: Summaries> ConstantQuery<'q, R, S> {
             closures: None,
             providers: None,
             shared_providers: None,
+            esm_chains: FxHashMap::default(),
         }
     }
 
@@ -1379,6 +1384,16 @@ impl<R: Resolver, S: Summaries> ConstantQuery<'_, R, S> {
     /// `export default <expression>` of an import ([`Summary::snapshot_default`]); `None`
     /// otherwise. Over-approximated: every star of a module without the name is visited.
     fn reexports_esm(&mut self, file: FileId, name: Option<&str>) -> Option<bool> {
+        let key = (file, name.map(str::to_owned));
+        if let Some(&answer) = self.esm_chains.get(&key) {
+            return answer;
+        }
+        let answer = self.reexports_esm_walk(file, name);
+        self.esm_chains.insert(key, answer);
+        answer
+    }
+
+    fn reexports_esm_walk(&mut self, file: FileId, name: Option<&str>) -> Option<bool> {
         let mut stack: Vec<(FileId, Option<String>)> = vec![(file, name.map(str::to_owned))];
         let mut seen: FxHashSet<(FileId, Option<String>)> = FxHashSet::default();
         let mut snapshot = false;
