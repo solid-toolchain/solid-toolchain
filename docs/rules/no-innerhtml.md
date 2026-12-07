@@ -113,7 +113,9 @@ give is a literal this module writes, through bindings nothing outside the modul
     `const` literals; never a function, an array or a replaceable built-in's result), never
     an updater, never passed on (`onChange={set}`, `ref={set}`), exported, aliased or `.call`ed;
   - a **store**'s member `store.key`: a proven `createStore({ key: literal, … })` given only that
-    object literal (plain static keys, no getter, method, computed key, `__proto__` or spread),
+    object literal (plain static keys, no getter, method, computed key, `__proto__` or spread;
+    each value a literal or a primitive the constants know, `{ html: A }`, `{ html }` of a
+    `const`; a nested object is not followed),
     destructured as `const [store]` (no setter bound), every use of `store` a read written
     `store.key` of one of its keys: never written, passed (`unwrap`, `snapshot`, `createStore`,
     `createProjection`, `reconcile`), aliased, exported, returned or spread;

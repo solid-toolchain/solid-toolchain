@@ -27,9 +27,11 @@
 //! - **A store's member** `store.key`: `const [store] = createStore({ key: literal, … })`, a
 //!   proven Solid `createStore` given one object literal and nothing else (no spread), its
 //!   setter not bound (the one-element pattern), the literal's every property a plain static
-//!   key (an identifier or a string; not computed, not `__proto__`, no getter, setter, method,
-//!   shorthand or spread) holding a primitive literal; every use of the binding is a member
-//!   read (never written at any depth, called, passed, aliased, exported, returned, spread, or
+//!   key (an identifier or a string; not computed, not `__proto__`, no getter, setter, method
+//!   or spread) holding a primitive literal or a primitive the constants know (M9: `{ html:
+//!   A }`, a shorthand `{ html }` of a `const`; a nested object is not followed); every use of
+//!   the binding is a member read (never written at any depth, called, passed, aliased,
+//!   exported, returned, spread, or
 //!   handed to `unwrap`, `snapshot`, `createStore`, `createProjection` or `reconcile`: each of
 //!   those is another use kind) written as `store.key` with `key` one of the literal's keys.
 //!   The proxy then reads the literal's own data property, which nothing can write: the
@@ -281,8 +283,11 @@ fn literal(expression: &Expression<'_>) -> bool {
 }
 
 /// The keys of an object literal whose every property is a plain static key holding a
-/// primitive literal; `None` otherwise.
-fn literal_keys(expression: &Expression<'_>) -> Option<FxHashSet<CompactStr>> {
+/// primitive this module writes (`primitive`); `None` otherwise.
+fn literal_keys(
+    expression: &Expression<'_>,
+    primitive: impl Fn(&Expression<'_>) -> bool,
+) -> Option<FxHashSet<CompactStr>> {
     let Expression::ObjectExpression(object) = strip(expression) else {
         return None;
     };
@@ -292,8 +297,9 @@ fn literal_keys(expression: &Expression<'_>) -> Option<FxHashSet<CompactStr>> {
         let ObjectPropertyKind::ObjectProperty(property) = property else {
             return None;
         };
-        // A getter, a setter or a method is another kind of property.
-        if property.shorthand || !literal(&property.value) {
+        // A getter, a setter or a method holds a function, no primitive. A shorthand
+        // `{ html }` reads the binding `html`: its value is asked as any other.
+        if !primitive(&property.value) {
             return None;
         }
         let key = match &property.key {
@@ -456,7 +462,10 @@ impl Walk<'_> {
                 let [argument] = call.arguments.as_slice() else {
                     return;
                 };
-                let Some(keys) = argument.as_expression().and_then(literal_keys) else {
+                let Some(keys) = argument
+                    .as_expression()
+                    .and_then(|argument| literal_keys(argument, |value| self.primitive(value)))
+                else {
                     return;
                 };
                 self.stores.push((symbol, keys));

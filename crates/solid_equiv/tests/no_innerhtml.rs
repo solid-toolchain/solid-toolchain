@@ -1431,6 +1431,18 @@ const CLOSED_PROBES: &[(&str, bool, Closed)] = &[
         false,
         Closed::Literal(&["<b>\"s\"</b>"]),
     ),
+    // M9: a setterless store whose literal holds a `const` (in shorthand); the twin a token
+    // away holds the `let`.
+    (
+        "const A = \"<b>s</b>\";\nconst [store] = createStore({ A, n: 1 });\nexport const App = () => <div id=\"sink\" innerHTML={store.A} />;",
+        false,
+        Closed::Literal(&["<b>\"s\"</b>"]),
+    ),
+    (
+        "const A = \"<b>s</b>\";\nconst [store] = createStore({ A: PWN, n: 1 });\nexport const App = () => <div id=\"sink\" innerHTML={store.A} />;",
+        true,
+        Closed::Payload,
+    ),
     // A local function whose every return is a literal.
     (
         "const pick = (key) => { if (key === \"a\") return \"<b>a</b>\"; return `<i>b</i>`; };\nexport const App = () => <div id=\"sink\" innerHTML={pick(PWN)} />;",

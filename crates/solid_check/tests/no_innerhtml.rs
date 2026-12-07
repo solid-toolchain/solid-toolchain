@@ -328,6 +328,9 @@ pub(crate) const MODULE_CLOSED: &[&str] = &[
     // M9: a signal seeded and written with primitives the constants know, not only literals.
     "const A = \"<b>a</b>\";\nconst B = `<i>${A}</i>`;\nconst [html, setHtml] = createSignal(A);\nexport const App = (props) => <div onClick={() => setHtml(props.on ? A : B)} innerHTML={html()} />;",
     "const SEED = \"<b>a</b>\";\nconst [html, setHtml] = createSignal(SEED, { equals: false });\nexport const App = () => <div onClick={() => setHtml(SEED + \"<i>b</i>\")} innerHTML={html()} />;",
+    // M9: a setterless store whose literal holds primitives the constants know, a shorthand.
+    "const HTML = \"<b>s</b>\";\nconst [store] = createStore({ html: `<p>${HTML}</p>`, n: 2 });\nexport const App = () => <div innerHTML={store.html} />;",
+    "const html = \"<b>s</b>\";\nconst [store] = createStore({ html });\nexport const App = () => <div innerHTML={store.html} />;",
 ];
 
 /// The escape twins of [`MODULE_CLOSED`], one change each (ruling P's "where it is false"):
@@ -375,6 +378,11 @@ pub(crate) const MODULE_OPEN: &[&str] = &[
     "export const App = (props) => { const [store] = createStore({ __proto__: { html: props.x } }); return <div innerHTML={store.html} />; };",
     "export const App = (props) => { const [store] = createStore({ ...props.x }); return <div innerHTML={store.html} />; };",
     "const [store] = createStore({ html: \"<b>s</b>\" });\nexport const App = () => <div innerHTML={store.other} />;",
+    // M9: a store's value the constants do not know as a primitive (a `let` in shorthand, an
+    // array), or a nested object (not followed: `store.a.html` is no key of the literal).
+    "let html = \"<b>s</b>\";\nexport const App = (props) => { html = props.x; const [store] = createStore({ html }); return <div innerHTML={store.html} />; };",
+    "const [store] = createStore({ html: [\"<b>s</b>\"] });\nArray.prototype.toString = function () { return location.hash; };\nexport const App = () => <div innerHTML={store.html} />;",
+    "const [store] = createStore({ a: { html: \"<b>s</b>\" } });\nexport const App = () => <div innerHTML={store.a.html} />;",
     // A function returning anything but a literal, `async`, exported, written, redeclared.
     "const pick = (props) => props.x;\nexport const App = (props) => <div innerHTML={pick(props)} />;",
     "const pick = (props) => { if (props.a) return \"<b>a</b>\"; return props.x; };\nexport const App = (props) => <div innerHTML={pick(props)} />;",
