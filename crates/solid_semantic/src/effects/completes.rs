@@ -2658,7 +2658,8 @@ impl Items<'_> {
 
     /// K-Dynamic: a `<Dynamic>` ([`Calls::component`]: `@solidjs/web`'s, solid-js 2.0.4 exports
     /// none) whose only `component` is a bare identifier holding a plain function of the
-    /// module (neither `async` nor a generator, not in a derived class's constructor), with no
+    /// module (neither `async` nor a generator, not in a derived class's constructor; a
+    /// declaration, a `let` or a `const`, never a `var`), with no
     /// spread, where F4 vouches for what Solid's code relies on: `createMemo`'s groups, and
     /// `omit`'s (`Array`, `Object.prototype`, `Proxy`); the client looks `then` and the
     /// component-binding symbol up on the function, through `Function.prototype` and
@@ -2696,7 +2697,12 @@ impl Items<'_> {
             return;
         };
         let info = self.calls.get(function);
-        if self.calls.canonical(symbol) != symbol
+        // A `var` holds `undefined` until its declarator runs, and a read before it throws
+        // nothing (`<Dynamic component={K} />` above `var K = …` renders nothing): only a
+        // function declaration, or a `let` or `const` (a read too early throws, a step).
+        let flags = self.scoping.symbol_flags(symbol);
+        if (flags.contains(SymbolFlags::FunctionScopedVariable) && !flags.is_function())
+            || self.calls.canonical(symbol) != symbol
             || info.kind != FunctionKind::Function
             || info.deferred
             || info.derived

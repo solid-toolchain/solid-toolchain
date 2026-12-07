@@ -1445,6 +1445,11 @@ const DYNAMICS: &[(&str, &str, &[&str])] = &[
         "import { Dynamic as D2 } from \"solid-js\";\nfunction Kid() { void \"@a\"; return null; }\nexport function P() { return <D2 component={Kid} />; }",
         &["a U U"],
     ),
+    (
+        "twin: a var read before its declarator holds undefined",
+        "import { Dynamic } from '@solidjs/web';\nconst shown = <Dynamic component={Kid} />;\nvar Kid = function () { void \"@a\"; return null; };\nexport function P() { const v = <Dynamic component={K} />; var K = () => { void \"@b\"; return null; }; return v; }",
+        &["a U U", "b U U"],
+    ),
 ];
 
 #[test]

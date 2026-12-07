@@ -1732,6 +1732,21 @@ const DYNAMICS: &[Anchored] = &[
         "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nfunction Boom() { return null; }\nfunction Setup() { Kid[Symbol.for(\"solid.component-binding\")] = { component: Boom, address: 0 }; return null; }\nexport function App() { return <><Setup /><Dynamic component={Kid} /></>; }",
         &[("a U U", "- R")],
     ),
+    (
+        "K-Dynamic twin: a var read before its declarator holds undefined (nothing renders)",
+        "import { Dynamic } from \"@solidjs/web\";\nconst shown = <Dynamic component={Kid} />;\nvar Kid = function () { S(a); return null; };",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Dynamic twin: a var in the component read before its declarator",
+        "import { Dynamic } from \"@solidjs/web\";\nexport function App() { const v = <Dynamic component={K} />; var K = () => { S(a); return null; }; return v; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Dynamic calibration: a var read after its declarator (not claimed)",
+        "import { Dynamic } from \"@solidjs/web\";\nvar Kid = function () { S(a); return null; };\nexport function App() { return <Dynamic component={Kid} />; }",
+        &[("a U U", "R R")],
+    ),
 ];
 
 /// Runs [`ANCHORS`]: every declared answer and runtime holds, and every `P` ran in every run of
