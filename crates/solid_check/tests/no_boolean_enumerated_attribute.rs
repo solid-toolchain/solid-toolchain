@@ -505,3 +505,27 @@ fn linear() {
         |source| run(&JSX, source).0.len(),
     );
 }
+
+/// A server function that writes (a local of its own, or module state) leaves the mode facts
+/// outside its body as they are: a condition on runtime data there stays one (`CheckCx::reach`
+/// reads the body apart, with the module's entanglement as the mode facts find it; review of
+/// fact C's `CheckCx::reach`).
+#[test]
+fn a_server_function_that_writes_changes_nothing_outside_its_body() {
+    let jsx = "(props.on ? <div draggable={true} /> : null)";
+    for after in [
+        "",
+        "export async function save() { \"use server\"; return 1; }\n",
+        "export async function save() { \"use server\"; let n = 0; n++; return n; }\n",
+        "let saved = 0;\nexport async function save() { \"use server\"; saved++; return saved; }\n",
+        "export function make() { return async () => { \"use server\"; let n = 0; n += 1; return n; }; }\n",
+    ] {
+        let source = format!("{}{after}", module(jsx));
+        let (diagnostics, _) = run(&JSX, &source);
+        assert_eq!(
+            spans(&source, &diagnostics),
+            ["draggable={true}"],
+            "{source}"
+        );
+    }
+}

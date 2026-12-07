@@ -91,6 +91,26 @@
 //! on the way, but a `<Show>` `lowerShow` may rewrite into a ternary, which is data), while a
 //! native element's run where the element is created.
 //!
+//! **Server functions** ([`Modes::find_extracted`] only: every other constructor reads none).
+//! A function the host's server-function pass extracts (its own sites, the caller's) is not
+//! run where it is created: the client build replaces it with a reference that fetches, so its
+//! parameters and body never run there; the server build registers it and runs its body
+//! whenever a reference from either build is called (registering runs nothing: ruling R). Its
+//! parameters and body start `Never` in the client build and, in the server build, with the
+//! join of its creation's reach in both builds: `Runs` where either build creates it whenever
+//! its holder runs to it, `Never` where neither does (no reference exists to call it). Its
+//! head (an arrow's own start, `async function name`) keeps the creation's reach. A function
+//! held in its body takes the body's reach, at any depth. Without it (the pass's own view of
+//! the module, [`Modes::find`]), the body takes the creation's reach as any function's does.
+//!
+//! The view with the sites read takes the creation view's entanglement (below): a write in an
+//! extracted body is otherwise always at a reach that differs between the builds (`Never` in
+//! the client's), which would entangle every module with a server function that writes even a
+//! local of its own. So outside the extracted bodies the two views answer the same. A write in
+//! an extracted body to state outside it (a module binding the server's body changes) is a
+//! build correlation the creation view does not see either (it reads the body as run where it
+//! is created): a limit of both views, not of this one alone.
+//!
 //! **Environment reach.** A first walk follows where the module's environment reads go
 //! (`isServer` from any Solid module or re-exported, a namespace member of one, static or
 //! computed, `typeof` or a read of a host global, `import.meta.env`, `process`), through
@@ -273,6 +293,12 @@ struct Extra<'a> {
     bound: Option<Holds<'a>>,
     unread: Option<Unread<'a>>,
     arrays: Option<&'a dyn Fn() -> bool>,
+    /// The functions the host's server-function pass extracts, sorted
+    /// ([`Modes::find_extracted`]); empty: none read.
+    extracted: &'a [NodeId],
+    /// With `extracted`: whether the module is entangled in the view without them
+    /// ([`Modes::entangled`]), taken as this view's; `None`: the walk's own.
+    entangled: Option<bool>,
 }
 
 /// The methods of `Array.prototype` that call their function argument only for an element (or
@@ -523,6 +549,8 @@ pub struct Modes {
     heads: Vec<(u32, u32)>,
     /// The reach at the end of the module's body ([`Modes::load`]).
     load: Reach,
+    /// Whether the module is entangled ([`Modes::entangled`]).
+    entangled: bool,
 }
 
 impl Modes {
@@ -568,6 +596,39 @@ impl Modes {
             outside,
             (env, dom),
             Extra::default(),
+        )
+    }
+
+    /// [`Modes::find_with`], with `extracted` (sorted) the functions the host's server-function
+    /// pass extracts from the module (see the module documentation, "Server functions"): each
+    /// one's parameters and body start with their own reach, not their creation's. The head of
+    /// each (its own start, up to its parameters) keeps the creation's. `creation` is
+    /// [`Modes::find_with`]'s answer on the same inputs (the creation view), whose entanglement
+    /// this view takes: outside the extracted bodies the answers are the creation view's.
+    #[allow(clippy::too_many_arguments)]
+    pub fn find_extracted(
+        program: &Program<'_>,
+        scoping: &Scoping,
+        imports: &Imports,
+        values: Option<&Values>,
+        outside: Option<&dyn Outside>,
+        env: MetaEnv,
+        dom: ServerDom,
+        extracted: &[NodeId],
+        creation: &Modes,
+    ) -> Modes {
+        Modes::find_inner(
+            program,
+            scoping,
+            imports,
+            values,
+            outside,
+            (env, dom),
+            Extra {
+                extracted,
+                entangled: Some(creation.entangled),
+                ..Extra::default()
+            },
         )
     }
 
@@ -625,6 +686,8 @@ impl Modes {
                 bound: module.then_some(dead.bound),
                 unread: dead.unread.filter(|_| module),
                 arrays: dead.arrays,
+                extracted: &[],
+                entangled: None,
             },
         )
     }
@@ -646,6 +709,8 @@ impl Modes {
             bound: binding,
             unread,
             arrays,
+            extracted,
+            entangled,
         } = extra;
         // The imports another module's `isServer` is re-exported to, asked once.
         let reexported: FxHashSet<SymbolId> = match outside {
@@ -731,6 +796,7 @@ impl Modes {
             arrays,
             intact: None,
             heads: Vec::new(),
+            extracted,
             entangled: flow.entangled,
             cuts: 0,
             depth: 0,
@@ -755,12 +821,15 @@ impl Modes {
         if walk.deeper {
             return Modes::opaque();
         }
-        let entangled = walk.entangled;
+        // The view with the pass's sites read takes the creation view's (see "Server
+        // functions").
+        let entangled = entangled.unwrap_or(walk.entangled);
         let mut heads = std::mem::take(&mut walk.heads);
         heads.sort_unstable();
         let mut modes = flatten(walk.intervals);
         modes.heads = heads;
         modes.load = walk.reach;
+        modes.entangled = entangled;
         if entangled {
             for answer in &mut modes.answers {
                 answer.client = entangle(answer.client);
@@ -777,7 +846,14 @@ impl Modes {
             answers: vec![Reach::TOO_DEEP],
             heads: Vec::new(),
             load: Reach::TOO_DEEP,
+            entangled: false,
         }
+    }
+
+    /// Whether the module is entangled (see the module documentation, "Environment reach"):
+    /// each data condition's answer is then [`Why::Entangled`].
+    pub fn entangled(&self) -> bool {
+        self.entangled
     }
 
     /// Whether an answer is [`Run::Never`] in some build.
@@ -843,6 +919,7 @@ fn flatten(mut intervals: Vec<(u32, u32, u32, Reach)>) -> Modes {
         answers: vec![Reach::RUNS],
         heads: Vec::new(),
         load: Reach::RUNS,
+        entangled: false,
     };
     let push = |modes: &mut Modes, at: u32, reach: Reach| {
         if *modes.starts.last().expect("one range") == at {
@@ -1650,6 +1727,9 @@ struct Walk<'s> {
     intact: Option<bool>,
     /// Each function's start and its body's ([`Modes::in_body`]).
     heads: Vec<(u32, u32)>,
+    /// The functions the host's server-function pass extracts, sorted
+    /// ([`Modes::find_extracted`]).
+    extracted: &'s [NodeId],
     entangled: bool,
     /// How many times control flow was cut short so far in the current function: a jump, or a
     /// statement that ends with less reach than it starts with. A branch that adds none ends
@@ -1987,6 +2067,21 @@ impl Walk<'_> {
         self.finals = finals;
         self.targets = targets;
         self.reach = reach;
+    }
+
+    /// The reach a function's parameters and body start with, `start` where it is created: for
+    /// a function the host's pass extracts ([`Walk::extracted`]), never in the client build
+    /// (its reference fetches), and in the server build wherever either build creates it (the
+    /// server runs the body whenever a reference from either build is called; registering it
+    /// runs nothing: ruling R). `start` for any other function.
+    fn extracted_start(&self, node: NodeId, start: Reach) -> Reach {
+        if self.extracted.binary_search(&node).is_err() {
+            return start;
+        }
+        Reach {
+            client: Run::Never,
+            server: start.server.or(start.client),
+        }
     }
 
     /// Whether `function` is a declaration whose body provably never runs: nothing references
@@ -2989,6 +3084,7 @@ impl<'a> Visit<'a> for Walk<'_> {
         } else {
             self.reach
         };
+        let start = self.extracted_start(function.node_id(), start);
         let span = Span::new(function.params.span.start, function.span.end);
         self.heads.push((function.span.start, span.start));
         let deferred = function.r#async || function.generator || crossing(function.body.as_deref());
@@ -3012,6 +3108,17 @@ impl<'a> Visit<'a> for Walk<'_> {
         {
             self.function(
                 Reach::NEVER,
+                Span::new(body, arrow.span.end),
+                (arrow.span.start, true),
+                |walk| walk::walk_arrow_function_expression(walk, arrow),
+            );
+            return;
+        }
+        // Extracted by the host's pass: its parameters and body start with their own reach,
+        // its head keeps the creation's.
+        if self.extracted.binary_search(&arrow.node_id()).is_ok() {
+            self.function(
+                self.extracted_start(arrow.node_id(), start),
                 Span::new(body, arrow.span.end),
                 (arrow.span.start, true),
                 |walk| walk::walk_arrow_function_expression(walk, arrow),

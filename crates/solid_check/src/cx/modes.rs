@@ -39,7 +39,7 @@ use solid_semantic::components::ComponentShapes;
 use solid_semantic::effects::{Ask, Builds, Completion, Context, Oracle};
 use solid_semantic::executes::{Exec, Executes, Why};
 use solid_semantic::host::{Build, Known};
-use solid_semantic::modes::{MetaEnv, Modes, Reach};
+use solid_semantic::modes::{MetaEnv, Modes, Reach, ServerDom};
 use solid_semantic::values::Exported;
 use solid_semantic::writes::{Choice, Flip, Module, Writes};
 
@@ -48,6 +48,9 @@ use crate::CheckCx;
 #[derive(Default)]
 pub(crate) struct Cells {
     modes: OnceCell<Modes>,
+    /// The mode facts with the host's server-function pass read ([`CheckCx::reach`]); `None`
+    /// where it extracts nothing from the module.
+    extracted: OnceCell<Option<Modes>>,
     /// The functions proven never run, per build; `None` where nothing can be.
     called: OnceCell<Option<Called>>,
     /// The record `completes` reads (`None`: the call graph is opaque).
@@ -132,9 +135,76 @@ impl CheckCx<'_, '_> {
         }
     }
 
+    /// The mode facts with the functions the host's server-function pass extracts read
+    /// (`Modes::find_extracted`: each one's parameters and body never run in the client build,
+    /// and in the server build wherever either build creates it), computed on first use, only
+    /// where the host attests the pass (`RenderConfig::server_directive` known and set) and it
+    /// extracts a function from the module ([`CheckCx::server_functions`]). `None` otherwise:
+    /// there they are [`CheckCx::modes`]. Opaque above the depth gate.
+    ///
+    /// [`CheckCx::modes`] keeps the creation's reach in an extracted body: it is the
+    /// server-function pass's own view of the module ([`CheckCx::pass_modes`]), whose capture
+    /// check reads it.
+    fn extracted_modes(&self) -> Option<&Modes> {
+        self.shared
+            .modes
+            .extracted
+            .get_or_init(|| self.find_extracted(ServerDom::Unknown))
+            .as_ref()
+    }
+
+    /// The mode facts with the functions the host's server-function pass extracts read, under
+    /// the premise `dom` on the server's `document`, with the entanglement of the mode facts
+    /// without them under the same premise ([`CheckCx::modes`],
+    /// [`CheckCx::modes_without_document`]): outside the extracted bodies, their answers.
+    /// `None` where the host attests no pass or it extracts nothing from the module
+    /// ([`CheckCx::extracted_modes`]).
+    pub(crate) fn find_extracted(&self, dom: ServerDom) -> Option<Modes> {
+        let Known::Known(Some(directive)) = &self.render_config().server_directive else {
+            return None;
+        };
+        let extracted = self.server_functions(directive);
+        if extracted.is_empty() {
+            return None;
+        }
+        if self.depth().is_err() {
+            return Some(Modes::opaque());
+        }
+        let outside = self.outside();
+        Some(Modes::find_extracted(
+            &self.module.program,
+            &self.facts.scoping,
+            self.imports(),
+            Some(self.values()),
+            outside
+                .as_ref()
+                .map(|outside| outside as &dyn solid_semantic::values::Outside),
+            self.meta_env(),
+            dom,
+            extracted,
+            match dom {
+                ServerDom::Unknown => self.modes(),
+                ServerDom::Absent => self.modes_without_document(),
+            },
+        ))
+    }
+
     /// Whether the node at `span` runs in each build: [`CheckCx::modes`]' answer, `Never` in a
     /// build where its function is proven never run ([`CheckCx::called`]).
+    ///
+    /// In a module the host's server-function pass extracts functions from, the answer of the
+    /// mode facts with those functions read (`Modes::find_extracted`): in an extracted
+    /// function's parameters and body (at any depth), `Never` in the client build (its
+    /// reference fetches), and in the server build the body's own conditions under the join of
+    /// its creation's reach in both builds (the server runs it whenever a reference from either
+    /// build is called; ruling R), not the creation's condition in the server build.
+    /// The call graph reads no such module ([`CheckCx::called`]: `Called::find` keeps out any
+    /// module holding the host's directive), so nothing is added there.
     pub fn reach(&self, span: Span) -> Reach {
+        if let Some(modes) = self.extracted_modes() {
+            debug_assert!(self.called().is_none());
+            return modes.of(span);
+        }
         let reach = self.modes().of(span);
         match self.called() {
             Some(called) => called.reach(self.modes(), self.calls(), span.start, reach),
