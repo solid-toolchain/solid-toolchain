@@ -423,6 +423,67 @@ fn probes() -> Vec<Probe> {
                 false,
             )
         },
+        // A string the module builds (#335): its text is not proven, and here the client
+        // reads it back otherwise.
+        Probe {
+            differs: true,
+            ..probe(
+                "a local let's U+FEFF in a template",
+                "export function f(n: number) { \"use server\"; let s = \"\\u{FEFF}x\"; return `${s}`; }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            ..probe(
+                "String.fromCharCode(0xFEFF) + \"\"",
+                "export function f(n: number) { \"use server\"; return String.fromCharCode(0xFEFF) + \"\"; }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            ..probe(
+                "a local's normalize()",
+                "export function f(n: number) { \"use server\"; let s = \"\\u{FEFF}x\"; return s.normalize(); }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            ..probe(
+                "a slice's lone surrogate",
+                "export function f(n: number) { \"use server\"; return \"x\" + \"\\u{1F600}\".slice(1); }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            ..probe(
+                "a parameter's toString replaced",
+                "export function f(n: number) { \"use server\"; (n as any) = { toString: () => \"\\u{FEFF}x\" }; return `${n}`; }",
+                false,
+            )
+        },
+        Probe {
+            differs: true,
+            ..probe(
+                "JSON.stringify's space, a lone surrogate",
+                "export function f(n: number) { \"use server\"; return JSON.stringify([n], null, \"\\uD800\"); }",
+                false,
+            )
+        },
+        // Their proven twins, reported: the client reads them back the same.
+        probe(
+            "a parameter, a const and conversions in a template",
+            "const S = \"x\";\nexport function f(n: number) { \"use server\"; return `${n}${S}${Number(n)}${Boolean(n)}${JSON.stringify([1])}` + String(n); }",
+            true,
+        ),
+        probe(
+            "JSON.stringify with a numeric space",
+            "export function f(n: number) { \"use server\"; return JSON.stringify([n], null, 2); }",
+            true,
+        ),
         // A direct `eval` naming a parameter: the pass refuses any module that refers to `eval`
         // (the rule is silent there too).
         rejects(

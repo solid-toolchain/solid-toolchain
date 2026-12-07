@@ -67,6 +67,12 @@
 //! async iterable, which the server decodes into a value it does not encode back (probed), and
 //! a user codec's plugin that decodes objects carrying their own methods.
 //!
+//! A string at the top is read back by the client as UTF-8 (`serializable`): its every part
+//! must be proven (#335), a literal, a parameter as above (its text is the client's, so it
+//! counts as returned), a primitive kind, or a conversion of the realm; a string the module
+//! builds otherwise (a local `let`, a member, `String.fromCharCode(0xFEFF)`, `s.slice(1)`) may
+//! start with U+FEFF or hold a lone surrogate, which the client reads back otherwise: silent.
+//!
 //! **The module's own conversions**, for every report: an inert read runs a built-in
 //! prototype's `valueOf`, `toString` or `Symbol.toPrimitive` on an argument, a top-level string
 //! an array's `join`, the encoder `toJSON`. So nothing is reported where the module writes
@@ -755,9 +761,13 @@ impl<'a> Visit<'a> for Find<'_> {
                                         kinds.holds(scoping, identifier)
                                             || frame.leaf(scoping, identifier)
                                     }
-                                    // A primitive (`never_a_promise` marked the frame).
+                                    // A primitive (the realm's: the head needs F4's
+                                    // `Conversions`), at the top or in a top-level string's
+                                    // parts (#335), which `never_a_promise` does not read.
                                     Expression::CallExpression(call) => {
-                                        conversion(scoping, call).is_some()
+                                        let converts = conversion(scoping, call).is_some();
+                                        frame.converts |= converts;
+                                        converts
                                     }
                                     _ => false,
                                 }

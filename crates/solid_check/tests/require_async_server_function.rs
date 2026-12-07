@@ -204,6 +204,84 @@ fn strings_the_client_reads_back() {
     }
 }
 
+/// #335: a top-level string's text must be proven, part by part: a literal, a parameter (the
+/// client's text), a primitive kind, a conversion of the realm. A string the module builds
+/// otherwise may start with U+FEFF or hold a lone surrogate, which the client reads back
+/// otherwise: silent.
+#[test]
+fn local_strings_at_the_top_are_unproven() {
+    let f = |body: &str| format!("export function f(n: number) {{ \"use server\"; {body} }}");
+    for body in [
+        // The issue's shapes.
+        "let s = \"\\u{FEFF}x\"; return `${s}`;",
+        "return String.fromCharCode(0xFEFF) + \"\";",
+        // Their twins: a local's method, a member, a call, a local in each position.
+        "let s = \"\\u{FEFF}x\"; return s.normalize();",
+        "let s = \"\\u{FEFF}x\"; return s.normalize() + \"\";",
+        "return \"x\\u{FEFF}y\".slice(1) + \"\";",
+        "return `${\"x\\u{FEFF}y\".slice(1)}`;",
+        "let s = \"a\\uD800\"; return \"x\" + s;",
+        "let s = \"\\u{FEFF}x\"; return String(s);",
+        "let s = \"\\u{FEFF}x\"; return [s] + \"\";",
+        "let s = \"\\u{FEFF}x\"; return n ? s + \"\" : \"y\";",
+        "const o = { p: \"\\u{FEFF}x\" }; return `${o.p}`;",
+        "const o = { p: \"\\u{FEFF}x\" }; return `${o?.p}`;",
+        "const g = () => \"\\u{FEFF}x\"; return `${g()}`;",
+        "return `${String.fromCodePoint(0xFEFF)}x`;",
+        "return `${[\"\\u{FEFF}\"].join(\"\")}x`;",
+        // A parameter the module changes.
+        "n = \"\\u{FEFF}x\" as any; return `${n}`;",
+        "(n as any).toString = () => \"\\u{FEFF}x\"; return `${n}`;",
+        // A conversion that is not the realm's, or whose text is not proven.
+        "const Number = (x: number) => \"\\u{FEFF}\" + x; return `${Number(n)}`;",
+        "const String = (x: number) => \"\\u{FEFF}\" + x; return String(n) + \"\";",
+        "return `${String(\"\\u{FEFF}x\")}`;",
+        "return JSON.stringify([1, 2], null, \"\\uD800\");",
+        "return JSON.stringify([1, 2], null, \"123456789\\u{1F600}\");",
+        "const space: any = \"\\uD800\"; return JSON.stringify([1, 2], null, space);",
+        "const a: any = [[1], null, \"\\uD800\"]; return JSON.stringify(...a);",
+    ] {
+        let source = f(body);
+        assert!(heads(&source).is_empty(), "{source}");
+    }
+    for body in [
+        // A parameter (the client's text), a primitive kind, a global, a literal const.
+        "return `${n}`;",
+        "return \"x\" + n + `${n}`;",
+        "return `${undefined}${NaN}${Infinity}`;",
+        "const s = \"x\"; return `${s}`;",
+        "const s = \"x\"; return s + n;",
+        // The realm's conversions.
+        "return String(n);",
+        "return `${String(1)}x`;",
+        "return Number(n) + \"\";",
+        "return `${Boolean(n)}`;",
+        "return `${JSON.stringify(n)}`;",
+        "return JSON.stringify([1, 2], null, 2);",
+        "return JSON.stringify([1, 2], null, \"\\t\\u{FEFF}\");",
+        // Nested, a local's text is escaped: only the kind matters (a call: refused by
+        // `serializable`, as before).
+        "return [String(n), `${n}`];",
+    ] {
+        let source = f(body);
+        assert_eq!(heads(&source).len(), 1, "{source}");
+    }
+    let source = "import { isServer } from \"@solidjs/web\";\nexport function f() { \"use server\"; return `${isServer}`; }";
+    assert_eq!(heads(source).len(), 1, "{source}");
+    // A conversion read only as a part (`never_a_promise` does not see it) still needs F4's
+    // `Conversions` intact.
+    for prelude in [
+        "(globalThis as any).Number = (x: number) => \"\\u{FEFF}\" + x;",
+        "(globalThis as any).String = (x: number) => \"\\u{FEFF}\" + x;",
+        "(JSON as any).stringify = (x: number) => \"\\u{FEFF}\" + x;",
+    ] {
+        for ret in ["`${Number(n)}`", "`${String(n)}`", "`${JSON.stringify(n)}`"] {
+            let source = format!("{prelude}\n{}", f(&format!("return {ret};")));
+            assert!(heads(&source).is_empty(), "{source}");
+        }
+    }
+}
+
 /// The parts of a top-level string are an allow-list (round 4, B5): each kind of operand in
 /// `"" + (…) + "x"`, refused unless listed.
 #[test]
@@ -231,6 +309,11 @@ fn string_parts_are_an_allow_list() {
         "<div />",
         "[...[\"a\"]]",
         "[{}]",
+        // A residual whose text is not proven (#335): a call, a member, a local binding.
+        "tag(n)",
+        "o.p",
+        "o?.p",
+        "s",
     ] {
         let source = module(operand);
         assert!(heads(&source).is_empty(), "{operand}: {source}");
@@ -243,10 +326,12 @@ fn string_parts_are_an_allow_list() {
         "true",
         "null",
         "n",
-        "tag(n)",
-        "o.p",
-        "o?.p",
         "typeof n",
+        "undefined",
+        "String(n)",
+        "Number(n)",
+        "Boolean(n)",
+        "JSON.stringify(n)",
         "-n",
         "void 0",
         "n - 1",
@@ -703,7 +788,10 @@ fn value_kinds_for_returns() {
         ("", "BigInt(1)", false),
         ("", "JSON.parse(\"1\")", false),
         ("", "JSON.stringify(n)", true),
-        ("", "String(n.toFixed)", true),
+        ("", "[String(n.toFixed)]", true),
+        // At the top its text is the client's to read back: a member's text is not proven
+        // (#335).
+        ("", "String(n.toFixed)", false),
         ("", "[n, String(n), Number(n), Boolean(n)]", true),
         ("", "[n, JSON.stringify(n)]", false),
     ] {
@@ -722,11 +810,19 @@ fn value_kinds_for_returns() {
         }
         assert_eq!(found, expected, "{source}");
     }
-    // A parameter returned, converted, and written elsewhere: the module may have changed it.
+    // A parameter converted, and written elsewhere: nested, the kind holds whatever it holds;
+    // returned as well, or read as a top-level string's text (#335: `n.toString = …` would give
+    // it), the module may have changed it.
     let written =
-        "export function f(n: { a: number }) { \"use server\"; n.a = 2; return String(n); }";
+        "export function f(n: { a: number }) { \"use server\"; n.a = 2; return [String(n)]; }";
     assert_eq!(heads(written), ["function f(n: { a: number }) "]);
-    assert!(heads(&written.replace("String(n)", "[n, String(n)]")).is_empty());
+    assert!(heads(&written.replace("[String(n)]", "[n, String(n)]")).is_empty());
+    assert!(heads(&written.replace("[String(n)]", "String(n)")).is_empty());
+    assert!(heads(&written.replace("[String(n)]", "`${n}`")).is_empty());
+    assert_eq!(
+        heads(&written.replace("n.a = 2; return [String(n)]", "return String(n)")),
+        ["function f(n: { a: number }) "]
+    );
     // Sloppy code (a classic script) holds no closed `const` (`with` may turn the name into
     // a member).
     let script = "const N = 1;\nfunction f() { \"use server\"; return N; }";

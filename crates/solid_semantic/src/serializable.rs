@@ -26,10 +26,14 @@
 //! while every part before it may be empty (an empty text, a branch, an operand that is no
 //! literal; `"\u{FEFF}" + csv`, `` `${""}\u{FEFF}x` ``, `` `${"\u{FEFF}"}x` ``). The parts
 //! are an allow-list: those, string, number, bigint, boolean and `null` literals, operators'
-//! primitive results, and the residual kinds (an identifier, a call, a member), which may hold
-//! any string, such as a parameter's that starts with U+FEFF. Any other kind is refused: an
-//! assignment, a class (its static `toString`), an object literal, `new`, a tagged template,
-//! `this`, `await`, a spread.
+//! primitive results, the unbound `undefined`/`NaN`/`Infinity`, and an identifier or a call
+//! the caller's `leaf` proves (#335): a parameter, whose text the client sent (it may start
+//! with U+FEFF: the client's own), a binding of a primitive kind, a conversion of the realm
+//! (`String(x)` read as `x`; `Number`, `Boolean`; `JSON.stringify` with no spread and a
+//! literal `space` holding no surrogate). Any other kind is refused: a member, any other call
+//! or binding (a string the module builds, `` let s = "\u{FEFF}x"; `${s}` ``,
+//! `String.fromCharCode(0xFEFF) + ""`, `s.slice(1)`), an assignment, a class (its static
+//! `toString`), an object literal, `new`, a tagged template, `this`, `await`, a spread.
 //!
 //! **Not accepted** (unknown, or rejected): functions, classes, calls but the `leaf`'s, `new`,
 //! members, `this`,
@@ -49,6 +53,19 @@ pub fn serializable<'e, 'a: 'e>(
     scoping: &Scoping,
     mut leaf: impl FnMut(&'e Expression<'a>) -> bool,
 ) -> bool {
+    // The unbound `undefined`, `NaN` and `Infinity` (read-only properties of the global
+    // object), else the caller's answer.
+    let mut leaf = move |expression: &'e Expression<'a>| match expression {
+        Expression::Identifier(identifier)
+            if matches!(identifier.name.as_str(), "undefined" | "NaN" | "Infinity")
+                && identifier.reference_id.get().is_some_and(|reference| {
+                    scoping.get_reference(reference).symbol_id().is_none()
+                }) =>
+        {
+            true
+        }
+        expression => leaf(expression),
+    };
     // Each part, and whether it is the value itself (not inside an array or object).
     let mut work = vec![(expression, true)];
     while let Some((expression, top)) = work.pop() {
@@ -57,7 +74,7 @@ pub fn serializable<'e, 'a: 'e>(
             Expression::StringLiteral(_)
             | Expression::TemplateLiteral(_)
             | Expression::BinaryExpression(_) => {
-                if top && !reads_back(expression) {
+                if top && !reads_back(expression, &mut leaf) {
                     return false;
                 }
             }
@@ -67,18 +84,20 @@ pub fn serializable<'e, 'a: 'e>(
             | Expression::BigIntLiteral(_)
             | Expression::UnaryExpression(_)
             | Expression::UpdateExpression(_) => {}
-            Expression::Identifier(identifier) => {
-                let global = matches!(identifier.name.as_str(), "undefined" | "NaN" | "Infinity")
-                    && identifier.reference_id.get().is_some_and(|reference| {
-                        scoping.get_reference(reference).symbol_id().is_none()
-                    });
-                if !global && !leaf(expression) {
+            Expression::Identifier(_) => {
+                if !leaf(expression) {
                     return false;
                 }
             }
-            // A call at the top may be a string (`String(…)`): read back as one.
+            // A call at the top may be a string (`String(…)`): read back as one (which asks
+            // `leaf` too).
             Expression::CallExpression(_) => {
-                if !leaf(expression) || top && !reads_back(expression) {
+                let encoded = if top {
+                    reads_back(expression, &mut leaf)
+                } else {
+                    leaf(expression)
+                };
+                if !encoded {
                     return false;
                 }
             }
@@ -138,12 +157,18 @@ pub fn serializable<'e, 'a: 'e>(
 /// the runtime encodes, at the top or nested, alone or as a part of a string (where it is read
 /// as the residual: possibly empty, never a lone surrogate nor a leading U+FEFF of its own).
 pub fn closed_literal(init: &Expression<'_>) -> bool {
-    crate::module_closed::literal(init) && reads_back(init)
+    crate::module_closed::literal(init) && reads_back(init, &mut |_| false)
 }
 
 /// Whether a string at the top reads back the same as UTF-8 (the module documentation): its
-/// parts in order, a worklist.
-fn reads_back(expression: &Expression<'_>) -> bool {
+/// parts in order, a worklist. An identifier or a call among them is `leaf`'s to prove: its
+/// text is then one that holds no lone surrogate and starts with no U+FEFF (a parameter, which
+/// the client sent, a primitive of a known kind, a conversion of the realm); any other
+/// residual is refused (#335).
+fn reads_back<'e, 'a: 'e>(
+    expression: &'e Expression<'a>,
+    leaf: &mut impl FnMut(&'e Expression<'a>) -> bool,
+) -> bool {
     /// A part to read: an expression, a template's quasi, or the point to go back to once a
     /// branch is read.
     enum Item<'e, 'a> {
@@ -254,27 +279,68 @@ fn reads_back(expression: &Expression<'_>) -> bool {
             | Expression::UnaryExpression(_)
             | Expression::UpdateExpression(_)
             | Expression::BinaryExpression(_) => start = false,
-            // `String(x)` (a conversion a caller may accept) is `x`'s text: its first argument
-            // is read as a substitution is (`String("\u{FEFF}x")` as `${"\u{FEFF}x"}`), whatever
-            // the name is bound to (that only refuses more); a spread is not read.
-            Expression::CallExpression(call) if matches!(&call.callee, Expression::Identifier(callee) if callee.name == "String") => {
-                match call.arguments.first().map(Argument::as_expression) {
-                    None => {}
-                    Some(None) => return false,
-                    Some(Some(argument)) => work.push(Item::Part(argument)),
+            // A binding `leaf` proves: a parameter (the client's text, possibly empty: `start`
+            // stays), a primitive kind, the global `undefined`/`NaN`/`Infinity`.
+            Expression::Identifier(_) => {
+                if !leaf(expression) {
+                    return false;
                 }
             }
-            // The residual: a binding, a call or a member may hold any string, empty too (`start`
-            // stays).
-            Expression::Identifier(_)
-            | Expression::CallExpression(_)
-            | Expression::StaticMemberExpression(_)
-            | Expression::ComputedMemberExpression(_)
-            | Expression::PrivateFieldExpression(_)
-            | Expression::ChainExpression(_) => {}
-            // Anything else may carry literal text or a conversion method of its own: an
-            // assignment's value, a class's static `toString`, an object literal, `new`, a tag's
-            // result, `this`, `await`: refused (an allow-list, not a list of exclusions).
+            // A call `leaf` proves is a conversion of the realm (#335: no other call's text is
+            // known). `String(x)` is `x`'s text: its first argument is read as a substitution is
+            // (`String("\u{FEFF}x")` as `${"\u{FEFF}x"}`); a spread is not read. `Number(…)` and
+            // `Boolean(…)` give digits, `NaN`, `Infinity` or `true`/`false`. `JSON.stringify`'s
+            // text is JSON, which escapes a lone surrogate in a string or a key and starts with
+            // no U+FEFF, but its `space` argument's first ten code units are inserted as is: only a
+            // numeric literal or a string literal with no surrogate there. Any other callee is refused.
+            Expression::CallExpression(call) => {
+                if !leaf(expression) {
+                    return false;
+                }
+                let mut callee = &call.callee;
+                while let Expression::ParenthesizedExpression(inner) = callee {
+                    callee = &inner.expression;
+                }
+                match callee {
+                    Expression::Identifier(callee) if callee.name == "String" => {
+                        match call.arguments.first().map(Argument::as_expression) {
+                            None => {}
+                            Some(None) => return false,
+                            Some(Some(argument)) => work.push(Item::Part(argument)),
+                        }
+                    }
+                    Expression::Identifier(callee)
+                        if matches!(callee.name.as_str(), "Number" | "Boolean") =>
+                    {
+                        start = false;
+                    }
+                    Expression::StaticMemberExpression(member)
+                        if member.property.name == "stringify"
+                            && matches!(&member.object, Expression::Identifier(json) if json.name == "JSON") =>
+                    {
+                        let space_ok = |argument: &Argument<'_>| match argument {
+                            Argument::NumericLiteral(_) => true,
+                            // Its first ten code units: none may be half of a pair.
+                            Argument::StringLiteral(string) => string
+                                .value
+                                .as_str()
+                                .is_some_and(|value| value.chars().all(|c| c <= '\u{FFFF}')),
+                            _ => false,
+                        };
+                        let plain = call.arguments.iter().all(|argument| !argument.is_spread())
+                            && call.arguments.get(2).is_none_or(space_ok);
+                        if !plain {
+                            return false;
+                        }
+                    }
+                    _ => return false,
+                }
+            }
+            // Anything else may carry literal text or a conversion method of its own: a member
+            // or a call `leaf` does not prove (a local string: `s.slice(1)`,
+            // `String.fromCharCode(0xFEFF)`, #335), an assignment's value, a class's static
+            // `toString`, an object literal, `new`, a tag's result, `this`, `await`: refused (an
+            // allow-list, not a list of exclusions).
             _ => return false,
         }
     }
