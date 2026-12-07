@@ -226,7 +226,7 @@ fn strip<'e, 'a>(expression: &'e Expression<'a>) -> &'e Expression<'a> {
 }
 
 /// A primitive literal written as such (see the module documentation).
-fn literal(expression: &Expression<'_>) -> bool {
+pub(crate) fn literal(expression: &Expression<'_>) -> bool {
     match strip(expression) {
         Expression::StringLiteral(_)
         | Expression::NumericLiteral(_)

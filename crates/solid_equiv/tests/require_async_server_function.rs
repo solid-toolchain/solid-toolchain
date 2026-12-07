@@ -125,6 +125,34 @@ fn probes() -> Vec<Probe> {
                 true,
             )
         },
+        // M15, value kinds: Solid's `isServer` (a boolean), a `const` holding a literal, the
+        // realm's conversions (a primitive, `JSON.stringify` of `undefined` too).
+        probe(
+            "isServer (M15)",
+            "import { isServer } from \"@solidjs/web\";\nexport function f(n: number) { \"use server\"; return isServer; }",
+            true,
+        ),
+        probe(
+            "a const holding a literal (M15)",
+            "const N = \"n\", B = 2n;\nexport function f(n: number) { \"use server\"; const L = true; return [N, B, L, n]; }",
+            true,
+        ),
+        probe(
+            "the realm's conversions (M15)",
+            "export function f(n: number) { \"use server\"; return [String(n), Number(\"2\"), Boolean(n), JSON.stringify({ k: [1] }), n]; }",
+            true,
+        ),
+        probe(
+            "JSON.stringify of undefined (M15)",
+            "export function f(n: number) { \"use server\"; return JSON.stringify(n > 1 ? n : undefined); }",
+            true,
+        ),
+        // Its twin: a binding named `String` (silent: a Promise on both sides).
+        probe(
+            "a local named String (M15 twin)",
+            "export function f(n: number) { \"use server\"; const String = (x: number) => Promise.resolve(x); return String(n); }",
+            false,
+        ),
         // Silent: a Promise on both sides.
         probe(
             "async",
