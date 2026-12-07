@@ -683,6 +683,12 @@ pub struct Host<'h> {
     /// (a file its walk skips: a hidden or ignored directory's), and answer again once it does.
     /// `None`: asked as [`Host::ask_import`].
     pub ask_component: Option<AskImport<'h>>,
+    /// What the host proves of an import's binding being initialized wherever the module's
+    /// code reads it (research F1, [`Host::initialized`]): `(specifier, name)`, the name
+    /// `"default"` for a default import and `"*"` for a namespace import. A project host
+    /// answers over its graph and the module summaries ([`Initialized`]); `None` for a host
+    /// with neither (a compile).
+    pub ask_initialized: Option<AskInitialized<'h>>,
     /// The module is a test runner's, not the project's build's ([`test_module`]): a project
     /// host says so from the file's path; a compile knows its own build.
     pub test_module: bool,
@@ -737,6 +743,14 @@ impl Host<'_> {
     pub fn redirects(&self) -> crate::calls::Redirected {
         self.ask_redirects
             .map_or(crate::calls::Redirected::NONE, |ask| (ask.0)())
+    }
+
+    /// What the host proves of the binding `import { name } from "specifier"` reads (`"default"`
+    /// for a default import, `"*"` for a namespace import) being initialized
+    /// ([`Host::ask_initialized`]); `None` without such a host, or not proven.
+    pub fn initialized(&self, specifier: &str, name: &str) -> Option<Initialized> {
+        self.ask_initialized
+            .and_then(|ask| (ask.0)(specifier, name))
     }
 
     /// The build that runs this module ([`RenderConfig::module_build`]), unknown for a test
@@ -799,6 +813,46 @@ impl PartialEq for AskImport<'_> {
 
 impl Eq for AskImport<'_> {}
 
+/// Why an import's binding is initialized wherever the importing module's code reads it
+/// ([`Host::initialized`]; research F1, the read alone: what is done with the value is a step of
+/// its own). Every step from the import to the binding is an ES module every host compiles as
+/// one (no CommonJS interop: a bundler compiles a read of a CommonJS module's export to a member
+/// read, which may run a getter), loaded from the one file every host loads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Initialized {
+    /// The binding is a function declaration's: initialized when its module is instantiated,
+    /// before any module of the graph runs, so even inside an import cycle. Vite's dev server
+    /// may read an anonymous `export default function` there as `undefined` (a read that
+    /// completes all the same).
+    Hoisted,
+    /// The binding's module finishes running before any code of the importer can run: the
+    /// importer is in no import cycle, over a graph the host proves complete (every module the
+    /// importer reaches is one whose imports it lists, through specifiers every host resolves
+    /// alike), so each module it reaches runs, and completes, before it. Holds only under a
+    /// loader that never hands out a module whose evaluation failed: the importer's checks add
+    /// that premise (Vite attested). Webpack under its defaults reuses such a module, whose
+    /// unset `const` then throws when read.
+    Evaluated,
+}
+
+/// A host's answer for an import's binding ([`Host::ask_initialized`]): `(specifier, name)`.
+#[derive(Clone, Copy)]
+pub struct AskInitialized<'h>(pub &'h dyn Fn(&str, &str) -> Option<Initialized>);
+
+impl std::fmt::Debug for AskInitialized<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AskInitialized")
+    }
+}
+
+impl PartialEq for AskInitialized<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::addr_eq(self.0, other.0)
+    }
+}
+
+impl Eq for AskInitialized<'_> {}
+
 /// A host's coverage answer, asked on a rule's first use ([`Host::ask_programs`], memoized by
 /// the host).
 #[derive(Clone, Copy)]
@@ -830,6 +884,7 @@ impl Default for Host<'_> {
             ask_redirects: None,
             ask_import: None,
             ask_component: None,
+            ask_initialized: None,
             test_module: false,
             compiles: false,
             answers_loaded: false,

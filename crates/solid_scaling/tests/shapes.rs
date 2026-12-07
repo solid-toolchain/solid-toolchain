@@ -99,13 +99,19 @@ fn every_shape_compiles() {
 /// walked a second time) and not the report: one capture under `if (ON)`'s fallthrough per
 /// server function, with the graph and without it. A check that read the project's constant
 /// would drop them all.
+///
+/// The `imports-initialized-*` shapes too: each module asks whether its import is initialized
+/// (research F1), which walks the graph past it, but the answer (`evaluated`) proves nothing
+/// without a loader the workload attests (`RenderConfig::vite_env`), so the walk changes the
+/// work and not the report (none, with the graph and without it). Their gate cases on the
+/// commit before the walk was kept (3e1a61d7) were quadratic, which is the walk's.
 #[test]
 fn graph_shapes_resolve_through_the_graph() {
     let graphs: Vec<_> = shapes::all()
         .into_iter()
         .filter(|shape| shape.construct.slot == shapes::Slot::Graph)
         .collect();
-    assert_eq!(graphs.len(), 5);
+    assert_eq!(graphs.len(), 7);
     for shape in graphs {
         for size in [1, 8, 64] {
             let source = shape.source(size);
@@ -114,6 +120,8 @@ fn graph_shapes_resolve_through_the_graph() {
             let without = solid_scaling::workloads::Workload::Check.run(&entry);
             if shape.construct.name == "server-capture-imported-constant" {
                 assert_eq!((with, without), (size, size), "{} at {size}", shape.name());
+            } else if shape.construct.name.starts_with("imports-initialized-") {
+                assert_eq!((with, without), (0, 0), "{} at {size}", shape.name());
             } else {
                 assert_eq!(with, without + 1, "{} at {size}", shape.name());
             }
