@@ -214,20 +214,38 @@ values anew (the compiler passes it as a function source, evaluated again at the
 key), and any key a spread of a binding gives (`<A {...P} />`: the moved read runs `P.inbox`
 again, after a call may have written it; probe `site-spread-binding`).
 
-Where every key is constant, the pattern is not reported at all (the constancy exception), so
-the parameter fix remains only where some key is a signal's read; in practice it nearly
-disappears (below). That is the cost of the principle, accepted.
+**A key that follows a signal gets no parameter fix either (#247).** The bare read of a signal is
+the same until its setter runs, but after that write the effects the compiler writes for the
+moved read run again, and what they do is more than the attribute or text following the prop
+(`solid_equiv/tests/no_destructure.rs`, `later_reads_the_fix_would_change`, checked at
+runtime):
 
-What the fix may still change, by design: a reactive write before the moved read. A component
-that sets the signal in its setup (`setBox("after")`, then `{inbox}`) renders the new value
-with the fix and the one read before the write without it (`signal-written-in-setup`).
+- a falsy `style` (`""`, `0`): Solid's `style()` removes the attribute, and the next truthy
+  value puts it back last, so the attribute order is no longer the first render's;
+- a `children` attribute on a native element: an empty string removes the text node, the next
+  value inserts a new one (a node held from the first render is gone);
+- a `MutationObserver`, named by a computed key or made by an imported helper, records the
+  writes and runs its callback;
+- a DOM method or built-in patched in this module or another (`Element.prototype.setAttribute`,
+  the `CharacterData.prototype.data` setter, `CSSStyleDeclaration.prototype.setProperty`,
+  `Array.prototype.push` and `Array.isArray`, which Solid's scheduler calls) runs at each update;
+- a sibling attribute's call, a conversion's `valueOf`, `Math.random()` in the same effect run
+  again (the C1 reproductions).
 
-**Kept, checked at runtime** (`solid_equiv`, every same-build mode the same): a value passed
-plain whose getter counts its reads, read twice and compared by identity; a signal holding such
-an object; a function child called twice; one node, passed plain or held by a signal, inserted
-once, twice, through an alias, inside a function, or at two render sites; a primitive signal
-inserted twice at two sites; a literal spread of a signal's read and a constant; a hand-off of
-a plain array or of a signal's object.
+Which of these a module holds is not decidable from the module (another module may patch a
+built-in), and no premise grants it. Where every key is constant the pattern is not reported
+at all (the constancy exception), so the parameter fix is in effect never offered: the report
+stays, and the rewrite is the author's. The way back is a narrow, proven-quiet effect (the
+`rules/no-destructure-c1` branch's whitelist) together with a stated premise for patches made
+in other modules.
+
+**Rendered the same first, checked at runtime** (`solid_equiv`, every same-build mode the
+same), and withheld since #247 all the same: a value passed plain whose getter counts its
+reads, read twice and compared by identity; a signal holding such an object; a function child
+called twice; one node, passed plain or held by a signal, inserted once, twice, through an
+alias, inside a function, or at two render sites; a primitive signal inserted twice at two
+sites; a literal spread of a signal's read and a constant; a hand-off of a plain array or of a
+signal's object.
 
 **Recall lost.** Measured with the delta gate (`crates/solid_diff/scripts/delta-gate.sh`) over
 the corpus, the in-repo fixtures with every rule-test literal, and the matrix, against main
@@ -243,9 +261,10 @@ one a lost `no-destructure` fix):
 
 The parameter fix is gone from the corpus: its components are exported or rendered from
 another module, so no render site is seen, and where one is, every key is constant and the
-pattern is not reported. It remains where a module renders its own component and passes some
-key a signal's read (`crates/solid_fuzz/fixes/no-destructure-call.tsx`). That is the cost of
-the principle, accepted: the report still names every destructuring.
+pattern is not reported. It remained where a module renders its own component and passes some
+key a signal's read (`crates/solid_fuzz/fixes/no-destructure-call.tsx`), until #247 withheld
+that too. That is the cost of the principle, accepted: the report still names every
+destructuring.
 
 ## Fixes withheld where a local is read after the render, or assigned by a `ref` (#224)
 
@@ -253,10 +272,10 @@ A key that follows a signal (`open={closed()}`) is read once by the destructurin
 read in a function written in the component (an event handler, a timer, a callback) holds that
 first value when the function runs later; the moved read (`props.open`) holds what the signal
 holds then. The parameter fix is withheld for such a key
-(`crates/solid_fuzz/fixes/no-destructure-handler-bare.tsx`); a key passed a constant keeps it,
-and so does a value computed at render and read in the handler (`const shown = String(open)`).
+(`crates/solid_fuzz/fixes/no-destructure-handler-bare.tsx`). Since #247 it is withheld for any
+key that follows a signal, wherever its local is read (above).
 
 A local that is a `ref`'s whole value (`ref={r}`) is assigned the element when it is no
 function: the compiler writes `r = el` (on a component, `ref(r$) { … r = r$ }`). After the fix
 that is `props.r = el`, a write to the getter the compiler defines, which drops it. Any such
-`ref` withholds the fix (`-ref-bare-null.tsx`); a `ref` callback (`ref={(el) => …}`) keeps it.
+`ref` withholds the fix (`-ref-bare-null.tsx`).

@@ -2108,6 +2108,9 @@ fn constant_props_through_calls_rows_member_tags_and_spreads() {
         "const ROWS = [{ label: 'a' }, { label: 'b' }];\nfunction Row(item) { const label = item.label; return <li onClick={() => console.log(label)}>{label}</li>; }\nexport default function App() { return <ul>{ROWS.map(Row)}</ul>; }",
         "const icons = { Close: (p) => { const s = p.size; return <svg width={s} />; } };\nexport default function App() { return <div><icons.Close size={16} /></div>; }",
         "const shared = { t: 's' };\nfunction C(props) { const t = props.t; return <u>{t}</u>; }\nexport default function App() { return <><C {...shared} /><C {...{ t: 'lit' }} /></>; }",
+        // An exported object's key: no proven render site renders `icons.Close` (an importer may
+        // replace it), and a PascalCase key is no evidence of a component (#109).
+        "export const icons = { Close: (p) => { const s = p.size; return <svg width={s} />; } };\nexport default function App() { return <div><icons.Close size={16} /></div>; }",
     ] {
         assert_none(RULE, source);
     }
@@ -2118,7 +2121,6 @@ fn constant_props_through_calls_rows_member_tags_and_spreads() {
         "const ROWS = [{ label: 'a' }];\nfunction Row(item) { const label = item.label; return <li>{label}</li>; }\nexport default function App(p) { const r = ROWS[0]; r.label = p.x; return <ul>{ROWS.map(Row)}</ul>; }",
         "const icons = { Close: (p) => { const s = p.size; return <svg width={s} />; } };\nexport default function App(p) { return <div><icons.Close size={p.size} /></div>; }",
         "import { Dynamic } from '@solidjs/web';\nconst icons = { Close: (p) => { const s = p.size; return <svg width={s} />; } };\nexport default function App(p) { return <div><icons.Close size={16} /><Dynamic component={icons.Close} size={p.size} /></div>; }",
-        "export const icons = { Close: (p) => { const s = p.size; return <svg width={s} />; } };\nexport default function App() { return <div><icons.Close size={16} /></div>; }",
         "const shared = { t: 's' };\nfunction C(props) { const t = props.t; return <u>{t}</u>; }\nexport default function App(p) { shared.t = p.t; return <C {...shared} />; }",
         "const shared = { t: 's' };\nfunction C(props) { const t = props.t; return <u>{t}</u>; }\nfunction D(props) { props.t = 1; return <b />; }\nexport default function App() { return <><D {...shared} /><C {...shared} /></>; }",
         "export const shared = { t: 's' };\nfunction C(props) { const t = props.t; return <u>{t}</u>; }\nexport default function App() { return <C {...shared} />; }",

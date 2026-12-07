@@ -14,6 +14,10 @@
 //! - **Rendered** (reported): a lowercase key rendered as `<rows.item />` or given to `<Dynamic
 //!   component>`, with a prop that changes. The sides differ: the destructured value stays
 //!   `"OLD"`.
+//! - **Keyed rows** (silent, #109): a function under an object key, PascalCase included, is a
+//!   component only where a proven render site renders it (a member tag above). Given to
+//!   `<For>` it is a row: `dynamic-tag.bench.tsx`'s accessor items are not stale
+//!   (`for-row-accessors`); a store's are (`rev-for-store-key`, a known miss).
 //! - **Rows and other calls** (reported, as by the name rule): a `<For>`/`mapArray` row and a
 //!   `.map` row in setup code over a store, a call with a store or props value, a call in setup
 //!   code that returns early on a signal, a local `map` that renders its argument: each is stale
@@ -107,7 +111,8 @@ setTimeout(() => setItems([{ label: "NEW" }, { label: "two" }]));
 const forms = { Compiled: (item) => <li>{item.label}</li> };
 export const App = () => <ul><For each={items()}>{forms.Compiled}</For></ul>;
 "#,
-        reported: true,
+        // #109: a PascalCase key is no evidence of a component; nothing renders this one.
+        reported: false,
         stale: false,
         rule: None,
         allowed: &[],
@@ -144,6 +149,49 @@ const [t, setT] = createSignal("OLD");
 setTimeout(() => setT("NEW"));
 const rows = { item: (props) => <li>{props.label}</li> };
 export const App = () => <ul><rows.item label={t()} /></ul>;
+"#,
+        reported: true,
+        stale: true,
+        rule: None,
+        allowed: &[],
+    },
+    // #109, `dynamic-tag.bench.tsx:73`: a row renderer under a PascalCase key, its items
+    // holding accessors. Destructuring takes the accessor, which the row calls where it is
+    // used: the same as reading the member. Silent.
+    Probe {
+        name: "for-row-accessors",
+        destructured: r#"import { For, createSignal } from "solid-js";
+const [label, setLabel] = createSignal("OLD");
+setTimeout(() => setLabel("NEW"));
+const forms = { Dynamic: ({ label }) => <li title={label()}>{label()}</li> };
+export const App = () => <ul><For each={[{ label }]}>{forms.Dynamic}</For></ul>;
+"#,
+        members: r#"import { For, createSignal } from "solid-js";
+const [label, setLabel] = createSignal("OLD");
+setTimeout(() => setLabel("NEW"));
+const forms = { Dynamic: (row) => <li title={row.label()}>{row.label()}</li> };
+export const App = () => <ul><For each={[{ label }]}>{forms.Dynamic}</For></ul>;
+"#,
+        reported: false,
+        stale: false,
+        rule: None,
+        allowed: &[],
+    },
+    // A PascalCase key a member tag renders (the object a `const` nothing else reaches): a
+    // component, reported, stale.
+    Probe {
+        name: "member-tag-pascal",
+        destructured: r#"import { createSignal } from "solid-js";
+const [t, setT] = createSignal("OLD");
+setTimeout(() => setT("NEW"));
+const ui = { Item: ({ label }) => <li>{label}</li> };
+export const App = () => <ul><ui.Item label={t()} /></ul>;
+"#,
+        members: r#"import { createSignal } from "solid-js";
+const [t, setT] = createSignal("OLD");
+setTimeout(() => setT("NEW"));
+const ui = { Item: (props) => <li>{props.label}</li> };
+export const App = () => <ul><ui.Item label={t()} /></ul>;
 "#,
         reported: true,
         stale: true,
@@ -204,7 +252,10 @@ setTimeout(() => setSt((d) => { d.items[0].label = "NEW"; }));
 const forms = { Compiled: (item) => <li>{item.label}</li> };
 export const App = () => <ul><For each={st.items}>{forms.Compiled}</For></ul>;
 "#,
-        reported: true,
+        // #109: silent since a PascalCase key is no evidence, though the row over a store is
+        // stale: a known miss, the price of the bench's false positive (`for-row-accessors`).
+        // Telling them apart needs a fact that the list holds no store proxy.
+        reported: false,
         stale: true,
         rule: None,
         allowed: &[],

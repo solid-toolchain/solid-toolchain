@@ -561,13 +561,22 @@ fn lowercase_object_properties_are_not_components() {
     ] {
         assert_none(RULE, source);
     }
-    // A PascalCase key (`<ui.Card />`), a named function expression with a PascalCase name, a
-    // computed key: still components.
+    // #109: a PascalCase or computed key is no evidence either: a `<For>` row is kept under
+    // one (`dynamic-tag.bench.tsx`). An exported object's member tag proves nothing (an
+    // importer may replace the key).
+    for source in [
+        "export const ui = { Card: (props) => { if (!props.title) return null; return <b>{props.title}</b>; } };\nexport const App = (p) => <ui.Card title={p.title} />;",
+        "export const ui = { [name]: (props) => { if (!props.title) return null; return <b />; } };",
+        "import { For } from 'solid-js';\nconst forms = { Dynamic: (row) => { if (!row.ok) return null; return <b>{row.label}</b>; } };\nexport const App = (p) => <For each={p.rows}>{forms.Dynamic}</For>;",
+    ] {
+        assert_none(RULE, source);
+    }
+    // A PascalCase key a proven render site renders (`<ui.Card />` of a `const` nothing else
+    // reaches), a named function expression with a PascalCase name: still components.
     for source in [
         // (A value not proven constant: `title='x'` at its only tag is a constant, audit 3 FP-4.)
-        "export const ui = { Card: (props) => { if (!props.title) return null; return <b>{props.title}</b>; } };\nexport const App = (p) => <ui.Card title={p.title} />;",
+        "const ui = { Card: (props) => { if (!props.title) return null; return <b>{props.title}</b>; } };\nexport const App = (p) => <ui.Card title={p.title} />;",
         "export const ui = { card: function Card(props) { if (!props.title) return null; return <b />; } };",
-        "export const ui = { [name]: (props) => { if (!props.title) return null; return <b />; } };",
         // Passed to a call, or a key naming a component: code that renders it may get it
         // (TanStack Router's `createFileRoute(…)({ errorComponent })`).
         "export const Route = createFileRoute('/a')({ errorComponent: (props) => { if (props.error.message === 'x') return <Login />; return <b />; } });",

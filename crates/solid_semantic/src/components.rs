@@ -21,7 +21,7 @@
 //! same finder in a walk of its own.
 //!
 //! **Uses can add.** The shape rule guesses from names and positions. A function excluded by a
-//! lowercase name only ([`Shape::Named`]) is a component when the call graph proves a Solid render
+//! lowercase name or an object key only ([`Shape::Named`]) is a component when the call graph proves a Solid render
 //! site renders it ([`crate::calls::FunctionUse::rendered`], [`Shape::decide`]): `const rows = {
 //! item: (props) => <li /> }` rendered as `<rows.item />`, a lowercase binding given to
 //! `<Dynamic component>` or `createComponent`. Uses never remove a candidate: being only called
@@ -47,13 +47,17 @@ use crate::jsx::JsxFacts;
 /// declaration, an expression or an arrow) that holds JSX of its own (not only in nested
 /// functions), and that is not
 ///
-/// - named with a lowercase initial (its declaration's or its declarator's name: `renderRow`,
-///   or the key of the object literal property it is the value of: `{ control: () => <b /> }`;
-///   a named function expression's own PascalCase name keeps it a candidate). Such a property
-///   stays a candidate where it may be handed to code that renders it: its key names a
-///   component (`component`, `errorComponent`: it contains `component`, in any case), or its
-///   object literal is passed directly to a call (`createFileRoute(…)({ errorComponent: … })`,
-///   which a router renders as a component),
+/// - named with a lowercase initial (its declaration's or its declarator's name: `renderRow`;
+///   a named function expression's own PascalCase name keeps it a candidate),
+/// - the value of an object literal's property, whatever its key: lowercase (`{ control: () =>
+///   <b /> }`), PascalCase (`{ Dynamic: ({ label }) => <b /> }`, a `<For>` row in
+///   `dynamic-tag.bench.tsx`: a capital is no evidence, #109) or computed; a named function
+///   expression's own PascalCase name keeps it a candidate. Such a property stays a candidate
+///   where it may be handed to code that renders it: its key names a component (`component`,
+///   `errorComponent`: it contains `component`, in any case), or its object literal is passed
+///   directly to a call (`createFileRoute(…)({ errorComponent: … })`, which a router renders as
+///   a component). Elsewhere it is a component only where a proven Solid render site renders
+///   it (`<icons.Close />`, `<Dynamic component={icons.Close}>`: [`Shape::Named`]),
 /// - a render prop (directly in a JSX expression container: `{item => <li />}`),
 /// - a callback (an argument of a call whose callee is not a PascalCase identifier:
 ///   `items.map(item => <li />)`, `createMemo(() => <div />)`; `HOC(() => <div />)` stays a
@@ -181,8 +185,9 @@ pub struct Finder {
 enum Parent {
     /// A declarator binding a name with a lowercase initial.
     LowercaseName,
-    /// An object literal's property whose key (written, not computed) has a lowercase initial.
-    LowercaseKey,
+    /// An object literal's property, whatever its key (lowercase, PascalCase or computed), unless
+    /// the key names a component or the literal is passed directly to a call (#109).
+    Key,
     JsxContainer,
     /// A class member or an object method, getter or setter.
     Member,
@@ -204,8 +209,9 @@ struct Frame {
 pub enum Shape {
     /// A candidate: a component.
     Candidate,
-    /// Excluded by a lowercase name only (its declarator's or its own, or `key`: its object
-    /// literal key's): a component only when its uses show a proven render. A lowercase binding's
+    /// Excluded by a lowercase name only (its declarator's or its own), or (`key`) by being an
+    /// object literal property's value, whatever the key: a component only when its uses show a
+    /// proven render. A lowercase binding's
     /// own tag is an element (`<row />`), so only `<Dynamic component>` and `createComponent`
     /// can render it ([`renderers`]); a key's member tag can (`<rows.item />`).
     Named { key: bool },
@@ -329,8 +335,11 @@ impl Finder {
                     _ => None,
                 };
                 let passed = self.passed.remove(&property.node_id());
-                if !passed && name.is_some_and(|name| lowercase(name) && !names_component(name)) {
-                    self.context(&property.value, Parent::LowercaseKey);
+                // A PascalCase key is no evidence (#109): `{ Dynamic: ({ label }) => … }` handed
+                // to `<For>` is a row. Only a key naming a component (`errorComponent`) or a
+                // literal passed directly to a call (a router's options) keeps the candidate.
+                if !passed && !name.is_some_and(names_component) {
+                    self.context(&property.value, Parent::Key);
                 }
             }
             AstKind::CallExpression(call) => {
@@ -427,14 +436,14 @@ impl Finder {
             // An argument of a PascalCase call (a HOC); never the callee (an IIFE runs where it
             // is written, in whatever evaluates it).
             Some(Parent::Argument { pascal: false }) => Shape::Excluded,
-            Some(Parent::LowercaseKey) if !own_name.is_some_and(|name| !lowercase(name)) => {
+            Some(Parent::Key) if !own_name.is_some_and(|name| !lowercase(name)) => {
                 Shape::Named { key: true }
             }
             Some(Parent::LowercaseName) if !own_name.is_some_and(|name| !lowercase(name)) => {
                 Shape::Named { key: false }
             }
             _ if own_name.is_some_and(lowercase) => Shape::Named {
-                key: matches!(context, Some(Parent::LowercaseKey)),
+                key: matches!(context, Some(Parent::Key)),
             },
             _ => Shape::Candidate,
         };

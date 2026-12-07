@@ -18,6 +18,17 @@ fn signal_site(tag: &str) -> String {
     )
 }
 
+/// #247: a key that follows a signal gets no parameter fix: after a write, the effects the
+/// compiler writes for the moved read run again, and what they do is more than the attribute or
+/// text following the prop (`solid_equiv/tests/no_destructure.rs`,
+/// `later_reads_the_fix_would_change`). Every parameter pattern the rule reports has such a key
+/// (one whose every key is constant is not reported), so the report stays with no fix.
+fn withheld(source: &str) {
+    let diagnostics = check(RULE, source);
+    assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
+    assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+}
+
 #[test]
 fn parameter() {
     let component = "function Greeting({ name }) { return <h1>Hello {name}</h1>; }";
@@ -27,10 +38,8 @@ fn parameter() {
     let site = signal_site("<Greeting name={s()} />");
     let source = format!("{component}{site}");
     assert_eq!(spans(&source, &check(RULE, &source)), ["{ name }"]);
-    assert_eq!(
-        fixed(RULE, &source),
-        format!("function Greeting(props) {{ return <h1>Hello {{props.name}}</h1>; }}{site}")
-    );
+    // A render site passing a signal's read: still no fix (#247).
+    withheld(&source);
 }
 
 #[test]
@@ -41,14 +50,8 @@ fn arrow_with_types_renamed_and_quoted_keys() {
   <section aria-label={{label}}><h2>{{heading}}</h2></section>
 );{site}"#
     );
-    assert_eq!(
-        fixed(RULE, &source),
-        format!(
-            r#"const Card = (props: Props) => (
-  <section aria-label={{props["aria-label"]}}><h2>{{props.title}}</h2></section>
-);{site}"#
-        )
-    );
+    // Written faithfully it would be `props["aria-label"]` and `props.title`; withheld (#247).
+    withheld(&source);
 }
 
 #[test]
@@ -58,12 +61,8 @@ fn shorthand_and_nested_functions() {
     let source = format!(
         "function Item({{ id, label }}) {{\n  const select = () => send({{ id }});\n  return <li onClick={{select}}>{{label}}</li>;\n}}{site}"
     );
-    assert_eq!(
-        fixed(RULE, &source),
-        format!(
-            "function Item(props) {{\n  const select = () => send({{ id: props.id }});\n  return <li onClick={{select}}>{{props.label}}</li>;\n}}{site}"
-        )
-    );
+    // Written faithfully it would be `{ id: props.id }` and `props.label`; withheld (#247).
+    withheld(&source);
 }
 
 #[test]
@@ -226,26 +225,25 @@ fn a_called_local_stays_unbound() {
     let spinner = signal_site("<Spinner show={show} label={s()} />");
     let format = signal_site("<A format={format} value={s()} />");
     let tag = signal_site("<A tag={s()} />");
-    for (source, after) in [
-        (
-            format!("function Spinner({{ show, label }}) {{ return <i>{{show()}}{{label}}</i>; }}{spinner}"),
-            format!("function Spinner(props) {{ return <i>{{(0, props.show)()}}{{props.label}}</i>; }}{spinner}"),
+    // The parameter form: withheld (#247), whatever the calls.
+    for source in [
+        format!(
+            "function Spinner({{ show, label }}) {{ return <i>{{show()}}{{label}}</i>; }}{spinner}"
         ),
-        (
-            format!("function A({{ format, value }}) {{ return <i title={{(format)(value)}}>{{format?.(value)}}</i>; }}{format}"),
-            format!("function A(props) {{ return <i title={{((0, props.format))(props.value)}}>{{(0, props.format)?.(props.value)}}</i>; }}{format}"),
+        format!(
+            "function A({{ format, value }}) {{ return <i title={{(format)(value)}}>{{format?.(value)}}</i>; }}{format}"
         ),
-        (
-            format!("function A({{ tag }}) {{ return <i>{{tag`x`}}</i>; }}{tag}"),
-            format!("function A(props) {{ return <i>{{(0, props.tag)`x`}}</i>; }}{tag}"),
-        ),
-        (
-            "function Mailbox(props) {\n  const { address } = props.inbox;\n  return <i>{address()}</i>;\n}\nexport const App = () => <Mailbox inbox={{ address: address }} />;".to_owned(),
-            "function Mailbox(props) {\n  return <i>{(0, props.inbox.address)()}</i>;\n}\nexport const App = () => <Mailbox inbox={{ address: address }} />;".to_owned(),
-        ),
+        format!("function A({{ tag }}) {{ return <i>{{tag`x`}}</i>; }}{tag}"),
     ] {
-        assert_eq!(fixed(RULE, &source), after, "{source}");
+        withheld(&source);
     }
+    // The member form keeps its fix, the callee unbound.
+    let source = "function Mailbox(props) {\n  const { address } = props.inbox;\n  return <i>{address()}</i>;\n}\nexport const App = () => <Mailbox inbox={{ address: address }} />;";
+    assert_eq!(
+        fixed(RULE, source),
+        "function Mailbox(props) {\n  return <i>{(0, props.inbox.address)()}</i>;\n}\nexport const App = () => <Mailbox inbox={{ address: address }} />;",
+        "{source}"
+    );
     for source in [
         "function A({ onPick }) { return <button onClick={() => onPick()} />; }",
         "function A({ items, format }) { return <ul>{items.map((item) => <li>{format(item)}</li>)}</ul>; }",
@@ -378,22 +376,15 @@ fn the_props_object_derived_by_solid() {
 
 #[test]
 fn a_parameter_named_props_and_a_string_key() {
+    // Withheld (#247): `props.props`, `props.a` once.
     let site = signal_site("<P props={s()} />");
-    assert_eq!(
-        fixed(
-            RULE,
-            &format!("const P = ({{ props }}) => <div>{{props}}</div>;{site}")
-        ),
-        format!("const P = (props) => <div>{{props.props}}</div>;{site}")
-    );
+    withheld(&format!(
+        "const P = ({{ props }}) => <div>{{props}}</div>;{site}"
+    ));
     let site = signal_site("<Component a={s()} />");
-    assert_eq!(
-        fixed(
-            RULE,
-            &format!("const Component = ({{ ['a']: a }}) => <div a={{a}} />;{site}")
-        ),
-        format!("const Component = (props) => <div a={{props.a}} />;{site}")
-    );
+    withheld(&format!(
+        "const Component = ({{ ['a']: a }}) => <div a={{a}} />;{site}"
+    ));
     // A `let` binding may be written: its render sites are not proven. Reported, no fix.
     let source = format!("let Component = ({{ ['a']: a }}) => <div a={{a}} />;{site}");
     assert!(check(RULE, &source)[0].suggestions.is_empty());
@@ -425,6 +416,10 @@ fn called_directly_with_reactive_props_still_reports() {
 #[test]
 fn parameters_called_with_primitives_only() {
     for source in [
+        // #109: a `<For>` row under a PascalCase key is no component (a key is no evidence);
+        // `dynamic-tag.bench.tsx:73`. Over a store it would be stale: a known miss
+        // (`solid_equiv/tests/function_use.rs`, `rev-for-store-key`).
+        "import { For } from 'solid-js';\nconst forms = { Compiled: ({ label }) => <li>{label}</li> };\nexport function List(props) { return <ul><For each={props.items}>{forms.Compiled}</For></ul>; }",
         // A direct call, never a tag (reported with a fix before).
         "function Card({ title }) { return <h1>{title}</h1>; }\nexport const node = Card({ title: 'static' });",
         "function Card({ title, n }) { return <h1>{title}{n}</h1>; }\nexport const a = Card({ title: 'a', n: 1 });\nexport const b = Card({ title: `b`, n: null });",
@@ -444,7 +439,6 @@ fn parameters_called_with_primitives_only() {
         // Rows (opus-pr116 B1): `.map` in JSX or in setup code, `<For>`, `mapArray`.
         "import { createSignal } from 'solid-js';\nfunction Row({ label }) { return <li>{label}</li>; }\nexport function List() { const [items] = createSignal([{ label: 'a' }]); return <ul>{items().map(Row)}</ul>; }",
         "function Row({ label }) { return <li>{label}</li>; }\nexport function App(props) { const rows = props.items.map(Row); return <ul>{rows}</ul>; }",
-        "import { For } from 'solid-js';\nconst forms = { Compiled: ({ label }) => <li>{label}</li> };\nexport function List(props) { return <ul><For each={props.items}>{forms.Compiled}</For></ul>; }",
         "import { mapArray } from 'solid-js';\nconst Row = ({ label }) => <li>{label}</li>;\nexport function List(props) { const rows = mapArray(() => props.items, Row); return <ul>{rows()}</ul>; }",
         // Exported; called with a primitive and also passed on.
         "export function Row({ label }) { return <li>{label}</li>; }\nexport const r = Row({ label: 'a' });",
@@ -570,24 +564,22 @@ fn a_narrowing_the_fix_keeps_leaves_it() {
     // A use in a handler keeps the fix only where the key does not follow a signal (#224):
     // `first` constant, `n` the signal's read rendered.
     let j = signal_site("<J first=\"x\" n={s()} />");
-    for (source, fixed_source) in [
-        // Narrowed in place, or in the handler that uses it.
-        (
-            format!("function I({{ first }}: {{ first: string | number }}) {{\n  return <b>{{typeof first === \"string\" ? first.toUpperCase() : first}}</b>;\n}}{i}"),
-            format!("function I(props: {{ first: string | number }}) {{\n  return <b>{{typeof props.first === \"string\" ? props.first.toUpperCase() : props.first}}</b>;\n}}{i}"),
+    // Narrowed in place, or in the handler that uses it: the narrowing would keep the
+    // parameter fix, a key following a signal withholds it (#247).
+    withheld(&format!(
+        "function I({{ first }}: {{ first: string | number }}) {{\n  return <b>{{typeof first === \"string\" ? first.toUpperCase() : first}}</b>;\n}}{i}"
+    ));
+    withheld(&format!(
+        "function J({{ first, n }}: {{ first: string | number; n: string }}) {{\n  return <b onClick={{() => {{ if (typeof first === \"string\") console.log(first.toUpperCase()); }}}}>{{first}}{{n}}</b>;\n}}{j}"
+    ));
+    // A test of another prop, the props' type proven not a union: the member fix kept.
+    assert_eq!(
+        fixed(
+            RULE,
+            "function D(props: { busy: boolean; inbox: { a: string } }) {\n  if (props.busy) return null;\n  const { a } = props.inbox;\n  return <b onClick={() => console.log(a)}>{a}</b>;\n}\nexport const App = () => <D busy={false} inbox={{ a: \"x\" }} />;"
         ),
-        (
-            format!("function J({{ first, n }}: {{ first: string | number; n: string }}) {{\n  return <b onClick={{() => {{ if (typeof first === \"string\") console.log(first.toUpperCase()); }}}}>{{first}}{{n}}</b>;\n}}{j}"),
-            format!("function J(props: {{ first: string | number; n: string }}) {{\n  return <b onClick={{() => {{ if (typeof props.first === \"string\") console.log(props.first.toUpperCase()); }}}}>{{props.first}}{{props.n}}</b>;\n}}{j}"),
-        ),
-        // A test of another prop, the props' type proven not a union.
-        (
-            "function D(props: { busy: boolean; inbox: { a: string } }) {\n  if (props.busy) return null;\n  const { a } = props.inbox;\n  return <b onClick={() => console.log(a)}>{a}</b>;\n}\nexport const App = () => <D busy={false} inbox={{ a: \"x\" }} />;".to_owned(),
-            "function D(props: { busy: boolean; inbox: { a: string } }) {\n  if (props.busy) return null;\n  return <b onClick={() => console.log(props.inbox.a)}>{props.inbox.a}</b>;\n}\nexport const App = () => <D busy={false} inbox={{ a: \"x\" }} />;".to_owned(),
-        ),
-    ] {
-        assert_eq!(fixed(RULE, &source), fixed_source);
-    }
+        "function D(props: { busy: boolean; inbox: { a: string } }) {\n  if (props.busy) return null;\n  return <b onClick={() => console.log(props.inbox.a)}>{props.inbox.a}</b>;\n}\nexport const App = () => <D busy={false} inbox={{ a: \"x\" }} />;"
+    );
     // A file TypeScript does not check: nothing to keep. (Rendered with a signal's read: the
     // fix is offered where nothing narrows.)
     // `first`, used in a handler, constant (#224); `n` the signal's read rendered.
@@ -605,10 +597,8 @@ fn a_narrowing_the_fix_keeps_leaves_it() {
     );
     assert!(narrowed.contains("{first}{n}</b>"), "{narrowed}");
     assert!(check(RULE, &narrowed)[0].suggestions.is_empty());
-    let source = format!("// @ts-nocheck\n{narrowed}");
-    let diagnostics = check(RULE, &source);
-    assert_eq!(diagnostics.len(), 1);
-    assert_eq!(diagnostics[0].suggestions.len(), 1, "{source}");
+    // Unchecked, nothing narrows; the parameter fix is withheld all the same (#247).
+    withheld(&format!("// @ts-nocheck\n{narrowed}"));
     // A pragma TypeScript versions read apart (6 checks the file, 7 does not; 6 does not, 7
     // does): as in a checked file.
     for pragma in [
@@ -695,13 +685,13 @@ fn the_narrowing_costs_linear_work() {
         comma,
         measure,
     );
-    // Each gets its fix or not as the narrowing says: `first` is narrowed by the nested test
-    // (no use in a function), through the aliases (withheld), and not at all in `handlers`.
+    // The narrowing is asked before the keys' constancy, so the work above is still done;
+    // each fix is withheld all the same (#247: `first` or `label` follows a signal).
     for (source, fixes) in [
-        (nested(3), 1),
+        (nested(3), 0),
         (aliases(3), 0),
-        (handlers(3), 1),
-        (comma(3), 1),
+        (handlers(3), 0),
+        (comma(3), 0),
     ] {
         let diagnostics = check(RULE, &source);
         assert_eq!(diagnostics.len(), 1, "{source}");
@@ -757,20 +747,19 @@ fn a_write_the_reads_could_see_withholds_the_fix() {
         assert_eq!(diagnostics.len(), 1, "{source}");
         assert!(diagnostics[0].suggestions.is_empty(), "{source}");
     }
-    // Controls: writes to plain locals only, and a declaration in a loop head, keep the fix.
-    for source in [
-        "function View(props: { inbox: { value: string } }) {\n  const { value } = props.inbox;\n  let n = 0;\n  n += 1;\n  for (const x of [1]) n = x;\n  return <b>{value}{n}</b>;\n}\nexport const App = () => <View inbox={{ value: \"v\" }} />;".to_owned(),
-        format!(
-            "function View({{ value }}: {{ value: string }}) {{\n  let count = 0;\n  count++;\n  return <b>{{value}}{{count}}</b>;\n}}{}",
-            signal_site("<View value={s()} />")
-        ),
-    ] {
-        for header in ["", "// @ts-nocheck\n"] {
-            let source = format!("{header}{source}");
-            let diagnostics = check(RULE, &source);
-            assert_eq!(diagnostics.len(), 1, "{source}");
-            assert_eq!(diagnostics[0].suggestions.len(), 1, "{source}");
-        }
+    // Controls: writes to plain locals only, and a declaration in a loop head, keep the
+    // member fix (the parameter form's is withheld: #247).
+    let control = "function View(props: { inbox: { value: string } }) {\n  const { value } = props.inbox;\n  let n = 0;\n  n += 1;\n  for (const x of [1]) n = x;\n  return <b>{value}{n}</b>;\n}\nexport const App = () => <View inbox={{ value: \"v\" }} />;";
+    let parameter = format!(
+        "function View({{ value }}: {{ value: string }}) {{\n  let count = 0;\n  count++;\n  return <b>{{value}}{{count}}</b>;\n}}{}",
+        signal_site("<View value={s()} />")
+    );
+    for header in ["", "// @ts-nocheck\n"] {
+        let source = format!("{header}{control}");
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert_eq!(diagnostics[0].suggestions.len(), 1, "{source}");
+        withheld(&format!("{header}{parameter}"));
     }
 }
 
@@ -994,10 +983,10 @@ fn a_value_handed_on_above_a_local_withholds_the_fix() {
     );
     assert_eq!(fixes(&deep), [0]);
     // The parameter form (#192, #195): each moved read runs the parent's expression again, so
-    // the fix is offered only where every key is the same value, the same object, at every read
-    // until a reactive write: every render site this module's tag, passing a value read once, a
-    // constant that builds no object, or a signal's read. Whatever the component does with the
-    // locals, read only or handed on.
+    // the fix needs every key the same value, the same object, at every read: every render site
+    // this module's tag, passing a value read once or a constant that builds no object. A
+    // signal's read (`label={s()}`, which makes the pattern reported) withholds it too (#247).
+    // Whatever the component does with the locals, read only or handed on.
     let components = [
         "function A({ inbox, label }) { return <p>{inbox.value}{label}</p>; }",
         "function A({ inbox, label }) { mutate(inbox); return <p>{inbox.value}{label}</p>; }",
@@ -1011,10 +1000,10 @@ fn a_value_handed_on_above_a_local_withholds_the_fix() {
         for (tag, expected) in [
             // No render site seen: the parent may pass anything.
             ("", 0),
-            // Read once, a literal read once, a signal's read.
-            ("<A inbox={INBOX} label={s()} />", 1),
-            ("<A inbox={{ value: v }} label={s()} />", 1),
-            ("<A inbox={s()} label={s()} />", 1),
+            // Read once, a literal read once, a signal's read: `label` follows a signal (#247).
+            ("<A inbox={INBOX} label={s()} />", 0),
+            ("<A inbox={{ value: v }} label={s()} />", 0),
+            ("<A inbox={s()} label={s()} />", 0),
             // Computed at each read: a new object, a call of unknown effect.
             ("<A inbox={list().filter(Boolean)} label={s()} />", 0),
             ("<A inbox={{ value: v() }} label={s()} />", 0),
@@ -1404,14 +1393,16 @@ fn a_parameter_fix_needs_every_key_stable() {
             .map(|diagnostic| diagnostic.suggestions.len())
             .collect()
     };
+    // A bare read of a signal holding a value is stable, yet follows the signal: withheld too
+    // (#247).
     let signal = "const [box, setBox] = createSignal({ value: 1 });\nexport { setBox };";
-    assert_eq!(fixes(signal, "box()"), [1]);
+    assert_eq!(fixes(signal, "box()"), [0]);
     assert_eq!(
         fixes(
             "const [box, setBox] = createSignal();\nexport { setBox };",
             "box()"
         ),
-        [1]
+        [0]
     );
     for (declarations, value) in [
         (signal, "box() ?? {}"),
@@ -1441,9 +1432,9 @@ fn a_parameter_fix_needs_every_key_stable() {
 /// `alias-jsx-twice`, `signal-jsx-two-sites`): the same object at every read, so the fix renders
 /// the same in the client, SSR and hydration. Only hydrating one build's HTML with another
 /// build's client tells them apart, as for any change to a template, which no fix is held to
-/// (`solid_fuzz::fixes`): kept.
+/// (`solid_fuzz::fixes`). Withheld all the same: the key follows a signal (#247).
 #[test]
-fn a_node_inserted_twice_keeps_the_parameter_fix() {
+fn a_node_inserted_twice_withholds_the_parameter_fix() {
     let fixes = |body: &str, tag: &str| -> Vec<usize> {
         let source = format!(
             "import {{ createSignal }} from 'solid-js';
@@ -1463,7 +1454,7 @@ export const App = () => {tag};"
         "return <div>{[icon, icon]}</div>;",
         "const again = icon; return <><div>{icon}</div><div>{again}</div></>;",
     ] {
-        assert_eq!(fixes(body, once), [1], "{body}");
+        assert_eq!(fixes(body, once), [0], "{body}");
     }
     // Read inside a function written in place: it may run after a write of the signal, where
     // the local and the moved read part (#224). Withheld, though this one runs at once.
@@ -1479,7 +1470,7 @@ export const App = () => {tag};"
             "return <div>{icon}</div>;",
             "<><A icon={s()} /><A icon={s()} /></>"
         ),
-        [1]
+        [0]
     );
 }
 
@@ -1510,17 +1501,19 @@ fn a_site_spread_computed_anew_withholds_the_parameter_fix() {
             .map(|diagnostic| diagnostic.suggestions.len())
             .collect()
     };
-    assert_eq!(fixes("<A {...{ inbox: s(), n: 1 }} />"), [1]);
+    // `inbox` follows a signal: withheld in every form (#247).
+    assert_eq!(fixes("<A {...{ inbox: s(), n: 1 }} />"), [0]);
     assert_eq!(fixes("<A {...{ inbox: s(), n: tick() }} />"), [0]);
     assert_eq!(fixes("<A {...{ inbox: s(), n: [1] }} />"), [0]);
-    assert_eq!(fixes("<A {...{ inbox: s() }} n={tick()} />"), [1]);
+    assert_eq!(fixes("<A {...{ inbox: s() }} n={tick()} />"), [0]);
 }
 
 /// #224: a local read in a function written in the component (a handler, a callback) holds
 /// what the component read, and the moved read what the signal holds when the function runs;
 /// a `ref` given the local is assigned the element (`ref={r}` compiles to `r = el`), which
 /// `props.r = el` drops. Both withhold the fix (`solid_fuzz/fixes/no-destructure-handler-bare.tsx`,
-/// `-ref-bare-null.tsx`); a key passed a constant, a use at render and a `ref` callback keep it.
+/// `-ref-bare-null.tsx`). A use at render, a key passed a constant beside it, a `ref` callback
+/// would keep it; the key following a signal withholds it there too (#247).
 #[test]
 fn a_handler_read_of_a_signal_key_or_a_ref_withholds_the_fix() {
     let fixes = |body: &str, site: &str| -> Vec<usize> {
@@ -1545,7 +1538,7 @@ fn a_handler_read_of_a_signal_key_or_a_ref_withholds_the_fix() {
         "function Panel({ open }) { const shown = String(open); return <i onClick={() => console.log(shown)}>{open}</i>; }",
         "function Panel({ open }) { return <i ref={(el) => el.focus()}>{open}</i>; }",
     ] {
-        assert_eq!(fixes(body, signal), [1], "{body}");
+        assert_eq!(fixes(body, signal), [0], "{body}");
     }
     // A key passed a constant beside one following a signal: its local may be read anywhere.
     assert_eq!(
@@ -1553,7 +1546,7 @@ fn a_handler_read_of_a_signal_key_or_a_ref_withholds_the_fix() {
             "function Panel({ open, label }) { return <i onClick={() => console.log(label)}>{open}</i>; }",
             "<Panel open={closed()} label=\"x\" />"
         ),
-        [1]
+        [0]
     );
     // A `ref`'s whole value, any key, any wrapping the compiler looks through.
     let element = "<Panel r={closed() ? null : null} open={closed()} />";
@@ -1564,6 +1557,52 @@ fn a_handler_read_of_a_signal_key_or_a_ref_withholds_the_fix() {
     ] {
         assert_eq!(fixes(body, element), [0], "{body}");
     }
+}
+
+/// #247: the shapes the C1 review found the parameter fix unsafe on, each a component rendered
+/// once with a signal's read (`open={o()}`, written by a button): main offered the fix on every
+/// one. After the write the moved read's effect runs again: a falsy `style` removes the attribute
+/// and puts it back last; a `children` attribute on a native element inserts and removes a text
+/// node; a `MutationObserver` named by a computed key, or made by an imported helper, records
+/// the writes; a DOM method or built-in patched here or in another module runs at each update.
+/// The report stays; no fix (`solid_equiv/tests/no_destructure.rs`,
+/// `later_reads_the_fix_would_change`). The member fix reads below a literal the tag passes
+/// plain or constant, which no write changes: kept.
+#[test]
+fn later_reads_the_fix_would_change_withhold_it() {
+    let app = "\nexport const App = () => { const [o, setO] = createSignal(false); return <main><button onClick={() => setO(!o())}>x</button><Child open={o()} /></main>; };";
+    for child in [
+        // Falsy `style` (`""`, `0`).
+        "const Child = ({ open }) => <i style={open ? \"color: red\" : \"\"}>x</i>;",
+        "const Child = ({ open }) => <i style={open ? \"color: red\" : 0}>x</i>;",
+        // A `children` attribute on a native element.
+        "const Child = ({ open }) => <i children={open ? \"\" : \"b\"} />;",
+        // A `MutationObserver` by a computed name, an imported helper.
+        "const Child = ({ open }) => <i title={open ? \"a\" : \"b\"}>x</i>;\nglobalThis[\"Mutation\" + \"Observer\"];",
+        "import { watch } from \"./observe\";\nconst Child = ({ open }) => <i title={open ? \"a\" : \"b\"} ref={watch}>x</i>;",
+        // Patched built-ins and DOM methods.
+        "Array.prototype.push = function (...a) { console.log(\"push\"); return a.length; };\nconst Child = ({ open }) => <i title={open ? \"a\" : \"b\"}>x</i>;",
+        "const set = Element.prototype.setAttribute;\nElement.prototype.setAttribute = function (n, v) { console.log(n); return set.call(this, n, v); };\nconst Child = ({ open }) => <i title={open ? \"a\" : \"b\"}>x</i>;",
+        // The control: nothing here observes the update, and still no fix (another module may
+        // patch `setAttribute`).
+        "const Child = ({ open }) => <i title={open ? \"a\" : \"b\"}>x</i>;",
+    ] {
+        withheld(&format!(
+            "import {{ createSignal }} from \"solid-js\";\n{child}{app}"
+        ));
+    }
+}
+
+#[test]
+fn a_keyed_for_row_is_no_component() {
+    // #109, `dynamic-tag.bench.tsx:73`: a row renderer under a PascalCase key, handed to
+    // `<For>` through a computed read. Its item holds accessors (`label()`): destructuring
+    // reads what the member would.
+    let bench = "import { For, createSignal } from \"solid-js\";\nimport { Dynamic } from \"@solidjs/web\";\nconst forms = {\n  compiled: ({ label }) => <div title={label()}>{label()}</div>,\n  Dynamic: ({ label }) => <Dynamic component=\"div\" title={label()}>{label()}</Dynamic>\n};\nfor (const name of Object.keys(forms)) {\n  const renderRow = forms[name];\n  const [rows] = createSignal([]);\n  <For each={rows()}>{renderRow}</For>;\n}";
+    assert_none(RULE, bench);
+    // Rendered as a component by a proven render site: reported.
+    let tag = "const ui = { Card: ({ title }) => <b>{title}</b> };\nexport const App = (p) => <ui.Card title={p.title} />;";
+    assert_eq!(spans(tag, &check(RULE, tag)), ["{ title }"]);
 }
 
 /// #262, ruling M: reported unless the facts prove the destructuring never runs in either build
