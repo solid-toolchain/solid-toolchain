@@ -13,7 +13,14 @@ fn run(rule: &'static SelfClosingComp, source: &str) -> Vec<Diagnostic> {
     let allocator = Allocator::default();
     let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx())
         .unwrap_or_else(|error| panic!("{}: {source}", error.message));
-    let options = AnalysisOptions::default();
+    let render = support::attesting(Default::default(), &AnalysisOptions::default());
+    let options = AnalysisOptions {
+        host: solid_semantic::host::Host {
+            render: &render,
+            ..Default::default()
+        },
+        ..AnalysisOptions::default()
+    };
     let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
     let check: &'static dyn Check = rule;
     solid_check::run(

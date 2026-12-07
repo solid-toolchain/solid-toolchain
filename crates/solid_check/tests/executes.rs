@@ -111,7 +111,14 @@ fn answers(body: &str) -> Vec<String> {
     let source = format!("{IMPORTS}{body}");
     let allocator = Allocator::default();
     let module = solid_syntax::parse_source(&allocator, &source, SourceType::tsx()).unwrap();
-    let options = AnalysisOptions::default();
+    let render = support::attesting(Default::default(), &AnalysisOptions::default());
+    let options = AnalysisOptions {
+        host: solid_semantic::host::Host {
+            render: &render,
+            ..Default::default()
+        },
+        ..AnalysisOptions::default()
+    };
     let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
     solid_check::run(
         &module,

@@ -559,6 +559,12 @@ fn checks_tsrx_files() {
             "import { createSignal } from 'solid-js';\nconst [name, setName] = createSignal('x');\nexport { setName };\nfunction View({ title }) @{\n  @if (title) {\n    <h1>{title}</h1>\n  }\n}\nexport function Page() @{\n  <View title={name()} />\n}\n",
         ),
         ("src/Broken.tsrx", "export function B() @{\n  @if (x) {\n"),
+        // The lowering writes `@if` as an unbound `<Show>`, Solid's only under the build's
+        // `builtIns`, which a project host must be told (W4).
+        (
+            "solid-check.json",
+            "{ \"builtIns\": [\"For\", \"Show\", \"Switch\", \"Match\", \"Loading\", \"Reveal\", \"Portal\", \"Repeat\", \"Dynamic\", \"Errored\"] }",
+        ),
     ];
     for (path, text) in files {
         let path = dir.join(path);
@@ -3308,6 +3314,151 @@ fn watch_rechecks_nothing_a_reload_leaves_as_it_was() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// W4 (#202) end to end: `effectWrapper`, `staticMarker` and `builtIns` count only where
+/// attested (research 2.10), never as the compiler's defaults standing in for a build the host
+/// cannot read. `src/Class.jsx` re-runs its class under the default effect wrapper;
+/// `src/Marked.jsx` writes it once under `staticMarker: "@once"`; `src/Unbound.jsx` writes an
+/// unbound `<Show>`, the built-in only under the default `builtIns`.
+#[test]
+fn render_defaults_count_only_when_attested() {
+    const MARKED: &str = "// @ts-nocheck
+import { createSignal } from 'solid-js';
+const [kind, setKind] = createSignal('a');
+export function F() { return <div class={/*@once*/ `base ${kind() === 'a' ? 'x' : kind() === 'b' ? 'y' : 'z'}`} onClick={() => setKind('b')} />; }
+";
+    const UNBOUND: &str = "// @ts-nocheck
+import { createSignal } from 'solid-js';
+const [kind, setKind] = createSignal('a');
+export function F() { return <div class={`base ${kind() === 'a' ? 'x' : kind() === 'b' ? 'y' : 'z'}`} onClick={() => setKind('b')} />; }
+export function G() { return <Show when={kind() === 'b'}><i /></Show>; }
+";
+    let rows = |dir: &Path| {
+        let (_, out, err) = run(dir, &["--no-types", "--no-cache"]);
+        assert!(!err.contains("error"), "{err}");
+        attested_reports(&out)
+            .into_iter()
+            .filter(|(_, _, rule)| rule == "solid/prefer-structured-class")
+            .map(|(file, ..)| file)
+            .collect::<Vec<_>>()
+    };
+    let files = [("src/Marked.jsx", MARKED), ("src/Unbound.jsx", UNBOUND)];
+    fn with<'a>(files: &[(&'a str, &'a str)], json: Option<&'a str>) -> Vec<(&'a str, &'a str)> {
+        let mut extra = files.to_vec();
+        if let Some(json) = json {
+            extra.push(("solid-check.json", json));
+        }
+        extra
+    }
+    // Everything the rule needs said in `solid-check.json` (the DOM's output, no server render:
+    // the client build), the three options left out: unknown, so the effect wrapper's report
+    // is silent everywhere (it was reported under the compiler's default `true`).
+    const CLIENT: &str = r#""generate": "dom", "serverRender": false, "hydratable": false"#;
+    let config = format!(r#"{{ "render": {{ {CLIENT} }} }}"#);
+    let dir = attested_project("w4-none", None, &with(&files, Some(&config)));
+    assert_eq!(rows(&dir), Vec::<String>::new());
+    std::fs::remove_dir_all(dir).unwrap();
+    // The effect wrapper stated, the marker and the built-ins not: only the module with no
+    // comment in its JSX and no unbound tag is checked.
+    let config = format!(r#"{{ "render": {{ {CLIENT}, "effectWrapper": true }} }}"#);
+    let dir = attested_project("w4-wrapper", None, &with(&files, Some(&config)));
+    assert_eq!(rows(&dir), ["src/Class.jsx"]);
+    std::fs::remove_dir_all(dir).unwrap();
+    // All three stated as the compiler's defaults: `/*@once*/` is no marker, `<Show>` the
+    // built-in: every module reported.
+    let config = format!(
+        r#"{{ "render": {{ {CLIENT}, "effectWrapper": true }}, "staticMarker": "@static", "builtIns": ["Show"] }}"#
+    );
+    let dir = attested_project("w4-stated", None, &with(&files, Some(&config)));
+    assert_eq!(
+        rows(&dir),
+        ["src/Class.jsx", "src/Marked.jsx", "src/Unbound.jsx"]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+    // A Vite config read whole attests the three as the compiler's defaults (the plugin passes
+    // none of them).
+    let plugin = Some("solid({ serverFunctions: true })");
+    let dir = attested_project("w4-vite", plugin, &with(&files, None));
+    assert_eq!(
+        rows(&dir),
+        ["src/Class.jsx", "src/Marked.jsx", "src/Unbound.jsx"]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+    // `solid-check.json` over it: `effectWrapper: false` writes every class once; under
+    // `staticMarker: "@once"` the marked class is written once.
+    for (json, expected) in [
+        (r#"{ "render": { "effectWrapper": false } }"#, &[][..]),
+        (
+            r#"{ "staticMarker": "@once" }"#,
+            &["src/Class.jsx", "src/Unbound.jsx"][..],
+        ),
+    ] {
+        let dir = attested_project("w4-vite-stated", plugin, &with(&files, Some(json)));
+        assert_eq!(rows(&dir), expected, "{json}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// W4's marker reading reaches TSRX's lowered code: `@if`, `@for` and `@switch` lower to
+/// generated `<Show>`, `<For>` and `<Switch>` (no span of their own), and a `/*@once*/` inside
+/// the real element they hold is where the compiler reads a marker. With `builtIns` attested
+/// and `staticMarker` not, the module is not checked; attested `@static`, the class re-runs
+/// and is reported; attested `@once`, it is written once.
+#[cfg(feature = "tsrx")]
+#[test]
+fn an_unattested_marker_reaches_tsrx_lowerings() {
+    const CLASS: &str = "<div class={/*@once*/ `base ${kind() === 'a' ? 'x' : kind() === 'b' ? 'y' : 'z'}`} onClick={() => setKind('b')} />";
+    let prelude = "import { createSignal } from 'solid-js';\nconst [kind, setKind] = createSignal('a');\nconst [items] = createSignal([1]);\n";
+    let twins = [
+        (
+            "src/If.tsrx",
+            format!("{prelude}export function F() @{{\n  @if (kind()) {{\n    {CLASS}\n  }}\n}}\n"),
+        ),
+        (
+            "src/For.tsrx",
+            format!(
+                "{prelude}export function F() @{{\n  @for (const item of items()) {{\n    {CLASS}\n  }}\n}}\n"
+            ),
+        ),
+        (
+            "src/Switch.tsrx",
+            format!(
+                "{prelude}export function F() @{{\n  @switch (kind()) {{\n    @case 'a': {{\n      {CLASS}\n    }}\n  }}\n}}\n"
+            ),
+        ),
+    ];
+    let rows = |marker: Option<&str>| {
+        let config = format!(
+            r#"{{ "render": {{ "generate": "dom", "serverRender": false, "hydratable": false, "effectWrapper": true }}, "builtIns": ["For", "Show", "Switch", "Match", "Loading", "Reveal", "Portal", "Repeat", "Dynamic", "Errored"]{} }}"#,
+            marker.map_or(String::new(), |marker| format!(
+                r#", "staticMarker": "{marker}""#
+            ))
+        );
+        let mut files: Vec<(&str, &str)> = vec![GIT, ("solid-check.json", &config)];
+        files.extend(twins.iter().map(|(path, text)| (*path, text.as_str())));
+        let dir = layout("w4-tsrx", &files);
+        let (_, out, err) = run(&dir, &["--no-types", "--no-cache"]);
+        assert!(!err.contains("error"), "{err}");
+        std::fs::remove_dir_all(dir).unwrap();
+        let mut found: Vec<String> = out
+            .lines()
+            .filter(|line| line.ends_with("solid/prefer-structured-class"))
+            .filter_map(|line| line.split(':').next().map(str::to_owned))
+            .collect();
+        found.sort();
+        (found, out)
+    };
+    let (attested, out) = rows(Some("@static"));
+    assert_eq!(
+        attested,
+        ["src/For.tsrx", "src/If.tsrx", "src/Switch.tsrx"],
+        "{out}"
+    );
+    let (unattested, out) = rows(None);
+    assert_eq!(unattested, Vec::<String>::new(), "{out}");
+    assert!(out.contains("3 files not checked"), "{out}");
+    assert_eq!(rows(Some("@once")).0, Vec::<String>::new());
+}
+
 /// H1 end to end: what the project's Vite config proves of Solid's compiles (`--no-types`: the
 /// facts alone) reports what each rule's premise needs, and the same project with the option
 /// absent (no Vite config, one that does not say, one not read whole, a second Vite app) stays
@@ -3559,7 +3710,8 @@ fn a_vite_config_attests_what_solid_compiles() {
             &dir,
             &[
                 "--render",
-                r#"{"generate":"dom","hydratable":false}"#,
+                // The effect wrapper too: no default stands in for it (W4).
+                r#"{"generate":"dom","hydratable":false,"effectWrapper":true}"#,
                 "--server-directive",
                 "use server",
             ]

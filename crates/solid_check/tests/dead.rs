@@ -76,9 +76,10 @@ fn answers_hosted(body: &str, render: &RenderConfig, test_module: bool) -> Vec<S
     let source = format!("{IMPORTS}{body}");
     let allocator = Allocator::default();
     let module = solid_syntax::parse_source(&allocator, &source, SourceType::tsx()).unwrap();
+    let render = support::attesting(render.clone(), &AnalysisOptions::default());
     let options = AnalysisOptions {
         host: Host {
-            render,
+            render: &render,
             test_module,
             ..Host::default()
         },

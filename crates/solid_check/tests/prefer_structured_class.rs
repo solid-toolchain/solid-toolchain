@@ -306,6 +306,75 @@ fn the_write_is_bound_in_an_effect() {
 }
 
 #[test]
+fn an_unattested_marker_or_built_in_checks_no_module_it_may_change() {
+    // W4 (#202): `/*@once*/` is the build's marker under `staticMarker: "@once"`, which writes
+    // the class once; a host that does not attest the marker (a project with no configuration
+    // and no Vite config read) does not check a module with a comment in its JSX. Likewise an
+    // unbound tag under unattested built-ins.
+    let unattested = |marker: bool, built_ins: bool| RenderConfig {
+        static_marker: if marker {
+            dom_render().static_marker
+        } else {
+            Known::Unknown
+        },
+        built_ins: if built_ins {
+            dom_render().built_ins
+        } else {
+            Known::Unknown
+        },
+        ..host(None, Some(true))
+    };
+    let plain = r#"export const El = () => <div class={`base ${active() ? "on" : ""}`} />;"#;
+    let marked =
+        r#"export const El = () => <div class={/*@once*/ `base ${active() ? "on" : ""}`} />;"#;
+    let before =
+        r#"export const El = () => /*@once*/ (<div class={`base ${active() ? "on" : ""}`} />);"#;
+    let outside = r#"// @once
+export const El = () => <div class={`base ${active() ? "on" : ""}`} />;"#;
+    // Comments no marker reading takes: an empty container's, one inside a handler's body.
+    let note = r#"export const El = () => <div class={`base ${active() ? "on" : ""}`}>{/* @once */}</div>;"#;
+    let handler = r#"export const El = () => <div class={`base ${active() ? "on" : ""}`} onClick={() => { /* @once */ setActive(true); }} />;"#;
+    let unbound = r#"export const El = () => <div class={`base ${active() ? "on" : ""}`} />;
+export const Other = () => <Show when={read()}><i /></Show>;"#;
+    // Attested: `@once` is not the marker (the analysis's `@static` is), so it re-runs.
+    for body in [plain, marked, before, outside, note, handler, unbound] {
+        assert!(reported_under(body, &unattested(true, true)), "{body}");
+    }
+    // The marker unknown: a comment where the analysis reads a marker silences the module;
+    // one elsewhere does not.
+    for (body, reported) in [
+        (plain, true),
+        (marked, false),
+        (before, false),
+        (outside, true),
+        (note, true),
+        (handler, true),
+        (unbound, true),
+    ] {
+        assert_eq!(
+            reported_under(body, &unattested(false, true)),
+            reported,
+            "{body}"
+        );
+    }
+    // The built-ins unknown: an unbound component tag silences the module.
+    for (body, reported) in [
+        (plain, true),
+        (marked, true),
+        (outside, true),
+        (unbound, false),
+    ] {
+        assert_eq!(
+            reported_under(body, &unattested(true, false)),
+            reported,
+            "{body}"
+        );
+    }
+    let bound = format!("import {{ Show }} from \"solid-js\";\n{unbound}");
+    assert!(reported_under(&bound, &unattested(true, false)));
+}
+
+#[test]
 fn a_source_nothing_changes_proves_no_re_run() {
     // sol-pr33 #5: the read subscribes, and nothing ever notifies (`Undecided::Unchanging`).
     assert_silent(&[

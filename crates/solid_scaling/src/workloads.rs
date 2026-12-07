@@ -76,6 +76,14 @@ impl Workload {
                         // the default directive, and nothing installs a DOM on the server.
                         server_directive: Known::Known(Some("use server".to_owned())),
                         server_installs_dom: Known::Known(false),
+                        // The compiler's defaults, attested as a project's configuration
+                        // would (no default stands in for them: W4), so every rule runs on
+                        // every shape, a comment in its JSX or an unbound tag or not.
+                        effect_wrapper: Known::Known(true),
+                        static_marker: Known::Known(
+                            solid_compile::DEFAULT_STATIC_MARKER.to_owned(),
+                        ),
+                        built_ins: Known::Known(solid_compile::default_built_ins()),
                         ..Checks::default_render()
                     },
                     ..Checks::default()

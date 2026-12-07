@@ -19,7 +19,9 @@
 //!   where the element is created, and a function literal so passed is created, only its
 //!   parameters and body dead. A value any comment precedes is taken as passed as it is: the
 //!   compiler reads the first comment of the run as its static marker, a free string
-//!   (`staticMarker`) no host attests (the Vite reading refuses a config naming it).
+//!   (`staticMarker`): the analysis options carry one, attested or not
+//!   (`RenderConfig::static_marker`), and this reading holds under every one, so it needs no
+//!   attestation (where the marker is unattested, `crate::attested` may skip the module).
 //! - **Certain throws** (D2, `Modes::find_dead`): what follows, straight-line in its own
 //!   function, a member read of the literal `null` or `undefined` (not a TDZ read: Vite's
 //!   default build deletes one), a call of a

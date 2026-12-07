@@ -65,6 +65,9 @@
 //! - **`effectWrapper`**: the `solid` object's (a boolean literal); `true` when absent (the
 //!   compiler's default `"effect"`, which the plugin leaves in place); unknown for any other
 //!   value (`null`, a string, a value not written as a literal), and no default fills that in.
+//! - **`staticMarker`** and **`builtIns`**: the compiler's defaults (`@static`, and
+//!   `solid_compile::DEFAULT_BUILT_INS`): the plugin passes neither, and a `solid` object
+//!   naming one is refused above. `crates/solid_equiv/tests/host_attestation.rs` runs it.
 //! - **The server-function directive**: `serverFunctions: true`, or an object literal naming
 //!   no `directive` other than `"use server"`, runs its pass on the modules of its default
 //!   filter (`src/**/*.{jsx,tsx,tsrx,ts,js,mjs,cjs}` under the Vite root, which is the config's
@@ -210,8 +213,8 @@ fn env_aligned(config: &ObjectExpression<'_>) -> bool {
 /// What a Vite config proves of Solid's compiles (see the module documentation).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Compile {
-    /// `generate`, `hydratable`, `server_render` and `effect_wrapper` where the config proves
-    /// them; every other field unknown.
+    /// `generate`, `hydratable`, `server_render`, `effect_wrapper`, `static_marker` and
+    /// `built_ins` where the config proves them; every other field unknown.
     pub render: RenderConfig,
     /// A test runner's compile, `None` where nothing is proven of it: `render` with only the
     /// `hydratable` the `solid` object says.
@@ -399,6 +402,11 @@ pub fn compile(path: &str, text: &str) -> Option<Compile> {
         Some(solid) => boolean(solid, "effectWrapper", Some(true)),
     }
     .into();
+    // The plugin passes no `staticMarker` and no `builtIns` of its own (`getSolidOptions`), and
+    // the `solid` object names neither ([`COMPILER_OPTIONS`]): the compiler's defaults, which
+    // the native compiler and the babel one share (`@static`, `DEFAULT_BUILT_INS`).
+    render.static_marker = Known::Known(solid_compile::DEFAULT_STATIC_MARKER.to_owned());
+    render.built_ins = Known::Known(solid_compile::default_built_ins());
     if env_aligned(config) {
         render.vite_env = Known::Known(true);
     }

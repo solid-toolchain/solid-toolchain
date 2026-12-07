@@ -65,6 +65,13 @@ impl Run {
         let module = solid_syntax::parse_source(&allocator, &used, self.source_type)
             .unwrap_or_else(|error| panic!("{}: {source}", error.message));
         let built_ins: Vec<String> = BUILT_INS.iter().map(|name| (*name).to_owned()).collect();
+        let render = support::attesting(
+            self.render.clone(),
+            &AnalysisOptions {
+                built_ins: &built_ins,
+                ..AnalysisOptions::default()
+            },
+        );
         let options = AnalysisOptions {
             built_ins: &built_ins,
             universal: self.dynamic.is_some()
@@ -72,7 +79,7 @@ impl Run {
             dom_elements: self.dynamic.as_deref(),
             host: Host {
                 programs: self.programs,
-                render: &self.render,
+                render: &render,
                 compiles: self.compiles,
                 ..Host::default()
             },

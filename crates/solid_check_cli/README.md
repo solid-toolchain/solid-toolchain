@@ -199,6 +199,32 @@ cargo run --release --manifest-path tools/types/Cargo.toml --bin solid-check -- 
   the store (`update`: parse, analysis, rules, summary, cutoff, cross-module recheck), the
   dirty set's size and the total including printing.
 
+## Attest your build
+
+A rule reports only what it proves, and three of the compiler's options change what a module
+means: `effectWrapper` (whether a value re-runs), `staticMarker` (the comment that writes a
+value once) and `builtIns` (which unbound tags are Solid's `<Show>`, `<For>`, …). The compiler's
+defaults are not taken for a build `solid-check` cannot read (#202). A Vite config at the root
+that it reads whole (`@solidjs/vite-plugin` 3.0.x, every option a literal) attests the defaults;
+otherwise say what your build passes in `solid-check.json`:
+
+```json
+{
+  "render": { "effectWrapper": true },
+  "staticMarker": "@static",
+  "builtIns": ["For", "Show", "Switch", "Match", "Loading", "Reveal", "Portal", "Repeat", "Dynamic", "Errored"]
+}
+```
+
+(These are the compiler's defaults: write your own values if your build sets them.) Until
+then, `solid/prefer-structured-class` stays silent, and a file with a comment where Solid reads a
+static marker (`{/* note */ value}`, `class={/*@once*/ …}`) or an unbound component tag (TSRX's
+`@if`, `@for` and `@switch` lower to unbound `<Show>`, `<For>`, `<Switch>`) is not checked by
+the rules that read what those decide (`solid/self-closing-comp`, which reads syntax alone,
+still runs where only the marker is unknown). The summary line counts those files
+(`N files not checked: …`; `"unchecked"` in `--format json`), and the language server logs each
+one.
+
 ## Measured
 
 With the type layer (D12; load average 7–38, best and median of interleaved rounds): codeimage

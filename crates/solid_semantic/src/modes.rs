@@ -2176,8 +2176,9 @@ impl Walk<'_> {
 
     /// Whether a run of comments is right before `position` (only whitespace, `(` or a spread's
     /// `...` between): the compiler reads the first of the run, trimmed, as the static marker
-    /// (`Module::is_marked`). Its marker is a free string (`staticMarker`) that no host
-    /// attests (the Vite reading refuses a config naming it), so any comment may be it.
+    /// (`Module::is_marked`). Its marker is a free string (`staticMarker`): this reading takes
+    /// any comment for it, so it holds under every marker, attested or not
+    /// (`RenderConfig::static_marker`).
     fn marked(&self, position: u32) -> bool {
         let trivia = |c: char| c.is_whitespace() || matches!(c, '(' | '.' | '\u{feff}');
         let index = self

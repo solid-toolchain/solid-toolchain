@@ -44,9 +44,11 @@ use crate::scan::{ImportRecord, scan_program};
 /// options included ([`solid_check::Check::options`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checks {
-    /// The components imported from the runtime unless shadowed (`builtIns`).
+    /// The components imported from the runtime unless shadowed (`builtIns`): what the analysis
+    /// reads; the build is known to compile with them only where `render` says so
+    /// (`RenderConfig::built_ins`).
     pub built_ins: Vec<String>,
-    /// The static marker (`@static`).
+    /// The static marker (`@static`), as [`Checks::built_ins`] (`RenderConfig::static_marker`).
     pub static_marker: String,
     /// What the project builds (`solid_semantic::host::RenderConfig`): `solid-check.json`'s
     /// `render` section and `serverDirective` (the directive the server-function pass
@@ -82,7 +84,7 @@ impl Default for Checks {
     fn default() -> Self {
         Checks {
             built_ins: solid_compile::default_built_ins(),
-            static_marker: "@static".to_owned(),
+            static_marker: solid_compile::DEFAULT_STATIC_MARKER.to_owned(),
             render: Checks::default_render(),
             runner_render: None,
             server_functions: None,
@@ -123,18 +125,19 @@ impl Checks {
         ))
     }
 
-    /// What a project knows of its build with no configuration: the compiler's default for
-    /// the effect wrapper (on: reactive values are bound in an effect;
-    /// `render.effectWrapper: false` says a build turns it off), nothing else. Whether a
-    /// server-function pass runs is not known (`serverDirective` unset): the facts still read
-    /// the compiler's default directive ([`Checks::server_directive`], the analysis options'
-    /// `ServerOptions`), and a rule whose premise is that the pass runs on the module reads
-    /// `RenderConfig::server_directive`, unknown here.
+    /// What a project knows of its build with no configuration: nothing. Not even the
+    /// compiler's defaults (`effectWrapper` on, `staticMarker`, `builtIns`): a build the host
+    /// cannot read may pass other options (research 2.10: a premise comes from an attested
+    /// value), so each stays unknown until `solid-check.json` or a Vite config read whole says
+    /// it (`crate::config::Config::checks`). The rules whose premise is the effect wrapper are
+    /// silent, and a module a static marker or a built-in may change is not checked
+    /// (`solid_check::run_typed`). Whether a server-function pass runs is not known
+    /// (`serverDirective` unset): the facts still read the compiler's default directive
+    /// ([`Checks::server_directive`], the analysis options' `ServerOptions`), and a rule whose
+    /// premise is that the pass runs on the module reads `RenderConfig::server_directive`,
+    /// unknown here.
     pub fn default_render() -> RenderConfig {
-        RenderConfig {
-            effect_wrapper: Known::Known(true),
-            ..RenderConfig::UNKNOWN
-        }
+        RenderConfig::UNKNOWN
     }
 
     /// These checks with the build their modules run in known where the project and what it
@@ -242,6 +245,9 @@ pub(crate) struct FileChecks {
     pub generation: u64,
     /// Whether the module parsed and the compiler accepted it (else `local` holds the error).
     pub analyzed: bool,
+    /// What the single-file rules left unchecked for a static marker or built-ins the project
+    /// does not attest (`solid_check::Unattested`, W4).
+    pub unattested: solid_check::Unattested,
     /// D4's analysis, computed on the first [`crate::Project::analysis`] request (no check reads
     /// it); `None` inside when the compiler refuses the module.
     pub analysis: OnceLock<Option<Arc<Analysis>>>,
@@ -530,6 +536,7 @@ fn process_on_stack(
         checks: checks.map(|args| FileChecks {
             generation: args.generation,
             analyzed: false,
+            unattested: solid_check::Unattested::No,
             analysis: OnceLock::new(),
             local: vec![error.clone()],
             local_definite: vec![error.clone()],
@@ -636,6 +643,7 @@ fn process_on_stack(
         imported,
         mut uses,
         analyzed,
+        unattested,
         live_imports,
     } = results(
         &mut session,
@@ -688,6 +696,7 @@ fn process_on_stack(
         summary,
         generation,
         analyzed,
+        unattested,
         local,
         pending,
         imported,
@@ -843,6 +852,7 @@ fn observe(
         imported,
         uses,
         analyzed,
+        unattested,
         live_imports,
     } = results(session, path, text, checks, &coverage, analysis, None);
     Some(split(
@@ -850,6 +860,7 @@ fn observe(
         summary,
         generation,
         analyzed,
+        unattested,
         local,
         pending,
         imported,
@@ -872,6 +883,8 @@ struct Results {
     imported: Vec<ImportedToken>,
     uses: Vec<ImportUse>,
     analyzed: bool,
+    /// What an unattested static marker or built-in left unchecked (`solid_check::Unattested`).
+    unattested: solid_check::Unattested,
     live_imports: Vec<bool>,
 }
 
@@ -902,9 +915,10 @@ fn results(
     };
     let mut pending: Vec<Pending> = Vec::new();
     let mut imported: Vec<ImportedToken> = Vec::new();
+    let mut unattested = solid_check::Unattested::No;
     let mut local: Vec<Diagnostic> = match &analysis {
         Ok(_) => {
-            (pending, imported) = session.run_checks_typed(&checks.rules);
+            (pending, imported, unattested) = session.run_checks_typed(&checks.rules);
             session.diagnostics().iter().cloned().collect()
         }
         Err(error) => vec![error.clone()],
@@ -947,6 +961,7 @@ fn results(
         imported,
         uses,
         analyzed: analysis.is_ok(),
+        unattested,
         live_imports,
     }
 }
@@ -959,6 +974,7 @@ fn split(
     summary: Summary,
     generation: u64,
     analyzed: bool,
+    unattested: solid_check::Unattested,
     local: Vec<Diagnostic>,
     pending: Vec<Pending>,
     mut imported: Vec<ImportedToken>,
@@ -993,6 +1009,7 @@ fn split(
         checks: Some(FileChecks {
             generation,
             analyzed,
+            unattested,
             analysis: OnceLock::new(),
             local: resolved(&local, &pending, None, generated.is_some()),
             local_definite: local,

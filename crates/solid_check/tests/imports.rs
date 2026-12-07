@@ -56,10 +56,13 @@ impl Run {
         let allocator = Allocator::default();
         let module = solid_syntax::parse_source(&allocator, &used, self.source_type)
             .unwrap_or_else(|error| panic!("{}: {source}", error.message));
-        let render = RenderConfig {
-            aliases: self.aliases.clone(),
-            ..RenderConfig::UNKNOWN
-        };
+        let render = support::attesting(
+            RenderConfig {
+                aliases: self.aliases.clone(),
+                ..RenderConfig::UNKNOWN
+            },
+            &AnalysisOptions::default(),
+        );
         let options = AnalysisOptions {
             host: Host {
                 programs: self.programs,

@@ -744,6 +744,11 @@ fn one_parse_equals_the_separate_entry_points() {
             hydratable: solid_semantic::host::Known::Known(false),
             // And its server-function directive, which a compile always states.
             server_directive: solid_semantic::host::Known::Known(Some("use server".to_owned())),
+            // And the effect wrapper, static marker and built-ins it compiles with, which a
+            // compile attests and a project host must be told (W4).
+            effect_wrapper: solid_semantic::host::Known::Known(true),
+            static_marker: solid_semantic::host::Known::Known(Checks::default().static_marker),
+            built_ins: solid_semantic::host::Known::Known(Checks::default().built_ins),
             ..Checks::default().render
         },
         ..Checks::default()

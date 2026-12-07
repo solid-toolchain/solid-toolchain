@@ -18,6 +18,10 @@ pub fn dom_render() -> RenderConfig {
         // A project host that read the manifests and found no DOM installer.
         server_installs_dom: Known::Known(false),
         effect_wrapper: Known::Known(true),
+        // A compile's own: the static marker and built-ins the analysis reads are the build's
+        // (`solid_check`'s `attested`).
+        static_marker: Known::Known("@static".to_owned()),
+        built_ins: Known::Known(BUILT_INS.iter().map(|name| (*name).to_owned()).collect()),
         ..RenderConfig::UNKNOWN
     }
 }
@@ -30,6 +34,16 @@ pub fn vite_render() -> RenderConfig {
     RenderConfig {
         vite_env: Known::Known(true),
         ..dom_render()
+    }
+}
+
+/// `render` attesting the static marker and built-ins `options` analyze with, as a compile's
+/// own configuration does (`RenderConfig::static_marker`, `RenderConfig::built_ins`).
+pub fn attesting(render: RenderConfig, options: &AnalysisOptions<'_>) -> RenderConfig {
+    RenderConfig {
+        static_marker: Known::Known(options.static_marker.to_owned()),
+        built_ins: Known::Known(options.built_ins.to_vec()),
+        ..render
     }
 }
 

@@ -143,7 +143,13 @@ impl Report {
         files.sort_unstable();
         let mut counts = Counts::default();
         let mut out = Vec::new();
+        // The files the rules left unchecked for a `staticMarker` or `builtIns` the project does
+        // not attest (W4): said, so a quiet run is not read as a clean one.
+        let mut unchecked = 0usize;
         for (_, file) in files {
+            if project.unattested(file) != solid_project::Unattested::No {
+                unchecked += 1;
+            }
             let diagnostics = project.diagnostics(file);
             counts.add(&diagnostics);
             // Rendering locates positions, which indexes the file's lines: only for a file
@@ -170,6 +176,13 @@ impl Report {
                     counts.files,
                     checked
                 );
+                if unchecked > 0 {
+                    let _ = writeln!(
+                        stdout,
+                        "{unchecked} file{} not checked: a comment where Solid reads a static marker, or an unbound component tag, means what the build's `staticMarker` or `builtIns` says, which nothing attests (state them in solid-check.json: see the README, \"Attest your build\")",
+                        plural(unchecked)
+                    );
+                }
             }
             Format::Json => {
                 let files: Vec<Value> = out
@@ -184,6 +197,7 @@ impl Report {
                         "errors": counts.errors,
                         "warnings": counts.warnings,
                         "checked": checked,
+                        "unchecked": unchecked,
                     })
                 );
             }
