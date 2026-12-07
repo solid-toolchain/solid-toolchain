@@ -230,6 +230,9 @@ impl<'r, 'e, 'o, 'n, 't, 'p> Lowering<'r, 'e, 'o, 'n, 't, 'p> {
                 // The DOM never renders a `<noscript>`'s children.
                 self.drop_children(&element.children);
             }
+        } else {
+            // A void element has no children: they are dropped (#282).
+            self.drop_children(&element.children);
         }
         // Every claimed marker is declared by the node it was claimed for (legacy left one
         // undeclared and gave its name to the next element walked, in another root).
@@ -873,10 +876,12 @@ impl<'r, 'e, 'o, 'n, 't, 'p> Lowering<'r, 'e, 'o, 'n, 't, 'p> {
             template.push_both(&content);
         } else if placeholder && !element.flags.has_jsx_children {
             template.html.push(' ');
-        } else if tag != "noscript" {
+        } else if tag != "noscript" && !is_void_element(tag) {
             self.children(element, &element_id, context, template)?;
         } else {
-            // The DOM never renders a `<noscript>`'s children.
+            // The DOM never renders a `<noscript>`'s children, and a void element has none:
+            // its children are dropped, as the official compiler and the SSR build drop them
+            // (#282: kept, they ran in the client only, and hydration then failed).
             self.drop_children(&element.children);
         }
         if self.emitter.should_close(tag, context) {
@@ -1322,7 +1327,7 @@ impl DomEmitter<'_> {
                 child.source_nodes(&mut |node| replaced.push(node));
             }
             template.push_both(&content);
-        } else if tag != "noscript" {
+        } else if tag != "noscript" && !is_void_element(tag) {
             let child_context = self.child_close_context(tag, context);
             let children = &element.children;
             let last = find_last_element(children, element.empty_value_at, self.options.hydratable);
@@ -1365,7 +1370,8 @@ impl DomEmitter<'_> {
                 }
             }
         } else {
-            // The DOM never renders a `<noscript>`'s children.
+            // The DOM never renders a `<noscript>`'s children, and a void element has none
+            // (#282).
             for child in &element.children {
                 child.source_nodes(&mut |node| replaced.push(node));
             }

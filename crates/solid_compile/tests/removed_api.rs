@@ -189,9 +189,9 @@ fn without_removed_forms(source: &str) -> String {
 /// Where the compile refuses a removed form, `check()` reports it (with every other refusal of
 /// the module); where it compiles, `check()` reports nothing. A module the backend refuses for
 /// another reason once the forms are gone (`solid/internal` on the JSX of a `children` beside
-/// content on the DOM, of a spread element's `children` on the server, of a void element's
-/// children) is outside the verdicts' contract (`solid_plan::effective`: the compile succeeds in
-/// that mode): the rule may stay silent there, never report where the compile succeeds.
+/// content on the DOM, of a spread element's `children` on the server) is outside the verdicts'
+/// contract (`solid_plan::effective`: the compile succeeds in that mode): the rule may stay
+/// silent there, never report where the compile succeeds.
 #[test]
 fn check_reports_where_the_compile_refuses() {
     let built_ins = solid_compile::default_built_ins();
@@ -235,9 +235,10 @@ fn check_reports_where_the_compile_refuses() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
     assert!(refused >= 60, "{refused}");
-    // The DOM's dropped `children` JSX (5 shapes, with and without hydration), a void
-    // element's JSX children (DOM and SSR, × 2), the server's spread `children` (× 2).
-    assert_eq!(otherwise, 16, "{otherwise}");
+    // The DOM's dropped `children` JSX (5 shapes, with and without hydration), the server's
+    // spread `children` (× 2). A void element's JSX children compile since #282: dropped, with
+    // the roots in them, in DOM and SSR alike.
+    assert_eq!(otherwise, 12, "{otherwise}");
 }
 
 /// A compile owns its refusal: with the rule on, at any level, the compile fails with its own

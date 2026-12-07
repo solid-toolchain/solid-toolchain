@@ -124,6 +124,12 @@ const ternary = <p>{true ? m("live") : m("dead alternate")}</p>;
 const client = <p>{!isServer && m("client only")}</p>;"#,
     ),
     (
+        "#282 void elements' children",
+        r#"const root = <br>{m("root br child")}</br>;
+const nested = <div><br>{m("br child")}</br><input>{m("input child")}</input><img><b>{m("img grandchild")}</b></img><span>{m("sibling")}</span></div>;
+const holed = <div><hr>{m("hr child")}</hr>{m("after hr")}</div>;"#,
+    ),
+    (
         "unreferenced and hoisted functions",
         r#"function f() {
   return g();

@@ -653,6 +653,37 @@ fn choices() -> Vec<Choice> {
             false,
             true,
         ),
+        // #282: a void element's children are dropped in every build (as the official compiler
+        // drops them): the read in one never happens, nothing flips, and the server's markup
+        // hydrates.
+        choice(
+            "#282 the read in a void element's child",
+            early("return <div><button id=\"t\" onClick={() => setOpen(true)}>x</button><br>OPEN</br></div>;"),
+            '-',
+            false,
+            false,
+        ),
+        choice(
+            "#282 the read in a void element's grandchild",
+            early("return <div><button id=\"t\" onClick={() => setOpen(true)}>x</button><img><b>OPEN</b></img></div>;"),
+            '-',
+            false,
+            false,
+        ),
+        choice(
+            "#282 twin: the read after the void element",
+            early("return <div><button id=\"t\" onClick={() => setOpen(true)}>x</button><br />OPEN</div>;"),
+            'L',
+            false,
+            true,
+        ),
+        choice(
+            "#282 twin: after a void element's dropped child",
+            early("return <div><button id=\"t\" onClick={() => setOpen(true)}>x</button><input>{open() ? \"in\" : \"out\"}</input><p>OPEN</p></div>;"),
+            'L',
+            false,
+            true,
+        ),
         choice("`const x = open();` first", with("const x = open();"), 'L', false, true),
         choice("twin: `open(1)`", with("const x = open(1);"), '-', false, true),
         choice("`if (props.x) { … }` first", with("if (props.x) { const y = 1; }"), 'L', false, true),

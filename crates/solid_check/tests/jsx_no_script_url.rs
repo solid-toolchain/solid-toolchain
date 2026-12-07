@@ -1845,3 +1845,29 @@ fn unrendered_children_are_not_reported() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// #282: a void element's children are dropped unevaluated in the DOM and SSR builds: a sink
+/// in them builds nothing there (its `children` attribute alike).
+#[test]
+fn a_void_elements_children_build_nothing() {
+    for setup in [
+        &JSX,
+        &TSX,
+        &Setup {
+            generate: Some(OutputMode::Ssr),
+            ..JSX
+        },
+        &Setup {
+            generate: None,
+            ..JSX
+        },
+    ] {
+        for source in [
+            r#"export const A = () => <div><br><a href="javascript:x">x</a></br></div>;"#,
+            r#"export const A = () => <input><form action="javascript:x" /></input>;"#,
+            r#"export const A = () => <div><img>{<a href="javascript:x">x</a>}</img></div>;"#,
+        ] {
+            assert_reports(setup, source, &[]);
+        }
+    }
+}
