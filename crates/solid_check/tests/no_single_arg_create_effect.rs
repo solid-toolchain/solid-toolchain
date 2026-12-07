@@ -1307,3 +1307,37 @@ fn the_call_must_run() {
         "const Inner = () => {{ {site} return null; }};\nexport const App = () => <div><Inner /></div>;\n"
     ));
 }
+
+/// M14-P2: a `merge` or `omit` of `solid-js` before the call completes (`executes`), given
+/// literal sources and the props a render hands the component, so the call after it runs and
+/// is reported; beside each, a twin whose `merge`/`omit` throws in Solid 2.0.4 (`$PROXY in`
+/// a truthy primitive or `undefined`, a direct call's number for props), silent. The runtime's
+/// agreement is `solid_equiv`'s (`tests/executes.rs`, `VIEWS`).
+#[test]
+fn merge_and_omit_before_the_call() {
+    const HEAD: &str = "// @ts-nocheck\nimport { createEffect, merge, omit } from \"solid-js\";\n";
+    let run = Run::dialect(SourceType::tsx());
+    let site = "createEffect(() => {});";
+    for (shape, dead, live) in [
+        (
+            "merge of defaults and the props",
+            "export function App(props) { const p = merge(5, props); @S@ return <p />; }",
+            "export function App(props) { const p = merge({ a: 1 }, props); @S@ return <p />; }",
+        ),
+        (
+            "omit of the props",
+            "export function App(props) { const p = omit(undefined, \"a\"); @S@ return <p />; }",
+            "export function App(props) { const p = omit(props, \"a\"); @S@ return <p />; }",
+        ),
+        (
+            "a local component's props",
+            "function row(props) { merge({ a: 1 }, props); @S@ return 1; }\nexport function App() { row(5); return <p />; }",
+            "function Row(props) { merge({ a: 1 }, props); @S@ return null; }\nexport function App() { return <div><Row /></div>; }",
+        ),
+    ] {
+        let dead = format!("{HEAD}{}", dead.replace("@S@", site));
+        let live = format!("{HEAD}{}", live.replace("@S@", site));
+        assert_eq!(run.go(&dead), (vec![], 0), "{shape}: {dead}");
+        assert_eq!(run.reported(&live).len(), 1, "{shape}: {live}");
+    }
+}

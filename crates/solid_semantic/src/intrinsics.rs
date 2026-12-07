@@ -81,6 +81,9 @@
 //!    evaluator may run: `vm.runInThisContext("Object.prototype.keyed = 1")`) touches it, as a
 //!    timer's name does the timers. A string naming a conversion or an error is not counted
 //!    (`"Error: " + m` is everywhere): an unseen evaluator of it is the premise's.
+//! 9. **`Proxy`** (M14-P2) takes routes 1 to 3 and 5 by its one name: `Proxy` written or
+//!    deleted as a global, shadowed by a binding of the module, or written as a member on any
+//!    receiver (`g.Proxy = …`). It has no prototype and no member Solid's code reads.
 //!
 //! **What the new groups prove** (checked on node 26, M11):
 //!
@@ -274,10 +277,14 @@ pub enum Builtin {
     /// The error constructors (`Error`, `TypeError`, ...), their statics and
     /// `Error.prototype`: intact, `new TypeError(m)` and `TypeError(m)` make a `TypeError`.
     Error,
+    /// The global `Proxy` (M14-P2): intact, `new Proxy(target, handler)` with an object target
+    /// and handler is the realm's own and reads nothing of either (Solid's `merge` and `omit`
+    /// build their views so). It has no prototype and no member Solid's code reads.
+    Proxy,
 }
 
 impl Builtin {
-    pub const ALL: [Builtin; 9] = [
+    pub const ALL: [Builtin; 10] = [
         Builtin::Timer,
         Builtin::Listener,
         Builtin::ArrayProto,
@@ -287,6 +294,7 @@ impl Builtin {
         Builtin::Conversions,
         Builtin::ObjectProto,
         Builtin::Error,
+        Builtin::Proxy,
     ];
 
     const fn bit(self) -> u16 {
@@ -315,6 +323,7 @@ impl Builtin {
             // own: `Object = …` leaves `{}`'s prototype as it was.
             Builtin::ObjectProto => false,
             Builtin::Error => listed(ERRORS, name),
+            Builtin::Proxy => name == "Proxy",
         }
     }
 
@@ -331,6 +340,8 @@ impl Builtin {
                 Builtin::Conversions => name == "stringify",
                 Builtin::ObjectProto => listed(OBJECT_PROTO_MEMBERS, name),
                 Builtin::Error => listed("captureStackTrace stackTraceLimit", name),
+                // `Proxy.revocable` aside (Solid never calls it), the global is all there is.
+                Builtin::Proxy => false,
             }
     }
 }

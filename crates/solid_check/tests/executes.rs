@@ -1154,3 +1154,112 @@ fn ruling_e_does_not_leak_into_the_shared_answer() {
         "{found:?}"
     );
 }
+
+/// M14-P2: a call of `merge` or `omit` imported from `solid-js` completes, given sources that
+/// are falsy literals, object or array literals, `const`s only such calls read holding one, or
+/// the props a render hands the function holding the call (an exported component, or a local
+/// one every site of which is a tag with no spread: no direct call, F1-D). `solid_equiv`'s
+/// `executes` runs the same shapes.
+const VIEWS: &[(&str, &str, &[&str])] = &[
+    (
+        "merge of defaults and the props of an exported component",
+        "import { merge, omit } from 'solid-js';\nexport function App(props) { const p = merge({ a: 1 }, props); void \"@a\"; return <p />; }\nexport function B(props) { const p = merge(props, null, { b: 2 }); void \"@b\"; return <p />; }\nexport function C(props) { const p = omit(props, \"a\"); void \"@c\"; return <p />; }\nexport const D = (props) => { const p = merge({ a: 1 }, props, { b: 2 }); void \"@d\"; return <p />; };",
+        &["a P P", "b P P", "c P P", "d P P"],
+    ),
+    (
+        "a getter that throws is not read at creation",
+        "import { merge, omit } from 'solid-js';\nexport function App(props) { const p = merge({ get a() { throw 0; }, set a(v) {}, m() {} }, props); void \"@a\"; return <p />; }\nexport function B(props) { const p = omit({ get a() { throw 0; } }, \"b\"); void \"@b\"; return <p />; }",
+        &["a P P", "b P P"],
+    ),
+    (
+        "module and local consts only merge reads, falsy and array sources, a renamed import",
+        "import { merge as m, omit } from 'solid-js';\nconst DEFAULTS = { a: 1 };\nconst NONE = null;\nconst U = undefined;\nexport function App(props) { const p = m(DEFAULTS, props); void \"@a\"; return <p />; }\nexport function B(props) { const local = { b: 1 }; const p = m(NONE, U, local, props, void 0, false, 0, \"\", [1]); void \"@b\"; return <p />; }\nexport function C(props) { const p = omit(DEFAULTS, \"a\"); void \"@c\"; return <p />; }",
+        &["a P P", "b P P", "c P P"],
+    ),
+    (
+        "literals alone, at the top level, and no source at all",
+        "import { merge, omit } from 'solid-js';\nconst x = merge({ a: 1 }, { b: 2 });\nconst y = merge();\nconst w = omit({ a: 1 }, \"a\");\nvoid \"@a\";",
+        &["a P P"],
+    ),
+    (
+        "a local component a tag with no spread renders",
+        "import { merge } from 'solid-js';\nfunction Row(props) { const p = merge({ a: 1 }, props); void \"@a\"; return <i />; }\nexport function App() { return <div><Row x={1} /></div>; }",
+        &["a P P"],
+    ),
+    (
+        "a local component the module's own code renders",
+        "import { merge } from 'solid-js';\nfunction Bare(props) { const p = merge({ a: 1 }, props); void \"@b\"; return <i />; }\nconst view = <Bare />;",
+        &["b P P"],
+    ),
+    // Twins that stay unproven.
+    (
+        "a truthy primitive source throws (`$PROXY in 5`); omit of a nullish one too",
+        "import { merge, omit } from 'solid-js';\nexport function A(props) { merge(5, props); void \"@a\"; return <p />; }\nexport function B(props) { merge(\"x\", props); void \"@b\"; return <p />; }\nexport function C(props) { merge(true, props); void \"@c\"; return <p />; }\nexport function D(props) { omit(undefined, \"a\"); void \"@d\"; return <p />; }\nexport function E(props) { omit(null); void \"@e\"; return <p />; }\nexport function F(props) { omit(); void \"@f\"; return <p />; }\nexport function G(props) { omit(0, \"a\"); void \"@g\"; return <p />; }",
+        &[
+            "a U U", "b U U", "c U U", "d U U", "e U U", "f U U", "g U U",
+        ],
+    ),
+    (
+        "a function source makes a memo; spread arguments; an optional call",
+        "import { merge, omit } from 'solid-js';\nconst xs = [{}];\nconst KEYS = [\"a\"];\nexport function A(props) { merge(props, () => ({})); void \"@a\"; return <p />; }\nexport function B(props) { merge(...xs); void \"@b\"; return <p />; }\nexport function C(props) { omit(props, ...KEYS); void \"@c\"; return <p />; }\nexport function D(props) { merge?.({}, props); void \"@d\"; return <p />; }\nexport function E(props) { omit(merge({ a: 1 }, props), \"a\"); void \"@e\"; return <p />; }\nexport function F(props) { merge(5); void \"@f\"; return <p />; }",
+        &["a U U", "b U U", "c U U", "d U U", "e U U", "f U U"],
+    ),
+    (
+        "a source the module does not hold: an import, a let written, an exported or escaping const, a __proto__ key",
+        "import { merge } from 'solid-js';\nimport { imported } from './other';\nlet L = {};\nL = 0;\nexport const E = { a: 1 };\nconst O = { a: 1 };\nfoo(O);\nconst S = { a: 1 };\nconst alias = merge(S);\nconst P = new Proxy({}, { has() { throw 0; } });\nexport function A(props) { merge(imported, props); void \"@a\"; return <p />; }\nexport function B(props) { merge(L, props); void \"@b\"; return <p />; }\nexport function C(props) { merge(E, props); void \"@c\"; return <p />; }\nexport function D(props) { merge(O, props); void \"@d\"; return <p />; }\nexport function F(props) { merge(S, props); void \"@f\"; return <p />; }\nexport function G(props) { merge({ __proto__: P }, props); void \"@g\"; return <p />; }\nexport function H(props) { merge({ \"__proto__\": P }, props); void \"@h\"; return <p />; }",
+        &[
+            "a U U", "b U U", "c U U", "d U U", "f U U", "g U U", "h U U",
+        ],
+    ),
+    (
+        "not solid-js's merge: a local function, another module, a subpath, signals, a namespace",
+        "import { merge as fromStore } from 'solid-js/store';\nimport { merge as fromSignals } from '@solidjs/signals';\nimport { merge as mine } from './mine';\nimport * as S from 'solid-js';\nfunction merge(a, b) { throw 0; }\nexport function A(props) { merge({}, props); void \"@a\"; return <p />; }\nexport function B(props) { fromStore({}, props); void \"@b\"; return <p />; }\nexport function C(props) { fromSignals({}, props); void \"@c\"; return <p />; }\nexport function D(props) { mine({}, props); void \"@d\"; return <p />; }\nexport function E(props) { S.merge({}, props); void \"@e\"; return <p />; }",
+        &["a U U", "b U U", "c U U", "d U U", "e U U"],
+    ),
+    (
+        "the props parameter not a render's props: a call site, a spread tag, a default, a write, a helper, a nested arrow",
+        "import { merge } from 'solid-js';\nfunction Row(props) { merge({ a: 1 }, props); void \"@a\"; return <i />; }\nexport function App() { Row(5); return <div><Row /></div>; }\nconst o = {};\nfunction Spread(props) { merge({ a: 1 }, props); void \"@b\"; return <i />; }\nexport function B() { return <div><Spread {...o} /></div>; }\nexport function C(props = {}) { merge({}, props); void \"@c\"; return <p />; }\nexport function D(props) { props = 5; merge({}, props); void \"@d\"; return <p />; }\nfunction help(p) { return merge({}, p); }\nexport function E(props) { help(props); void \"@e\"; return <p />; }\nexport function F(props) { const f = () => merge({}, props); f(); void \"@f\"; return <p />; }\nexport function start(props) { merge({}, props); void \"@g\"; }",
+        &[
+            "a U U", "b U U", "c U U", "d U U", "e U U", "f U U", "g U U",
+        ],
+    ),
+    // F4: the module replaces a built-in `merge` or `omit` relies on, in a function no chain
+    // reaches (so only F4 decides; the control beside it writes another global).
+    (
+        "F4: Proxy, Array or Object.prototype visibly replaced",
+        "import { merge, omit } from 'solid-js';\nfunction poison() { Proxy = class {}; }\nexport function A(props) { merge({}, props); void \"@a\"; omit(props); void \"@b\"; return <p />; }",
+        &["a U U", "b U U"],
+    ),
+    (
+        "F4: Array.prototype written",
+        "import { merge } from 'solid-js';\nfunction poison(o) { o.push = () => 0; }\nexport function A(props) { merge({}, props); void \"@a\"; return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "F4: Object.prototype written",
+        "import { merge } from 'solid-js';\nfunction poison(o) { o.hasOwnProperty = () => 0; }\nexport function A(props) { merge({}, props); void \"@a\"; return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "F4 control: another global written",
+        "import { merge, omit } from 'solid-js';\nfunction poison() { Other = class {}; }\nexport function A(props) { merge({}, props); void \"@a\"; omit(props); void \"@b\"; return <p />; }",
+        &["a P P", "b P P"],
+    ),
+    (
+        "F4: a Proxy binding shadows the global",
+        "import { merge } from 'solid-js';\nfunction Proxy() {}\nexport function A(props) { merge({}, props); void \"@a\"; return <p />; }",
+        &["a U U"],
+    ),
+];
+
+#[test]
+fn merge_and_omit_complete() {
+    let mut failures = Vec::new();
+    for (name, body, expected) in VIEWS {
+        let found = answers(body);
+        if found != *expected {
+            failures.push(format!("{name}: {found:?}, expected {expected:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

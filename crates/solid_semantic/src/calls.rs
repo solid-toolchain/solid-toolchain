@@ -1730,6 +1730,8 @@ pub struct Calls {
     bundled: bool,
     /// Solid's transform compiles the module's JSX ([`Calls::solid_jsx`]).
     solid_jsx: bool,
+    /// The host proves `solid-js` resolves to Solid 2.0.4 ([`Calls::solid_js`]).
+    solid_js: bool,
     /// How each function is used ([`Calls::function_use`]), by `FnId`; empty when nothing is
     /// decided (an opaque module).
     function_uses: Vec<FunctionUse>,
@@ -2051,6 +2053,13 @@ impl Calls {
     /// opaque module's JSX is still the transform's: `eval` changes no compile.)
     pub fn solid_jsx(&self) -> bool {
         self.solid_jsx
+    }
+
+    /// Whether the host proves `solid-js`, written in this module, resolves to Solid 2.0.4's own
+    /// package and entry points ([`Host::resolves`]), in a module that is not opaque: an import
+    /// of it under its own name is that export (`merge`, `omit`: [`crate::effects::Completion`]).
+    pub fn solid_js(&self) -> bool {
+        self.solid_js
     }
 
     /// How the function at `node` (a `Function` or an `ArrowFunctionExpression`) is used:
@@ -6765,6 +6774,7 @@ impl Walk<'_> {
             runs,
             bundled: host.bundled,
             solid_jsx: host.solid_jsx,
+            solid_js: !opaque && host.resolves(SolidPackage::SolidJs.specifier()),
             function_uses,
             candidates: c4,
             refined: std::sync::OnceLock::new(),

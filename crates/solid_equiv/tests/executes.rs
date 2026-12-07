@@ -1163,12 +1163,70 @@ const ANCHORS: &[Anchored] = &[
     ),
 ];
 
+/// M14-P2: `merge` and `omit` of `solid-js` complete given falsy, object or array literal
+/// sources, `const`s only such calls read holding one, or the props a render hands the function
+/// holding the call; each twin a token or two apart, its runtime declared (real hydration
+/// too). Each guard has a twin it is not vacuous on: without it the fact would say `P` where
+/// the marker never runs.
+const VIEWS: &[Anchored] = &[
+    (
+        "P2 merge and omit of literals, a module const and the props of an exported component (a getter that throws is not read)",
+        "import { merge, omit } from \"solid-js\";\nconst DEFAULTS = { a: 1 };\nexport function App(props) { const p = merge({ get a() { throw new Error(\"g\"); } }, DEFAULTS, props, null, [1]); const q = omit(props, \"a\"); const r = omit({ get b() { throw new Error(\"g\"); } }, \"a\"); S(a); return <p />; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "P2 merge of a local component's props, a tag with no spread rendering it",
+        "import { merge } from \"solid-js\";\nfunction Row(props) { const p = merge({ a: 1 }, props); S(a); return null; }\nexport function App() { return <div><Row x={1} /></div>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "P2 twin: a truthy primitive source, an omit of undefined",
+        "import { merge, omit } from \"solid-js\";\nexport function App(props) { try { merge(5, props); S(a); } catch (e) {} try { omit(undefined, \"a\"); S(b); } catch (e) {} return <p />; }",
+        &[("a U U", "- -"), ("b U U", "- -")],
+    ),
+    (
+        "P2 twin: a function source, spread arguments, a computed key array (they complete; not claimed)",
+        "import { merge, omit } from \"solid-js\";\nconst xs = [{}, null];\nconst KEYS = [\"a\"];\nexport function App(props) { merge(props, () => ({ b: 1 })); S(a); merge(...xs); S(b); omit(props, ...KEYS); S(c); return <p />; }",
+        &[("a U U", "R R"), ("b U U", "R R"), ("c U U", "R R")],
+    ),
+    (
+        "P2 twin: the function also called directly (F1-D), with a number for props",
+        "import { merge } from \"solid-js\";\nfunction row(props) { merge({ a: 1 }, props); S(a); return 1; }\nexport function App() { row(5); return <p />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "P2 twin: unseen code gives a module const a prototype whose has trap throws",
+        "import { merge } from \"solid-js\";\nimport { poison } from \"@TESTS@/foreign-stub.ts\";\nconst O = { a: 1 };\npoison(O);\nexport function App(props) { merge(O, props); S(a); return <p />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "P2 twin: a __proto__ key installs such a prototype",
+        "import { merge } from \"solid-js\";\nimport { trap } from \"@TESTS@/foreign-stub.ts\";\nconst T = trap;\nexport function App(props) { merge({ __proto__: T }, props); S(a); return <p />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "P2 twin: merge shadowed, merge of another module",
+        "import { merge as other } from \"@TESTS@/foreign-stub.ts\";\nfunction merge(a, b) { throw new Error(\"m\"); }\nexport function App(props) { try { merge({}, props); S(a); } catch (e) {} try { other({}, props); S(b); } catch (e) {} return <p />; }",
+        &[("a U U", "- -"), ("b U U", "- -")],
+    ),
+    (
+        "P2 twin: Proxy replaced (F4), put back after",
+        "import { merge } from \"solid-js\";\nexport function App(props) { const saved = Proxy; Proxy = function () { throw new Error(\"p\"); } as any; try { merge({}, props); S(a); } catch (e) {} Proxy = saved; return <p />; }",
+        &[("a U U", "- -")],
+    ),
+];
+
 /// Runs [`ANCHORS`]: every declared answer and runtime holds, and every `P` ran in every run of
 /// its side.
 fn check_anchors() {
+    check_anchored(ANCHORS);
+}
+
+/// Runs `probes` as [`ANCHORS`] are run.
+fn check_anchored(probes: &[Anchored]) {
     // `foreign-stub.ts` is beside this file.
     let tests = concat!(env!("CARGO_MANIFEST_DIR"), "/tests");
-    let prepared: Vec<(String, String, Vec<String>)> = ANCHORS
+    let prepared: Vec<(String, String, Vec<String>)> = probes
         .iter()
         .map(|(name, body, _)| {
             let (source, keys) = source(&format!("{T}{body}").replace("@TESTS@", tests));
@@ -1179,7 +1237,7 @@ fn check_anchors() {
     let mut failures = Vec::new();
     let mut table = Vec::new();
     for (index, ((name, _, declared), (_, source, keys))) in
-        ANCHORS.iter().zip(&prepared).enumerate()
+        probes.iter().zip(&prepared).enumerate()
     {
         let runs = &ran[index * ENVIRONMENTS.len()..(index + 1) * ENVIRONMENTS.len()];
         for run in runs {
@@ -1547,4 +1605,10 @@ fn executes_holds_at_runtime() {
 #[ignore = "needs Node and `pnpm install`"]
 fn anchors_hold_at_runtime() {
     check_anchors();
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn merge_and_omit_hold_at_runtime() {
+    check_anchored(VIEWS);
 }
