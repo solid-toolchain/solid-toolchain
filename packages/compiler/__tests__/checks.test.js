@@ -420,10 +420,12 @@ describe("solid/no-unassigned-vars", () => {
       ["error", "api", "'api' is always 'undefined' because it's never assigned.", 0]
     ]);
   });
-  test("only where TypeScript checks nothing", () => {
+  // In a file TypeScript checks, only what it does not report: `a: number` is its TS2454;
+  // `b: number | undefined` takes `undefined`, so TypeScript is silent and the rule reports it.
+  test("where TypeScript checks, what it does not report", () => {
     const source = `export const f = () => { let a: number; let b: number | undefined; return [a, b]; };\n`;
     const checked = compiler.check(source, { filename: "a.ts", rules });
-    expect(checked).toEqual([]);
+    expect(checked.map((d) => source.slice(d.start, d.end))).toEqual(["b: number | undefined"]);
     const unchecked = `// @ts-nocheck\n${source}`;
     const diagnostics = compiler.check(unchecked, { filename: "a.ts", rules });
     expect(diagnostics.map((d) => unchecked.slice(d.start, d.end))).toEqual(["a: number", "b: number | undefined"]);
