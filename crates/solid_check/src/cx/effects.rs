@@ -176,6 +176,8 @@ impl Effects<'_, '_, '_> {
             suspends: ask.suspends,
             allow,
             contextual: false,
+            flushing: false,
+            loaded: false,
         };
         run(&oracle)
     }

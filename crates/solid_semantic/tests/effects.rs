@@ -74,6 +74,8 @@ fn first_in(
         suspends: asked.suspends,
         allow,
         contextual: false,
+        flushing: false,
+        loaded: false,
     };
     let effect = match asked.query {
         Query::Program => oracle.statements(&module.program.body),
