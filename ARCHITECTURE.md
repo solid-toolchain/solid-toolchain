@@ -534,7 +534,10 @@ every one tested reported and not reported, every fix applied and re-checked):
   finalizer overrides, a function only ever called with primitives
   (`FunctionUse::primitive_calls_only`) or used only as the rows of a `const` list of constants
   (`ROWS.map(Row)`, `<For each={ROWS}>{Row}</For>`: per-prop constancy, #159), or code after a statement that always returns (the
-  first such statement at the top of the body). Fixed with `<Show>` (`<Show
+  first such statement at the top of the body, or in a block or a `case`; an `if` whose test
+  is proven to take a branch that always does is one, #326). A return in a branch an `if`'s
+  test is proven to take, reached through such branches alone, runs as the final return does:
+  a choice it returns whose first test changes is reported (#327). Fixed with `<Show>` (`<Show
   when={!(t)}>` for an empty
   consequent; for `a && b` only where `a` renders nothing whenever it is falsy: a boolean,
   `!`, a comparison, `Boolean(x)`, or a source none of whose literals is `0` or `""`,
