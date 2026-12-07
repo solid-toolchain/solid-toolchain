@@ -238,13 +238,11 @@ fn no_react_specific_props_invalid() {
 
 #[test]
 fn reactivity_invalid() {
-    // 4 (`const { value: valueProp } = props`, `solid/no-destructure`'s) is in an ES module that
-    // neither renders nor exports `Component`: it never runs (#262), not reported.
-    let reported_here: [(usize, &str, &str); 3] = [
-        // A prop read once, then read in a memo's function: the memo tracks nothing there.
-        (5, "solid/reactivity", "valueProp"),
-        // A `merge` result's member read once and shown in JSX.
-        (48, "solid/reactivity", "value"),
+    // 4 (`const { value: valueProp } = props`, `solid/no-destructure`'s), 5 (a prop read once,
+    // then read in a memo's function) and 48 (a `merge` result's member read once and shown in
+    // JSX) are in ES modules that neither render nor export `Component`: it never runs (#262,
+    // #259), not reported. `reactivity_invalid_where_the_component_runs` exports them: reported.
+    let reported_here: [(usize, &str, &str); 1] = [
         // `const { item } = props` and `{item}`.
         (70, "solid/no-destructure", "{ item }"),
     ];
@@ -300,10 +298,27 @@ fn reactivity_invalid() {
     }
 }
 
+/// `reactivity_invalid`'s 5 and 48 with `Component` exported (another module may render it):
+/// reported, as eslint-plugin-solid does.
+#[test]
+fn reactivity_invalid_where_the_component_runs() {
+    for (index, text) in [(5, "valueProp"), (48, "value")] {
+        let source =
+            cases::REACTIVITY_INVALID[index].replace("const Component", "export const Component");
+        assert_ne!(source, cases::REACTIVITY_INVALID[index]);
+        let found: Vec<(&str, String)> = reported_by(&source, &["solid/reactivity"])
+            .into_iter()
+            .map(|(rule, text, _)| (rule, text))
+            .collect();
+        assert_eq!(found, [("solid/reactivity", text.to_owned())], "{source}");
+    }
+}
+
 #[test]
 fn computed_once_from_a_signal() {
-    // eslint-plugin-solid's invalid[3], with Solid's own import and the setter used.
-    let source = "import { createSignal } from \"solid-js\";\nconst Component = () => {\n  const [count, setCount] = createSignal(0);\n  const doubled = count() * 2;\n  return <div onClick={() => setCount(1)}>{doubled}</div>;\n};";
+    // eslint-plugin-solid's invalid[3], with Solid's own import and the setter used, exported (a
+    // component nothing renders, exports or calls never runs: #259).
+    let source = "import { createSignal } from \"solid-js\";\nexport const Component = () => {\n  const [count, setCount] = createSignal(0);\n  const doubled = count() * 2;\n  return <div onClick={() => setCount(1)}>{doubled}</div>;\n};";
     let found = check("solid/reactivity", source);
     assert_eq!(spans(source, &found), ["doubled"]);
     assert!(

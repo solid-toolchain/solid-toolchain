@@ -975,6 +975,8 @@ every one tested reported and not reported, every fix applied and re-checked):
   only ever `0`, the other only ever a finite literal at least `+0`; `0 * b()`, `n() * m()`
   with `m` always `0`, #207); one that may be `NaN` or `-0` (`Infinity`, a negative or unknown
   write) is a snapshot as before.
+  Every kind is silent where the dead-code fact proves its site never runs in either build
+  (`CheckCx::dead`, ruling M, #259).
   The lifetime premise: every report assumes the component may still be mounted when the
   source changes. A component its parent unmounts before the source changes is reported too;
   a caller the module does not see may render it conditionally.
