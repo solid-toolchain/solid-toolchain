@@ -467,11 +467,17 @@ impl<'c, 'a> CheckCx<'c, 'a> {
 
     /// For a rule that declares [`Needs::executes`]: its later reports count `callbacks` as
     /// invoked once the site at each span is evaluated, when that site runs
-    /// (`solid_semantic::executes::Executes::find_vouched`). The claim is the rule's own:
-    /// it holds for this rule's reports alone. A rule that does not filter: nothing.
-    pub(crate) fn vouch_invoked(&mut self, callbacks: &[(solid_semantic::calls::FnId, Span)]) {
+    /// (`solid_semantic::executes::Executes::find_vouched`), with the extra `entries` it opts
+    /// in to (ruling E: only for a claim that holds whatever context the entry runs in). The
+    /// claims are the rule's own: they hold for this rule's reports alone. A rule that does
+    /// not filter: nothing.
+    pub(crate) fn vouch_invoked(
+        &mut self,
+        entries: solid_semantic::executes::Entries,
+        callbacks: &[(solid_semantic::calls::FnId, Span)],
+    ) {
         if let Some(build) = self.filtered {
-            self.vouched = self.executes_vouched(build, callbacks);
+            self.vouched = self.executes_vouched(build, entries, callbacks);
         }
     }
 
