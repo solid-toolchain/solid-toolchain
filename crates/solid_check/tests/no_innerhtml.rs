@@ -364,6 +364,9 @@ pub(crate) const MODULE_OPEN: &[&str] = &[
     "let x = \"\";\nconst UPDATE = () => x;\nconst [html, setHtml] = createSignal(\"<b>a</b>\");\nexport const App = (props) => <div onClick={() => { x = props.x; setHtml(UPDATE); }} innerHTML={html()} />;",
     "const [html, setHtml] = createSignal(\"<b>a</b>\");\nArray.prototype.toString = function () { return location.hash; };\nexport const App = () => <div onClick={() => setHtml([\"<b>a</b>\"])} innerHTML={html()} />;",
     "const [html, setHtml] = createSignal(\"<b>a</b>\");\nexport const App = () => <div onClick={() => setHtml(String(1))} innerHTML={html()} />;\nglobalThis.String = () => location.hash;",
+    // M9: the setter stored in an object or an array, then called from there.
+    "const [html, setHtml] = createSignal(\"<b>a</b>\");\nconst o = { setHtml };\nexport const App = (props) => <div onClick={() => o.setHtml(props.x)} innerHTML={html()} />;",
+    "const [html, setHtml] = createSignal(\"<b>a</b>\");\nconst list = [setHtml];\nexport const App = (props) => <div onClick={() => list[0](props.x)} innerHTML={html()} />;",
     // The tuple held whole, a rest, a `let`.
     "const pair = createSignal(\"<b>a</b>\");\nexport const App = () => <div innerHTML={pair[0]()} />;",
     "const [html, ...rest] = createSignal(\"<b>a</b>\");\nexport const App = () => <div innerHTML={html()} />;",
@@ -468,6 +471,11 @@ fn a_setter_write_through_typescript_wrappers() {
     ] {
         assert_eq!(kinds_of(write), ["dangerous"], "{write}");
     }
+    // M9: TypeScript's `import x = setHtml` alias, then a write through it.
+    let alias = format!(
+        "// @ts-nocheck\n{CLOSED_PRELUDE}const [html, setHtml] = createSignal(\"<b>a</b>\");\nimport set = setHtml;\nexport const App = (props: any) => <div onClick={{() => set(props.x)}} innerHTML={{html()}} />;\n"
+    );
+    assert_eq!(reports(&TSX, &alias).len(), 1, "{alias}");
 }
 
 /// M9: a forwarded prop that rests on itself (two components forwarding to each other) is
