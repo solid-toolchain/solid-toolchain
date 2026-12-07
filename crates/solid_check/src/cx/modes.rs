@@ -375,6 +375,37 @@ impl CheckCx<'_, '_> {
         })
     }
 
+    /// Fact M6's piece P2 in the client build (`solid_semantic::executes::Executes::survives`,
+    /// `Oracle::after`): `None` when, once the template holding the native element `element`
+    /// is created, nothing after it in the function holding it, nor after the site in each
+    /// function on every way up to an entry, may complete abruptly, and each returns what the
+    /// renderer takes as is: the template's owner stays alive, so its effect computes again on
+    /// a change. Gated as [`CheckCx::template`] is: the first step not proven, or an empty
+    /// span, otherwise.
+    pub fn survives(&self, element: NodeId) -> Option<Runs> {
+        let unknown = Some(Runs {
+            span: Span::empty(0),
+            kind: Kind::Unlisted,
+        });
+        let Some(completion) = self.completion() else {
+            return unknown;
+        };
+        if !matches!(
+            self.render_config().generate.known(),
+            Some(OutputMode::Dom | OutputMode::Web)
+        ) {
+            return unknown;
+        }
+        let cell = &self.shared.modes.executes[0];
+        let calls = self.calls();
+        self.completes_oracle(Build::Client, |oracle, ask| {
+            let executes = cell.get_or_init(|| {
+                self.find_executes(completion, oracle, ask, Entries::default(), &[])
+            });
+            executes.survives(calls, completion, oracle, ask, element)
+        })
+    }
+
     /// Whether the plain signal `getter` provably flips its truthiness after `owner`'s run read
     /// it, in the client build (`solid_semantic::writes`, fact F2): `Some` with the way its
     /// write runs, `None` unless proven. The DOM lays out a tag unless a universal renderer may

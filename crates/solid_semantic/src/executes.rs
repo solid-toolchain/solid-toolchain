@@ -495,6 +495,14 @@ impl Chains {
     }
 }
 
+/// Nothing is known.
+fn unknown() -> Runs {
+    Runs {
+        span: Span::empty(0),
+        kind: crate::effects::Kind::Unlisted,
+    }
+}
+
 /// The compute function a proven primitive call runs when it is created, in both builds: a
 /// `createMemo(fn)`'s, a `createEffect(fn, effect)`'s or a `createRenderEffect(fn, effect)`'s,
 /// with no options argument (a `lazy` memo runs when read; a throwing option, given or
@@ -513,6 +521,13 @@ pub struct Executes {
     chains: Chains,
     /// Each template's parts not proven ([`Executes::template`]), by its index.
     templates: std::cell::RefCell<FxHashMap<usize, Stops>>,
+    /// Whether each function's callers survive it ([`Executes::survives`]): the first step
+    /// found that may not complete, by the function (being judged: not proven).
+    callers: std::cell::RefCell<FxHashMap<FnId, Option<Runs>>>,
+    /// Each template's survival ([`Executes::survives`]), by its index.
+    survival: std::cell::RefCell<FxHashMap<usize, Option<Runs>>>,
+    /// The module's first effect half not proven to return (`Oracle::effects`).
+    effects: std::cell::OnceCell<Option<Runs>>,
 }
 
 impl Executes {
@@ -625,6 +640,9 @@ impl Executes {
         Executes {
             chains,
             templates: Default::default(),
+            callers: Default::default(),
+            survival: Default::default(),
+            effects: Default::default(),
         }
     }
 
@@ -679,6 +697,9 @@ impl Executes {
         Executes {
             chains,
             templates: Default::default(),
+            callers: Default::default(),
+            survival: Default::default(),
+            effects: Default::default(),
         }
     }
 
@@ -737,6 +758,115 @@ impl Executes {
         let stops = oracle.template(completion, index, Some(&chain), ask);
         let answer = stops.but(except);
         self.templates.borrow_mut().insert(index, stops);
+        answer
+    }
+
+    /// Fact M6's piece P2 (`crate::effects::Oracle::after`, its module documentation): `None`
+    /// when, once the template holding the native element `element` is created, nothing
+    /// evaluated after it in the function holding it, nor after the site in each function on
+    /// every way up to an entry, may complete abruptly, and each of them returns a value the
+    /// renderer takes as is: its owner stays alive, so its effect computes again on a change.
+    /// The first step found not proven otherwise, or an empty span where nothing is known.
+    pub fn survives(
+        &self,
+        calls: &Calls,
+        completion: &Completion,
+        oracle: &Oracle<'_>,
+        ask: Ask,
+        element: NodeId,
+    ) -> Option<Runs> {
+        let Some((index, Some(function))) = completion.template(element) else {
+            return Some(unknown());
+        };
+        if let Some(known) = self.survival.borrow().get(&index) {
+            return known.clone();
+        }
+        if let Some(stop) = self
+            .effects
+            .get_or_init(|| oracle.effects(completion, ask))
+            .clone()
+        {
+            return Some(stop);
+        }
+        let root = completion.template_root(index);
+        let answer = oracle
+            .after(
+                completion,
+                function,
+                completion.jsx_start(root),
+                root,
+                None,
+                ask,
+            )
+            .or_else(|| self.callers(calls, completion, oracle, ask, function, 0));
+        self.survival.borrow_mut().insert(index, answer.clone());
+        answer
+    }
+
+    /// Whether every site that may run `function` survives it, recursively up to an entry
+    /// ([`Executes::survives`]): `None` when proven. Kept per function.
+    fn callers(
+        &self,
+        calls: &Calls,
+        completion: &Completion,
+        oracle: &Oracle<'_>,
+        ask: Ask,
+        function: FnId,
+        depth: u32,
+    ) -> Option<Runs> {
+        if function == FnId::MODULE {
+            return None;
+        }
+        if let Some(known) = self.callers.borrow().get(&function) {
+            return known.clone();
+        }
+        if depth > 64 {
+            return Some(unknown());
+        }
+        // A cycle, or a way up that reaches the function again: not proven.
+        self.callers.borrow_mut().insert(function, Some(unknown()));
+        let answer = (|| {
+            let info = calls.get(function);
+            match info.escape {
+                // Every way it runs is one of its sites (none: it never runs).
+                None => {}
+                // The importer rendering it is the lifetime premise.
+                Some(Escape::Exported)
+                    if calls.exported_only(function)
+                        && self.chains.entry(function) == Some(Entry::ExportedComponent) => {}
+                _ => return Some(unknown()),
+            }
+            for site in calls.sites(function) {
+                solid_kernel::work::tick();
+                let end = completion.site_end(site);
+                let own = match site.kind {
+                    SiteKind::Call => Some(site.span),
+                    SiteKind::Callback(Role::Render) => completion.tag(site.span.start, end),
+                    _ => return Some(unknown()),
+                };
+                if own.is_none() || site.props || completion.deferred(site.span) {
+                    return Some(unknown());
+                }
+                let evaluated = Span::new(site.span.start, end);
+                if let Some(stop) = oracle.after(
+                    completion,
+                    site.from,
+                    completion.jsx_start(evaluated),
+                    evaluated,
+                    own,
+                    ask,
+                ) {
+                    return Some(stop);
+                }
+                if let Some(stop) =
+                    self.callers(calls, completion, oracle, ask, site.from, depth + 1)
+                {
+                    return Some(stop);
+                }
+            }
+            None
+        })();
+        self.callers.borrow_mut().insert(function, answer.clone());
         answer
     }
 
