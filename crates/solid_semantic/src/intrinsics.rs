@@ -222,7 +222,11 @@
 //!   `srcdoc`; `createElement(NS)` of a tag the module does not spell; one of those seven held
 //!   other than as a direct callee (`el.setAttribute.call(…)`, an alias, a destructuring key);
 //!   a member `open` called with a first argument that is not a URL the module tells (as a
-//!   navigation's, below: `document.open(url, "_self", "")` is `window.open`), but on a
+//!   navigation's, below: `document.open(url, "_self", "")` is `window.open`), or given three
+//!   arguments or a spread where its result is not dropped by a statement (it returns a window,
+//!   whatever its URL: #342); the same `open` by reflection (`x.open.call(r, u, …)` as the
+//!   direct call, its arguments shifted; `.apply`, `.bind`, `Reflect.apply(x.open, …)`: any),
+//!   but on a
 //!   module `const` object literal that owns it (R5, [`Scan::own_open`]: no spread, no
 //!   computed key, every `open` a method or a function or arrow value; never written,
 //!   exported nor redeclared, every reference a member read, no function of it reading its own
@@ -3056,6 +3060,18 @@ impl<'a> Scan<'_, 'a> {
             && self.member_reads.get(&symbol).copied() == Some(references)
     }
 
+    /// A member `open` on `receiver` that may return a window (#342): reached, unless
+    /// `receiver` is a binding whose `open` is its literal's own ([`Scan::own_open`]).
+    fn open_window(&mut self, receiver: Option<&Expression<'a>>) {
+        match receiver.map(Expression::get_inner_expression) {
+            Some(Expression::Identifier(identifier)) if self.symbol(identifier).is_some() => {
+                let symbol = self.symbol(identifier).unwrap_or_else(|| unreachable!());
+                self.open_receivers.push(symbol);
+            }
+            _ => self.reach(),
+        }
+    }
+
     /// Whether a function's parameters read what its caller gives: one referenced,
     /// destructured, or a rest (an unreferenced plain one reads nothing).
     fn params_see(&self, params: &FormalParameters<'a>) -> bool {
@@ -3343,9 +3359,63 @@ impl<'a> Scan<'_, 'a> {
                 }
             }
             Some("setTimeout" | "setInterval") => self.callback(call),
+            // `document.open.call(d, u, "_self", "")`, `.apply`, `.bind`,
+            // `Reflect.apply(document.open, …)`: the same `open`, its arguments shifted or
+            // unseen (#342).
+            Some(name @ ("call" | "apply" | "bind"))
+                if receiver
+                    .map(Expression::get_inner_expression)
+                    .and_then(Expression::as_member_expression)
+                    .is_some_and(|member| self.told_names(member).iter().any(|n| n == "open")) =>
+            {
+                let arguments = &call.arguments;
+                let window = name != "call"
+                    || arguments.len() >= 4
+                    || arguments.iter().any(Argument::is_spread);
+                if name == "bind" || (window && !self.dropped_statements.contains(&call.span)) {
+                    self.reach();
+                }
+                let told = name == "call"
+                    && !arguments.iter().any(Argument::is_spread)
+                    && arguments
+                        .get(1)
+                        .and_then(Argument::as_expression)
+                        .is_none_or(|first| {
+                            let mut budget = FOLD_BUDGET;
+                            self.strict = true;
+                            let known = self.url_known(first, &mut budget);
+                            self.strict = false;
+                            known
+                        });
+                if !told {
+                    self.opaque();
+                }
+            }
+            Some("apply")
+                if reflect
+                    && call
+                        .arguments
+                        .first()
+                        .and_then(Argument::as_expression)
+                        .map(Expression::get_inner_expression)
+                        .and_then(Expression::as_member_expression)
+                        .is_some_and(|member| {
+                            self.told_names(member).iter().any(|n| n == "open")
+                        }) =>
+            {
+                self.opaque();
+            }
             // `document.open(url, "_self", "")` is `window.open` (#328): a member `open` given
             // a URL the module does not tell (`xhr.open("GET", u)` is told: its method).
             Some("open") if receiver.is_some() => {
+                // `document.open(u, "_self", "")` returns a window (HTML's `open(url, name,
+                // features)`, #342), whatever its URL: given three arguments or a spread, its
+                // result not dropped.
+                if (call.arguments.len() >= 3 || call.arguments.iter().any(Argument::is_spread))
+                    && !self.dropped_statements.contains(&call.span)
+                {
+                    self.open_window(receiver);
+                }
                 if let Some(first) = call.arguments.first().and_then(Argument::as_expression) {
                     let mut budget = FOLD_BUDGET;
                     self.strict = true;

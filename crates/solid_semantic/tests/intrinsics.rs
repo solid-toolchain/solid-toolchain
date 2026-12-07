@@ -4295,3 +4295,70 @@ fn an_event_target_method_held() {
         find,
     );
 }
+
+/// #342: a member `open` given three arguments is HTML's `open(url, name, features)`, which
+/// returns a window (`document.open("/a", "_self", "")`), whatever its URL: reached where its
+/// result is used. Dropped (`xhr.open("GET", u, true);`), or on a literal that owns its `open`
+/// (R5), it is not.
+#[test]
+fn an_open_given_three_arguments() {
+    check(
+        &[
+            ("const w = document.open(\"/a\", \"_self\", \"\");", Opaque),
+            ("g(document.open(\"/a\", \"_self\", \"\"));", Opaque),
+            (
+                "export const f = () => document.open(\"/a\", \"x\", \"\", 1);",
+                Opaque,
+            ),
+            ("const w = x.open(\"/a\", ...rest);", Opaque),
+            ("const w = x?.open(\"/a\", \"_self\", \"\");", Opaque),
+            ("const w = x[\"open\"](\"/a\", \"_self\", \"\");", Opaque),
+            (
+                "export function f(d) { return d.open(\"/a\", \"_self\", \"\"); }",
+                Opaque,
+            ),
+            (
+                "const w = await document.open(\"/a\", \"_self\", \"\");",
+                Opaque,
+            ),
+        ],
+        find,
+    );
+    // The same `open` called by reflection (its URL as the direct call's: `.call`'s second
+    // argument).
+    check(
+        &[
+            (
+                "const w = document.open.call(document, \"/a\", \"_self\", \"\");",
+                Opaque,
+            ),
+            ("const w = document.open.apply(document, args);", Opaque),
+            ("document.open.apply(document, args);", Opaque),
+            ("const o = document.open.bind(document);", Opaque),
+            ("document.open.call(document, u);", Opaque),
+            ("document.open.call(document, ...a);", Opaque),
+            (
+                "const w = x[\"open\"].call(x, \"/a\", \"_self\", \"\");",
+                Opaque,
+            ),
+            (
+                "const w = Reflect.apply(document.open, document, [\"/a\", \"_self\", \"\"]);",
+                Opaque,
+            ),
+        ],
+        find,
+    );
+    intact_twins(&[
+        "document.open.call(document, \"/a\", \"_self\", \"\");",
+        "const d = document.open.call(document);",
+        "const r = x.close.call(x, \"/a\", \"_self\", \"\");",
+        "const r = f.call(x, u, \"_self\", \"\");",
+    ]);
+    intact_twins(&[
+        "xhr.open(\"GET\", \"/api\", true);",
+        "document.open(\"/a\", \"_self\", \"\");",
+        "const d = document.open();",
+        "const d = document.open(\"text/html\", \"\");",
+        "const o = { open(a, b, c) { return a; } };\nconst w = o.open(\"/a\", \"_self\", \"\");",
+    ]);
+}
