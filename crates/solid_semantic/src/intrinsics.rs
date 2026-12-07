@@ -194,7 +194,13 @@
 //!   (`currentTarget`), `valueOf` (the global object), `event`, `content` or an accessor's
 //!   lookup or definer; the global object's own
 //!   `addEventListener`, `removeEventListener` or `dispatchEvent` read unqualified (its
-//!   listener's `currentTarget`), a global `on…` handler written; a member `defaultView`,
+//!   listener's `currentTarget`), a global `on…` handler written; a member a `<body>` or
+//!   `<frameset>` reflects onto its window ([`WINDOW_HANDLERS`]: `document.body.onresize`,
+//!   `prop:onmessage`, an object's key `"prop:onload"` for Solid's spread; #342) written with a value that may be a function reading its `this`, a
+//!   parameter or `arguments` (the window calls it with itself as `this` and an event whose
+//!   `currentTarget` it is: anything but a primitive, or an arrow, a function or a function
+//!   binding never written that reads none of those), or written in a pattern, a loop's head or
+//!   an update; a member `defaultView`,
 //!   `view` (`UIEvent.view`), `contentWindow`, `opener`, `composedPath`, `constructor` (the
 //!   `Function` constructor), `eval`, `Function`, `prepareStackTrace`, `getThis` or
 //!   `getFunction` (a V8 call site's receiver); a `with` statement; `this` in a possible classic script (sloppy code's `this`
@@ -535,6 +541,15 @@ const GLOBAL_OBJECTS: &str = "global globalThis self window";
 /// getter, called, returns it: WebIDL takes an `undefined` receiver for the global object) and
 /// the definers write it; `when` (the Observable API's `EventTarget.prototype.when`, Chrome
 /// 135) listens as `addEventListener` does: its events' `currentTarget` is the global object.
+/// The `on…` handlers a `<body>` or `<frameset>` element reflects onto its window (HTML's
+/// "Window-reflecting body element event handler set" and `WindowEventHandlers`): written on
+/// one, even one `createElement` made, they are the window's, which calls them with the window
+/// as `this` and gives them an event whose `currentTarget` is the window (#342; jsdom 26 and
+/// the HTML standard).
+const WINDOW_HANDLERS: &str = "onafterprint onbeforeprint onbeforeunload onblur onerror \
+    onfocus onhashchange onlanguagechange onload onmessage onmessageerror onoffline ononline \
+    onpagehide onpagereveal onpageshow onpageswap onpopstate onrejectionhandled onresize \
+    onscroll onstorage onunhandledrejection onunload";
 const GLOBAL_DENIED: &str =
     "__defineGetter__ __defineSetter__ __lookupGetter__ __lookupSetter__ valueOf when";
 /// The routes of [`GLOBAL_ROUTES`] and [`MEMBER_ROUTES`] that run code from a string (the others
@@ -866,6 +881,9 @@ impl Intrinsics {
             closed: FxHashSet::default(),
             dropped_statements: FxHashSet::default(),
             dropped: FxHashSet::default(),
+            handlers: Vec::new(),
+            sees_call: FxHashSet::default(),
+            handler_checked: FxHashSet::default(),
         };
         for symbol in scoping.symbol_ids() {
             for reference in scoping.get_resolved_references(symbol) {
@@ -952,6 +970,23 @@ impl Intrinsics {
                 Err(symbol) => scan.function_spans.get(&symbol).copied(),
             };
             if function.is_some_and(|span| scan.uses_this.contains(&span)) {
+                scan.reach();
+            }
+        }
+        // A function written to a window-reflecting handler that reads its `this`, its
+        // parameters or `arguments`: the window calls it with itself as `this` and an event
+        // whose `currentTarget` it is (#342).
+        for value in std::mem::take(&mut scan.handlers) {
+            let function = match value {
+                Ok(span) => Some(span),
+                Err(symbol) => scan.function_spans.get(&symbol).copied().filter(|_| {
+                    scoping.symbol_redeclarations(symbol).is_empty()
+                        && !scan.written.contains(&symbol)
+                }),
+            };
+            if function
+                .is_none_or(|span| scan.uses_this.contains(&span) || scan.sees_call.contains(&span))
+            {
                 scan.reach();
             }
         }
@@ -1472,6 +1507,16 @@ struct Scan<'s, 'a> {
     /// The callees (by span) of a [`RETURNS_ARRAY`] call whose result a statement drops
     /// (`K.sort();`): the array is not handed out.
     dropped: FxHashSet<Span>,
+    /// The values written to a [`WINDOW_HANDLERS`] member (#342): a function or arrow in
+    /// place (its span), or a binding, checked once the walk knows which functions see their
+    /// call ([`Scan::sees_call`], [`Scan::uses_this`]).
+    handlers: Vec<Result<Span, SymbolId>>,
+    /// The functions and arrows (by span) that read what their caller gives them: a
+    /// parameter that is referenced, destructured or a rest, or `arguments`.
+    sees_call: FxHashSet<Span>,
+    /// The [`WINDOW_HANDLERS`] members (by span) a direct `=` or a logical or compound
+    /// assignment writes, whose value [`Scan::handler_value`] checks.
+    handler_checked: FxHashSet<Span>,
     /// R6: each `for … of` loop's variable over an array of strings the module spells, with
     /// those strings and the array's binding (`None`: a literal in place).
     loop_keys: FxHashMap<SymbolId, (Vec<String>, Option<SymbolId>)>,
@@ -2964,6 +3009,72 @@ impl<'a> Scan<'_, 'a> {
             && self.member_reads.get(&symbol).copied() == Some(references)
     }
 
+    /// Whether a function's parameters read what its caller gives: one referenced,
+    /// destructured, or a rest (an unreferenced plain one reads nothing).
+    fn params_see(&self, params: &FormalParameters<'a>) -> bool {
+        params.rest.is_some()
+            || params
+                .items
+                .iter()
+                .any(|parameter| match &parameter.pattern {
+                    BindingPattern::BindingIdentifier(binding) => {
+                        binding.symbol_id.get().is_none_or(|symbol| {
+                            solid_kernel::work::tick();
+                            self.scoping
+                                .get_resolved_references(symbol)
+                                .next()
+                                .is_some()
+                        })
+                    }
+                    _ => true,
+                })
+    }
+
+    /// A value written to a [`WINDOW_HANDLERS`] member (#342): the window may call it with
+    /// itself as `this` and an event whose `currentTarget` it is. Nothing is handed out by a
+    /// value that is not a function (the handler is then `null`), an arrow or a function in
+    /// place, or a function binding never written nor redeclared, that reads neither its
+    /// `this` (an arrow's is its function's), nor a parameter, nor `arguments` (checked once
+    /// the walk is done); anything else is taken for one that does.
+    fn handler_value(&mut self, value: &Expression<'a>) {
+        match value.get_inner_expression() {
+            Expression::NullLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BigIntLiteral(_)
+            | Expression::StringLiteral(_)
+            | Expression::TemplateLiteral(_)
+            // A binary or unary operator's result is a primitive (`"go" + "()"`, `void 0`).
+            | Expression::BinaryExpression(_)
+            | Expression::UnaryExpression(_) => {}
+            Expression::Identifier(identifier) => match self.symbol(identifier) {
+                Some(symbol) => self.handlers.push(Err(symbol)),
+                None if identifier.name == "undefined" => {}
+                None => self.reach(),
+            },
+            Expression::ArrowFunctionExpression(arrow) => self.handlers.push(Ok(arrow.span)),
+            Expression::FunctionExpression(function) => self.handlers.push(Ok(function.span)),
+            _ => self.reach(),
+        }
+    }
+
+    /// An object's key `prop:` and a [`WINDOW_HANDLERS`] name: Solid's spread on an element
+    /// writes that member (`assignProp`'s `node[prop.slice(5)] = value`).
+    fn window_prop_key(&self, key: &PropertyKey<'a>) -> bool {
+        self.key_name(key).is_some_and(|name| {
+            name.as_str()
+                .and_then(|name| name.strip_prefix("prop:"))
+                .is_some_and(|name| listed(WINDOW_HANDLERS, name))
+        })
+    }
+
+    /// Whether `member` may be a [`WINDOW_HANDLERS`] one: its told name, or a choice's.
+    fn window_handler(&self, member: &MemberExpression<'a>) -> bool {
+        self.told_names(member)
+            .iter()
+            .any(|name| listed(WINDOW_HANDLERS, name))
+    }
+
     /// A member `open` called on `receiver` with a URL the module does not tell: opaque
     /// (`document.open(url, "_self", "")` is `window.open`), unless `receiver` is a binding
     /// whose `open` is its literal's own ([`Scan::own_open`], decided once the walk is done).
@@ -3305,6 +3416,12 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             return;
         }
         let name = identifier.name.as_str();
+        // `arguments`: its function sees what its caller gives it (#342).
+        if name == "arguments"
+            && let Some(&owner) = self.owners.last()
+        {
+            self.sees_call.insert(owner);
+        }
         // `prototype = function () {}`: the function's `name` (review of #290, B2).
         if reference.is_write() {
             self.reflected(identifier.span, name);
@@ -3453,6 +3570,11 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 self.targets.insert(member.span());
             }
             self.write(member, false);
+            // A window-reflecting handler written where its value is not checked (a pattern,
+            // a loop's head, an update): taken for any (#342).
+            if !self.handler_checked.contains(&member.span()) && self.window_handler(member) {
+                self.reach();
+            }
         }
         // A navigation, in every write position (a pattern, a loop's head, an update, a
         // compound assignment), to anything but a string the module spells.
@@ -3493,6 +3615,20 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 .and_then(target_member)
         {
             self.logical.insert(member.span());
+        }
+        // A window-reflecting handler written (#342): what `=` or a logical assignment stores
+        // is the right side; an arithmetic one stores a primitive (no handler).
+        if let Some(member) = assignment
+            .left
+            .as_simple_assignment_target()
+            .and_then(target_member)
+            && self.window_handler(member)
+        {
+            self.handler_checked.insert(member.span());
+            if assignment.operator == AssignmentOperator::Assign || assignment.operator.is_logical()
+            {
+                self.handler_value(&assignment.right);
+            }
         }
         if spelled && let Some(target) = assignment.left.as_simple_assignment_target() {
             let span = match target {
@@ -3858,9 +3994,19 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             }
             self.function_spans.insert(symbol, function.span);
         }
+        if self.params_see(&function.params) {
+            self.sees_call.insert(function.span);
+        }
         self.owners.push(function.span);
         walk::walk_function(self, function, flags);
         self.owners.pop();
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        if self.params_see(&arrow.params) {
+            self.sees_call.insert(arrow.span);
+        }
+        walk::walk_arrow_function_expression(self, arrow);
     }
 
     fn visit_binding_property(&mut self, property: &BindingProperty<'a>) {
@@ -3904,8 +4050,9 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 Some(Expression::ArrayExpression(_)) if constant => {
                     self.fresh.insert(symbol, true);
                 }
-                Some(Expression::ArrowFunctionExpression(_)) if constant => {
+                Some(Expression::ArrowFunctionExpression(arrow)) if constant => {
                     self.functions.insert(symbol);
+                    self.function_spans.insert(symbol, arrow.span);
                 }
                 Some(Expression::FunctionExpression(function)) if constant => {
                     self.functions.insert(symbol);
@@ -4103,6 +4250,10 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             self.inert.insert(property.key.span());
         }
         self.key(&property.key);
+        // `<body {...{ "prop:onload": h }} />`: Solid's spread writes `node.onload = h` (#342).
+        if self.window_prop_key(&property.key) {
+            self.handler_value(&property.value);
+        }
         walk::walk_object_property(self, property);
     }
 
@@ -4110,6 +4261,13 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         // A method, getter or setter is an own enumerable property too: a copier copies it (a
         // getter's value) (review of #266's facts, B3).
         self.key(&property.key);
+        if self.window_prop_key(&property.key) {
+            if property.kind == ObjectMethodKind::Method {
+                self.handlers.push(Ok(property.value.span));
+            } else {
+                self.reach();
+            }
+        }
         walk::walk_object_method_property(self, property);
     }
 
@@ -4298,6 +4456,18 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             self.json_written |= name == "toJSON";
             if name == "__proto__" {
                 self.all();
+            }
+            // `<body prop:onmessage={h}>`: the window's handler (#342).
+            if listed(WINDOW_HANDLERS, name) {
+                match &attribute.value {
+                    Some(JSXAttributeValue::ExpressionContainer(container)) => {
+                        if let Some(value) = container.expression.as_expression() {
+                            self.handler_value(value);
+                        }
+                    }
+                    Some(JSXAttributeValue::StringLiteral(_)) | None => {}
+                    Some(_) => self.reach(),
+                }
             }
         }
         // `component="x-foo"`, `component={"x-foo"}` or `` component={`x-foo`} ``.

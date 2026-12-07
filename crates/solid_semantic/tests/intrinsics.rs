@@ -4100,3 +4100,117 @@ fn a_refinement_handed_out() {
         find,
     );
 }
+
+/// The twins of a reach: the module does not reach the global object (a group may still be
+/// touched by a route of its own: an `on…` member written is the listeners').
+fn not_opaque(sources: &[&str]) {
+    let failures: Vec<&str> = sources
+        .iter()
+        .copied()
+        .filter(|source| find(source).opaque())
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "not opaque expected:\n{}",
+        failures.join("\n\n")
+    );
+}
+
+/// #342: a handler a `<body>` or `<frameset>` reflects onto its window (`document.body.onresize`,
+/// one `createElement("body")` made too: jsdom 26) is the window's, which calls it with the
+/// window as `this` and an event whose `currentTarget` is the window. A function so written
+/// that reads its `this`, a parameter or `arguments`, or a value that may be one, reaches it.
+#[test]
+fn a_window_reflecting_handler() {
+    check(
+        &[
+            ("document.body.onresize = function () { g(this); };", Opaque),
+            ("document.body.onmessage = (e) => g(e.source);", Opaque),
+            ("document.body.onload = (e) => g(e.currentTarget);", Opaque),
+            (
+                "function h() { return this; }\ndocument.body.onpopstate = h;",
+                Opaque,
+            ),
+            (
+                "const h = function () { return arguments[0]; };\nel.onhashchange = h;",
+                Opaque,
+            ),
+            ("const h = (e) => g(e);\nel.onstorage = h;", Opaque),
+            ("el.onerror = handlers.error;", Opaque),
+            ("el.onerror = make();", Opaque),
+            ("el.onscroll = c ? f : null;", Opaque),
+            ("export function f(h) { el.onblur = h; }", Opaque),
+            ("el.onfocus = handler;", Opaque),
+            (
+                "let h = () => {};\nh = function () { g(this); };\nel.onload = h;",
+                Opaque,
+            ),
+            ("[el.onresize] = [f];", Opaque),
+            ("for (el.onunload of hs);", Opaque),
+            ("el.onunload ||= function () { g(this); };", Opaque),
+            ("el.onpageshow ??= (...a) => g(a);", Opaque),
+            (
+                "el.onpagehide = function ({ target }) { g(target); };",
+                Opaque,
+            ),
+            ("fs.onpagereveal = function () { g(this); };", Opaque),
+            ("fs.onpageswap = (e) => e;", Opaque),
+            (
+                "el.onbeforeunload = function () { return () => this; };",
+                Opaque,
+            ),
+            (
+                "body[\"onres\" + \"ize\"] = function () { g(this); };",
+                Opaque,
+            ),
+            (
+                "body[c ? \"onload\" : \"x\"] = function () { g(this); };",
+                Opaque,
+            ),
+            (
+                "body.onmessageerror = function () { class A { x = this; } };",
+                Opaque,
+            ),
+            (
+                "export const B = () => <body prop:onmessage={function () { g(this); }} />;",
+                Opaque,
+            ),
+            (
+                "export const B = () => <body prop:onresize={(e) => g(e)} />;",
+                Opaque,
+            ),
+            ("export const B = () => <body prop:onload={h} />;", Opaque),
+            (
+                "export const B = () => <body {...{ \"prop:onresize\": function () { g(this); } }} />;",
+                Opaque,
+            ),
+            (
+                "export const B = () => <body {...{ \"prop:onmessage\"(e) { g(e); } }} />;",
+                Opaque,
+            ),
+            ("const p = { \"prop:onload\": h };", Opaque),
+            ("const p = { get \"prop:onload\"() { return h; } };", Opaque),
+            (
+                "for (const n of [\"onafterprint\", \"onbeforeprint\", \"onlanguagechange\", \"onoffline\", \"ononline\", \"onrejectionhandled\", \"onunhandledrejection\"]) el[n] = function () { g(this); };",
+                Opaque,
+            ),
+        ],
+        find,
+    );
+    not_opaque(&[
+        "img.onload = () => setLoaded(true);",
+        "img.onerror = function () { setFailed(true); };",
+        "el.onload = null;\nel.onerror = undefined;\nel.onresize = \"\";",
+        "function done() { finish(); }\nxhr.onload = done;",
+        "const done = function () { finish(); };\nxhr.onload = done;",
+        "const h = (e) => n++;\nel.onresize = h;",
+        "el.onload = (_e) => done();",
+        "el.onresize = function () { const o = { m() { return this; } }; };",
+        "el.onload = () => this;",
+        "el.onclick = function (e) { g(this, e); };",
+        "el.onmessage += 1;\nel.onload = \"go\" + \"()\";\nel.onerror = void 0;",
+        "export const B = () => <body prop:onload={() => done()} onResize={(e) => g(e)} />;",
+        "el.addEventListener(\"resize\", function (e) { g(this, e); });",
+        "export const B = () => <body {...{ \"prop:onload\": () => done(), onload: function () { g(this); } }} />;",
+    ]);
+}
