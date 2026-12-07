@@ -469,3 +469,54 @@ fn silent_where_neither_build_creates_the_function() {
         assert_eq!(!reported(&source).is_empty(), expected, "{source}");
     }
 }
+
+/// Fact C: the server runs an extracted body whenever a reference from either build is called,
+/// whatever condition its creation sits under: a body the client alone creates (`!isServer`, a
+/// `document` the client build defines) is reported, as one the server creates; silent where
+/// neither build creates it, where it is created under a condition the facts do not decide in
+/// either build, and where the body's own condition rules the read out on the server.
+/// `solid_equiv`'s `server_functions_dead` runs the reported forms: the server throws
+/// `document is not defined` on the client's call.
+#[test]
+fn a_body_the_client_alone_creates_is_read_on_the_server() {
+    let run = |condition: &str, body: &str| {
+        format!(
+            "import {{ isServer }} from \"@solidjs/web\";\nexport function App(props) {{ if ({condition}) {{ const f = async () => {{ \"use server\"; {body} }}; f(); }} return 1; }}"
+        )
+    };
+    let read = "return document.title;";
+    for (condition, body, expected) in [
+        ("!isServer", read, true),
+        ("typeof document !== \"undefined\"", read, true),
+        ("isServer", read, true),
+        ("true", read, true),
+        (
+            "!isServer",
+            "if (!isServer) return 1; return document.title;",
+            true,
+        ),
+        // Twins: neither build creates it, a condition neither build decides, the body's own
+        // condition.
+        ("false", read, false),
+        ("!isServer && false", read, false),
+        ("!isServer && props.on", read, false),
+        ("props.on", read, false),
+        (
+            "!isServer",
+            "if (isServer) return 1; return document.title;",
+            false,
+        ),
+    ] {
+        let source = run(condition, body);
+        assert_eq!(!reported(&source).is_empty(), expected, "{source}");
+    }
+    // Created under `!isServer` in a function nothing calls: no build creates it (#266, the
+    // dead fact's call graph).
+    let source = "import { isServer } from \"@solidjs/web\";\nconst never = () => { if (!isServer) { const f = async () => { \"use server\"; return document.title; }; f(); } };\nexport function App() { return 1; }";
+    assert!(reported(source).is_empty(), "{source}");
+    let source = source.replace(
+        "export function App() {",
+        "export function App() { never();",
+    );
+    assert_eq!(reported(&source), ["document"], "{source}");
+}

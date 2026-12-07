@@ -14,8 +14,9 @@
 //! - Every dead form: neither build runs the site, and both rules are silent.
 //! - Every twin: the builds the shape says run it do, and both rules report.
 //! - `if (isServer)`: the client never creates the reference (#265 silent), SSR calls it (#266
-//!   reported). `if (!isServer)`: the client fetches (#265 reported); #266 asks the server build at
-//!   the read and stays silent (a grant-tier gap, fact C).
+//!   reported). `if (!isServer)`: the client fetches (#265 reported), and the server runs the body
+//!   on that fetch (#266 reported: `CheckCx::reach` reads the body's server answer as the join of
+//!   its creation in both builds; the read's throw is run below).
 //! - A server function in a helper only server code calls (#287 P-2): the client never runs the
 //!   helper, so #265 is silent.
 //! - Residuals (rows S3, S8, S9): the runtime confirms the site never runs, but no fact proves a
@@ -301,11 +302,12 @@ fn probes() -> Vec<(String, &'static str, String, Runs, bool, bool)> {
 }
 
 /// What the rule should say: #265 reports where the client calls its reference, #266 where the
-/// server build provably runs the read (it asks the server build at the read, fact C aside).
+/// server build provably runs the read: wherever a build provably creates the function (the
+/// server runs its body on a call from either build).
 fn expected(rule: &str, shape: &Shape) -> bool {
     match rule {
         RASF => matches!(shape.runs, Runs::Both | Runs::Client),
-        _ => matches!(shape.runs, Runs::Both | Runs::Server) && !shape.undecided,
+        _ => shape.runs != Runs::Neither && !shape.undecided,
     }
 }
 
@@ -440,6 +442,84 @@ fn a_body_the_client_alone_creates_runs_on_the_server() {
         println!("{key}: server count {hits}, client {}", result["client"]);
         if hits != *expected {
             failures.push(format!("{key}: server count {hits}, expected {expected}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Fact C in `CheckCx::reach` (#266): a `document` read in a body the client alone creates
+/// (`if (!isServer)`) throws on the server when the client calls it, so #266 reports it; under
+/// `false` no build creates it and nothing runs (silent); where the body's own `isServer` guard
+/// returns first on the server, nothing throws (silent). `run()` awaits the call: the server
+/// calls it in process where it creates it, the client fetches it. A production server answers
+/// the client's call with `Internal Server Error` (a development one with the error's message);
+/// the registered body, called in process (`registry`: what a request with its id runs),
+/// shows the throw is the read's.
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn a_document_read_the_client_alone_creates_throws_on_the_server() {
+    let module = |condition: &str, guard: &str| {
+        format!(
+            "// @ts-nocheck\nimport {{ isServer }} from \"@solidjs/web\";\nexport async function run() {{ if ({condition}) {{ const f = async () => {{ \"use server\"; {guard}return document.title; }}; return await f(); }} return \"none\"; }}\n"
+        )
+    };
+    const THROWS: &str = "rejected:document is not defined";
+    const NONE: &str = "promise:\"none\"";
+    // (condition, the body's own guard, reported, the server's own call, the client's).
+    let probes = [
+        ("!isServer", "", true, NONE, THROWS),
+        ("!isServer", "if (!isServer) return 1; ", true, NONE, THROWS),
+        ("true", "", true, THROWS, THROWS),
+        ("isServer", "", true, THROWS, NONE),
+        ("false", "", false, NONE, NONE),
+        (
+            "!isServer",
+            "if (isServer) return 1; ",
+            false,
+            NONE,
+            "promise:1",
+        ),
+    ];
+    let mut cases = Vec::new();
+    let mut expect = Vec::new();
+    let mut failures = Vec::new();
+    for (condition, guard, reported_expected, server, client) in probes {
+        let source = module(condition, guard);
+        if reported(NBG, &source) != reported_expected {
+            failures.push(format!("{source}: reported {}", !reported_expected));
+        }
+        for env in ["production", "development"] {
+            cases.push(serde_json::json!({
+                "key": format!("{condition} {guard}({env})"),
+                "server": compile(&source, "server", env),
+                "client": compile(&source, "client", env),
+                "call": "run",
+                "args": [],
+                "env": env,
+            }));
+            let client = if client == THROWS && env == "production" {
+                "rejected:Internal Server Error"
+            } else {
+                client
+            };
+            expect.push((reported_expected, server, client));
+        }
+    }
+    let results = run(&cases);
+    assert_eq!(results.len(), cases.len());
+    for (result, (reported, server, client)) in results.iter().zip(expect) {
+        let key = result["key"].as_str().unwrap_or("");
+        assert!(result["error"].is_null(), "{key}: {}", result["error"]);
+        let field = |name: &str| result[name].as_str().unwrap_or("").to_owned();
+        let found = (field("reference"), field("client"), field("registry"));
+        println!(
+            "{key}: server {}, client {}, registry {}",
+            found.0, found.1, found.2
+        );
+        if found.0 != server || found.1 != client || (reported && found.2 != THROWS) {
+            failures.push(format!(
+                "{key}: found {found:?}, expected {server}, {client}"
+            ));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

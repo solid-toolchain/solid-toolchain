@@ -308,3 +308,26 @@ fn follows_the_mode() {
         assert_eq!(reported(shell, generate()).len(), shells, "{name} shell");
     }
 }
+
+/// A server function that writes (a local of its own, or module state) leaves the mode facts
+/// outside its body as they are: a template under a condition on runtime data is still reported
+/// in every web mode (review of fact C's `CheckCx::reach`: the module's entanglement is the mode
+/// facts' own).
+#[test]
+fn a_server_function_that_writes_changes_nothing_outside_its_body() {
+    for after in [
+        "",
+        "export async function save() { \"use server\"; let n = 0; n++; return n; }\n",
+        "let saved = 0;\nexport async function save() { \"use server\"; saved++; return saved; }\n",
+    ] {
+        let source =
+            format!("export const A = (c: boolean) => (c ? <p><div /></p> : null);\n{after}");
+        for (name, generate) in WEB {
+            assert_eq!(
+                reported(&source, generate()),
+                ["<p><div /></p>"],
+                "{name}: {source}"
+            );
+        }
+    }
+}
