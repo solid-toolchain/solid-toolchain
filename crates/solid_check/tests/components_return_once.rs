@@ -1391,7 +1391,15 @@ fn a_narrowed_branch_returning_a_changing_choice_is_reported() {
     }
     // The initial-literal form of the narrowing too.
     let source = "import { createSignal } from 'solid-js';\nconst [a, setA] = createSignal(false);\nsetTimeout(() => setA(false));\nconst [b, setB] = createSignal(false);\nexport const flip = () => setB(true);\nexport function App() { if (!a()) return b() ? <i>x</i> : <b>y</b>; return <b>no</b>; }";
-    assert_eq!(check(RULE, source).len(), 1, "{source}");
+    let diagnostics = check(RULE, source);
+    assert_eq!(diagnostics.len(), 1, "{source}");
+    // #326: the final return after the `if` never runs, but the guard's fix keeps it as a
+    // fallback that never shows: the same output, the choice moved into JSX.
+    assert_eq!(diagnostics[0].suggestions.len(), 2);
+    assert!(
+        fixed_by(RULE, source, &diagnostics[0], 1)
+            .ends_with("return <>{!a() ? b() ? <i>x</i> : <b>y</b> : <b>no</b>}</>; }")
+    );
     // A return in a function inside the branch is no return of the branch: still silent.
     let source = format!(
         "{declarations}\nexport function App() {{ if (!a()) {{ const f = () => b() ? 1 : 2; return <i>{{f}}</i>; }} return <b>no</b>; }}"

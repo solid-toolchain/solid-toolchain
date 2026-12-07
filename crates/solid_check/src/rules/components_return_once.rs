@@ -229,6 +229,19 @@ impl<'a> Scan<'_, '_, 'a> {
             _ => None,
         });
         let live = at.map_or(statements, |at| &statements[..=at]);
+        // The guard's final return: the first return at the top of the body after which nothing
+        // runs whatever the tests hold. Behind an `if` proven to take a branch that always leaves
+        // (#326) it never runs, and the guard's fix keeps it as a fallback that never shows:
+        // the same output, the choice moved into JSX.
+        let guarded = last.or_else(|| {
+            let plain = statements
+                .iter()
+                .position(|statement| always_abrupt(statement, &|_| None))?;
+            match &statements[plain] {
+                Statement::ReturnStatement(statement) => Some(&**statement),
+                _ => None,
+            }
+        });
         let mut returns = Returns {
             found: Vec::new(),
             conditions: Vec::new(),
@@ -262,7 +275,7 @@ impl<'a> Scan<'_, '_, 'a> {
             if last.is_none_or(|last| last.span != span) {
                 let suggestions = if early == 1 {
                     self.props(component);
-                    self.guard(statements, last, span, scope, &evidence)
+                    self.guard(statements, guarded, span, scope, &evidence)
                 } else {
                     Vec::new()
                 };
