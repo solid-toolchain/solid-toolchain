@@ -72,6 +72,7 @@ fn answers(body: &str) -> Vec<String> {
             contextual: false,
             flushing: false,
             loaded: false,
+            uc: None,
         };
         let ask = Ask {
             builds,

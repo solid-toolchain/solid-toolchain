@@ -2,7 +2,7 @@
 //! same summary always encodes to the same bytes, which is what [`Summary::hash`] hashes).
 //!
 //! ```text
-//! solid-summary 1.5
+//! solid-summary 1.6
 //! server
 //! export Button component
 //! export LABEL value
@@ -40,6 +40,13 @@
 //!   [`Summary::hidden`], [`Summary::snapshot_default`], [`crate::shape`]; since 1.5).
 //! - `hoisted <name>`: the declared export is bound to a function declaration with a body
 //!   ([`Summary::hoisted`]; since 1.5).
+//! - `hook <name> <context> <exported>*`: ruling UC, the declared export is a context hook
+//!   reading the module's context `<context>`, which the module exports under each
+//!   `<exported>` name ([`Summary::hooks`], [`solid_semantic::hooks`]; since 1.6), one line per
+//!   context.
+//! - `provides <specifier> <name>`, `provides-local <name>`: ruling UC, the module renders a
+//!   provider tag of the import `<name>` of `<specifier>`, or of its own binding `<name>`
+//!   ([`Summary::providers`]; since 1.6).
 //!
 //! 1.4 changes no line: a type-only re-export (`export type { A } from`, `export { type A }
 //! from`) is an `export <name> type` line, no `reexport` (it provides no value).
@@ -47,7 +54,8 @@
 //! `export` and `reexport` lines come sorted by name, then the `star` lines sorted by
 //! specifier, then the `plain` lines sorted by name, then the flags in the order above, then the
 //! `hoisted` lines sorted by name, then the `const` lines sorted by name, then
-//! the `inplace` lines sorted by name, then prop. Fields are separated by one space; a field escapes `\` as `\\`, a space as `\s`,
+//! the `inplace` lines sorted by name, then prop, then the `hook` lines sorted by name, then
+//! context, then the `provides` and `provides-local` lines, sorted. Fields are separated by one space; a field escapes `\` as `\\`, a space as `\s`,
 //! a newline as `\n`, a carriage return as `\r` and a tab as `\t`, writes the empty string as
 //! `\e`, and a name that is exactly `*` as `\*` (a string export name may be anything). Every
 //! line, the last included, ends with `\n`.
@@ -119,6 +127,32 @@ impl Summary {
                 escape(&mut out, key);
                 out.push('\n');
             }
+        }
+        for hook in &self.hooks {
+            out.push_str("hook ");
+            escape(&mut out, &hook.name);
+            out.push(' ');
+            escape(&mut out, &hook.context);
+            for exported in &hook.exported {
+                out.push(' ');
+                escape(&mut out, exported);
+            }
+            out.push('\n');
+        }
+        for provider in &self.providers {
+            match provider {
+                crate::Provider::Import { specifier, name } => {
+                    out.push_str("provides ");
+                    escape(&mut out, specifier);
+                    out.push(' ');
+                    escape(&mut out, name);
+                }
+                crate::Provider::Local(name) => {
+                    out.push_str("provides-local ");
+                    escape(&mut out, name);
+                }
+            }
+            out.push('\n');
         }
         out
     }
@@ -193,6 +227,8 @@ impl Summary {
         let mut constants = Vec::new();
         let mut in_place: Vec<(String, Vec<String>)> = Vec::new();
         let mut shape = crate::shape::Shape::default();
+        let mut hooks: Vec<crate::Hook> = Vec::new();
+        let mut providers: Vec<crate::Provider> = Vec::new();
         for (index, line) in lines.enumerate() {
             let line_number = index + 2;
             let bad = || DecodeError::Line(line_number);
@@ -250,6 +286,25 @@ impl Summary {
                     };
                     constants.push((name, constant));
                 }
+                "hook" => {
+                    let mut all = line.split(' ').skip(1).map(unescape);
+                    let name = all.next().flatten().ok_or_else(bad)?;
+                    let context = all.next().flatten().ok_or_else(bad)?;
+                    let exported = all
+                        .map(|field| field.ok_or_else(bad))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    hooks.push(crate::Hook {
+                        name,
+                        context,
+                        exported,
+                    });
+                }
+                "provides" => {
+                    let specifier = field()?;
+                    let name = field()?;
+                    providers.push(crate::Provider::Import { specifier, name });
+                }
+                "provides-local" => providers.push(crate::Provider::Local(field()?)),
                 "inplace" => {
                     let name = field()?;
                     let key = field()?;
@@ -265,7 +320,8 @@ impl Summary {
             .with_plain(plain)
             .with_shape(shape)
             .with_constants(constants)
-            .with_in_place(in_place))
+            .with_in_place(in_place)
+            .with_hooks(hooks, providers))
     }
 }
 

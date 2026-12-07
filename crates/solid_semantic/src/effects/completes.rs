@@ -228,7 +228,7 @@ use oxc_span::{GetSpan, Span};
 use oxc_str::CompactStr;
 use oxc_syntax::{
     node::NodeId,
-    operator::{AssignmentOperator, BinaryOperator, UnaryOperator},
+    operator::{AssignmentOperator, BinaryOperator, LogicalOperator, UnaryOperator},
     scope::{ScopeFlags, ScopeId},
     symbol::{SymbolFlags, SymbolId},
 };
@@ -327,6 +327,12 @@ enum Hazard {
     /// where `C`, called with this tag's props, completes and returns a value the renderer
     /// takes as is ([`Completion::delivers`]), outside ruling E's context.
     Component(FnId, u32),
+    /// `useContext(C)` of `solid-js`'s import `callee`, `C` a plain identifier (no spread, no
+    /// other argument, not optional): Solid 2.0.4's `getContext` throws with no owner (the
+    /// development build) and where the value is `undefined` once the default is read
+    /// (`ContextNotFoundError`). It completes only under ruling UC, for a context the oracle
+    /// names ([`super::Uc::context`]), where `callee` is proven Solid's ([`Oracle::ready`]).
+    UseContext { callee: SymbolId, context: SymbolId },
     /// Abrupt in the client build only: a native element where F4 does not answer that the
     /// module leaves intact the DOM the client build's template clones (`document`,
     /// `cloneNode`, `importNode`: [`Builtin::Dom`]) and, with an `on…` attribute, the
@@ -629,6 +635,13 @@ pub struct Completion {
     /// What a component's own steps prove but its reads of its props, and the keys those read
     /// (fact M6, P3b: [`Oracle::reader`]), per build and function.
     readers: RefCell<FxHashMap<(Builds, u8, FnId), Reader>>,
+    /// Ruling UC's guards, by function: the branches (`if (v === undefined) { … }`, `v == null`,
+    /// …) over a `const v` holding a `useContext(C)` result (through `?? undefined`, `?? null`
+    /// or a call of a function of the module that returns only such results), with the
+    /// contexts `v` may hold. Under UC (each context one [`super::Uc::context`] names) `v` is
+    /// neither `undefined` nor `null`, so the branch never runs. The outermost only, disjoint,
+    /// in source order.
+    guards: Vec<Vec<(Span, Vec<SymbolId>)>>,
 }
 
 /// What a component's own steps prove but its reads of its props, and the keys those read,
@@ -861,6 +874,18 @@ impl Excusal {
     }
 }
 
+/// What a `const` or a `return` holds, for ruling UC's guards ([`Completion::guards`]).
+#[derive(Clone, Debug)]
+enum Held {
+    /// A `useContext(C)` result (through `?? undefined` or `?? null`): `C`.
+    Context(SymbolId),
+    /// What a call of this function of the module returns.
+    Returned(FnId),
+}
+
+/// How deep [`Completion::guards`] follows a function returning another's result.
+const WRAPPERS: u32 = 3;
+
 impl Completion {
     /// The record of `program`, whose call graph is `calls`, imports `imports` and JSX facts
     /// `jsx` (whether a component's prop or child is dynamic: [`Completion::getter`]);
@@ -937,6 +962,7 @@ impl Completion {
                 object_proto: false,
                 tag_returns: RefCell::default(),
                 readers: RefCell::default(),
+                guards: vec![Vec::new(); count],
             },
             firsts: FxHashMap::default(),
             members: FxHashMap::default(),
@@ -966,6 +992,10 @@ impl Completion {
             tag_names: FxHashSet::default(),
             dynamics: Vec::new(),
             tag_uses: FxHashMap::default(),
+            held: FxHashMap::default(),
+            returned: vec![Some(Vec::new()); count],
+            ends_returning: vec![false; count],
+            guarded: Vec::new(),
         };
         items.record.walked[FnId::MODULE.index()] = true;
         items.visit_program(program);
@@ -1006,8 +1036,10 @@ impl Completion {
         }) {
             items.record.object_proto = items.intact(&[Builtin::ObjectProto]);
         }
+        let guards = items.resolve_guards();
         let mut record = items.record;
         record.templates.hook(program, scoping, dynamic);
+        record.guards = guards;
         record.deferred = outermost(std::mem::take(&mut record.deferred));
         record.reordered = outermost(std::mem::take(&mut record.reordered));
         record.getters = outermost(std::mem::take(&mut record.getters));
@@ -1027,6 +1059,59 @@ impl Completion {
             }
         }
         record
+    }
+
+    /// The bindings a plain call (no argument, no `?.`) of the module's code calls, with no
+    /// function of the module bound to them ([`Read::Call`]): the imports ruling UC may ask
+    /// about, each once, in source order of their first call.
+    pub fn plain_calls(&self) -> Vec<SymbolId> {
+        let mut seen = FxHashSet::default();
+        let mut out = Vec::new();
+        for items in &self.items {
+            for item in items {
+                solid_kernel::work::tick();
+                if let Hazard::Read(Read::Call(symbol)) = item.hazard
+                    && seen.insert(symbol)
+                {
+                    out.push(symbol);
+                }
+            }
+        }
+        out
+    }
+
+    /// The contexts the `useContext(C)` calls of `function`'s own code read
+    /// ([`Hazard::UseContext`]), and those of the module's functions it calls by name or in
+    /// place, `depth` calls deep at most; `None` past that depth.
+    pub fn contexts_read(&self, function: FnId, depth: u32, out: &mut Vec<SymbolId>) -> Option<()> {
+        for item in &self.items[function.index()] {
+            solid_kernel::work::tick();
+            match &item.hazard {
+                Hazard::UseContext { context, .. } => out.push(*context),
+                Hazard::Call(Callee::Function(Some(callee))) => {
+                    if depth == 0 {
+                        return None;
+                    }
+                    self.contexts_read(*callee, depth - 1, out)?;
+                }
+                _ => {}
+            }
+        }
+        Some(())
+    }
+
+    /// Whether `span`, in `function`'s own code, lies in one of ruling UC's guarded branches
+    /// ([`Completion::guards`]) whose every context `context` names: one binary search.
+    fn guarded(&self, function: FnId, span: Span, context: &dyn Fn(SymbolId) -> bool) -> bool {
+        let guards = &self.guards[function.index()];
+        if guards.is_empty() {
+            return false;
+        }
+        let after = guards.partition_point(|(region, _)| region.start <= span.start);
+        after > 0 && {
+            let (region, contexts) = &guards[after - 1];
+            span.end <= region.end && contexts.iter().all(|&symbol| context(symbol))
+        }
     }
 
     /// Where `site`'s evaluation ends: the call a function literal is given to (its arguments
@@ -1596,9 +1681,13 @@ impl Oracle<'_> {
             .set(completion.blame.get().with(Blame::One(callback)));
     }
 
-    /// The proofs' mode: [`Oracle::contextual`], [`Oracle::flushing`].
+    /// The proofs' mode: [`Oracle::contextual`], [`Oracle::flushing`], [`Oracle::loaded`],
+    /// ruling UC ([`Oracle::uc`]): each kept apart.
     fn mode(&self) -> u8 {
-        u8::from(self.contextual) | (u8::from(self.flushing) << 1) | (u8::from(self.loaded) << 2)
+        u8::from(self.contextual)
+            | (u8::from(self.flushing) << 1)
+            | (u8::from(self.loaded) << 2)
+            | (u8::from(self.uc.is_some()) << 3)
     }
 
     /// Whether a getter's `item` runs while the tag builds its props in `ask`'s build: outside
@@ -1710,6 +1799,12 @@ impl Oracle<'_> {
         if (self.reach)(item.span) == Run::Never {
             return Some(false);
         }
+        // Ruling UC: a guard over a `useContext` result never runs its branch.
+        if let Some(uc) = self.uc
+            && completion.guarded(function, item.span, uc.context)
+        {
+            return Some(false);
+        }
         Some(match &item.hazard {
             Hazard::Always(_) => true,
             Hazard::Exit(_) => via.is_some(),
@@ -1818,7 +1913,14 @@ impl Oracle<'_> {
             Hazard::Tuple(proven) => !proven,
             Hazard::Client(_) => ask.builds != Builds::Server,
             Hazard::Timer => ask.builds != Builds::Client,
-            Hazard::Read(_) => true,
+            // Ruling UC: an imported hook's plain call, in a chain's own code (its render path).
+            Hazard::Read(Read::Call(symbol)) => {
+                !(via.is_some() && self.uc.is_some_and(|uc| (uc.hook)(*symbol)))
+            }
+            Hazard::Read(Read::Member(_)) => true,
+            Hazard::UseContext { callee, context } => {
+                !(self.uc.is_some_and(|uc| (uc.context)(*context)) && (self.ready)(*callee))
+            }
             Hazard::Hoisted(symbol) => {
                 ask.builds != Builds::Client
                     && !self.initialized(completion, *symbol, function, item.span.start, via)
@@ -1947,6 +2049,10 @@ impl Oracle<'_> {
         }
         if home == function {
             return end <= at;
+        }
+        // Ruling UC's hook module: it finished evaluating before the hook runs.
+        if home == FnId::MODULE && self.uc.is_some_and(|uc| uc.settled) {
+            return true;
         }
         let Some(via) = via else {
             return false;
@@ -2282,6 +2388,22 @@ impl Oracle<'_> {
             && completion.delivers(component)
     }
 
+    /// Whether `function`, called (wherever: no chain), completes normally in `ask`'s build
+    /// (module documentation), with a chain of calls of the module's functions below it no
+    /// longer than `depth`.
+    pub fn returns_within(
+        &self,
+        completion: &Completion,
+        function: FnId,
+        ask: Ask,
+        depth: u32,
+    ) -> bool {
+        matches!(
+            self.prove(completion, function, ask, &mut Vec::new()),
+            Some(Proof::Returns(height)) if height <= depth
+        )
+    }
+
     fn keep(&self, completion: &Completion, function: FnId, ask: Ask, proof: Proof) -> Proof {
         completion
             .returns
@@ -2303,7 +2425,10 @@ impl Item {
         match &self.hazard {
             Hazard::Always(kind) | Hazard::Exit(kind) => kind.clone(),
             Hazard::Lexical(_) | Hazard::Import(_) | Hazard::Hoisted(_) => Kind::Uninitialized,
-            Hazard::Call(_) | Hazard::Read(Read::Call(_)) | Hazard::Timer => Kind::Call,
+            Hazard::Call(_)
+            | Hazard::Read(Read::Call(_))
+            | Hazard::Timer
+            | Hazard::UseContext { .. } => Kind::Call,
             Hazard::Read(Read::Member(_)) => Kind::Getter,
             Hazard::Tuple(_) => Kind::Iterator,
             Hazard::Client(kind) => kind.clone(),
@@ -2415,6 +2540,17 @@ struct Items<'w> {
     dynamics: Vec<(Span, SymbolId, FnId)>,
     /// K-Dynamic: by binding, how many of its references [`Items::tag_names`] holds.
     tag_uses: FxHashMap<SymbolId, usize>,
+    /// Ruling UC's guards ([`Completion::guards`]): what each `const` holds, when it is a
+    /// `useContext` result or a function's of the module.
+    held: FxHashMap<SymbolId, Held>,
+    /// By function: what each `return` of its own code returns, `None` once one returns
+    /// anything else (or nothing).
+    returned: Vec<Option<Vec<Held>>>,
+    /// By function: its body's last statement is a `return` (it never ends without one), or it
+    /// is an arrow with an expression body.
+    ends_returning: Vec<bool>,
+    /// The branches of guards found, by function, with what the `const` they test holds.
+    guarded: Vec<(FnId, Span, Held)>,
 }
 
 /// What a `merge` or `omit` source holds (M14-P2, [`Items::view`]).
@@ -2661,6 +2797,146 @@ impl Items<'_> {
         self.scoping
             .get_reference(identifier.reference_id())
             .symbol_id()
+    }
+
+    /// `call` is `useContext(C)` of `solid-js` ([`Hazard::UseContext`]): its callee's import
+    /// and `C`'s binding.
+    fn use_context(&self, call: &CallExpression<'_>) -> Option<(SymbolId, SymbolId)> {
+        if call.optional || call.arguments.len() != 1 {
+            return None;
+        }
+        let Expression::Identifier(callee) = call.callee.get_inner_expression() else {
+            return None;
+        };
+        let callee = self.symbol(callee)?;
+        let import = self.imports.get(callee)?;
+        if &*import.source != "solid-js" || import.imported != "useContext" {
+            return None;
+        }
+        let Some(Expression::Identifier(context)) = call.arguments[0]
+            .as_expression()
+            .map(Expression::get_inner_expression)
+        else {
+            return None;
+        };
+        Some((callee, self.symbol(context)?))
+    }
+
+    /// The global `undefined` (unshadowed) or `null`.
+    fn nullish(&self, expression: &Expression<'_>) -> bool {
+        match expression.get_inner_expression() {
+            Expression::NullLiteral(_) => true,
+            Expression::Identifier(identifier) => {
+                identifier.name == "undefined" && self.symbol(identifier).is_none()
+            }
+            _ => false,
+        }
+    }
+
+    /// What `expression` holds for ruling UC's guards ([`Held`]): `useContext(C)`, the same
+    /// `?? undefined` or `?? null`, a plain call with no argument of a function of the module,
+    /// or a `const` holding one of those.
+    fn held(&self, expression: &Expression<'_>) -> Option<Held> {
+        match expression.get_inner_expression() {
+            Expression::CallExpression(call) if !call.optional => {
+                if let Some((_, context)) = self.use_context(call) {
+                    return Some(Held::Context(context));
+                }
+                let Expression::Identifier(callee) = call.callee.get_inner_expression() else {
+                    return None;
+                };
+                if !call.arguments.is_empty() {
+                    return None;
+                }
+                self.calls.bound(self.symbol(callee)?).map(Held::Returned)
+            }
+            Expression::LogicalExpression(logical)
+                if logical.operator == LogicalOperator::Coalesce
+                    && self.nullish(&logical.right) =>
+            {
+                self.held(&logical.left)
+            }
+            Expression::Identifier(identifier) => self.held.get(&self.symbol(identifier)?).cloned(),
+            _ => None,
+        }
+    }
+
+    /// A `return` of the current function returning `argument`.
+    fn returning(&mut self, argument: Option<&Expression<'_>>) {
+        let Some(Some(function)) = self.stack.last().copied() else {
+            return;
+        };
+        let held = argument.and_then(|argument| self.held(argument));
+        let returned = &mut self.returned[function.index()];
+        match held {
+            Some(held) => {
+                if let Some(returned) = returned {
+                    returned.push(held);
+                }
+            }
+            None => *returned = None,
+        }
+    }
+
+    /// The contexts what `held` holds may come from ([`Completion::guards`]); `None` where it
+    /// may be anything else.
+    fn contexts(&self, held: &Held, depth: u32, out: &mut Vec<SymbolId>) -> Option<()> {
+        solid_kernel::work::tick();
+        match held {
+            Held::Context(context) => {
+                out.push(*context);
+                Some(())
+            }
+            Held::Returned(function) => {
+                let index = function.index();
+                if depth >= WRAPPERS
+                    || !self.ends_returning[index]
+                    || self.record.lazy[index]
+                    || !self.record.walked[index]
+                {
+                    return None;
+                }
+                let returned = self.returned[index].as_ref()?;
+                if returned.is_empty() {
+                    return None;
+                }
+                for held in returned {
+                    self.contexts(held, depth + 1, out)?;
+                }
+                Some(())
+            }
+        }
+    }
+
+    /// The guards found, their contexts resolved ([`Completion::guards`]).
+    fn resolve_guards(&self) -> Vec<Vec<(Span, Vec<SymbolId>)>> {
+        let mut guards: Vec<Vec<(Span, Vec<SymbolId>)>> = vec![Vec::new(); self.returned.len()];
+        for (function, span, held) in &self.guarded {
+            let mut contexts = Vec::new();
+            if self.contexts(held, 0, &mut contexts).is_some() {
+                contexts.sort_unstable();
+                contexts.dedup();
+                guards[function.index()].push((*span, contexts));
+            }
+        }
+        for regions in &mut guards {
+            if regions.len() < 2 {
+                continue;
+            }
+            regions.sort_by_key(|(span, _)| (span.start, std::cmp::Reverse(span.end)));
+            let mut outermost: Vec<(Span, Vec<SymbolId>)> = Vec::new();
+            for region in std::mem::take(regions) {
+                if outermost
+                    .last()
+                    .is_some_and(|(last, _)| region.0.end <= last.end)
+                {
+                    continue;
+                }
+                outermost.push(region);
+            }
+            *regions = outermost;
+        }
+        guards
     }
 
     /// The import whose value `expression` is (ruling L): an import read (a value import, not
@@ -3090,9 +3366,16 @@ impl Items<'_> {
             Callee::Function(None) => self.root(&call.callee),
             _ => None,
         };
-        match read {
-            Some(read) => self.push_rooted(call.span, Hazard::Read(read), root),
-            None => self.push_rooted(call.span, Hazard::Call(callee), root),
+        let use_context = match callee {
+            Callee::Function(None) => self.use_context(call),
+            _ => None,
+        };
+        match (read, use_context) {
+            (_, Some((callee, context))) => {
+                self.push_rooted(call.span, Hazard::UseContext { callee, context }, root)
+            }
+            (Some(read), None) => self.push_rooted(call.span, Hazard::Read(read), root),
+            (None, None) => self.push_rooted(call.span, Hazard::Call(callee), root),
         }
         if let Some((_, consts)) = view
             && !consts.is_empty()
@@ -4418,6 +4701,12 @@ impl<'a> Visit<'a> for Items<'_> {
             let bits = self.yielded(body);
             self.yield_bits(bits);
         }
+        if let Some(expression) = arrow.body.as_expression()
+            && let Some(Some(function)) = self.stack.last().copied()
+        {
+            self.ends_returning[function.index()] = true;
+            self.returning(Some(expression));
+        }
         let outer = self.parameters.take();
         let exporting = std::mem::take(&mut self.exporting);
         walk::walk_arrow_function_expression(self, arrow);
@@ -4507,6 +4796,12 @@ impl<'a> Visit<'a> for Items<'_> {
     }
 
     fn visit_function_body(&mut self, body: &FunctionBody<'a>) {
+        if let Some(Some(function)) = self.stack.last().copied()
+            && function != FnId::MODULE
+            && matches!(body.statements.last(), Some(Statement::ReturnStatement(_)))
+        {
+            self.ends_returning[function.index()] = true;
+        }
         self.directly(&body.statements);
         walk::walk_function_body(self, body);
     }
@@ -4612,6 +4907,15 @@ impl<'a> Visit<'a> for Items<'_> {
             }
         }
         self.declared(declarator);
+        // Ruling UC's guards: what the `const` holds.
+        if self.constant
+            && let (BindingPattern::BindingIdentifier(identifier), Some(init)) =
+                (&declarator.id, &declarator.init)
+            && let Some(symbol) = identifier.symbol_id.get()
+            && let Some(held) = self.held(init)
+        {
+            self.held.insert(symbol, held);
+        }
         walk::walk_variable_declarator(self, declarator);
         self.anchor = outer;
         self.tuple = None;
@@ -4690,12 +4994,41 @@ impl<'a> Visit<'a> for Items<'_> {
         walk::walk_spread_element(self, spread);
     }
 
+    fn visit_if_statement(&mut self, statement: &IfStatement<'a>) {
+        // Ruling UC's guards: `v === undefined`, `v == null`, … (either side) over a `const`
+        // holding a `useContext` result.
+        if let Some(Some(function)) = self.stack.last().copied()
+            && let Expression::BinaryExpression(test) = statement.test.get_inner_expression()
+            && matches!(
+                test.operator,
+                BinaryOperator::StrictEquality | BinaryOperator::Equality
+            )
+        {
+            let tested = |items: &Self, side: &Expression<'_>, other: &Expression<'_>| match side
+                .get_inner_expression()
+            {
+                Expression::Identifier(identifier) if items.nullish(other) => items
+                    .symbol(identifier)
+                    .and_then(|symbol| items.held.get(&symbol).cloned()),
+                _ => None,
+            };
+            if let Some(held) = tested(self, &test.left, &test.right)
+                .or_else(|| tested(self, &test.right, &test.left))
+            {
+                self.guarded
+                    .push((function, statement.consequent.span(), held));
+            }
+        }
+        walk::walk_if_statement(self, statement);
+    }
+
     fn visit_throw_statement(&mut self, statement: &ThrowStatement<'a>) {
         self.always(statement.span, Kind::Leaves);
         walk::walk_throw_statement(self, statement);
     }
 
     fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
+        self.returning(statement.argument.as_ref());
         self.push(statement.span, Hazard::Exit(Kind::Leaves));
         self.returned(statement.argument.as_ref());
         let bits = statement

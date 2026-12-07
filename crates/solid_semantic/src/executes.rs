@@ -395,6 +395,10 @@ pub struct Chains {
     /// K-Show: by reached function, whether Solid 2.0.4 may create a memo where its chain runs
     /// it ([`Chains::creates`]).
     creates: Vec<bool>,
+    /// Ruling UC: the reached function's chain is a component's synchronous render path under
+    /// an unseen importer's render ([`Entries::under_provider`]), judged with the oracle's
+    /// [`crate::effects::Uc`]; every other chain without it.
+    uc: Vec<bool>,
 }
 
 /// The kind of entry a chain of [`Chains`] starts from ([module documentation](self), point 1).
@@ -425,6 +429,19 @@ pub struct Entries {
     /// callback the function registers, which the event loop runs. Never a signal's change
     /// (`Calls::changes`, fact F2: `Writes` asks the shared executes, which never opts in).
     pub exported_functions: bool,
+    /// Ruling UC ("used under its provider", `crate::effects::Uc`): judged with the oracle's
+    /// `uc` (the caller sets it on the oracle it hands [`Executes::find_vouched`]), on the
+    /// chains that are a component's synchronous render path under an unseen importer's
+    /// render, and only those: an exported component's (one this module renders by no tag of
+    /// its own: there the break would be visible), and from it, a local component a tag renders
+    /// (none this module's own top level renders) and a compute function a proven primitive
+    /// runs at creation. Never the module's chains, an exported function's (ruling E: the
+    /// context is unknown), a direct call's callee, a callback a reader vouches for, nor a site
+    /// a caller's `also` admits. A reader opts in only for a report anchored on the node the
+    /// chain reaches (or on something only that node creates): where UC fails, the hook throws
+    /// and the node never runs. Fact F2 (`Calls::changes`, `Writes`) never does, nor any dead
+    /// fact: there a failed UC would be a real false report.
+    pub under_provider: bool,
 }
 
 impl Chains {
@@ -440,6 +457,7 @@ impl Chains {
             entered: Vec::new(),
             steps: (0..count).map(|_| OnceCell::new()).collect(),
             creates: vec![false; count],
+            uc: vec![false; count],
         }
     }
 
@@ -458,16 +476,20 @@ impl Chains {
             Some((from, _)) => self.entry[from.index()].unwrap_or(Entry::Module),
             None => Entry::Module,
         };
-        self.enter_as(function, via, entry, completion, oracle, ask);
+        self.enter_as(function, via, entry, false, completion, oracle, ask);
     }
 
     /// [`Chains::enter`], the chain starting from `entry`. Ruling E's chains are judged with
     /// the caller's context unknown ([`Oracle::contextual`]: no Solid primitive completes).
+    /// `uc`: the chain is ruling UC's render path ([`Entries::under_provider`]): judged with
+    /// the oracle's `uc`, and without it otherwise.
+    #[allow(clippy::too_many_arguments)]
     fn enter_as(
         &mut self,
         function: FnId,
         via: Option<(FnId, u32)>,
         entry: Entry,
+        uc: bool,
         completion: &Completion,
         oracle: &Oracle<'_>,
         ask: Ask,
@@ -482,15 +504,15 @@ impl Chains {
             (via, entry),
             (None, Entry::Module) | (Some((FnId::MODULE, u32::MAX)), Entry::ExportedComponent)
         );
-        let contextual = Oracle {
-            contextual: true,
+        let uc = uc && oracle.uc.is_some() && entry == Entry::ExportedComponent;
+        self.uc[function.index()] = uc;
+        let narrowed = Oracle {
+            contextual: oracle.contextual
+                || matches!(entry, Entry::ExportedFunction | Entry::Settled),
+            uc: if uc { oracle.uc } else { None },
             ..*oracle
         };
-        let oracle = if matches!(entry, Entry::ExportedFunction | Entry::Settled) {
-            &contextual
-        } else {
-            oracle
-        };
+        let oracle = &narrowed;
         let (first, eager) = {
             let chain = |function: FnId| self.via[function.index()];
             let first = oracle.first_abrupt(completion, function, Some(&chain), ask);
@@ -525,13 +547,23 @@ impl Chains {
             woken: &|_| false,
             excusal: &excusal,
         };
-        self.spread_woken(calls, completion, oracle, ask, accept, &deferral, None);
+        self.spread_woken(
+            calls,
+            completion,
+            oracle,
+            ask,
+            accept,
+            &|_| false,
+            &deferral,
+            None,
+        );
     }
 
     /// [`Chains::spread`], where the children `woken` admits run when their tag's component
     /// reads them (W-a, [`Completion::deferred_unless`]). With `parked`, a function followed
     /// again examines only its sites a scan rejected while a tag they wait on slept, and that
-    /// tag woke since ([`Parked`]): no other site's answer changed.
+    /// tag woke since ([`Parked`]): no other site's answer changed. A site `keeps` admits
+    /// carries ruling UC's render path on from a function on one ([`Entries::under_provider`]).
     #[allow(clippy::too_many_arguments)]
     fn spread_woken(
         &mut self,
@@ -540,9 +572,16 @@ impl Chains {
         oracle: &Oracle<'_>,
         ask: Ask,
         accept: &dyn Fn(&Site) -> bool,
+        keeps: &dyn Fn(&Site) -> bool,
         woken: &Woken<'_>,
         mut parked: Option<&mut Parked>,
     ) {
+        // Ruling UC's grant (`Oracle::uc`) judges only what `Chains::enter_as` narrows it to:
+        // whether a site runs is asked without it.
+        let plain = Oracle {
+            uc: None,
+            ..*oracle
+        };
         let mut stack = std::mem::take(&mut self.pending);
         while let Some(function) = stack.pop() {
             solid_kernel::work::tick();
@@ -588,7 +627,7 @@ impl Chains {
                     continue;
                 }
                 if !accept(site)
-                    || !self.site_runs(calls, completion, oracle, function, site, ask, woken)
+                    || !self.site_runs(calls, completion, &plain, function, site, ask, woken)
                 {
                     if let Some(parked) = parked.as_deref_mut()
                         && let Deferral::Waits(tag) =
@@ -602,9 +641,13 @@ impl Chains {
                     }
                     continue;
                 }
-                self.enter(
+                let entry = self.entry[function.index()].unwrap_or(Entry::Module);
+                let uc = self.uc[function.index()] && keeps(site);
+                self.enter_as(
                     to,
                     Some((function, site.span.start)),
+                    entry,
+                    uc,
                     completion,
                     oracle,
                     ask,
@@ -686,6 +729,7 @@ impl Chains {
         &mut self,
         function: FnId,
         entry: Entry,
+        uc: bool,
         completion: &Completion,
         oracle: &Oracle<'_>,
         ask: Ask,
@@ -694,6 +738,7 @@ impl Chains {
             function,
             Some((FnId::MODULE, u32::MAX)),
             entry,
+            uc,
             completion,
             oracle,
             ask,
@@ -1191,12 +1236,18 @@ impl Executes {
         entries: Entries,
         also: &dyn Fn(&Site) -> bool,
     ) -> Self {
+        // Ruling UC's grant (`Oracle::uc`) judges only its render path's chains, as
+        // `Chains::enter_as` narrows it; every other question here is asked without it.
+        let plain = Oracle {
+            uc: None,
+            ..*oracle
+        };
         let mut chains = Chains::new(calls);
         chains.enter(FnId::MODULE, None, completion, oracle, ask);
         // The exported components, once the module's own code completes: as far as this module
         // shows, what other modules' code does at its top level aside (ruling L).
         let loaded = chains.first(FnId::MODULE).is_none()
-            || oracle
+            || plain
                 .first_abrupt_loaded(completion, FnId::MODULE, Some(&|_| None), ask)
                 .is_none();
         // An importer renders it through `createComponent` (F4: `Completion::renders`).
@@ -1223,7 +1274,9 @@ impl Executes {
                 } else {
                     continue;
                 };
-                chains.enter_entry(id, entry, completion, oracle, ask);
+                // Ruling UC: an exported component this module renders by no tag of its own.
+                let uc = entries.under_provider && info.rendered != Rendered::Written;
+                chains.enter_entry(id, entry, uc, completion, oracle, ask);
             }
         }
         let computes: FxHashMap<FnId, NodeId> = calls
@@ -1268,6 +1321,26 @@ impl Executes {
             }
         };
         let accept = |site: &Site| default(site) || also(site);
+        // Ruling UC's render path: a local component a tag renders (none the module's own top
+        // level renders), a compute function run at creation; admitted by the default alone.
+        let module_rendered: rustc_hash::FxHashSet<FnId> = if entries.under_provider {
+            calls
+                .sites_from(FnId::MODULE)
+                .filter(|site| site.kind == SiteKind::Callback(Role::Render))
+                .map(|site| site.to)
+                .collect()
+        } else {
+            rustc_hash::FxHashSet::default()
+        };
+        let keeps = |site: &Site| {
+            entries.under_provider
+                && default(site)
+                && match site.kind {
+                    SiteKind::Callback(Role::Render) => !module_rendered.contains(&site.to),
+                    SiteKind::Callback(Role::Compute) => true,
+                    _ => false,
+                }
+        };
         // W-a: each tag whose component is proven to read its children wakes them; what they
         // reach is followed in turn (a tag among another's children may wake then), each
         // site a scan rejected while it waited on a tag examined again once that tag woke.
@@ -1279,12 +1352,13 @@ impl Executes {
             oracle,
             ask,
             &accept,
+            &keeps,
             &deferral,
             parked.as_mut(),
         );
         loop {
             let Step { fresh, hops } =
-                wake.step(calls, completion, oracle, ask, &chains, &accept, &deferral);
+                wake.step(calls, completion, &plain, ask, &chains, &accept, &deferral);
             if fresh.is_empty() && hops.is_empty() {
                 break;
             }
@@ -1310,6 +1384,7 @@ impl Executes {
                 oracle,
                 ask,
                 &accept,
+                &keeps,
                 &deferral,
                 parked.as_mut(),
             );
@@ -1317,13 +1392,14 @@ impl Executes {
         if ask.builds == Builds::Client {
             // F1-S: the first flush's callbacks, once every tag woke (only direct calls are
             // followed out of them: no tag there wakes).
-            Self::settled(&mut chains, calls, completion, oracle, ask);
+            Self::settled(&mut chains, calls, completion, &plain, ask);
             chains.spread_woken(
                 calls,
                 completion,
                 oracle,
                 ask,
                 &accept,
+                &keeps,
                 &deferral,
                 parked.as_mut(),
             );
@@ -1434,6 +1510,7 @@ impl Executes {
                 callback,
                 Some((holder, span.start)),
                 Entry::Settled,
+                false,
                 completion,
                 oracle,
                 ask,

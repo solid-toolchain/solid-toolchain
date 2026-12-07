@@ -108,6 +108,7 @@ fn questions<T>(
         contextual: false,
         flushing: false,
         loaded: false,
+        uc: None,
     };
     let ask = Ask {
         builds: Builds::Client,

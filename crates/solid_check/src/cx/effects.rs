@@ -178,6 +178,7 @@ impl Effects<'_, '_, '_> {
             contextual: false,
             flushing: false,
             loaded: false,
+            uc: None,
         };
         run(&oracle)
     }

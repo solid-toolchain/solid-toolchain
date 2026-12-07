@@ -36,7 +36,7 @@ use solid_kernel::Span;
 use solid_semantic::called::Called;
 use solid_semantic::calls::{Calls, FnId, FunctionKind, Scheduled, Unrun, UseKind, When};
 use solid_semantic::components::ComponentShapes;
-use solid_semantic::effects::{Ask, Attests, Builds, Completion, Context, Kind, Oracle, Runs};
+use solid_semantic::effects::{Ask, Attests, Builds, Completion, Context, Kind, Oracle, Runs, Uc};
 use solid_semantic::executes::{Entries, Exec, Executes, Why};
 use solid_semantic::host::{Build, Initialized, Known, OutputMode};
 use solid_semantic::modes::{MetaEnv, Modes, Reach, ServerDom};
@@ -57,6 +57,9 @@ pub(crate) struct Cells {
     completion: OnceCell<Option<Completion>>,
     /// The functions each build invokes (client, server).
     executes: [OnceCell<Executes>; 2],
+    /// The functions each build invokes under ruling UC's premise
+    /// ([`CheckCx::executes_under_provider`]); `None` where the call graph is opaque.
+    under_provider: [OnceCell<Option<Executes>>; 2],
     /// What fact F2's questions share (`solid_semantic::writes::Module`): one visit of the
     /// module, on the first question.
     writes: OnceCell<Module>,
@@ -376,6 +379,19 @@ impl CheckCx<'_, '_> {
     /// Solid's packages. Always the same for a build: what it proves of a
     /// module function is kept per build.
     pub fn completes_oracle<R>(&self, build: Build, run: impl FnOnce(&Oracle<'_>, Ask) -> R) -> R {
+        self.completes_oracle_with(build, false, run)
+    }
+
+    /// [`CheckCx::completes_oracle`], with ruling UC's premise where `under_provider`
+    /// ([`CheckCx::uc_hook`]): only for a reader that opts in
+    /// (`Entries::under_provider`), whose chains then keep it on a component's render path
+    /// alone (`solid_semantic::executes::Chains`).
+    pub(crate) fn completes_oracle_with<R>(
+        &self,
+        build: Build,
+        under_provider: bool,
+        run: impl FnOnce(&Oracle<'_>, Ask) -> R,
+    ) -> R {
         let context = Context::default();
         let reach = |span| {
             let reach = self.reach(span);
@@ -403,6 +419,12 @@ impl CheckCx<'_, '_> {
                     .get(symbol)
                     .is_some_and(|import| !solid_semantic::is_solid_module(&import.source))
         };
+        let hook = |symbol: SymbolId| self.uc_hook(symbol);
+        let uc = Uc {
+            hook: &hook,
+            context: &|_| false,
+            settled: false,
+        };
         let oracle = Oracle {
             scoping: &self.facts.scoping,
             context: &context,
@@ -414,6 +436,7 @@ impl CheckCx<'_, '_> {
             contextual: false,
             flushing: false,
             loaded: false,
+            uc: under_provider.then_some(&uc),
         };
         let ask = Ask {
             builds: match build {
@@ -486,6 +509,40 @@ impl CheckCx<'_, '_> {
         }
     }
 
+    /// Ruling UC, the importer's side: a plain call with no argument of the import `symbol`
+    /// completes on a component's render path beneath its providers
+    /// ([`solid_semantic::host::Host::provided_hook`]): the host proves it reads an exported
+    /// context hook of a module that finishes running before this one's code, whose contexts
+    /// the project provides; under the loader premise of [`Initialized::Evaluated`] (Vite
+    /// attested, Solid's renderer, not a test runner's module), and where the read itself is
+    /// proven ([`CheckCx::import_initialized`]). A namespace member is none.
+    pub fn uc_hook(&self, symbol: SymbolId) -> bool {
+        let Some(import) = self.imports().get(symbol) else {
+            return false;
+        };
+        let render = self.render_config();
+        if import.is_namespace()
+            || self.solid_host().unproven.is_some()
+            || render.vite_env != Known::Known(true)
+            || self.options.host.test_module
+            || !matches!(
+                render.generate,
+                Known::Known(OutputMode::Dom | OutputMode::Ssr | OutputMode::Web)
+            )
+        {
+            return false;
+        }
+        // Both host questions asked, whatever the first answers: a project host answers a
+        // load's questions in one round, so each must be recorded on the first
+        // (`solid_project`'s `Project::reconstant`).
+        let initialized = self.import_initialized(symbol);
+        let provided = self
+            .options
+            .host
+            .provided_hook(&import.source, &import.imported);
+        initialized && provided
+    }
+
     /// Whether the node at `span` runs at least once in `build` (`solid_semantic::executes`,
     /// module documentation): `Exec::Proven`, or `Exec::Unknown` with the first premise that
     /// fails. The invoked functions are found once per build, on first ask.
@@ -508,6 +565,35 @@ impl CheckCx<'_, '_> {
             });
             executes.of(calls, completion, oracle, span)
         })
+    }
+
+    /// [`CheckCx::executes`] under ruling UC's premise (`Entries::under_provider`): a plain call
+    /// of an imported context hook the host summarizes ([`CheckCx::uc_hook`]) completes on a
+    /// component's render path beneath its providers. Tagged: only for a claim anchored on the
+    /// node proven to run (where the premise fails, the hook throws and the node never runs),
+    /// never for a claim that something does not run. Found once per build, on first ask.
+    pub fn executes_under_provider(&self, span: Span, build: Build) -> Exec {
+        let cell = &self.shared.modes.under_provider[match build {
+            Build::Client => 0,
+            Build::Server => 1,
+        }];
+        let executes = cell.get_or_init(|| {
+            self.executes_vouched(
+                build,
+                Entries {
+                    under_provider: true,
+                    ..Entries::default()
+                },
+                &[],
+            )
+        });
+        let Some(executes) = executes else {
+            return Exec::Unknown(Why::Opaque);
+        };
+        let Some(span) = solid_semantic::executes::unwrapped(self.source(), span) else {
+            return Exec::Unknown(Why::Parenthesized);
+        };
+        self.executes_by(executes, span, build)
     }
 
     /// Whether the function whose span is `span` (a function declaration or expression, an
@@ -666,9 +752,19 @@ impl CheckCx<'_, '_> {
         vouched: &[(solid_semantic::calls::FnId, Span)],
     ) -> Option<Executes> {
         let completion = self.completion()?;
-        Some(self.completes_oracle(build, |oracle, ask| {
-            self.find_executes(completion, oracle, ask, entries, vouched)
-        }))
+        if entries.under_provider {
+            // Every hook question asked before any is needed: a project host answers a load's
+            // questions in one round, and the chain reaches a hook's call only once the earlier
+            // answers (the binding initialized) are in.
+            for symbol in completion.plain_calls() {
+                self.uc_hook(symbol);
+            }
+        }
+        Some(
+            self.completes_oracle_with(build, entries.under_provider, |oracle, ask| {
+                self.find_executes(completion, oracle, ask, entries, vouched)
+            }),
+        )
     }
 
     /// Whether the node at `span` runs in `build`, by `executes` (from

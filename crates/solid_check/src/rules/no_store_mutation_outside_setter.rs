@@ -234,6 +234,7 @@ impl Check for NoStoreMutationOutsideSetter {
         cx.vouch_invoked(
             Entries {
                 exported_functions: true,
+                ..Entries::default()
             },
             &registered,
         );

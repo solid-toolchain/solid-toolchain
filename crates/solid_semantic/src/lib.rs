@@ -23,6 +23,7 @@ pub mod entities;
 pub mod evaluation;
 pub mod events;
 pub mod executes;
+pub mod hooks;
 pub mod host;
 pub mod imports;
 pub mod in_place;

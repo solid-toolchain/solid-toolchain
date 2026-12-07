@@ -201,7 +201,62 @@ fn with_constants(
         None => None,
     };
     let summary = summary.with_constants(exported_constants(program, path, scoping));
-    summary.with_in_place(exported_in_place(program, path, scoping))
+    let summary = summary.with_in_place(exported_in_place(program, path, scoping));
+    with_hooks(summary, program, path, scoping)
+}
+
+/// `summary` with ruling UC's context hooks and provider tags
+/// ([`solid_semantic::hooks`]): none in a declaration file.
+fn with_hooks(
+    summary: Summary,
+    program: &Program<'_>,
+    path: &str,
+    scoping: Option<&Scoping>,
+) -> Summary {
+    let source = program.source_text;
+    let hooks = solid_semantic::hooks::wants_hooks(source);
+    let providers = solid_semantic::hooks::wants_providers(source)
+        && (program.source_type.is_jsx() || path.ends_with(".tsrx"));
+    if !(hooks || providers)
+        || crate::constants::is_declaration_file(path)
+        || program.source_type.is_typescript_definition()
+    {
+        return summary;
+    }
+    let built;
+    let scoping = match scoping {
+        Some(scoping) => scoping,
+        None => {
+            built = oxc_semantic::SemanticBuilder::new()
+                .with_build_nodes(false)
+                .build(program)
+                .semantic
+                .into_scoping();
+            &built
+        }
+    };
+    let found: Vec<crate::Hook> = if hooks {
+        solid_semantic::hooks::context_hooks(program, scoping)
+            .into_iter()
+            .flat_map(|hook| {
+                hook.contexts
+                    .into_iter()
+                    .map(move |(context, exported)| crate::Hook {
+                        name: hook.name.clone(),
+                        context,
+                        exported,
+                    })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let provided = if providers {
+        solid_semantic::hooks::providers(program, scoping)
+    } else {
+        Vec::new()
+    };
+    summary.with_hooks(found, provided)
 }
 
 /// What D4's facts add to the syntax: the refresh pass's registrations and the component tags.

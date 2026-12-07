@@ -16,7 +16,7 @@
 
 use std::collections::BTreeMap;
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use solid_summary::{Binding, Constant, ExportKind, Fact, Imported, Summary};
 
 use crate::graph::{FileId, ModuleGraph, Target};
@@ -848,6 +848,42 @@ pub struct ConstantQuery<'q, R, S> {
     closure: Closure,
     /// The host's walk, kept across queries ([`ConstantQuery::sharing_closures`]).
     closures: Option<&'q std::sync::Mutex<Closures>>,
+    /// Ruling UC's provider tags by the name they import ([`provider_index`]): built on the
+    /// first hook question (in the host's cell when given: [`ConstantQuery::with_providers`]).
+    providers: Option<std::sync::Arc<ProviderIndex>>,
+    shared_providers: Option<&'q std::sync::OnceLock<std::sync::Arc<ProviderIndex>>>,
+    /// [`ConstantQuery::reexports_esm`]'s answers, by the question: the importers of one
+    /// export through a chain of barrels ask the same one (n importers over a chain of n were
+    /// n² steps).
+    esm_chains: FxHashMap<(FileId, Option<String>), Option<bool>>,
+}
+
+/// Ruling UC's provider tags of the project ([`solid_summary::Provider::Import`]), by the name
+/// each imports: the files rendering one ([`provider_index`]).
+pub type ProviderIndex = rustc_hash::FxHashMap<String, Vec<FileId>>;
+
+/// The files of `graph` rendering a provider tag of an import, by the imported name: one pass
+/// over the summaries.
+pub fn provider_index<R: Resolver>(
+    graph: &ModuleGraph<R>,
+    summaries: &impl Summaries,
+) -> ProviderIndex {
+    let mut index = ProviderIndex::default();
+    for file in graph.files() {
+        solid_kernel::work::tick();
+        let Some(summary) = summaries.summary(file) else {
+            continue;
+        };
+        for provider in summary.providers() {
+            if let solid_summary::Provider::Import { name, .. } = provider {
+                let files = index.entry(name.clone()).or_default();
+                if files.last() != Some(&file) {
+                    files.push(file);
+                }
+            }
+        }
+    }
+    index
 }
 
 /// What one summary adds to [`constant_names`]: its constants' names and its components' with
@@ -940,6 +976,9 @@ impl<'q, R: Resolver, S: Summaries> ConstantQuery<'q, R, S> {
             shared: None,
             closure: Closure::default(),
             closures: None,
+            providers: None,
+            shared_providers: None,
+            esm_chains: FxHashMap::default(),
         }
     }
 
@@ -950,6 +989,17 @@ impl<'q, R: Resolver, S: Summaries> ConstantQuery<'q, R, S> {
     /// sharing the cell.
     pub fn sharing_closures(mut self, closures: &'q std::sync::Mutex<Closures>) -> Self {
         self.closures = Some(closures);
+        self
+    }
+
+    /// This query with ruling UC's [`provider_index`] kept in `providers` (a host's cell, which
+    /// it empties when a summary's provider tags change), built there on the first hook
+    /// question.
+    pub fn with_providers(
+        mut self,
+        providers: &'q std::sync::OnceLock<std::sync::Arc<ProviderIndex>>,
+    ) -> Self {
+        self.shared_providers = Some(providers);
         self
     }
 
@@ -979,7 +1029,9 @@ impl<'q, R: Resolver, S: Summaries> ConstantQuery<'q, R, S> {
     pub fn answer(&mut self, importer: FileId, specifier: &str, name: &str) -> Option<Constant> {
         match self.fact(importer, specifier, name)? {
             Fact::Constant(constant) => Some(constant),
-            Fact::InPlace(_) | Fact::IsServer | Fact::Hoisted | Fact::Evaluated => None,
+            Fact::InPlace(_) | Fact::IsServer | Fact::Hoisted | Fact::Evaluated | Fact::Hook => {
+                None
+            }
         }
     }
 
@@ -988,6 +1040,9 @@ impl<'q, R: Resolver, S: Summaries> ConstantQuery<'q, R, S> {
     /// component it names inserts in place (#134), under the same resolution.
     pub fn fact(&mut self, importer: FileId, specifier: &str, name: &str) -> Option<Fact> {
         solid_kernel::work::tick();
+        if let Some(name) = name.strip_prefix(HOOK) {
+            return self.provided_hook(importer, specifier, name);
+        }
         if let Some(name) = name.strip_prefix(INITIALIZED) {
             return self.initialized(importer, specifier, name);
         }
@@ -1076,6 +1131,18 @@ pub const INITIALIZED: &str = "\0initialized\0";
 /// The name [`ConstantQuery::fact`] answers `name`'s binding being initialized under.
 pub fn initialized_key(name: &str) -> String {
     format!("{INITIALIZED}{name}")
+}
+
+/// The prefix of the name an importer asks [`ConstantQuery::fact`] under for ruling UC's
+/// question about its import's plain call ([`ConstantQuery::provided_hook`]). It starts with
+/// [`INITIALIZED`]: the answer rests on the graph past the importer as that one does (and on
+/// every module's provider tags), so the host asks every file reading one again on every change
+/// (`Project::reconstant`).
+pub const HOOK: &str = "\0initialized\0\0hook\0";
+
+/// The name [`ConstantQuery::fact`] answers ruling UC's question about `name`'s call under.
+pub fn hook_key(name: &str) -> String {
+    format!("{HOOK}{name}")
 }
 
 /// Whether `path` has a `node_modules` segment: an installed package's file.
@@ -1199,6 +1266,111 @@ impl<R: Resolver, S: Summaries> ConstantQuery<'_, R, S> {
         self.acyclic(importer).then_some(Fact::Evaluated)
     }
 
+    /// Ruling UC: whether a plain call with no argument of the import `name` of `specifier`,
+    /// written in `importer`, reads an exported context hook ([`Fact::Hook`]):
+    ///
+    /// - the importer is in no import cycle over a complete closure
+    ///   ([`ConstantQuery::acyclic`]): the hook's module finished running before any of the
+    ///   importer's code runs (its module-level bindings are initialized; the importer's
+    ///   checks add the loader premise, as for [`Fact::Evaluated`]);
+    /// - the name resolves, through ES modules alone ([`ConstantQuery::initialized`]'s steps),
+    ///   to a declared export that the module's summary lists as a context hook
+    ///   ([`Summary::hooks`]);
+    /// - the hook's module's resolver sends Solid's specifiers to the installed packages
+    ///   ([`Resolver::solid_redirects`]): its `useContext` and `createContext` are Solid's;
+    /// - each context the hook reads is provided somewhere in the project: a provider tag of
+    ///   the module's own ([`solid_summary::Provider::Local`]), or of an import, in any module
+    ///   the host parsed, that resolves to the context's export ([`ProviderIndex`]).
+    pub fn provided_hook(&mut self, importer: FileId, specifier: &str, name: &str) -> Option<Fact> {
+        if !self.esm_file(importer) || !self.acyclic(importer) {
+            return None;
+        }
+        let Target::File(imported) = self.exports.step(importer, specifier) else {
+            return None;
+        };
+        self.reexports_esm(imported, Some(name))?;
+        let Resolved::Export { file, name, kind } = self.exports.resolve(imported, name) else {
+            return None;
+        };
+        if matches!(kind, ExportKind::Type | ExportKind::ServerFunction) || !self.esm_file(file) {
+            return None;
+        }
+        let graph = self.exports.graph;
+        if !graph
+            .resolver()
+            .solid_redirects(graph.path(file)?)
+            .is_empty()
+        {
+            return None;
+        }
+        let hooks: Vec<solid_summary::Hook> =
+            self.exports.summaries.summary(file)?.hooks(&name).to_vec();
+        if hooks.is_empty() {
+            return None;
+        }
+        for hook in &hooks {
+            if !self.provided(file, hook) {
+                return None;
+            }
+        }
+        Some(Fact::Hook)
+    }
+
+    /// Whether a provider of `hook`'s context, declared in `file`, is rendered in the project
+    /// ([`ConstantQuery::provided_hook`]).
+    fn provided(&mut self, file: FileId, hook: &solid_summary::Hook) -> bool {
+        let summary = self.exports.summaries.summary(file);
+        if summary.is_some_and(|summary| {
+            summary
+                .providers()
+                .contains(&solid_summary::Provider::Local(hook.context.clone()))
+        }) {
+            return true;
+        }
+        let (graph, summaries) = (self.exports.graph, self.exports.summaries);
+        let shared = self.shared_providers;
+        let index = std::sync::Arc::clone(self.providers.get_or_insert_with(|| match shared {
+            Some(cell) => std::sync::Arc::clone(
+                cell.get_or_init(|| std::sync::Arc::new(provider_index(graph, summaries))),
+            ),
+            None => std::sync::Arc::new(provider_index(graph, summaries)),
+        }));
+        for exported in &hook.exported {
+            for &provider in index.get(exported).map(Vec::as_slice).unwrap_or_default() {
+                solid_kernel::work::tick();
+                let Some(summary) = self.exports.summaries.summary(provider) else {
+                    continue;
+                };
+                let specifiers: Vec<String> = summary
+                    .providers()
+                    .iter()
+                    .filter_map(|tag| match tag {
+                        solid_summary::Provider::Import { specifier, name } if name == exported => {
+                            Some(specifier.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                for specifier in specifiers {
+                    let Target::File(target) = self.exports.step(provider, &specifier) else {
+                        continue;
+                    };
+                    if let Resolved::Export {
+                        file: declared,
+                        name,
+                        ..
+                    } = self.exports.resolve(target, exported)
+                        && declared == file
+                        && hook.exported.contains(&name)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// Whether `file` is a project ES module with a summary ([`Summary::esm`]), no declaration
     /// file and no `"use server"` module.
     fn esm_file(&self, file: FileId) -> bool {
@@ -1217,6 +1389,16 @@ impl<R: Resolver, S: Summaries> ConstantQuery<'_, R, S> {
     /// `export default <expression>` of an import ([`Summary::snapshot_default`]); `None`
     /// otherwise. Over-approximated: every star of a module without the name is visited.
     fn reexports_esm(&mut self, file: FileId, name: Option<&str>) -> Option<bool> {
+        let key = (file, name.map(str::to_owned));
+        if let Some(&answer) = self.esm_chains.get(&key) {
+            return answer;
+        }
+        let answer = self.reexports_esm_walk(file, name);
+        self.esm_chains.insert(key, answer);
+        answer
+    }
+
+    fn reexports_esm_walk(&mut self, file: FileId, name: Option<&str>) -> Option<bool> {
         let mut stack: Vec<(FileId, Option<String>)> = vec![(file, name.map(str::to_owned))];
         let mut seen: FxHashSet<(FileId, Option<String>)> = FxHashSet::default();
         let mut snapshot = false;

@@ -105,13 +105,14 @@ fn every_shape_compiles() {
 /// without a loader the workload attests (`RenderConfig::vite_env`), so the walk changes the
 /// work and not the report (none, with the graph and without it). Their gate cases on the
 /// commit before the walk was kept (3e1a61d7) were quadratic, which is the walk's.
+/// `imports-context-hook` likewise: ruling UC's hook question needs the same loader.
 #[test]
 fn graph_shapes_resolve_through_the_graph() {
     let graphs: Vec<_> = shapes::all()
         .into_iter()
         .filter(|shape| shape.construct.slot == shapes::Slot::Graph)
         .collect();
-    assert_eq!(graphs.len(), 7);
+    assert_eq!(graphs.len(), 8);
     for shape in graphs {
         for size in [1, 8, 64] {
             let source = shape.source(size);
@@ -120,7 +121,9 @@ fn graph_shapes_resolve_through_the_graph() {
             let without = solid_scaling::workloads::Workload::Check.run(&entry);
             if shape.construct.name == "server-capture-imported-constant" {
                 assert_eq!((with, without), (size, size), "{} at {size}", shape.name());
-            } else if shape.construct.name.starts_with("imports-initialized-") {
+            } else if shape.construct.name.starts_with("imports-initialized-")
+                || shape.construct.name == "imports-context-hook"
+            {
                 assert_eq!((with, without), (0, 0), "{} at {size}", shape.name());
             } else {
                 assert_eq!(with, without + 1, "{} at {size}", shape.name());
