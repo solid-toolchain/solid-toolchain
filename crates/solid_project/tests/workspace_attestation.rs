@@ -211,7 +211,7 @@ fn pnpm_links_yarn_and_npm_hoisting() {
             .into_iter()
             .filter(|(path, _)| *path != "pnpm-workspace.yaml")
             .collect();
-        let root = fixture.project(marker, &files);
+        let root = fixture.project(&format!("marker-{marker}"), &files);
         assert!(workspace_compiles(&root).is_some(), "{marker}");
     }
 }
@@ -461,6 +461,33 @@ fn nothing_proven() {
                 "import { build } from 'vite';\nawait build({});\n".into(),
             )]),
         ),
+        // Babel's preset by its short name, in a config written as code, a manifest, or a
+        // bundler's loader; Astro's Solid integration.
+        (
+            "babel-config-js",
+            pnpm(&[("babel.config.js", "module.exports = { presets: ['solid'] };\n".into())]),
+        ),
+        (
+            "manifest-babel",
+            pnpm(&[(
+                "apps/web/package.json",
+                r#"{ "babel": { "presets": [["solid", { "generate": "ssr" }]] } }"#.into(),
+            )]),
+        ),
+        (
+            "babel-loader",
+            pnpm(&[(
+                "apps/legacy/webpack.config.js",
+                "module.exports = { module: { rules: [{ use: { loader: 'babel-loader', options: { presets: ['solid'] } } }] } };\n".into(),
+            )]),
+        ),
+        (
+            "astro",
+            pnpm(&[(
+                "apps/site/astro.config.mjs",
+                "import solid from '@astrojs/solid-js';\nexport default { integrations: [solid()] };\n".into(),
+            )]),
+        ),
         // The plugin not installed where Node resolves it from the app: missing, another
         // version, a sibling's only, or only in the lockfile.
         (
@@ -615,4 +642,49 @@ fn a_stated_marker_a_config_contradicts() {
         .0,
         Known::Unknown
     );
+}
+
+#[test]
+fn packages_the_walk_does_not_see() {
+    let fixture = Fixture::new("unseen");
+    // A workspace's root above the repository: a package of it outside the repository (its own
+    // config, `ssr: false`) may compile the app's modules.
+    let files: Vec<(&str, String)> = pnpm(&[])
+        .into_iter()
+        .filter(|(path, _)| *path != "pnpm-workspace.yaml")
+        .map(|(path, text)| (&*Box::leak(format!("repo/{path}").into_boxed_str()), text))
+        .chain([
+            (
+                "package.json",
+                r#"{ "workspaces": ["repo/apps/*", "other"] }"#.to_owned(),
+            ),
+            ("other/package.json", "{}".to_owned()),
+            ("other/vite.config.ts", solid_config("{ ssr: false }")),
+        ])
+        .collect();
+    let root = fixture.project("meta", &files).join("repo");
+    assert_eq!(workspace_compiles(&root), None);
+    assert_eq!(
+        render_of(&root, "apps/web/src/a.tsx"),
+        RenderConfig::UNKNOWN
+    );
+    // A linked app (the walk does not follow links) with a config of its own.
+    #[cfg(unix)]
+    {
+        let root = fixture.project("link", &pnpm(&[]));
+        let outside = fixture.project(
+            "outside",
+            &[
+                ("package.json", "{}".to_owned()),
+                ("vite.config.ts", solid_config("{ ssr: false }")),
+            ],
+        );
+        assert!(workspace_compiles(&root).is_some());
+        // A link to a document only: still read.
+        std::fs::write(root.join("AGENTS.md"), "").unwrap();
+        std::os::unix::fs::symlink(root.join("AGENTS.md"), root.join("CLAUDE.md")).unwrap();
+        assert!(workspace_compiles(&root).is_some());
+        std::os::unix::fs::symlink(&outside, root.join("apps/ext")).unwrap();
+        assert_eq!(workspace_compiles(&root), None);
+    }
 }

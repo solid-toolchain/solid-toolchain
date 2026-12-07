@@ -125,8 +125,10 @@ cargo run --release --manifest-path tools/types/Cargo.toml --bin solid-check -- 
   and Vitest's own files, compile no app; a test runner's file keeps nothing. Nothing is
   proven anywhere in the repository when a config is not read, two config files sit in one
   directory, a script of any package runs `vite` with `--config`, `--mode` or another root, a
-  Babel configuration sits in it, or code names Vite or another Solid compiler
-  (`unplugin-solid`, `babel-preset-solid`, SolidStart 1's Vinxi, …). A library package (no
+  Babel configuration sits in it (or a manifest's `babel`), a link to a directory, a config or
+  code sits in it, a workspace's root lies above it, or code names Vite, another Solid
+  compiler (`unplugin-solid`, `babel-preset-solid`, SolidStart 1's Vinxi, Astro's
+  `@astrojs/solid-js`, …) or a Babel runner (`babel-loader`, `@babel/core`, …). A library package (no
   config of its own) and the workspace's root package stay unknown. The plugin's version is
   read from what is installed, never from a lockfile.
   `--render '<json>'` (a `render` object) and `--server-directive <directive>|false` win over the

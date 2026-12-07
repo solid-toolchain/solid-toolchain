@@ -55,8 +55,10 @@
 //! compile them says the same:
 //!
 //! - the root lies in one repository ([`repository`]), no directory above that one holds a
-//!   config of Vite's or Vitest's, and no Babel configuration written as data
-//!   (`.babelrc`, `babel.config.json`) sits in it;
+//!   config of Vite's or Vitest's or is a workspace's root (its packages lie outside the
+//!   walk), no Babel configuration (`.babelrc`, `babel.config.js`, a manifest's `babel`) and
+//!   no link to a directory, a config, a manifest or code (which the walk does not follow)
+//!   sits in it;
 //! - every config of Vite's in the repository (as the command line walks it: `.gitignore`
 //!   respected, hidden directories read, `node_modules` and `.git` skipped), by any name a
 //!   command may give it, is read: one per directory, by one of Vite's default names, with the
@@ -603,7 +605,7 @@ pub fn is_host_config_name(name: &str) -> bool {
 
 /// Whether a file named `name` may move what [`root_compile`] or [`workspace_compiles`]
 /// answers: a config ([`is_host_config_name`]), a manifest (its scripts, its `workspaces`), a
-/// workspace's marker, a Babel configuration written as data, or an ignore file (which configs
+/// workspace's marker, a Babel configuration, or an ignore file (which configs
 /// the walk sees).
 pub fn is_host_input(name: &str) -> bool {
     is_host_config_name(name)
@@ -946,7 +948,7 @@ pub fn root_compile(root: &Path) -> Option<Compile> {
 /// own (a library's `tsdown`/`rolldown` with `unplugin-solid`, Babel's preset, SolidStart 1's
 /// Vinxi config) compiles the modules it reads with options of its own, whatever a Vite config
 /// says. A deny-list, which only refuses more ([`names_solid_compiler`]).
-const SOLID_COMPILERS: [&str; 12] = [
+const SOLID_COMPILERS: [&str; 18] = [
     "unplugin-solid",
     "babel-preset-solid",
     "@solidjs/babel-plugin",
@@ -959,15 +961,32 @@ const SOLID_COMPILERS: [&str; 12] = [
     "@rsbuild/plugin-solid",
     "@solidjs/start",
     "vinxi",
+    "@astrojs/solid-js",
+    "@farmfe/js-plugin-solid",
+    // Babel's runners: each may run Solid's preset by its short name (`presets: ["solid"]`).
+    "babel-loader",
+    "@rollup/plugin-babel",
+    "rollup-plugin-babel",
+    "@babel/core",
 ];
 
-/// The names of Babel's configuration files written as data (one written as code names its
-/// preset: [`names_solid_compiler`]): any of them may compile JSX with Solid's preset.
-const BABEL_DATA_CONFIGS: [&str; 4] = [
+/// The names of Babel's configuration files (as data or code: either may name Solid's preset
+/// by its short name, `"solid"`): any of them may compile JSX with Solid's preset (a manifest's
+/// `babel` key likewise, [`workspace_compiles`]).
+const BABEL_DATA_CONFIGS: [&str; 13] = [
     ".babelrc",
     ".babelrc.json",
     "babel.config.json",
     ".babelrc.json5",
+    ".babelrc.js",
+    ".babelrc.cjs",
+    ".babelrc.mjs",
+    ".babelrc.cts",
+    "babel.config.js",
+    "babel.config.cjs",
+    "babel.config.mjs",
+    "babel.config.cts",
+    "babel.config.ts",
 ];
 
 /// Whether `text` names a compiler of Solid's JSX other than Vite's plugin ([`SOLID_COMPILERS`]):
@@ -992,7 +1011,7 @@ pub fn names_solid_compiler(text: &str) -> bool {
             && quote(bytes[end])
             && SOLID_COMPILERS.iter().any(|name| {
                 word.strip_prefix(name.as_bytes())
-                    .is_some_and(|rest| rest.is_empty() || rest[0] == b'/')
+                    .is_some_and(|rest| rest.is_empty() || matches!(rest[0], b'/' | b'?'))
             })
         {
             return true;
@@ -1091,8 +1110,13 @@ pub fn workspace_compiles(root: &Path) -> Option<Workspace> {
         return None;
     }
     let repository = repository(root)?;
-    // Configs above the repository: another app may compile its modules.
-    if repository.ancestors().skip(1).any(holds_host_config) {
+    // Configs above the repository, or a workspace's root there (its packages outside the
+    // repository, which the walk does not see): another app may compile its modules.
+    if repository
+        .ancestors()
+        .skip(1)
+        .any(|directory| holds_host_config(directory) || workspace_root(directory))
+    {
         return None;
     }
     let mut packages = Vec::new();
@@ -1107,6 +1131,16 @@ pub fn workspace_compiles(root: &Path) -> Option<Workspace> {
         .flatten()
     {
         solid_kernel::work::tick();
+        // A link the walk does not follow: a package, a config or code elsewhere.
+        if entry.path_is_symlink()
+            && (entry.path().is_dir()
+                || entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| is_host_input(name) || is_code_name(name)))
+        {
+            return None;
+        }
         if !entry.file_type().is_some_and(|kind| kind.is_file()) {
             continue;
         }
@@ -1170,7 +1204,12 @@ pub fn workspace_compiles(root: &Path) -> Option<Workspace> {
     // Any script of the workspace's that runs Vite with another config, root or mode.
     for package in &packages {
         solid_kernel::work::tick();
-        if scripts_elsewhere(package).0 {
+        if scripts_elsewhere(package).0
+            || std::fs::read_to_string(package.join("package.json"))
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .is_none_or(|manifest| manifest.get("babel").is_some())
+        {
             return None;
         }
     }
