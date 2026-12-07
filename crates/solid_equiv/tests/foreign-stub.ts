@@ -15,3 +15,7 @@ export const run = (f: () => void) => f();
 export const trap = new Proxy({}, { has() { throw new Error("has"); } });
 export const poison = (o: object) => { Object.setPrototypeOf(o, trap); };
 export const merge = (..._sources: unknown[]) => { throw new Error("not Solid's merge"); };
+// M14 P1 (`tests/executes.rs`' `CONTEXTS`): unseen code that unsets a context's default, and a
+// context-shaped value another module defines with none.
+export const unset = (context: any) => { context.defaultValue = undefined; };
+export const Imported: any = { id: Symbol("imported"), defaultValue: undefined };
