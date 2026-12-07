@@ -951,3 +951,34 @@ fn a_throw_before_the_writer_s_tag_is_silent() {
         assert_eq!(reported(&app(body)), Vec::<String>::new(), "{body}");
     }
 }
+
+/// #276 with a one-argument `createEffect` before the writer's tag: Solid 2.0.4's server build
+/// (`serverEffect`) runs its compute at once and rethrows, so the export runs through the tag
+/// only where that compute is proven to return; a host call (`console.log`) is not.
+#[test]
+fn a_one_argument_effect_before_the_tag_runs_its_compute() {
+    let head = "import { createSignal, createEffect } from \"solid-js\";\nconst [a, setA] = createSignal(\"\");\nfunction G(props) { setA(props.who); return <p>{a()}</p>; }\n";
+    let app = |body: &str| {
+        format!(
+            "{head}export function App(props) {{ {body} return <main><G who={{props.who}} /></main>; }}\n"
+        )
+    };
+    for body in [
+        "",
+        "createEffect(() => 1);",
+        "createEffect(() => { return \"app\"; });",
+        "createEffect(() => 1, () => {});",
+    ] {
+        assert_eq!(reported(&app(body)), ["createSignal(\"\")"], "{body}");
+    }
+    for body in [
+        "createEffect(() => { throw new Error(\"x\"); });",
+        "createEffect(() => null.x);",
+        "createEffect(() => console.log(\"app\"));",
+        "const f = () => 1; createEffect(f);",
+        "createEffect(...[() => 1]);",
+        "createEffect(() => 1, { name: \"e\" });",
+    ] {
+        silent(&app(body));
+    }
+}
