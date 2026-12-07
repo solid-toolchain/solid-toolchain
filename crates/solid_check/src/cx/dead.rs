@@ -59,6 +59,12 @@
 //!   generator escapes by nothing but its sites. It adds no certain throw: D2's steps, and so
 //!   [`Modes::load`] and ruling L's blockers (`solid_semantic::executes`), are unchanged.
 //!
+//! - **Unmounted templates** ([`CheckCx::unmounted`], apart from [`CheckCx::dead`]): a native
+//!   element whose template has an insert that certainly throws (D2's steps, read at a native
+//!   element's children), where no element of the template may hand its nodes to code. The
+//!   template's code runs up to the throw, so this is no `Never`: a rule asks it only for what
+//!   must reach an output (`jsx-no-script-url`).
+//!
 //! [`CheckCx::reach`] and every rule reading it keep their answers: this fact is apart, asked
 //! by the rules that adopt ruling M. Every part's `Never` feeds the call graph: a function
 //! whose only sites are in a dead getter or an empty array's callback never runs either.
@@ -104,6 +110,19 @@ impl CheckCx<'_, '_> {
             Build::Server => Mode::Server,
         };
         self.dead_reach(span).of(mode) == Run::Never
+    }
+
+    /// Whether the native element at `span` is built in `build` only in a template that is in
+    /// no output there, and whose nodes no code obtains: one of its inserts certainly throws
+    /// (`Modes::unmounted`, "Unmounted templates": `<main><a />{boom()}</main>` with `boom`
+    /// a function that never returns). `false` where no fact proves it. Not dead code: the
+    /// template's other parts run up to the throw.
+    pub fn unmounted(&self, span: Span, build: Build) -> bool {
+        let [client, server] = self.dead_modes().unmounted(span);
+        match build {
+            Build::Client => client,
+            Build::Server => server,
+        }
     }
 
     /// The reach [`CheckCx::dead`] reads: the mode facts with literal control flow and certain
