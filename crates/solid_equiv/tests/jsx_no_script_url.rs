@@ -963,7 +963,8 @@ const Inner = () => <main><Show when={false}><div><a href="javascript:void(0)">x
     probe(
         r#"import { Show } from "solid-js";
 const Inner = () => <main><Show when={true}><div><a href="javascript:void(0)">x</a></div></Show></main>;"#,
-        Reported(1),
+        // #230: a component's children: undecided (F1's K-Show and W-a need F4).
+        Missed,
     ),
     probe(
         r#"import { Show } from "solid-js";
@@ -973,7 +974,8 @@ const Inner = () => <main><Show when={false}>{() => <div><a href="javascript:voi
     probe(
         r#"import { Show } from "solid-js";
 const Inner = () => <main><Show when={false} fallback={<div><a href="javascript:void(0)">x</a></div>}>x</Show></main>;"#,
-        Reported(1),
+        // #230: a component's children: undecided (F1's K-Show and W-a need F4).
+        Missed,
     ),
     probe(
         r#"import { For } from "solid-js";
@@ -983,41 +985,42 @@ const Inner = () => <main><For each={[]}>{() => <div><a href="javascript:void(0)
     probe(
         r#"import { For } from "solid-js";
 const Inner = () => <main><For each={[1]}>{() => <div><a href="javascript:void(0)">x</a></div>}</For></main>;"#,
-        Reported(1),
+        // #230: a component's children: undecided (F1's K-Show and W-a need F4).
+        Missed,
     ),
     // S2 and D2, after a certain throw (an IIFE, a member read of `null`, a call of a helper
     // that always throws).
     probe(
-        r#"const Inner = () => { let v = "none"; try { (() => { throw 0; })(); v = <div><a href="javascript:void(0)">x</a></div>; } catch {} return <main>{v}</main>; };"#,
+        r#"const Inner = () => { try { (() => { throw 0; })(); return <main><div><a href="javascript:void(0)">x</a></div></main>; } catch {} return <main />; };"#,
         Safe,
     ),
     probe(
-        r#"const Inner = () => { let v = "none"; try { (() => {})(); v = <div><a href="javascript:void(0)">x</a></div>; } catch {} return <main>{v}</main>; };"#,
+        r#"const Inner = () => { try { (() => {})(); return <main><div><a href="javascript:void(0)">x</a></div></main>; } catch {} return <main />; };"#,
         Reported(1),
     ),
     probe(
-        r#"const Inner = () => { let v = "none"; try { null.x; v = <div><a href="javascript:void(0)">x</a></div>; } catch {} return <main>{v}</main>; };"#,
+        r#"const Inner = () => { try { null.x; return <main><div><a href="javascript:void(0)">x</a></div></main>; } catch {} return <main />; };"#,
         Safe,
     ),
     probe(
-        r#"const Inner = () => { let v = "none"; try { void null; v = <div><a href="javascript:void(0)">x</a></div>; } catch {} return <main>{v}</main>; };"#,
+        r#"const Inner = () => { try { void null; return <main><div><a href="javascript:void(0)">x</a></div></main>; } catch {} return <main />; };"#,
         Reported(1),
     ),
     probe(
-        r#"const Inner = () => { let v = "none"; const f = () => { null.x; v = <div><a href="javascript:void(0)">x</a></div>; }; try { f(); } catch {} return <main>{v}</main>; };"#,
+        r#"const Inner = () => { const f = () => { null.x; return <div><a href="javascript:void(0)">x</a></div>; }; try { return <main>{f()}</main>; } catch {} return <main />; };"#,
         Safe,
     ),
     probe(
-        r#"const Inner = () => { let v = "none"; const f = () => { void null; v = <div><a href="javascript:void(0)">x</a></div>; }; try { f(); } catch {} return <main>{v}</main>; };"#,
+        r#"const Inner = () => { const f = () => { void null; return <div><a href="javascript:void(0)">x</a></div>; }; try { return <main>{f()}</main>; } catch {} return <main />; };"#,
         Reported(1),
     ),
     // S3 and D0, a function never called.
     probe(
-        r#"const Inner = () => { let v = "none"; const never = () => { v = <div><a href="javascript:void(0)">x</a></div>; }; return <main>{v}</main>; };"#,
+        r#"const Inner = () => { const never = () => <div><a href="javascript:void(0)">x</a></div>; return <main />; };"#,
         Safe,
     ),
     probe(
-        r#"const Inner = () => { let v = "none"; const once = () => { v = <div><a href="javascript:void(0)">x</a></div>; }; once(); return <main>{v}</main>; };"#,
+        r#"const Inner = () => { const once = () => <div><a href="javascript:void(0)">x</a></div>; return <main>{once()}</main>; };"#,
         Reported(1),
     ),
     // D3, a slot a local component never reads.
@@ -1029,27 +1032,140 @@ const Inner = () => <main><W><div><a href="javascript:void(0)">x</a></div></W></
     probe(
         r#"const W = (p) => <p>{p.children}</p>;
 const Inner = () => <main><W><div><a href="javascript:void(0)">x</a></div></W></main>;"#,
-        Reported(1),
+        // #230: a component's children: undecided (F1's K-Show and W-a need F4).
+        Missed,
     ),
     // A forwarded site (#80 item 1) never run.
     probe(
         r#"function Link(props) { return <a href={props.to}>link</a>; }
-const Inner = () => { let v = "none"; const never = () => { v = <Link to="javascript:void(0)" />; }; return <main>{v}</main>; };"#,
+const Inner = () => { const never = () => <Link to="javascript:void(0)" />; return <main />; };"#,
         Safe,
     ),
     probe(
         r#"function Link(props) { return <a href={props.to}>link</a>; }
-const Inner = () => { let v = "none"; const once = () => { v = <Link to="javascript:void(0)" />; }; once(); return <main>{v}</main>; };"#,
+const Inner = () => { const once = () => <Link to="javascript:void(0)" />; return <main>{once()}</main>; };"#,
         Reported(1),
     ),
     probe(
         r#"function Link(props) { return <a href={props.to}>link</a>; }
-const Inner = () => { let v = "none"; try { null.x; v = <Link to="javascript:void(0)" />; } catch {} return <main>{v}</main>; };"#,
+const Inner = () => { try { null.x; return <main><Link to="javascript:void(0)" /></main>; } catch {} return <main />; };"#,
         Safe,
     ),
     probe(
         r#"function Link(props) { return <a href={props.to}>link</a>; }
-const Inner = () => { let v = "none"; try { void null; v = <Link to="javascript:void(0)" />; } catch {} return <main>{v}</main>; };"#,
+const Inner = () => { try { void null; return <main><Link to="javascript:void(0)" /></main>; } catch {} return <main />; };"#,
+        Reported(1),
+    ),
+];
+
+/// #230: a sink that does not land (a component's children, a callback, a condition never
+/// decided, a local component rendered only there) is silent, and no run holds its URL; each
+/// twin lands and is reported.
+const UNRENDERED: &[Probe] = &[
+    // #230 review: built and dropped (in no function's result), stored, a component rendered
+    // or a helper called for nothing: in no output. Held by a `const` read in the result, or
+    // by a `let`'s one write before it: reported; a `let` written again: in no output.
+    probe(
+        r#"const Inner = () => { const x = <a href="javascript:void(0)">x</a>; return <main />; };"#,
+        Safe,
+    ),
+    probe(
+        r#"const Inner = () => <main>{void <a href="javascript:void(0)">x</a>}{[<a href="javascript:void(0)">y</a>].length}</main>;"#,
+        Safe,
+    ),
+    probe(
+        r#"const keep = [];
+const Inner = () => { keep.push(<a href="javascript:void(0)">x</a>); return <main />; };"#,
+        Safe,
+    ),
+    probe(
+        r#"const L = () => <a href="javascript:void(0)">x</a>;
+const Inner = () => { const unused = <L />; L(); return <main />; };"#,
+        Safe,
+    ),
+    probe(
+        r#"const el = <a href="javascript:void(0)">x</a>;
+const Inner = () => <main />;"#,
+        Safe,
+    ),
+    probe(
+        r#"const Inner = () => { const x = <a href="javascript:void(0)">x</a>; return <main>{x}</main>; };"#,
+        Reported(1),
+    ),
+    probe(
+        r#"const Inner = () => { let v = "none"; try { void null; v = <div><a href="javascript:void(0)">x</a></div>; } catch {} return <main>{v}</main>; };"#,
+        Reported(1),
+    ),
+    probe(
+        r#"const Inner = () => { let v = <a href="javascript:void(0)">x</a>; v = "none"; return <main>{v}</main>; };"#,
+        Safe,
+    ),
+    // A wrapper that drops its children (its spread hides its reads from D3).
+    probe(
+        r#"const W = (p) => <p {...p} children={null} />;
+const L = () => <a href="javascript:void(0)">x</a>;
+const Inner = () => <main><W><L /></W></main>;"#,
+        Safe,
+    ),
+    probe(
+        r#"const W = (p) => <p {...p} children={null} />;
+const L = () => <a href="javascript:void(0)">x</a>;
+const Inner = () => <main><W /><L /></main>;"#,
+        Reported(1),
+    ),
+    // Solid's control flow around a local component two levels down.
+    probe(
+        r#"import { Show } from "solid-js";
+const L = () => <a href="javascript:void(0)">x</a>;
+const M = () => <div><L /></div>;
+const Inner = () => <main><Show when={false}><M /></Show></main>;"#,
+        Safe,
+    ),
+    probe(
+        r#"const L = () => <a href="javascript:void(0)">x</a>;
+const M = () => <div><L /></div>;
+const Inner = () => <main><M /></main>;"#,
+        Reported(1),
+    ),
+    probe(
+        r#"import { For } from "solid-js";
+const L = () => <a href="javascript:void(0)">x</a>;
+const Inner = () => <main><For each={[]}>{() => <L />}</For></main>;"#,
+        Safe,
+    ),
+    // A guard the rule cannot decide (it is false here), and an empty array's callback.
+    probe(
+        r#"const ok = (u) => !u.toLowerCase().startsWith("javascript:");
+const U = "javascript:void(0)";
+const Inner = () => <main>{ok(U) ? <a href={U}>x</a> : null}</main>;"#,
+        Safe,
+    ),
+    probe(
+        r#"const U = "javascript:void(0)";
+const Inner = () => <main><a href={U}>x</a></main>;"#,
+        Reported(1),
+    ),
+    probe(
+        r#"const L = () => <a href="javascript:void(0)">x</a>;
+const Inner = () => <main>{[].map(() => <L />)}</main>;"#,
+        Safe,
+    ),
+    probe(
+        r#"const L = () => <a href="javascript:void(0)">x</a>;
+const Inner = () => <main>{L()}</main>;"#,
+        Reported(1),
+    ),
+    // A forwarded site under a wrapper that drops it.
+    probe(
+        r#"function Link(props) { return <a href={props.to}>link</a>; }
+const W = (p) => <p {...p} children={null} />;
+const Inner = () => <main><W><Link to="javascript:void(0)" /></W></main>;"#,
+        Safe,
+    ),
+    probe(
+        r#"function Link(props) { return <a href={props.to}>link</a>; }
+const S = () => <Link to="javascript:void(0)" />;
+const Inner = () => <main><S /></main>;"#,
         Reported(1),
     ),
 ];
@@ -1284,6 +1400,7 @@ fn the_rule_agrees_with_the_runtime() {
         .iter()
         .map(|probe| (probe, false))
         .chain(DEAD.iter().map(|probe| (probe, false)))
+        .chain(UNRENDERED.iter().map(|probe| (probe, false)))
         .chain(CHECKED.iter().map(|probe| (probe, true)))
         .collect();
     let sources: Vec<String> = probes
@@ -1358,9 +1475,9 @@ fn the_rule_agrees_with_the_runtime() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// [`DEAD`] in the development build (`ours+dev=true`): Solid's development entries read no
+/// [`DEAD`] and [`UNRENDERED`] in the development build (`ours+dev=true`): Solid's development entries read no
 /// child, call no callback and catch no throw the production ones do not, so each dead form
-/// holds no `javascript:` URL there either, and each twin does.
+/// holds no `javascript:` URL there either, and each twin (and each documented miss) does.
 #[test]
 #[ignore = "needs Node and `pnpm install`"]
 fn dead_forms_hold_in_development() {
@@ -1375,14 +1492,18 @@ fn dead_forms_hold_in_development() {
         dump: true,
         progress: false,
     };
-    let sources: Vec<String> = DEAD.iter().map(source).collect();
+    let probes: Vec<&Probe> = DEAD.iter().chain(UNRENDERED).collect();
+    let sources: Vec<String> = probes.iter().map(|probe| source(probe)).collect();
     let cases: Vec<CaseInput> = sources
         .iter()
         .enumerate()
         .map(|(at, source)| CaseInput::single(input(&format!("dead-dev-{at}"), source)))
         .collect();
     let mut failures = Vec::new();
-    for (probe, result) in DEAD.iter().zip(run_in(&cases, &config, Build::Development)) {
+    for (probe, result) in probes
+        .iter()
+        .zip(run_in(&cases, &config, Build::Development))
+    {
         assert!(!result.crashed(), "{}: {:?}", probe.source, result.crash);
         let held = result.logs.as_ref().and_then(|logs| {
             Some([
@@ -1397,7 +1518,7 @@ fn dead_forms_hold_in_development() {
         };
         let held = held.map(|scan| holds_script_url(&scan));
         let any = held.iter().any(|held| *held);
-        if any != matches!(probe.expect, Reported(_)) {
+        if any != matches!(probe.expect, Reported(_) | Missed) {
             failures.push(format!(
                 "{}: a `javascript:` URL in the development DOM, server markup, hydrated DOM: {held:?}, the probe says {:?}",
                 probe.source, probe.expect

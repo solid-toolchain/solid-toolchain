@@ -39,6 +39,9 @@ function Link(props) { return <a href={props.to} />; }
 <a href="javascript:x" prop:href="/">             // the DOM keeps the property; the server's markup of a root is not judged
 if (isServer) return <div/>; return isServer ? <a href="javascript:x"/> : <div/>;  // neither build renders it
 <Show when={false}><a href="javascript:x"/></Show> // never built (below: code that never runs)
+<Wrapper><a href="javascript:x"/></Wrapper>       // a component's children: it may drop them (#230)
+{ok(u) ? <a href={u}/> : null}                    // a condition the build leaves undecided (#230)
+items.map(() => <a href="javascript:x"/>)         // a callback: whether it runs is not decided (#230)
 const never = () => { v = <a href="javascript:x"/>; };  // a function never called
 <a href={String("javascript:x")}>                 // a replaceable built-in proves nothing
 export function Link(props) { … }; <Link to="javascript:x" />  // other modules may render it
@@ -58,7 +61,7 @@ browser treats as a URL, in a build that may render it. Each step is a fact:
 | --- | --- | --- |
 | Identity | `Calls::solid_jsx` | Solid's transform compiles the JSX (no `@jsx…` pragma, no redirected `@solidjs/web`) |
 | Value gate | the transform's entity decoder; `Values::each_leaf`, `Values::prefix` | a string written in place that is no `javascript:` URL, or a value whose every leaf the constants know is none (a member read, a call, a prop), is dropped before anything is planned |
-| Build | `CheckCx::reach` (M), `CheckCx::dead` | the client's (DOM; a hydrating client when the host says so, judged both as it adopts the markup and as it renders fresh) and the server's (unless the host says none renders), each where `Run::may_run` (runtime data, entangled data and environment reads may render) and the dead-code fact does not prove the build never builds the element (ruling M, below) |
+| Build | `CheckCx::lands` (#230: `CheckCx::reach`, `CheckCx::dead`, the call graph) | the client's (DOM; a hydrating client when the host says so, judged both as it adopts the markup and as it renders fresh) and the server's (unless the host says none renders), each where the element lands: it is in its function's result (returned, through `?:`, `||`, `??`, the right of `&&`, an array literal, a sequence's last, a native element's or a fragment's children, or a `const` of that function read there; not built and dropped, stored or at the module's top level) and runs whenever an entry runs (an exported function), with `Run::Runs` in its own function and at each render site or direct call up to that entry, each in its own function's result (no data, environment or component condition; no callback, no function passed or stored), and the dead-code fact does not prove the build never builds it (ruling M, below) |
 | Emitted | `Render::emitted` | the mode emits the element |
 | Sink | `Render::namespace`, `solid_html::url` | the namespace the parser creates the element in, in that mode, makes the attribute a URL sink |
 | Final writer | `Render::writers` | the attribute is the sink's winner; nothing else on the element may write it (a `ref` aside: it runs after the attributes are written) |
@@ -88,18 +91,27 @@ function that always throws), a function never called, the parts of `<Show>`, `<
 `<For>` with a literal condition that are never read (`<Show when={false}>`, `<For each={[]}>`;
 not a `fallback`), a slot a local component never reads, a module that throws at load where
 nothing can read its exports (only where the host attests Vite compiles it, in no import cycle,
-#312; the conditions in `no-innerhtml`'s docs). Not "proven to run": a URL in a component that may be rendered
-is the sink, whoever renders it. A forwarded site (below) is asked at the site. Each dead form
+#312; the conditions in `no-innerhtml`'s docs). Since #230, also silent wherever the element
+is not proven to land (`CheckCx::lands`, the table above). Not "proven to run" in F1's sense
+(`CheckCx::executes` cannot vouch for the built-ins in a module that spells a `javascript:`
+URL): an exported component is an entry, whoever renders it. A forwarded site (below) is
+asked at the site. Each dead form
 beside its twin a token apart, run under Solid 2.0.4 in production and development (`DEAD` in
 `crates/solid_equiv/tests/jsx_no_script_url.rs`): the dead one holds no `javascript:` URL in
 any run, the twin does, reported.
 
-Still reported though it never runs, where no fact proves it (the bank audit's rows, #261,
-#254, #230): an empty array's callback (F4 never takes `Array.prototype` as intact in a module
-that spells a `javascript:` URL, which may run code), a function value replaced before its
-call (S8), an own `forEach` or `call` (S9), a guard over a constant string
-(`U.startsWith("javascript:") ? null : <a href={U} />`: no fact folds a string method), a
-component the module imports that ignores its children.
+Silent since #230, where they were reported (the bank audit's rows, #261, #254): an
+array's callback, empty or not, a function value replaced before its call (S8), an own
+`forEach` or `call` (S9), a guard over a constant string (`U.startsWith("javascript:") ? null
+: <a href={U} />`), a component's children (an imported one that ignores them among them), a
+local component rendered only there, a condition on runtime data or the environment
+(`location`, an unattested `import.meta.env`). `UNRENDERED` in
+`crates/solid_equiv/tests/jsx_no_script_url.rs` runs each beside a twin that lands.
+
+Missed since #230 (a false negative, documented as `Missed` there): the children of
+`<Show when={true}>`, a `<Show>` fallback, `<For each={[1]}>`'s callback, a local wrapper's
+children it reads (F1's K-Show and W-a facts prove them, but only where F4 vouches for the
+built-ins), a branch on `import.meta.env.DEV`.
 
 ## Forwarded by a component (#80 item 1)
 

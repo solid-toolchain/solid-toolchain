@@ -692,8 +692,8 @@ every one tested reported and not reported, every fix applied and re-checked):
   host.
 - `solid/jsx-no-script-url` (security): on a native element a web renderer lays out, a
   `javascript:` URL (the WHATWG parser's scheme) that the element's own attributes leave in a
-  URL sink (`solid_html::url`, by the render facts' namespace per mode) in a build the mode
-  facts do not rule out and the dead-code fact does not prove never builds it; the value from
+  URL sink (`solid_html::url`, by the render facts' namespace per mode) in a build where it
+  lands (#230) and the dead-code fact does not prove never builds it; the value from
   the compiler's folded text, the printed text of a constant, or the constants' known start
   (`Values::prefix`). No fix; nothing TypeScript rejects; a component's prop only as a string
   written at the site, forwarded unchanged and unconditionally; not an imported constant.
