@@ -2360,6 +2360,16 @@ fn keys_the_module_cannot_tell() {
                 Opaque,
             ),
             ("const S = Symbol; w[Symbol.iterator];", Opaque),
+            // Not a well-known symbol: a function, whose `toString` the module may write.
+            (
+                "Symbol.for.toString = () => \"constructor\"; (() => {})[Symbol.for](\"x\")();",
+                Opaque,
+            ),
+            // An accessor looked up by a name the module does not tell, or a setter by any.
+            ("document.__lookupGetter__(k).call(document);", Opaque),
+            ("el.__lookupSetter__(k).call(el, s);", Opaque),
+            ("el.__lookupSetter__(\"innerHTML\").call(el, s);", Opaque),
+            ("el.__lookupGetter__(\"inner\" + \"HTML\");", Opaque),
             (
                 "const Symbol = { iterator: \"constructor\" }; w[Symbol.iterator];",
                 Opaque,

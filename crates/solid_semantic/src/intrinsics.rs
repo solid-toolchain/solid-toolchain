@@ -369,6 +369,10 @@ const KEY_WRITERS: &str =
 /// The key writers every object inherits: their receiver is written.
 const DEFINERS: &str = "__defineGetter__ __defineSetter__";
 /// The readers that hand out a prototype, or the accessor that does (`__proto__`'s getter).
+/// The well-known symbols: non-writable, non-configurable statics of `Symbol`.
+const WELL_KNOWN_SYMBOLS: &str = "asyncDispose asyncIterator dispose hasInstance \
+    isConcatSpreadable iterator match matchAll replace search species split toPrimitive \
+    toStringTag unscopables";
 const PROTO_READERS: &str = "__lookupGetter__ __lookupSetter__ getPrototypeOf";
 /// The keys a string spells to reach a prototype or the statics by reflection
 /// (`Reflect.get(Array, "prototype")`, `Reflect.get(g, "Reflect")`, #290).
@@ -1109,7 +1113,12 @@ impl<'a> Scan<'_, 'a> {
         // A symbol names no string key: `Symbol.iterator` (the well-known ones are not
         // writable), `Symbol("x")`, `Symbol.for("x")`, where `Symbol` is the built-in.
         let symbol = match key.get_inner_expression() {
-            Expression::StaticMemberExpression(member) => self.is_global(&member.object, "Symbol"),
+            // A well-known one only: `Symbol.for` is a function, whose `toString` the module
+            // may write (`Symbol.for.toString = () => "constructor"`).
+            Expression::StaticMemberExpression(member) => {
+                listed(WELL_KNOWN_SYMBOLS, &member.property.name)
+                    && self.is_global(&member.object, "Symbol")
+            }
             Expression::CallExpression(call) => {
                 self.is_global(&call.callee, "Symbol")
                     || call
@@ -2155,6 +2164,18 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             // An enumerator (#328): its result holds the receiver's own values
             // (`Object.values(document)[0]` is `location`), any of them: but a literal's,
             // whose values the module writes.
+            // An accessor looked up by name (`el.__lookupSetter__(k).call(el, s)`): a getter
+            // reads its name, as `Reflect.get`; a setter writes it: opaque unless it names nothing.
+            Some(name @ ("__lookupGetter__" | "__lookupSetter__")) => {
+                let key = call.arguments.first().and_then(Argument::as_expression);
+                match (receiver, key.map(|key| self.computed_key(key))) {
+                    (Some(receiver), Some(Some(Some(key)))) if name == "__lookupGetter__" => {
+                        self.named(call.span, receiver, &key);
+                    }
+                    (_, Some(Some(None))) => {}
+                    _ => self.opaque(),
+                }
+            }
             Some("values" | "entries" | "getOwnPropertyDescriptors") if object => {
                 if !call
                     .arguments
