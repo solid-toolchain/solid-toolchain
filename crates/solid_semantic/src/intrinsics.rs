@@ -34,7 +34,12 @@
 //!    `Reflect.deleteProperty`, `Reflect.setPrototypeOf`, `__defineGetter__`/`__defineSetter__`,
 //!    each on anything but a fresh literal (an object or array literal, or a `const` initialized
 //!    with one; an array's then touches [`Builtin::ArrayProto`] alone: its own key may shadow a
-//!    method); one of those writers held other than as a direct callee (`const d =
+//!    method), but `Object.assign` whose every source is an object literal written in place
+//!    with plain properties of spelled keys (A1, [`Scan::assign_writes`]: `Object.assign(Root,
+//!    { Trigger })` is `Root.Trigger = Trigger`, route 3's; not a spread, a method, a getter or
+//!    a setter, a key the module cannot tell, `__proto__` or `prototype`, nor where the module
+//!    touches [`Builtin::ObjectStatics`], which may make `Object.assign` another function);
+//!    one of those writers held other than as a direct callee (`const d =
 //!    Object.defineProperty`, `Object.assign.call(…)`, `.bind`, an argument,
 //!    `x.__defineGetter__` held, a destructuring key `{ __defineGetter__ }`); `Object` or
 //!    `Reflect` read other than as `Object.name` (an alias, `const { assign } = Object`, may do
@@ -907,6 +912,7 @@ impl Intrinsics {
             key_uses: 0,
             patch_uses: 0,
             math_written: false,
+            assigned: false,
             quiet: FxHashMap::default(),
             tested_sets: vec![Vec::new()],
             quiet_uses: 0,
@@ -973,6 +979,12 @@ impl Intrinsics {
             }
         }
         scan.visit_program(program);
+        // A1: `Object.assign` taken for named writes is the built-in only where the module
+        // leaves `Object`'s statics alone (`Object = …`, `x.assign = …`): otherwise it is any
+        // key writer, route 5's.
+        if scan.assigned && scan.found.touched & Builtin::ObjectStatics.bit() != 0 {
+            scan.all();
+        }
         let mut key_uses = scan.key_uses;
         if !harmless_bindings(
             std::mem::take(&mut scan.keyed),
@@ -1556,6 +1568,9 @@ struct Scan<'s, 'a> {
     /// `Object.assign(Math, …)`, `const { round } = Math`), or a key the module does not spell
     /// is written ([`Scan::all`]).
     math_written: bool,
+    /// An `Object.assign` taken for its literal sources' named writes ([`Scan::assign_writes`]):
+    /// it relies on `Object.assign` being the built-in, checked once the walk is done.
+    assigned: bool,
     /// R3: the expressions whose value is only converted, compared, tested or dropped, by
     /// span (their inner expression's), each with what that relies on ([`QUIET_CONVERTED`]:
     /// a conversion's call, [`QUIET_TESTED`]: an array method's callback test): a computed
@@ -2421,6 +2436,92 @@ impl<'a> Scan<'_, 'a> {
             },
             _ => false,
         }
+    }
+
+    /// A target [`Scan::fresh`] leaves alone where a named write may not: an object or array
+    /// literal in place, or a `const` initialized with one.
+    fn fresh_literal(&self, target: &Expression<'a>) -> bool {
+        match target.get_inner_expression() {
+            Expression::ObjectExpression(_) | Expression::ArrayExpression(_) => true,
+            Expression::Identifier(identifier) => self.symbol(identifier).is_some_and(|symbol| {
+                matches!(
+                    self.declarators.get(&symbol),
+                    Some(&(VariableDeclarationKind::Const, Some(init)))
+                        if matches!(
+                            init.get_inner_expression(),
+                            Expression::ObjectExpression(_) | Expression::ArrayExpression(_)
+                        )
+                )
+            }),
+            _ => false,
+        }
+    }
+
+    /// A1: `Object.assign(t, L1, …, Ln)` whose every source is an object literal written in
+    /// place, each property a plain one (no spread, method, getter or setter) whose key the
+    /// module spells ([`Scan::key_name`]) and is neither `__proto__` (an own `__proto__` key
+    /// is set through `Object.prototype`'s setter: `t`'s prototype) nor `prototype` (it may
+    /// repoint a function's, which [`Scan::own_prototype`] would then follow): the writes
+    /// `t.k = v`, in order, each judged as route 3 judges a member written by its name, on
+    /// any receiver ([`Scan::write`], [`Scan::named`]; a window-reflecting handler's value, a
+    /// navigation's). Whether it applies: otherwise the call is route 5's. Relies on
+    /// `Object.assign` being the built-in ([`Scan::assigned`]).
+    fn assign_writes(&mut self, call: &CallExpression<'a>, target: &Expression<'a>) -> bool {
+        if call.arguments.len() < 2 {
+            return false;
+        }
+        let mut writes = Vec::new();
+        for source in call.arguments.iter().skip(1) {
+            let Some(Expression::ObjectExpression(object)) =
+                source.as_expression().map(Expression::get_inner_expression)
+            else {
+                return false;
+            };
+            for property in &object.properties {
+                solid_kernel::work::tick();
+                let ObjectPropertyKind::ObjectProperty(property) = property else {
+                    return false;
+                };
+                let Some(name) = self.key_name(&property.key) else {
+                    return false;
+                };
+                if name == "__proto__" || name == "prototype" {
+                    return false;
+                }
+                writes.push((property.key.span(), name, &property.value));
+            }
+        }
+        self.assigned = true;
+        if self.is_prototype(target) {
+            self.all();
+        }
+        if self.names(target, "Promise") {
+            self.touch(Builtin::Timer);
+        }
+        if self.names(target, "Symbol") {
+            self.touch(Builtin::Symbol);
+        }
+        self.math_written |= self.names(target, "Math");
+        for (span, name, value) in writes {
+            // A name with a lone surrogate names no built-in.
+            let Some(name) = name.as_str() else {
+                continue;
+            };
+            self.write_named(name);
+            self.named(span, target, name);
+            if listed(WINDOW_HANDLERS, name) {
+                self.handler_value(value);
+            }
+            let spelled = match value.get_inner_expression() {
+                Expression::StringLiteral(_) => true,
+                Expression::TemplateLiteral(template) => template.single_quasi().is_some(),
+                _ => false,
+            };
+            if listed(NAVIGATES, name) && !spelled {
+                self.opaque();
+            }
+        }
+        true
     }
 
     /// An object or array literal written in place with no spread: its own values are the
@@ -3422,7 +3523,15 @@ impl<'a> Scan<'_, 'a> {
                 }
             }
             Some(name) if statics && listed(KEY_WRITERS, name) => {
-                if !self.fresh(call.arguments.first().and_then(Argument::as_expression)) {
+                let target = call.arguments.first().and_then(Argument::as_expression);
+                if name == "assign"
+                    && object
+                    && let Some(target) = target
+                    && !self.fresh_literal(target)
+                    && self.assign_writes(call, target)
+                {
+                    // A1: each literal source's key written by name.
+                } else if !self.fresh(target) {
                     self.all();
                 } else if name == "set" || name == "defineProperty" {
                     // A fresh literal given a key: a patch, as `o[k] = f` is (#333).
