@@ -17,7 +17,10 @@
 //!
 //! A rule reports only what it can decide from the compiler's facts: scopes and references as
 //! the compiler resolved them, which tags are built-ins the compiler imports, which JSX
-//! expressions carry a static marker, which elements the DOM renderer lays out. Where a rule
+//! expressions carry a static marker, which elements the DOM renderer lays out. The built-ins
+//! and the static marker are the analysis options' own; where the host does not attest them to
+//! be the build's (`RenderConfig::static_marker`, `RenderConfig::built_ins`), a module whose
+//! meaning they may change is not checked (`attested`). Where a rule
 //! cannot be sure, it stays silent; a fix is offered only where the edit is known to compile
 //! and to remove the diagnostic.
 
@@ -31,6 +34,8 @@ use solid_semantic::{AnalysisOptions, Facts};
 use solid_syntax::Module;
 use types::{ImportedToken, Pending, Question};
 
+mod attested;
+pub use attested::Unattested;
 mod built_ins;
 mod cx;
 pub mod depth;
@@ -76,6 +81,14 @@ pub trait Check: Sync {
     /// those, issues #259 to #267), only that a listed rule exists and does not flag.
     fn needs(&self) -> Needs {
         Needs::JSX
+    }
+    /// Whether nothing this check reads depends on which comment is the static marker (it reads
+    /// the syntax alone): it still runs where the host does not attest the build's
+    /// `staticMarker` and a comment sits where one is read (`attested`, W4). `false` unless
+    /// shown: every fact over JSX (the JSX facts, the plans, the `<Show>` facts, prop
+    /// constancy, placements) may read the marker.
+    fn marker_blind(&self) -> bool {
+        false
     }
     /// Checks the whole module, in a walk of its own.
     fn run(&self, cx: &mut CheckCx<'_, '_>) {
@@ -665,6 +678,8 @@ pub struct Checked {
     pub pending: Vec<Pending>,
     /// The questions' tokens that name an import, sorted, without repeats.
     pub imported: Vec<ImportedToken>,
+    /// What an unattested static marker or built-in left unchecked (`attested`, W4).
+    pub unattested: Unattested,
 }
 
 /// [`run`], keeping the cases the rules left to the type layer: a host with a type oracle
@@ -696,6 +711,26 @@ pub fn run_typed(
     if rules.is_empty() {
         return out;
     }
+    // A static marker or a built-in the host does not attest to be the analysis's, where the
+    // module's meaning may rest on it (`attested`, W4): nothing is checked, or, for the marker,
+    // only what reads the syntax alone.
+    out.unattested = attested::unattested(module, facts, options);
+    let blind: Vec<RuleSetting>;
+    let rules = match out.unattested {
+        Unattested::No => rules,
+        Unattested::BuiltIns => return out,
+        Unattested::Marker => {
+            blind = rules
+                .iter()
+                .filter(|setting| setting.check.marker_blind())
+                .copied()
+                .collect();
+            if blind.is_empty() {
+                return out;
+            }
+            &blind[..]
+        }
+    };
     for setting in rules {
         let needs = setting.check.needs();
         debug_assert!(

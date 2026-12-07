@@ -169,6 +169,11 @@ impl Check for SelfClosingComp {
         "An element with no children written with a closing tag (or, by the options, one that should not self-close written self-closing)"
     }
 
+    /// The element's syntax alone: its tag, its children's text and comments.
+    fn marker_blind(&self) -> bool {
+        true
+    }
+
     fn visits(&self) -> Visits {
         Visits {
             jsx_whole_elements: true,

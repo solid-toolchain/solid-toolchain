@@ -39,7 +39,7 @@ use crate::scan::{ImportKind, ImportRecord};
 use crate::store::{Checks, FileChecks, Parsed};
 
 /// The encoding's version: bumped whenever [`encode`] changes (or [`Digest`]).
-pub const FORMAT: u32 = 15;
+pub const FORMAT: u32 = 16;
 
 /// The toolchain's build: a hash of the sources of the crates a file's results depend on and of
 /// `Cargo.lock`, computed by `build.rs`. Two builds from the same sources share entries (the
@@ -447,6 +447,11 @@ pub(crate) fn encode(path: &str, digest: Digest, parsed: &Parsed) -> Vec<u8> {
         Some(checks) => {
             out.u8(1);
             out.u8(u8::from(checks.analyzed));
+            out.u8(match checks.unattested {
+                solid_check::Unattested::No => 0,
+                solid_check::Unattested::Marker => 1,
+                solid_check::Unattested::BuiltIns => 2,
+            });
             out.diagnostics(&checks.local_definite);
             out.pending(&checks.pending);
             out.pending(&checks.import_pending);
@@ -601,6 +606,12 @@ pub(crate) fn decode(
                 1 => true,
                 _ => return None,
             };
+            let unattested = match input.u8()? {
+                0 => solid_check::Unattested::No,
+                1 => solid_check::Unattested::Marker,
+                2 => solid_check::Unattested::BuiltIns,
+                _ => return None,
+            };
             let local_definite = input.diagnostics()?;
             let pending = input.pending()?;
             let import_pending = input.pending()?;
@@ -699,6 +710,7 @@ pub(crate) fn decode(
             Some(FileChecks {
                 generation,
                 analyzed,
+                unattested,
                 analysis: OnceLock::new(),
                 local: crate::store::resolved(&local_definite, &pending, None, generated.is_some()),
                 local_definite,

@@ -59,6 +59,8 @@ pub struct JsxFacts {
     /// Whether a template of the module's native elements may be one the HTML parser rebuilds
     /// (`solid_html::validate::Nesting`, over the JSX tree).
     may_restructure: bool,
+    /// Whether a comment sits where a static marker is read ([`JsxFacts::may_be_marked`]).
+    may_be_marked: bool,
 }
 
 /// The nodes whose subtrees hold JSX, each with the last node of its subtree that holds JSX;
@@ -114,6 +116,16 @@ impl JsxFacts {
         self.may_restructure
     }
 
+    /// Whether a comment, whatever its text, sits where the analysis reads a static marker
+    /// (`Module::comment_before`, `Module::opens_with_comment`): right before a JSX expression
+    /// container's expression, right before a JSX element or fragment (a lowered `<Show>`'s
+    /// ternary, and its callback's body), or opening a spread (`{/*@static*/ ...value}`). Under
+    /// some `staticMarker` that comment is the marker; where it is `false`, the module means
+    /// the same under every marker. A superset of the analysis's own marker tests (W4).
+    pub fn may_be_marked(&self) -> bool {
+        self.may_be_marked
+    }
+
     pub fn len(&self) -> usize {
         self.answered
     }
@@ -143,6 +155,7 @@ pub(crate) fn analyze(
         jsx_depth: 0,
         nesting: solid_html::validate::Nesting::default(),
         xmlns: module.source().contains("xmlns"),
+        commented: !module.comments().is_empty(),
         facts: JsxFacts::default(),
         unadjusted: FxHashMap::default(),
     };
@@ -255,6 +268,8 @@ struct Collector<'m, 'a> {
     nesting: solid_html::validate::Nesting,
     /// Whether the source spells `xmlns` anywhere: otherwise no element has the attribute.
     xmlns: bool,
+    /// Whether the module has a comment ([`JsxFacts::may_be_marked`] asks only then).
+    commented: bool,
     facts: JsxFacts,
     /// Answers before the namespace rule, for the nodes it changed.
     unadjusted: FxHashMap<NodeId, Bits>,
@@ -263,6 +278,28 @@ struct Collector<'m, 'a> {
 impl<'a> Visit<'a> for Collector<'_, 'a> {
     fn enter_node(&mut self, kind: AstKind<'a>) {
         solid_kernel::work::tick();
+        if !self.facts.may_be_marked && self.commented {
+            self.facts.may_be_marked = match kind {
+                AstKind::JSXExpressionContainer(container) => container
+                    .expression
+                    .as_expression()
+                    .is_some_and(|expression| self.module.comment_before(expression.span().start)),
+                AstKind::JSXElement(element) => self.module.comment_before(element.span.start),
+                AstKind::JSXFragment(fragment) => self.module.comment_before(fragment.span.start),
+                // `{/*m*/ ...value}`, and `{.../*m*/ value}` (the argument's leading comment).
+                AstKind::JSXSpreadAttribute(spread) => {
+                    self.module
+                        .opens_with_comment(spread.span.start + 1, spread.argument.span().start)
+                        || self.module.comment_before(spread.argument.span().start)
+                }
+                AstKind::JSXSpreadChild(spread) => {
+                    self.module
+                        .opens_with_comment(spread.span.start + 1, spread.expression.span().start)
+                        || self.module.comment_before(spread.expression.span().start)
+                }
+                _ => false,
+            };
+        }
         match kind {
             AstKind::JSXElement(element) => {
                 self.jsx_depth += 1;

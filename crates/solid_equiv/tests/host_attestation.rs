@@ -20,7 +20,10 @@
 //!   `className` as the attribute `classname`, a removed 1.x form a compile error, and
 //!   `<mesh onclick={f}>`'s function written as an attribute;
 //! - a test runner's compile (Vite's `mode: "test"`, Vitest's): the client claims server markup
-//!   exactly as the runner's `hydratable` says where it is known.
+//!   exactly as the runner's `hydratable` says where it is known;
+//! - `staticMarker` and `builtIns` (W4): the compiler's defaults, which the plugin passes
+//!   through untouched: `/*@static*/` writes a value once, `/*@once*/` does not, and an unbound
+//!   `<Show>` is Solid's.
 //!
 //! And where the reader proves nothing, the plugin compiles otherwise than a reading of the
 //! options it does read would say ([`REFUSED`]; and a config other than the root's
@@ -78,6 +81,13 @@ struct Seen {
     lib_extracted: bool,
     /// The client claims server markup in a test runner's compile (`mode: "test"`).
     test_hydrates: bool,
+    /// `title={/*@static*/ props.t}` is written once, outside any effect (`@static` is the
+    /// marker).
+    marked_once: bool,
+    /// `data-once={/*@once*/ props.t}` is bound in an effect (`@once` is no marker).
+    once_in_effect: bool,
+    /// An unbound `<Show>` is Solid's (imported or lowered), not a reference to a free `Show`.
+    show_built_in: bool,
 }
 
 impl Seen {
@@ -106,6 +116,9 @@ impl Seen {
             src_extracted: flag("src_extracted"),
             lib_extracted: flag("lib_extracted"),
             test_hydrates: flag("test_hydrates"),
+            marked_once: flag("marked_once"),
+            once_in_effect: flag("once_in_effect"),
+            show_built_in: flag("show_built_in"),
         }
     }
 }
@@ -146,6 +159,9 @@ const REFUSED: [(&str, bool, bool); 2] = [
 
 const PAGE: &str = "export default function Page(props) { return <div draggable class={props.c}>Hello {props.name}<p className=\"r\" /></div>; }\n";
 
+/// A static marker, a comment that is not one, and an unbound built-in tag (W4).
+const MARKER: &str = "export default function M(props) { return <div title={/*@static*/ props.t} data-once={/*@once*/ props.t}><Show when={props.w}>y</Show></div>; }\n";
+
 /// A project at `dir` with the packages linked and the page written.
 fn project(dir: &Path) {
     let _ = std::fs::remove_dir_all(dir);
@@ -165,6 +181,7 @@ fn project(dir: &Path) {
             .unwrap();
     }
     std::fs::write(dir.join("src/Page.jsx"), PAGE).unwrap();
+    std::fs::write(dir.join("src/Marker.jsx"), MARKER).unwrap();
     // Start mode's app root.
     std::fs::write(
         dir.join("src/App.jsx"),
@@ -325,6 +342,7 @@ for (const configFile of {configs}) {{
         capture.push(true);
       }}
     }}
+    const marker = (await server.environments.client.transformRequest("/src/Marker.jsx")).code;
     const src = (await server.environments.client.transformRequest("/src/fns.js")).code;
     const lib = (await server.environments.client.transformRequest("/lib/fns.js")).code;
     // A test runner's compile of the same config (Vitest's `mode`).
@@ -353,6 +371,9 @@ for (const configFile of {configs}) {{
       src_extracted: src.includes("createServerReference"),
       lib_extracted: lib.includes("createServerReference"),
       test_hydrates,
+      marked_once: /setAttribute\(\s*_el\$\w*,\s*"title",\s*\/\*@static\*\/\s*props\.t\s*\)/.test(marker),
+      once_in_effect: /"data-once", _v\$/.test(marker),
+      show_built_in: !/createComponent\(\s*Show\b/.test(marker),
     }});
   }} finally {{
     await server.close();
@@ -418,6 +439,25 @@ console.log(JSON.stringify(out));
                 assert!(!seen.client_effect, "{plugin}: {seen:?}");
             }
         }
+        // `staticMarker` and `builtIns`: the reader says the compiler's defaults, which the
+        // plugin compiled with: `@static` marks a value written once, `@once` does not, and an
+        // unbound `<Show>` is Solid's.
+        assert_eq!(
+            render.static_marker,
+            Known::Known("@static".to_owned()),
+            "{plugin}"
+        );
+        assert_eq!(
+            render.built_ins,
+            Known::Known(solid_project::Checks::default().built_ins),
+            "{plugin}"
+        );
+        assert!(seen.marked_once, "{plugin}: {seen:?}");
+        assert_eq!(
+            seen.once_in_effect, seen.client_effect,
+            "{plugin}: {seen:?}"
+        );
+        assert!(seen.show_built_in, "{plugin}: {seen:?}");
         assert_eq!(
             read.server_functions, seen.src_extracted,
             "{plugin}: {seen:?}"

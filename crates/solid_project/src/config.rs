@@ -38,8 +38,13 @@
 //! The command line's `--render` and `--server-directive` (the language server's `render` and
 //! `serverDirective` settings) win over the file, field by field. Under both, the root's Vite
 //! config, where it proves what Solid's plugin compiles ([`Config::with_vite`],
-//! `crate::builds::compile`: only literals, only the project's one Vite config); then the
-//! defaults (`effectWrapper` on).
+//! `crate::builds::compile`: only literals, only the project's one Vite config). No default of
+//! the compiler's is laid under them (research 2.10): `render.effectWrapper`, `staticMarker`
+//! and `builtIns` left out, and no Vite config read, are unknown. The rules whose premise is the
+//! effect wrapper (`solid/prefer-structured-class`) are silent then, and a module whose meaning
+//! a static marker (a comment in its JSX) or a built-in (an unbound component tag) may change
+//! is not checked (`solid_check::run_typed`). A Vite config read whole attests the compiler's
+//! defaults for the three (Solid's plugin passes none of them).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -176,8 +181,9 @@ pub struct Config {
 /// }
 /// ```
 ///
-/// `effectWrapper` is the one field with a default when left out: `true`, the compiler's (a
-/// build that passes `effectWrapper: false` writes every value once, and says so here).
+/// `effectWrapper` left out is unknown like every other field, not the compiler's default
+/// `true`: a build that passes `effectWrapper: false` writes every value once, and a project
+/// host that cannot read the build cannot tell (a Vite config read whole attests the default).
 ///
 /// `generate` is `"dom"`, `"ssr"`, `"universal"` or `{ "dynamic": ["div", ...] }` (the native
 /// tags the DOM renderer lays out; every other is the universal renderer's).
@@ -744,6 +750,24 @@ impl Config {
                 )
             }
         };
+        // What the configuration states of the compiler's `staticMarker` and `builtIns`
+        // attests them wherever its `render` holds (inside a Vite app or out of it); else only
+        // the Vite config's reading does, inside its app.
+        let stated = |mut render: RenderConfig| {
+            if let Some(marker) = &self.static_marker {
+                render.static_marker = Known::Known(marker.clone());
+            }
+            if let Some(built_ins) = &self.built_ins {
+                render.built_ins = Known::Known(built_ins.clone());
+            }
+            render
+        };
+        let (render, runner_render, server_functions, outside) = (
+            stated(render),
+            runner_render.map(stated),
+            server_functions.map(|(directory, render)| (directory, stated(render))),
+            outside.map(|(directory, render)| (directory, stated(render))),
+        );
         Checks {
             built_ins: self.built_ins.clone().unwrap_or(defaults.built_ins),
             static_marker: self.static_marker.clone().unwrap_or(defaults.static_marker),
@@ -970,23 +994,23 @@ mod tests {
             Known::Unknown
         );
         // A module outside the app (B2: another workspace folder, `/app2` beside `/app`):
-        // the file and the defaults, nothing of the app's config, test module or not.
+        // the file alone, nothing of the app's config, test module or not, and no default.
         for path in ["/app2/src/a.ts", "/app2/src/a.test.ts", "/other.ts"] {
             let outside = checks.render_of(path);
             assert_eq!(outside.hydratable, Known::Known(false), "{path}");
             assert_eq!(outside.generate, Known::Unknown, "{path}");
             assert_eq!(outside.server_render, Known::Unknown, "{path}");
-            assert_eq!(outside.effect_wrapper, Known::Known(true), "{path}");
+            assert_eq!(outside.effect_wrapper, Known::Unknown, "{path}");
             assert_eq!(outside.server_directive, Known::Unknown, "{path}");
         }
         assert_eq!(
             checks.render_of("/app/lib/a.ts").generate,
             Known::Known(OutputMode::Web)
         );
-        // With no Vite config read, the default stands.
+        // With no Vite config read, no default stands in (research 2.10).
         assert_eq!(
             parse("{}").unwrap().checks().render.effect_wrapper,
-            Known::Known(true)
+            Known::Unknown
         );
         assert_eq!(checks.render.server_directive, Known::Unknown);
         // The server-function pass's modules, and no other.
@@ -1072,8 +1096,23 @@ mod tests {
         let defaults = render("{}").unwrap();
         assert_eq!(defaults.generate, Known::Unknown);
         assert_eq!(defaults.server_render, Known::Unknown);
-        // The effect wrapper is the compiler's default (on) until the project says otherwise.
-        assert_eq!(defaults.effect_wrapper, Known::Known(true));
+        // The effect wrapper, the static marker and the built-ins are unknown until the
+        // project says (the compiler's defaults are not the build's: research 2.10).
+        assert_eq!(defaults.effect_wrapper, Known::Unknown);
+        assert_eq!(defaults.static_marker, Known::Unknown);
+        assert_eq!(defaults.built_ins, Known::Unknown);
+        let stated = parse(r#"{ "staticMarker": "@once", "builtIns": ["For"] }"#)
+            .unwrap()
+            .checks();
+        assert_eq!(stated.static_marker, "@once");
+        assert_eq!(
+            stated.render.static_marker,
+            Known::Known("@once".to_owned())
+        );
+        assert_eq!(
+            stated.render.built_ins,
+            Known::Known(vec!["For".to_owned()])
+        );
         let off = render(r#"{ "render": { "effectWrapper": false } }"#).unwrap();
         assert_eq!(off.effect_wrapper, Known::Known(false));
         assert!(render(r#"{ "render": { "effectWrapper": "effect" } }"#).is_err());

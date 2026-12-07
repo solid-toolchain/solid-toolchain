@@ -16,8 +16,10 @@
 //! - **In an effect** (the render facts' write path): the write is bound in the root's effect,
 //!   `WritePath::Dom { effect: true }` or, without the host's other output options,
 //!   `WritePath::Unknown { effect: Some(true) }`: the host knows its effect wrapper is on (a
-//!   compile's `effectWrapper`, a project's `render.effectWrapper`), and no static marker
-//!   precedes the value. Under `effectWrapper: false` the value is written once: silent. So is
+//!   compile's `effectWrapper`, a project's `render.effectWrapper`, a Vite config read whole;
+//!   never the compiler's default standing in for a build the host cannot read, W4), and no
+//!   static marker precedes the value (where the host does not attest the marker, a module
+//!   with a comment in its JSX is not checked: `crate::attested`). Under `effectWrapper: false` the value is written once: silent. So is
 //!   a compile for the server (`generate: "ssr"`): nothing runs again there.
 //! - **The element is created** (research F1, #264): the rule declares
 //!   `Needs::executes(Build::Client)` and reports through `CheckCx::report_ran_at` at the

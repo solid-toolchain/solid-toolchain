@@ -41,6 +41,7 @@ pub use resolve::{
 };
 pub use rules::{ImportUse, ProjectRule, ProjectRuleSetting, TypeScope};
 pub use scan::{ImportKind, ImportRecord, same_edges, scan_imports, scan_program};
+pub use solid_check::Unattested;
 pub use solid_summary::{self, Binding, Export, ExportKind, Imported, Summary};
 pub use store::{Checks, Observer};
 pub use types::{TypeBatch, TypeOracle, TypeReply, TypeRequest, Verify};

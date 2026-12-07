@@ -415,9 +415,10 @@ impl<'a, 'o> Session<'a, 'o> {
     ) -> (
         Vec<solid_check::types::Pending>,
         Vec<solid_check::types::ImportedToken>,
+        solid_check::Unattested,
     ) {
         if rules.is_empty() {
-            return (Vec::new(), Vec::new());
+            return (Vec::new(), Vec::new(), solid_check::Unattested::No);
         }
         self.facts(solid_check::NEEDS);
         let Self {
@@ -441,7 +442,7 @@ impl<'a, 'o> Session<'a, 'o> {
         for diagnostic in checked.diagnostics {
             diagnostics.push(diagnostic);
         }
-        (checked.pending, checked.imported)
+        (checked.pending, checked.imported, checked.unattested)
     }
 
     /// The tree, to change: ends the current generation's analysis.

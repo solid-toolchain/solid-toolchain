@@ -148,6 +148,28 @@ impl<'a> Module<'a> {
         first.is_some_and(|span| comment_text(self.source, span) == marker)
     }
 
+    /// Whether a run of comments ends right before `position` (only whitespace and `(` between),
+    /// whatever its text: where [`Module::is_marked`] reads a marker, one that some
+    /// `staticMarker` makes the marker.
+    pub fn comment_before(&self, position: u32) -> bool {
+        let comments = self.comments();
+        let index = comments.partition_point(|comment| comment.span.end <= position);
+        index > 0 && self.gap_is_trivia(comments[index - 1].span.end, position)
+    }
+
+    /// Whether the first thing after `start`, whitespace aside, is a comment that ends before
+    /// `end`, whatever its text ([`Module::opens_with_marker`] under some `staticMarker`).
+    pub fn opens_with_comment(&self, start: u32, end: u32) -> bool {
+        let comments = self.comments();
+        let index = comments.partition_point(|comment| comment.span.start < start);
+        comments.get(index).is_some_and(|comment| {
+            comment.span.end <= end
+                && self.source[start as usize..comment.span.start as usize]
+                    .chars()
+                    .all(is_js_whitespace)
+        })
+    }
+
     /// Whether the first thing after `start`, whitespace aside, is a comment that ends before
     /// `end` and reads `marker` (a static marker opening `{/*@static*/ ...value}`).
     pub fn opens_with_marker(&self, start: u32, end: u32, marker: &str) -> bool {

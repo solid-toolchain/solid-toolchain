@@ -553,7 +553,18 @@ fn incremental_changes_count_utf16() {
 #[cfg(feature = "tsrx")]
 #[test]
 fn tsrx_documents_are_checked_like_any_file() {
-    let project = Project::new("tsrx", &[("src/state.ts", STATE)]);
+    // The lowering writes `@switch` as unbound `<Switch>`/`<Match>`, Solid's only under the
+    // build's `builtIns`, which a project host must be told (W4).
+    let project = Project::new(
+        "tsrx",
+        &[
+            ("src/state.ts", STATE),
+            (
+                "solid-check.json",
+                "{ \"builtIns\": [\"For\", \"Show\", \"Switch\", \"Match\", \"Loading\", \"Reveal\", \"Portal\", \"Repeat\", \"Dynamic\", \"Errored\"] }",
+            ),
+        ],
+    );
     let mut client = Client::start(
         &project.root,
         json!({}),

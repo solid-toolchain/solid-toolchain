@@ -154,6 +154,9 @@ pub struct Server {
     /// hold. Kept here, not with the type pass, which a `types` toggle recreates.
     noticed_coverage: bool,
     noticed_unseen: bool,
+    /// The files logged as left unchecked for a `staticMarker` or `builtIns` the project does
+    /// not attest (W4), each once per session.
+    logged_unchecked: HashSet<String>,
     client: Client,
     docs: HashMap<String, Doc>,
     /// Open documents edited since the last flush.
@@ -235,6 +238,7 @@ impl Server {
             docs: HashMap::new(),
             noticed_coverage: false,
             noticed_unseen: false,
+            logged_unchecked: HashSet::new(),
             pending: BTreeSet::new(),
             probe: BTreeSet::new(),
             prune: false,
@@ -1414,6 +1418,17 @@ impl Server {
         } else {
             Vec::new()
         };
+        // A quiet file is not a clean one where the rules left it unchecked (W4): said in the
+        // log, once per file.
+        if in_scope
+            && let Some(file) = self.project.graph().file(path)
+            && self.project.unattested(file) != solid_project::Unattested::No
+            && self.logged_unchecked.insert(path.to_owned())
+        {
+            eprintln!(
+                "solid-lsp: {path} not checked: a comment where Solid reads a static marker, or an unbound component tag, means what the build's `staticMarker` or `builtIns` says, which nothing attests (state them in solid-check.json)"
+            );
+        }
         let changed = match self.published.get(path) {
             Some(previous) => *previous != diagnostics,
             // An open document gets its first (possibly empty) set.

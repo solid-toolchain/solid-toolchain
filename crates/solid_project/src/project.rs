@@ -1098,6 +1098,14 @@ impl<R: Resolver> Project<R> {
         query::exports(&self.graph, self, file)
     }
 
+    /// What the single-file rules left unchecked in the file for a static marker or built-ins
+    /// the project does not attest (`solid_check::Unattested`, W4): `No` without checks.
+    pub fn unattested(&self, file: FileId) -> solid_check::Unattested {
+        self.state(file)
+            .and_then(|state| state.checks.as_ref())
+            .map_or(solid_check::Unattested::No, |checks| checks.unattested)
+    }
+
     /// D4's analysis of the file's current text, under the project's checks; `None` without
     /// checks, for a file another frontend supplies, or when the compiler refuses the module
     /// ([`Project::diagnostics`] then holds the error).

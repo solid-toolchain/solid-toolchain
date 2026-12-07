@@ -316,6 +316,15 @@ pub struct RenderConfig {
     /// Whether the compiler binds reactive values in an effect (`effectWrapper`, on by
     /// default): with it off, every value is written once and nothing is run again.
     pub effect_wrapper: Known<bool>,
+    /// The static marker the compiler reads (`staticMarker`): known only where the host attests
+    /// it (a compile's own option; a project's `staticMarker`; a Vite config read whole, which
+    /// passes none, so the compiler's default). The analysis reads its own
+    /// (`AnalysisOptions::static_marker`); where this does not say that one is the build's,
+    /// a module a marker may change is not checked (`solid_check`'s `run_typed`).
+    pub static_marker: Known<String>,
+    /// The components the compiler imports for an unbound tag (`builtIns`), attested as
+    /// [`RenderConfig::static_marker`] is (the analysis's own: `AnalysisOptions::built_ins`).
+    pub built_ins: Known<Vec<String>>,
     /// The build that runs this module ([`Build`]), which picks the entry of Solid's packages
     /// it runs, or why the host does not know it ([`Unbuilt`]). A compile knows its own
     /// (`generate`: the DOM's is the client build's, `ssr` the server build's;
@@ -522,6 +531,8 @@ impl RenderConfig {
         dev: Known::Unknown,
         vite_env: Known::Unknown,
         effect_wrapper: Known::Unknown,
+        static_marker: Known::Unknown,
+        built_ins: Known::Unknown,
         build: Err(Unbuilt::Unstated),
     };
 
@@ -559,6 +570,8 @@ impl RenderConfig {
             dev: self.dev.or(under.dev),
             vite_env: self.vite_env.or(under.vite_env),
             effect_wrapper: self.effect_wrapper.or(under.effect_wrapper),
+            static_marker: self.static_marker.or(under.static_marker),
+            built_ins: self.built_ins.or(under.built_ins),
             // A known build first; else the first reason that says more than "unstated".
             build: match (self.build, under.build) {
                 (Err(Unbuilt::Unstated), under) => under,

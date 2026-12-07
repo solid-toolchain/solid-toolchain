@@ -39,10 +39,12 @@ fn run_under(
     let allocator = Allocator::default();
     let module = solid_syntax::parse_source(&allocator, source, source_type)
         .unwrap_or_else(|error| panic!("{}: {source}", error.message));
+    let render = support::attesting(Default::default(), &AnalysisOptions::default());
     let options = AnalysisOptions {
         host: solid_semantic::host::Host {
             programs,
             ask_programs,
+            render: &render,
             ..Default::default()
         },
         ..AnalysisOptions::default()
@@ -454,6 +456,10 @@ fn unchecked(source: String, source_type: SourceType) -> Analyzed {
         AnalysisOptions {
             host: solid_semantic::host::Host {
                 programs: TypeScope::Unchecked,
+                render: Box::leak(Box::new(support::attesting(
+                    Default::default(),
+                    &AnalysisOptions::default(),
+                ))),
                 ..Default::default()
             },
             ..AnalysisOptions::default()

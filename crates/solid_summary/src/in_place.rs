@@ -532,9 +532,10 @@ fn node_of<'p, 'a>(expression: &'p Expression<'a>) -> Option<FunctionNode<'p, 'a
     }
 }
 
-/// Tags as a summary binds them: the module's top-level functions, the built-ins in scope
-/// under the default options (the module's imports read only when a tag spells a built-in's
-/// name), and no import.
+/// Tags as a summary binds them: the module's top-level functions, the built-ins imported from
+/// Solid under their names (the module's imports read only when a tag spells a built-in's
+/// name; an unbound tag is never one: the build's `builtIns` are not known here), and no
+/// import.
 struct SummaryTags<'s, 'a> {
     program: &'s Program<'a>,
     scoping: &'s Scoping,
@@ -553,7 +554,10 @@ impl Tags for SummaryTags<'_, '_> {
                 .imports
                 .get_or_init(|| solid_semantic::Imports::find(self.program))
                 .is_solid(symbol, name),
-            None => solid_compile::DEFAULT_BUILT_INS.contains(&name),
+            // An unbound tag is a built-in only under the build's `builtIns`, which a summary
+            // (a function of the module's text and path alone) does not know: the compiler's
+            // default list would be a premise no host attested (W4). Not proven.
+            None => false,
         }
     }
 }

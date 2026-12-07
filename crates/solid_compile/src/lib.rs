@@ -411,6 +411,9 @@ pub struct SourceNamesPass<'o> {
     pub root: Option<&'o str>,
 }
 
+/// The compiler's static marker by default (`staticMarker`).
+pub const DEFAULT_STATIC_MARKER: &str = "@static";
+
 /// The control-flow components imported from the runtime by default (`builtIns`).
 pub const DEFAULT_BUILT_INS: [&str; 10] = [
     "For", "Show", "Switch", "Match", "Loading", "Reveal", "Portal", "Repeat", "Dynamic", "Errored",
@@ -633,7 +636,8 @@ impl<'o> TransformOptions<'o> {
     }
 
     /// The render configuration of this compile (`solid_semantic::host::RenderConfig`): its own
-    /// output mode, the build it is for, hydration, `dev`, effect wrapper and server-function directive, over what the host knows
+    /// output mode, the build it is for, hydration, `dev`, effect wrapper, static marker,
+    /// built-ins and server-function directive, over what the host knows
     /// beyond it ([`TransformOptions::host`]: whether a server render exists, the server
     /// runtime, aliases). A host builds it before the options that borrow it.
     pub fn render_config(&self) -> solid_semantic::host::RenderConfig {
@@ -676,6 +680,9 @@ impl<'o> TransformOptions<'o> {
             },
             server_directive: Known::Known(self.server_directive.map(str::to_owned)),
             effect_wrapper,
+            // The compile's own: what the analysis reads is what it compiles with.
+            static_marker: Known::Known(self.static_marker.to_owned()),
+            built_ins: Known::Known(self.built_ins.to_vec()),
             // The build this compile is for: a DOM compile is the client build's (the Vite
             // plugin compiles for the DOM only in its client environment, which resolves
             // Solid's browser entries), an SSR compile the server build's. A universal
