@@ -1383,6 +1383,7 @@ fn in_a_timer_callback_f1q() {
             0,
         ),
         ("setTimeout(() => { null.x; createEffect(() => 1); });", 0),
+        ("setTimeout(() => { createEffect(() => 1); });\nclose();", 0),
     ] {
         let source = format!("{header}{code}\n");
         let (found, _) = Run::dialect(SourceType::jsx()).go(&source);

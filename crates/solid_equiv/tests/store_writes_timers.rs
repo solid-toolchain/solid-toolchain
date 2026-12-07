@@ -610,6 +610,10 @@ const PROBES: &[(&str, &str)] = &[
         "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nPromise.resolve = () => ({ then() {} });\nsetTimeout(() => { state.count = 1; });\nexport const App = () => <p />;\nexport const result = () => state.count;",
     ),
     (
+        "Q twin the global close() before the timer fires",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; });\nclose();\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
         "Q setInterval runs at least once",
         "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetInterval(() => { state.count = 1; }, 5);\nexport const App = () => <p />;\nexport const result = () => state.count;",
     ),
@@ -1075,7 +1079,7 @@ fn settle(mut child: std::process::Child, deadline: std::time::Instant) -> Alone
 /// #274: each starved probe's write never runs in production (its process never ends, nothing
 /// warned); in development it never runs either (where Solid's development build throws
 /// "Potential Infinite Loop" out of a feedback, the effect's or the JSX's, the loop may end and
-/// the ignored write warn: accepted there). The rule reports none of them; their finite
+/// the ignored write warn, the case then ending or feeding again: accepted there). The rule reports none of them; their finite
 /// twins (`274 twin …` in [`PROBES`]) are reported and ignored.
 #[test]
 #[ignore = "needs Node and `pnpm install`"]
@@ -1110,8 +1114,14 @@ fn starve(batch: &[(&str, &str)], failures: &mut Vec<String>) {
             "STARVED | {name} | reports {reports:?} | prod {production:?} | dev {development:?}"
         );
         let feedback = name.contains("effect") || name.contains("JSX");
-        let development_ok =
-            development == Alone::Hung || (feedback && development == Alone::Done { warned: true });
+        // A feedback's development build may end the loop and warn the ignored write, then
+        // feed again (its effect re-queued): `HungAfterWrite`, the same accepted outcome.
+        let development_ok = development == Alone::Hung
+            || (feedback
+                && matches!(
+                    development,
+                    Alone::Done { warned: true } | Alone::HungAfterWrite
+                ));
         if !reports.is_empty() || production != Alone::Hung || !development_ok {
             failures.push(format!(
                 "{name}: reports {reports:?}, production {production:?}, development {development:?}"
