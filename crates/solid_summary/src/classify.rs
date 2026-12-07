@@ -179,6 +179,7 @@ fn with_constants(
     path: &str,
     scoping: Option<&Scoping>,
 ) -> Summary {
+    let summary = summary.with_shape(crate::shape::shape(program, path));
     if summary.server() {
         return summary;
     }
