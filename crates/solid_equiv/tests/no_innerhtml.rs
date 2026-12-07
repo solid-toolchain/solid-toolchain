@@ -25,7 +25,10 @@
 //!   `null` beside children that print is a conflict (the browser clears them). #73: a
 //!   conflict is reported only where the facts prove the contents differ, so the silent probes
 //!   that differ at runtime (a dynamic value or child, `{undefined}`, a choice with one
-//!   agreeing outcome) are recorded misses, never reports;
+//!   agreeing outcome) are recorded misses, never reports. #236: a formatting element raw
+//!   markup earlier left open is rebuilt around a `<div>`'s children, which then agree with a
+//!   value of that one element around their text (silent; the same element with nothing
+//!   earlier is a recorded miss); a phrasing element and any other value stay conflicts;
 //! - **not HTML**: each fix (`textContent`), run as a pair with the source as written, differs
 //!   nowhere (DOM, SSR, hydratable SSR, hydration); each fix the rule refuses, applied by hand,
 //!   differs (a reference the parser decodes, a carriage return, a falsy value a hydratable
@@ -449,6 +452,42 @@ const PROBES: &[Probe] = &[
         Differ(true),
     ),
     probe("<div innerHTML=\"\">kid</div>", &["conflict"], Differ(true)),
+    // #236: raw markup before the element leaves a formatting element the parser rebuilds
+    // around the server's children, which then build the value's tree: silent, and the runs
+    // agree. Without one the same element differs: a recorded miss (another module rendered
+    // earlier may leave one). Kept: a value no rebuilt copy can build, and a phrasing element,
+    // whose own start tag takes the copy.
+    probe(
+        "<section><i innerHTML={\"<b>\"} /><div innerHTML=\"<b>x</b>\">x</div></section>",
+        &[],
+        Differ(false),
+    ),
+    probe(
+        "<section><i innerHTML={\"<u>\"} /><p innerHTML={\"<u>y</u>\"}>y</p></section>",
+        &[],
+        Differ(false),
+    ),
+    probe(
+        "<section><i innerHTML={\"<b>\"} /><h2 innerHTML=\"<b>t</b>\">{\"t\"}</h2></section>",
+        &[],
+        Differ(false),
+    ),
+    probe("<div innerHTML=\"<b>x</b>\">x</div>", &[], Differ(true)),
+    probe(
+        "<section><i innerHTML={\"<b>\"} /><div innerHTML=\"<b>y</b>\">x</div></section>",
+        &["conflict"],
+        Differ(true),
+    ),
+    probe(
+        "<section><i innerHTML={\"<b>\"} /><div innerHTML=\"<span>x</span>\">x</div></section>",
+        &["conflict"],
+        Differ(true),
+    ),
+    probe(
+        "<section><i innerHTML={\"<b>\"} /><span innerHTML=\"<b>x</b>\">x</span></section>",
+        &["conflict"],
+        Differ(true),
+    ),
     probe("<div innerHTML={null}>{props.kid}</div>", &[], Differ(true)),
     // A folded number's text is JavaScript's, not computed here: a recorded miss.
     probe("<div innerHTML=\"\">{0}</div>", &[], Differ(true)),

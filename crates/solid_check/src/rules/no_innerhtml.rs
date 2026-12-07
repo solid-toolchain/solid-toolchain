@@ -90,7 +90,11 @@
 //! itself. Anything else is silent, the contents may agree: a value from elsewhere, an
 //! expression child or a component (the browser inserts it beside `innerHTML`), nested or
 //! attributed markup, another spelling of the same markup, `<table>`, `<pre>` (whose leading
-//! newline the parser drops), `<option>`. A comment or white space across lines are no JSX
+//! newline the parser drops), `<option>`, and (#236) a value that is one bare formatting
+//! element holding exactly the children's text in an element that is not phrasing
+//! (`<div innerHTML="<b>x</b>">x</div>`): raw markup earlier in the document, from any module,
+//! can leave a formatting element the parser rebuilds around the server's children
+//! ([`rebuilt_wrapper_may_agree`]). A comment or white space across lines are no JSX
 //! children to the server (it writes `innerHTML` there), so neither is reported, and nothing
 //! is to fix. One question per element, whatever the number of attributes.
 //!
@@ -489,7 +493,10 @@ fn conflict(cx: &mut CheckCx<'_, '_>, element: &JSXElement<'_>, tag: &str, found
     let ChildrenMarkup::Markup(markup) = server_writers.children_markup() else {
         return;
     };
-    let differs = |constant: &Const| content_differs(tag, constant, &markup) == Some(true);
+    let differs = |constant: &Const| {
+        content_differs(tag, constant, &markup) == Some(true)
+            && !rebuilt_wrapper_may_agree(tag, constant, &markup)
+    };
     let proven = match cx.attribute_value(value) {
         Value::Known(constant) => differs(&constant),
         Value::OneOf(constants) => constants.iter().all(differs),
@@ -509,4 +516,45 @@ fn conflict(cx: &mut CheckCx<'_, '_>, element: &JSXElement<'_>, tag: &str, found
     };
     let diagnostic = cx.diagnostic(attribute.span, message, Vec::new());
     report_accepted(cx, attribute, diagnostic);
+}
+
+/// The formatting elements the tree builder keeps in its list of active formatting elements,
+/// and rebuilds ("reconstruct the active formatting elements") where one was closed by another
+/// element's end tag without its own (HTML's "in body" insertion mode).
+const FORMATTING: [&str; 14] = [
+    "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u",
+];
+
+/// #236: whether the server's children, parsed in the document where the element is, may build
+/// what `value` builds after all. Raw markup written earlier in the document (an `innerHTML` the
+/// server writes, in this module or in any other one rendered before it) can leave a formatting
+/// element closed by another's end tag but still in the list of active formatting elements; the
+/// parser rebuilds a copy of it (with its attributes) before the first text or phrasing start tag
+/// it inserts. The start tag of an element of `DIFFERS_IN` that is not phrasing (`div`, `p`,
+/// `section`, a heading...) rebuilds nothing, so the copy wraps the element's children: the
+/// server's markup `x` builds `<b>x</b>`. A phrasing element's own start tag rebuilds the copy
+/// around the element, whose children it then leaves alone (every entry is open again). In
+/// [`content_differs`]' grammar (one level of bare plain phrasing elements) the value can only
+/// build that wrapped tree as one bare formatting element holding exactly the children's text,
+/// so that shape, and only it, is not proven to differ. Linear in the texts.
+fn rebuilt_wrapper_may_agree(tag: &str, value: &Const, markup: &str) -> bool {
+    if solid_plan::effective::print::PLAIN_PHRASING.contains(&tag) {
+        return false;
+    }
+    let Const::String(value) = value else {
+        return false;
+    };
+    if markup.contains('<') {
+        return false;
+    }
+    FORMATTING.iter().any(|name| {
+        value
+            .strip_prefix('<')
+            .and_then(|rest| rest.strip_prefix(name))
+            .and_then(|rest| rest.strip_prefix('>'))
+            .and_then(|rest| rest.strip_suffix('>'))
+            .and_then(|rest| rest.strip_suffix(name))
+            .and_then(|rest| rest.strip_suffix("</"))
+            .is_some_and(|inner| inner == markup)
+    })
 }
