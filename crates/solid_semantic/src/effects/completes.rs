@@ -68,7 +68,14 @@
 //!     `serverEffect`) runs both halves at creation and rethrows, so there only when both are
 //!     proven to complete normally;
 //!   - `createRenderEffect(fn, effect)` (function literals in place), which lets either half
-//!     throw at creation, when both are proven to complete normally;
+//!     throw at creation, when both are proven to complete normally; in the client build, the
+//!     apply half as an effect callback (`Oracle::flushes`): no primitive completes there, and
+//!     it completes with `undefined` or a function only ([`Completion::cleans`]: development
+//!     throws on any other cleanup, after the half ran);
+//!   - `onSettled(fn)` (M14 P3), its only argument a function literal in place: the client
+//!     build registers it (an owner's tracked effect, created lazily, or a queued job), the
+//!     server build takes a child id under an owner with one (`getNextChildId`); neither calls
+//!     it now;
 //!   - `createContext(default[, options])` imported from `solid-js` (M14 P0, the import binding
 //!     itself; options allowed as below, its F4 premise its own): Solid 2.0.4's, in
 //!     every build, is `Symbol(options && options.name || "")` and two writes on a fresh
@@ -105,6 +112,11 @@
 //!   other primitives; a component or custom element; a native element with a `ref`, a
 //!   directive, a spread or a dynamic attribute or child; any other global (`process` throws
 //!   in the browser).
+//!
+//! **The flush mode** ([`Oracle::flushing`], fact F1-S's): a call that queues or runs user
+//! code completes only when that code is proven to as well: `createEffect`'s compute half, and
+//! its apply half as an effect callback (`Oracle::flushes`), `onSettled`'s callback so, a
+//! memo's compute function; a primitive given any other function literal does not.
 //!
 //! What the build never runs (the oracle's [`Oracle::reach`]: `Run::Never`) is left out
 //! wherever it is. A site's evaluation ends with its call ([`Completion::site_end`]): a
@@ -324,6 +336,13 @@ enum Primitive {
     /// entered that function as a component, with the props a render hands it
     /// ([`Completion::props_given`]).
     Props(bool),
+    /// `createMemo(…)` with no options (completes: Solid catches what its compute throws), and
+    /// the compute function written in place.
+    Memo(bool, Option<FnId>),
+    /// `onSettled(fn)`, its only argument a function literal in place (M14 P3): completes in
+    /// every build. The client build's registers `fn` (an owner's tracked effect, or a queued
+    /// job); the server build's only takes a child id (`getNextChildId`) and never calls `fn`.
+    Settled(Option<FnId>),
 }
 
 /// The built-ins (F4 groups, [`crate::intrinsics::Intrinsics::intact`]) Solid 2.0.4's code
@@ -394,6 +413,17 @@ struct Item {
     root: Option<SymbolId>,
 }
 
+/// The steps [`Oracle::first_among`] leaves out: `eager`, those in a component's getter
+/// ([`Oracle::first_abrupt_eager`]); `loaded`, those rooted in a foreign import
+/// ([`Oracle::first_abrupt_loaded`]); `exits`, the `return`s, `break`s and `continue`s
+/// ([`Oracle::returns_on`]).
+#[derive(Clone, Copy, Debug, Default)]
+struct Among {
+    eager: bool,
+    loaded: bool,
+    exits: bool,
+}
+
 /// What a module function's proof found ([`Oracle::returns`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Proof {
@@ -442,7 +472,7 @@ pub struct Completion {
     /// The function each function scope is, by the scope.
     homes: FxHashMap<ScopeId, FnId>,
     /// Whether each function returns, per build: decided once, whatever asks first.
-    returns: RefCell<FxHashMap<(Builds, bool, FnId), Proof>>,
+    returns: RefCell<FxHashMap<(Builds, u8, FnId), Proof>>,
     /// The proven calls of Solid's primitives whose built-ins F4 does not vouch for
     /// ([`premise`]): Solid's code for them may throw before it computes anything.
     unpremised: FxHashSet<NodeId>,
@@ -459,6 +489,58 @@ pub struct Completion {
     /// ([`Completion::props_given`]). Only a function every site of which is such a tag's;
     /// none with a call site (F1-D: `C(5)` hands it anything).
     props: FxHashMap<FnId, FxHashSet<(FnId, u32)>>,
+    /// What each function's completions may yield ([`Yields`] bits): its `return`s' arguments
+    /// and an arrow's expression body ([`Completion::settles`], [`Completion::cleans`]).
+    yields: Vec<u8>,
+    /// The starts of the proven primitive calls given a function literal whose claim does not
+    /// name it ([`Primitive::Completes`], [`Primitive::Client`]): the flush mode does not
+    /// follow them ([`Oracle::flushing`]).
+    runs_code: FxHashSet<u32>,
+    /// Each `onSettled(fn)` call the list proves completes ([`Primitive::Settled`]): `fn`, and
+    /// the call's span, in source order.
+    settled: Vec<(FnId, Span)>,
+    /// The flush mode's callbacks not proven to complete ([`Blame`]), for the proof running.
+    blame: std::cell::Cell<Blame>,
+    /// [`Completion::blame`] of each function proof kept in the flush mode.
+    blames: RefCell<FxHashMap<(Builds, u8, FnId), Blame>>,
+}
+
+/// The callbacks a flush-mode proof ([`Oracle::flushing`]) queued that are not proven to
+/// complete at the flush ([`Oracle::returns_blamed`]): none, one (its own throw halts nothing
+/// before its own code ran, so a claim about that callback holds), or more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Blame {
+    None,
+    One(FnId),
+    Many,
+}
+
+impl Blame {
+    /// Whether a claim about `callback` holds: nothing blamed, or `callback` alone.
+    pub fn spares(self, callback: FnId) -> bool {
+        self == Blame::None || self == Blame::One(callback)
+    }
+
+    /// Both blames.
+    pub fn with(self, other: Blame) -> Blame {
+        match (self, other) {
+            (Blame::None, other) | (other, Blame::None) => other,
+            (Blame::One(a), Blame::One(b)) if a == b => Blame::One(a),
+            _ => Blame::Many,
+        }
+    }
+}
+
+/// What a function's completion may yield ([`Completion::yields`]): `undefined` (no `return`
+/// argument, falling off the end, `void …`, the global `undefined`), a primitive (a literal, a
+/// template with no substitution, `!`, `typeof`, an equality or a relation), a function
+/// literal, or anything else.
+struct Yields;
+
+impl Yields {
+    const PRIMITIVE: u8 = 1;
+    const FUNCTION: u8 = 2;
+    const OTHER: u8 = 4;
 }
 
 impl Completion {
@@ -512,6 +594,11 @@ impl Completion {
                 templates: template::Templates::default(),
                 outputs: survival::Outputs::default(),
                 props: FxHashMap::default(),
+                yields: vec![0; count],
+                runs_code: FxHashSet::default(),
+                settled: Vec::new(),
+                blame: std::cell::Cell::new(Blame::None),
+                blames: RefCell::default(),
             },
             params: FxHashSet::default(),
             stack: vec![Some(FnId::MODULE)],
@@ -686,6 +773,39 @@ impl Completion {
     pub fn generator(&self, function: FnId) -> bool {
         self.generator[function.index()]
     }
+
+    /// Whether every value `function` may complete with is settled, never pending: neither
+    /// `async` nor a generator, each `return`'s argument and an arrow's expression body
+    /// `undefined`, a primitive or a function literal ([`Yields`]). Solid 2.0.4 takes a compute
+    /// function's value for async (`isFlight`) only when it is an object (`typeof` `"object"`,
+    /// not `null`) with a `then` function or an async iterator: the effect's apply half then
+    /// waits for it, or never runs. None of these is one, whatever any prototype holds.
+    pub fn settles(&self, function: FnId) -> bool {
+        let index = function.index();
+        self.walked[index] && !self.lazy[index] && self.yields[index] & Yields::OTHER == 0
+    }
+
+    /// Whether `function` completes with `undefined` or a function only ([`Yields`]): what
+    /// Solid 2.0.4's development build accepts from an effect's apply half or an `onSettled`
+    /// callback as its cleanup (anything else throws, after it ran: "callback returned an
+    /// invalid cleanup value").
+    pub fn cleans(&self, function: FnId) -> bool {
+        let index = function.index();
+        self.walked[index]
+            && !self.lazy[index]
+            && self.yields[index] & (Yields::OTHER | Yields::PRIMITIVE) == 0
+    }
+
+    /// Whether `function` may complete with a function literal ([`Yields`]).
+    pub fn may_return_function(&self, function: FnId) -> bool {
+        self.yields[function.index()] & Yields::FUNCTION != 0
+    }
+
+    /// The `onSettled(fn)` calls the list proves complete ([`Primitive::Settled`]): `fn` and
+    /// the call's span, in source order.
+    pub fn settled(&self) -> &[(FnId, Span)] {
+        &self.settled
+    }
 }
 
 /// Whether one of `regions` (disjoint, in source order) holds `offset`.
@@ -741,7 +861,7 @@ impl Oracle<'_> {
         via: Option<Via<'_>>,
         ask: Ask,
     ) -> Option<Runs> {
-        self.first_among(completion, function, via, ask, false, false)
+        self.first_among(completion, function, via, ask, Among::default())
     }
 
     /// [`Oracle::first_abrupt`] among the steps outside the getters of local components' props
@@ -756,7 +876,16 @@ impl Oracle<'_> {
         via: Option<Via<'_>>,
         ask: Ask,
     ) -> Option<Runs> {
-        self.first_among(completion, function, via, ask, true, false)
+        self.first_among(
+            completion,
+            function,
+            via,
+            ask,
+            Among {
+                eager: true,
+                ..Among::default()
+            },
+        )
     }
 
     /// [`Oracle::first_abrupt`] once the module has loaded (ruling L): the first step, among
@@ -784,7 +913,71 @@ impl Oracle<'_> {
         via: Option<Via<'_>>,
         ask: Ask,
     ) -> Option<Runs> {
-        self.first_among(completion, function, via, ask, false, true)
+        self.first_among(
+            completion,
+            function,
+            via,
+            ask,
+            Among {
+                loaded: true,
+                ..Among::default()
+            },
+        )
+    }
+
+    /// Whether `function`'s own code, on the chain `via` reached it by, completes normally
+    /// whatever path it takes: no step may complete abruptly but its `return`s, `break`s and
+    /// `continue`s (a `return` is how it completes; a jump skips steps, and adds none).
+    /// `loaded`: once the module has loaded ([`Oracle::first_abrupt_loaded`]), for the module.
+    pub fn returns_on(
+        &self,
+        completion: &Completion,
+        function: FnId,
+        via: Option<Via<'_>>,
+        ask: Ask,
+        loaded: bool,
+    ) -> bool {
+        self.first_among(
+            completion,
+            function,
+            via,
+            ask,
+            Among {
+                loaded,
+                exits: true,
+                ..Among::default()
+            },
+        )
+        .is_none()
+    }
+
+    /// [`Oracle::returns_on`] in the flush mode ([`Oracle::flushing`]): `None` where a step
+    /// may complete abruptly, otherwise the callbacks queued on the way (at any depth) not
+    /// proven to complete at the flush ([`Blame`]).
+    pub fn returns_blamed(
+        &self,
+        completion: &Completion,
+        function: FnId,
+        via: Option<Via<'_>>,
+        ask: Ask,
+        loaded: bool,
+    ) -> Option<Blame> {
+        let outer = completion.blame.replace(Blame::None);
+        let returns = self.returns_on(completion, function, via, ask, loaded);
+        let blame = completion.blame.replace(outer);
+        returns.then_some(blame)
+    }
+
+    /// Records that `callback`, queued in the flush mode, is not proven to complete.
+    fn blame(completion: &Completion, callback: FnId) {
+        completion
+            .blame
+            .set(completion.blame.get().with(Blame::One(callback)));
+    }
+
+    /// The proofs' mode: [`Oracle::contextual`], [`Oracle::flushing`].
+    fn mode(&self) -> u8 {
+        u8::from(self.contextual) | (u8::from(self.flushing) << 1) | (u8::from(self.loaded) << 2)
     }
 
     /// Whether a getter's `item` runs while the tag builds its props in `ask`'s build: outside
@@ -816,9 +1009,13 @@ impl Oracle<'_> {
         function: FnId,
         via: Option<Via<'_>>,
         ask: Ask,
-        eager: bool,
-        loaded: bool,
+        among: Among,
     ) -> Option<Runs> {
+        let Among {
+            eager,
+            loaded,
+            exits,
+        } = among;
         if !completion.walked[function.index()] {
             return Some(Runs {
                 span: Span::empty(0),
@@ -832,6 +1029,7 @@ impl Oracle<'_> {
                 solid_kernel::work::tick();
                 !(eager && item.getter && !Self::hoisted(item, ask))
                     && !(loaded && item.root.is_some_and(|root| (self.foreign)(root)))
+                    && !(exits && matches!(item.hazard, Hazard::Exit(_)))
                     && self
                         .abrupt(completion, function, item, via, ask, &mut proving)
                         .unwrap_or(true)
@@ -865,6 +1063,11 @@ impl Oracle<'_> {
             Hazard::Import(symbol) => !(self.ready)(*symbol),
             // The caller's context unknown: the primitive may throw there (`Oracle::contextual`).
             Hazard::Call(Callee::Primitive(_)) if self.contextual => true,
+            // The flush mode: a primitive given a function literal it may run, which the claim
+            // does not name.
+            Hazard::Call(Callee::Primitive(
+                Primitive::Completes(true) | Primitive::Client(true),
+            )) if self.flushing && completion.runs_code.contains(&item.span.start) => true,
             Hazard::Call(Callee::Primitive(Primitive::Completes(completes))) => !completes,
             // M14-P2: only on a chain that handed the function a render's props; never in a
             // proof that a called function returns (`via` is `None` there: any argument).
@@ -875,24 +1078,73 @@ impl Oracle<'_> {
             Hazard::Call(Callee::Primitive(Primitive::Client(completes))) => {
                 !(*completes && ask.builds == Builds::Client)
             }
+            Hazard::Call(Callee::Primitive(Primitive::Memo(completes, compute))) => {
+                !completes
+                    || (self.flushing
+                        && match compute {
+                            Some(compute) => {
+                                !self.prove(completion, *compute, ask, proving)?.returns()
+                            }
+                            None => true,
+                        })
+            }
+            // M14 P3: the call completes; in the flush mode, its callback too, at the flush.
+            Hazard::Call(Callee::Primitive(Primitive::Settled(callback))) => match callback {
+                None => true,
+                Some(callback) => {
+                    // Unowned (the module's own code, not an exported component's: not
+                    // `Oracle::loaded`), development throws on any cleanup the callback
+                    // returns, a function too, and the queue's later runs are dropped.
+                    if self.flushing
+                        && (!self.flushes(completion, *callback, ask, proving, true)?
+                            || (!self.loaded && completion.may_return_function(*callback)))
+                    {
+                        Self::blame(completion, *callback);
+                    }
+                    false
+                }
+            },
             Hazard::Call(Callee::Primitive(Primitive::Effect(compute, effect)))
                 if ask.builds == Builds::Client =>
             {
-                compute.is_none() || effect.is_none()
+                match (compute, effect) {
+                    (Some(compute), Some(effect)) => {
+                        if self.flushing
+                            && !self.flushes(completion, *effect, ask, proving, true)?
+                        {
+                            Self::blame(completion, *effect);
+                        }
+                        self.flushing && !self.prove(completion, *compute, ask, proving)?.returns()
+                    }
+                    _ => true,
+                }
             }
-            // Each half a chain of its own (a function literal written in place).
+            // Each half a chain of its own (a function literal written in place). The client
+            // build runs a render effect's apply half at creation as an effect callback
+            // (development throws creating a primitive there, and on a cleanup that is neither
+            // `undefined` nor a function: `Oracle::flushes`).
             Hazard::Call(Callee::Primitive(
                 Primitive::RenderEffect(compute, effect) | Primitive::Effect(compute, effect),
             )) => {
-                for half in [compute, effect] {
-                    let Some(half) = half else {
-                        return Some(true);
-                    };
-                    if !self.prove(completion, *half, ask, proving)?.returns() {
-                        return Some(true);
-                    }
+                let render = matches!(
+                    item.hazard,
+                    Hazard::Call(Callee::Primitive(Primitive::RenderEffect(..)))
+                );
+                let Some(compute) = compute else {
+                    return Some(true);
+                };
+                let Some(effect) = effect else {
+                    return Some(true);
+                };
+                if !self.prove(completion, *compute, ask, proving)?.returns() {
+                    return Some(true);
                 }
-                false
+                if render && ask.builds != Builds::Server {
+                    // At creation, not at a flush: while the module may still be loading.
+                    !self.flushes(completion, *effect, ask, proving, false)?
+                } else {
+                    !self.prove(completion, *effect, ask, proving)?.returns()
+                }
             }
             Hazard::Call(Callee::Function(callee)) => match callee {
                 Some(callee) => !self.prove(completion, *callee, ask, proving)?.returns(),
@@ -1018,6 +1270,15 @@ impl Oracle<'_> {
             return false;
         };
         let home = self.home(completion, symbol);
+        // Once the module has loaded ([`Oracle::loaded`]), a binding its own top-level code
+        // declares was initialized (no `return` or jump leaves the module's top level).
+        if self.loaded
+            && home == FnId::MODULE
+            && function != FnId::MODULE
+            && self.scoping.symbol_scope_id(symbol) == self.scoping.root_scope_id()
+        {
+            return true;
+        }
         if home == function {
             return end <= at;
         }
@@ -1064,12 +1325,11 @@ impl Oracle<'_> {
         proving: &mut Vec<FnId>,
     ) -> Option<Proof> {
         let index = function.index();
-        if let Some(&known) =
-            completion
-                .returns
-                .borrow()
-                .get(&(ask.builds, self.contextual, function))
-        {
+        let key = (ask.builds, self.mode(), function);
+        if let Some(&known) = completion.returns.borrow().get(&key) {
+            if let Some(&blame) = completion.blames.borrow().get(&key) {
+                completion.blame.set(completion.blame.get().with(blame));
+            }
             return Some(known);
         }
         if proving.contains(&function) {
@@ -1082,6 +1342,8 @@ impl Oracle<'_> {
             return None;
         }
         proving.push(function);
+        // What this proof blames, apart from the caller's ([`Blame`]): kept with it.
+        let outer = completion.blame.replace(Blame::None);
         let mut height = 0;
         let mut proof = Proof::Returns(0);
         for item in &completion.items[index] {
@@ -1105,6 +1367,8 @@ impl Oracle<'_> {
             match abrupt {
                 None => {
                     proving.pop();
+                    let inner = completion.blame.replace(outer);
+                    completion.blame.set(outer.with(inner));
                     return None;
                 }
                 Some(true) => {
@@ -1118,14 +1382,46 @@ impl Oracle<'_> {
         if let Proof::Returns(_) = proof {
             proof = Proof::Returns(height);
         }
+        let inner = completion.blame.get();
+        completion.blame.set(outer.with(inner));
+        if self.flushing {
+            completion.blames.borrow_mut().insert(key, inner);
+        }
         Some(self.keep(completion, function, ask, proof))
+    }
+
+    /// Whether `callback`, run as an effect callback (an apply half, an `onSettled` callback),
+    /// completes normally: proven to return with no Solid primitive completing in its code
+    /// ([`Oracle::contextual`]: development throws creating one there), with `undefined` or
+    /// a function only ([`Completion::cleans`]: development throws on any other cleanup).
+    /// `at_flush`: it runs at the flush, after the module loaded ([`Oracle::loaded`]); a
+    /// render effect's apply half runs at its creation instead, maybe while the module loads.
+    fn flushes(
+        &self,
+        completion: &Completion,
+        callback: FnId,
+        ask: Ask,
+        proving: &mut Vec<FnId>,
+        at_flush: bool,
+    ) -> Option<bool> {
+        let contextual = Oracle {
+            contextual: true,
+            loaded: at_flush || self.loaded,
+            ..*self
+        };
+        Some(
+            completion.cleans(callback)
+                && contextual
+                    .prove(completion, callback, ask, proving)?
+                    .returns(),
+        )
     }
 
     fn keep(&self, completion: &Completion, function: FnId, ask: Ask, proof: Proof) -> Proof {
         completion
             .returns
             .borrow_mut()
-            .insert((ask.builds, self.contextual, function), proof);
+            .insert((ask.builds, self.mode(), function), proof);
         proof
     }
 }
@@ -1287,6 +1583,8 @@ impl Items<'_> {
             Primitive::Effect(compute, effect) | Primitive::RenderEffect(compute, effect) => {
                 compute.is_some() || effect.is_some()
             }
+            Primitive::Memo(holds, _) => holds,
+            Primitive::Settled(callback) => callback.is_some(),
         };
         if holds && !self.intact(premise(primitive, derive)) {
             self.record.unpremised.insert(call);
@@ -1357,6 +1655,63 @@ impl Items<'_> {
         self.stack.pop();
         self.depths.pop();
         self.scopes.pop();
+    }
+
+    /// What `expression`, a completion's value, may be ([`Yields`] bits; `0`: `undefined`).
+    fn yielded(&self, expression: &Expression<'_>) -> u8 {
+        match expression.get_inner_expression() {
+            Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BigIntLiteral(_)
+            | Expression::StringLiteral(_) => Yields::PRIMITIVE,
+            Expression::TemplateLiteral(template) if template.expressions.is_empty() => {
+                Yields::PRIMITIVE
+            }
+            Expression::UnaryExpression(unary) => match unary.operator {
+                UnaryOperator::Void => 0,
+                UnaryOperator::LogicalNot | UnaryOperator::Typeof | UnaryOperator::Delete => {
+                    Yields::PRIMITIVE
+                }
+                _ => Yields::OTHER,
+            },
+            Expression::BinaryExpression(binary)
+                if binary.operator.is_equality()
+                    || binary.operator.is_compare()
+                    || matches!(
+                        binary.operator,
+                        BinaryOperator::In | BinaryOperator::Instanceof
+                    ) =>
+            {
+                Yields::PRIMITIVE
+            }
+            Expression::Identifier(identifier)
+                if identifier.name == "undefined" && self.symbol(identifier).is_none() =>
+            {
+                0
+            }
+            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) => {
+                Yields::FUNCTION
+            }
+            Expression::ConditionalExpression(conditional) => {
+                self.yielded(&conditional.consequent) | self.yielded(&conditional.alternate)
+            }
+            Expression::LogicalExpression(logical) => {
+                self.yielded(&logical.left) | self.yielded(&logical.right)
+            }
+            Expression::SequenceExpression(sequence) => sequence
+                .expressions
+                .last()
+                .map_or(Yields::OTHER, |last| self.yielded(last)),
+            _ => Yields::OTHER,
+        }
+    }
+
+    /// Adds `bits` to what the current function may yield.
+    fn yield_bits(&mut self, bits: u8) {
+        if let Some(Some(function)) = self.stack.last() {
+            self.record.yields[function.index()] |= bits;
+        }
     }
 
     fn symbol(&self, identifier: &IdentifierReference<'_>) -> Option<SymbolId> {
@@ -1619,7 +1974,23 @@ impl Items<'_> {
                         // Solid 2.0.4 catches what the compute function throws, with or without an
                         // `Errored` boundary (`solid_equiv`'s `pure_writes_reach`, "creation").
                         SolidPrimitive::CreateMemo => {
-                            Primitive::Completes(primitive.arity == Some(1))
+                            Primitive::Memo(primitive.arity == Some(1), literal(0))
+                        }
+                        // M14 P3: `onSettled(fn)`, `fn` a function literal in place and nothing
+                        // else (not a binding, no second argument). Solid 2.0.4's client build
+                        // creates an owner's tracked effect (`trackedEffect(() =>
+                        // untrack(fn))`, lazy: `fn` is not called now) or queues a job when
+                        // unowned; its server build takes a child id (`getNextChildId`, under
+                        // an owner with an id) and never calls `fn` (`solid_equiv`'s
+                        // `executes`, "onSettled").
+                        SolidPrimitive::OnSettled if primitive.arity == Some(1) => {
+                            Primitive::Settled(
+                                primitive
+                                    .literals
+                                    .iter()
+                                    .find(|(at, _)| *at == 0)
+                                    .map(|(_, function)| *function),
+                            )
                         }
                         SolidPrimitive::CreateEffect if primitive.arity == Some(2) => {
                             Primitive::Effect(literal(0), literal(1))
@@ -1657,6 +2028,22 @@ impl Items<'_> {
                 callee => literal(callee).and_then(|node| self.calls.function(node)),
             }),
         };
+        // A primitive given a function literal it may run now (a store's derive, a memo's or
+        // projection's compute): the flush mode's proofs ([`Oracle::flushing`]) do not follow
+        // it, unless its claim names the function ([`Primitive::Memo`], the effects,
+        // [`Primitive::Settled`]).
+        if let Callee::Primitive(Primitive::Completes(true) | Primitive::Client(true)) = callee
+            && self
+                .calls
+                .primitive(call.node_id())
+                .is_some_and(|primitive| !primitive.literals.is_empty())
+        {
+            self.record.runs_code.insert(call.span.start);
+        }
+        // `onSettled(fn)`'s registrations, by the call ([`Completion::settled`]).
+        if let Callee::Primitive(Primitive::Settled(Some(callback))) = callee {
+            self.record.settled.push((callback, call.span));
+        }
         // A direct call of a binding holding no function of the module, recorded apart
         // (`Hazard::Read`): abrupt but where a caller vouches for it.
         let read = match (callee, call.callee.get_inner_expression()) {
@@ -2501,6 +2888,9 @@ impl<'a> Visit<'a> for Items<'_> {
         self.enter(arrow.node_id(), arrow.scope_id.get(), arrow.r#async, false);
         if let Some(body) = arrow.get_expression() {
             self.returned(Some(body));
+            // An expression body is what the arrow completes with.
+            let bits = self.yielded(body);
+            self.yield_bits(bits);
         }
         let outer = self.parameters.take();
         let exporting = std::mem::take(&mut self.exporting);
@@ -2737,6 +3127,11 @@ impl<'a> Visit<'a> for Items<'_> {
     fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
         self.push(statement.span, Hazard::Exit(Kind::Leaves));
         self.returned(statement.argument.as_ref());
+        let bits = statement
+            .argument
+            .as_ref()
+            .map_or(0, |argument| self.yielded(argument));
+        self.yield_bits(bits);
         walk::walk_return_statement(self, statement);
     }
 
