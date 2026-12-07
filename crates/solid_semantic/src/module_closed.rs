@@ -1,0 +1,447 @@
+//! Module-closed literals (ruling P, research M9): the bindings whose every read gives a
+//! primitive literal this module writes, through bindings nothing outside the module can reach.
+//!
+//! Question: is a call or a member read one whose value can only be a literal written in this
+//! module? [`crate::written`] asks it of each leaf the constants call dynamic, so that a
+//! security rule (`solid/no-innerhtml`) calls static what the module provably writes only as
+//! literals through a signal, a store or a local function.
+//!
+//! Answer ([`ModuleClosed::holds`]), for exactly these shapes, each proven by construction:
+//!
+//! - **A signal's read** `get()`: `const [get, set] = createSignal(literal)` (or `const [get]`),
+//!   a proven Solid `createSignal` given a primitive literal (never the function form), no
+//!   argument spread, the tuple destructured in place into plain `const`s (no tuple binding, no
+//!   rest, no default: [`crate::calls::PrimitiveCall::getter`]), its seed a primitive literal
+//!   written as such ([`Calls::holds_literal`]), and every use of the setter, wherever it is, a
+//!   direct call (not `new`, not tagged) given no argument (`undefined`) or exactly one: a
+//!   primitive literal, through parentheses and TypeScript's wrappers (`set("a" as string)`,
+//!   `satisfies`, `!`, `<T>`). An export, a JSX value such as `ref={set}` or `onChange={set}`,
+//!   an alias, an argument, `.call`, a spread or an updater (`set(p => p + x)`, even one
+//!   returning a literal) leaves the signal open. (`Calls::range` asks the same of bare
+//!   literals and accepts an updater returning one; ruling P does neither.) Solid 2.0.4 gives a plain signal
+//!   no other writer, and nothing serializes it across hydration: every read returns its seed
+//!   or one of those literals.
+//! - **A store's member** `store.key`: `const [store] = createStore({ key: literal, … })`, a
+//!   proven Solid `createStore` given one object literal and nothing else (no spread), its
+//!   setter not bound (the one-element pattern), the literal's every property a plain static
+//!   key (an identifier or a string; not computed, not `__proto__`, no getter, setter, method,
+//!   shorthand or spread) holding a primitive literal; every use of the binding is a member
+//!   read (never written at any depth, called, passed, aliased, exported, returned, spread, or
+//!   handed to `unwrap`, `snapshot`, `createStore`, `createProjection` or `reconcile`: each of
+//!   those is another use kind) written as `store.key` with `key` one of the literal's keys.
+//!   The proxy then reads the literal's own data property, which nothing can write: the
+//!   setter does not exist, the store rejects a direct write, and the raw object
+//!   (`store[$RAW]`, `unwrap(store)`) is never reached.
+//! - **A local function's call** `f(…)`: `const f = () => …` / `function () {…}`, or a function
+//!   declaration with no write reference and no redeclaration (no `var f`, no overload); not
+//!   exported, not `async`, not a generator; its expression body, or every `return` in its own
+//!   body (nested functions aside), a primitive literal or nothing (a fall-through or a bare
+//!   `return` gives `undefined`). Whoever calls it, with whatever, it returns one of those
+//!   literals or throws.
+//!
+//! A primitive literal here: a string, a number, a boolean, `null`, a big integer, a template
+//! with no substitution, through parentheses and TypeScript's wrappers. Nothing in an opaque
+//! module ([`Calls::opaque`]: `eval`, `with`, a classic script), which may rebind anything.
+//! A forwarded prop (a component that only forwards a prop every site of this module passes as
+//! such a value) needs the props facts of `solid_check` (`CheckCx::written`).
+//!
+//! Cost: one walk of the module on first use (each function body's own returns walked once:
+//! nested functions are skipped there and walked as their own candidates), one pass over each
+//! candidate signal's setter uses and each candidate store's uses; then hash lookups.
+
+use oxc_ast::ast::{
+    ArrowFunctionBody, ArrowFunctionExpression, BindingPattern, Expression, Function,
+    ObjectPropertyKind, Program, PropertyKey, ReturnStatement, VariableDeclarationKind,
+    VariableDeclarator,
+};
+use oxc_ast_visit::{Visit, walk};
+use oxc_semantic::Scoping;
+use oxc_str::CompactStr;
+use oxc_syntax::node::NodeId;
+use oxc_syntax::scope::ScopeFlags;
+use oxc_syntax::symbol::SymbolId;
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use crate::calls::{Calls, SolidPrimitive, Tracked, UseKind};
+
+/// The module's closed bindings (see the module documentation).
+#[derive(Debug, Default)]
+pub struct ModuleClosed {
+    /// The accessors of the closed signals.
+    getters: FxHashSet<SymbolId>,
+    /// The closed stores, with the keys of their literal.
+    stores: FxHashMap<SymbolId, FxHashSet<CompactStr>>,
+    /// The closed local functions.
+    functions: FxHashSet<SymbolId>,
+}
+
+impl ModuleClosed {
+    /// The module's closed bindings: one walk, then one pass over each candidate's uses.
+    pub fn find(program: &Program<'_>, scoping: &Scoping, calls: &Calls, source: &str) -> Self {
+        if calls.opaque() {
+            return Self::default();
+        }
+        let mut walk = Walk {
+            scoping,
+            calls,
+            literal_writes: FxHashSet::default(),
+            stores: Vec::new(),
+            functions: Vec::new(),
+        };
+        walk.visit_program(program);
+        let Walk {
+            literal_writes,
+            stores,
+            functions,
+            ..
+        } = walk;
+        let mut closed = Self::default();
+
+        // Signals: a proven plain `createSignal` given a literal, no spread, every use of the
+        // setter a call writing a literal (or nothing).
+        for (_, call) in calls.primitive_calls() {
+            solid_kernel::work::tick();
+            if !call.proven
+                || call.primitive != SolidPrimitive::CreateSignal
+                || !call.value_first
+                || call.spread
+            {
+                continue;
+            }
+            let Some(getter) = call.getter else {
+                continue;
+            };
+            if calls.tracked(getter) != Some(Tracked::Accessor) || !calls.holds_literal(getter) {
+                continue;
+            }
+            let writes_literals = call.setter.is_none_or(|setter| {
+                calls.uses(setter).iter().all(|(_, used)| {
+                    solid_kernel::work::tick();
+                    matches!(used.kind, UseKind::Call { call } if literal_writes.contains(&call))
+                })
+            });
+            if writes_literals {
+                closed.getters.insert(getter);
+            }
+        }
+
+        // Stores: every use a read of one of the literal's keys, written `store.key`.
+        let bytes = source.as_bytes();
+        let name = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$';
+        for (symbol, keys) in stores {
+            solid_kernel::work::tick();
+            let uses = calls.uses(symbol);
+            let read_only = uses.iter().all(|(_, used)| {
+                solid_kernel::work::tick();
+                if !matches!(
+                    used.kind,
+                    UseKind::Member { write: false } | UseKind::MemberEscape
+                ) {
+                    return false;
+                }
+                let Some(rest) = bytes
+                    .get(used.span.end as usize..)
+                    .and_then(|rest| rest.strip_prefix(b"."))
+                else {
+                    return false;
+                };
+                let length = rest.iter().take_while(|&&byte| name(byte)).count();
+                if length == 0 || rest.get(length).is_some_and(|&byte| byte >= 0x80) {
+                    return false;
+                }
+                std::str::from_utf8(&rest[..length]).is_ok_and(|key| keys.contains(key))
+            });
+            // Every value reference is one of the call graph's uses: a reference it does not
+            // list is no read this answer saw.
+            let references = scoping.get_resolved_references(symbol).count();
+            if read_only && references == uses.len() {
+                closed.stores.insert(symbol, keys);
+            }
+        }
+
+        // Local functions: a plain binding no code writes or exports.
+        for symbol in functions {
+            solid_kernel::work::tick();
+            let written = scoping
+                .get_resolved_references(symbol)
+                .any(|reference| reference.is_write());
+            let exported = calls
+                .uses(symbol)
+                .iter()
+                .any(|(_, used)| used.kind == UseKind::Export);
+            if !written && !exported && scoping.symbol_redeclarations(symbol).is_empty() {
+                closed.functions.insert(symbol);
+            }
+        }
+        closed
+    }
+
+    /// Whether `expression` (a leaf the constants call dynamic) can only give a primitive
+    /// literal this module writes (see the module documentation): a call of a closed signal's
+    /// accessor or of a closed local function, or a closed store's `store.key`. Constant time.
+    pub fn holds(&self, scoping: &Scoping, expression: &Expression<'_>) -> bool {
+        let symbol = |expression: &Expression<'_>| match strip(expression) {
+            Expression::Identifier(identifier) => {
+                scoping.get_reference(identifier.reference_id()).symbol_id()
+            }
+            _ => None,
+        };
+        match strip(expression) {
+            Expression::CallExpression(call) => symbol(&call.callee).is_some_and(|callee| {
+                self.getters.contains(&callee) || self.functions.contains(&callee)
+            }),
+            Expression::StaticMemberExpression(member) if !member.optional => {
+                let Expression::Identifier(object) = &member.object else {
+                    return false;
+                };
+                scoping
+                    .get_reference(object.reference_id())
+                    .symbol_id()
+                    .and_then(|store| self.stores.get(&store))
+                    .is_some_and(|keys| keys.contains(member.property.name.as_str()))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the module has no closed binding.
+    pub fn is_empty(&self) -> bool {
+        self.getters.is_empty() && self.stores.is_empty() && self.functions.is_empty()
+    }
+}
+
+/// Through parentheses and TypeScript's wrappers, which do not run.
+fn strip<'e, 'a>(expression: &'e Expression<'a>) -> &'e Expression<'a> {
+    let mut current = expression;
+    loop {
+        current = match current {
+            Expression::ParenthesizedExpression(inner) => &inner.expression,
+            Expression::TSAsExpression(inner) => &inner.expression,
+            Expression::TSSatisfiesExpression(inner) => &inner.expression,
+            Expression::TSNonNullExpression(inner) => &inner.expression,
+            Expression::TSTypeAssertion(inner) => &inner.expression,
+            _ => return current,
+        };
+    }
+}
+
+/// A primitive literal written as such (see the module documentation).
+fn literal(expression: &Expression<'_>) -> bool {
+    match strip(expression) {
+        Expression::StringLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_)
+        | Expression::BigIntLiteral(_) => true,
+        Expression::TemplateLiteral(template) => template.expressions.is_empty(),
+        _ => false,
+    }
+}
+
+/// The keys of an object literal whose every property is a plain static key holding a
+/// primitive literal; `None` otherwise.
+fn literal_keys(expression: &Expression<'_>) -> Option<FxHashSet<CompactStr>> {
+    let Expression::ObjectExpression(object) = strip(expression) else {
+        return None;
+    };
+    let mut keys = FxHashSet::default();
+    for property in &object.properties {
+        solid_kernel::work::tick();
+        let ObjectPropertyKind::ObjectProperty(property) = property else {
+            return None;
+        };
+        // A getter, a setter or a method is another kind of property.
+        if property.shorthand || !literal(&property.value) {
+            return None;
+        }
+        let key = match &property.key {
+            PropertyKey::StaticIdentifier(identifier) => identifier.name.as_str(),
+            PropertyKey::StaticStringLiteral(string) => string.value.as_str()?,
+            // A computed key, a number (whose spelling JavaScript computes), a private name.
+            _ => return None,
+        };
+        if key == "__proto__" {
+            return None;
+        }
+        keys.insert(CompactStr::from(key));
+    }
+    Some(keys)
+}
+
+/// Whether every `return` of a function body (its own, nested functions aside) gives a
+/// primitive literal or nothing.
+struct Returns {
+    literal: bool,
+}
+
+impl<'a> Visit<'a> for Returns {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
+    fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
+        if statement
+            .argument
+            .as_ref()
+            .is_some_and(|argument| !literal(argument))
+        {
+            self.literal = false;
+        }
+    }
+
+    // Another function's returns are its own.
+    fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
+
+    fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+
+    fn visit_class(&mut self, _: &oxc_ast::ast::Class<'a>) {}
+}
+
+/// Whether a function's every result is a primitive literal or `undefined`.
+fn returns_literals(function: Candidate<'_, '_>) -> bool {
+    match function {
+        Candidate::Arrow(arrow) => {
+            if arrow.r#async {
+                return false;
+            }
+            match &arrow.body {
+                ArrowFunctionBody::FunctionBody(body) => {
+                    let mut returns = Returns { literal: true };
+                    for statement in &body.statements {
+                        returns.visit_statement(statement);
+                    }
+                    returns.literal
+                }
+                body => body.as_expression().is_some_and(literal),
+            }
+        }
+        Candidate::Function(function) => {
+            if function.r#async || function.generator {
+                return false;
+            }
+            let Some(body) = &function.body else {
+                return false;
+            };
+            let mut returns = Returns { literal: true };
+            for statement in &body.statements {
+                returns.visit_statement(statement);
+            }
+            returns.literal
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Candidate<'e, 'a> {
+    Arrow(&'e ArrowFunctionExpression<'a>),
+    Function(&'e Function<'a>),
+}
+
+struct Walk<'s> {
+    scoping: &'s Scoping,
+    calls: &'s Calls,
+    /// The calls (not `new`, not tagged) given no argument, or one primitive literal through
+    /// parentheses and TypeScript's wrappers: a literal write, if the callee is a setter.
+    literal_writes: FxHashSet<NodeId>,
+    /// The candidate stores: `const [store] = createStore({ … })`, with the literal's keys.
+    stores: Vec<(SymbolId, FxHashSet<CompactStr>)>,
+    /// The candidate functions, their every result a literal; the binding still to check.
+    functions: Vec<SymbolId>,
+}
+
+impl Walk<'_> {
+    fn declarator(&mut self, kind: VariableDeclarationKind, declarator: &VariableDeclarator<'_>) {
+        if kind != VariableDeclarationKind::Const {
+            return;
+        }
+        let Some(init) = &declarator.init else {
+            return;
+        };
+        match &declarator.id {
+            BindingPattern::BindingIdentifier(id) => {
+                let Some(symbol) = id.symbol_id.get() else {
+                    return;
+                };
+                let candidate = match strip(init) {
+                    Expression::ArrowFunctionExpression(arrow) => Candidate::Arrow(arrow),
+                    Expression::FunctionExpression(function) => Candidate::Function(function),
+                    _ => return,
+                };
+                if returns_literals(candidate) {
+                    self.functions.push(symbol);
+                }
+            }
+            BindingPattern::ArrayPattern(pattern) => {
+                let Expression::CallExpression(call) = strip(init) else {
+                    return;
+                };
+                let Some(primitive) = self.calls.primitive(call.node_id()) else {
+                    return;
+                };
+                let [Some(BindingPattern::BindingIdentifier(id))] = pattern.elements.as_slice()
+                else {
+                    return;
+                };
+                let Some(symbol) = id.symbol_id.get() else {
+                    return;
+                };
+                // The one-element pattern binds no setter; the tuple is bound in place.
+                if !primitive.proven
+                    || primitive.primitive != SolidPrimitive::CreateStore
+                    || primitive.spread
+                    || pattern.rest.is_some()
+                    || primitive.setter.is_some()
+                    || primitive.getter != Some(symbol)
+                    || self.calls.tracked(symbol) != Some(Tracked::Store)
+                {
+                    return;
+                }
+                let [argument] = call.arguments.as_slice() else {
+                    return;
+                };
+                let Some(keys) = argument.as_expression().and_then(literal_keys) else {
+                    return;
+                };
+                self.stores.push((symbol, keys));
+            }
+            _ => {}
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Walk<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
+    fn visit_variable_declaration(&mut self, declaration: &oxc_ast::ast::VariableDeclaration<'a>) {
+        for declarator in &declaration.declarations {
+            self.declarator(declaration.kind, declarator);
+        }
+        walk::walk_variable_declaration(self, declaration);
+    }
+
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        if function.is_declaration()
+            && let Some(symbol) = function.id.as_ref().and_then(|id| id.symbol_id.get())
+            && self.scoping.symbol_flags(symbol).is_function()
+            && returns_literals(Candidate::Function(function))
+        {
+            self.functions.push(symbol);
+        }
+        walk::walk_function(self, function, flags);
+    }
+
+    fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+        let literal_write = match call.arguments.as_slice() {
+            [] => true,
+            // A spread is no expression.
+            [argument] => argument.as_expression().is_some_and(literal),
+            _ => false,
+        };
+        if literal_write {
+            self.literal_writes.insert(call.node_id());
+        }
+        walk::walk_call_expression(self, call);
+    }
+}

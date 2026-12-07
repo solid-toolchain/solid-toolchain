@@ -28,6 +28,7 @@ pub mod intrinsics;
 pub mod jsx;
 pub mod lazy;
 pub mod modes;
+pub mod module_closed;
 pub mod names;
 pub mod origins;
 pub mod pragmas;

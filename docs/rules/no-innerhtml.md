@@ -87,8 +87,9 @@ a built-in the module replaces (S9).
 
 Security parity with the plugin: markup that may come from outside the program is the sink, and
 no rule can tell a safe dynamic value (a sanitizer's result, a prop the app always fills itself)
-from an unsafe one. A value is **static**, and not reported, only when the constants prove
-every string it can produce is one the program writes (`CheckCx::written` is `Constant`):
+from an unsafe one. A value is **static**, and not reported, only when every value it can
+give is a literal this module writes, through bindings nothing outside the module can reach
+(`CheckCx::written` is `Constant`):
 
 - every result leaf (`&&`, `||`, `??`, `?:`) is known to the constants (literals, templates and
   operators of them, never-written `const`s), or is the result only as no string but `""` (the
@@ -98,8 +99,36 @@ every string it can produce is one the program writes (`CheckCx::written` is `Co
 - a literal the constants do not hold is still text the program writes: a string past 8 KiB (in
   place, or a `const` bound to one), and a `+` or template of such. Its operands are read too,
   so a long text hides no dynamic operand beside it (`LONG + read()` is reported).
+- or a leaf is a module-closed literal (ruling P, `solid_semantic::module_closed`), proven by
+  construction, each a primitive literal (a string, a number, a boolean, `null`, a template with
+  no substitution):
+  - a **signal**'s read `get()`: a proven Solid `createSignal(literal)` (not the function form,
+    no argument spread) destructured in place as `const [get, set]` or `const [get]` (no tuple
+    binding, no rest), every use of `set` a direct call given one literal (through parentheses and
+    TypeScript's `as`, `satisfies`, `!`) or nothing, never
+    an updater, never passed on (`onChange={set}`, `ref={set}`), exported, aliased or `.call`ed;
+  - a **store**'s member `store.key`: a proven `createStore({ key: literal, … })` given only that
+    object literal (plain static keys, no getter, method, computed key, `__proto__` or spread),
+    destructured as `const [store]` (no setter bound), every use of `store` a read written
+    `store.key` of one of its keys: never written, passed (`unwrap`, `snapshot`, `createStore`,
+    `createProjection`, `reconcile`), aliased, exported, returned or spread;
+  - a **local function**'s call `f(…)`: bound by `const` or a function declaration never
+    written or redeclared, not exported, `async` or a generator, every `return` a literal or
+    nothing;
+  - a **forwarded prop** `props.key`, where Solid compiles the module's JSX: the component only
+    forwards (`CheckCx::props_forwarded`), is not exported nor used as a value (`<Dynamic>`,
+    `lazy`, a call), and every site is a tag of this module that gives `key` a string, a bare
+    attribute, or a value static by the shapes above, with no spread and no namespaced or
+    `__proto__` attribute (one level: a site passing another component's prop is reported; a
+    `mergeProps` default is not followed).
 
-What comes from elsewhere is reported (`Written::Dynamic`): a prop, a call, an import, a `let`,
+  Solid 2.0.4 gives a plain signal and a setterless store no other writer, and nothing
+  serializes a plain signal across hydration (`solid_equiv/tests/no_innerhtml.rs`,
+  `module_closed_literals`). Not in an opaque module (`eval`, `with`), and not `.join` of a
+  literal array (it needs `Array.prototype` intact).
+
+What comes from elsewhere is reported (`Written::Dynamic`): a prop, a call, an import, a `let`
+(each unless module-closed, above),
 a member of data some code of the module writes with a value from anywhere, JSX. What the
 facts do not answer is not (`Written::Unknown`, #73 and #65): an opaque module (a classic
 script, `eval`, nesting past the depth gate) and a leaf the constants do not fold. The value
