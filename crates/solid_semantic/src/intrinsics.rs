@@ -24,7 +24,10 @@
 //!    cannot tell is any of those names (#333): an object's or a class member's (`{ [k]: f }`,
 //!    `class { static [k] = f }`), or a fresh literal's written member (`const o = {}; o[k] =
 //!    f`; a `delete` puts nothing), or a pair's key given `Object.fromEntries` written in place
-//!    (`Object.fromEntries([[k, f]])`, `new Map([[k, f]])`: #342). Told are the keys [`Intrinsics::opaque`]'s list tells, and a
+//!    (`Object.fromEntries([[k, f]])`, `new Map([[k, f]])`: #342), or one the module builds
+//!    another way (#348: a `const` holding the pairs or a pair, `ks.map((k) => [k, f])`,
+//!    `Object.groupBy(xs, (x) => …)` with its callback in place; entries the module does not
+//!    build, a parameter's or `new FormData(f)`, are an unseen value's). Told are the keys [`Intrinsics::opaque`]'s list tells, and a
 //!    text with a character no name has (`` `data-${k}` ``, `"aria-" + k`); a binding or a
 //!    symbol that may not name nothing there makes the key any.
 //! 5. **Every group at once**: a computed member written with a key the module does not spell
@@ -207,7 +210,9 @@
 //!   (`const f = document.addEventListener`, `.call(null, …)`, a destructuring key,
 //!   `Reflect.get(el, "addEventListener")`: called unbound, it is the global object's, #342); a member a `<body>` or
 //!   `<frameset>` reflects onto its window ([`WINDOW_HANDLERS`]: `document.body.onresize`,
-//!   `prop:onmessage`, an object's key `"prop:onload"` for Solid's spread; #342) written with a value that may be a function reading its `this`, a
+//!   `prop:onmessage`, an object's key `"prop:onload"` for Solid's spread, or a computed key
+//!   the module cannot tell that begins with `prop:` and the start of such a name, `` `prop:${k}` ``:
+//!   #342, #348) written with a value that may be a function reading its `this`, a
 //!   parameter or `arguments` (the window calls it with itself as `this` and an event whose
 //!   `currentTarget` it is: anything but a primitive, or an arrow, a function or a function
 //!   binding never written that reads none of those), or written in a pattern, a loop's head or
@@ -238,6 +243,9 @@
 //!   arguments or a spread where its result is not dropped by a statement (it returns a window,
 //!   whatever its URL: #342); the same `open` by reflection (`x.open.call(r, u, …)` as the
 //!   direct call, its arguments shifted; `.apply`, `.bind`, `Reflect.apply(x.open, …)`: any),
+//!   or through a binding that holds it (#348: `const o = d.open`, `const { open } = d`, `o =
+//!   w.open`) called (`o(u, n, f)` as `x.open(u, n, f)` on an unknown receiver, `o.call(d, u,
+//!   n, f)` as `x.open.call`; a holder only read, `props.open ? … : …`, calls nothing),
 //!   but on a
 //!   module `const` object literal that owns it (R5, [`Scan::own_open`]: no spread, no
 //!   computed key, every `open` a method or a function or arrow value; never written,
@@ -272,10 +280,18 @@
 //!   the URL parser reads it: leading C0 controls and spaces, tabs and newlines dropped, any
 //!   case), and the same for each URL of a classic worker's `importScripts` (a global or a
 //!   member, #342), or `importScripts` held other than as a direct callee; a
-//!   navigation to a URL the module does not spell (`location`, `href`, `src`, `action` or
-//!   `formAction`, by name or by a `const` key, written in any position (a pattern, a loop's
-//!   head, an update, a compound assignment) other than a direct `=` or a logical assignment of
-//!   a string literal; `location.assign`/`replace` given
+//!   navigation to a URL the module does not spell (`location`, `href`, `src`, `action`,
+//!   `formAction` or `data`, an `<object>`'s URL (#348: Chrome 152 does not run a
+//!   `javascript:` one there, other engines unverified), by name or by a `const` key, written
+//!   in any position (a pattern, a loop's head, an update, a compound assignment) other than a
+//!   direct `=` or a logical assignment of a string, number, boolean or `null` literal, on
+//!   anything but a fresh literal (`const o = {}; o.href = f` is no element's, unless the
+//!   literal is spread: `<a {...o} />`, `spread(el, o)`); `protocol` so
+//!   written, or given a spelled `…script` (G6, #348: `a.href = "x:go()"; a.protocol =
+//!   "javascript"; a.click()` runs `go()`, jsdom 26 and Chrome 152), as a member, an
+//!   `Object.assign` key, `prop:protocol` or a spread's; `navigation.navigate(u)` given a URL
+//!   the module does not tell (#348: Chrome 152 rejects a `javascript:` one, other engines
+//!   unverified); `location.assign`/`replace` given
 //!   anything else, or held other than as a direct callee; the global `location` or `document.location`
 //!   held other than as a member's object or a written member; `setAttribute(NS)` of one of
 //!   those names, `xlink:href` too, given a value the module does not spell, or
@@ -293,7 +309,33 @@
 //!   `xlink:href`, or an `attributeName` the module does not spell) whose `values`, `to`,
 //!   `from` or `by` is not a value it so folds to); a
 //!   string holding `script:` (a `javascript:` URL), `<script`, or the tag name `script`
-//!   (case, white space and control characters ignored).
+//!   (case, white space and control characters ignored);
+//!   a `<meta>`'s `content` the module does not fold to a string, where its `http-equiv` may
+//!   be `refresh` (one it does not spell, or a spread: #314);
+//!   a JSX spread of an object literal on an element (#314, #283 item 3), each key as Solid
+//!   2.0.4's `assignProp` writes it ([`Scan::spread_prop`]): `on` and an upper-case letter a
+//!   listener (nothing), `prop:X` and `innerHTML`, `textContent`, `innerText` the member (as
+//!   route 3 and the code members above), anything else `setAttribute`'s (an `on…` key given
+//!   anything but `null`, `undefined` or a function, `srcdoc`, a navigation given a URL the
+//!   module does not tell); a key it cannot tell is code unless every value holds a `-`, no
+//!   `:` and does not begin with `on` (`` `data-${k}` ``) or names nothing; a component's
+//!   spread as its attributes (`innerHTML`, an `on…` string); a spread inside the literal, or
+//!   a bare spread (`<a {...p} />`), is left to a ruling (#314: +55 opaque corpus modules);
+//!   Solid's DOM helpers imported by name or as a namespace from `@solidjs/web` or
+//!   `solid-js/web` (or bound off that namespace, `const { spread } = web`;
+//!   [`Scan::web_call`]: `setAttribute`, `setAttributeNS`, `ssrAttribute`,
+//!   `ssrElementAttribute` as the element's `setAttribute`; `setProperty`,
+//!   `setStatefulProperty` a member written; `spread`, `assign`, `ssrElement` of a literal, or
+//!   of an arrow returning one, as a JSX spread, `ssrElement` of a tag the module does not
+//!   spell; `template` of markup the module does not spell or that holds an inline handler,
+//!   `ssr` so, or given any hole), or one held other than as a direct callee; `Object.assign`'s literal source where A1 does not apply, on anything but
+//!   a fresh literal, with a code key (a getter's too: `{ get innerHTML() {…} }`), a
+//!   navigation's or `protocol`'s not given a spelled string (#348).
+//! - **An evaluator reached** (#348): Node's `vm` imported, re-exported (`export *` too),
+//!   `import()`ed, or given to any call (`require("vm")`, `module.require`, `createRequire(u)`'s
+//!   require, `process.getBuiltinModule`); a global `require` or `getBuiltinModule` given a
+//!   specifier the module does not spell: opaque for the groups, as the global object reached is; the DOM globals
+//!   are judged by the strings the module spells, as for any evaluator.
 //!
 //! **The DOM globals** ([`Intrinsics::dom_global_intact`], gaps-server-rules E): whether the
 //! module may install or replace one of [`INSTALLABLE`] (`document`, `window`, ...) on the global
@@ -629,8 +671,25 @@ const CODE_MEMBERS: &str = "createContextualFragment execCommand innerHTML inser
     attributes evaluate getAttributeNode getAttributeNodeNS setAttributeNode setAttributeNodeNS";
 /// Members whose write sets a script element's text.
 const CODE_WRITES: &str = "innerText nodeValue text textContent";
-/// Members and globals whose write navigates (a `javascript:` URL runs code).
-const NAVIGATES: &str = "action formAction href location src";
+/// Members and globals whose write navigates (a `javascript:` URL runs code). `data` is an
+/// `<object>`'s URL (#348: Chrome 152 does not run a `javascript:` one there; other engines
+/// unverified, so taken as a navigation).
+const NAVIGATES: &str = "action data formAction href location src";
+
+/// A member whose write navigates ([`NAVIGATES`]), or changes the scheme of a URL that may
+/// then be navigated to: `protocol` (G6, #348: `a.href = "x:go()"; a.protocol = "javascript";
+/// a.click()` runs `go()`; a URL whose scheme is not special takes any other such scheme).
+fn url_written(name: &str) -> bool {
+    listed(NAVIGATES, name) || name == "protocol"
+}
+
+/// A spelled value of a URL member `name` that may still make code: a `protocol` naming a
+/// `…script` scheme once the URL parser's tabs and newlines are dropped (`"java\tscript"`),
+/// any case. (A navigation's spelled `javascript:` URL is a string the module spells: code
+/// anyway.)
+fn code_protocol(name: &str, text: &str) -> bool {
+    name == "protocol" && plain(text).contains("script")
+}
 /// The key-writing statics of `Object` and `Reflect`: their first argument is written.
 const KEY_WRITERS: &str =
     "assign defineProperties defineProperty deleteProperty set setPrototypeOf";
@@ -661,6 +720,19 @@ const NUMBER_USE: u8 = 2;
 /// `false`), but `document.all` is falsy too, and its string is its `toString`'s,
 /// `valueOf`'s or `Symbol.toPrimitive`'s: none of them written (`Scan::stringifier_written`).
 const FALSY_USE: u8 = 4;
+
+/// Solid's DOM helpers ([`Scan::web_call`]) whose arguments may make code (#314).
+const WEB_HELPERS: &str = "assign setAttribute setAttributeNS setProperty setStatefulProperty \
+    spread ssr ssrAttribute ssrElement ssrElementAttribute template";
+
+/// A module that evaluates strings as code (Node's `vm`, #348): imported, required or got
+/// (`process.getBuiltinModule("vm")`), it may run any, so no group is intact
+/// ([`Scan::reach`]). The DOM globals stay judged by the strings the module spells, which an
+/// evaluator it reaches may run ([`Intrinsics::dom_global_intact`]: `vm.runInThisContext(
+/// "document = …")`), as before.
+fn evaluator_module(specifier: &str) -> bool {
+    matches!(specifier, "vm" | "node:vm")
+}
 
 const SPELLED_CALLS: &str = "createAttribute createAttributeNS createElement createElementNS \
     setAttribute setAttributeNS toggleAttribute";
@@ -705,6 +777,31 @@ fn code_scheme(url: &str) -> bool {
     ["data:", "blob:", "javascript:"]
         .iter()
         .any(|scheme| url.starts_with(scheme))
+}
+
+/// Whether markup holds an inline handler: an attribute named `on` and letters, any case
+/// (`<img onerror=go()>`, `<a/onclick="…">`), taken wherever it may be one (after white
+/// space, a `/` or a quote).
+fn inline_markup_handler(markup: &str) -> bool {
+    solid_kernel::work::add(markup.len());
+    let markup = markup.to_ascii_lowercase();
+    let bytes = markup.as_bytes();
+    markup.match_indices("on").any(|(at, _)| {
+        at > 0
+            && matches!(
+                bytes[at - 1],
+                b' ' | b'\t' | b'\n' | b'\r' | 0x0c | b'/' | b'"' | b'\''
+            )
+            && {
+                let rest = &bytes[at + 2..];
+                let letters = rest.iter().take_while(|b| b.is_ascii_alphabetic()).count();
+                letters > 0
+                    && rest[letters..]
+                        .iter()
+                        .find(|b| !b.is_ascii_whitespace())
+                        .is_some_and(|&b| b == b'=')
+            }
+    })
 }
 
 /// An `on…` handler property (`onclick`; not a component's `onClick`).
@@ -928,6 +1025,20 @@ fn chain_root(expression: &Expression<'_>, scoping: &Scoping) -> Option<SymbolId
     }
 }
 
+/// A member `open` read (`d.open`, `d["open"]`, `d?.open`), the value held.
+fn member_open(expression: &Expression<'_>) -> bool {
+    let expression = expression.get_inner_expression();
+    let member = match expression {
+        Expression::ChainExpression(chain) => chain.expression.as_member_expression(),
+        expression => expression.as_member_expression(),
+    };
+    member.is_some_and(|member| {
+        member
+            .static_property_name()
+            .is_some_and(|name| name == "open")
+    })
+}
+
 /// Whether `expression` holds a TypeScript assertion other than `as const` (`x as T`,
 /// `<T>x`): a value TypeScript did not check against the type it then carries.
 fn asserts(expression: &Expression<'_>) -> bool {
@@ -1017,6 +1128,7 @@ impl Intrinsics {
                 .map(|comment| comment.span)
                 .collect(),
             assertions: std::collections::BTreeSet::new(),
+            open_held: FxHashSet::default(),
         };
         declarators.visit_program(program);
         let mut scan = Scan {
@@ -1096,7 +1208,49 @@ impl Intrinsics {
             target_member_read: false,
             script_globals: FxHashSet::default(),
             head_declarations: FxHashSet::default(),
+            web_helpers: FxHashMap::default(),
+            web_namespaces: FxHashSet::default(),
+            web_calls: FxHashMap::default(),
+            open_held: std::mem::take(&mut declarators.open_held),
+            fresh_urls: FxHashSet::default(),
+            member_object_refs: FxHashMap::default(),
+            evaluators: FxHashSet::default(),
+            spelled_evaluations: FxHashMap::default(),
         };
+        // Solid's DOM helpers imported (#314), and Node's evaluator (#348).
+        for statement in &program.body {
+            let Statement::ImportDeclaration(declaration) = statement else {
+                continue;
+            };
+            let source = declaration.source.value.as_str();
+            if source.is_some_and(evaluator_module) {
+                scan.reach();
+                // Each binding it gives is followed: a string the module does not spell, run
+                // there, may install a DOM global.
+                for specifier in declaration.specifiers.iter().flatten() {
+                    scan.evaluators.extend(specifier.local().symbol_id.get());
+                }
+            }
+            if !matches!(source, Some("@solidjs/web" | "solid-js/web")) {
+                continue;
+            }
+            for specifier in declaration.specifiers.iter().flatten() {
+                match specifier {
+                    ImportDeclarationSpecifier::ImportSpecifier(specifier) => {
+                        if let Some(symbol) = specifier.local.symbol_id.get()
+                            && let imported = specifier.imported.name().as_str()
+                            && listed(WEB_HELPERS, imported)
+                        {
+                            scan.web_helpers.insert(symbol, imported.to_owned());
+                        }
+                    }
+                    ImportDeclarationSpecifier::ImportNamespaceSpecifier(specifier) => {
+                        scan.web_namespaces.extend(specifier.local.symbol_id.get());
+                    }
+                    ImportDeclarationSpecifier::ImportDefaultSpecifier(_) => {}
+                }
+            }
+        }
         for symbol in scoping.symbol_ids() {
             for reference in scoping.get_resolved_references(symbol) {
                 solid_kernel::work::tick();
@@ -1139,6 +1293,30 @@ impl Intrinsics {
             }
         }
         scan.visit_program(program);
+        // Node's `vm` reached (#348): the DOM globals stay judged by the strings the module
+        // spells only where every use of it runs one.
+        if scan.evaluators.iter().any(|&symbol| {
+            scan.spelled_evaluations.get(&symbol).copied()
+                != Some(scoping.get_resolved_references(symbol).count())
+        }) {
+            scan.found.installed = u16::MAX;
+        }
+        if scan.fresh_urls.iter().any(|&symbol| {
+            scan.exported.contains(&symbol)
+                || scan.member_object_refs.get(&symbol).copied()
+                    != Some(scoping.get_resolved_references(symbol).count())
+        }) {
+            scan.opaque();
+        }
+        // A helper held other than as a direct callee (`const set = setAttribute`, an
+        // argument, an export) may be called with anything.
+        for &symbol in scan.web_helpers.keys() {
+            let references = scoping.get_resolved_references(symbol).count();
+            if scan.web_calls.get(&symbol).copied().unwrap_or(0) != references {
+                scan.found.opaque = true;
+                scan.found.installed = u16::MAX;
+            }
+        }
         // A1: `Object.assign` taken for named writes is the built-in only where the module
         // leaves `Object`'s statics alone (`Object = …`, `x.assign = …`): otherwise it is any
         // key writer, route 5's.
@@ -1389,6 +1567,10 @@ struct Declarators<'s, 'a> {
     /// R4b: where each TypeScript assertion other than `as const` starts, for
     /// [`Declarators::asserting`].
     assertions: std::collections::BTreeSet<u32>,
+    /// #348: the bindings that may hold a member `open` read off its object (`const o =
+    /// document.open`, `const { open } = d`, `o = w.open`): called, it is that `open`
+    /// called unbound ([`Scan::open_call`]).
+    open_held: FxHashSet<SymbolId>,
 }
 
 impl Declarators<'_, '_> {
@@ -1525,6 +1707,12 @@ impl<'a> Visit<'a> for Declarators<'_, 'a> {
                     }
                     if let BindingPattern::BindingIdentifier(binding) = &declarator.id
                         && let Some(symbol) = binding.symbol_id.get()
+                        && declarator.init.as_ref().is_some_and(member_open)
+                    {
+                        self.open_held.insert(symbol);
+                    }
+                    if let BindingPattern::BindingIdentifier(binding) = &declarator.id
+                        && let Some(symbol) = binding.symbol_id.get()
                         && let Some(init) = &declarator.init
                     {
                         self.found
@@ -1534,7 +1722,36 @@ impl<'a> Visit<'a> for Declarators<'_, 'a> {
                     }
                 }
             }
+            // `const { open } = document`, `({ open: o }) => …` (#348).
+            oxc_ast::AstKind::BindingProperty(property) => {
+                if property
+                    .key
+                    .static_name()
+                    .is_some_and(|name| name == "open")
+                {
+                    let binding = match &property.value {
+                        BindingPattern::BindingIdentifier(binding) => Some(binding),
+                        BindingPattern::AssignmentPattern(pattern) => match &pattern.left {
+                            BindingPattern::BindingIdentifier(binding) => Some(binding),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    self.open_held
+                        .extend(binding.and_then(|binding| binding.symbol_id.get()));
+                }
+            }
             oxc_ast::AstKind::AssignmentExpression(assignment) => {
+                if let AssignmentTarget::AssignmentTargetIdentifier(identifier) = &assignment.left
+                    && assignment.operator == AssignmentOperator::Assign
+                    && member_open(&assignment.right)
+                    && let Some(symbol) = identifier
+                        .reference_id
+                        .get()
+                        .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
+                {
+                    self.open_held.insert(symbol);
+                }
                 if let AssignmentTarget::AssignmentTargetIdentifier(identifier) = &assignment.left {
                     let kept = matches!(
                         assignment.operator,
@@ -1947,6 +2164,29 @@ struct Scan<'s, 'a> {
     script_globals: FxHashSet<SymbolId>,
     /// The declarations (by span) a `for … in/of` head makes: each iteration writes them.
     head_declarations: FxHashSet<Span>,
+    /// #314: the bindings of Solid's DOM helpers ([`WEB_HELPERS`]) imported by name, each its
+    /// imported name; the namespaces imported from Solid's web module; and how many direct
+    /// calls each helper binding has.
+    web_helpers: FxHashMap<SymbolId, String>,
+    web_namespaces: FxHashSet<SymbolId>,
+    web_calls: FxHashMap<SymbolId, usize>,
+    /// #348: the bindings that may hold a member `open` ([`Declarators::open_held`]).
+    open_held: FxHashSet<SymbolId>,
+    /// The fresh literals' bindings given a navigation the module does not spell (`const o =
+    /// {}; o.href = u`): exempt only while every reference reads or writes a member of the
+    /// literal ([`Scan::member_object_refs`]), so it is never spread onto an element (`<a
+    /// {...o} />`, `spread(el, o)`: Solid's `assignProp` writes the navigation there),
+    /// aliased or handed out.
+    fresh_urls: FxHashSet<SymbolId>,
+    /// #348: the bindings an import of Node's `vm` gives, and how many of their references
+    /// run code the module spells (`vm.runInThisContext("…")`, `new vm.Script("…")`,
+    /// `runInThisContext("…")`): any other may run a string it does not, which may install a
+    /// DOM global ([`Scan::evaluator_use`]).
+    evaluators: FxHashSet<SymbolId>,
+    spelled_evaluations: FxHashMap<SymbolId, usize>,
+    /// How many references of each binding are a member's object, the member not `valueOf`
+    /// (which returns the object itself).
+    member_object_refs: FxHashMap<SymbolId, usize>,
     /// R6: each `for … of` loop's variable over an array of strings the module spells, with
     /// those strings and the array's binding (`None`: a literal in place).
     loop_keys: FxHashMap<SymbolId, (Vec<String>, Option<SymbolId>)>,
@@ -2914,16 +3154,58 @@ impl<'a> Scan<'_, 'a> {
             if listed(WINDOW_HANDLERS, name) {
                 self.handler_value(value);
             }
-            let spelled = match value.get_inner_expression() {
-                Expression::StringLiteral(_) => true,
-                Expression::TemplateLiteral(template) => template.single_quasi().is_some(),
-                _ => false,
-            };
-            if listed(NAVIGATES, name) && !spelled {
+            if url_written(name)
+                && Self::spelled_text(value).is_none_or(|text| code_protocol(name, text))
+            {
                 self.opaque();
             }
         }
         true
+    }
+
+    /// `Object.assign`'s literal sources where A1 does not apply ([`Scan::assign_writes`]): a
+    /// key that writes code (`innerHTML`, `textContent`, …), a navigation or a `protocol` is
+    /// code unless its value is a plain property's string the module spells (not `protocol`'s
+    /// `…script`); a getter's or a setter's value is not told (#348).
+    fn assign_sources_code(&mut self, call: &CallExpression<'a>) {
+        for source in call.arguments.iter().skip(1) {
+            let Some(Expression::ObjectExpression(object)) =
+                source.as_expression().map(Expression::get_inner_expression)
+            else {
+                continue;
+            };
+            for property in &object.properties {
+                solid_kernel::work::tick();
+                let (key, value) = match property {
+                    ObjectPropertyKind::ObjectProperty(property) => {
+                        (&property.key, Some(&property.value))
+                    }
+                    ObjectPropertyKind::MethodProperty(method) => (&method.key, None),
+                    ObjectPropertyKind::SpreadProperty(_) => continue,
+                };
+                let Some(name) = self.key_name(key) else {
+                    continue;
+                };
+                let Some(name) = name.as_str() else {
+                    continue;
+                };
+                let spelled = value
+                    .and_then(Self::spelled_text)
+                    .is_some_and(|text| !code_protocol(name, text));
+                if listed(CODE_MEMBERS, name)
+                    || listed(CODE_WRITES, name)
+                    || (url_written(name) && !spelled)
+                {
+                    self.opaque();
+                }
+                if listed(WINDOW_HANDLERS, name) {
+                    match value {
+                        Some(value) => self.handler_value(value),
+                        None => self.reach(),
+                    }
+                }
+            }
+        }
     }
 
     /// An object or array literal written in place with no spread: its own values are the
@@ -3190,24 +3472,207 @@ impl<'a> Scan<'_, 'a> {
                 }
             }
             if handler && !is_event_name(name) {
-                written = match expression.get_inner_expression() {
-                    Expression::NullLiteral(_)
-                    | Expression::ArrowFunctionExpression(_)
-                    | Expression::FunctionExpression(_) => false,
-                    Expression::UnaryExpression(unary) => unary.operator != UnaryOperator::Void,
-                    Expression::Identifier(identifier) => match self.symbol(identifier) {
-                        Some(symbol) => {
-                            self.stringified.push(symbol);
-                            false
-                        }
-                        None => identifier.name != "undefined",
-                    },
-                    _ => true,
-                };
+                written = self.inline_handler(expression);
             }
         }
         if handler && !is_event_name(name) && written {
             self.opaque();
+        }
+    }
+
+    /// Whether `value`, given `setAttribute` as an inline handler's (`onerror`), may be a
+    /// string (code): anything but `null`, `undefined`, a function written in place, or a
+    /// binding proven to hold one (checked once the walk is done: [`Scan::stringified`]).
+    fn inline_handler(&mut self, value: &Expression<'a>) -> bool {
+        match value.get_inner_expression() {
+            Expression::NullLiteral(_)
+            | Expression::ArrowFunctionExpression(_)
+            | Expression::FunctionExpression(_) => false,
+            Expression::UnaryExpression(unary) => unary.operator != UnaryOperator::Void,
+            Expression::Identifier(identifier) => match self.symbol(identifier) {
+                Some(symbol) => {
+                    self.stringified.push(symbol);
+                    false
+                }
+                None => identifier.name != "undefined",
+            },
+            _ => true,
+        }
+    }
+
+    /// A JSX spread's object literal (`<img {...{ onerror: s }} />`, #314, #283 item 3), or
+    /// the props an imported `spread`/`assign`/`ssrElement` is given: each key Solid's
+    /// `assignProp` writes ([`Scan::spread_prop`]). A key the module cannot tell may be
+    /// `innerHTML` or an inline handler: opaque, unless every value it may take holds a `-`
+    /// and no `:` and does not begin with `on` (`` `data-${k}` ``: an attribute no code reads)
+    /// or names nothing (a number, a boolean). A spread inside (`{ ...p }`) is a bare spread's,
+    /// left as `<a {...p} />` is (#314: a ruling first).
+    fn spread_props(&mut self, object: &ObjectExpression<'a>) {
+        for property in &object.properties {
+            solid_kernel::work::tick();
+            let (key, value) = match property {
+                ObjectPropertyKind::ObjectProperty(property) => {
+                    (&property.key, Some(&property.value))
+                }
+                // A method's value is a function (its source an inline handler's, which only
+                // makes the function); a getter's or setter's is not the module's to tell.
+                ObjectPropertyKind::MethodProperty(method) => (&method.key, None),
+                ObjectPropertyKind::SpreadProperty(_) => continue,
+            };
+            match self.key_name(key) {
+                Some(name) => {
+                    if let Some(name) = name.as_str() {
+                        let method = matches!(property, ObjectPropertyKind::MethodProperty(method)
+                            if method.kind == ObjectMethodKind::Method);
+                        self.spread_prop(name, value, method);
+                    }
+                }
+                None => {
+                    let Some(key) = key.as_expression() else {
+                        continue;
+                    };
+                    let told = matches!(self.folds(key), Some(Folded::Number(_) | Folded::Flag(_)))
+                        || leading_text(key).is_some_and(|text| {
+                            text.contains('-') && !text.contains(':') && !starts_on(text)
+                        });
+                    if !told {
+                        self.opaque();
+                    }
+                }
+            }
+        }
+    }
+
+    /// A call or a construction of `callee` given `arguments`: where `callee` is a binding of
+    /// Node's `vm` or one's member (`vm.runInThisContext`, `vm.Script`) and the first argument
+    /// a string the module spells, a spelled evaluation ([`Scan::evaluators`]).
+    fn evaluator_use(&mut self, callee: &Expression<'a>, arguments: &[Argument<'a>]) {
+        let binding = match callee.get_inner_expression() {
+            Expression::Identifier(identifier) => Some(identifier),
+            Expression::StaticMemberExpression(member) => {
+                match member.object.get_inner_expression() {
+                    Expression::Identifier(identifier) => Some(identifier),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some(symbol) = binding.and_then(|identifier| self.symbol(identifier))
+            && self.evaluators.contains(&symbol)
+            && arguments
+                .first()
+                .and_then(Argument::as_expression)
+                .and_then(Self::spelled_text)
+                .is_some()
+        {
+            *self.spelled_evaluations.entry(symbol).or_default() += 1;
+        }
+    }
+
+    /// A reference that is a member's object ([`Scan::member_object_refs`]).
+    fn member_object(&mut self, object: &Expression<'a>) {
+        if let Expression::Identifier(identifier) = object
+            && let Some(symbol) = self.symbol(identifier)
+        {
+            *self.member_object_refs.entry(symbol).or_default() += 1;
+        }
+    }
+
+    /// A spread's props (`<a {...props} />`, `spread(el, props)`): an object literal written
+    /// in place, or returned by an arrow written in place (`spread(el, () => ({ … }))`: Solid
+    /// reads it in an effect), each key judged ([`Scan::spread_props`]).
+    fn spread_argument(&mut self, props: &Expression<'a>) {
+        let mut props = props.get_inner_expression();
+        if let Expression::ArrowFunctionExpression(arrow) = props
+            && let Some(body) = arrow.get_expression()
+        {
+            props = body.get_inner_expression();
+        }
+        if let Expression::ObjectExpression(object) = props {
+            self.spread_props(object);
+        }
+    }
+
+    /// One key of a spread's props, as Solid 2.0.4's `assignProp` writes it on an element:
+    /// `on` and an upper-case letter is a listener (no code); `prop:X` and the child
+    /// properties (`innerHTML`, `textContent`, `innerText`) the member; `style`, `class`,
+    /// `ref` their own; anything else `setAttribute`'s (an `xlink:` one `setAttributeNS`'s):
+    /// an inline handler given a string runs it, a navigation a URL the module does not tell
+    /// may run code, `srcdoc` is markup. `value` is `None` for a method, getter or setter
+    /// (`method`: a method, whose value is a function).
+    fn spread_prop(&mut self, name: &str, value: Option<&Expression<'a>>, method: bool) {
+        // A component's spread is its props, judged as its attributes are (`<A innerHTML={s}
+        // />`, `<A onerror="go()" />`).
+        if !self.element {
+            let string = value.is_some_and(|value| Self::spelled_text(value).is_some());
+            if listed(CODE_MEMBERS, name)
+                || "innerhtml outerhtml srcdoc"
+                    .split(' ')
+                    .any(|code| name.eq_ignore_ascii_case(code))
+                || (starts_on(name) && string)
+            {
+                self.opaque();
+            }
+            return;
+        }
+        if !name.contains(':')
+            && name.len() > 2
+            && name.starts_with("on")
+            && name.as_bytes()[2].is_ascii_uppercase()
+        {
+            return;
+        }
+        // `<Dynamic {...{ component: "x-foo" }} />`: a custom element, as `component="x-foo"`.
+        if name == "component" {
+            if value
+                .and_then(Self::spelled_text)
+                .is_none_or(|tag| tag.contains('-'))
+            {
+                self.touch(Builtin::Dom);
+            }
+            return;
+        }
+        if listed("style class ref children", name) {
+            return;
+        }
+        let member = name
+            .strip_prefix("prop:")
+            .or_else(|| listed("innerHTML textContent innerText", name).then_some(name));
+        let url_known = |scan: &mut Self, value: Option<&Expression<'a>>| {
+            value.is_some_and(|value| {
+                let mut budget = FOLD_BUDGET;
+                scan.strict = true;
+                let known = scan.url_known(value, &mut budget);
+                scan.strict = false;
+                known
+            })
+        };
+        if let Some(member) = member {
+            // `node[member] = value`, as `prop:member={value}` (route 3's).
+            self.write_named(member);
+            self.mention(member);
+            if url_written(member)
+                && (!url_known(self, value)
+                    || value
+                        .and_then(Self::spelled_text)
+                        .is_some_and(|text| code_protocol(member, text)))
+            {
+                self.opaque();
+            }
+            return;
+        }
+        let local = name.rsplit(':').next().unwrap_or(name);
+        let navigates = NAVIGATES
+            .split_ascii_whitespace()
+            .any(|navigates| local.eq_ignore_ascii_case(navigates));
+        if (starts_on(name) && !method && value.is_none_or(|value| self.inline_handler(value)))
+            || name.eq_ignore_ascii_case("srcdoc")
+            || (navigates && !url_known(self, value))
+        {
+            self.opaque();
+        }
+        if name == "is" || name == "slot" {
+            self.touch(Builtin::Dom);
         }
     }
 
@@ -3656,30 +4121,88 @@ impl<'a> Scan<'_, 'a> {
             && self.member_reads.get(&symbol).copied() == Some(references)
     }
 
+    /// `expression` as the module builds it (#348): through a `const` or a `let` never
+    /// written (nor redeclared), its initializer, at most a few bindings deep.
+    fn built<'e>(&self, expression: &'e Expression<'a>) -> &'e Expression<'a>
+    where
+        'a: 'e,
+    {
+        let mut expression = expression.get_inner_expression();
+        for _ in 0..4 {
+            let Expression::Identifier(identifier) = expression else {
+                break;
+            };
+            let Some(symbol) = self.symbol(identifier) else {
+                break;
+            };
+            match self.declarators.get(&symbol) {
+                Some(&(
+                    VariableDeclarationKind::Const | VariableDeclarationKind::Let,
+                    Some(init),
+                )) if !self.written.contains(&symbol)
+                    && self.scoping.symbol_redeclarations(symbol).is_empty() =>
+                {
+                    expression = init.get_inner_expression();
+                }
+                _ => break,
+            }
+        }
+        expression
+    }
+
+    /// Whether `expression` is an array method's result whose callback the module writes in
+    /// place (`ks.map((k) => [k, f])`, `.flatMap`, `Array.from(xs, (x) => …)`): its pairs
+    /// are the callback's, whose keys the module may not tell.
+    fn callback_built(&self, expression: &Expression<'a>) -> bool {
+        let Expression::CallExpression(call) = expression.get_inner_expression() else {
+            return false;
+        };
+        call.callee
+            .get_inner_expression()
+            .as_member_expression()
+            .and_then(MemberExpression::static_property_name)
+            .is_some_and(|name| {
+                name.as_str()
+                    .is_some_and(|name| listed("flatMap from map", name))
+            })
+            && call.arguments.iter().any(|argument| {
+                matches!(
+                    argument,
+                    Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_)
+                )
+            })
+    }
+
     /// The pairs `Object.fromEntries` is given, written in place (an array literal, or the
     /// global `Map` constructed with one): each pair's key is a patch's ([`Scan::patch`]); a
-    /// spread key may be any.
+    /// spread key may be any. Pairs the module builds another way (#348) are followed: a
+    /// `const` or a `let` never written holding an array literal (`const pairs = [[k, f]]`,
+    /// the entries or one pair), or pairs an array method's callback written in place returns
+    /// (`ks.map((k) => [k, f])`: any key, [`Scan::patch_any`]). Entries the module does not
+    /// build (a parameter, a call's result, `new FormData(form)`) are an unseen value's, as
+    /// `JSON.parse`'s.
     fn entries_patch(&mut self, entries: &Expression<'a>) {
-        let entries = match entries.get_inner_expression() {
+        let entries = match self.built(entries) {
             Expression::NewExpression(new) if self.is_global(&new.callee, "Map") => {
                 match new
                     .arguments
                     .first()
                     .and_then(Argument::as_expression)
-                    .map(Expression::get_inner_expression)
+                    .map(|entries| self.built(entries))
                 {
                     Some(Expression::ArrayExpression(array)) => array,
+                    Some(entries) if self.callback_built(entries) => return self.patch_any(),
                     _ => return,
                 }
             }
             Expression::ArrayExpression(array) => array,
+            entries if self.callback_built(entries) => return self.patch_any(),
             _ => return,
         };
         for element in &entries.elements {
             solid_kernel::work::tick();
-            let Some(Expression::ArrayExpression(pair)) = element
-                .as_expression()
-                .map(Expression::get_inner_expression)
+            let Some(Expression::ArrayExpression(pair)) =
+                element.as_expression().map(|pair| self.built(pair))
             else {
                 continue;
             };
@@ -3693,6 +4216,123 @@ impl<'a> Scan<'_, 'a> {
                 None => {}
             }
         }
+    }
+
+    /// `setAttribute`-like `call` whose attribute's name is its `index`th argument and value
+    /// the next: an attribute the module does not spell, an `on…` one or `srcdoc` is code; a
+    /// navigating one (`href`, `xlink:href`) given a value the module does not spell too
+    /// (`createAttribute`'s is set later).
+    fn set_attribute(&mut self, call: &CallExpression<'a>, index: usize) {
+        let spelled = Self::spelled(call, index);
+        let navigates = spelled.is_some_and(|attribute| {
+            let local = attribute.rsplit(':').next().unwrap_or(attribute);
+            NAVIGATES
+                .split_ascii_whitespace()
+                .any(|navigates| local.eq_ignore_ascii_case(navigates))
+        });
+        if spelled.is_none_or(|attribute| {
+            starts_on(attribute) || attribute.eq_ignore_ascii_case("srcdoc")
+        }) || (navigates && Self::spelled(call, index + 1).is_none())
+        {
+            self.opaque();
+        }
+    }
+
+    /// A call of one of Solid's DOM helpers imported from `@solidjs/web` or `solid-js/web`
+    /// (#314), by its imported name: each does what the DOM call it wraps does, its node the
+    /// first argument. `setAttribute(node, name, value)` and `setAttributeNS(node, ns, name,
+    /// value)` as the element's own; `ssrAttribute(name, value)` the markup's attribute;
+    /// `setProperty(node, name, value)` and `setStatefulProperty` as `node[name] = value`;
+    /// `spread(node, props)`, `assign(node, props)` and `ssrElement(tag, props)` as a JSX
+    /// spread of `props` on an element ([`Scan::spread_props`]; props not written in place are
+    /// a bare spread's, left as `<a {...p} />` is); `template(html)` parses markup: an
+    /// `html` the module does not spell, or one with an inline handler, is code.
+    fn web_call(&mut self, call: &CallExpression<'a>, name: &str) {
+        let argument = |index: usize| call.arguments.get(index).and_then(Argument::as_expression);
+        match name {
+            "setAttribute" => self.set_attribute(call, 1),
+            "setAttributeNS" => self.set_attribute(call, 2),
+            "ssrAttribute" | "ssrElementAttribute" => self.set_attribute(call, 0),
+            // `ssr(strings, ...holes)` joins its holes into the markup raw: any hole, or a
+            // string the module does not spell or that holds an inline handler, is code
+            // (`ssr("<!DOCTYPE html>")`: markup the module spells).
+            "ssr" => {
+                let spelled = match argument(0).map(Expression::get_inner_expression) {
+                    Some(markup) if let Some(text) = Self::spelled_text(markup) => {
+                        !inline_markup_handler(text)
+                    }
+                    Some(Expression::ArrayExpression(strings)) => {
+                        strings.elements.iter().all(|string| {
+                            string
+                                .as_expression()
+                                .and_then(Self::spelled_text)
+                                .is_some_and(|text| !inline_markup_handler(text))
+                        })
+                    }
+                    _ => false,
+                };
+                if !spelled || call.arguments.len() > 1 {
+                    self.opaque();
+                }
+            }
+            "setProperty" | "setStatefulProperty" => match argument(1) {
+                Some(key) => match self.told_key(key) {
+                    Some(member) => {
+                        let outer = std::mem::replace(&mut self.element, true);
+                        self.spread_prop(&format!("prop:{member}"), argument(2), false);
+                        self.element = outer;
+                    }
+                    None => self.all(),
+                },
+                None => self.all(),
+            },
+            "spread" | "assign" | "ssrElement" => {
+                // `ssrElement(tag, …)`: a tag the module does not spell may be `script`, whose
+                // children are raw.
+                if name == "ssrElement" && Self::spelled(call, 0).is_none() {
+                    self.opaque();
+                }
+                if let Some(props) = argument(1) {
+                    let outer = std::mem::replace(&mut self.element, true);
+                    self.spread_argument(props);
+                    self.element = outer;
+                }
+            }
+            "template" if Self::spelled(call, 0).is_none_or(inline_markup_handler) => {
+                self.opaque();
+            }
+            _ => {}
+        }
+    }
+
+    /// A member `open` called on `receiver` (`None`: a binding that holds one, called unbound,
+    /// #348: `const o = w.open; o(u)` is `w.open(u)`, the global object its receiver).
+    /// `document.open(u, "_self", "")` returns a window (HTML's `open(url, name, features)`,
+    /// #342), whatever its URL: given three arguments or a spread, its result not dropped.
+    /// Given a URL the module does not tell, it navigates there.
+    fn open_call(&mut self, call: &CallExpression<'a>, receiver: Option<&Expression<'a>>) {
+        if (call.arguments.len() >= 3 || call.arguments.iter().any(Argument::is_spread))
+            && !self.dropped_statements.contains(&call.span)
+        {
+            self.open_window(receiver);
+        }
+        if let Some(first) = call.arguments.first().and_then(Argument::as_expression) {
+            let mut budget = FOLD_BUDGET;
+            self.strict = true;
+            let known = self.url_known(first, &mut budget);
+            self.strict = false;
+            if !known {
+                self.open_unknown(receiver);
+            }
+        } else if !call.arguments.is_empty() {
+            self.open_unknown(receiver);
+        }
+    }
+
+    /// Whether `expression` is a binding that may hold a member `open` (#348).
+    fn holds_open(&self, expression: &Expression<'a>) -> bool {
+        matches!(expression.get_inner_expression(), Expression::Identifier(identifier)
+            if self.symbol(identifier).is_some_and(|symbol| self.open_held.contains(&symbol)))
     }
 
     /// A member `open` on `receiver` that may return a window (#342): reached, unless
@@ -3757,13 +4397,25 @@ impl<'a> Scan<'_, 'a> {
     }
 
     /// An object's key `prop:` and a [`WINDOW_HANDLERS`] name: Solid's spread on an element
-    /// writes that member (`assignProp`'s `node[prop.slice(5)] = value`).
+    /// writes that member (`assignProp`'s `node[prop.slice(5)] = value`); or a computed key
+    /// the module cannot tell that begins with `prop:` and the start of one of those names
+    /// (`` `prop:${k}` ``, `"prop:on" + k`: any of them, #348).
     fn window_prop_key(&self, key: &PropertyKey<'a>) -> bool {
-        self.key_name(key).is_some_and(|name| {
-            name.as_str()
+        match self.key_name(key) {
+            Some(name) => name
+                .as_str()
                 .and_then(|name| name.strip_prefix("prop:"))
-                .is_some_and(|name| listed(WINDOW_HANDLERS, name))
-        })
+                .is_some_and(|name| listed(WINDOW_HANDLERS, name)),
+            None => key
+                .as_expression()
+                .and_then(leading_text)
+                .and_then(|text| text.strip_prefix("prop:"))
+                .is_some_and(|rest| {
+                    WINDOW_HANDLERS
+                        .split_ascii_whitespace()
+                        .any(|handler| handler.starts_with(rest))
+                }),
+        }
     }
 
     /// Whether `member` may be a [`WINDOW_HANDLERS`] one: its told name, or a choice's.
@@ -3949,6 +4601,15 @@ impl<'a> Scan<'_, 'a> {
             }
             Some(name) if statics && listed(KEY_WRITERS, name) => {
                 let target = call.arguments.first().and_then(Argument::as_expression);
+                // A literal source's code key, whatever its value (#348: `Object.assign(el, {
+                // get innerHTML() { return s; } })` writes `el.innerHTML`), where A1 does not
+                // apply, on anything but a fresh literal. (A1's writes are judged by name.)
+                if name == "assign"
+                    && object
+                    && target.is_some_and(|target| !self.fresh_literal(target))
+                {
+                    self.assign_sources_code(call);
+                }
                 if name == "assign"
                     && object
                     && let Some(target) = target
@@ -3973,24 +4634,7 @@ impl<'a> Scan<'_, 'a> {
             Some(
                 name @ ("setAttribute" | "setAttributeNS" | "createAttribute" | "createAttributeNS"
                 | "toggleAttribute"),
-            ) => {
-                let index = usize::from(name.ends_with("NS"));
-                let spelled = Self::spelled(call, index);
-                // A navigating attribute (`href`, `xlink:href`) given a value the module does not
-                // spell (`createAttribute`'s is set later).
-                let navigates = spelled.is_some_and(|attribute| {
-                    let local = attribute.rsplit(':').next().unwrap_or(attribute);
-                    NAVIGATES
-                        .split_ascii_whitespace()
-                        .any(|navigates| local.eq_ignore_ascii_case(navigates))
-                });
-                if spelled.is_none_or(|attribute| {
-                    starts_on(attribute) || attribute.eq_ignore_ascii_case("srcdoc")
-                }) || (navigates && Self::spelled(call, index + 1).is_none())
-                {
-                    self.opaque();
-                }
-            }
+            ) => self.set_attribute(call, usize::from(name.ends_with("NS"))),
             Some(name @ ("createElement" | "createElementNS")) => {
                 let index = usize::from(name.ends_with("NS"));
                 match Self::spelled(call, index) {
@@ -4009,6 +4653,19 @@ impl<'a> Scan<'_, 'a> {
                     self.entries_patch(entries);
                 }
             }
+            // `Object.groupBy(xs, (x) => x.k)` keys its groups by the callback's results
+            // (#348): any key, where the module writes the callback in place.
+            Some("groupBy")
+                if object
+                    && matches!(
+                        call.arguments.get(1),
+                        Some(
+                            Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_)
+                        )
+                    ) =>
+            {
+                self.patch_any();
+            }
             Some("setTimeout" | "setInterval") => self.callback(call),
             // `document.open.call(d, u, "_self", "")`, `.apply`, `.bind`,
             // `Reflect.apply(document.open, …)`: the same `open`, its arguments shifted or
@@ -4017,7 +4674,8 @@ impl<'a> Scan<'_, 'a> {
                 if receiver
                     .map(Expression::get_inner_expression)
                     .and_then(Expression::as_member_expression)
-                    .is_some_and(|member| self.told_names(member).iter().any(|n| n == "open")) =>
+                    .is_some_and(|member| self.told_names(member).iter().any(|n| n == "open"))
+                    || receiver.is_some_and(|receiver| self.holds_open(receiver)) =>
             {
                 let arguments = &call.arguments;
                 let window = name != "call"
@@ -4048,10 +4706,14 @@ impl<'a> Scan<'_, 'a> {
                         .arguments
                         .first()
                         .and_then(Argument::as_expression)
-                        .map(Expression::get_inner_expression)
-                        .and_then(Expression::as_member_expression)
-                        .is_some_and(|member| {
-                            self.told_names(member).iter().any(|n| n == "open")
+                        .is_some_and(|callee| {
+                            self.holds_open(callee)
+                                || callee
+                                    .get_inner_expression()
+                                    .as_member_expression()
+                                    .is_some_and(|member| {
+                                        self.told_names(member).iter().any(|n| n == "open")
+                                    })
                         }) =>
             {
                 self.opaque();
@@ -4071,30 +4733,37 @@ impl<'a> Scan<'_, 'a> {
             }
             // `document.open(url, "_self", "")` is `window.open` (#328): a member `open` given
             // a URL the module does not tell (`xhr.open("GET", u)` is told: its method).
-            Some("open") if receiver.is_some() => {
-                // `document.open(u, "_self", "")` returns a window (HTML's `open(url, name,
-                // features)`, #342), whatever its URL: given three arguments or a spread, its
-                // result not dropped.
-                if (call.arguments.len() >= 3 || call.arguments.iter().any(Argument::is_spread))
-                    && !self.dropped_statements.contains(&call.span)
-                {
-                    self.open_window(receiver);
-                }
-                if let Some(first) = call.arguments.first().and_then(Argument::as_expression) {
-                    let mut budget = FOLD_BUDGET;
-                    self.strict = true;
-                    let known = self.url_known(first, &mut budget);
-                    self.strict = false;
-                    if !known {
-                        self.open_unknown(receiver);
-                    }
-                } else if !call.arguments.is_empty() {
-                    self.open_unknown(receiver);
-                }
-            }
+            Some("open") if receiver.is_some() => self.open_call(call, receiver),
             Some("assign" | "replace")
                 if receiver.is_some_and(|receiver| self.is_location(receiver))
                     && Self::spelled(call, 0).is_none() =>
+            {
+                self.opaque();
+            }
+            // The Navigation API's `navigation.navigate(url)` (#348): a navigation, as
+            // `location.assign`'s (Chrome 152 rejects a `javascript:` URL there; other engines
+            // unverified, so taken for one that runs).
+            Some("navigate")
+                if receiver.is_some_and(|receiver| self.names(receiver, "navigation")) =>
+            {
+                let told = call
+                    .arguments
+                    .first()
+                    .and_then(Argument::as_expression)
+                    .is_some_and(|first| {
+                        let mut budget = FOLD_BUDGET;
+                        self.strict = true;
+                        let known = self.url_known(first, &mut budget);
+                        self.strict = false;
+                        known
+                    });
+                if !told {
+                    self.opaque();
+                }
+            }
+            // `process.getBuiltinModule("vm")` (#348): Node's evaluator, or any module.
+            Some("getBuiltinModule")
+                if receiver.is_some() && Self::spelled(call, 0).is_none_or(evaluator_module) =>
             {
                 self.opaque();
             }
@@ -4144,6 +4813,54 @@ impl<'a> Scan<'_, 'a> {
 }
 
 impl<'a> Visit<'a> for Scan<'_, 'a> {
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        // `const { spread } = web` (#314): a helper bound off a namespace of Solid's web
+        // module, judged as one imported by name; a rest or a key the module does not spell
+        // may be any helper.
+        if let Some(Expression::Identifier(init)) = declarator
+            .init
+            .as_ref()
+            .map(Expression::get_inner_expression)
+            && self
+                .symbol(init)
+                .is_some_and(|symbol| self.web_namespaces.contains(&symbol))
+            && let BindingPattern::ObjectPattern(pattern) = &declarator.id
+        {
+            if pattern.rest.is_some() {
+                self.opaque();
+            }
+            for property in &pattern.properties {
+                solid_kernel::work::tick();
+                let Some(name) = property.key.static_name() else {
+                    self.opaque();
+                    continue;
+                };
+                let Some(name) = name.as_str().map(str::to_owned) else {
+                    self.opaque();
+                    continue;
+                };
+                if !listed(WEB_HELPERS, &name) {
+                    continue;
+                }
+                let binding = match &property.value {
+                    BindingPattern::BindingIdentifier(binding) => Some(binding),
+                    BindingPattern::AssignmentPattern(pattern) => match &pattern.left {
+                        BindingPattern::BindingIdentifier(binding) => Some(binding),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                match binding.and_then(|binding| binding.symbol_id.get()) {
+                    Some(symbol) => {
+                        self.web_helpers.insert(symbol, name);
+                    }
+                    None => self.opaque(),
+                }
+            }
+        }
+        walk::walk_variable_declarator(self, declarator);
+    }
+
     fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
         solid_kernel::work::tick();
     }
@@ -4244,6 +4961,9 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
 
     fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
         let object = member.object.get_inner_expression();
+        if member.property.name != "valueOf" {
+            self.member_object(object);
+        }
         if object.is_member_expression() {
             self.member_objects.insert(
                 object.span(),
@@ -4272,6 +4992,13 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
 
     fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
         let object = member.object.get_inner_expression();
+        // A key the module tells (`o["da" + "ta"]`) and not `valueOf`.
+        if self
+            .told_key(&member.expression)
+            .is_some_and(|name| name != "valueOf")
+        {
+            self.member_object(object);
+        }
         if self.is_prototype(object) {
             self.consumed.insert(object.span());
         }
@@ -4383,10 +5110,23 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 .and_then(|member| Some((member.span(), self.told_name(member)?))),
         };
         if let Some((span, name)) = &navigation
-            && listed(NAVIGATES, name)
+            && url_written(name)
             && !self.spelled_targets.contains(span)
         {
-            self.opaque();
+            // A fresh literal's member is no element's nor `location`'s (`const o = {};
+            // o.data = f`), unless the literal escapes (`<a {...o} />`, `spread(el, o)`:
+            // Solid's `assignProp` writes it there; checked once the walk is done,
+            // [`Scan::fresh_urls`]).
+            match target_member(target).map(|member| member.object().get_inner_expression()) {
+                Some(object) if self.fresh_literal(object) => {
+                    if let Expression::Identifier(identifier) = object
+                        && let Some(symbol) = self.symbol(identifier)
+                    {
+                        self.fresh_urls.insert(symbol);
+                    }
+                }
+                _ => self.opaque(),
+            }
         }
         walk::walk_simple_assignment_target(self, target);
     }
@@ -4400,7 +5140,11 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 | AssignmentOperator::LogicalAnd
                 | AssignmentOperator::LogicalNullish
         ) && match assignment.right.get_inner_expression() {
-            Expression::StringLiteral(_) => true,
+            // A number's, a boolean's or `null`'s string is no scheme's (`s.data = 5`).
+            Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_) => true,
             Expression::TemplateLiteral(template) => template.single_quasi().is_some(),
             _ => false,
         };
@@ -4431,7 +5175,15 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 SimpleAssignmentTarget::AssignmentTargetIdentifier(identifier) => {
                     Some(identifier.span)
                 }
-                target => target_member(target).map(GetSpan::span),
+                // `a.protocol = "javascript"` is not a spelled URL's write (G6, #348).
+                target => target_member(target)
+                    .filter(|member| {
+                        !self.told_name(member).is_some_and(|name| {
+                            Self::spelled_text(&assignment.right)
+                                .is_some_and(|text| code_protocol(&name, text))
+                        })
+                    })
+                    .map(GetSpan::span),
             };
             self.spelled_targets.extend(span);
         }
@@ -4639,6 +5391,57 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 }
             }
         }
+        // Node's evaluator got by any call given its specifier (#348: `require("vm")`,
+        // `module.require("vm")`, `createRequire(url)("vm")`, `const r = require; r("vm")`):
+        // not followed, it may run any string.
+        if Self::spelled(call, 0).is_some_and(evaluator_module) {
+            self.opaque();
+        }
+        self.evaluator_use(&call.callee, &call.arguments);
+        // Solid's DOM helpers imported (#314): `setAttribute(el, "onclick", s)`,
+        // `web.spread(el, { onerror: s })`.
+        match callee {
+            Expression::Identifier(identifier) => {
+                if let Some(symbol) = self.symbol(identifier)
+                    && let Some(name) = self.web_helpers.get(&symbol).cloned()
+                {
+                    *self.web_calls.entry(symbol).or_default() += 1;
+                    self.web_call(call, &name);
+                }
+                // `const o = document.open; o(u, n, f)` (#348).
+                if self
+                    .symbol(identifier)
+                    .is_some_and(|symbol| self.open_held.contains(&symbol))
+                {
+                    self.open_call(call, None);
+                }
+                // `require(m)`: a specifier the module does not spell may be `vm` (#348), as
+                // `import(m)`.
+                if identifier.name == "require"
+                    && self.symbol(identifier).is_none()
+                    && Self::spelled(call, 0).is_none()
+                {
+                    self.opaque();
+                }
+            }
+            // `web.spread(…)`, `web["spread"](…)`.
+            callee => {
+                if let Some(member) = callee.as_member_expression()
+                    && let Expression::Identifier(object) = member.object().get_inner_expression()
+                    && self
+                        .symbol(object)
+                        .is_some_and(|symbol| self.web_namespaces.contains(&symbol))
+                {
+                    match member.static_property_name() {
+                        Some(name) => match name.as_str() {
+                            Some(name) => self.web_call(call, name),
+                            None => self.opaque(),
+                        },
+                        None => self.opaque(),
+                    }
+                }
+            }
+        }
         // A member's name folded too (`g["set" + "Timeout"]("…")` runs its string as
         // `g.setTimeout("…")` does), and each a choice of keys may give (R1:
         // `g[c ? "setTimeout" : "x"]("…")`).
@@ -4664,6 +5467,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     }
 
     fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
+        self.evaluator_use(&new.callee, &new.arguments);
         self.constructed
             .insert(new.callee.get_inner_expression().span());
         // `new Promise((resolve, reject) => …)`: the executor is called with two functions.
@@ -5005,11 +5809,28 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
 
     fn visit_export_from_declaration(&mut self, declaration: &ExportFromDeclaration<'a>) {
         self.specifier = Some(declaration.source.span);
+        if declaration
+            .source
+            .value
+            .as_str()
+            .is_some_and(evaluator_module)
+        {
+            self.reach();
+        }
         walk::walk_export_from_declaration(self, declaration);
     }
 
     fn visit_export_all_declaration(&mut self, declaration: &ExportAllDeclaration<'a>) {
         self.specifier = Some(declaration.source.span);
+        // `export * from "vm"`, `export * as vm from "node:vm"` (#348), as `export { … } from`.
+        if declaration
+            .source
+            .value
+            .as_str()
+            .is_some_and(evaluator_module)
+        {
+            self.reach();
+        }
         walk::walk_export_all_declaration(self, declaration);
     }
 
@@ -5017,8 +5838,11 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         if let Expression::StringLiteral(literal) = expression.source.get_inner_expression() {
             self.specifier = Some(literal.span);
         }
-        if Self::spelled_text(&expression.source).is_none_or(code_scheme) {
-            self.opaque();
+        match Self::spelled_text(&expression.source) {
+            // Node's evaluator (#348), not followed: it may run any string.
+            Some(specifier) if evaluator_module(specifier) => self.opaque(),
+            Some(specifier) if !code_scheme(specifier) => {}
+            _ => self.opaque(),
         }
         walk::walk_import_expression(self, expression);
     }
@@ -5267,7 +6091,18 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                     _ => None,
                 })
         };
-        let element = !is_component_tag(&opening.name) || attribute("component").is_some();
+        // `<Dynamic {...{ component: "a" }} />` too (#314).
+        let spread_component = opening.attributes.iter().any(|attribute| {
+            matches!(attribute, JSXAttributeItem::SpreadAttribute(spread)
+            if matches!(spread.argument.get_inner_expression(),
+                Expression::ObjectExpression(object) if object.properties.iter().any(|property| {
+                    matches!(property, ObjectPropertyKind::ObjectProperty(property)
+                        if property.key.static_name().is_some_and(|name| name == "component"))
+                })))
+        });
+        let element = !is_component_tag(&opening.name)
+            || attribute("component").is_some()
+            || spread_component;
         // `<animate>` or `<set>` of `href` (any case, `xlink:href`), or of a name the module
         // does not spell.
         let animated = element
@@ -5298,6 +6133,49 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                         .is_some_and(|local| local.eq_ignore_ascii_case("href"))
                 })
             });
+        // `<meta http-equiv="refresh" content={c} />` navigates to the URL its content names
+        // (#314; taken for one that runs a `javascript:` URL): an `http-equiv` the module does
+        // not spell may be `refresh`; a content it does not fold to a string, any URL.
+        if element
+            && tag.is_some_and(|tag| tag.eq_ignore_ascii_case("meta"))
+            && let Some(content) = attribute("content")
+            && let Some(JSXAttributeValue::ExpressionContainer(container)) = &content.value
+            && let Some(value) = container.expression.as_expression()
+        {
+            let refresh = opening.attributes.iter().any(|item| match item {
+                JSXAttributeItem::SpreadAttribute(_) => true,
+                JSXAttributeItem::Attribute(attribute) => {
+                    let name = match &attribute.name {
+                        JSXAttributeName::Identifier(name) => name.name.as_str(),
+                        JSXAttributeName::NamespacedName(name) => name.name.name.as_str(),
+                    };
+                    name.eq_ignore_ascii_case("http-equiv")
+                        && match &attribute.value {
+                            Some(JSXAttributeValue::StringLiteral(value)) => value
+                                .value
+                                .as_str()
+                                .is_none_or(|text| text.trim().eq_ignore_ascii_case("refresh")),
+                            Some(JSXAttributeValue::ExpressionContainer(container)) => container
+                                .expression
+                                .as_expression()
+                                .and_then(Self::spelled_text)
+                                .is_none_or(|text| text.trim().eq_ignore_ascii_case("refresh")),
+                            _ => false,
+                        }
+                }
+            });
+            if refresh {
+                let mut budget = FOLD_BUDGET;
+                self.strict = true;
+                let folded = self.fold(value, &mut budget);
+                self.strict = false;
+                match folded {
+                    Some(Folded::Text(text)) => self.summary(&text),
+                    Some(Folded::Number(_) | Folded::Flag(_) | Folded::Nullish) => {}
+                    _ => self.opaque(),
+                }
+            }
+        }
         let outer = std::mem::replace(&mut self.native, native);
         let outer_element = std::mem::replace(&mut self.element, element);
         let spread = opening
@@ -5311,6 +6189,12 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         self.element = outer_element;
         self.scripted = outer_scripted;
         self.animated = outer_animated;
+    }
+
+    fn visit_jsx_spread_attribute(&mut self, spread: &JSXSpreadAttribute<'a>) {
+        // `<img {...{ onerror: s }} />`: Solid's spread writes each key (#314, #283 item 3).
+        self.spread_argument(&spread.argument);
+        walk::walk_jsx_spread_attribute(self, spread);
     }
 
     fn visit_jsx_attribute(&mut self, attribute: &JSXAttribute<'a>) {
@@ -5364,6 +6248,21 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             self.json_written |= name == "toJSON";
             if name == "__proto__" {
                 self.all();
+            }
+            // `<a prop:protocol="javascript" />` (G6, #348); a navigation's value is checked
+            // below.
+            if name == "protocol" {
+                let spelled = match &attribute.value {
+                    Some(JSXAttributeValue::StringLiteral(value)) => value.value.as_str(),
+                    Some(JSXAttributeValue::ExpressionContainer(container)) => container
+                        .expression
+                        .as_expression()
+                        .and_then(Self::spelled_text),
+                    _ => None,
+                };
+                if spelled.is_none_or(|text| code_protocol(name, text)) {
+                    self.opaque();
+                }
             }
             // `<body prop:onmessage={h}>`: the window's handler (#342).
             if listed(WINDOW_HANDLERS, name) {
