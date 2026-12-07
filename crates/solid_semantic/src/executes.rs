@@ -88,6 +88,30 @@
 //!      It runs in its caller's context (the owner, the tracking scope), as the caller's own
 //!      code would, and each callee is entered once, by the first chain found: recursion
 //!      ends there;
+//!    - M14 W-a, a local component's children: a render site whose tag
+//!      (`Completion::wakes`: no spread attribute, no `children` attribute) renders a local
+//!      component that does not escape, every site of which is a tag (no direct call:
+//!      `C({ children: 5 })` hands it anything), and one of whose reads of its props'
+//!      `children` (`Completion::children_reads`: `p.children` of a plain first parameter
+//!      never written, not `delete`'s operand; a pattern destructuring `children` first)
+//!      runs on the chain through that very tag (points 2 and 3 in the component's code, with
+//!      that tag's props: [`Wake::reads`]). Solid 2.0.4's `createComponent` hands the
+//!      component the object literal the compiler wrote, in every build, so the read runs the
+//!      `children` getter at once, which evaluates the children it holds directly: one
+//!      element, fragment or dynamic expression that is not a condition, or the elements and
+//!      fragments among several (a dynamic expression among several is behind `memo`, which
+//!      may not call it; a function child is a value, never run by the read). A single
+//!      condition child and a single static-marked one are left out, conservatively: both
+//!      compilers keep them in the getter (a condition's test in a `memo` called in place),
+//!      so the read would run them.
+//!      Those children are then not deferred (`Completion::deferred_unless`; the mode facts'
+//!      `Why::Component` there: [`runs`]); their steps are judged in the code holding the
+//!      tag, every step before them included but a woken tag's own getters, which run when
+//!      its component reads them (`AbruptSteps::before`, the holder's abrupt steps found
+//!      once; the SSR build's hoisted reads still count). Tags wake to a fixed point: a tag
+//!      among woken children may wake in turn. Each site rejected while it waits on a tag is
+//!      examined again only once that tag wakes ([`Parked`], [`Wake`]), and each place the
+//!      renderer defers is walked past once (`Excusal`): linear in the nesting;
 //!    - fact F1-S, in the client build only, under the owner's premise that the first flush
 //!      happens (the app is rendered and the microtask queue drains; what other modules and
 //!      the importer queue does not halt it): an effect's apply half, and an `onSettled`
@@ -144,7 +168,8 @@
 //!    parameters, a `declare` or `abstract` field, an interface; #331), nor is any site of a
 //!    chain. The mode facts prove the node runs whenever its function's body runs
 //!    to it (`Run::Runs`), it is not where the renderer defers it (a component's props or
-//!    children, a native element's expression container: `Completion::deferred`), and not in
+//!    children, a native element's expression container: `Completion::deferred`; but the
+//!    children a woken tag runs, W-a above), and not in
 //!    a loop or a `catch` clause of its own function (`Completion::looped`: zero runs), and not
 //!    in a destructuring pattern (`Completion::reordered`: it runs after the value it
 //!    destructures, written after it). A pattern a declarator with an initializer binds, or a
@@ -174,14 +199,17 @@
 
 use oxc_span::Span;
 use oxc_syntax::node::NodeId;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::cell::{OnceCell, RefCell};
 
 use crate::calls::{
     Calls, Escape, FnId, FunctionKind, PrimitiveCall, Rendered, Role, Site, SiteKind,
     SolidPrimitive,
 };
-use crate::effects::{Ask, Blame, Builds, Completion, Oracle, Runs, Stops, before};
-use crate::modes::Run;
+use crate::effects::{
+    AbruptSteps, Ask, Blame, Builds, Completion, Deferral, Excusal, Oracle, Runs, Stops, before,
+};
+use crate::modes::{Run, Why as Mode};
 
 /// Whether a node runs ([module documentation](self)).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -326,6 +354,11 @@ pub struct Chains {
     pending: Vec<FnId>,
     /// The entry each reached function's chain starts from.
     entry: Vec<Option<Entry>>,
+    /// Every function entered, in order (W-a: [`Wake`] reads the ones it waits on).
+    entered: Vec<FnId>,
+    /// W-a: by reached function, its steps that may complete abruptly on its chain, found on
+    /// the first question about a tag in a getter there ([`Chains::site_runs`]).
+    steps: Vec<OnceCell<AbruptSteps>>,
 }
 
 /// The kind of entry a chain of [`Chains`] starts from ([module documentation](self), point 1).
@@ -368,6 +401,8 @@ impl Chains {
             eager: vec![None; count],
             pending: Vec::new(),
             entry: vec![None; count],
+            entered: Vec::new(),
+            steps: (0..count).map(|_| OnceCell::new()).collect(),
         }
     }
 
@@ -401,6 +436,7 @@ impl Chains {
         ask: Ask,
     ) {
         self.reached[function.index()] = true;
+        self.entered.push(function);
         self.via[function.index()] = via;
         self.entry[function.index()] = Some(entry);
         let contextual = Oracle {
@@ -441,6 +477,29 @@ impl Chains {
         ask: Ask,
         accept: &dyn Fn(&Site) -> bool,
     ) {
+        let excusal = completion.excusal();
+        let deferral = Woken {
+            woken: &|_| false,
+            excusal: &excusal,
+        };
+        self.spread_woken(calls, completion, oracle, ask, accept, &deferral, None);
+    }
+
+    /// [`Chains::spread`], where the children `woken` admits run when their tag's component
+    /// reads them (W-a, [`Completion::deferred_unless`]). With `parked`, a function followed
+    /// again examines only its sites a scan rejected while a tag they wait on slept, and that
+    /// tag woke since ([`Parked`]): no other site's answer changed.
+    #[allow(clippy::too_many_arguments)]
+    fn spread_woken(
+        &mut self,
+        calls: &Calls,
+        completion: &Completion,
+        oracle: &Oracle<'_>,
+        ask: Ask,
+        accept: &dyn Fn(&Site) -> bool,
+        woken: &Woken<'_>,
+        mut parked: Option<&mut Parked>,
+    ) {
         let mut stack = std::mem::take(&mut self.pending);
         while let Some(function) = stack.pop() {
             solid_kernel::work::tick();
@@ -454,26 +513,50 @@ impl Chains {
             // there before its compute function runs, and a component is rendered by no tag
             // there that this fact follows.
             let settled = self.entry[function.index()] == Some(Entry::Settled);
-            for site in calls.sites_from(function) {
+            let again = match parked.as_deref_mut() {
+                Some(parked) if parked.scanned[function.index()] => {
+                    let mut ready = parked.ready.remove(&function).unwrap_or_default();
+                    ready.sort_unstable();
+                    ready.dedup();
+                    Some(ready)
+                }
+                Some(parked) => {
+                    parked.scanned[function.index()] = true;
+                    None
+                }
+                None => None,
+            };
+            let count = calls.sites_from_len(function);
+            let indices: &mut dyn Iterator<Item = usize> = match &again {
+                Some(ready) => &mut ready.iter().copied(),
+                None => &mut (0..count),
+            };
+            for index in indices {
                 solid_kernel::work::tick();
+                let site = calls.site_from(function, index);
                 let to = site.to;
-                // A site in erased code (#331) invokes nothing.
+                // A site in erased code (#331) invokes nothing; out of an effect callback,
+                // only a direct call.
                 if self.reached[to.index()]
                     || completion.generator(to)
                     || completion.erased(site.span)
                     || (settled && site.kind != SiteKind::Call)
-                    || !accept(site)
                 {
                     continue;
                 }
-                let evaluated = Span::new(site.span.start, completion.site_end(site));
-                if self
-                    .first_at(completion, function, evaluated)
-                    .is_some_and(|first| before(first.span, evaluated))
-                    || completion.looped(calls, site.span.start)
-                    || completion.reordered(site.span)
-                    || (oracle.reach)(site.span) != Run::Runs
+                if !accept(site)
+                    || !self.site_runs(calls, completion, oracle, function, site, ask, woken)
                 {
+                    if let Some(parked) = parked.as_deref_mut()
+                        && let Deferral::Waits(tag) =
+                            completion.deferral(site.span, woken.woken, woken.excusal)
+                    {
+                        parked
+                            .by_tag
+                            .entry(tag)
+                            .or_default()
+                            .push((function, index));
+                    }
                     continue;
                 }
                 self.enter(
@@ -486,6 +569,40 @@ impl Chains {
                 stack.append(&mut self.pending);
             }
         }
+    }
+
+    /// Whether `site`, in the reached `function`'s own code, runs there: nothing before its end
+    /// may complete abruptly, it is not in a loop or a `catch` there, and the mode facts prove
+    /// it runs (`Run::Runs`).
+    #[allow(clippy::too_many_arguments)]
+    fn site_runs(
+        &self,
+        calls: &Calls,
+        completion: &Completion,
+        oracle: &Oracle<'_>,
+        function: FnId,
+        site: &Site,
+        ask: Ask,
+        woken: &Woken<'_>,
+    ) -> bool {
+        let evaluated = Span::new(site.span.start, completion.site_end(site));
+        // In a getter (W-a: children a woken tag runs), every step before the site is judged
+        // but those of the site's own tag's getters, which run when its component reads them.
+        let abrupt = if completion.getter(evaluated) {
+            let steps = self.steps[function.index()].get_or_init(|| {
+                let chain = |function: FnId| self.via[function.index()];
+                oracle.abrupt_steps(completion, function, &chain, ask)
+            });
+            steps.before(evaluated, completion.tag_getters(site.span.start))
+        } else {
+            self.first_at(completion, function, evaluated)
+                .is_some_and(|first| before(first.span, evaluated))
+        };
+        !(abrupt
+            || completion.erased(site.span)
+            || completion.looped(calls, site.span.start)
+            || completion.reordered(site.span)
+            || !runs((oracle.reach)(site.span), completion, site.span, woken))
     }
 
     /// Whether `function` was reached.
@@ -640,6 +757,22 @@ fn unknown() -> Runs {
     }
 }
 
+/// Whether the mode facts' `run` at `span` proves it runs whenever its function's body runs to
+/// it: [`Run::Runs`], or (W-a) a component's props and children
+/// ([`Mode::Component`]: no other condition on the way, which would rank below it)
+/// where every place the renderer defers holding `span` is children `woken` admits
+/// ([`Completion::deferred_unless`]).
+fn runs(run: Run, completion: &Completion, span: Span, woken: &Woken<'_>) -> bool {
+    match run {
+        Run::Runs => true,
+        Run::Unknown(Mode::Component { .. }) => {
+            completion.deferred(span)
+                && !completion.deferred_unless(span, woken.woken, woken.excusal)
+        }
+        _ => false,
+    }
+}
+
 /// The compute function a proven primitive call runs when it is created, in both builds: a
 /// `createMemo(fn)`'s, a `createEffect(fn, effect)`'s or a `createRenderEffect(fn, effect)`'s,
 /// with no options argument (a `lazy` memo runs when read; a throwing option, given or
@@ -650,6 +783,222 @@ pub fn computes_at_creation(call: &PrimitiveCall) -> bool {
         SolidPrimitive::CreateMemo => call.arity == Some(1),
         SolidPrimitive::CreateEffect | SolidPrimitive::CreateRenderEffect => call.arity == Some(2),
         _ => false,
+    }
+}
+
+/// W-a: the tags woken so far, and the places known excused for them ([`Excusal`]).
+struct Woken<'w> {
+    woken: &'w dyn Fn(u32) -> bool,
+    excusal: &'w Excusal,
+}
+
+/// W-a: the sites a scan of [`Chains::spread_woken`] rejected while they waited on a tag not
+/// woken (`Deferral::Waits`), each examined again when the function holding it is followed
+/// again after that tag woke, in the order of its sites: every other site's answer is the
+/// same as at its last scan (whether a site is admitted and runs changes only with the tags
+/// woken, the chain of a reached function never).
+struct Parked {
+    /// By tag: the functions and the indices of their sites ([`Calls::sites_from`]).
+    by_tag: FxHashMap<u32, Vec<(FnId, usize)>>,
+    /// By function: the indices of its sites whose tag woke, examined at its next scan.
+    ready: FxHashMap<FnId, Vec<usize>>,
+    /// The functions scanned once (every site examined).
+    scanned: Vec<bool>,
+}
+
+impl Parked {
+    fn new(calls: &Calls) -> Self {
+        Parked {
+            by_tag: FxHashMap::default(),
+            ready: FxHashMap::default(),
+            scanned: vec![false; calls.functions().len()],
+        }
+    }
+
+    /// `tag` woke: the sites waiting on it are examined at their function's next scan.
+    fn wake(&mut self, tag: u32) {
+        for (function, index) in self.by_tag.remove(&tag).unwrap_or_default() {
+            solid_kernel::work::tick();
+            self.ready.entry(function).or_default().push(index);
+        }
+    }
+}
+
+/// W-a: the render sites whose component may read the children their tag hands it
+/// ([`Completion::wakes`], [`Completion::children_reads`]), each decided once its holder is
+/// reached and the site runs there. A site waits, unexamined, on what it waits for: its holder
+/// reached, or a tag it sits in woken (`Deferral::Waits`).
+struct Wake {
+    /// The candidates (their starts are their tags' names'), in order.
+    pending: Vec<Site>,
+    /// The candidates to examine at the next step (indices into `pending`).
+    ready: Vec<usize>,
+    /// The candidates waiting on their holder's being reached.
+    by_holder: FxHashMap<FnId, Vec<usize>>,
+    /// The candidates waiting on a tag they sit in.
+    by_tag: FxHashMap<u32, Vec<usize>>,
+    /// How many of [`Chains::entered`] were read.
+    seen: usize,
+}
+
+impl Wake {
+    /// The candidates: a site of a local component tag [`Completion::wakes`] records, whose
+    /// component reads its children ([`Completion::children_reads`]), is a plain function
+    /// (neither `async` nor a generator nor in a derived class's constructor), does not escape,
+    /// and is invoked only by tags: no direct call (`C({ children: 5 })` hands it anything),
+    /// no other site.
+    fn new(calls: &Calls, completion: &Completion) -> Self {
+        let tags: FxHashSet<u32> = completion.wakes().collect();
+        let mut pending = Vec::new();
+        if !tags.is_empty() {
+            for component in calls.ids() {
+                solid_kernel::work::tick();
+                let info = calls.get(component);
+                if completion.children_reads(component).is_empty()
+                    || info.kind != FunctionKind::Function
+                    || info.escape.is_some()
+                    || info.deferred
+                    || info.derived
+                    || completion.lazy(component)
+                {
+                    continue;
+                }
+                let sites = calls.sites(component);
+                if !sites
+                    .iter()
+                    .all(|site| site.kind == SiteKind::Callback(Role::Render))
+                {
+                    continue;
+                }
+                pending.extend(
+                    sites
+                        .iter()
+                        .filter(|site| tags.contains(&site.span.start))
+                        .copied(),
+                );
+            }
+        }
+        Wake {
+            ready: (0..pending.len()).collect(),
+            pending,
+            by_holder: FxHashMap::default(),
+            by_tag: FxHashMap::default(),
+            seen: 0,
+        }
+    }
+
+    /// `tag` woke: the candidates waiting on it are examined at the next step.
+    fn wake(&mut self, tag: u32) {
+        if let Some(waiting) = self.by_tag.remove(&tag) {
+            self.ready.extend(waiting);
+        }
+    }
+
+    /// The tags newly woken, each with its holder: the holder is reached (never on ruling E's
+    /// chains, which nothing is followed out of), the site is one `accept` admits and runs
+    /// there, and on the chain through it (the props that tag hands the component) one of the
+    /// component's children reads runs ([`Wake::reads`]). A site not yet admitted (where a tag
+    /// it sits in is not woken yet) waits; every other candidate is decided. Only the
+    /// candidates whose holder was reached or whose tag woke since are examined, in order.
+    #[allow(clippy::too_many_arguments)]
+    fn step(
+        &mut self,
+        calls: &Calls,
+        completion: &Completion,
+        oracle: &Oracle<'_>,
+        ask: Ask,
+        chains: &Chains,
+        accept: &dyn Fn(&Site) -> bool,
+        woken: &Woken<'_>,
+    ) -> Vec<(u32, FnId)> {
+        for function in &chains.entered[self.seen..] {
+            solid_kernel::work::tick();
+            if let Some(waiting) = self.by_holder.remove(function) {
+                self.ready.extend(waiting);
+            }
+        }
+        self.seen = chains.entered.len();
+        let mut ready = std::mem::take(&mut self.ready);
+        ready.sort_unstable();
+        ready.dedup();
+        let mut fresh = Vec::new();
+        for index in ready {
+            solid_kernel::work::tick();
+            let site = &self.pending[index];
+            let (holder, tag) = (site.from, site.span.start);
+            if !chains.reached(holder) {
+                self.by_holder.entry(holder).or_default().push(index);
+                continue;
+            }
+            // Nothing is followed out of ruling E's chains, and no tag wakes in an effect
+            // callback's (F1-S: only direct calls are followed there).
+            if matches!(
+                chains.entry(holder),
+                Some(Entry::ExportedFunction | Entry::Settled)
+            ) {
+                continue;
+            }
+            if !accept(site) {
+                // Admitted only once a tag it sits in wakes, if ever.
+                if let Deferral::Waits(other) =
+                    completion.deferral(site.span, woken.woken, woken.excusal)
+                {
+                    self.by_tag.entry(other).or_default().push(index);
+                }
+                continue;
+            }
+            if chains.site_runs(calls, completion, oracle, holder, site, ask, woken)
+                && Self::reads(
+                    calls,
+                    completion,
+                    oracle,
+                    ask,
+                    chains,
+                    site.to,
+                    (holder, tag),
+                )
+            {
+                fresh.push((tag, holder));
+            }
+        }
+        fresh
+    }
+
+    /// Whether one of `component`'s children reads runs when the site `via` invokes it: the
+    /// read is in its own code, the mode facts prove it runs, not where the renderer defers it,
+    /// not in a loop or a `catch`, not in a destructuring pattern (a pattern at its anchor), and
+    /// nothing before it may complete abruptly on the chain through `via` (the read's own step
+    /// runs the getter).
+    fn reads(
+        calls: &Calls,
+        completion: &Completion,
+        oracle: &Oracle<'_>,
+        ask: Ask,
+        chains: &Chains,
+        component: FnId,
+        via: (FnId, u32),
+    ) -> bool {
+        let chain = |function: FnId| {
+            if function == component {
+                Some(via)
+            } else {
+                chains.via[function.index()]
+            }
+        };
+        let first = oracle.first_abrupt_eager(completion, component, Some(&chain), ask);
+        completion.children_reads(component).iter().any(|&read| {
+            let (span, anchored) = match completion.anchor(read) {
+                Some(anchor) => (anchor, true),
+                None => (read, false),
+            };
+            calls.enclosing(read.start) == component
+                && !completion.erased(span)
+                && (oracle.reach)(span) == Run::Runs
+                && !completion.deferred(span)
+                && !completion.looped_in(calls, component, span.start)
+                && (anchored || !completion.reordered(span))
+                && first.as_ref().is_none_or(|runs| !before(runs.span, span))
+        })
     }
 }
 
@@ -665,6 +1014,11 @@ pub struct Executes {
     survival: std::cell::RefCell<FxHashMap<usize, Option<Runs>>>,
     /// The module's first effect half not proven to return (`Oracle::effects`).
     effects: std::cell::OnceCell<Option<Runs>>,
+    /// W-a: the local component tags (their names' starts) whose children getter runs
+    /// ([`Wake`]).
+    woken: FxHashSet<u32>,
+    /// W-a: the places known excused for `woken` ([`Excusal`]).
+    excusal: Excusal,
 }
 
 impl Executes {
@@ -743,12 +1097,19 @@ impl Executes {
             .filter(|(_, role, _)| *role == Role::Compute)
             .map(|(function, _, call)| (function, call))
             .collect();
+        let woken: RefCell<FxHashSet<u32>> = RefCell::default();
+        let excusal = completion.excusal();
+        let admits = |tag: u32| woken.borrow().contains(&tag);
+        let deferral = Woken {
+            woken: &admits,
+            excusal: &excusal,
+        };
         let default = |site: &Site| {
             let to = calls.get(site.to);
             if to.kind != FunctionKind::Function
                 || to.deferred
                 || to.derived
-                || completion.deferred(site.span)
+                || completion.deferred_unless(site.span, &admits, &excusal)
             {
                 return false;
             }
@@ -773,10 +1134,56 @@ impl Executes {
             }
         };
         let accept = |site: &Site| default(site) || also(site);
-        chains.spread(calls, completion, oracle, ask, &accept);
+        // W-a: each tag whose component is proven to read its children wakes them; what they
+        // reach is followed in turn (a tag among another's children may wake then), each
+        // site a scan rejected while it waited on a tag examined again once that tag woke.
+        let mut wake = Wake::new(calls, completion);
+        let mut parked = (!wake.pending.is_empty()).then(|| Parked::new(calls));
+        chains.spread_woken(
+            calls,
+            completion,
+            oracle,
+            ask,
+            &accept,
+            &deferral,
+            parked.as_mut(),
+        );
+        loop {
+            let fresh = wake.step(calls, completion, oracle, ask, &chains, &accept, &deferral);
+            if fresh.is_empty() {
+                break;
+            }
+            for (tag, holder) in fresh {
+                woken.borrow_mut().insert(tag);
+                wake.wake(tag);
+                if let Some(parked) = parked.as_mut() {
+                    parked.wake(tag);
+                }
+                chains.pending.push(holder);
+            }
+            chains.spread_woken(
+                calls,
+                completion,
+                oracle,
+                ask,
+                &accept,
+                &deferral,
+                parked.as_mut(),
+            );
+        }
         if ask.builds == Builds::Client {
+            // F1-S: the first flush's callbacks, once every tag woke (only direct calls are
+            // followed out of them: no tag there wakes).
             Self::settled(&mut chains, calls, completion, oracle, ask);
-            chains.spread(calls, completion, oracle, ask, &accept);
+            chains.spread_woken(
+                calls,
+                completion,
+                oracle,
+                ask,
+                &accept,
+                &deferral,
+                parked.as_mut(),
+            );
         }
         Executes {
             chains,
@@ -784,6 +1191,8 @@ impl Executes {
             callers: Default::default(),
             survival: Default::default(),
             effects: Default::default(),
+            woken: woken.into_inner(),
+            excusal,
         }
     }
 
@@ -904,10 +1313,14 @@ impl Executes {
         entries: Entries,
         vouched: &[(FnId, Span)],
     ) -> Self {
-        let Executes { mut chains, .. } =
-            Self::find_with(calls, completion, oracle, ask, component, entries, &|_| {
-                false
-            });
+        let Executes {
+            mut chains,
+            woken,
+            excusal,
+            ..
+        } = Self::find_with(calls, completion, oracle, ask, component, entries, &|_| {
+            false
+        });
         for &(callback, site) in vouched {
             solid_kernel::work::tick();
             let holder = calls.enclosing(site.start);
@@ -944,6 +1357,8 @@ impl Executes {
             callers: Default::default(),
             survival: Default::default(),
             effects: Default::default(),
+            woken,
+            excusal,
         }
     }
 
@@ -1155,11 +1570,16 @@ impl Executes {
         if !self.chains.reached(function) {
             return Exec::Unknown(Why::Invoked(function));
         }
+        let admits = |tag: u32| self.woken.contains(&tag);
+        let woken = Woken {
+            woken: &admits,
+            excusal: &self.excusal,
+        };
         let run = (oracle.reach)(span);
-        if run != Run::Runs {
+        if !runs(run, completion, span, &woken) {
             return Exec::Unknown(Why::Reach(run));
         }
-        if completion.deferred(span) {
+        if completion.deferred_unless(span, &admits, &self.excusal) {
             return Exec::Unknown(Why::Deferred);
         }
         if completion.looped_in(calls, function, span.start) {
