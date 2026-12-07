@@ -92,6 +92,8 @@ impl CheckCx<'_, '_> {
     ///   a JSX value, a member call such as `setS.bind`, stored): whoever receives it may call it
     ///   then.
     ///
+    /// A use in code proven never to run in either build (`CheckCx::dead`) is none.
+    ///
     /// What an importer does with an exported setter or writer is not followed (#343's
     /// follow-up). Once per module.
     pub fn settle_writes(&self) -> bool {
@@ -134,6 +136,10 @@ impl CheckCx<'_, '_> {
                                 work.push(alias);
                             }
                         }
+                        // Code proven never to run in either build (`CheckCx::dead`: a
+                        // literal branch, after a certain throw) writes nothing.
+                        _ if self.dead(used.span, Build::Client)
+                            && self.dead(used.span, Build::Server) => {}
                         UseKind::Call { .. } if used.props => break 'walk true,
                         UseKind::Call { .. } => match settles(calls, used.from, &component) {
                             Settles::Yes => break 'walk true,

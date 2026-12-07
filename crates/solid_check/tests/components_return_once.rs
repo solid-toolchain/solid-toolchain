@@ -2018,11 +2018,12 @@ fn a_timer_write_withholds_the_fixes() {
             "",
             2,
         ),
-        // Conservative: a timer only a function nothing calls registers still withholds them.
+        // A timer only a function nothing calls registers: the write never runs
+        // (`CheckCx::dead`, #343).
         (
             "const [s, setS] = createSignal(false);\nexport const flip = () => setS(true);\nfunction never() { setTimeout(() => setS(true)); }",
             "",
-            0,
+            2,
         ),
     ] {
         for (body, shown) in [(guard, fixes), (ternary, fixes), (logical, fixes)] {
@@ -2043,8 +2044,8 @@ fn a_timer_write_withholds_the_fixes() {
 /// fixes: either half of an effect, a render effect's apply half, a memo's compute function,
 /// `onSettled`, the component's own run, the module body, an exported writer the module
 /// calls, a root's effect, a ref, an inserted child, a component's setup, a callback or a
-/// setter given to a component's props. An `onCleanup` callback, a listener and a function
-/// nothing runs keep them, and so does an exported writer nothing in the module calls (what an
+/// setter given to a component's props. An `onCleanup` callback, a listener, a function
+/// nothing runs and code the constants never run keep them, and so does an exported writer nothing in the module calls (what an
 /// importer does is not followed). A test of plain signals asks only their setters
 /// (`confined-write.tsx`); one read through a memo asks every setter of the module.
 #[test]
@@ -2086,6 +2087,17 @@ fn a_write_before_the_render_settles_withholds_the_fixes() {
         // Twins.
         ("", "onCleanup(() => setS(true));", 2),
         ("export function flip() { setS(true); }", "", 2),
+        // A write the constants never run (`CheckCx::dead`), and its live twin.
+        (
+            "export function flip() { setS(true); }\nif (false) setS(true);",
+            "",
+            2,
+        ),
+        (
+            "export function flip() { setS(true); }\nif (true) setS(true);",
+            "",
+            0,
+        ),
     ] {
         for (body, shown) in [(guard, fixes), (ternary, fixes), (logical, fixes)] {
             let (module, local) = if module.is_empty() {
