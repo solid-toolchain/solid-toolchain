@@ -2480,6 +2480,15 @@ impl Calls {
         self.setters.values().copied().filter(|_| !self.opaque)
     }
 
+    /// Each proven signal's or store's getter with its setter ([`Calls::setter`]), in no
+    /// particular order. Nothing in an opaque module.
+    pub fn setter_pairs(&self) -> impl Iterator<Item = (SymbolId, SymbolId)> + '_ {
+        self.setters
+            .iter()
+            .map(|(&getter, &setter)| (getter, setter))
+            .filter(|_| !self.opaque)
+    }
+
     /// The primitive call at `call` (a `CallExpression`'s node), proven or candidate
     /// ([`PrimitiveCall::proven`]).
     pub fn primitive(&self, call: NodeId) -> Option<&PrimitiveCall> {

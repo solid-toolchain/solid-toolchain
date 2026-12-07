@@ -302,6 +302,18 @@ half before and passes after (the rule offers the fragment alone there):
   union type: TS2339), `components-return-once-this-guard.tsx` (S1: a `this is` method guard,
   `props.shape.isCircle()`: TS2339).
 
+### Fixed findings (#318)
+
+Each a reproduction in `fixes/` whose fixes fail the gate before (12 of them: the settled first
+render shows `<i>yes</i>` where the early return keeps `<b>no</b>`) and is offered no fix after:
+
+- `components-return-once-timer-write.tsx`: a timer or a microtask the component registers
+  writes the signal its guard, final conditional or final logical reads.
+- `components-return-once-module-timer.tsx`: a module-level timer under a flag the constants
+  hold, and a microtask callback passed by name that calls the writer.
+  `components-return-once` now withholds its fixes wherever a timer's or a microtask's code may
+  write a signal or a store of the module (`CheckCx::timer_writes`).
+
 ### Fixed findings (#170, #171: the round 2 review)
 
 Each a reproduction in `fixes/` that fails the gate before (on `5e6b1e0e`) and is offered no

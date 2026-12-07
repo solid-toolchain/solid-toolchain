@@ -7,8 +7,9 @@
 //! `tests/components_return_once.rs` runs the same ones), so it offers both fixes: the
 //! `<Show>` (granted) and the fragment `<>{a && b}</>` (always). The two fixed modules, with
 //! the same harness appended (an `App` rendering the component, and a timer the harness fires
-//! once the first render settles, writing the source `a` reads), run in the fresh client, the
-//! server and the client hydrating its own server's HTML, before and after the write:
+//! once the first render settles, writing the source `a` reads, or clicking what writes it),
+//! run in the fresh client, the server and the client hydrating its own server's HTML, before
+//! and after the write:
 //!
 //! - **Granted shapes** (`props.open: boolean` given a boolean signal, a `createSignal<boolean>`
 //!   written a boolean `const`): the two fixes render the same, before and after the update.
@@ -52,8 +53,10 @@ const PROBES: &[Probe] = &[
     },
     Probe {
         name: "signal-boolean-const",
-        component: "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  const flag = 2 > 1;\n  setTimeout(() => setOpen(flag));\n  return open() && <b>shown NEW</b>;\n}\n",
-        harness: "export const App = () => <div><A /></div>;\n",
+        // Written at a user's click (a timer's write withholds every fix, #318): the harness
+        // clicks once the first render settles.
+        component: "import { createSignal } from \"solid-js\";\nconst [open, setOpen] = createSignal<boolean>(false);\nconst flag = 2 > 1;\nexport const Toggle = () => <button onClick={() => setOpen(flag)} />;\nexport function A() {\n  return open() && <b>shown NEW</b>;\n}\n",
+        harness: "export const App = () => <div><A /><Toggle /></div>;\nsetTimeout(() => { if (typeof document !== \"undefined\") document.querySelector(\"button\")?.click(); });\n",
         differ: false,
     },
     // The residual: a caller passing `any` holding `0` (and then `1`).
