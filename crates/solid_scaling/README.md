@@ -80,17 +80,19 @@ instructions are the backstop for what the first two cannot see.
 | **output** (`pins/output.tsv`) | what each measured run produces (`Workload::run`): the bytes of a compile's code (or error), the number of the check's diagnostics; the same on every platform and build | output quadratic in the input whatever the work behind it: one `std` fill per line wrote the indentation of #143 (16k nested classes printed 1 GB, 32k nested `<Show>`s 7.5 GB), which no other exact meter saw | the work (a quadratic that prints nothing); a curvature under `96·n` (below) |
 | **instructions** (`pins/instructions.tsv`, the cover per PR) | callgrind's instruction counts, the plain release build, its measuring processes on a bump allocator (`src/bump.rs`, "The instruction meter's allocator" below) | everything that executes but the allocator: our code and the dependencies, the standard library's loops, every copy | the shapes outside the cover, until the weekly run; the allocator's own work (the allocation meter counts the calls) |
 
-- **`scaling` job** (`ubuntu-24.04-arm`, about a minute of tests after the build):
-  `coverage/cargo test -p solid_scaling --release`. The gate (`tests/gate.rs`) measures the
+- **`scaling` job** (`ubuntu-24.04-arm`, two parts, each with the build):
+  `coverage/cargo test -p solid_scaling --release`, `--test gate --test mutants` in one part and
+  every other target (and the corpus gate) in the other. The gate (`tests/gate.rs`) measures the
   whole catalog twice, sharded over different process counts, and fails on any count that
   differs (determinism, on the runner), on any case that is neither linear nor within its
   pin, and on any case whose curvature moved past its baseline (below). The log has one summary
   line per meter (`counters: 4438 cases, 4368 linear, 70 pinned, 0 NEW super-linear, …;
   baseline: 4438 same, 0 within tolerance, 0 ROSE past it, 0 fell past it, 0 missing`). On failure the job writes the report to its summary and uploads
-  every case's line (`scaling-counters` artifact): CI's counts are the source of truth for the
-  pins. The same job runs the mutants, the pins' and the cover's validity and the catalog's
+  every case's line (`scaling-counters-<part>` artifact): CI's counts are the source of truth for
+  the pins. The same job runs the mutants, the pins' and the cover's validity and the catalog's
   validity.
-- **`scaling-cover` job** (`ubuntu-24.04-arm`, Valgrind 3.28.0, below): crash parity on one
+- **`scaling-cover` job** (`ubuntu-24.04-arm`, Valgrind 3.28.0, below; two parts: crash parity
+  with the corpus gate, and the cover): crash parity on one
   nesting shape per construct (the context rotated by `SOLID_CRASH_PARITY_SEED`, the head
   commit's hash; the log lists the shapes, and the same seed reproduces the run) in the plain
   release build without `count-work` (`cargo test -p

@@ -46,11 +46,14 @@ pub struct Tally {
 /// and after each literal that is a header of imports), with `check` running the rule as
 /// shipped and `reference` running its own logic, unfiltered: a literal the reference reports
 /// on, each mutant of each reported statement, must leave the shipped rule silent there.
+///
+/// The mutants are checked side by side ([`par_map`]); the tally and its failures are in the
+/// order a serial run gives.
 pub fn run(
     rule: &str,
     tests: &str,
-    check: &dyn Fn(&str, &str) -> Vec<solid_kernel::Diagnostic>,
-    reference: &dyn Fn(&str, &str) -> Vec<solid_kernel::Diagnostic>,
+    check: &(dyn Fn(&str, &str) -> Vec<solid_kernel::Diagnostic> + Sync),
+    reference: &(dyn Fn(&str, &str) -> Vec<solid_kernel::Diagnostic> + Sync),
 ) -> Tally {
     let mut tally = Tally::default();
     let mut seen = std::collections::BTreeSet::new();
@@ -71,6 +74,8 @@ pub fn run(
                 .map(move |header| format!("{header}{literal}")),
         )
     });
+    // Every reported literal's mutants, in order; then checked side by side below.
+    let mut all_mutants: Vec<(String, Span)> = Vec::new();
     for source in candidates {
         if !seen.insert(source.clone()) || !parses(&source) {
             continue;
@@ -88,37 +93,80 @@ pub fn run(
         }
         mutants.sort_by_key(|(mutant, region)| (mutant.clone(), region.start, region.end));
         mutants.dedup();
-        for (mutant, region) in mutants {
-            if !parses(&mutant) {
-                tally.skipped += 1;
-                continue;
-            }
-            tally.mutants += 1;
-            let inside = |diagnostic: &solid_kernel::Diagnostic| {
-                region.start <= diagnostic.span.start && diagnostic.span.end <= region.end
-            };
-            if reference(rule, &mutant).iter().any(inside) {
-                tally.live += 1;
-            }
-            let found: Vec<String> = check(rule, &mutant)
-                .into_iter()
-                .filter(inside)
-                .map(|diagnostic| {
-                    format!(
-                        "`{}` {}",
-                        &mutant[diagnostic.span.start as usize..diagnostic.span.end as usize],
-                        diagnostic.message
-                    )
-                })
-                .collect();
-            if !found.is_empty() {
-                tally
-                    .failures
-                    .push(format!("{mutant}\n  reported: {}", found.join("; ")));
+        all_mutants.extend(mutants);
+    }
+    /// One mutant's outcome.
+    enum Outcome {
+        Unparsed,
+        Checked { live: bool, failure: Option<String> },
+    }
+    let outcomes = par_map(&all_mutants, |(mutant, region)| {
+        if !parses(mutant) {
+            return Outcome::Unparsed;
+        }
+        let inside = |diagnostic: &solid_kernel::Diagnostic| {
+            region.start <= diagnostic.span.start && diagnostic.span.end <= region.end
+        };
+        let live = reference(rule, mutant).iter().any(inside);
+        let found: Vec<String> = check(rule, mutant)
+            .into_iter()
+            .filter(inside)
+            .map(|diagnostic| {
+                format!(
+                    "`{}` {}",
+                    &mutant[diagnostic.span.start as usize..diagnostic.span.end as usize],
+                    diagnostic.message
+                )
+            })
+            .collect();
+        let failure =
+            (!found.is_empty()).then(|| format!("{mutant}\n  reported: {}", found.join("; ")));
+        Outcome::Checked { live, failure }
+    });
+    for outcome in outcomes {
+        match outcome {
+            Outcome::Unparsed => tally.skipped += 1,
+            Outcome::Checked { live, failure } => {
+                tally.mutants += 1;
+                tally.live += usize::from(live);
+                tally.failures.extend(failure);
             }
         }
     }
     tally
+}
+
+/// `f` over `items` on as many threads as the machine has cores, the results in `items`' order.
+/// The checks are independent (the shipped/unfiltered switch is thread-local): this spreads the
+/// suite's slowest test, which otherwise checks one mutant after another on one core.
+pub fn par_map<I: Sync, T: Send>(items: &[I], f: impl Fn(&I) -> T + Sync) -> Vec<T> {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let slots: Vec<Mutex<Option<T>>> = items.iter().map(|_| Mutex::new(None)).collect();
+    let next = AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(items.len());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            std::thread::Builder::new()
+                // The test thread's stack, not a spawned thread's 2 MiB default.
+                .stack_size(8 << 20)
+                .spawn_scoped(scope, || {
+                    loop {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(item) = items.get(index) else { break };
+                        let result = f(item);
+                        *slots[index].lock().unwrap() = Some(result);
+                    }
+                })
+                .expect("a worker thread");
+        }
+    });
+    slots
+        .into_iter()
+        .map(|slot| slot.into_inner().unwrap().expect("every item ran"))
+        .collect()
 }
 
 fn parses(source: &str) -> bool {

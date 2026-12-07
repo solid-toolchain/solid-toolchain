@@ -8,6 +8,11 @@ on:
   # of it; `ci-ok` (below) is the check the ruleset requires.
   merge_group:
   workflow_dispatch:
+    inputs:
+      equiv_corpus:
+        description: Also run solid-equiv on the corpus (about an hour)
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -95,7 +100,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       # test, or (main, tested: `changes`) build in the shards that save a cache, none in the others.
-      RUN: ${{ needs.changes.outputs.tested != 'true' && 'test' || (matrix.shard == 'rest' || matrix.variant == 'no-default-features + tsrx') && 'build' || 'none' }}
+      RUN: ${{ needs.changes.outputs.tested != 'true' && 'test' || (matrix.partition == '1/2' || matrix.variant == 'no-default-features + tsrx') && 'build' || 'none' }}
     strategy:
       fail-fast: false
       matrix:
@@ -103,7 +108,9 @@ jobs:
           # The default build's tests run in three shards, split by test target name across the
           # workspace (always `--workspace`, so features unify as in one `cargo test --workspace`):
           # the test binaries otherwise run one after another. `rest` runs every other test
-          # target, the libraries' and binaries' unit tests, the doctests, and builds the examples.
+          # target and the libraries' and binaries' unit tests, split in two by test name
+          # (`--partition hash:k/2`: every test in exactly one of the two); its first half also
+          # runs the doctests and builds the examples.
           - variant: default
             shard: observe, checks
             tests: observe checks
@@ -111,8 +118,13 @@ jobs:
             shard: control, short, analysis
             tests: control short analysis
           - variant: default
-            shard: rest
+            shard: rest 1/2
+            partition: 1/2
             # every other shard's targets
+            skip_tests: observe checks control short analysis
+          - variant: default
+            shard: rest 2/2
+            partition: 2/2
             skip_tests: observe checks control short analysis
           - variant: no-default-features
             args: --workspace --exclude solid_diff --no-default-features
@@ -129,14 +141,14 @@ jobs:
           rustup toolchain install
           pinned=$(rustup show active-toolchain | cut -d' ' -f1)
           rustup toolchain list | cut -d' ' -f1 | grep -vxF "$pinned" | xargs -r -n1 rustup toolchain uninstall
-      # The default shards build the same dependencies: one cache, saved by `rest`. The two
+      # The default shards build the same dependencies: one cache, saved by `rest 1/2`. The two
       # builds without default features share one too, saved by the larger (+ tsrx).
       - if: env.RUN != 'none'
         id: rust-cache
         uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: test-${{ matrix.variant == 'default' && 'default' || 'no-default-features' }}
-          save-if: ${{ github.ref == 'refs/heads/main' && (matrix.shard == 'rest' || matrix.variant == 'no-default-features + tsrx') }}
+          save-if: ${{ github.ref == 'refs/heads/main' && (matrix.partition == '1/2' || matrix.variant == 'no-default-features + tsrx') }}
       - if: env.RUN == 'test' && matrix.variant == 'default'
         uses: actions/setup-node@v7
         with:
@@ -179,9 +191,10 @@ jobs:
           for name in $TESTS; do args+=(--test "$name"); done
           cargo nextest run --locked --workspace "${args[@]}"
       - if: env.RUN == 'test' && matrix.skip_tests
-        name: cargo test --workspace (the other targets)
+        name: cargo test --workspace (the other targets, ${{ matrix.partition }})
         env:
           EXCLUDE: ${{ matrix.skip_tests }}
+          PARTITION: ${{ matrix.partition }}
         run: |
           set -euo pipefail
           tests=$(cargo metadata --no-deps --format-version 1 \
@@ -192,9 +205,11 @@ jobs:
           args=()
           while IFS= read -r name; do args+=(--test "$name"); done \
             < <(grep -vxF -f <(tr ' ' '\n' <<<"$EXCLUDE") <<<"$tests")
-          cargo nextest run --locked --workspace --lib --bins "${args[@]}"
-          cargo test --locked --workspace --doc
-          cargo build --locked --workspace --examples
+          cargo nextest run --locked --workspace --lib --bins "${args[@]}" --partition "hash:$PARTITION"
+          if [ "$PARTITION" = 1/2 ]; then
+            cargo test --locked --workspace --doc
+            cargo build --locked --workspace --examples
+          fi
 
   # The types workspace (tools/types, ARCHITECTURE.md D12): tsrs linked in process, with its own
   # Cargo.lock. The type layer against the real tsrs (solid_types_tsrs), and solid-check's and
@@ -365,11 +380,25 @@ jobs:
   # Crash parity runs in scaling-cover, on the plain release build. The log has one summary
   # line per meter (linear, pinned, new).
   scaling:
-    name: scaling gate (counters, allocations)
+    # Two jobs, one build each: the gate (twice) and the mutants; every other test target (the
+    # pins, the cover, the catalog, the corpus) and the corpus gate.
+    name: "scaling gate (counters, allocations: ${{ matrix.part }})"
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: the gate, the mutants
+            id: gate
+            tests: gate mutants
+          - part: the rest, the corpus gate
+            id: rest
+            # the other part's targets
+            skip_tests: gate mutants
+            corpus: true
     steps:
       - uses: actions/checkout@v7
       # The arm64 runner image may come without rustup.
@@ -381,33 +410,59 @@ jobs:
           fi
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
+      # Both parts build the same: one cache, saved by the gate's.
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           key: scaling-counters-arm64
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.id == 'gate' }}
       # The corpus gate's sample (crates/solid_scaling/corpus/sample.tsv) is files of the
       # real-world corpus: third-party sources at pinned commits, fetched, never committed.
-      - uses: actions/setup-node@v7
+      - if: matrix.corpus
+        uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
-      - uses: actions/cache@v6
+      - if: matrix.corpus
+        uses: actions/cache@v6
         with:
           path: packages/compiler/corpus/.cache
           key: corpus-${{ hashFiles('packages/compiler/corpus/sources.json') }}
-      - name: Fetch the corpus
+      - if: matrix.corpus
+        name: Fetch the corpus
         run: node packages/compiler/scripts/corpus.mjs fetch
+      # Main, tested: only the part that saves the cache builds.
       - name: Build (the counter meter's build)
+        if: needs.changes.outputs.tested != 'true' || matrix.id == 'gate'
         run: crates/solid_scaling/coverage/cargo build -p solid_scaling --release --tests
-      - name: The gate (twice), the mutants, the pins, the cover, the catalog, the corpus
-        if: needs.changes.outputs.tested != 'true'
-        run: crates/solid_scaling/coverage/cargo test -p solid_scaling --release -- --nocapture
+      - name: The gate (twice), the mutants
+        if: needs.changes.outputs.tested != 'true' && matrix.tests
         env:
+          TESTS: ${{ matrix.tests }}
+        run: |
+          args=()
+          for name in $TESTS; do args+=(--test "$name"); done
+          crates/solid_scaling/coverage/cargo test -p solid_scaling --release "${args[@]}" -- --nocapture
+      - name: The pins, the cover, the catalog, the corpus (every other target)
+        if: needs.changes.outputs.tested != 'true' && matrix.skip_tests
+        env:
+          EXCLUDE: ${{ matrix.skip_tests }}
           SOLID_SCALING_REQUIRE_CORPUS: "1"
+        run: |
+          set -euo pipefail
+          tests=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "solid_scaling") | .targets[] | select(.kind == ["test"]) | .name' | sort -u)
+          for name in $EXCLUDE; do
+            grep -qx "$name" <<<"$tests" || { echo "::error::no test target named $name"; exit 1; }
+          done
+          args=()
+          while IFS= read -r name; do args+=(--test "$name"); done \
+            < <(grep -vxF -f <(tr ' ' '\n' <<<"$EXCLUDE") <<<"$tests")
+          crates/solid_scaling/coverage/cargo test -p solid_scaling --release --lib --bins "${args[@]}" -- --nocapture
+          crates/solid_scaling/coverage/cargo test -p solid_scaling --release --doc
       # The corpus gate by counters: the sample measured on the base (the checkout's first
       # parent: the pull request's base branch) and on this checkout, in this job; fails past +1%
       # of the base's total or +2% of a workload's sum (crates/solid_scaling/scripts/corpus-gate.sh).
       - name: The corpus gate (counters, against the base)
-        if: ${{ !cancelled() && needs.changes.outputs.tested != 'true' }}
+        if: ${{ !cancelled() && needs.changes.outputs.tested != 'true' && matrix.corpus }}
         run: crates/solid_scaling/scripts/corpus-gate.sh counters "" corpus-counters.md
       - name: The pin lines today's counts describe (on failure)
         if: ${{ failure() }}
@@ -419,7 +474,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: ${{ failure() }}
         with:
-          name: scaling-counters
+          name: scaling-counters-${{ matrix.id }}
           path: scaling-counters.tsv
           if-no-files-found: ignore
 
@@ -433,11 +488,21 @@ jobs:
   # (scaling-instructions.yml, scaling-report.yml). The plain release build: the pins are its
   # counts. The same job runs crash parity on that build (one shape per construct).
   scaling-cover:
-    name: scaling gate (instructions, the cover)
+    # Two jobs: callgrind on the cover; crash parity and the corpus gate by instructions (which
+    # builds both sides itself, with one codegen unit).
+    name: "scaling gate (instructions: ${{ matrix.part }})"
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: the cover
+            id: cover
+          - part: crash parity, the corpus
+            id: parity-corpus
     steps:
       - uses: actions/checkout@v7
       - name: Install rustup when missing
@@ -448,9 +513,12 @@ jobs:
           fi
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
+      # A cache per part: they build differently (the plain release build; the build without
+      # default features and the corpus gate's one codegen unit). The cover's keeps the key
+      # scaling-report.yml restores.
       - uses: Swatinem/rust-cache@v2.9.3
         with:
-          key: scaling-instructions-arm64
+          key: scaling-instructions-arm64${{ matrix.id == 'cover' && '' || '-parity-corpus' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # Valgrind 3.28.0 built from its release tarball (checksum pinned:
       # crates/solid_scaling/scripts/valgrind.sh, which the arm64 recording container runs too),
@@ -468,35 +536,42 @@ jobs:
         run: echo "$HOME/valgrind/bin" >> "$GITHUB_PATH"
       # The corpus gate's sample (crates/solid_scaling/corpus/sample.tsv) is files of the
       # real-world corpus: third-party sources at pinned commits, fetched, never committed.
-      - uses: actions/setup-node@v7
+      - if: matrix.id == 'parity-corpus'
+        uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
-      - uses: actions/cache@v6
+      - if: matrix.id == 'parity-corpus'
+        uses: actions/cache@v6
         with:
           path: packages/compiler/corpus/.cache
           key: corpus-${{ hashFiles('packages/compiler/corpus/sources.json') }}
-      - name: Fetch the corpus
+      - if: matrix.id == 'parity-corpus'
+        name: Fetch the corpus
         run: node packages/compiler/scripts/corpus.mjs fetch
-      - name: Build
+      - if: matrix.id == 'cover'
+        name: Build
         run: cargo build -p solid_scaling --release
+      - if: needs.changes.outputs.tested == 'true' && matrix.id == 'parity-corpus'
+        name: Build only (main, tested)
+        run: cargo test -p solid_scaling --release --no-default-features --test crash_parity --no-run
       # Crash parity on one nesting shape per construct, its context rotated by the head commit
       # (every nesting shape across pull requests), in the plain release build without the hand
       # counter (`count-work`): the shipped build's stack limits, each host searched in processes
       # of its own (crates/solid_scaling/tests/crash_parity.rs).
       - name: Crash parity (plain release)
-        if: needs.changes.outputs.tested != 'true'
+        if: needs.changes.outputs.tested != 'true' && matrix.id == 'parity-corpus'
         run: cargo test -p solid_scaling --release --no-default-features --test crash_parity -- --nocapture
         env:
           SOLID_CRASH_PARITY_SEED: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Callgrind on the cover
-        if: needs.changes.outputs.tested != 'true'
+        if: needs.changes.outputs.tested != 'true' && matrix.id == 'cover'
         run: cargo run -p solid_scaling --release -- instructions --cover --report scaling-cover.md
       # The corpus gate by instructions: the sample under every workload on the base (the
       # checkout's first parent) and on this checkout, on this runner; fails past +1% of the
       # base's total or +2% of a workload's sum (per-file breakdown;
       # crates/solid_scaling/scripts/corpus-gate.sh).
       - name: Callgrind on the corpus sample (against the base)
-        if: ${{ !cancelled() && needs.changes.outputs.tested != 'true' }}
+        if: ${{ !cancelled() && needs.changes.outputs.tested != 'true' && matrix.id == 'parity-corpus' }}
         run: crates/solid_scaling/scripts/corpus-gate.sh instructions "" corpus-instructions.md
       - name: Report
         if: ${{ always() }}
@@ -512,13 +587,19 @@ jobs:
   # lists. Budget: each run takes about 25 s on 4 workers (one input that never finishes holds a
   # worker for the 20 s case limit), the harness tests a few seconds; the job about 5 minutes
   # with the release build. (The fix check, which runs fixed modules the same way, is in
-  # `harness`: that job builds solid_fuzz's release tests already.)
+  # `harness`: that job builds solid_fuzz's release tests already.) Two shards: the harness
+  # tests split by test name (`--partition hash:k/2`: every test in exactly one), the A/A run in
+  # the first, the run against the official compiler in the second.
   equiv:
-    name: solid-equiv (runtime equivalence)
+    name: solid-equiv (runtime equivalence, ${{ matrix.shard }}/2)
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -537,8 +618,8 @@ jobs:
         uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: release
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - if: needs.changes.outputs.tested == 'true' && steps.rust-cache.outputs.cache-hit != 'true'
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 1 }}
+      - if: needs.changes.outputs.tested == 'true' && matrix.shard == 1 && steps.rust-cache.outputs.cache-hit != 'true'
         name: Build only (main, tested)
         run: |
           cargo test --locked -p solid_equiv --release --no-run
@@ -546,7 +627,7 @@ jobs:
       # jsdom, esbuild and the Solid runtime: packages/compiler's devDependencies.
       - if: needs.changes.outputs.tested != 'true'
         run: pnpm install --frozen-lockfile
-      - if: needs.changes.outputs.tested != 'true'
+      - if: needs.changes.outputs.tested != 'true' && matrix.shard == 2
         name: Install the official compiler (2.0.3, the release official-expected.tsv records)
         run: |
           mkdir -p "$RUNNER_TEMP/official"
@@ -558,12 +639,12 @@ jobs:
         with:
           tool: cargo-nextest
       - if: needs.changes.outputs.tested != 'true'
-        name: Harness tests (pairs, A/A on the DOM probes, an option on and off)
-        run: cargo nextest run --locked -p solid_equiv --release --run-ignored all
-      - if: needs.changes.outputs.tested != 'true'
+        name: Harness tests (pairs, A/A on the DOM probes, an option on and off; ${{ matrix.shard }}/2)
+        run: cargo nextest run --locked -p solid_equiv --release --run-ignored all --partition hash:${{ matrix.shard }}/2
+      - if: needs.changes.outputs.tested != 'true' && matrix.shard == 1
         name: A/A on the conformance set and the probes
         run: cargo run --locked -p solid_equiv --release -- --threads 4
-      - if: needs.changes.outputs.tested != 'true'
+      - if: needs.changes.outputs.tested != 'true' && matrix.shard == 2
         name: This compiler against the official one
         run: >-
           cargo run --locked -p solid_equiv --release -- --threads 4
@@ -574,7 +655,7 @@ jobs:
   # equal; against the official compiler the report lists the differences (none recorded).
   equiv-corpus:
     name: solid-equiv on the corpus (manual)
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.equiv_corpus
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
