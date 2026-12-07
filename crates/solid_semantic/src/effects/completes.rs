@@ -69,6 +69,15 @@
 //!     proven to complete normally;
 //!   - `createRenderEffect(fn, effect)` (function literals in place), which lets either half
 //!     throw at creation, when both are proven to complete normally;
+//!   - `createContext(default[, options])` imported from `solid-js` (M14 P0, the import binding
+//!     itself; options allowed as below, its F4 premise its own): Solid 2.0.4's, in
+//!     every build, is `Symbol(options && options.name || "")` and two writes on a fresh
+//!     function (development also reads `arguments.length`): no owner, no memo, no user code.
+//!     With no spread, at most two arguments, options absent or a [`plain_object`] whose
+//!     `name`, if any, is a string, a template with no substitution, a number, a boolean or
+//!     `null` (a symbol or an object would be converted: a throw, a `toString`), where F4
+//!     answers that the module leaves `Symbol` intact ([`CONTEXT`]). A module defining a
+//!     context at its top level is then loaded (ruling L), so its exports are entries;
 //!   - a function of the module (a plain binding's, or an IIFE) whose own code is all proven
 //!     to complete normally, that is neither `async` nor a generator: its `return`s are how it
 //!     completes; a `var`'s only once its declarator ran (before, the `var` holds `undefined`):
@@ -329,6 +338,11 @@ fn premise(primitive: SolidPrimitive, derive: bool) -> &'static [Builtin] {
 /// `untrack` binds under an owner; development copies the props with `Object.assign`): an
 /// importer rendering an exported component, a tag of the module rendering a local one.
 const RENDERS: &[Builtin] = &[Builtin::FunctionProto, Builtin::ObjectStatics];
+
+/// What Solid 2.0.4's `createContext` relies on ([`Items::context`]): the global `Symbol`
+/// called (a prototype written, which its two writes on a fresh function could meet, touches
+/// every group).
+const CONTEXT: &[Builtin] = &[Builtin::Symbol];
 
 /// What `const [a, b] = call(…)` relies on to destructure the fresh array a primitive returns:
 /// the built-in array iterator ([`Hazard::Tuple`]).
@@ -1431,7 +1445,9 @@ impl Items<'_> {
         let derive = matches!(argument(0), Some(Expression::ArrowFunctionExpression(_)))
             || matches!(argument(0), Some(Expression::FunctionExpression(function))
                 if !function.generator);
+        let context = self.context(call);
         let callee = match self.calls.primitive(call.node_id()) {
+            None if let Some(claim) = context => Callee::Primitive(claim),
             Some(primitive) => Callee::Primitive(self.premised(
                 call.node_id(),
                 primitive.primitive,
@@ -1553,6 +1569,54 @@ impl Items<'_> {
                     .insert(expression.without_parentheses().span().start, call.span.end);
             }
         }
+    }
+
+    /// M14 P0: a call of `createContext` imported from `solid-js` (the import binding itself,
+    /// read where the oracle vouches for it: [`Hazard::Import`]), whose claim is
+    /// [`Primitive::Completes`]: Solid 2.0.4's, in every build, is `Symbol(options &&
+    /// options.name || "")` and two writes on a fresh function (development also reads
+    /// `arguments.length`): no owner, no memo, no user code. Proven with no spread, at most two
+    /// arguments (the default any expression, a step of its own), options absent or a
+    /// [`plain_object`] whose `name`, if any, is a literal `Symbol` converts without code (a
+    /// string, a template with no substitution, a number, a boolean, `null`), and where F4
+    /// answers that the module leaves [`CONTEXT`] intact. `None` for any other call.
+    fn context(&mut self, call: &CallExpression<'_>) -> Option<Primitive> {
+        let Expression::Identifier(identifier) = call.callee.get_inner_expression() else {
+            return None;
+        };
+        let import = self.imports.get(self.symbol(identifier)?)?;
+        if import.imported != "createContext" || &*import.source != "solid-js" {
+            return None;
+        }
+        let named = |value: &Expression<'_>| match value.get_inner_expression() {
+            Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_) => true,
+            Expression::TemplateLiteral(template) => template.expressions.is_empty(),
+            _ => false,
+        };
+        let options = match call.arguments.get(1) {
+            None => true,
+            Some(Argument::ObjectExpression(options)) => {
+                plain_object(options)
+                    && options.properties.iter().all(|property| match property {
+                        ObjectPropertyKind::ObjectProperty(property) => {
+                            property.key.static_name().is_none_or(|key| key != "name")
+                                || named(&property.value)
+                        }
+                        _ => false,
+                    })
+            }
+            Some(_) => false,
+        };
+        let holds =
+            options && call.arguments.len() <= 2 && !call.arguments.iter().any(Argument::is_spread);
+        if holds && !self.intact(CONTEXT) {
+            self.record.unpremised.insert(call.node_id());
+            return Some(Primitive::Completes(false));
+        }
+        Some(Primitive::Completes(holds))
     }
 
     fn element(&mut self, element: &JSXElement<'_>) {

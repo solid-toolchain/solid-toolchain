@@ -379,6 +379,21 @@ const CASES: &[(&str, &str, &[&str])] = &[
         &["a U U"],
     ),
     (
+        "L a context at the top level (M14 P0): the module is loaded",
+        "import { createContext } from 'solid-js';\nconst Ctx = createContext({ mode: 'a' }, { name: 'mode' });\nexport function C() { void \"@a\"; return <p />; }",
+        &["a P P"],
+    ),
+    (
+        "L twin: a context where the module may replace Symbol",
+        "import { createContext } from 'solid-js';\nexport const S = Symbol;\nconst Ctx = createContext(1);\nexport function C() { void \"@a\"; return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "L twin: a context given options it does not read safely",
+        "import { createContext } from 'solid-js';\nimport { opts } from './opts';\nconst Ctx = createContext(1, opts);\nexport function C() { void \"@a\"; return <p />; }",
+        &["a U U"],
+    ),
+    (
         "L: the module body's own sites after a foreign call still wait for it",
         "import { createX } from './x';\nfunction Row() { void \"@a\"; return null; }\ncreateX();\nconst view = <Row />;",
         &["a U U"],
