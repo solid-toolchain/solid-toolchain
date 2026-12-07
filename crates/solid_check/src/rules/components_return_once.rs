@@ -18,7 +18,8 @@
 //! `Captures::snapshot`, or a `const` the component initializes from such a condition read
 //! once, `const ok = u !== undefined` over `const u = props.user`: [`Evidence::aliases`],
 //! #149), or a local an object pattern of a prop binds; through operators,
-//! members, calls and literals evaluated whenever the condition is. Not reported (audit 3, item
+//! members, calls and literals evaluated whenever the condition is (of a sequence, its last
+//! expression: `(s(), x)` is `x`, [`Order`], #240). Not reported (audit 3, item
 //! 8, "Unknown stays silent"): a condition nothing shows can change (`matchMedia(…).matches`,
 //! `localStorage`, a module `let`, an imported context or flag, a global: it may hold the same
 //! value forever, and the branch taken is then the only one); a truthiness settled whatever
@@ -41,7 +42,10 @@
 //! such branches alone (no loop, `switch`, `try` or label between), runs whenever the component reaches
 //! the `if`, as the final return does: a choice it returns whose first test changes
 //! ([`Evidence::decides`]) is reported as an early return (#327, [`Returns::chosen`]), whether or
-//! not the `if`'s own test reads a source that changes.
+//! not the `if`'s own test reads a source that changes. A test that reads a source that changes
+//! but decides the same way on every run (narrowed, `Slots::never`, or its truthiness never
+//! flips, [`Evidence::flips_never`]) runs its branch as plain code: a return there is reported
+//! only where its own reach or choice changes (#332).
 //!
 //! A plain signal proven never to change (`Calls::held`) decides the branches it selects: when
 //! nothing else is found, a prop in the test's deciding position on a branch only it opens is
@@ -98,6 +102,11 @@
 //! ([`Evidence::stale`]: `const ok = !props.user`, `({ on }) => …`): in JSX it reads the same
 //! snapshot, so the fix would change nothing at run time and only silence the report (#149).
 //! The report stands: the source it was read from is what to move into JSX.
+//!
+//! No fix where a timer's or a microtask's code may write a signal or a store of the module
+//! (`CheckCx::timer_writes`, #318): the write commits as the first render settles, so the fix
+//! would change what that render settles to (the fix check compares that state). The report
+//! stands.
 //!
 //! # Code that never runs (ruling M, #260)
 //!
@@ -235,7 +244,7 @@ impl<'a> Scan<'_, '_, 'a> {
         let taken = |test: &Expression<'_>| evidence.branch(test);
         let at = statements
             .iter()
-            .position(|statement| always_abrupt(statement, &taken));
+            .position(|statement| leaves(statement, &taken));
         let last = at.and_then(|at| match &statements[at] {
             Statement::ReturnStatement(statement) => Some(&**statement),
             _ => None,
@@ -248,7 +257,7 @@ impl<'a> Scan<'_, '_, 'a> {
         let guarded = last.or_else(|| {
             let plain = statements
                 .iter()
-                .position(|statement| always_abrupt(statement, &|_| None))?;
+                .position(|statement| leaves(statement, &|_| None))?;
             match &statements[plain] {
                 Statement::ReturnStatement(statement) => Some(&**statement),
                 _ => None,
@@ -262,6 +271,7 @@ impl<'a> Scan<'_, '_, 'a> {
             getters: Vec::new(),
             asked: FxHashSet::default(),
             reached: true,
+            steady: 0,
             evidence: &evidence,
         };
         for statement in live {
@@ -285,7 +295,7 @@ impl<'a> Scan<'_, '_, 'a> {
                 continue;
             }
             if last.is_none_or(|last| last.span != span) {
-                let suggestions = if early == 1 {
+                let suggestions = if early == 1 && !cx.timer_writes() {
                     self.props(component);
                     self.guard(statements, guarded, span, scope, &evidence)
                 } else {
@@ -315,7 +325,7 @@ impl<'a> Scan<'_, '_, 'a> {
                     tests.push(&inner.test);
                     next = &inner.alternate;
                 }
-                if !fixable || evidence.stale(&tests) {
+                if !fixable || evidence.stale(&tests) || cx.timer_writes() {
                     Vec::new()
                 } else {
                     self.props(component);
@@ -328,7 +338,7 @@ impl<'a> Scan<'_, '_, 'a> {
                 else {
                     return;
                 };
-                if !fixable || evidence.stale(&[&logical.left]) {
+                if !fixable || evidence.stale(&[&logical.left]) || cx.timer_writes() {
                     Vec::new()
                 } else {
                     self.props(component);
@@ -927,7 +937,9 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
         building: Option<&FxHashMap<SymbolId, bool>>,
     ) -> bool {
         let cx = self.cx;
-        if self.changing_read(expression) {
+        // #240: a read in a part of a sequence whose value is discarded is no evidence.
+        let order = Order::of(expression);
+        if self.changing_read(expression, &order) {
             return true;
         }
         let truthy = |node: &Expression<'_>| self.settled(node);
@@ -941,7 +953,7 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
                 Expression::CallExpression(_)
                     | Expression::StaticMemberExpression(_)
                     | Expression::ComputedMemberExpression(_)
-            ) && self.changing_read(node)
+            ) && self.changing_read(node, &order)
             {
                 return true;
             }
@@ -980,8 +992,9 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
                 {
                     work.push(&assignment.right);
                 }
+                // Only the last expression is the sequence's value (#240): `(s(), x)` is `x`.
                 Expression::SequenceExpression(sequence) => {
-                    work.extend(sequence.expressions.iter())
+                    work.extend(sequence.expressions.last());
                 }
                 Expression::TemplateLiteral(template) => work.extend(template.expressions.iter()),
                 Expression::ArrayExpression(array) => {
@@ -1003,21 +1016,7 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
                             work.extend(arrow.get_expression());
                         }
                         Some(Expression::Identifier(accessor))
-                            if accessor
-                                .reference_id
-                                .get()
-                                .and_then(|reference| {
-                                    cx.facts.scoping.get_reference(reference).symbol_id()
-                                })
-                                .is_some_and(|symbol| match cx.calls().tracked(symbol) {
-                                    // A direct read of the accessor: a write not shown only
-                                    // silences it (the test is not shown to change).
-                                    Some(Tracked::Accessor) => {
-                                        matches!(cx.calls().changes(symbol), Changes::Shown(_))
-                                    }
-                                    Some(Tracked::Memo) => self.memo_changes(symbol),
-                                    _ => false,
-                                }) =>
+                            if order.reads(call.span) && self.accessor_changes(accessor) =>
                         {
                             return true;
                         }
@@ -1046,7 +1045,7 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
                 }
                 node @ match_member_expression!(Expression) => {
                     let member = node.to_member_expression();
-                    if self.props_member(member) {
+                    if self.props_member(member) && order.reads(member.span()) {
                         return true;
                     }
                     work.push(member.object());
@@ -1059,6 +1058,7 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
                         .reference_id
                         .get()
                         .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
+                        && order.reads(identifier.span)
                         && (self.snapshot(symbol)
                             || self.destructured(symbol)
                             || self.alias(symbol, building))
@@ -1071,7 +1071,25 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
         }
         // `main`'s answer found nothing: a read in the test's deciding position on a branch
         // only a held signal selects (the test itself, not an alias).
-        building.is_none() && self.opened_change(expression)
+        building.is_none() && self.opened_change(expression, &order)
+    }
+
+    /// Whether `accessor`, an `untrack(accessor)`'s argument, is a direct read of a signal whose
+    /// write is shown (a write not shown only silences it: the test is not shown to change), or
+    /// of a memo whose value changes ([`Evidence::memo_changes`]).
+    fn accessor_changes(&self, accessor: &IdentifierReference<'_>) -> bool {
+        let cx = self.cx;
+        accessor
+            .reference_id
+            .get()
+            .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
+            .is_some_and(|symbol| match cx.calls().tracked(symbol) {
+                Some(Tracked::Accessor) => {
+                    matches!(cx.calls().changes(symbol), Changes::Shown(_))
+                }
+                Some(Tracked::Memo) => self.memo_changes(symbol),
+                _ => false,
+            })
     }
 
     /// Whether the test `expression`'s truthiness is, through branches only a plain signal
@@ -1089,7 +1107,7 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
     /// after the component read it: a write may come before the read, be cleared, reset, or
     /// write the same value). The decider's own read stays a read of a source that does not
     /// change.
-    fn opened_change(&self, expression: &Expression<'_>) -> bool {
+    fn opened_change(&self, expression: &Expression<'_>, order: &Order) -> bool {
         let cx = self.cx;
         // Only where the props premise decides: a component the module does not render alone
         // (`CheckCx::renders_alone`), so a caller it does not see may pass a getter. Rendered
@@ -1148,11 +1166,13 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
                     return matches!(
                         super::unwrap_ts(call.callee.without_parentheses()),
                         callee @ match_member_expression!(Expression)
-                            if self.props_member(callee.to_member_expression())
+                            if order.reads(callee.span())
+                                && self.props_member(callee.to_member_expression())
                     );
                 }
                 node @ match_member_expression!(Expression) if opened => {
-                    return self.props_member(node.to_member_expression());
+                    return order.reads(node.span())
+                        && self.props_member(node.to_member_expression());
                 }
                 _ => return false,
             }
@@ -1262,8 +1282,11 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
     /// nothing, as `Captures` holds of a snapshot of it; #149). The slot holds the first such
     /// read: when it is a memo whose value does not change, [`Evidence::changes_in`] asks each
     /// part on its own.
-    fn changing_read(&self, expression: &Expression<'_>) -> bool {
+    /// Only where the read decides the value in `order` ([`Order::reads`]: in no discarded
+    /// part of a sequence, #240).
+    fn changing_read(&self, expression: &Expression<'_>, order: &Order) -> bool {
         match self.cx.slots(expression).certain {
+            Some(evidence) if !order.reads(evidence.span) => false,
             Some(evidence) if evidence.kind == Tracked::Memo => self.memo_changes(evidence.symbol),
             Some(_) => true,
             None => false,
@@ -1607,6 +1630,50 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
     }
 }
 
+/// The parts of a test (or a `const`'s initializer) whose value is discarded (#240): every
+/// expression of a sequence but its last. A read there decides nothing: `(s(), setS(1))` is the
+/// setter's result, `(s(), x)` is `x`. A write before a read decides nothing either way: Solid
+/// 2.0.4 stages it, so `(setS(1), s())` reads the committed value and the write commits after
+/// the run (`solid_equiv` `signal_writes` `w240-*`: stale, reported). One walk of the
+/// expression.
+#[derive(Default)]
+struct Order {
+    discarded: Vec<Span>,
+}
+
+impl Order {
+    fn of(expression: &Expression<'_>) -> Order {
+        #[derive(Default)]
+        struct Walk {
+            discarded: Vec<Span>,
+        }
+        impl<'b> Visit<'b> for Walk {
+            fn enter_node(&mut self, _: oxc_ast::AstKind<'b>) {
+                solid_kernel::work::tick();
+            }
+            fn visit_sequence_expression(&mut self, sequence: &SequenceExpression<'b>) {
+                if let Some((_, discarded)) = sequence.expressions.split_last() {
+                    self.discarded.extend(discarded.iter().map(GetSpan::span));
+                }
+                walk::walk_sequence_expression(self, sequence);
+            }
+        }
+        let mut walk = Walk::default();
+        walk.visit_expression(expression);
+        Order {
+            discarded: walk.discarded,
+        }
+    }
+
+    /// Whether a read at `read` decides the value: it is in no discarded part of a sequence.
+    fn reads(&self, read: Span) -> bool {
+        !self
+            .discarded
+            .iter()
+            .any(|discarded| discarded.start <= read.start && read.end <= discarded.end)
+    }
+}
+
 /// The locals `pattern` binds directly at a static key (a default allowed: it applies only
 /// where the prop is absent), each with its key and the props object it is read from (`None`:
 /// the parameter itself).
@@ -1635,50 +1702,91 @@ fn pattern_locals<'f>(
 /// Whether `statement` always completes abruptly: a `return` or a `throw`, a block holding
 /// one at its top level, an `if` whose branches both do, or (#326) whose test is proven to take
 /// one branch (`taken`: [`Evidence::branch`]) that does; a `try` whose finalizer does, or whose
-/// block and handler both do. Followed [`SETTLED_DEPTH`] deep (past it: not known to). An
+/// block and handler both do. Followed [`SETTLED_DEPTH`] deep: past it, `None` (not known), which
+/// [`leaves`] counts as leaving, so what follows is never walked (#332). An
 /// abrupt completion of any kind (a `break` or `continue` too) skips the rest of the statement
 /// list holding it; at the top of a function body only a `return` or a `throw` can complete it
 /// so (no label or loop encloses it).
 fn always_abrupt(
     statement: &Statement<'_>,
     taken: &dyn Fn(&Expression<'_>) -> Option<bool>,
-) -> bool {
+) -> Option<bool> {
     always_abrupt_at(statement, SETTLED_DEPTH, taken)
+}
+
+/// Whether a walk stops after `statement`: it always completes abruptly ([`always_abrupt`]), or
+/// that is not known (nested past [`SETTLED_DEPTH`]): what follows may never run, and nothing
+/// there is reported.
+fn leaves(statement: &Statement<'_>, taken: &dyn Fn(&Expression<'_>) -> Option<bool>) -> bool {
+    always_abrupt(statement, taken) != Some(false)
+}
+
+/// Three-valued `or` of `values`: `Some(true)` when one is, `Some(false)` when all are.
+fn any3(values: impl IntoIterator<Item = Option<bool>>) -> Option<bool> {
+    let mut all = Some(false);
+    for value in values {
+        match value {
+            Some(true) => return Some(true),
+            None => all = None,
+            Some(false) => {}
+        }
+    }
+    all
+}
+
+/// Three-valued `and`: `Some(false)` when one is, `Some(true)` when both are; `right` is not
+/// asked when `left` is `Some(false)`.
+fn and3(left: Option<bool>, right: impl FnOnce() -> Option<bool>) -> Option<bool> {
+    if left == Some(false) {
+        return Some(false);
+    }
+    match (left, right()) {
+        (_, Some(false)) => Some(false),
+        (Some(true), Some(true)) => Some(true),
+        _ => None,
+    }
 }
 
 fn always_abrupt_at(
     statement: &Statement<'_>,
     depth: usize,
     taken: &dyn Fn(&Expression<'_>) -> Option<bool>,
-) -> bool {
+) -> Option<bool> {
     solid_kernel::work::tick();
-    let Some(depth) = depth.checked_sub(1) else {
-        return false;
-    };
+    let depth = depth.checked_sub(1)?;
     let at = |statement: &Statement<'_>| always_abrupt_at(statement, depth, taken);
+    let alternate = |guard: &IfStatement<'_>| guard.alternate.as_ref().map_or(Some(false), at);
     match statement {
-        Statement::ReturnStatement(_) | Statement::ThrowStatement(_) => true,
-        Statement::BlockStatement(block) => block.body.iter().any(at),
+        Statement::ReturnStatement(_) | Statement::ThrowStatement(_) => Some(true),
+        Statement::BlockStatement(block) => any3(block.body.iter().map(at)),
         Statement::IfStatement(guard) => match taken(&guard.test) {
             // #326: the branch the test always takes is the only one that runs.
             Some(true) => at(&guard.consequent),
-            Some(false) => guard.alternate.as_ref().is_some_and(at),
-            None => guard.alternate.as_ref().is_some_and(at) && at(&guard.consequent),
+            Some(false) => alternate(guard),
+            None => and3(alternate(guard), || at(&guard.consequent)),
         },
         // A finalizer that does, or a block and a handler that both do.
         Statement::TryStatement(attempt) => {
-            let all = |body: &[Statement<'_>]| body.iter().any(at);
-            attempt
+            let all = |body: &[Statement<'_>]| any3(body.iter().map(at));
+            let finalizer = attempt
                 .finalizer
                 .as_ref()
-                .is_some_and(|finalizer| all(&finalizer.body))
-                || (all(&attempt.block.body)
-                    && attempt
+                .map_or(Some(false), |finalizer| all(&finalizer.body));
+            let block = || {
+                and3(all(&attempt.block.body), || {
+                    attempt
                         .handler
                         .as_ref()
-                        .is_none_or(|handler| all(&handler.body.body)))
+                        .map_or(Some(true), |handler| all(&handler.body.body))
+                })
+            };
+            if finalizer == Some(true) {
+                Some(true)
+            } else {
+                any3([finalizer, block()])
+            }
         }
-        _ => false,
+        _ => Some(false),
     }
 }
 
@@ -2074,44 +2182,15 @@ struct Returns<'n, 's, 'c, 'a, 'f> {
     /// walked only in the branch its test is proven to take ([`Evidence::branch`]): a return
     /// here runs as surely as the component's final one (#327).
     reached: bool,
+    /// How many enclosing `if`s read a source that changes in a test that still decides the
+    /// same way on every run (narrowed), the branch it takes not proven: a return under one is
+    /// reported where its own choice is stale ([`Returns::stale_choice`]), wherever it is
+    /// reached from (review of #166, round 4; #332).
+    steady: usize,
     evidence: &'n Evidence<'s, 'c, 'a, 'f>,
 }
 
 impl Returns<'_, '_, '_, '_, '_> {
-    /// Whether a return of `statement` (not of a function inside it) returns a conditional or
-    /// logical expression (`?:`, `&&`, `||`, `??`) that [`Evidence::changes`] holds.
-    fn changing_choice(&self, statement: &Statement<'_>) -> bool {
-        struct Choices<'n, 's, 'c, 'a, 'f> {
-            evidence: &'n Evidence<'s, 'c, 'a, 'f>,
-            found: bool,
-        }
-        impl<'a> Visit<'a> for Choices<'_, '_, '_, '_, '_> {
-            fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
-                solid_kernel::work::tick();
-            }
-            fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
-                if let Some(argument) = &statement.argument
-                    && matches!(
-                        super::unwrap_ts(argument.without_parentheses()),
-                        Expression::ConditionalExpression(_) | Expression::LogicalExpression(_)
-                    )
-                    && self.evidence.changes(argument)
-                {
-                    self.found = true;
-                }
-            }
-            fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
-            fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
-            fn visit_class(&mut self, _: &Class<'a>) {}
-        }
-        let mut choices = Choices {
-            evidence: self.evidence,
-            found: false,
-        };
-        choices.visit_statement(statement);
-        choices.found
-    }
-
     /// Walks a statement list up to the first statement that always completes abruptly: what
     /// follows never runs (#326: an `if` whose test is proven to take a branch that does, too).
     fn statements<'a>(&mut self, statements: &[Statement<'a>]) {
@@ -2119,7 +2198,7 @@ impl Returns<'_, '_, '_, '_, '_> {
         let taken = |test: &Expression<'_>| evidence.branch(test);
         for statement in statements {
             self.visit_statement(statement);
-            if always_abrupt(statement, &taken) {
+            if leaves(statement, &taken) {
                 break;
             }
         }
@@ -2138,13 +2217,16 @@ impl Returns<'_, '_, '_, '_, '_> {
 
     /// Whether `statement`, a return under an `if` only ever walked in the branch its test is
     /// proven to take ([`Returns::reached`]), returns a choice its first test decides
-    /// differently once the component ran ([`Evidence::decides`], as of the final return's:
-    /// a conditional's test, a logical's left). It runs whenever the component reaches the
-    /// `if`, and the choice it returns is made once (#327).
+    /// differently once the component ran ([`Returns::stale_choice`]). It runs whenever the
+    /// component reaches the `if`, and the choice it returns is made once (#327).
     fn chosen(&self, statement: &ReturnStatement<'_>) -> bool {
-        if !self.reached || self.conditions.is_empty() {
-            return false;
-        }
+        self.reached && !self.conditions.is_empty() && self.stale_choice(statement)
+    }
+
+    /// Whether `statement` returns a choice its first test decides differently once the
+    /// component ran ([`Evidence::decides`], as of the final return's: a conditional's test, a
+    /// logical's left; TypeScript's wrappers aside).
+    fn stale_choice(&self, statement: &ReturnStatement<'_>) -> bool {
         match statement
             .argument
             .as_ref()
@@ -2191,7 +2273,9 @@ impl<'a> Visit<'a> for Returns<'_, '_, '_, '_, '_> {
     }
 
     fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
-        let changes = self.conditions.iter().any(|changes| *changes) || self.chosen(statement);
+        let changes = self.conditions.iter().any(|changes| *changes)
+            || self.chosen(statement)
+            || (self.steady > 0 && self.stale_choice(statement));
         if !changes && !self.derived.is_empty() {
             self.flip_candidates.insert(statement.span);
             for &getter in &self.derived {
@@ -2214,17 +2298,20 @@ impl<'a> Visit<'a> for Returns<'_, '_, '_, '_, '_> {
         let taken = truthy.or_else(|| self.evidence.taken(&statement.test));
         // A narrowed test, or one whose truthiness never flips whatever values its sources
         // take ([`Evidence::flips_never`]), decides the same way on every run, so its branch
-        // runs as plain code, unless a return there is itself a conditional or logical choice
-        // that may change: only the early return's report covers that stale choice (review of
-        // #166, round 4). A choice in the branch the test never takes is none.
-        let changes = truthy.is_none()
-            && self.evidence.changes(&statement.test)
-            && !((self.evidence.narrowed_read(&statement.test)
-                || self.evidence.flips_never(&statement.test))
-                && !(taken != Some(false) && self.changing_choice(&statement.consequent))
-                && !statement.alternate.as_ref().is_some_and(|alternate| {
-                    taken != Some(true) && self.changing_choice(alternate)
-                }));
+        // runs as plain code, not because the test reads a source that changes (#332: `if (w())
+        // { if (unknown()) return <x/>; … }`, `w` written `1` then `2`, reports nothing of
+        // `return <x/>;`). Where the branch it takes is proven ([`Evidence::taken`]), a changing
+        // choice a return there makes is reported only where it is reached as surely as the
+        // final return ([`Returns::chosen`], #327), as under a test that reads no source that
+        // changes; where it is not, a return there is reported where its own choice is stale
+        // ([`Returns::steady`], review of #166, round 4). A choice in the branch the test never
+        // takes is never walked.
+        let read = truthy.is_none() && self.evidence.changes(&statement.test);
+        let same = read
+            && (self.evidence.narrowed_read(&statement.test)
+                || self.evidence.flips_never(&statement.test));
+        let steady = same && taken.is_none();
+        let changes = read && !same;
         let derived = if changes || truthy.is_some() {
             None
         } else {
@@ -2233,6 +2320,7 @@ impl<'a> Visit<'a> for Returns<'_, '_, '_, '_, '_> {
         if let Some(getter) = derived {
             self.derived.push(getter);
         }
+        self.steady += usize::from(steady);
         self.condition(changes, taken.is_some(), |this| {
             if taken != Some(false) {
                 this.visit_statement(&statement.consequent);
@@ -2243,6 +2331,7 @@ impl<'a> Visit<'a> for Returns<'_, '_, '_, '_, '_> {
                 this.visit_statement(alternate);
             }
         });
+        self.steady -= usize::from(steady);
         if derived.is_some() {
             self.derived.pop();
         }
@@ -2271,14 +2360,28 @@ impl<'a> Visit<'a> for Returns<'_, '_, '_, '_, '_> {
         // handler returned: their returns never decide what the component returns.
         let evidence = self.evidence;
         let taken = |test: &Expression<'_>| evidence.branch(test);
-        if let Some(finalizer) = &statement.finalizer
-            && finalizer
-                .body
-                .iter()
-                .any(|statement| always_abrupt(statement, &taken))
-        {
-            self.visit_block_statement(finalizer);
-            return;
+        if let Some(finalizer) = &statement.finalizer {
+            match any3(
+                finalizer
+                    .body
+                    .iter()
+                    .map(|statement| always_abrupt(statement, &taken)),
+            ) {
+                Some(true) => {
+                    self.visit_block_statement(finalizer);
+                    return;
+                }
+                // Not known past [`SETTLED_DEPTH`] (#332): the block's and the handler's returns
+                // may be overridden, so none is walked, and the finalizer's are not reached as
+                // surely as the final one.
+                None => {
+                    let outer = std::mem::replace(&mut self.reached, false);
+                    self.visit_block_statement(finalizer);
+                    self.reached = outer;
+                    return;
+                }
+                Some(false) => {}
+            }
         }
         // A return in it runs only as far as nothing before it throws: not reached as surely
         // as the final one ([`Returns::reached`]).

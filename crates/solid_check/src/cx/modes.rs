@@ -34,7 +34,7 @@ use rustc_hash::FxHashMap;
 use oxc_syntax::{node::NodeId, symbol::SymbolId};
 use solid_kernel::Span;
 use solid_semantic::called::Called;
-use solid_semantic::calls::{FnId, FunctionKind};
+use solid_semantic::calls::{Calls, Escape, FnId, FunctionKind, Scheduled, Unrun, UseKind, When};
 use solid_semantic::components::ComponentShapes;
 use solid_semantic::effects::{Ask, Attests, Builds, Completion, Context, Kind, Oracle, Runs};
 use solid_semantic::executes::{Entries, Exec, Executes, Why};
@@ -65,6 +65,50 @@ pub(crate) struct Cells {
     /// answered once.
     flips: RefCell<FxHashMap<(SymbolId, FnId), Option<Flip>>>,
     choices: RefCell<FxHashMap<(SymbolId, FnId), Option<Choice>>>,
+    /// [`CheckCx::timer_writes`], on first use.
+    timer_writes: OnceCell<bool>,
+}
+
+impl CheckCx<'_, '_> {
+    /// Whether a timer's or a microtask's callback may write a signal or a store the module
+    /// creates (`components-return-once`, #318): a call of a setter (`Calls::setter`, through
+    /// its plain aliases) in code the host's event loop runs (`Scheduled::Timer`,
+    /// `Scheduled::Microtask`), or code only such code runs (a function written in it and run
+    /// while it runs, or one it calls: `When::Now`, `Unrun::Caller`), or code that may be either
+    /// or later (`Unrun::Mixed`; a function passed to code the module does not verify, such as
+    /// `queueMicrotask(later)` by name, `Escape::Passed`; an `async` function or a generator,
+    /// whose body resumes in a later microtask, `Escape::Deferred`; past 32 steps, not known:
+    /// so); not of a signal proven never to change
+    /// (`Calls::never`). Such a write commits as the first render settles. Once per module: one
+    /// pass over the setters' uses.
+    pub fn timer_writes(&self) -> bool {
+        *self.shared.modes.timer_writes.get_or_init(|| {
+            let calls = self.calls();
+            let mut seen = rustc_hash::FxHashSet::default();
+            // A signal proven never to change (`Calls::never`: every write its literal, or
+            // none that runs) changes no render, whoever writes it.
+            let mut work: Vec<SymbolId> = calls
+                .setter_pairs()
+                .filter(|&(getter, _)| calls.never(getter).is_none())
+                .map(|(_, setter)| setter)
+                .collect();
+            while let Some(binding) = work.pop() {
+                for (_, used) in calls.uses(binding) {
+                    solid_kernel::work::tick();
+                    match used.kind {
+                        UseKind::Alias(alias) => {
+                            if seen.insert(alias) {
+                                work.push(alias);
+                            }
+                        }
+                        UseKind::Call { .. } if from_timer(calls, used.from) => return true,
+                        _ => {}
+                    }
+                }
+            }
+            false
+        })
+    }
 }
 
 impl CheckCx<'_, '_> {
@@ -525,4 +569,25 @@ impl CheckCx<'_, '_> {
         completion.vouch_renders(&|group| self.intrinsics().intact(group));
         Executes::find_vouched(calls, completion, oracle, ask, &component, entries, vouched)
     }
+}
+
+/// Whether the code of `function` may run from a timer's or a microtask's callback
+/// ([`CheckCx::timer_writes`]), followed at most 32 steps (past them: so).
+fn from_timer(calls: &Calls, mut function: FnId) -> bool {
+    for _ in 0..32 {
+        solid_kernel::work::tick();
+        match calls.runs(function).when {
+            When::Scheduled(Scheduled::Timer | Scheduled::Microtask)
+            | When::Unknown(Unrun::Mixed | Unrun::Escapes(Escape::Passed | Escape::Deferred)) => {
+                return true;
+            }
+            When::Now => match calls.get(function).parent {
+                Some(parent) => function = parent,
+                None => return false,
+            },
+            When::Unknown(Unrun::Caller(caller)) => function = caller,
+            _ => return false,
+        }
+    }
+    true
 }

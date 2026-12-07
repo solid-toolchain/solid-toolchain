@@ -1841,6 +1841,228 @@ fn a_changing_choice_in_a_branch_always_taken_is_reported() {
     }
 }
 
+/// #332: a test that reads a source that changes but decides the same way on every run (its
+/// truthiness never flips: `w` written `1` then `2` by a timer) runs its branch as plain code,
+/// as a test that reads no source that changes does (`a`, a signal with no setter): a return
+/// there is reported where its own reach or choice changes, never because the branch holds a
+/// changing choice somewhere. Each `w` row beside its setterless twin: the same reports.
+#[test]
+fn a_branch_whose_test_never_flips_reports_only_what_changes_in_it() {
+    const CHOICE: &str = "return b() ? <s/> : <u/>;";
+    for declaration in [
+        "const [w, setW] = createSignal(1);\nsetTimeout(() => setW(2));",
+        "const [w] = createSignal(1);",
+    ] {
+        for (body, expected) in [
+            // The issue's: the plain return under an unknown test is no report; the choice,
+            // reached as surely as the final return, is (#327).
+            (
+                "if (w()) { if (unknown()) return <x/>; CHOICE }\n  return <p/>;",
+                &[CHOICE][..],
+            ),
+            // Reached only under an unknown test: as for the setterless twin, silent.
+            ("if (w()) { if (unknown()) CHOICE }\n  return <p/>;", &[]),
+            // A choice whose own test never flips: nothing changes.
+            (
+                "if (w()) { return w() ? <s/> : <u/>; }\n  return <p/>;",
+                &[],
+            ),
+            // A return whose reach changes: reported.
+            (
+                "if (w()) { if (b()) return <x/>; }\n  return <p/>;",
+                &["return <x/>;"],
+            ),
+            // A plain branch: silent.
+            ("if (w()) { return <x/>; }\n  return <p/>;", &[]),
+        ] {
+            let body = body.replace("CHOICE", CHOICE);
+            let source = format!(
+                "import {{ createSignal }} from 'solid-js';\nconst [b, setB] = createSignal(false);\nexport const flip = () => setB(true);\ndeclare function unknown(): boolean;\n{declaration}\nexport function App() {{\n  {body}\n}}"
+            );
+            assert_eq!(spans(&source, &check(RULE, &source)), expected, "{source}");
+        }
+    }
+}
+
+/// #240: a read in a discarded part of a sequence decides nothing: `(s(), setS(1))` is the
+/// setter's result, `(s(), x)` is `x` (`main` reported both). A write before the read keeps the
+/// report: Solid 2.0.4 stages the write, so `(setS(1), s())` reads the committed value and the
+/// write commits after the run (`solid_equiv` `signal_writes` `w240-*`: stale; a write of the
+/// value it holds changes nothing: silent).
+#[test]
+fn a_read_whose_value_a_sequence_discards_is_no_evidence() {
+    for (local, test, reports) in [
+        (
+            "const [s, setS] = createSignal(0);\n  setTimeout(() => setS(1));",
+            "s()",
+            1,
+        ),
+        ("const [s, setS] = createSignal(0);", "(setS(1), s())", 1),
+        (
+            "const [s, setS] = createSignal(0, { ownedWrite: true });",
+            "(setS(1), s())",
+            1,
+        ),
+        ("const [s, setS] = createSignal(0);", "(setS(0), s())", 0),
+        ("const [s, setS] = createSignal(0);", "(s(), setS(1))", 0),
+        (
+            "const [s, setS] = createSignal(0);\n  setTimeout(() => setS(1));",
+            "(s(), unknown())",
+            0,
+        ),
+        (
+            "const [s, setS] = createSignal(0);\n  setTimeout(() => setS(1));",
+            "check((s(), unknown()))",
+            0,
+        ),
+        (
+            "const [s, setS] = createSignal(0);\n  setTimeout(() => setS(1));",
+            "untrack(() => (s(), unknown()))",
+            0,
+        ),
+        // The last expression is the value: still reported.
+        (
+            "const [s, setS] = createSignal(0);\n  setTimeout(() => setS(1));",
+            "(unknown(), s())",
+            1,
+        ),
+        (
+            "const [s, setS] = createSignal(0);\n  setTimeout(() => setS(1));",
+            "check((unknown(), s()))",
+            1,
+        ),
+        (
+            "const [s, setS] = createSignal(0);\n  setTimeout(() => setS(1));",
+            "untrack(() => (unknown(), s()))",
+            1,
+        ),
+    ] {
+        let source = format!(
+            "import {{ createSignal, untrack }} from 'solid-js';\ndeclare function unknown(): boolean;\ndeclare function check(v: unknown): boolean;\nexport function App() {{\n  {local}\n  if ({test}) return <i>yes</i>;\n  return <b>no</b>;\n}}"
+        );
+        assert_eq!(check(RULE, &source).len(), reports, "{source}");
+    }
+    // The final conditional the same way.
+    let final_return = |test: &str| {
+        format!(
+            "import {{ createSignal }} from 'solid-js';\ndeclare function unknown(): boolean;\nexport function App() {{\n  const [s, setS] = createSignal(0);\n  setTimeout(() => setS(1));\n  return {test} ? <i>yes</i> : <b>no</b>;\n}}"
+        )
+    };
+    assert_none(RULE, &final_return("(s(), unknown())"));
+    assert_eq!(check(RULE, &final_return("(unknown(), s())")).len(), 1);
+}
+
+/// #318: a write a timer or a microtask may make commits as the first render settles, so a fix
+/// that moves the condition into JSX would change what that render settles to (the fix check:
+/// `solid_fuzz/fixes/components-return-once-{timer-write,module-timer}.tsx`). The report
+/// stands, with no fix: the guard and the final conditional alike, whether the timer is the
+/// component's, the module's, under a flag, or reaches the setter through functions it calls.
+/// Module-wide (a memo, a derived accessor or a prop may carry the write into the test): a
+/// timer writing another signal withholds the fix too. A write only an export, a listener or
+/// nothing runs keeps both fixes, and so does a timer writing the literal a signal holds.
+#[test]
+fn a_timer_write_withholds_the_fixes() {
+    let guard = "  if (s()) return <i>yes</i>;\n  return <b>no</b>;";
+    let ternary = "  return s() ? <i>yes</i> : <b>no</b>;";
+    let logical = "  return s() && <i>yes</i>;";
+    for (module, local, fixes) in [
+        (
+            "",
+            "const [s, setS] = createSignal(false);\n  setTimeout(() => setS(true));",
+            0,
+        ),
+        (
+            "",
+            "const [s, setS] = createSignal(false);\n  queueMicrotask(() => setS(true));",
+            0,
+        ),
+        (
+            "const [s, setS] = createSignal(false);\nsetTimeout(() => setS(true));",
+            "",
+            0,
+        ),
+        (
+            "const DEBUG = true;\nconst [s, setS] = createSignal(false);\nif (DEBUG) setTimeout(() => setS(true));",
+            "",
+            0,
+        ),
+        (
+            "const [s, setS] = createSignal(false);\nfunction write() { setS(true); }\nfunction later() { write(); }\nqueueMicrotask(later);",
+            "",
+            0,
+        ),
+        (
+            "const [s, setS] = createSignal(false);\nconst set = setS;\nsetTimeout(() => set(true));",
+            "",
+            0,
+        ),
+        (
+            "const [s, setS] = createSignal(false);\nasync function load() { await 0; setS(true); }\nload();",
+            "",
+            0,
+        ),
+        // Module-wide: another signal's timer write.
+        (
+            "const [s, setS] = createSignal(false);\nexport const flip = () => setS(true);\nconst [o, setO] = createSignal(0);\nsetTimeout(() => setO(1));",
+            "",
+            0,
+        ),
+        // Twins: no write the first render settles with.
+        (
+            "const [s, setS] = createSignal(false);\nexport const flip = () => setS(true);",
+            "",
+            2,
+        ),
+        (
+            "const [s, setS] = createSignal(false);\nexport const flip = () => setS(true);\nconst [o, setO] = createSignal(0);\nsetTimeout(() => setO(0));",
+            "",
+            2,
+        ),
+        // Conservative: a timer only a function nothing calls registers still withholds them.
+        (
+            "const [s, setS] = createSignal(false);\nexport const flip = () => setS(true);\nfunction never() { setTimeout(() => setS(true)); }",
+            "",
+            0,
+        ),
+    ] {
+        for (body, shown) in [(guard, fixes), (ternary, fixes), (logical, fixes)] {
+            let source = format!(
+                "import {{ createSignal }} from 'solid-js';\n{module}\nexport function App() {{\n  {local}\n{body}\n}}"
+            );
+            let diagnostics = check(RULE, &source);
+            assert_eq!(diagnostics.len(), 1, "{source}");
+            assert_eq!(diagnostics[0].suggestions.len(), shown, "{source}");
+        }
+    }
+}
+
+/// #332 (review of #327, note 1): whether a statement always leaves is followed 32 statements
+/// deep; past that it is not known, and what follows it is never walked: silent. A leaving
+/// branch nested past the limit before a proven-taken changing choice or a final conditional
+/// reports nothing; the same nesting shorter is still followed (the code after it is dead:
+/// silent too), and with no `return` in the nesting the code after it is reported there.
+#[test]
+fn past_the_depth_limit_what_follows_is_not_walked() {
+    let nest =
+        |depth: usize, inner: &str| format!("{}{inner}{}", "{ ".repeat(depth), " }".repeat(depth));
+    for depth in [10, 31, 40] {
+        for tail in [
+            "if (a()) return b() ? <s/> : <u/>;\n  return <p/>;",
+            "return b() ? <s/> : <u/>;",
+        ] {
+            let body = format!("if (a()) {}\n  {tail}", nest(depth, "return <x/>;"));
+            let source = format!(
+                "import {{ createSignal }} from 'solid-js';\nconst [a] = createSignal(true);\nconst [b, setB] = createSignal(false);\nexport const flip = () => setB(true);\nexport function App() {{\n  {body}\n}}"
+            );
+            assert_none(RULE, &source);
+            // No leaving statement in the nesting: the code after it runs, and is reported
+            // where the nesting is followed; past the limit, silent all the same.
+            let live = source.replace("return <x/>;", "void 0;");
+            assert_eq!(check(RULE, &live).len(), usize::from(depth < 31), "{live}");
+        }
+    }
+}
+
 /// Research 2.2: the narrowed `if` runs its branch as plain code only on a proof that its lone
 /// read never changes (`Calls::never`: `Never::Inert` or `Never::Setterless`). A source not
 /// shown to change (`Changes::NotShown`: an optimistic signal or a derived one with no setter

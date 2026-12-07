@@ -29,7 +29,9 @@
   `untrack`ed read too), or, under the props premise, a member of the props at a key not
   constant at every render site (`CheckCx::props_member_constant`), a snapshot of such a read
   (`Captures::snapshot`, or a `const` of the component's initialized from such a condition,
-  #149), or a local the props parameter's pattern binds. Unknown conditions
+  #149), or a local the props parameter's pattern binds; not a read in a discarded part of a
+  sequence (`(s(), x)` is `x`, #240; a write before the read, `(setS(1), s())`, keeps the
+  report: Solid stages it, the read returns the committed value). Unknown conditions
   (`matchMedia`, `localStorage`, a module `let`, an imported context or flag) are not reported:
   they may never change. Nor a truthiness settled whatever the rest holds (`x && false`,
   `x || FORCE`, `[s()]`, `typeof x`; through a `const` of the component's too, #149) or by
@@ -44,7 +46,11 @@
   first such statement at the top of the body, or in a block or a `case`; an `if` whose test
   is proven to take a branch that always does is one, #326). A return in a branch an `if`'s
   test is proven to take, reached through such branches alone, runs as the final return does:
-  a choice it returns whose first test changes is reported (#327). Fixed with `<Show>` (`<Show
+  a choice it returns whose first test changes is reported (#327). A test that reads a source
+  that changes but decides the same way on every run (narrowed, or its truthiness never flips)
+  runs its branch as plain code: a return there is reported only where its own reach or choice
+  changes (#332), and whether a statement always leaves is followed 32 statements deep (past
+  that, what follows it is not walked). Fixed with `<Show>` (`<Show
   when={!(t)}>` for an empty
   consequent; for `a && b` only where `a` renders nothing whenever it is falsy: a boolean,
   `!`, a comparison, `Boolean(x)`, or a source none of whose literals is `0` or `""`,
@@ -65,7 +71,12 @@
   return a;` directly before the final `return b;`, is fixed the same way (`<Show when={c}
   fallback={b}>a</Show>`, `<>{c ? a : b}</>`): nothing runs between the two. No fix where the
   condition reads a binding holding a snapshot (`const ok = !props.user`, `({ on }) => …`):
-  moved into JSX it reads the same snapshot, so the fix would change nothing (#149). Components:
+  moved into JSX it reads the same snapshot, so the fix would change nothing (#149). No fix
+  where a timer's or a microtask's code may write a signal or a store of the module
+  (`CheckCx::timer_writes`, #318: the component's or the module's `setTimeout`, a callback
+  passed by name, an `async` function's resumption; not a signal proven never to change): the
+  write commits as the first render settles, and the fix would change what it settles to.
+  Components:
   functions holding JSX of their own, not lowercase-named (a declarator's name, or an object
   literal property's key: `{ control: () => <b /> }`, unless the key names a component or the
   object is passed directly to a call, `createFileRoute(…)({ errorComponent })`), render props, callbacks of a
