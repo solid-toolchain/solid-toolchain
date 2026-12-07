@@ -1198,6 +1198,27 @@ const CASES: &[(&str, &str, &[&str])] = &[
         "import { patch } from \"./patch\";\nexport function App() { setTimeout(() => {}); void \"@a\"; return <p />; }\nexport function later(k) { patch({ [`data-${k}`]: 1, [0]: 2, [Symbol.iterator]: 3 }); }",
         &["a P U"],
     ),
+    // W1: a spelled read on the global object is the bare global; the module stays judged.
+    (
+        "F1-T F4 W1: reads on the global object leave the timers intact",
+        "export function App() { setTimeout(() => {}); void \"@a\"; return <p />; }\nexport function later() { const w = window.innerWidth; window.scrollTo(0, 0); const m = window.matchMedia(\"(min-width: 1px)\").matches; window.setTimeout(() => {}); globalThis.fetch(\"/x\"); }",
+        &["a P U"],
+    ),
+    (
+        "F1-T F4 W1 twins: the global object held, written, or a route read",
+        "export function A() { setTimeout(() => {}); void \"@a\"; return <p />; }\nconst w = window;\nexport function B() { setTimeout(() => {}); void \"@b\"; return <p />; }\nexport function later() { globalThis.x ||= 1; }",
+        &["a U U", "b U U"],
+    ),
+    (
+        "F1-T F4 W1 twins: the bare-name equivalence (`window.Promise.resolve`), the deny list",
+        "export function A() { setTimeout(() => {}); void \"@a\"; return <p />; }\nexport function later() { const P = window.Promise; P.resolve = () => { throw 0; }; }\nexport function B() { Promise.resolve().then(() => {}); void \"@b\"; return <p />; }",
+        &["a U U", "b U U"],
+    ),
+    (
+        "F1-T F4 W1 twins: `window.event`, `window.valueOf()`, a listener",
+        "export function A() { setTimeout(() => {}); void \"@a\"; return <p />; }\nexport function later() { window.event; window.valueOf(); window.addEventListener(\"resize\", () => {}); }",
+        &["a U U"],
+    ),
     // The twins: the same code, not declared, runs.
     (
         "#331 twins: the same code, not declared",
