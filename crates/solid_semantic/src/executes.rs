@@ -157,6 +157,13 @@
 //!      there ([`Chains::creates`]), and every answer resting on it is tagged
 //!      ([`Executes::mounted`]). Never in the shared answer: no rule takes it yet, and fact
 //!      F2, the dead facts and no-module-scope-reactive-primitive never do;
+//!      M14 K-For: a `<For>` tag in such a value ([`Completion::returned`]'s
+//!      `Part::Rows`, `Items::rows` in `effects`: solid-js 2.0.4's, a never-empty `each`
+//!      array literal, a function or arrow callback in place) creates its rows when read
+//!      (the fresh client; the hydrating client and the server at the tag already): its
+//!      callback is entered from the holder at the tag, its container excused, each row's
+//!      value read the same way. Its tag is a step that completes in every build (a memo
+//!      catches what a row throws where rows run at the tag);
 //!
 //!    - a callback the reader vouches for ([`Executes::find_vouched`]: the function and the
 //!      site that registers it), from a site that runs with nothing before its start in the
@@ -1019,10 +1026,12 @@ impl Wake {
 /// consumed when an exported component an importer renders completes a `return` (or an
 /// arrow's expression body) that runs on its chain, its argument completed (ruling Mount: the
 /// importer reads it at least once); and the value a consumed read calls or creates returns
-/// the same way (a thunk's). Its parts are read in order, each only if every part
+/// the same way (a thunk's, a row's). Its parts are read in order, each only if every part
 /// before it is read without a throw: a native element or a literal reads nothing; a thunk
 /// is called (its function entered, reached from the holder at the literal), its value read
-/// if it completes a `return` so; anything else may throw, and ends the read. What it enters creates no memo for K-Show
+/// if it completes a `return` so; a K-For tag's rows are created (its callback entered, from
+/// the holder at the tag, its container excused), each row's value read so; anything else
+/// may throw, and ends the read. What it enters creates no memo for K-Show
 /// ([`Chains::creates`]: the reader's context is unseen) and carries the tag
 /// ([`Executes::mounted`]).
 struct Consume<'c, 'o> {
@@ -1032,7 +1041,7 @@ struct Consume<'c, 'o> {
     ask: Ask,
     woken: &'c RefCell<FxHashSet<u32>>,
     excusal: &'c Excusal,
-    /// The tags a read woke, in order (their containers excused).
+    /// The K-For tags a read woke, in order.
     tags: Vec<u32>,
 }
 
@@ -1086,6 +1095,11 @@ impl Consume<'_, '_> {
                 Part::Thunk(function) => {
                     let at = self.calls.get(function).span.start;
                     self.call(chains, holder, function, at)
+                }
+                Part::Rows { tag, function } => {
+                    self.woken.borrow_mut().insert(tag);
+                    self.tags.push(tag);
+                    self.call(chains, holder, function, tag)
                 }
             };
             if !read {

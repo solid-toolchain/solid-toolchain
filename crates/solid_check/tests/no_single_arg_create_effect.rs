@@ -1343,7 +1343,8 @@ fn merge_and_omit_before_the_call() {
 }
 
 /// Ruling Mount (adviser rulings §7, `Entries::mount`) is opt-in, one reader at a time (its own
-/// PR, with the J delta gate): this rule does not take it yet. A call in a thunk of an exported component's returned value runs where an importer reads it
+/// PR, with the J delta gate): this rule does not take it yet. A call in a thunk or a `<For>`
+/// row of an exported component's returned value runs where an importer reads it
 /// (`executes`' Mount-tagged answer: `tests/executes.rs`, `MOUNTS`, `FORS`), but the rule asks
 /// the shared answer: silent there, while the same call in the body is reported.
 #[test]

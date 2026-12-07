@@ -797,7 +797,7 @@ fn section_s_rows_are_silent() {
 }
 
 /// Ruling Mount (adviser rulings §7, `Entries::mount`): never for this rule. An importer reads
-/// an exported component's returned value, so a write in a thunk there runs
+/// an exported component's returned value, so a write in a thunk or a `<For>` row there runs
 /// in the server build too (`executes`' Mount-tagged answer), but the rule takes only the
 /// shared answer: silent there, while the same write in the component's body is reported.
 #[test]
@@ -811,5 +811,8 @@ fn never_takes_ruling_mount() {
     );
     silent(&format!(
         "{header}export const App = (props) => [<p />, () => <Child a={{props.a}} />];\n"
+    ));
+    silent(&format!(
+        "{header}export const App = (props) => <For each={{[1]}}>{{(i) => <Child a={{props.a}} />}}</For>;\n"
     ));
 }

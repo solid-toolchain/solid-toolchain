@@ -491,6 +491,11 @@ pub enum Part {
     /// only those, the server's every function), neither `async` nor a generator: the read
     /// calls it, then reads what it returns.
     Thunk(FnId),
+    /// M14 K-For: a `<For>` tag ([`Items::rows`]), by its name's start, with its row callback.
+    /// The read creates the rows, calling `function` once per element of its `each` (never
+    /// empty), then reads each row's value. The hydrating client and the server create them at
+    /// the tag already; the fresh client only when the value is read.
+    Rows { tag: u32, function: FnId },
     /// Anything else: its read may run code the facts do not follow, or throw.
     Opaque,
 }
@@ -2312,6 +2317,7 @@ impl Items<'_> {
         }
         let native = matches!(&opening.name, JSXElementName::Identifier(name)
             if !name.name.contains('-'));
+        let mut rows = false;
         let component = matches!(
             &opening.name,
             JSXElementName::IdentifierReference(_)
@@ -2333,6 +2339,14 @@ impl Items<'_> {
             if !local && let Some(hop) = self.hop(element) {
                 self.record.hops.push((opening.name.span(), hop));
             }
+            // M14 K-For: its tag completes; its callback's container is excused once a read
+            // of its value is proven (`executes`' consumed fact).
+            if !local && let Some((_, container)) = self.rows(element) {
+                self.record
+                    .wakes
+                    .insert(opening.name.span().start, vec![container]);
+                rows = true;
+            }
         } else {
             for attribute in &opening.attributes {
                 if let JSXAttributeItem::Attribute(attribute) = attribute
@@ -2345,7 +2359,9 @@ impl Items<'_> {
             self.defer_children(&element.children);
         }
         if !native {
-            self.always(element.span, Kind::Jsx);
+            if !rows {
+                self.always(element.span, Kind::Jsx);
+            }
             // The tag is read before the props (a binding in its temporal dead zone throws);
             // a member tag may run a getter.
             match &opening.name {
@@ -2789,12 +2805,90 @@ impl Items<'_> {
     }
 
     /// [`Items::reads`] of an element: a native one is a node (or the server's markup), a
-    /// component [`Part::Opaque`].
+    /// K-For tag its rows ([`Items::rows`]), any other component [`Part::Opaque`].
     fn element_read(&self, element: &JSXElement<'_>) -> Part {
         match &element.opening_element.name {
             JSXElementName::Identifier(name) if !name.name.contains('-') => Part::Inert,
+            JSXElementName::IdentifierReference(name) => match self.rows(element) {
+                Some((function, _)) => Part::Rows {
+                    tag: name.span.start,
+                    function,
+                },
+                None => Part::Opaque,
+            },
             _ => Part::Opaque,
         }
+    }
+
+    /// M14 K-For: a `<For>` ([`Calls::component`]: solid-js 2.0.4's, a plain tag name) with no
+    /// spread and one `each`, an array literal of one or more elements none of which is a
+    /// spread (never empty: holes count), at most one `keyed`, a boolean literal or no value (a
+    /// `keyed` function runs per item), at most one `fallback` (read only for an empty list),
+    /// nothing else; its only child a function or arrow literal, neither `async` nor a
+    /// generator. Every prop's value is a step of the tag's own, judged there (this module's
+    /// steps record no getter for a tag of Solid's: [`Completion::getter`]), and the callback's
+    /// parameters are steps of its own, judged where it runs; where F4 vouches for what
+    /// `For` and `mapArray` rely on (`Array`, `Function.prototype`, the timers,
+    /// `Object.prototype`: the `$TRACK` lookup) and for `createComponent` ([`RENDERS`]). Its
+    /// callback and the container holding it.
+    ///
+    /// Its tag completes in every build: `For` reads no prop but `keyed` at its tag in the
+    /// fresh client (it returns its list, created at the first read); the hydrating client and
+    /// the server create the list at once, under a memo that catches what a row throws
+    /// (`computed`, the server's `createSyncMemo`), rethrown only where the value is read.
+    fn rows(&self, element: &JSXElement<'_>) -> Option<(FnId, Span)> {
+        let opening = &element.opening_element;
+        if !matches!(&opening.name, JSXElementName::IdentifierReference(_))
+            || self.calls.component(element.node_id()) != Some(SolidComponent::For)
+        {
+            return None;
+        }
+        let (mut each, mut keyed, mut fallback) = (false, false, false);
+        for attribute in &opening.attributes {
+            let JSXAttributeItem::Attribute(attribute) = attribute else {
+                return None;
+            };
+            let JSXAttributeName::Identifier(name) = &attribute.name else {
+                return None;
+            };
+            match name.name.as_str() {
+                "each" if !each && fresh_list(attribute.value.as_ref()) => each = true,
+                "keyed" if !keyed && boolean_literal(attribute.value.as_ref()) => keyed = true,
+                // Read only where the list is empty.
+                "fallback" if !fallback => fallback = true,
+                _ => return None,
+            }
+        }
+        if !each {
+            return None;
+        }
+        let mut kept = element
+            .children
+            .iter()
+            .filter(|child| component_child_kept(child));
+        let (Some(JSXChild::ExpressionContainer(container)), None) = (kept.next(), kept.next())
+        else {
+            return None;
+        };
+        let (node, lazy) = match container.expression.as_expression()? {
+            Expression::ArrowFunctionExpression(arrow) => (arrow.node_id(), arrow.r#async),
+            Expression::FunctionExpression(function) => {
+                (function.node_id(), function.r#async || function.generator)
+            }
+            _ => return None,
+        };
+        if lazy
+            || !self.intact(&[
+                Builtin::ArrayProto,
+                Builtin::FunctionProto,
+                Builtin::Timer,
+                Builtin::ObjectProto,
+            ])
+            || !self.intact(RENDERS)
+        {
+            return None;
+        }
+        Some((self.calls.function(node)?, container.span))
     }
 
     /// K-Dynamic: a `<Dynamic>` ([`Calls::component`]: `@solidjs/web`'s, solid-js 2.0.4 exports
@@ -3678,6 +3772,23 @@ fn boolean_literal(value: Option<&JSXAttributeValue<'_>>) -> bool {
         ),
         Some(_) => false,
     }
+}
+
+/// M14 K-For: an `each` value that is an array literal of one or more elements, holes
+/// included, none a spread (which may add none): never empty ([`Items::rows`]). Its elements
+/// are steps of the tag's own, judged there.
+fn fresh_list(value: Option<&JSXAttributeValue<'_>>) -> bool {
+    let Some(JSXAttributeValue::ExpressionContainer(container)) = value else {
+        return false;
+    };
+    let Some(Expression::ArrayExpression(array)) = container.expression.as_expression() else {
+        return false;
+    };
+    !array.elements.is_empty()
+        && !array
+            .elements
+            .iter()
+            .any(|element| matches!(element, ArrayExpressionElement::SpreadElement(_)))
 }
 
 /// A conditional or logical expression (`solid_plan`'s `is_condition_shape`, under

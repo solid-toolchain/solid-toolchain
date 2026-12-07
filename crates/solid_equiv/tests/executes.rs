@@ -1872,6 +1872,111 @@ const MOUNT_READS: &[Anchored] = &[
         "export function helper() { return [() => { S(a); return 1; }]; }\nexport function App() { return <p />; }",
         &[("a U U", "- -")],
     ),
+    (
+        "K-For a returned For runs its rows",
+        "function Kid() { S(b); return null; }\nexport function App() { return <For each={[1, 2]}>{(item) => { S(a); return <Kid />; }}</For>; }",
+        &[("b P P", "R R"), ("a P P", "R R")],
+    ),
+    (
+        "K-For keyed false, a function callback, in a fragment",
+        "export function App() { return <><p /><For each={[\"x\"]} keyed={false}>{function (item, index) { S(a); return null; }}</For></>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "K-For a row's value is read: a For, a thunk",
+        "export function App() { return <For each={[1]}>{(i) => <For each={[2]}>{(j) => () => { S(a); return 1; }}</For>}</For>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "K-For twin: a pattern parameter over a null item",
+        "export function App() { return <For each={[null]}>{({ x }) => { S(a); return null; }}</For>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-For twin: an each element that throws",
+        "export function App() { return <For each={[t()]}>{(i) => { S(a); return null; }}</For>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-For calibration: a keyed function that throws (rows run, is their value read?)",
+        "export function App() { return [<For each={[1]} keyed={(x) => t()}>{(i) => 1}</For>, () => { S(a); return 1; }]; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "K-For twin: a spread that empties each",
+        "export function App() { return <For each={[...[]]}>{(i) => { S(a); return null; }}</For>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-For holes count, a fallback is never read",
+        "export function App() { return <For each={[, ]} fallback={<b />}>{(i) => { S(a); return null; }}</For>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "K-For twin: a generator row runs none of its body",
+        "export function App() { return <For each={[1]}>{function* (i) { S(a); }}</For>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-For calibration: an async row runs up to its first await (not claimed)",
+        "export function App() { return <For each={[1]}>{async (i) => { S(a); return null; }}</For>; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "K-For twin: an empty each",
+        "export function App() { return <For each={[]}>{(i) => { S(a); return null; }}</For>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-For calibration: an each not a literal list (not claimed)",
+        "const list = [1];\nexport function App() { return <For each={list}>{(i) => { S(a); return null; }}</For>; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "K-For twin: a row throws, the read stops",
+        "export function App() { return [<For each={[1]}>{(i) => { t(); return 1; }}</For>, () => { S(a); return 1; }]; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-For rows that complete, the read goes on",
+        "export function App() { return [<For each={[1]}>{(i) => 1}</For>, () => { S(a); return 1; }]; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "K-For calibration: a keyed function (it runs per item: not claimed)",
+        "export function App() { return <For each={[1]} keyed={(x) => t()}>{(i) => { S(a); return null; }}</For>; }",
+        &[("a U U", "R R")],
+    ),
+];
+
+/// M14 K-For: a `<For>` tag completes in every build, its rows throwing or not (the shared
+/// answer, no premise; `App`'s value dropped, as ever, and a real hydration).
+const FOR_TAGS: &[Anchored] = &[
+    (
+        "K-For the tag completes, its rows throwing",
+        "export function App() { const v = <For each={[1]}>{() => t()}</For>; S(a); return <p />; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "K-For the tag completes at the top level",
+        "const v = <For each={[1, 2]} keyed>{(i) => t()}</For>;\nS(a);",
+        &[("a P P", "R R")],
+    ),
+    (
+        "K-For twin: a keyed value that throws at the tag",
+        "export function App() { const v = <For each={[1]} keyed={t()}>{() => null}</For>; S(a); return <p />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-For a fallback (never read: its list is not empty)",
+        "export function App() { const v = <For each={[1]} fallback={null}>{() => t()}</For>; S(a); return <p />; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "K-For twin: a non-literal each in a later binding's dead zone",
+        "export function App() { const v = <For each={late}>{() => null}</For>; S(a); const late = [1]; return <p />; }",
+        &[("a U U", "- -")],
+    ),
 ];
 
 /// Ruling Mount's residual: an importer that drops the value. Each key's answers (the shared
@@ -1888,39 +1993,39 @@ type Dropped = (
 const DROPS: &[Dropped] = &[
     (
         "Mount dropped: created in a root",
-        "export function App() { return [<p />, () => { S(a); return 1; }]; }",
+        "export function App() { return [<p />, () => { S(a); return 1; }, <For each={[1]}>{(i) => { S(b); return null; }}</For>]; }",
         DROP,
-        &[("a U U", "a P P", "- -")],
+        &[("a U U", "a P P", "- -"), ("b U U", "b P P", "- R")],
     ),
     (
         "Mount dropped: a parent reads its children and drops them",
-        "export function App() { return [<p />, () => { S(a); return 1; }]; }",
+        "export function App() { return [<p />, () => { S(a); return 1; }, <For each={[1]}>{(i) => { S(b); return null; }}</For>]; }",
         Footers {
             client: PEEK_FOOTER,
             server: PEEK_FOOTER,
             rehydrate: false,
         },
-        &[("a U U", "a P P", "- -")],
+        &[("a U U", "a P P", "- -"), ("b U U", "b P P", "- R")],
     ),
     (
         "Mount dropped: a later sibling throws under Errored",
-        "export function App() { return [<p />, () => { S(a); return 1; }]; }",
+        "export function App() { return [<p />, () => { S(a); return 1; }, <For each={[1]}>{(i) => { S(b); return null; }}</For>]; }",
         Footers {
             client: ERRORED_FOOTER,
             server: ERRORED_SERVER_FOOTER,
             rehydrate: false,
         },
-        &[("a U U", "a P P", "- -")],
+        &[("a U U", "a P P", "- -"), ("b U U", "b P P", "- R")],
     ),
     (
         "Mount behind an importer's lazy: read in a later flush",
-        "export function App() { return [<p />, () => { S(a); return 1; }]; }",
+        "export function App() { return [<p />, () => { S(a); return 1; }, <For each={[1]}>{(i) => { S(b); return null; }}</For>]; }",
         Footers {
             client: LAZY_FOOTER,
             server: READ_SERVER_FOOTER,
             rehydrate: false,
         },
-        &[("a U U", "a P P", "R R")],
+        &[("a U U", "a P P", "R R"), ("b U U", "b P P", "R R")],
     ),
     (
         "K-Provider calibration (follows P0, not claimed): an element child, a function child of length 0 or 1",
@@ -2432,6 +2537,12 @@ fn dynamic_components_hold_at_runtime() {
 #[ignore = "needs Node and `pnpm install`"]
 fn mount_reads_hold_at_runtime() {
     check_anchored_with(MOUNT_READS, Fact::Mounted, READ);
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn for_tags_complete_at_runtime() {
+    check_anchored(FOR_TAGS);
 }
 
 #[test]
