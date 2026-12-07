@@ -69,7 +69,9 @@ const INSTALLS: &[(&str, bool, bool)] = &[
         true,
         false,
     ),
-    // `defineProperty`, `Object.assign` and `Reflect.set` on the global object: every name.
+    // `defineProperty` and `Reflect.set` on the global object, `Object.assign` with a source
+    // that is no literal: every name. `Object.assign` with literal sources writes their keys
+    // (A1).
     (
         "Object.defineProperty(globalThis, \"document\", { value: { title: \"t\" }, configurable: true, writable: true });",
         false,
@@ -87,6 +89,16 @@ const INSTALLS: &[(&str, bool, bool)] = &[
     ),
     (
         "Object.assign(globalThis, { documen: { title: \"t\" } });",
+        true,
+        false,
+    ),
+    (
+        "const p = { document: { title: \"t\" } }; Object.assign(globalThis, p);",
+        false,
+        true,
+    ),
+    (
+        "const p = { documen: { title: \"t\" } }; Object.assign(globalThis, p);",
         false,
         false,
     ),

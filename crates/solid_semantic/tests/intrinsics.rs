@@ -4876,3 +4876,237 @@ fn object_assign_with_literal_sources() {
         find,
     );
 }
+
+/// A1 review (opus-f4-a1-assign): the target's aliases, the writer's spellings, `Object`
+/// replaced by a pattern, sources wrapped or overridden, and the classic script's `this`.
+#[test]
+fn object_assign_review_pins() {
+    check(
+        &[
+            // The global object as the target, by any spelling or alias, or returned.
+            (
+                "export function f() { const w = Object.assign(window, {}); return w; }",
+                Opaque,
+            ),
+            (
+                "export function f(el) { Object.assign(el.ownerDocument.defaultView, { a: 1 }); }",
+                Opaque,
+            ),
+            (
+                "export function f(el) { const w = el.ownerDocument.defaultView; Object.assign(w, { a: 1 }); }",
+                Opaque,
+            ),
+            (
+                "export function f() { Object.assign(frames, { a: 1 }); }",
+                Opaque,
+            ),
+            (
+                "export function f() { Object.assign(parent, { a: 1 }); }",
+                Opaque,
+            ),
+            (
+                "export function f() { Object.assign(top, { a: 1 }); }",
+                Opaque,
+            ),
+            (
+                "export function f() { const g = globalThis; Object.assign(g, { a: 1 }); }",
+                Opaque,
+            ),
+            (
+                "export function f() { Object.assign(Object.assign(window, {}), { a: 1 }); }",
+                Opaque,
+            ),
+            (
+                "export function f() { let o = {}; o = window; Object.assign(o, { a: 1 }); }",
+                Opaque,
+            ),
+            // A built-in held, then the target: its group, as `P.resolve = g` is.
+            (
+                "const P = Promise; export function f(g) { Object.assign(P, { resolve: g }); }",
+                Intact(Timer),
+            ),
+            (
+                "export function f(g, c) { Object.assign(c ? Promise : {}, { resolve: g }); }",
+                Intact(Timer),
+            ),
+            (
+                "export function f(g) { Object.assign((() => Promise)(), { resolve: g }); }",
+                Intact(Timer),
+            ),
+            (
+                "const S = Symbol; export function f(g) { Object.assign(S, { iterator: g }); }",
+                Intact(Builtin::Symbol),
+            ),
+            (
+                "export function f() { const P = Array.prototype; Object.assign(P, { a: 1 }); }",
+                Every,
+            ),
+            (
+                "export function f() { const A = Array; Object.assign(A.prototype, { a: 1 }); }",
+                Every,
+            ),
+            (
+                "export function f(t) { Object.assign(t.__proto__, { a: 1 }); }",
+                Every,
+            ),
+            // Wrapped or computed spellings of a code key, and later or duplicate keys.
+            (
+                "export function f(t, s) { Object.assign(t, { [`innerHTML`]: s }); }",
+                Opaque,
+            ),
+            (
+                "export function f(t, s) { Object.assign(t, { \"innerHTML\": s }); }",
+                Opaque,
+            ),
+            (
+                "export function f(t, s) { Object.assign(t, ({ innerHTML: s }) satisfies object); }",
+                Opaque,
+            ),
+            (
+                "export function f(t, s) { Object.assign(t as any, { href: s }); }",
+                Opaque,
+            ),
+            (
+                "export function f(t, s) { const k = `src`; Object.assign(t, { [k]: s }); }",
+                Opaque,
+            ),
+            (
+                "export function f(t, s) { const k = \"onload\"; Object.assign(t, { [k]: s }); }",
+                Opaque,
+            ),
+            (
+                "export function f(t) { Object.assign(t, { onload: null }, { onload: (e) => e.currentTarget }); }",
+                Opaque,
+            ),
+            (
+                "export function f(t, s) { Object.assign(t, { onload: () => 0, onload: s }); }",
+                Opaque,
+            ),
+            (
+                "export function f(t, s) { Object.assign(t, { innerText: s }); }",
+                Opaque,
+            ),
+            (
+                "export function f(t, s) { Object.assign(t, { srcdoc: s }); }",
+                Opaque,
+            ),
+            (
+                "export function f(t, s) { Object.assign(t, { formAction: s }); }",
+                Opaque,
+            ),
+            (
+                "export function f(t) { Object.assign(t, { a: 1 }, { constructor: 1 }); }",
+                Opaque,
+            ),
+            (
+                "export function f(a) { Object.assign(a, { href: \"javascript:alert(1)\" }); }",
+                Opaque,
+            ),
+            (
+                "export function f() { const s = document.createElement(\"script\"); Object.assign(s, { src: \"/p.js\" }); document.head.append(s); }",
+                Opaque,
+            ),
+            // Sources that are no in-place literal of plain spelled keys: route 5.
+            (
+                "export function f(t, s) { Object.assign(t, { [`on${\"load\"}`]: s }); }",
+                Every,
+            ),
+            (
+                "export function f(t, s) { Object.assign(t, { a: 1 }, s ? { b: s } : {}); }",
+                Every,
+            ),
+            (
+                "export function f(t) { Object.assign(t, { a: 1 }, null); }",
+                Every,
+            ),
+            ("export function f(t) { Object.assign(t, \"ab\"); }", Every),
+            (
+                "export function f(t) { const o = { a: 1 }; Object.assign(t, o); }",
+                Every,
+            ),
+            (
+                "export function f(t, g) { Object.assign(t, { [Symbol.iterator]: g }); }",
+                Every,
+            ),
+            (
+                "export function f(t, s) { Object.assign(t, { get a() { return s; } }); }",
+                Every,
+            ),
+            // `Object.assign` other than a direct call of the built-in: route 5.
+            (
+                "export function f(t) { (0, Object.assign)(t, { a: 1 }); }",
+                Every,
+            ),
+            (
+                "export function f(t) { Reflect.apply(Object.assign, null, [t, { a: 1 }]); }",
+                Every,
+            ),
+            (
+                "export function f(t) { Object.assign.bind(null, t)({ a: 1 }); }",
+                Every,
+            ),
+            (
+                "export function f(t) { const { assign } = Object; assign(t, { a: 1 }); }",
+                Every,
+            ),
+            (
+                "export function f(t) { Object[\"assign\"](t, { a: 1 }); }",
+                Every,
+            ),
+            (
+                "export function f(t, Object) { Object.assign(t, { a: 1 }); }",
+                Every,
+            ),
+            // `Object` or its `assign` replaced by a pattern, a loop's head, a definer.
+            (
+                "export function f(t, p) { [Object] = [p]; Object.assign(t, { a: 1 }); }",
+                Every,
+            ),
+            (
+                "export function f(t, p) { ({ x: Object } = p); Object.assign(t, { a: 1 }); }",
+                Every,
+            ),
+            (
+                "export function f(t, p) { for (Object of p); Object.assign(t, { a: 1 }); }",
+                Every,
+            ),
+            (
+                "export function f(t, p) { Object ??= p; Object.assign(t, { a: 1 }); }",
+                Every,
+            ),
+            (
+                "export function f(t, p) { [Object.assign] = p; Object.assign(t, { a: 1 }); }",
+                Every,
+            ),
+            (
+                "export function f(t, p) { Object.__defineGetter__(\"assign\", p); Object.assign(t, { a: 1 }); }",
+                Every,
+            ),
+            (
+                "export function f(t, p) { Object.setPrototypeOf(Object, p); Object.assign(t, { a: 1 }); }",
+                Every,
+            ),
+            (
+                "export function f(t) { Object.assign(Object, { assign: () => 0 }); Object.assign(t, { a: 1 }); }",
+                Every,
+            ),
+            (
+                "export function f(t) { window[\"Obj\" + \"ect\"] = {}; Object.assign(t, { a: 1 }); }",
+                Every,
+            ),
+        ],
+        find,
+    );
+    // A possible classic script: its top-level `this` is the global object.
+    check(
+        &[
+            ("Object.assign(this, { a: 1 });", Opaque),
+            ("const w = Object.assign(this, {}); w.a = 1;", Opaque),
+        ],
+        |source| find_in("probe.js", source),
+    );
+    // A parameter named `self` is no global object.
+    assert!(all_intact(
+        "export function f(self) { Object.assign(self, { a: 1 }); }"
+    ));
+}
