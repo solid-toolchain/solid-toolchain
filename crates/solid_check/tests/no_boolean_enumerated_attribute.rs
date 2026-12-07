@@ -561,6 +561,15 @@ fn inside_components_children_and_props() {
             "draggable",
         ),
         ("<Card><Card><p draggable>x</p></Card></Card>", "draggable"),
+        // Review: inserted where an element renders (the parser's rearranging aside: the
+        // client inserts through the DOM, the server's foster parenting keeps the element).
+        ("<p><Card><div draggable /></Card></p>", "draggable"),
+        ("<table><Card><div draggable /></Card></table>", "draggable"),
+        (
+            "<ul><For each={props.l}>{(i) => <li draggable>{i}</li>}</For></ul>",
+            "draggable",
+        ),
+        ("<Card>{c() && <b draggable />}</Card>", "draggable"),
         ("<Show when={c()}><div draggable /></Show>", "draggable"),
         ("<div>{c() && <b draggable />}</div>", "draggable"),
         (
@@ -588,6 +597,31 @@ fn inside_components_children_and_props() {
         "<Card><img draggable /></Card>",
         // The component's own prop, not an element's attribute.
         "<Card draggable />",
+        // Review: inserted where it may not render as built, as an element written there
+        // would not be (an inert `<template>`, a `<noscript>`, a classic `<select>`, SVG
+        // content, a custom element that may not slot it, an ancestor's spread, `ref` or
+        // content writer), through a component, a conditional or a `<Show>`.
+        "<template><Card><div draggable /></Card></template>",
+        "<template>{c() && <b draggable />}</template>",
+        "<template><Show when={c()}><div draggable /></Show></template>",
+        "<noscript><Card><div draggable /></Card></noscript>",
+        "<select><Card><li draggable /></Card></select>",
+        "<select>{c() && <li draggable />}</select>",
+        "<select><Show when={c()}><li draggable /></Show></select>",
+        "<select><option>{c() && <b draggable />}</option></select>",
+        "<svg>{c() && <div draggable />}</svg>",
+        "<svg><g>{c() && <div draggable />}</g></svg>",
+        "<svg>{c() && <g>{c() && <div draggable />}</g>}</svg>",
+        "<svg><Card><div draggable /></Card></svg>",
+        "<my-el><Card><div draggable /></Card></my-el>",
+        "<my-el>{c() && <b draggable />}</my-el>",
+        "<div {...props}><Card><div draggable /></Card></div>",
+        "<div {...props}>{c() && <b draggable />}</div>",
+        "<div ref={props.r}><Card><div draggable /></Card></div>",
+        "<div ref={props.r}>{c() && <b draggable />}</div>",
+        "<div textContent={props.t}><Card><b draggable /></Card></div>",
+        "<div textContent={props.t}>{c() && <b draggable />}</div>",
+        "<Card><template><Card><b draggable /></Card></template></Card>",
     ] {
         let source = module(jsx);
         assert!(run(&JSX, &source).0.is_empty(), "{jsx}");
