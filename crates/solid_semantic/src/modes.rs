@@ -2097,7 +2097,11 @@ impl Walk<'_> {
         let Some(symbol) = function.id.as_ref().and_then(|id| id.symbol_id.get()) else {
             return false;
         };
+        // An unresolved reference of its name is one the scoping did not bind (`import D = C`
+        // leaves `C` unresolved): it may be this declaration.
+        let name = self.scoping.symbol_name(symbol);
         self.scoping.get_resolved_reference_ids(symbol).is_empty()
+            && !self.scoping.root_unresolved_references().contains_key(name)
             && !self
                 .unreferenced
                 .seen

@@ -2785,3 +2785,22 @@ fn a_module_that_throws_at_load() {
         assert_eq!(under(render, &source), ["return <b>early</b>;"], "{source}");
     }
 }
+
+/// `import D = C` compiles to `var D = C`, and the scoping leaves `C` unresolved: `C` is used
+/// (rendered or exported through `D`), never proven dead.
+#[test]
+fn an_import_equals_alias_runs_the_component() {
+    let declared = "// @ts-nocheck\nimport { createSignal } from \"solid-js\";\nconst [on, setOn] = createSignal(true);\nexport const toggle = () => setOn(!on());\nfunction C() {\n  if (on()) return <b>early</b>;\n  return <i>late</i>;\n}\n";
+    for source in [
+        plain_probe(["", "", "", "<D />", "import D = C;"]),
+        plain_probe(["", "", "", "", "export import D = C;"]),
+        format!("{declared}import D = C;\nexport const App = () => <D />;\n"),
+        format!("{declared}export import D = C;\n"),
+    ] {
+        assert_eq!(
+            spans(&source, &check(RULE, &source)),
+            ["return <b>early</b>;"],
+            "{source}"
+        );
+    }
+}

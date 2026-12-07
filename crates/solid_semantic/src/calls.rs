@@ -4565,6 +4565,45 @@ impl<'a> Visit<'a> for Walk<'_> {
         walk::walk_template_literal(self, template);
     }
 
+    /// `import D = C` (`N.C`) compiles to `var D = C`, and the scoping leaves `C` (`N`)
+    /// unresolved (it reads a namespace there): the binding of that name escapes.
+    fn visit_ts_import_equals_declaration(&mut self, declaration: &TSImportEqualsDeclaration<'a>) {
+        let left = match &declaration.module_reference {
+            TSModuleReference::IdentifierReference(identifier) => Some(&**identifier),
+            TSModuleReference::QualifiedName(name) => Some(&name.left).and_then(|mut name| {
+                loop {
+                    match name {
+                        TSTypeName::IdentifierReference(identifier) => break Some(&**identifier),
+                        TSTypeName::QualifiedName(qualified) => name = &qualified.left,
+                        TSTypeName::ThisExpression(_) => break None,
+                    }
+                }
+            }),
+            TSModuleReference::ExternalModuleReference(_) => None,
+        };
+        if declaration.import_kind.is_value()
+            && let Some(identifier) = left
+            && let Some(reference) = identifier.reference_id.get()
+            && let scope = self.scoping.get_reference(reference).scope_id()
+            && let Some(symbol) = self.scoping.find_binding(scope, identifier.name)
+        {
+            self.uses.push(RawUse {
+                symbol,
+                used: Use {
+                    span: identifier.span,
+                    from: self.from(),
+                    kind: UseKind::Other,
+                    certain: self.flow.certain(),
+                    props: false,
+                    receiver: None,
+                    operand: self.operand,
+                },
+                link: None,
+            });
+        }
+        walk::walk_ts_import_equals_declaration(self, declaration);
+    }
+
     fn visit_with_statement(&mut self, statement: &WithStatement<'a>) {
         self.eval = true;
         walk::walk_with_statement(self, statement);
