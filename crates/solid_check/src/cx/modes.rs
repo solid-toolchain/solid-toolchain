@@ -31,6 +31,7 @@ use std::cell::{OnceCell, RefCell};
 
 use rustc_hash::FxHashMap;
 
+use oxc_syntax::node::NodeId;
 use oxc_syntax::symbol::SymbolId;
 use solid_kernel::Span;
 use solid_semantic::called::Called;
@@ -65,33 +66,65 @@ pub(crate) struct Cells {
     /// answered once.
     flips: RefCell<FxHashMap<(SymbolId, FnId), Option<Flip>>>,
     choices: RefCell<FxHashMap<(SymbolId, FnId), Option<Choice>>>,
-    /// [`CheckCx::timer_writes`], on first use.
-    timer_writes: OnceCell<bool>,
+    /// [`CheckCx::settle_writes`], on first use.
+    settle_writes: OnceCell<bool>,
+    /// [`CheckCx::settle_writes_of`], by setter, on first use.
+    settle_writes_of: RefCell<FxHashMap<SymbolId, bool>>,
+    /// The plain bindings by the function they hold, on first use.
+    bound: OnceCell<FxHashMap<FnId, Vec<SymbolId>>>,
 }
 
 impl CheckCx<'_, '_> {
-    /// Whether a timer's or a microtask's callback may write a signal or a store the module
-    /// creates (`components-return-once`, #318): a call of a setter (`Calls::setter`, through
-    /// its plain aliases) in code the host's event loop runs (`Scheduled::Timer`,
-    /// `Scheduled::Microtask`), or code only such code runs (a function written in it and run
-    /// while it runs, or one it calls: `When::Now`, `Unrun::Caller`), or code that may be either
-    /// or later (`Unrun::Mixed`; a function passed to code the module does not verify, such as
-    /// `queueMicrotask(later)` by name, `Escape::Passed`; an `async` function or a generator,
-    /// whose body resumes in a later microtask, `Escape::Deferred`; past 32 steps, not known:
-    /// so); not of a signal proven never to change
-    /// (`Calls::never`). Such a write commits as the first render settles. Once per module: one
-    /// pass over the setters' uses.
-    pub fn timer_writes(&self) -> bool {
-        *self.shared.modes.timer_writes.get_or_init(|| {
+    /// Whether code that may run before the first render settles may write a signal or a store
+    /// the module creates (`components-return-once`, #318, #343). Such a write commits at the
+    /// first flush, while the component's run read the value before it (writes are staged), so
+    /// a fix that moves the condition into JSX changes what that render settles to (the fix
+    /// check compares that state).
+    ///
+    /// A setter ([`Calls::setter`], through its plain aliases), not of a signal proven never to
+    /// change ([`Calls::never`]), that is:
+    /// - called ([`UseKind::Call`]) in code that may run then ([`settles`]: anything but a
+    ///   native element's event handler, an `onCleanup` callback or a function nothing runs),
+    ///   or in a component's props (the receiving component may run that getter anywhere);
+    ///   called in an exported function that is not component-shaped: when the module's own
+    ///   uses of its bindings do the same;
+    /// - or passed on in any way but an export, a read of a property or `typeof` (an argument,
+    ///   a JSX value, a member call such as `setS.bind`, stored): whoever receives it may call it
+    ///   then.
+    ///
+    /// What an importer does with an exported setter or writer is not followed (#343's
+    /// follow-up). Once per module.
+    pub fn settle_writes(&self) -> bool {
+        *self.shared.modes.settle_writes.get_or_init(|| {
             let calls = self.calls();
-            let mut seen = rustc_hash::FxHashSet::default();
             // A signal proven never to change (`Calls::never`: every write its literal, or
             // none that runs) changes no render, whoever writes it.
-            let mut work: Vec<SymbolId> = calls
+            calls
                 .setter_pairs()
                 .filter(|&(getter, _)| calls.never(getter).is_none())
-                .map(|(_, setter)| setter)
-                .collect();
+                .any(|(_, setter)| self.settle_writes_of(setter))
+        })
+    }
+
+    /// [`CheckCx::settle_writes`] of the one setter `setter` (a [`Calls::setter`]): for a test
+    /// that reads no source but plain signals (`Calls::plain_signal`), whose values only their
+    /// setters change. Once per setter.
+    pub fn settle_writes_of(&self, setter: SymbolId) -> bool {
+        if let Some(&known) = self.shared.modes.settle_writes_of.borrow().get(&setter) {
+            return known;
+        }
+        let calls = self.calls();
+        // The component shapes, only where an exported function may be one.
+        let shapes = std::cell::OnceCell::new();
+        let component = |node| {
+            shapes
+                .get_or_init(|| ComponentShapes::find_used(&self.module.program, calls))
+                .contains(node)
+        };
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut exported = rustc_hash::FxHashSet::default();
+        let mut work = vec![setter];
+        let found = 'walk: {
             while let Some(binding) = work.pop() {
                 for (_, used) in calls.uses(binding) {
                     solid_kernel::work::tick();
@@ -101,13 +134,53 @@ impl CheckCx<'_, '_> {
                                 work.push(alias);
                             }
                         }
-                        UseKind::Call { .. } if from_timer(calls, used.from) => return true,
-                        _ => {}
+                        UseKind::Call { .. } if used.props => break 'walk true,
+                        UseKind::Call { .. } => match settles(calls, used.from, &component) {
+                            Settles::Yes => break 'walk true,
+                            Settles::No => {}
+                            Settles::Exported(function) => {
+                                if exported.insert(function) {
+                                    for symbol in self.bindings_of(function) {
+                                        if seen.insert(symbol) {
+                                            work.push(symbol);
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        UseKind::Typeof | UseKind::Member { .. } | UseKind::Export => {}
+                        _ => break 'walk true,
                     }
                 }
             }
             false
-        })
+        };
+        self.shared
+            .modes
+            .settle_writes_of
+            .borrow_mut()
+            .insert(setter, found);
+        found
+    }
+
+    /// The plain bindings that hold `function` (`Calls::bound_pairs`), by a map built on first
+    /// use.
+    fn bindings_of(&self, function: FnId) -> Vec<SymbolId> {
+        let calls = self.calls();
+        self.shared
+            .modes
+            .bound
+            .get_or_init(|| {
+                let mut map: FxHashMap<FnId, Vec<SymbolId>> = FxHashMap::default();
+                for (symbol, function) in calls.bound_pairs() {
+                    solid_kernel::work::tick();
+                    map.entry(function).or_default().push(symbol);
+                }
+                map
+            })
+            .get(&function)
+            .cloned()
+            .unwrap_or_default()
     }
 }
 
@@ -484,23 +557,45 @@ impl CheckCx<'_, '_> {
     }
 }
 
-/// Whether the code of `function` may run from a timer's or a microtask's callback
-/// ([`CheckCx::timer_writes`]), followed at most 32 steps (past them: so).
-fn from_timer(calls: &Calls, mut function: FnId) -> bool {
+/// Whether code of `function` may run before the first render settles.
+enum Settles {
+    Yes,
+    No,
+    /// Only where the module's own uses of this exported function, which is not
+    /// component-shaped, run it: what an importer does is not followed.
+    Exported(FnId),
+}
+
+/// Whether the code of `function` may run before the first render settles
+/// ([`CheckCx::settle_writes`]), followed at most 32 steps (past them: so). Only three answers
+/// are no: a native element's event handler (`Scheduled::Handler`: at a dispatch), an
+/// `onCleanup` callback (`Scheduled::Cleanup`: when its owner is disposed or re-runs) and a
+/// function no site of the module runs, nor exports (`Unrun::Unused`). Code that runs while its
+/// holder does (`When::Now`, `Unrun::Caller`) is its holder's: the module body runs at load.
+/// Every other role runs as the render settles or may (a computation, either half of an
+/// effect, a component's setup, an inserted child, a ref, a timer, a microtask, an observer,
+/// `onSettled`), and so may whatever receives a function (a foreign component's props, a call
+/// the module does not verify), an exported component (`component`: an importer renders it)
+/// included.
+fn settles(calls: &Calls, mut function: FnId, component: &dyn Fn(NodeId) -> bool) -> Settles {
     for _ in 0..32 {
         solid_kernel::work::tick();
         match calls.runs(function).when {
-            When::Scheduled(Scheduled::Timer | Scheduled::Microtask)
-            | When::Unknown(Unrun::Mixed | Unrun::Escapes(Escape::Passed | Escape::Deferred)) => {
-                return true;
+            When::Scheduled(Scheduled::Handler | Scheduled::Cleanup)
+            | When::Unknown(Unrun::Unused) => return Settles::No,
+            When::Unknown(Unrun::Escapes(Escape::Exported)) => {
+                return match calls.get(function).node {
+                    Some(node) if !component(node) => Settles::Exported(function),
+                    _ => Settles::Yes,
+                };
             }
             When::Now => match calls.get(function).parent {
                 Some(parent) => function = parent,
-                None => return false,
+                None => return Settles::Yes,
             },
             When::Unknown(Unrun::Caller(caller)) => function = caller,
-            _ => return false,
+            _ => return Settles::Yes,
         }
     }
-    true
+    Settles::Yes
 }

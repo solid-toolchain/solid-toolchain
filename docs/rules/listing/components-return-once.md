@@ -71,10 +71,15 @@
   fallback={b}>a</Show>`, `<>{c ? a : b}</>`): nothing runs between the two. No fix where the
   condition reads a binding holding a snapshot (`const ok = !props.user`, `({ on }) => …`):
   moved into JSX it reads the same snapshot, so the fix would change nothing (#149). No fix
-  where a timer's or a microtask's code may write a signal or a store of the module
-  (`CheckCx::timer_writes`, #318: the component's or the module's `setTimeout`, a callback
-  passed by name, an `async` function's resumption; not a signal proven never to change): the
-  write commits as the first render settles, and the fix would change what it settles to.
+  where code that may run before the first render settles may write what the test reads
+  (`CheckCx::settle_writes`, #318, #343: a timer, a microtask, either half of an effect, a
+  render effect, a memo, `onSettled`, a ref, an inserted child, a component's setup, the
+  component's own run, the module body, a callback given to a component's props, a setter
+  passed on; not a listener, an `onCleanup` callback, nor an exported writer the module never
+  calls; not a signal proven never to change): the write commits at the first flush, after
+  the run read the value, and the fix would change what the render settles to. A test made of
+  plain signals' reads (through derived accessors, `!`, `===`, logicals) asks only their
+  setters; any other asks every setter of the module.
   Components:
   functions holding JSX of their own, not lowercase-named (a declarator's name, or an object
   literal property's key: `{ control: () => <b /> }`, unless the key names a component or the

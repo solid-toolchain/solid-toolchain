@@ -1957,9 +1957,9 @@ fn a_read_whose_value_a_sequence_discards_is_no_evidence() {
 /// `solid_fuzz/fixes/components-return-once-{timer-write,module-timer}.tsx`). The report
 /// stands, with no fix: the guard and the final conditional alike, whether the timer is the
 /// component's, the module's, under a flag, or reaches the setter through functions it calls.
-/// Module-wide (a memo, a derived accessor or a prop may carry the write into the test): a
-/// timer writing another signal withholds the fix too. A write only an export, a listener or
-/// nothing runs keeps both fixes, and so does a timer writing the literal a signal holds.
+/// A test made of plain signals' reads asks only their setters (#343): a timer writing another
+/// signal keeps both fixes there. A write only an export, a listener or nothing runs keeps both
+/// fixes, and so does a timer writing the literal a signal holds.
 #[test]
 fn a_timer_write_withholds_the_fixes() {
     let guard = "  if (s()) return <i>yes</i>;\n  return <b>no</b>;";
@@ -2001,11 +2001,11 @@ fn a_timer_write_withholds_the_fixes() {
             "",
             0,
         ),
-        // Module-wide: another signal's timer write.
+        // Another signal's timer write: the test reads `s` alone (#343).
         (
             "const [s, setS] = createSignal(false);\nexport const flip = () => setS(true);\nconst [o, setO] = createSignal(0);\nsetTimeout(() => setO(1));",
             "",
-            0,
+            2,
         ),
         // Twins: no write the first render settles with.
         (
@@ -2033,6 +2033,118 @@ fn a_timer_write_withholds_the_fixes() {
             assert_eq!(diagnostics.len(), 1, "{source}");
             assert_eq!(diagnostics[0].suggestions.len(), shown, "{source}");
         }
+    }
+}
+
+/// #343: a write that runs before the first render settles commits at the first flush, after
+/// the component's run read the value, so a fix moving the test into JSX would change what that
+/// render settles to (the fix check: `solid_fuzz/fixes/components-return-once-{effect-write,
+/// module-write}.tsx` fail every fix without the gate). Each role that runs then withholds both
+/// fixes: either half of an effect, a render effect's apply half, a memo's compute function,
+/// `onSettled`, the component's own run, the module body, an exported writer the module
+/// calls, a root's effect, a ref, an inserted child, a component's setup, a callback or a
+/// setter given to a component's props. An `onCleanup` callback, a listener and a function
+/// nothing runs keep them, and so does an exported writer nothing in the module calls (what an
+/// importer does is not followed). A test of plain signals asks only their setters
+/// (`confined-write.tsx`); one read through a memo asks every setter of the module.
+#[test]
+fn a_write_before_the_render_settles_withholds_the_fixes() {
+    let guard = "  if (s()) return <i>yes</i>;\n  return <b>no</b>;";
+    let ternary = "  return s() ? <i>yes</i> : <b>no</b>;";
+    let logical = "  return s() && <i>yes</i>;";
+    let signal = "const [s, setS] = createSignal(false);";
+    for (module, local, fixes) in [
+        ("", "createEffect(() => 1, () => { setS(true); });", 0),
+        ("", "createEffect(() => 1, () => setS(true));", 0),
+        ("", "createEffect(() => 1, setS);", 0),
+        ("", "createRenderEffect(() => 1, () => { setS(true); });", 0),
+        (
+            "",
+            "createEffect(() => { setS(true); return 1; }, () => {});",
+            0,
+        ),
+        (
+            "",
+            "const m = createMemo(() => { setS(true); return 1; });\n  m();",
+            0,
+        ),
+        ("", "onSettled(() => { setS(true); });", 0),
+        ("", "setS(true);", 0),
+        ("", "const write = () => setS(true);\n  write();", 0),
+        ("setS(true);", "", 0),
+        ("export function flip() { setS(true); }\nflip();", "", 0),
+        (
+            "const flip = () => setS(true);\nexport { flip };\nflip();",
+            "",
+            0,
+        ),
+        (
+            "createRoot(() => createEffect(() => 1, () => { setS(true); }));",
+            "",
+            0,
+        ),
+        // Twins.
+        ("", "onCleanup(() => setS(true));", 2),
+        ("export function flip() { setS(true); }", "", 2),
+    ] {
+        for (body, shown) in [(guard, fixes), (ternary, fixes), (logical, fixes)] {
+            let (module, local) = if module.is_empty() {
+                (String::new(), format!("{signal}\n  {local}"))
+            } else {
+                (format!("{signal}\n{module}"), local.to_string())
+            };
+            let source = format!(
+                "import {{ createEffect, createMemo, createRenderEffect, createRoot, createSignal, onCleanup, onSettled }} from 'solid-js';\n{module}\nexport function App() {{\n  {local}\n{body}\n}}"
+            );
+            let diagnostics = check(RULE, &source);
+            assert_eq!(diagnostics.len(), 1, "{source}");
+            assert_eq!(diagnostics[0].suggestions.len(), shown, "{source}");
+        }
+    }
+    // An exported setter: what an importer does is not followed either (the final logical's
+    // second fix needs the values a setter writes, which an export does not show).
+    let source = "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nexport { setS };\nexport function App() {\n  if (s()) return <i>yes</i>;\n  return <b>no</b>;\n}";
+    assert_eq!(check(RULE, source)[0].suggestions.len(), 2);
+    // In the returned JSX, or a component's: a ref, an inserted child, a component's setup, a
+    // callback or the setter given to a component's props; a listener keeps both fixes.
+    let child = "function Child() { setS(true); return null; }\nfunction Ready(props: any) { props.onReady(true); return null; }";
+    for (jsx, fixes) in [
+        ("<b ref={() => setS(true)}>no</b>", 0),
+        ("<b>no{() => { setS(true); return ''; }}</b>", 0),
+        ("<b>no<Child /></b>", 0),
+        ("<b>no<Ready onReady={(v: boolean) => setS(v)} /></b>", 0),
+        ("<b>no<Ready onReady={setS} /></b>", 0),
+        ("<b onClick={() => setS(true)}>no</b>", 2),
+    ] {
+        let source = format!(
+            "import {{ createSignal }} from 'solid-js';\nconst [s, setS] = createSignal(false);\n{child}\nexport function App() {{\n  if (s()) return <i>yes</i>;\n  return {jsx};\n}}"
+        );
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert_eq!(diagnostics[0].suggestions.len(), fixes, "{source}");
+    }
+    // Narrowed to the plain signals the test reads: through a derived accessor, `!`, `===` and
+    // a logical; a memo, a call with an argument or a prop reads more: every setter is asked.
+    let module = "import { createMemo, createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nexport const flip = () => setS(true);\nconst [o, setO] = createSignal(0);\nsetTimeout(() => setO(1));\nconst m = createMemo(() => o() > 0);\nexport const is = (v: number) => v;";
+    for (test, fixes) in [
+        ("s()", 2),
+        ("!s()", 2),
+        ("s() === true", 2),
+        ("s() && shown()", 2),
+        ("s() || o() === 1", 0),
+        ("s() && shownO()", 0),
+        ("m()", 0),
+        ("s() && m()", 0),
+        ("s() && is(1)", 0),
+        ("s() && props.on", 0),
+        ("s() && o() > 0", 0),
+    ] {
+        let source = format!(
+            "{module}\nexport function App(props: any) {{\n  const shown = () => s();\n  const shownO = () => o() === 1;\n  if ({test}) return <i>yes</i>;\n  return <b>no</b>;\n}}"
+        );
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert_eq!(diagnostics[0].suggestions.len(), fixes, "{source}");
     }
 }
 
