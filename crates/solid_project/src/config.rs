@@ -909,6 +909,8 @@ impl Config {
                     })
                 })
                 .collect(),
+            // The host's to say (`solid-check`, the language server: a type layer linked).
+            answers_types: false,
         }
     }
 }

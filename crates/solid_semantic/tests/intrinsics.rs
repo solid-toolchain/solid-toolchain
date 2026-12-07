@@ -5110,3 +5110,301 @@ fn object_assign_review_pins() {
         "export function f(self) { Object.assign(self, { a: 1 }); }"
     ));
 }
+
+/// R4b: the keys F4 leaves to the type layer (`Intrinsics::find_keys`), each as `(token's
+/// text, called, declared)`, the verdict before, and the verdict where each is told
+/// (`Intrinsics::find_told`).
+fn typed_keys(source: &str) -> (Intrinsics, Vec<(String, bool, bool)>, Intrinsics) {
+    typed_keys_in("probe.tsx", source)
+}
+
+fn typed_keys_in(name: &str, source: &str) -> (Intrinsics, Vec<(String, bool, bool)>, Intrinsics) {
+    let source = format!("import {{ createSignal }} from \"solid-js\";\n{source}");
+    let allocator = Allocator::default();
+    let document = Document::new(&source, name);
+    let module =
+        solid_syntax::parse(&allocator, &document).unwrap_or_else(|_| panic!("parses: {source}"));
+    let scoping = build_scoping(&module);
+    let (found, keys) = Intrinsics::find_keys(&module.program, &scoping);
+    assert_eq!(
+        found,
+        Intrinsics::find(&module.program, &scoping),
+        "{source}"
+    );
+    let told: rustc_hash::FxHashSet<_> = keys.iter().map(|key| key.site).collect();
+    let after = Intrinsics::find_told(&module.program, &scoping, &told);
+    let keys = keys
+        .iter()
+        .map(|key| {
+            let text = source[key.token.start as usize..key.token.end as usize].to_owned();
+            (text, key.called, key.declared)
+        })
+        .collect();
+    (found, keys, after)
+}
+
+fn everything_intact(found: &Intrinsics) -> bool {
+    !found.opaque() && Builtin::ALL.iter().all(|&group| found.intact(group))
+}
+
+/// R4b and RW1: a key the module cannot tell is asked of the type layer, at its binding's
+/// declaration (a parameter with no default, a `const` with no annotation), its member's name
+/// or its callee's name; told, a read names nothing and a write touches `ArrayProto`,
+/// `ObjectProto` and `Dom` only (a fresh literal's patch, nothing).
+#[test]
+fn keys_the_type_layer_may_tell() {
+    use Builtin::ObjectProto;
+    let key = |text: &str, called: bool, declared: bool| (text.to_owned(), called, declared);
+    // Reads: opaque before, every group intact once told.
+    for (source, expected) in [
+        (
+            "export const f = (index: number, xs: any) => xs[index];",
+            key("index", false, false),
+        ),
+        (
+            "export const f = (xs: any[]) => xs.map((x, index) => xs[index]);",
+            key("index", false, false),
+        ),
+        (
+            "export function f(seg: { type: \"a\" | \"b\" }, m: any) { return m[seg.type]; }",
+            key("type", false, true),
+        ),
+        (
+            "export function f(seg: { type: \"a\" }, m: any) { return m[seg?.type]; }",
+            key("type", false, true),
+        ),
+        (
+            "export function f(t: { index: () => number }, xs: any) { return xs[t.index()].ref(); }",
+            key("index", true, true),
+        ),
+        (
+            "export function f(t: { index: () => number }, xs: any) { t.index(); return xs[t.index()]; }",
+            key("index", true, true),
+        ),
+        (
+            "export function f(at: () => number, xs: any) { return xs[at()]; }",
+            key("at", true, true),
+        ),
+        (
+            "export function f(s: any, xs: any) { const i = s.focused(); return xs[i].ref(); }",
+            key("i", false, false),
+        ),
+        // Asked under the assertion: `k as …`, `k!`, `<T>k` at `k`.
+        (
+            "const PAGE = { a: 1 }; export const f = (part: \"a\") => PAGE[part as keyof typeof PAGE];",
+            key("part", false, false),
+        ),
+        (
+            "export const f = (k: number, m: any) => m[k!];",
+            key("k", false, false),
+        ),
+        // A destructuring pattern's key.
+        (
+            "export function f(k: number, o: any) { const { [k]: w } = o; return w; }",
+            key("k", false, false),
+        ),
+    ] {
+        let (before, keys, after) = typed_keys(source);
+        assert!(before.opaque(), "opaque before:\n{source}");
+        assert_eq!(keys, vec![expected], "{source}");
+        assert!(
+            everything_intact(&after),
+            "intact once told:\n{source}\n{after:?}"
+        );
+    }
+    // RW1: a write through a told key on anything but a fresh literal.
+    for source in [
+        "export function f(sizes: number[], i: number, v: number) { const out = sizes.slice(); out[i] = v; return out; }",
+        "export function f(o: any, i: number) { o[i] = 1; }",
+        "export function f(o: any, i: number) { delete o[i]; }",
+        "export function f(o: any, i: number) { o.list[i] += 1; }",
+        "export function f(o: any, k: \"a\" | \"b\") { o[k] ??= 1; }",
+    ] {
+        let (before, keys, after) = typed_keys(source);
+        assert!(!before.intact(Timer), "every group before:\n{source}");
+        assert_eq!(keys.len(), 1, "{source}");
+        for group in Builtin::ALL {
+            let expected = !matches!(group, ArrayProto | ObjectProto | Dom);
+            assert_eq!(
+                after.intact(group),
+                expected,
+                "{group:?}:\n{source}\n{after:?}"
+            );
+        }
+    }
+    // A fresh literal written through a told key: its patch names nothing.
+    for source in [
+        "export function f(keys: (\"a\" | \"b\")[]) { const acc = {}; keys.forEach((k) => { acc[k] = true; }); return acc; }",
+        "export function f(k: \"a\") { const acc: Record<string, boolean> = {}; acc[k] = true; return acc; }",
+        "export function f(k: number) { return { [k]: 1 }; }",
+    ] {
+        let (before, keys, after) = typed_keys(source);
+        assert!(!before.intact(Timer), "patch before:\n{source}");
+        assert!(!keys.is_empty(), "{source}");
+        assert!(
+            everything_intact(&after),
+            "intact once told:\n{source}\n{after:?}"
+        );
+    }
+    // A told key leaves every other route as it was.
+    for source in [
+        "export const f = (i: number, xs: any) => [xs[i], eval(xs)];",
+        "export const f = (i: number, xs: any, k: any) => [xs[i], xs[k + \"\"]];",
+        "export const f = (i: number, xs: any) => { setTimeout = xs; return xs[i]; };",
+    ] {
+        let (_, keys, after) = typed_keys(source);
+        assert_eq!(keys.len(), 1, "{source}");
+        assert!(!everything_intact(&after), "still not intact:\n{source}");
+    }
+}
+
+/// R4b's refusals: keys whose type may not be their value's, each beside the told twin
+/// above. Each guard, removed, makes its row ask.
+#[test]
+fn keys_the_type_layer_may_not_tell() {
+    for source in [
+        // The binding: a parameter with a default, written, a `let`, an annotated or
+        // asserted `const`, a destructured one, an import, a catch's, a global, a
+        // redeclared `var`.
+        "export const f = (i = 0, xs: any) => xs[i];",
+        "export const f = (i: number, xs: any) => { i = xs.k; return xs[i]; };",
+        "export const f = (i: number, xs: any) => { i = xs.k as any; return xs[i]; };",
+        "export function f(s: any, xs: any) { let i = s.k(); return xs[i]; }",
+        "export function f(s: string, xs: any) { const i: number = JSON.parse(s); return xs[i]; }",
+        "export function f(s: any, xs: any) { const i = s.k as number; return xs[i]; }",
+        "export function f(s: any, xs: any) { const i = (s.k as any) + 1 > 0 ? s.j : 0; return xs[i]; }",
+        "export function f(s: any, xs: any) { const { i } = s; return xs[i]; }",
+        "import { k } from \"./keys\";\nexport const f = (xs: any) => xs[k];",
+        "export function f(xs: any) { try { g(); } catch (e) { return xs[e]; } }",
+        "export const f = (xs: any) => xs[name];",
+        "export function f(s: any, xs: any) { var i = s.k; var i = s.j; return xs[i]; }",
+        "export function f(i: number, xs: any) { function i() {} return xs[i]; }",
+        // A user type guard may narrow the member's or the callee's root.
+        "export function f(seg: any, m: any) { if (isKey(seg)) return m[seg.type]; }",
+        "export function f(seg: any, m: any) { assertKey(seg.inner); return m[seg.inner.type]; }",
+        "export function f(seg: any, m: any) { if (seg.isKey()) return m[seg.type]; }",
+        "export function f(t: any, xs: any) { if (t.is()) return xs[t.index()]; }",
+        "export function f(t: any, xs: any) { for (;;) { const v = xs[t.index()]; if (t.is()) return v.k(); } }",
+        "export function f(at: any, xs: any) { if (isNumber(at)) return xs[at()]; }",
+        "export function f(seg: any, m: any) { g(...seg); return m[seg.type]; }",
+        // Shapes no token types: `this`'s member, a computed member, a call of a call, an
+        // operator, a template, a `new`.
+        "export class C { k = 0; f(m: any) { return m[this.k]; } }",
+        "export const f = (o: any, k: number, m: any) => m[o[k]];",
+        "export const f = (g: any, m: any) => m[g()()];",
+        "export const f = (a: string, b: string, m: any) => m[a + b];",
+        "export const f = (a: string, m: any) => m[`${a}`];",
+        "export const f = (m: any) => m[new K()];",
+    ] {
+        let (before, keys, _) = typed_keys(source);
+        let outer: Vec<_> = keys
+            .iter()
+            .filter(|(text, _, _)| text != "k" || !source.contains("o[k]"))
+            .collect();
+        assert!(
+            outer.is_empty(),
+            "no key asked:\n{source}\n{keys:?} (before: {before:?})"
+        );
+    }
+    // `<T>x` (a `.ts` file's assertion) produces the `const`; a `for … of`'s `const` has no
+    // initializer of its own (its type is the iterable's element's).
+    for (name, source) in [
+        (
+            "probe.ts",
+            "export function f(s: any, xs: any) { const i = <number>s.k; return xs[i]; }",
+        ),
+        (
+            "probe.tsx",
+            "export function f(keys: number[], xs: any) { for (const k of keys) xs[k].x(); }",
+        ),
+    ] {
+        let (_, keys, _) = typed_keys_in(name, source);
+        assert!(keys.is_empty(), "no key asked:\n{source}\n{keys:?}");
+    }
+    // Review (R4): a JSDoc cast in checked JavaScript (`/** @type {T} */ (x)`) is `x as T`; a
+    // callback's parameter holds what an asserted callee or argument gives it
+    // (`(Object.keys(o) as K[]).forEach((k) => …)`).
+    for (name, source) in [
+        (
+            "probe.jsx",
+            "// @ts-check\nexport function f(s, xs) { const i = /** @type {number} */ (s); return xs[i]; }",
+        ),
+        (
+            "probe.tsx",
+            "export function f(o: object, m: any) { (Object.keys(o) as (\"a\" | \"b\")[]).forEach((k) => m[k]); }",
+        ),
+        (
+            "probe.tsx",
+            "export function f(o: object, m: any) { Array.from(o as Set<\"a\">, function (k) { return m[k]; }); }",
+        ),
+        (
+            "probe.ts",
+            "export function f(o: object, m: any) { (<(\"a\")[]>o).map((k: \"a\") => m[k]); }",
+        ),
+    ] {
+        let (_, keys, _) = typed_keys_in(name, source);
+        assert!(keys.is_empty(), "no key asked:\n{source}\n{keys:?}");
+    }
+    // Their twins are asked: a JSDoc parameter type, `as const`, a callback over no assertion.
+    for (name, source) in [
+        (
+            "probe.jsx",
+            "// @ts-check\n/** @param {number} i */\nexport function f(i, xs) { return xs[i]; }",
+        ),
+        (
+            "probe.tsx",
+            "export function f(m: any) { ([\"a\", \"b\"] as const).forEach((k) => m[k]); }",
+        ),
+        (
+            "probe.tsx",
+            "export function f(xs: string[], m: any) { xs.forEach((x, i) => m[i]); }",
+        ),
+    ] {
+        let (_, keys, _) = typed_keys_in(name, source);
+        assert_eq!(keys.len(), 1, "one key asked:\n{source}\n{keys:?}");
+    }
+}
+
+/// R4b's walks are linear: n keys on one root's method (`xs[t.index()]`, each asking what
+/// calls do with `t`, summarized in constant size), and n bindings each a key.
+fn told(source: &str) -> bool {
+    let (before, keys, after) = typed_keys(source);
+    assert!(before.opaque() && !keys.is_empty() && everything_intact(&after));
+    true
+}
+
+#[test]
+fn n_keys_on_one_root_are_linear() {
+    scaling::assert_linear(
+        "Intrinsics::find_keys and find_told, n keys calling one root's method",
+        1_000,
+        |n| {
+            let mut source = String::from("export function f(t: { index(): number }, xs: any) {\n");
+            for _ in 0..n {
+                source.push_str("xs[t.index()].x;\n");
+            }
+            source + "}\n"
+        },
+        |source: &String| told(source),
+    );
+}
+
+#[test]
+fn n_bound_keys_are_linear() {
+    scaling::assert_linear(
+        "Intrinsics::find_keys and find_told, n parameters each a key",
+        1_000,
+        |n| {
+            let mut source = String::from("export function f(xs: any");
+            for index in 0..n {
+                source.push_str(&format!(", k{index}: number"));
+            }
+            source.push_str(") {\n");
+            for index in 0..n {
+                source.push_str(&format!("xs[k{index}].x;\n"));
+            }
+            source + "}\n"
+        },
+        |source: &String| told(source),
+    );
+}

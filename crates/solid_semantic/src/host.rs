@@ -699,6 +699,12 @@ pub struct Host<'h> {
     /// [`Unbuilt::ServerRender`]) then reports gated on it. `false` by default (a compile knows
     /// its own build).
     pub answers_loaded: bool,
+    /// The host answers the rules' type questions after the checks (a type layer:
+    /// `solid_check::types`), so a grant that only a type answer can make is worth its cost:
+    /// F4's keys a type may tell (R4b, `solid_check`'s second run of the rules where they change
+    /// its verdict). `false` by default: a host with no type layer resolves every question
+    /// unknown, and that run would change nothing.
+    pub answers_types: bool,
 }
 
 impl Host<'_> {
@@ -833,6 +839,7 @@ impl Default for Host<'_> {
             test_module: false,
             compiles: false,
             answers_loaded: false,
+            answers_types: false,
         }
     }
 }

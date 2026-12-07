@@ -732,6 +732,107 @@ pub fn run_typed(
             &blind[..]
         }
     };
+    check_rules(module, facts, plans, options, rules, shared, &mut out);
+    // R4b: where the type layer may tell keys F4 could not, and telling them changes its
+    // verdict, the rules run again under that verdict; what differs is reported by the
+    // answers (`combine_told`).
+    if options.host.answers_types
+        && let Some(told) = shared.told(module, &facts.scoping, options)
+    {
+        let assuming = shared.assuming(told.intrinsics);
+        let mut second = Checked {
+            unattested: out.unattested,
+            ..Checked::default()
+        };
+        check_rules(module, facts, plans, options, rules, &assuming, &mut second);
+        combine_told(&mut out, second, &told.questions);
+    }
+    verify_fixes(&mut out, module, options, shared, rules);
+    out.diagnostics
+        .sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
+    out.pending.sort_by_key(|case| {
+        let span = case.span();
+        (span.start, span.end)
+    });
+    out.imported.sort();
+    out.imported.dedup();
+    out
+}
+
+/// R4b: `told`, the rules' output where every key the type layer may tell is told, into `out`,
+/// theirs where none is. `out` stays as it is: its facts hold whatever the answers, so what it
+/// reports is right in either case. What only `told` reports (a diagnostic, or a case left to
+/// the type layer that `out` does not leave) is reported only where every one of `questions`
+/// answers yes: they are gates ([`types::Ask::KeyNames`]).
+fn combine_told(out: &mut Checked, told: Checked, questions: &[Question]) {
+    let key =
+        |diagnostic: &Diagnostic| (diagnostic.span.start, diagnostic.span.end, diagnostic.code);
+    // `out`'s diagnostics by where and what they report: each of `told`'s takes an equal one.
+    let mut ours: std::collections::BTreeMap<(u32, u32, &str), Vec<&Diagnostic>> =
+        std::collections::BTreeMap::new();
+    for diagnostic in &out.diagnostics {
+        ours.entry(key(diagnostic)).or_default().push(diagnostic);
+    }
+    let mut only_told = Vec::new();
+    for diagnostic in told.diagnostics {
+        solid_kernel::work::tick();
+        let same = ours.get_mut(&key(&diagnostic)).and_then(|same| {
+            let index = same.iter().position(|other| **other == diagnostic)?;
+            Some(same.swap_remove(index))
+        });
+        if same.is_none() {
+            only_told.push(diagnostic);
+        }
+    }
+    let mut added = Vec::new();
+    for diagnostic in only_told {
+        added.push(Pending::new(
+            questions.to_vec(),
+            vec![diagnostic.clone()],
+            vec![diagnostic.clone()],
+            vec![diagnostic],
+        ));
+    }
+    // `out`'s cases by where they report: each of `told`'s takes an equal one.
+    let mut cases: std::collections::BTreeMap<(u32, u32), Vec<&Pending>> =
+        std::collections::BTreeMap::new();
+    for case in &out.pending {
+        let span = case.span();
+        cases.entry((span.start, span.end)).or_default().push(case);
+    }
+    for case in told.pending {
+        solid_kernel::work::tick();
+        let span = case.span();
+        let same = cases.get_mut(&(span.start, span.end)).and_then(|same| {
+            let index = same.iter().position(|other| **other == case)?;
+            Some(same.swap_remove(index))
+        });
+        if same.is_some() {
+            continue;
+        }
+        let mut own = case.own().to_vec();
+        own.extend_from_slice(questions);
+        let mut gated = Pending::new(own, case.yes, case.no, case.unknown);
+        for fix in case.fixes {
+            gated.gate(fix.suggestion, fix.questions);
+        }
+        added.push(gated);
+    }
+    out.pending.extend(added);
+    // Sorted and deduplicated by `run_typed`.
+    out.imported.extend(told.imported);
+}
+
+/// The rules of `rules` on `module`, under the slots `shared`, into `out`.
+fn check_rules(
+    module: &Module<'_>,
+    facts: &Facts,
+    plans: Option<&Plans>,
+    options: &AnalysisOptions<'_>,
+    rules: &[RuleSetting],
+    shared: &Shared,
+    out: &mut Checked,
+) {
     for setting in rules {
         let needs = setting.check.needs();
         debug_assert!(
@@ -748,7 +849,7 @@ pub fn run_typed(
             "{} reads the render plans",
             setting.check.rule()
         );
-        let mut cx = context(module, facts, plans, options, shared, setting, &mut out);
+        let mut cx = context(module, facts, plans, options, shared, setting, out);
         setting.check.run(&mut cx);
     }
     let hooked = |pick: fn(Visits) -> bool| -> Vec<&RuleSetting> {
@@ -768,7 +869,7 @@ pub fn run_typed(
         children: hooked(|visits| visits.jsx_children),
         whole: hooked(|visits| visits.jsx_whole_elements),
         calls: hooked(|visits| visits.calls),
-        out: &mut out,
+        out,
     };
     if !(runner.components.is_empty()
         && runner.elements.is_empty()
@@ -780,16 +881,6 @@ pub fn run_typed(
         let renderers = components && solid_semantic::components::renderers(shared.imports(module));
         model::walk_module(module, components, renderers, &mut runner);
     }
-    verify_fixes(&mut out, module, options, shared, rules);
-    out.diagnostics
-        .sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
-    out.pending.sort_by_key(|case| {
-        let span = case.span();
-        (span.start, span.end)
-    });
-    out.imported.sort();
-    out.imported.dedup();
-    out
 }
 
 /// Turns the suggestions the rules made [`Suggestion::verified`] into fix gates (research 2.3,

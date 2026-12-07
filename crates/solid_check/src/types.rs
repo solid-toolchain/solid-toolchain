@@ -117,6 +117,29 @@ pub enum Ask {
     /// nothing. It reads the declaration, not the producer: a binding declared in a checked
     /// file whose value came from elsewhere (a callback's parameter, a cast) answers yes.
     Declared,
+    /// Whether the value at the token, a property key F4 cannot tell (R4b,
+    /// `solid_semantic::intrinsics::TypedKey`), names no route, as TypeScript proves it: the
+    /// file is checked ([`Ask::Checked`] yes) and TypeScript reports nothing anywhere in it
+    /// ([`Ask::Unreported`] over the whole file), and the type at the token (a binding's
+    /// declaration, whose type no control flow narrows) is not `any` or `unknown`, and it, or
+    /// each member of its union, is `number`, `bigint`, `boolean`, `null`, `undefined`, a
+    /// number, bigint or boolean literal (an enum's included), or a string literal (an enum's
+    /// included) whose value [`inert_key_name`] accepts. Anything else is no: `string`, a
+    /// template literal, `keyof` of a type with a string index, a type parameter (whatever its
+    /// constraint), an intersection (a branded number), `symbol`, `void`, `never`, an object,
+    /// an enum type that is not a union of literals. Unknown: no type at the token, a doubt
+    /// about the file's programs, or a request failed. A **gate** ([`Ask::is_gate`]) of F4's
+    /// grant (`Shared::told`): what only the told keys make a rule report is reported only
+    /// where every one answers yes.
+    KeyNames,
+    /// [`Ask::KeyNames`] of a member (`type` in `m[seg.type]`, asked at its name) as declared
+    /// (its symbol's type, never the type an `===` narrows the read to: a callback or a getter
+    /// may change it after the test), whose declaration must also be checked
+    /// ([`Ask::Declared`] yes: no package's declaration file states it).
+    KeyNamesMember,
+    /// [`Ask::KeyNamesMember`] of what a call returns: every call signature of the type at the
+    /// token (a callee's name) has a return type [`Ask::KeyNames`] accepts. No signature: no.
+    KeyNamesCalled,
     /// Whether the type at the token is `any`. Asked at a spread on a native element (`{...rest}`,
     /// the identifier or the member's name): TypeScript checks none of the element's attributes
     /// when a spread is `any`. A **gate** ([`Ask::is_gate`]): `unknown` (no type there) and any
@@ -238,6 +261,9 @@ impl Ask {
             Ask::NeverBlankCalled => "never-blank-called",
             Ask::NeverBlankMember => "never-blank-member",
             Ask::Unreported => "unreported",
+            Ask::KeyNames => "key-names",
+            Ask::KeyNamesMember => "key-names-member",
+            Ask::KeyNamesCalled => "key-names-called",
             Ask::Verify(key) => return std::borrow::Cow::Owned(format!("verify:{key:016x}")),
             Ask::Rejected(codes) => {
                 let codes: Vec<String> = codes.iter().map(|code| code.to_string()).collect();
@@ -270,6 +296,19 @@ impl Ask {
                 | Ask::MissingModule
                 | Ask::Loaded(_)
                 | Ask::Rendered
+                | Ask::KeyNames
+                | Ask::KeyNamesMember
+                | Ask::KeyNamesCalled
+        )
+    }
+
+    /// Whether the question is one of F4's told keys ([`Ask::KeyNames`] and its forms): the
+    /// type layer answers it from the file's programs and diagnostics and the declaring
+    /// file's text too ([`Ask::Checked`], [`Ask::Unreported`], [`Ask::Declared`]).
+    pub fn is_key_names(self) -> bool {
+        matches!(
+            self,
+            Ask::KeyNames | Ask::KeyNamesMember | Ask::KeyNamesCalled
         )
     }
 
@@ -314,6 +353,9 @@ impl Ask {
             "never-blank-called" => Some(Ask::NeverBlankCalled),
             "never-blank-member" => Some(Ask::NeverBlankMember),
             "unreported" => Some(Ask::Unreported),
+            "key-names" => Some(Ask::KeyNames),
+            "key-names-member" => Some(Ask::KeyNamesMember),
+            "key-names-called" => Some(Ask::KeyNamesCalled),
             _ if name.starts_with("verify:") => {
                 let key = &name["verify:".len()..];
                 (key.len() == 16
@@ -950,6 +992,9 @@ pub fn resolve_unknown(diagnostics: &mut Vec<Diagnostic>, pending: &[Pending]) {
     diagnostics.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
 }
 
+/// Whether a string a type tells as a property key names no route F4 reads ([`Ask::KeyNames`]).
+pub use solid_semantic::intrinsics::inert_key_name;
+
 /// Whether TypeScript checks the file (D12: a rule reports only what TypeScript accepts): the
 /// shared fact, three-valued ([`solid_semantic::host`]). A rule treats
 /// [`TypeScope::Unknown`] as [`TypeScope::Checked`] ([`TypeScope::may_be_checked`]).
@@ -979,6 +1024,9 @@ mod tests {
             Ask::NeverBlankCalled,
             Ask::NeverBlankMember,
             Ask::Unreported,
+            Ask::KeyNames,
+            Ask::KeyNamesMember,
+            Ask::KeyNamesCalled,
             Ask::Verify(0),
             Ask::Verify(0x0123_4567_89ab_cdef),
             Ask::Verify(u64::MAX),

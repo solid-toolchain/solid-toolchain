@@ -362,6 +362,9 @@ pub(crate) fn carry(old: &str, new: &str, answers: &Answers) -> Answers {
                     | Ask::NeverBlank
                     | Ask::NeverBlankCalled
                     | Ask::NeverBlankMember
+                    | Ask::KeyNames
+                    | Ask::KeyNamesMember
+                    | Ask::KeyNamesCalled
                     | Ask::Unreported
             )
         })
@@ -589,7 +592,7 @@ pub(crate) fn asks_checked(questions: &[Question]) -> bool {
 /// membership ([`Ask::Checked`], and [`Ask::Declared`]'s of the declaring files) or their
 /// diagnostics ([`Ask::reads_diagnostics`]).
 pub(crate) fn reads_programs(ask: Ask) -> bool {
-    matches!(ask, Ask::Checked | Ask::Declared) || ask.reads_diagnostics()
+    matches!(ask, Ask::Checked | Ask::Declared) || ask.reads_diagnostics() || ask.is_key_names()
 }
 
 /// Whether an answer to `ask` reads another file's text beyond its declaration signature: an
@@ -599,7 +602,7 @@ pub(crate) fn reads_programs(ask: Ask) -> bool {
 /// the signature of an edited file whose [`coverage_token`] changed (*What a file's answers
 /// depend on*).
 pub(crate) fn reads_texts(ask: Ask) -> bool {
-    ask == Ask::Declared
+    ask == Ask::Declared || matches!(ask, Ask::KeyNamesMember | Ask::KeyNamesCalled)
 }
 
 /// The disk-cache key of a file's answers: see the module documentation.

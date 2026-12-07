@@ -247,12 +247,14 @@ fn run(args: impl IntoIterator<Item = String>) -> Result<ExitCode, String> {
     let walked = start.elapsed();
     let load_start = Instant::now();
     let mut loaded = Loaded {
-        project: Project::with_checks(
-            resolver,
-            config
+        project: Project::with_checks(resolver, {
+            let mut checks = config
                 .checks()
-                .resolved_with(options.platform, options.conditions.as_deref()),
-        ),
+                .resolved_with(options.platform, options.conditions.as_deref());
+            // The type layer answers the type questions: the grants only it can make are asked.
+            checks.answers_types = !args.no_types && solid_types::linked().is_some();
+            checks
+        }),
         packages: Packages::new(),
         eager: args.eager_packages,
     };
