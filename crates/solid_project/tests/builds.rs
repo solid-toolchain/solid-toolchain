@@ -2211,6 +2211,10 @@ fn the_root_s_vite_config_alone() {
                 ("node_modules/@solidjs/vite-plugin/package.json", fork),
             ],
         ),
+        // A Yarn Plug'n'Play install: Node resolves through `.pnp.cjs` (or `.pnp.js`), so a
+        // leftover `node_modules` may hold a stale plugin version.
+        ("pnp-cjs", app(&[(".pnp.cjs", "module.exports = {};\n")])),
+        ("pnp-js", app(&[(".pnp.js", "module.exports = {};\n")])),
     ] {
         assert_eq!(read(name, &files), None, "{name}");
     }
