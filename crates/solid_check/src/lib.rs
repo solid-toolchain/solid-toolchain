@@ -367,10 +367,9 @@ pub struct CheckCx<'c, 'a> {
     /// The build the rule declared [`Needs::executes`] for: its reports at a node not proven
     /// to run there are dropped ([`CheckCx::push`]).
     filtered: Option<solid_semantic::host::Build>,
-    /// The invoked functions with the callbacks the rule vouches for
-    /// ([`CheckCx::vouch_invoked`]): what [`CheckCx::push`] asks instead of
-    /// [`CheckCx::executes`] once set.
-    vouched: Option<solid_semantic::executes::Executes>,
+    /// The invoked functions with the entries the rule opts in to ([`CheckCx::opt_in`]):
+    /// what [`CheckCx::push`] asks instead of [`CheckCx::executes`] once set.
+    opted: Option<solid_semantic::executes::Executes>,
     out: &'c mut Checked,
 }
 
@@ -471,7 +470,7 @@ impl<'c, 'a> CheckCx<'c, 'a> {
     /// one.
     fn runs(&self, span: Span) -> bool {
         self.filtered.is_none_or(|build| {
-            let exec = match &self.vouched {
+            let exec = match &self.opted {
                 Some(executes) => self.executes_by(executes, span, build),
                 None => self.executes(span, build),
             };
@@ -479,20 +478,24 @@ impl<'c, 'a> CheckCx<'c, 'a> {
         })
     }
 
-    /// For a rule that declares [`Needs::executes`]: its later reports count `callbacks` as
-    /// invoked once the site at each span is evaluated, when that site runs
-    /// (`solid_semantic::executes::Executes::find_vouched`), with the extra `entries` it opts
-    /// in to (ruling E: only for a claim that holds whatever context the entry runs in). The
-    /// claims are the rule's own: they hold for this rule's reports alone. A rule that does
-    /// not filter: nothing.
-    pub(crate) fn vouch_invoked(
-        &mut self,
-        entries: solid_semantic::executes::Entries,
-        callbacks: &[(solid_semantic::calls::FnId, Span)],
-    ) {
+    /// For a rule that declares [`Needs::executes`]: its later reports are filtered with the
+    /// extra `entries` it opts in to (ruling E: only for a claim that holds whatever context
+    /// the entry runs in). The claims are the rule's own: they hold for
+    /// this rule's reports alone. A rule that does not filter: nothing.
+    pub(crate) fn opt_in(&mut self, entries: solid_semantic::executes::Entries) {
         if let Some(build) = self.filtered {
-            self.vouched = self.executes_vouched(build, entries, callbacks);
+            self.opted = self.executes_with(build, entries);
         }
+    }
+
+    /// The entry the chain invoking `function` starts from, by the executes
+    /// [`CheckCx::opt_in`] made (`solid_semantic::executes::Executes::entry`); `None` where
+    /// none was made or the function is not proven invoked.
+    pub(crate) fn opted_entry(
+        &self,
+        function: solid_semantic::calls::FnId,
+    ) -> Option<solid_semantic::executes::Entry> {
+        self.opted.as_ref()?.entry(function)
     }
 
     // no-invalid-server-capture: begin
@@ -1165,7 +1168,7 @@ fn context<'c, 'a>(
         } else {
             setting.check.needs().executes_build()
         },
-        vouched: None,
+        opted: None,
         out,
     }
 }

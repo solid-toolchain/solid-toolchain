@@ -31,19 +31,21 @@
 //!   Deeper paths are not reported: below the root a value may be raw (`{ shallow: true }`, a
 //!   `Date`, a `markRaw` value), where the write works.
 //! - **No setter can be open** (`Calls::when`, `Calls::sites`, executes): the write is in the
-//!   own code of a global timer's callback, of a registration the rule reads
-//!   (`Writes::registration`: `setTimeout(cb)` or `setInterval(cb, 10)` as a whole statement
-//!   directly in its function's body or the module's, the timer an unshadowed global, the delay
-//!   a number literal up to 2^31 - 1), the callback written in place or (fact C4) a `const`
-//!   function used nowhere but there and declared before it (`const tick = () => …;
-//!   setTimeout(tick)`); no site of the module calls it, it may not reach itself
+//!   own code of a global timer's callback the event loop enters (fact F1-Q,
+//!   `Entry::Timer`, `solid_semantic::executes`), of a registration the rule reads among
+//!   F1-T's (`Completion::registrations`): `setTimeout(cb)` or `setInterval(cb, 10)` as a
+//!   whole statement directly in its function's body or the module's, the timer an unshadowed
+//!   global, the delay a number literal up to 2^31 - 1, the callback written in place or
+//!   (fact C4) a `const` function used nowhere but there and declared before it (`const tick
+//!   = () => …; setTimeout(tick)`); no site of the module calls it, it may not reach itself
 //!   (`Calls::reaches_itself`: a named function expression, `setTimeout(function tick() { …
-//!   setState(() => tick()) })`, or a function expression in a module that reads `arguments`).
-//!   The rule declares `Needs::executes(Build::Client)` and vouches these registrations
-//!   (`CheckCx::vouch_invoked`): a write is reported only where executes proves it runs, the
-//!   callback invoked where its registration runs (S1, S3: a dead or unreached registration, a
-//!   callback that throws first). It opts in to ruling E's entry
-//!   (`Entries::exported_functions`): an exported function that is not component-shaped
+//!   setState(() => tick()) })`, or a function expression in a module that reads
+//!   `arguments`). A microtask's callback is an F1-Q entry too, but not reported (#83).
+//!   The rule declares `Needs::executes(Build::Client)`: a write is reported only where executes proves it runs, its callback
+//!   entered from the event loop where its registration runs and returns (S1, S3: a dead or
+//!   unreached registration, a callback that throws first; a registration inside another
+//!   entered callback, a timer's or a microtask's, counts). It opts in to ruling E's entry
+//!   (`CheckCx::opt_in`, `Entries::exported_functions`): an exported function that is not component-shaped
 //!   (neither `async` nor a generator, a plain binding never written, the module loaded) is
 //!   invoked by some importer, after the module's own code completed. Only that its own code
 //!   runs: the importer's context is unknown (a setter's or an effect's callback it calls
@@ -54,29 +56,35 @@
 //!   own code of a timer's callback, which the event loop runs. Import-cycle gap: a cycle
 //!   calling a hoisted `export function` before the module's bindings are initialized throws
 //!   in their temporal dead zone, before the registration: vacuous, the write never runs.
-//!   **The timer runs its callback** (#274). Fact F4 (`CheckCx::intrinsics`) answers whether
-//!   the module may replace or cancel a timer, or reach the global object or code in a string
-//!   (`Intrinsics::intact(Builtin::Timer)`, which an opaque module never is): a timer given
-//!   a string (`setTimeout("…clear" + "Timeout(i)")`), a `javascript:` URL, an inline handler,
-//!   a canceller named anywhere. The rule's callback needs nothing else of the built-ins: the
-//!   registration is a global call and the host invokes the callback (F1 judges the steps
-//!   before the write, with its own premises). Kept from the rule's own scan, where F4 leaves
-//!   the value to the premise but the route reaches a canceller, the global object or code
-//!   ([`Writes::decline`]): a computed member read whose key the module does not spell
+//!   **The timer runs its callback** (#274), F1-Q's conditions: fact F4
+//!   (`Intrinsics::intact(Builtin::Timer)`, asked by F1-T, never intact where the module is
+//!   opaque) answers that the module neither replaces nor cancels a timer, nor reaches the
+//!   global object or code in a string: a timer given a string (`setTimeout("…clear" +
+//!   "Timeout(i)")`), a `javascript:` URL, an inline handler, a canceller named anywhere.
+//!   Kept from this rule's former scan (`solid_semantic::cancellers`), where F4 leaves the
+//!   value to the premise but the route reaches a canceller, the global object or code: a
+//!   computed member read whose key the module does not spell
 //!   (`document["default" + "View"]["clear" + "Timeout"](i)`, `f["constr" + "uctor"]`), on
 //!   anything but a store's proxy; a computed key of an object or a pattern (`const { [k]: w }
 //!   = document`); `Reflect` (`Reflect.get(document, k)`); the enumerators `values`, `entries`,
 //!   `getOwnPropertyDescriptor(s)` (`Object.values(document)[0]` is `location`).
 //!
 //!   **The event loop gets to it** (#274): a callback runs only once the current task and its
-//!   microtasks end. A module whose code may not end is silent (fact Starvation,
-//!   `CheckCx::starvation`, `Starvation::may_starve`): a loop it does not prove ends, a `Set`'s
+//!   microtasks end. A timer whose window may not end is silent (fact Starvation,
+//!   `CheckCx::starvation`, `Starvation::starving`): a loop it does not prove ends, a `Set`'s
 //!   or `Map`'s live iteration where the module may add, a cycle in the module's function graph
 //!   (recursion, a microtask chain, a memo reading itself, a listener re-dispatching), a cycle
 //!   with an asynchronous hop through a function stored where the graph does not follow it (an
 //!   array element, a later assignment, a container, an argument: `const f = (g) =>
 //!   queueMicrotask(() => g(g)); f(f)` included), production's flush re-run by a setter, an
-//!   implicit call, a host loop (`MutationObserver`, `Proxy`, streams, `Atomics`).
+//!   implicit call, a host loop (`MutationObserver`, `Proxy`, streams, `Atomics`). Its window
+//!   (#329): the code that may run between its registration and its task, the registration's
+//!   task and microtasks, and every other timer's code (a shorter delay); not code the
+//!   dead-code fact proves never runs (`CheckCx::dead`, client build), not a native element's
+//!   listener for a user's input only where the module never dispatches (the user's input
+//!   before the timer is the premise, like a navigation), not the timer's own code after the
+//!   write, not the module's code before a registration in its body. `for … of` over an array
+//!   literal ends only where F4 vouches for `Array.prototype` (`Builtin::ArrayProto`).
 //!
 //!   The premise left is main's, named by the owner: the host's timers are native, and run
 //!   their callbacks, where the module does not replace or cancel them (another module may),
@@ -103,13 +111,12 @@
 //! choice.
 //!
 //! Cost: the module's imports and the host first; then the call graph (once per module) and
-//! its stores; F4 (one walk, shared); only a module holding a store is walked, once,
-//! recording each store call's root, each depth-one write to a bare identifier, the
-//! registrations and the declines (constant comparisons per name); Starvation (one walk and
-//! linear graph tests, shared, asked only where a registration and F4 leave a candidate);
-//! executes with the registrations vouched,
-//! once (`Executes::find_vouched`); each candidate costs a binary search and constant-time
-//! lookups.
+//! its stores; only a module holding a store is walked, once, recording each store call's
+//! root, each depth-one write to a bare identifier and the whole-statement calls; the
+//! completion list's registrations (F4 asked there, one walk, shared); then, where a write is
+//! in a registered timer's callback, executes with ruling E's entries, once (Starvation and the
+//! canceller scan, one walk each, asked there only where the module holds a registration);
+//! each candidate costs a binary search and constant-time lookups.
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
@@ -120,9 +127,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use solid_kernel::Span;
 use solid_semantic::Needs;
 use solid_semantic::calls::{FnId, Scheduled, SolidPrimitive, Tracked, When};
-use solid_semantic::executes::Entries;
+use solid_semantic::executes::{Entries, Entry};
 use solid_semantic::host::Build;
-use solid_semantic::intrinsics::Builtin;
 
 use crate::{Check, CheckCx};
 
@@ -190,54 +196,59 @@ impl Check for NoStoreMutationOutsideSetter {
             wrapped: FxHashSet::default(),
             found: Vec::new(),
             statements: FxHashSet::default(),
-            registered: Vec::new(),
-            replaceable: false,
         };
         walk.visit_program(&cx.module.program);
         let Writes {
             wrapped,
             found,
-            registered,
-            replaceable,
+            statements,
             ..
         } = walk;
-        if replaceable {
+        if found.is_empty() {
             return;
         }
-        // The registrations whose callback is the timer's alone (`Calls::when`: written in
-        // place, or a `const` used nowhere else, fact C4).
-        let registered: Vec<(FnId, Span)> = registered
-            .into_iter()
-            .filter(|(function, _)| {
-                calls.when(*function) == When::Scheduled(Scheduled::Timer)
-                    && calls.sites(*function).is_empty()
-                    && !calls.reaches_itself(*function)
+        // The registrations the rule reads, among F1-T's (`Completion::registrations`): a
+        // global `setTimeout` or `setInterval` given the callback and at most a number literal
+        // delay up to 2^31 - 1, as a whole statement directly in its function's body or the
+        // module's, the callback in place or declared before it; the callback the timer's
+        // alone (`Calls::when`: written in place, or a `const` used nowhere else, fact C4).
+        let Some(completion) = cx.completion() else {
+            return;
+        };
+        let timers: FxHashSet<FnId> = completion
+            .registrations()
+            .iter()
+            .filter(|registration| {
+                let span = calls.get(registration.callback).span;
+                registration.kind.task()
+                    && registration.fires
+                    && registration.arguments <= 2
+                    && statements.contains(&registration.call)
+                    && (span.end <= registration.call.start
+                        || (registration.call.start <= span.start
+                            && span.end <= registration.call.end))
+                    && calls.when(registration.callback) == When::Scheduled(Scheduled::Timer)
+                    && calls.sites(registration.callback).is_empty()
+                    && !calls.reaches_itself(registration.callback)
             })
+            .map(|registration| registration.callback)
             .collect();
-        if registered.is_empty() || found.is_empty() {
+        if timers.is_empty()
+            || !found
+                .iter()
+                .any(|(target, _)| timers.contains(&calls.enclosing(target.start)))
+        {
             return;
         }
-        // The event loop gets to the callback: the module's code ends (fact Starvation).
-        if cx.starvation().may_starve() {
-            return;
-        }
-        // F4: the module neither replaces nor cancels a timer, nor reaches the global object
-        // or code in a string (never intact where it is opaque). Asked last, once a timer's
-        // write may be reported: it only ever returns early, and its whole-module scan is the
-        // rule's costliest question (a module with a store and no timer never pays it).
-        if !cx.intrinsics().intact(Builtin::Timer) {
-            return;
-        }
-        // Ruling E: an exported function's own code is invoked by some importer. Only its
-        // timers' callbacks are reported, run by the event loop whatever the importer's
-        // context (a setter it calls from included), so the premise is context-free here.
-        cx.vouch_invoked(
-            Entries {
-                exported_functions: true,
-            },
-            &registered,
-        );
-        let timers: FxHashSet<FnId> = registered.iter().map(|(timer, _)| *timer).collect();
+        // Fact F1-Q: a timer's callback is entered from the event loop where its registration
+        // runs and returns (F1-T: F4 vouches for the timers), the code that may run in its
+        // window ends (fact Starvation, per timer: #329) and nothing it shows may cancel it. Ruling E: an exported function's own
+        // code is invoked by some importer; only its timers' callbacks are reported, run by
+        // the event loop whatever the importer's context (a setter it calls from included), so
+        // the premise is context-free here.
+        cx.opt_in(Entries {
+            exported_functions: true,
+        });
         for (target, store) in found {
             if wrapped.contains(&store) && outside_every_setter(cx, &timers, target) {
                 let diagnostic = cx.diagnostic(target, MESSAGE, Vec::new());
@@ -246,21 +257,6 @@ impl Check for NoStoreMutationOutsideSetter {
         }
     }
 }
-
-/// The timers whose registration the rule reads: present in every browser and worker (not
-/// `requestAnimationFrame`, which a worker lacks, nor `requestIdleCallback`, which Safari
-/// lacks: a read of either may throw, and the callback never runs).
-const REGISTERS: [&str; 2] = ["setTimeout", "setInterval"];
-
-/// Members that hand out an object's values or descriptors, where F4 leaves what they yield
-/// to the premise: `Object.values(document)[0]` is `location` (its `assign` may navigate to a
-/// `javascript:` URL), a descriptor's getter the global object.
-const ENUMERATORS: [&str; 4] = [
-    "values",
-    "entries",
-    "getOwnPropertyDescriptor",
-    "getOwnPropertyDescriptors",
-];
 
 /// The store's root expression in the call creating it: `createStore(value)`,
 /// `createStore(fn, seed)`, `createProjection(fn, seed)`, `createOptimisticStore(value)` or
@@ -306,28 +302,18 @@ fn fresh(root: Option<&Argument<'_>>) -> bool {
 }
 
 /// Whether the write at `target` runs only where no setter and no projection draft is open
-/// (see the module documentation): in the own code of one of the `timers`' callbacks.
+/// (see the module documentation): in the own code of one of the `timers`' callbacks, which
+/// the event loop enters (fact F1-Q, `Entry::Timer`). A callback no chain reached is dropped
+/// by the executes filter itself (`CheckCx::opted_entry` is then `None`, as when no filter
+/// runs); one a chain reached must be the event loop's.
 fn outside_every_setter(cx: &CheckCx<'_, '_>, timers: &FxHashSet<FnId>, target: Span) -> bool {
     let calls = cx.calls();
     let function = calls.enclosing(target.start);
-    !calls.get(function).deferred && timers.contains(&function)
-}
-
-/// The name a computed key spells: a string literal or a template with no substitution
-/// (`Some(None)` for a number literal, or a string with a lone surrogate); `None` when the
-/// module does not spell it.
-fn spelled<'a>(key: &Expression<'a>) -> Option<Option<&'a str>> {
-    match key.without_parentheses() {
-        Expression::StringLiteral(key) => Some(key.value.as_str()),
-        Expression::TemplateLiteral(key) if key.expressions.is_empty() => Some(
-            key.quasis
-                .first()
-                .and_then(|quasi| quasi.value.cooked.as_ref())
-                .and_then(|cooked| cooked.as_str()),
-        ),
-        Expression::NumericLiteral(_) => Some(None),
-        _ => None,
-    }
+    !calls.get(function).deferred
+        && timers.contains(&function)
+        && cx
+            .opted_entry(function)
+            .is_none_or(|entry| entry == Entry::Timer)
 }
 
 /// The depth-one writes to a store binding: their targets' spans, in source order.
@@ -342,12 +328,6 @@ struct Writes<'s, 'c, 'x, 'a> {
     /// The calls written as a whole expression statement directly in a function's body or the
     /// module's.
     statements: FxHashSet<Span>,
-    /// The timer registrations the rule reads ([`Writes::registration`]): the callback and the
-    /// call, in source order.
-    registered: Vec<(FnId, Span)>,
-    /// The module may reach a canceller, the global object or code where F4 leaves the
-    /// value to the premise ([`Writes::decline`]).
-    replaceable: bool,
 }
 
 impl Writes<'_, '_, '_, '_> {
@@ -396,66 +376,6 @@ impl Writes<'_, '_, '_, '_> {
             }
         }
     }
-
-    /// Records `call` when it is a registration the rule reads, all of these:
-    /// - a whole expression statement directly in its function's body (or the module's);
-    /// - not optional, its callee an unshadowed global `setTimeout` or `setInterval`
-    ///   ([`REGISTERS`]);
-    /// - its arguments the callback alone, or the callback and a number literal no greater than
-    ///   2^31 - 1 (a delay the host does not wrap): evaluating them completes;
-    /// - the callback a function literal written in place, or a binding read whose function
-    ///   literal ends before the call (no temporal dead zone).
-    fn registration(&mut self, call: &CallExpression<'_>) {
-        if call.optional || !self.statements.contains(&call.span) {
-            return;
-        }
-        let Expression::Identifier(callee) = call.callee.without_parentheses() else {
-            return;
-        };
-        let scoping = &self.cx.facts.scoping;
-        if !REGISTERS.contains(&callee.name.as_str())
-            || callee
-                .reference_id
-                .get()
-                .is_none_or(|reference| scoping.get_reference(reference).symbol_id().is_some())
-        {
-            return;
-        }
-        let (first, rest) = match call.arguments.as_slice() {
-            [first] => (first, None),
-            [first, delay] => (first, Some(delay)),
-            _ => return,
-        };
-        // A delay the host takes as is: past 2^31 - 1 ms, its conversion to a 32-bit integer
-        // wraps (`1e10` waits some 16 days).
-        if rest.is_some_and(|delay| {
-            !matches!(
-                delay.as_expression().map(Expression::without_parentheses),
-                Some(Expression::NumericLiteral(delay)) if delay.value <= 2_147_483_647.0
-            )
-        }) {
-            return;
-        }
-        let calls = self.cx.calls();
-        let function = match first.as_expression().map(Expression::without_parentheses) {
-            Some(Expression::ArrowFunctionExpression(arrow)) => calls.function(arrow.node_id()),
-            Some(Expression::FunctionExpression(function)) => calls.function(function.node_id()),
-            Some(Expression::Identifier(identifier)) => identifier
-                .reference_id
-                .get()
-                .and_then(|reference| scoping.get_reference(reference).symbol_id())
-                .and_then(|symbol| calls.bound(symbol))
-                .filter(|function| calls.get(*function).span.end <= call.span.start),
-            _ => None,
-        };
-        if let Some(function) = function {
-            self.registered.push((function, call.span));
-        }
-    }
-
-    fn decline(&mut self) {
-        self.replaceable = true;
-    }
 }
 
 impl<'a> Visit<'a> for Writes<'_, '_, '_, '_> {
@@ -475,61 +395,7 @@ impl<'a> Visit<'a> for Writes<'_, '_, '_, '_> {
         {
             self.wrapped.insert(symbol);
         }
-        self.registration(call);
         walk::walk_call_expression(self, call);
-    }
-
-    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
-        // `Reflect.get(document, k)`: a computed read F4 leaves to the premise.
-        if identifier.name == "Reflect"
-            && identifier.reference_id.get().is_some_and(|reference| {
-                self.cx
-                    .facts
-                    .scoping
-                    .get_reference(reference)
-                    .symbol_id()
-                    .is_none()
-            })
-        {
-            self.decline();
-        }
-    }
-
-    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
-        if ENUMERATORS.contains(&member.property.name.as_str()) {
-            self.decline();
-        }
-        walk::walk_static_member_expression(self, member);
-    }
-
-    fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
-        // A key the module computes may name a canceller, the global object or
-        // `constructor`; on a store's proxy, only a member of its seed (fact Starvation's
-        // `ANY_NAME`).
-        let store = self
-            .symbol(&member.object)
-            .is_some_and(|symbol| self.symbols.contains(&symbol));
-        if spelled(&member.expression).is_none() && !store {
-            self.decline();
-        }
-        walk::walk_computed_member_expression(self, member);
-    }
-
-    // A key the module computes (`const { [k]: w } = document`, `{ [Symbol.iterator]() {} }`).
-    fn visit_property_key(&mut self, key: &PropertyKey<'a>) {
-        let spelled = match key {
-            PropertyKey::StaticIdentifier(_)
-            | PropertyKey::StaticStringLiteral(_)
-            | PropertyKey::StringLiteral(_)
-            | PropertyKey::PrivateIdentifier(_)
-            | PropertyKey::NumericLiteral(_) => true,
-            PropertyKey::TemplateLiteral(template) => template.expressions.is_empty(),
-            _ => false,
-        };
-        if !spelled {
-            self.decline();
-        }
-        walk::walk_property_key(self, key);
     }
 
     fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {

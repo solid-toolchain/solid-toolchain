@@ -66,12 +66,15 @@ global timer is not in executes' list of steps that complete, so what follows it
     function expression, whose own code may hand it to a setter by its name
     (`setState(() => tick())`), or a function expression in a module that reads `arguments`.
   - **Executes** (research F1, `Needs::executes`): the write is proven to run in the client
-    build. The rule vouches its registrations to executes (`CheckCx::vouch_invoked`): a
-    callback counts as invoked where its registration runs, from a function executes proves
-    invoked (the module body, an exported component once the module completes, a local
-    component it renders, a memo's compute function), with nothing before it that may complete
-    abruptly, outside loops and `catch` clauses; then the write must run in the callback's own
-    code, with nothing before it there that may complete abruptly.
+    build. The rule opts in to fact F1-Q's entries (`CheckCx::opt_in`, `Entry::Timer`): a
+    callback is entered from the event loop where its registration (F1-T's) runs and returns,
+    in a function executes proves invoked (the module body, an exported component once the
+    module completes, a local component it renders, a memo's compute function, another
+    entered timer's or microtask's callback), with nothing up to it that may complete
+    abruptly, outside loops and `catch` clauses, where F4 vouches for the timers, the code in
+    the registration's window ends (below) and no kept route reaches a canceller (the declines below, now F1-Q's); then the
+    write must run in the callback's own code, with nothing before it there that may complete
+    abruptly.
   - **The declines**, each silencing the whole rule in the module (a replaced timer may run the
     callback synchronously inside a setter, or never; a cancelled one never runs it): a member,
     key or string naming a timer or a canceller (`setTimeout`, `setInterval`,
@@ -88,7 +91,14 @@ global timer is not in executes' list of steps that complete, so what follows it
     `textContent`, `innerText`, `text`, `createElement`, a string mentioning `script`, a JSX
     `on…` attribute given a string, `import()`).
   - **The event loop gets to the callback** (#274, fact Starvation): the timer's task runs only
-    once the module's code and its microtasks end. Silent wherever the module may not end: a
+    once the registering task and its microtasks end. Silent wherever the code in the timer's
+    window may not end (#329: the code that may run between its registration and its task: the
+    rest of the registering task, every function on the stack at the registration, a user's
+    listener included, the microtasks queued and every other timer's code; not code proven
+    never to run, not a native element's listener for a user's input the module never
+    dispatches, not the timer's own code after the write, not the module's code before a
+    registration in its body). F1-Q asks it per registration, so starving code elsewhere
+    silences only the timers whose window holds it: a
     loop it does not prove ends (only a counted `for`, a `for … in`, a `for … of` over an array
     literal do), a `Set`'s or `Map`'s `forEach` (or `Array.from(s, f)`, an iterator's helpers)
     where the module may `add`/`set`, recursion or a microtask chain (through bindings, member

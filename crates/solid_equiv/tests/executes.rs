@@ -686,9 +686,9 @@ const EXECUTES: &[Probe] = &[
         &["a U U"],
     ),
     (
-        "queueMicrotask's callback",
+        "queueMicrotask's callback (F1-Q: entered from the event loop, client build)",
         "export function App() { queueMicrotask(() => { S(a); }); return <p />; }",
-        &["a U U"],
+        &["a P U"],
     ),
     (
         "createRoot with an immediately disposed root",
@@ -1667,6 +1667,85 @@ const VIEWS: &[Anchored] = &[
         "T twin: a shadowed timer that throws",
         "export function App() { const setTimeout = (f: any) => { throw new Error(\"shadow\"); }; try { setTimeout(() => {}); S(a); } catch {} return <p />; }",
         &[("a U U", "- -")],
+    ),
+    // F1-Q: a timer's or a microtask's callback is an entry, entered from the event loop once
+    // its registration runs and returns (the client build). Each observed within the one
+    // task the harness waits (a delay of 0, a microtask).
+    (
+        "Q timers' and microtasks' callbacks are entered from the event loop (client build: F1-Q)",
+        "setTimeout(() => { S(a); });\nqueueMicrotask(() => { S(b); });\nPromise.resolve().then(() => { S(c); });\nsetInterval(() => { S(d); });\nsetTimeout(() => { S(e); }, 0, 1, \"x\");",
+        &[
+            ("a P U", "R R"),
+            ("b P U", "R R"),
+            ("c P U", "R R"),
+            ("d P U", "R R"),
+            ("e P U", "R R"),
+        ],
+    ),
+    (
+        "Q in an exported component, by name, and a direct call out of the callback",
+        "function h() { S(b); }\nconst later = () => { S(c); h(); };\nexport function App() { setTimeout(() => { S(a); }); queueMicrotask(later); return <p />; }",
+        &[("b P U", "R R"), ("c P U", "R R"), ("a P U", "R R")],
+    ),
+    (
+        "Q nested: a microtask registered by an entered timer's callback",
+        "setTimeout(() => { queueMicrotask(() => { S(a); }); });\nqueueMicrotask(() => { Promise.resolve().then(() => { S(b); }); });",
+        &[("a P U", "R R"), ("b P U", "R R")],
+    ),
+    (
+        "Q a callback that throws before the node",
+        "setTimeout(() => { S(a); try { null.x; S(b); } catch {} });",
+        &[("a P U", "R R"), ("b U U", "- -")],
+    ),
+    (
+        "Q twin: cleared by name",
+        "const id = setTimeout(() => { S(a); });\nclearTimeout(id);",
+        &[("a U U", "- -")],
+    ),
+    (
+        "Q twin: a shadowed Promise",
+        "export function App() { const Promise = { resolve: () => ({ then() {} }) }; Promise.resolve().then(() => { S(a); }); return <p />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "Q a missed answer: a canceller's name in a string (F4 declines the module)",
+        "setTimeout(() => { S(a); });\nexport const name = \"clearTimeout\";",
+        &[("a U U", "R R")],
+    ),
+    // F1-Q × #329: each callback vouched on its own window (fact Starvation, never the
+    // module-wide answer). Outside every window, an endless loop silences nothing (each `P`
+    // below would be `U` if the vouch fell back to the module): the runtime runs every marker.
+    (
+        "Q329 an endless loop in a function never run is in no window",
+        "setTimeout(() => { S(a); });\nqueueMicrotask(() => { S(b); });\nPromise.resolve().then(() => { S(c); });\nfunction spin() { while (Date.now() > 0) {} }",
+        &[("a P U", "R R"), ("b P U", "R R"), ("c P U", "R R")],
+    ),
+    (
+        "Q329 an endless loop in a user's listener never dispatched is in no window",
+        "export function App() { setTimeout(() => { S(a); }); queueMicrotask(() => { S(b); }); return <button onClick={() => { while (Date.now() > 0) {} }}>x</button>; }",
+        &[("a P U", "R R"), ("b P U", "R R")],
+    ),
+    (
+        "Q329 per callback: a timer's own loop after its node, in the other timer's window (a missed answer there)",
+        "setTimeout(() => { S(a); let k = 0; while (k < 3) k++; });\nsetTimeout(() => { S(b); });",
+        &[("a P U", "R R"), ("b U U", "R R")],
+    ),
+    // A microtask waits for the current task and the jobs ahead of it. Each loop here ends,
+    // so the runtime runs the marker even though the starvation fact could not prove that.
+    (
+        "Q329 microtask twin: a loop in the rest of the registering task",
+        "queueMicrotask(() => { S(a); });\nPromise.resolve().then(() => { S(b); });\nlet k = 0;\nwhile (k < 3) k++;",
+        &[("a U U", "R R"), ("b U U", "R R")],
+    ),
+    (
+        "Q329 microtask twin: a loop in a microtask queued before it",
+        "queueMicrotask(() => { let k = 0; while (k < 3) k++; });\nqueueMicrotask(() => { S(a); });",
+        &[("a U U", "R R")],
+    ),
+    (
+        "Q329 microtask twin: queued by a timer's callback whose code after it loops",
+        "setTimeout(() => { S(a); queueMicrotask(() => { S(b); }); let k = 0; while (k < 3) k++; });",
+        &[("a P U", "R R"), ("b U U", "R R")],
     ),
 ];
 

@@ -47,6 +47,7 @@ pub mod script;
 // require-async-server-function:begin
 pub mod serializable;
 // require-async-server-function:end
+pub mod cancellers;
 pub mod server;
 pub mod shadowing;
 pub mod show;

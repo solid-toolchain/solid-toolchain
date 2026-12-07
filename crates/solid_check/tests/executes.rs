@@ -695,9 +695,9 @@ const CASES: &[(&str, &str, &[&str])] = &[
         &["a U U"],
     ),
     (
-        "queueMicrotask's callback",
+        "queueMicrotask's callback (F1-Q: entered from the event loop, client build)",
         "export function App() { queueMicrotask(() => { void \"@a\"; }); return <p />; }",
-        &["a U U"],
+        &["a P U"],
     ),
     (
         "createRoot with an immediately disposed root",
@@ -1101,7 +1101,7 @@ const CASES: &[(&str, &str, &[&str])] = &[
     (
         "F1-T a timer registered at module level returns (client build)",
         "setTimeout(() => {}); void \"@a\"; setTimeout(() => { void \"@b\"; }); void \"@c\";",
-        &["a P U", "b U U", "c P U"],
+        &["a P U", "b P U", "c P U"],
     ),
     (
         "F1-T timers in an exported component (L1)",
@@ -1254,6 +1254,191 @@ const CASES: &[(&str, &str, &[&str])] = &[
         "F1-T F4 W1 twins: `window.event`, `window.valueOf()`, a listener",
         "export function A() { setTimeout(() => {}); void \"@a\"; return <p />; }\nexport function later() { window.event; window.valueOf(); window.addEventListener(\"resize\", () => {}); }",
         &["a U U"],
+    ),
+    // F1-Q: a timer's or a microtask's callback is an entry, entered from the event loop once
+    // its registration runs and returns (F1-T), in the client build, where the module's code
+    // ends (fact Starvation) and nothing it shows may cancel it.
+    (
+        "F1-Q a timer's callback runs (client build)",
+        "setTimeout(() => { void \"@a\"; });\nsetTimeout(() => { void \"@b\"; }, 10);\nsetInterval(() => { void \"@c\"; }, 10);\nqueueMicrotask(() => { void \"@d\"; });\nPromise.resolve().then(() => { void \"@e\"; });\nsetTimeout(() => { void \"@f\"; }, 0, 1, \"x\");",
+        &["a P U", "b P U", "c P U", "d P U", "e P U", "f P U"],
+    ),
+    (
+        "F1-Q a callback held by a binding, and what it calls directly",
+        "function tick() { void \"@a\"; h(); }\nfunction h() { void \"@b\"; }\nconst later = () => { void \"@c\"; };\nsetTimeout(tick);\nqueueMicrotask(later);",
+        &["a P U", "b P U", "c P U"],
+    ),
+    (
+        "F1-Q in an exported component",
+        "export function App() { setTimeout(() => { void \"@a\"; }); return <p />; }",
+        &["a P U"],
+    ),
+    (
+        "F1-Q nested: a registration inside an entered callback",
+        "setTimeout(() => { setTimeout(() => { void \"@a\"; }); queueMicrotask(() => { void \"@b\"; }); });\nqueueMicrotask(() => { Promise.resolve().then(() => { void \"@c\"; }); });",
+        &["a P U", "b P U", "c P U"],
+    ),
+    (
+        "F1-Q × M14 P1: a timer's callback has no owner, so useContext there is not proven (development throws NoOwnerError)",
+        "import { createContext, useContext } from 'solid-js';\nconst C = createContext(0);\nfunction use() { useContext(C); void \"@c\"; }\nsetTimeout(() => { void \"@a\"; useContext(C); void \"@b\"; });\nexport function App() { setTimeout(() => { use(); }); useContext(C); void \"@d\"; return <p />; }",
+        &["c U U", "a P U", "b U U", "d P U"],
+    ),
+    (
+        "F1-Q a callback that throws before the node",
+        "setTimeout(() => { void \"@a\"; null.x; void \"@b\"; });",
+        &["a P U", "b U U"],
+    ),
+    (
+        "F1-Q twin: a nested registration after a throw",
+        "setTimeout(() => { null.x; setTimeout(() => { void \"@a\"; }); });",
+        &["a U U"],
+    ),
+    (
+        "F1-Q twin: the registration after a throw, in a loop, dead, unreached",
+        "export function A() { null.x; setTimeout(() => { void \"@a\"; }); return <p />; }\nexport function B() { for (const x of [1]) setTimeout(() => { void \"@b\"; }); return <p />; }\nexport function C() { if (false) setTimeout(() => { void \"@c\"; }); return <p />; }\nfunction never() { setTimeout(() => { void \"@d\"; }); }",
+        &["a U U", "b U U", "c U U", "d U U"],
+    ),
+    (
+        "F1-Q twin: a callback declared outside a registration in a counted loop (it may run zero times)",
+        "const h = () => { void \"@a\"; };\nfor (let i = 0; i < 1; i++) setTimeout(h);",
+        &["a U U"],
+    ),
+    (
+        "F1-Q twin: a callback declared outside a registration under a test the mode facts do not fold",
+        "const g = () => { void \"@b\"; };\nlet ok = false;\nexport function flip() { ok = true; }\nif (ok) setTimeout(g);",
+        &["b U U"],
+    ),
+    (
+        "F1-Q twin: a callback in its temporal dead zone",
+        "try { setTimeout(tick); } catch {}\nconst tick = () => { void \"@a\"; };",
+        &["a U U"],
+    ),
+    (
+        "F1-Q twin: an async or generator callback, a delay past 2^31 - 1",
+        "setTimeout(async () => { void \"@a\"; });\nsetTimeout(function* () { void \"@b\"; });\nsetTimeout(() => { void \"@c\"; }, 1e10);",
+        &["a U U", "b U U", "c U U"],
+    ),
+    (
+        "F1-Q twin: not a registration F1-T reads",
+        "requestAnimationFrame(() => { void \"@a\"; });\nwindow.setTimeout(() => { void \"@b\"; });\nPromise.resolve(1).then(() => { void \"@c\"; });\n[1].forEach(() => { void \"@d\"; });",
+        &["a U U", "b U U", "c U U", "d U U"],
+    ),
+    (
+        "F1-Q twin: cleared by name",
+        "const id = setTimeout(() => { void \"@a\"; });\nclearTimeout(id);",
+        &["a U U"],
+    ),
+    (
+        "F1-Q twin: string code",
+        "setTimeout(() => { void \"@a\"; });\nexport function later() { setTimeout(\"tick()\"); }",
+        &["a U U"],
+    ),
+    (
+        "F1-Q twin: `Promise` replaced",
+        "Promise.resolve().then(() => { void \"@a\"; });\nPromise.resolve = () => ({ then() {} });",
+        &["a U U"],
+    ),
+    (
+        "F1-Q twin: the module's code may not end",
+        "setTimeout(() => { void \"@a\"; });\nwhile (true) {}",
+        &["a U U"],
+    ),
+    (
+        "F1-Q twin: a microtask chain",
+        "setTimeout(() => { void \"@a\"; });\nconst f = () => queueMicrotask(f);\nf();",
+        &["a U U"],
+    ),
+    (
+        "F1-Q twin: a computed read may reach a canceller",
+        "setTimeout(() => { void \"@a\"; });\nexport function stop(k) { document[k]; }",
+        &["a U U"],
+    ),
+    (
+        "F1-Q twin: `Reflect`, an enumerator",
+        "setTimeout(() => { void \"@a\"; });\nexport function stop() { Reflect; }\nexport function B() { setTimeout(() => { void \"@b\"; }); return <p />; }\nObject.values({});",
+        &["a U U", "b U U"],
+    ),
+    (
+        "F1-Q twin: a computed read F4 tells (a loop counter), kept by the canceller scan",
+        "setTimeout(() => { void \"@a\"; });\nconst xs = [1, 2];\nfor (let i = 0; i < 2; i++) xs[i];",
+        &["a U U"],
+    ),
+    (
+        "F1-Q twin: the global `close` (a worker's discards its tasks, jsdom's stops its timers)",
+        "setTimeout(() => { void \"@a\"; });\nclose();\nexport function B() { queueMicrotask(() => { void \"@b\"; }); return <p />; }",
+        &["a U U", "b U U"],
+    ),
+    (
+        "F1-Q twin: the global `close` declared ambient (TypeScript erases the declaration)",
+        "declare function close(): void;\nsetTimeout(() => { void \"@a\"; });\nexport function bye() { close(); }",
+        &["a U U"],
+    ),
+    (
+        "F1-Q control: a `close` of the module's own, a member `close`",
+        "setTimeout(() => { void \"@a\"; });\nfunction close() {}\nclose();\nexport function shut(d) { d.close(); }",
+        &["a P U"],
+    ),
+    (
+        "F1-Q control: a spelled computed read",
+        "setTimeout(() => { void \"@a\"; });\nconst o = { k: 1 };\no[\"k\"];",
+        &["a P U"],
+    ),
+    // F1-Q × #329: each registration's callback is vouched on its own window
+    // (`Starvation::starving`), never the module-wide answer: starving code outside a window
+    // silences no callback, and code in one window silences only that registration's callback.
+    (
+        "F1-Q #329: starving code outside every window (a function never run) silences nothing (module-wide would)",
+        "setTimeout(() => { void \"@a\"; });\nqueueMicrotask(() => { void \"@b\"; });\nPromise.resolve().then(() => { void \"@c\"; });\nfunction spin() { while (Date.now() > 0) {} }",
+        &["a P U", "b P U", "c P U"],
+    ),
+    (
+        "F1-Q #329: starving code in a user's listener the module never dispatches silences nothing",
+        "setTimeout(() => { void \"@a\"; });\nqueueMicrotask(() => { void \"@b\"; });\nexport const App = () => <button onClick={() => { while (Date.now() > 0) {} }}>x</button>;",
+        &["a P U", "b P U"],
+    ),
+    (
+        "F1-Q #329 per callback: a timer's own loop after its node silences only the other timer",
+        "setTimeout(() => { void \"@a\"; while (Date.now() > 0) {} });\nsetTimeout(() => { void \"@b\"; }, 20);",
+        &["a P U", "b U U"],
+    ),
+    (
+        "F1-Q #329 per callback: a nested timer whose outer callback loops after registering it",
+        "setTimeout(() => { void \"@a\"; setTimeout(() => { void \"@b\"; }); while (Date.now() > 0) {} });\nsetTimeout(() => { void \"@c\"; }, 20);",
+        &["a P U", "b U U", "c U U"],
+    ),
+    // A microtask waits for the current task and the jobs ahead of it. The timer window
+    // also counts jobs queued behind it, which can starve a timer.
+    (
+        "F1-Q #329 microtask twin: the rest of the registering task is in its window",
+        "queueMicrotask(() => { void \"@a\"; });\nPromise.resolve().then(() => { void \"@b\"; });\nwhile (Date.now() > 0) {}",
+        &["a U U", "b U U"],
+    ),
+    (
+        "F1-Q #329 microtask twin: an earlier-queued microtask's loop is in its window",
+        "queueMicrotask(() => { while (Date.now() > 0) {} });\nqueueMicrotask(() => { void \"@a\"; });",
+        &["a U U"],
+    ),
+    (
+        "F1-Q #329 microtask twin: a self-queuing microtask starves timers but lets the next microtask run",
+        "const walk = () => { queueMicrotask(walk); };\nqueueMicrotask(walk);\nqueueMicrotask(() => { void \"@a\"; });",
+        &["a U U"],
+    ),
+    (
+        "F1-Q #329 microtask twin: queued by a timer's callback that loops after queueing it",
+        "setTimeout(() => { void \"@a\"; queueMicrotask(() => { void \"@b\"; }); while (Date.now() > 0) {} });",
+        &["a P U", "b U U"],
+    ),
+    // #329's review fix: a registration's callers are in its window, a user's listener holding
+    // a call of the registering function included.
+    (
+        "F1-Q #329 callers: a listener that calls the registering function, then loops",
+        "function reg() { setTimeout(() => { void \"@a\"; }); queueMicrotask(() => { void \"@b\"; }); }\nreg();\nexport const App = () => <button onClick={() => { reg(); while (Date.now() > 0) {} }}>x</button>;",
+        &["a U U", "b U U"],
+    ),
+    (
+        "F1-Q #329 callers twin: the listener loops without calling it",
+        "function reg() { setTimeout(() => { void \"@a\"; }); queueMicrotask(() => { void \"@b\"; }); }\nreg();\nexport const App = () => <button onClick={() => { while (Date.now() > 0) {} }}>x</button>;",
+        &["a P U", "b P U"],
     ),
     // The twins: the same code, not declared, runs.
     (
@@ -2550,4 +2735,32 @@ fn ruling_e_takes_no_show_hop() {
     })
     .collect();
     assert_eq!(found, ["state.flag"], "{found:?}");
+}
+
+/// F1-Q's nested registrations (review of F1-Q): each is read once, when its function is
+/// reached, whatever the order the module writes them in. Written last-reached first (each
+/// function registers the one declared before it), a pass per level over every registration
+/// was quadratic.
+#[test]
+fn nested_registrations_are_linear() {
+    assert_linear(
+        "nested timer registrations, declared in reverse",
+        128,
+        |n| {
+            let mut source = String::new();
+            for index in (1..n).rev() {
+                source.push_str(&format!(
+                    "function f{index}() {{ setTimeout(f{}); }}\n",
+                    index + 1
+                ));
+            }
+            source.push_str(&format!(
+                "function f{n}() {{ void \"@a\"; }}\nsetTimeout(f1);\n"
+            ));
+            source
+        },
+        |source| {
+            assert_eq!(answers(source), ["a P U"]);
+        },
+    );
 }

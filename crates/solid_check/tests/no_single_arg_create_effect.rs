@@ -1360,3 +1360,61 @@ fn merge_and_omit_before_the_call() {
         assert_eq!(run.reported(&live).len(), 1, "{shape}: {live}");
     }
 }
+
+/// Fact F1-Q: a call in a timer's or a microtask's callback runs in the client build (entered
+/// from the event loop), so it is reported there; its twins (cleared, a module that may not
+/// end) are not.
+#[test]
+fn in_a_timer_callback_f1q() {
+    let header = "// @ts-nocheck\nimport { createEffect } from \"solid-js\";\n";
+    for (code, expected) in [
+        ("setTimeout(() => { createEffect(() => 1); });", 1),
+        ("queueMicrotask(() => { createEffect(() => 1); });", 1),
+        (
+            "export function App() { setTimeout(() => { createEffect(() => 1); }); return <p />; }",
+            1,
+        ),
+        (
+            "const id = setTimeout(() => { createEffect(() => 1); });\nclearTimeout(id);",
+            0,
+        ),
+        (
+            "setTimeout(() => { createEffect(() => 1); });\nwhile (true) {}",
+            0,
+        ),
+        ("setTimeout(() => { null.x; createEffect(() => 1); });", 0),
+        ("setTimeout(() => { createEffect(() => 1); });\nclose();", 0),
+    ] {
+        let source = format!("{header}{code}\n");
+        let (found, _) = Run::dialect(SourceType::jsx()).go(&source);
+        assert_eq!(found.len(), expected, "{code}: {found:?}");
+    }
+}
+
+/// The scheduler runs while evaluating the enclosing call's arguments. The callee's
+/// reference is written before the registration, but its body runs after it.
+#[test]
+fn a_call_holding_a_registration_can_starve_it() {
+    for schedule in ["setTimeout", "queueMicrotask", "Promise.resolve().then"] {
+        for invocation in [
+            format!("const id = finish({schedule}(() => {{ createEffect(() => 1); }}));"),
+            format!("finish`x${{{schedule}(() => {{ createEffect(() => 1); }})}}`;"),
+        ] {
+            let setup = "import { createEffect } from \"solid-js\";";
+            silent(
+                &Run::default(),
+                &format!(
+                    "{setup}\nfunction finish() {{ while (Date.now() > 0) {{}} }}\n{invocation}"
+                ),
+            );
+            let control = format!("{setup}\nfunction finish() {{}}\n{invocation}");
+            assert_eq!(reported(&control).len(), 1, "{control}");
+        }
+    }
+}
+
+#[test]
+fn a_dead_loop_in_the_registration_statement_does_not_starve_it() {
+    let source = "import { createEffect } from \"solid-js\";\nif (true) {\n  if (false) { while (Date.now() > 0) {} }\n  setTimeout(() => { createEffect(() => 1); });\n}";
+    assert_eq!(reported(source).len(), 1, "{source}");
+}
