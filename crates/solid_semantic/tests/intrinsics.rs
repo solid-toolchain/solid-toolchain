@@ -4214,3 +4214,84 @@ fn a_window_reflecting_handler() {
         "export const B = () => <body {...{ \"prop:onload\": () => done(), onload: function () { g(this); } }} />;",
     ]);
 }
+
+/// #342: an `EventTarget` method held and called with no receiver is the global object's
+/// (WebIDL; jsdom 26: `const f = document.addEventListener; f("x", h)` listens on the window,
+/// an unbound `dispatchEvent` dispatches there). Held other than as a direct callee, it
+/// reaches the global object; called, tested or written, it does not.
+#[test]
+fn an_event_target_method_held() {
+    check(
+        &[
+            ("const f = document.addEventListener;\nf(\"x\", h);", Opaque),
+            (
+                "export function f(el) { const { addEventListener } = el; }",
+                Opaque,
+            ),
+            (
+                "export function f(el) { const { removeEventListener: r } = el; r(\"x\", h); }",
+                Opaque,
+            ),
+            ("({ dispatchEvent: d } = el);", Opaque),
+            ("el.addEventListener.call(undefined, \"x\", h);", Opaque),
+            ("el.addEventListener.bind(el);", Opaque),
+            ("(0, el.removeEventListener)(\"x\", h);", Opaque),
+            ("use(el.dispatchEvent);", Opaque),
+            ("export const d = () => el?.dispatchEvent;", Opaque),
+            ("const w = props.when;", Opaque),
+            ("const f = Reflect.get(el, \"addEventListener\");", Opaque),
+            ("const f = el[\"addEvent\" + \"Listener\"];", Opaque),
+            ("const f = el[c ? \"addEventListener\" : \"x\"];", Opaque),
+            ("el.addEventListener`x`;", Opaque),
+            ("const f = el.addEventListener || noop;", Opaque),
+        ],
+        find,
+    );
+    not_opaque(&[
+        "el.addEventListener(\"x\", h);\nel?.removeEventListener(\"x\", h);\nel.dispatchEvent(new Event(\"x\"));",
+        "el[\"addEventListener\"](\"x\", h);",
+        "if (el.addEventListener) el.addEventListener(\"x\", h);",
+        "const ok = typeof el.dispatchEvent === \"function\";",
+        "el.addEventListener && el.addEventListener(\"x\", h);",
+        "el.when(\"x\").subscribe((e) => g(e.currentTarget));",
+        "const { addListener, on } = emitter;",
+        // Given its own object, never written, as the receiver (dereferenced: no `null`).
+        "export function f(el, t, h) { return el.removeEventListener.bind(el, t, h); }",
+        "export function f(target, t, h) { return target?.removeEventListener?.bind(target, t, h); }",
+        "for (const el of els) cleanups.push(el.removeEventListener.bind(el, \"x\", h));",
+        "export function f(el, h) { el.addEventListener.call(el, \"x\", h); }",
+        // A member of the method read: not called by it.
+        "export function f(props) { return props.when._h(props); }",
+        "const n = el.addEventListener.name;",
+    ]);
+    check(
+        &[
+            (
+                "let el = a;\nconst r = el.removeEventListener.bind(el, \"x\", h);\nel = null;",
+                Opaque,
+            ),
+            ("el.addEventListener.call(other, \"x\", h);", Opaque),
+            (
+                "export function f(el) { el.addEventListener.call(null, \"x\", h); }",
+                Opaque,
+            ),
+            (
+                "export function f(el, o) { el.addEventListener.bind(o); }",
+                Opaque,
+            ),
+            (
+                "export function f(el) { return el.addEventListener.bind(); }",
+                Opaque,
+            ),
+            (
+                "export function f(el) { return el.addEventListener[\"bind\"](void 0); }",
+                Opaque,
+            ),
+            (
+                "export function f(el) { return el.addEventListener.apply; }",
+                Opaque,
+            ),
+        ],
+        find,
+    );
+}

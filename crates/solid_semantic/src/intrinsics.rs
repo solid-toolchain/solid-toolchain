@@ -194,7 +194,12 @@
 //!   (`currentTarget`), `valueOf` (the global object), `event`, `content` or an accessor's
 //!   lookup or definer; the global object's own
 //!   `addEventListener`, `removeEventListener` or `dispatchEvent` read unqualified (its
-//!   listener's `currentTarget`), a global `on…` handler written; a member a `<body>` or
+//!   listener's `currentTarget`), a global `on…` handler written; a member `addEventListener`,
+//!   `removeEventListener`, `dispatchEvent` or `when` on any receiver held other than as a
+//!   direct callee, tested, written, read through a member other than `call`, `apply` or
+//!   `bind`, or given its own object (a binding never written) as the receiver
+//!   (`const f = document.addEventListener`, `.call(null, …)`, a destructuring key,
+//!   `Reflect.get(el, "addEventListener")`: called unbound, it is the global object's, #342); a member a `<body>` or
 //!   `<frameset>` reflects onto its window ([`WINDOW_HANDLERS`]: `document.body.onresize`,
 //!   `prop:onmessage`, an object's key `"prop:onload"` for Solid's spread; #342) written with a value that may be a function reading its `this`, a
 //!   parameter or `arguments` (the window calls it with itself as `this` and an event whose
@@ -550,6 +555,11 @@ const WINDOW_HANDLERS: &str = "onafterprint onbeforeprint onbeforeunload onblur 
     onfocus onhashchange onlanguagechange onload onmessage onmessageerror onoffline ononline \
     onpagehide onpagereveal onpageshow onpageswap onpopstate onrejectionhandled onresize \
     onscroll onstorage onunhandledrejection onunload";
+/// `EventTarget`'s methods: one called with no receiver (held, then called unbound) acts on
+/// the global object (WebIDL takes an `undefined` receiver for the global object's interfaces,
+/// #342): its listener's `this`, its event's `target` and `currentTarget` are the window.
+/// `when` is the Observable API's (Chrome 135).
+const TARGET_METHODS: &str = "addEventListener dispatchEvent removeEventListener when";
 const GLOBAL_DENIED: &str =
     "__defineGetter__ __defineSetter__ __lookupGetter__ __lookupSetter__ valueOf when";
 /// The routes of [`GLOBAL_ROUTES`] and [`MEMBER_ROUTES`] that run code from a string (the others
@@ -884,6 +894,9 @@ impl Intrinsics {
             handlers: Vec::new(),
             sees_call: FxHashSet::default(),
             handler_checked: FxHashSet::default(),
+            member_objects: FxHashMap::default(),
+            self_bound: FxHashMap::default(),
+            bound_receivers: Vec::new(),
         };
         for symbol in scoping.symbol_ids() {
             for reference in scoping.get_resolved_references(symbol) {
@@ -970,6 +983,12 @@ impl Intrinsics {
                 Err(symbol) => scan.function_spans.get(&symbol).copied(),
             };
             if function.is_some_and(|span| scan.uses_this.contains(&span)) {
+                scan.reach();
+            }
+        }
+        // An `EventTarget` method bound to its own object's binding, never written (#342).
+        for symbol in std::mem::take(&mut scan.bound_receivers) {
+            if scan.written.contains(&symbol) || !scoping.symbol_redeclarations(symbol).is_empty() {
                 scan.reach();
             }
         }
@@ -1517,6 +1536,16 @@ struct Scan<'s, 'a> {
     /// The [`WINDOW_HANDLERS`] members (by span) a direct `=` or a logical or compound
     /// assignment writes, whose value [`Scan::handler_value`] checks.
     handler_checked: FxHashSet<Span>,
+    /// The members (by span) that are a further static member's object, and whether that
+    /// member is `call`, `apply` or `bind` (`x.addEventListener.name` reads the method,
+    /// `x.addEventListener.call(…)` calls it with a receiver it is given).
+    member_objects: FxHashMap<Span, bool>,
+    /// The `EventTarget` methods (by span) given their own object as the receiver
+    /// (`el.removeEventListener.bind(el, …)`): the binding, which must never be written.
+    self_bound: FxHashMap<Span, SymbolId>,
+    /// [`Scan::self_bound`]'s bindings an `EventTarget` method was held for: written, the
+    /// receiver may be another value (`null`: the global object).
+    bound_receivers: Vec<SymbolId>,
     /// R6: each `for … of` loop's variable over an array of strings the module spells, with
     /// those strings and the array's binding (`None`: a literal in place).
     loop_keys: FxHashMap<SymbolId, (Vec<String>, Option<SymbolId>)>,
@@ -2692,6 +2721,24 @@ impl<'a> Scan<'_, 'a> {
         {
             self.opaque();
         }
+        // An `EventTarget` method held (`const f = document.addEventListener`, `.call`, an
+        // argument, `Reflect.get(el, "addEventListener")`): called unbound, it is the global
+        // object's (#342). Not one only tested (`if (el.addEventListener)`, R3), written, read
+        // through a member other than `call`, `apply` or `bind` (`x.when._h(…)`), or given its
+        // own object, a binding never written, as the receiver (`el.removeEventListener.bind(el,
+        // …)`: `el` was dereferenced, so it is no `null`).
+        if !called
+            && listed(TARGET_METHODS, name)
+            && self.quiet_of(span).is_none()
+            && !self.members_written.contains(&span)
+            && !self.targets.contains(&span)
+            && self.member_objects.get(&span) != Some(&false)
+        {
+            match self.self_bound.get(&span) {
+                Some(&symbol) => self.bound_receivers.push(symbol),
+                None => self.reach(),
+            }
+        }
         self.mention(name);
     }
 
@@ -3354,6 +3401,10 @@ impl<'a> Scan<'_, 'a> {
         if listed(EVALUATORS, name) || listed(SPELLED_CALLS, name) {
             self.opaque();
         }
+        // An `EventTarget` method held (`const { addEventListener } = el`, #342).
+        if listed(TARGET_METHODS, name) {
+            self.reach();
+        }
         self.mention(name);
     }
 }
@@ -3455,6 +3506,12 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
 
     fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
         let object = member.object.get_inner_expression();
+        if object.is_member_expression() {
+            self.member_objects.insert(
+                object.span(),
+                listed("apply bind call", &member.property.name),
+            );
+        }
         if self.is_prototype(object)
             || self.is_global(object, "Object")
             || self.is_global(object, "Reflect")
@@ -3686,6 +3743,29 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         let callee = call.callee.get_inner_expression();
         self.callees.insert(callee.span());
+        // `el.removeEventListener.bind(el, …)`, `.call(el, …)`: the method given its own
+        // object as the receiver (#342).
+        if let Some(member) = callee.as_member_expression()
+            && member.static_property_name().is_some_and(|name| {
+                name.as_str()
+                    .is_some_and(|name| listed("apply bind call", name))
+            })
+            && let Some(method) = member
+                .object()
+                .get_inner_expression()
+                .as_member_expression()
+            && let Expression::Identifier(object) = method.object().get_inner_expression()
+            && let Some(Expression::Identifier(receiver)) = call
+                .arguments
+                .first()
+                .and_then(Argument::as_expression)
+                .map(Expression::get_inner_expression)
+            && let Some(symbol) = self.symbol(object)
+            && self.symbol(receiver) == Some(symbol)
+        {
+            self.self_bound
+                .insert(member.object().get_inner_expression().span(), symbol);
+        }
         // R3: the global `String`, `Number` or `Boolean` converts its argument (its others are
         // dropped); a real array's filtering method tests its callback's result (R3b).
         if let Expression::Identifier(identifier) = callee
