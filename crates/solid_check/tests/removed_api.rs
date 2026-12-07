@@ -963,9 +963,8 @@ fn the_output_mode_decides() {
 }
 
 /// gate-pr32 3: the SSR backend drops a `children` attribute's JSX beside content (and renders
-/// `<div>ok</div>`), so it refuses nothing there. The DOM backend refuses that JSX too, but
-/// fails on it all the same once the form is gone (`solid/internal`): outside the verdicts'
-/// contract, silent (`solid_compile`'s `tests/removed_api.rs`).
+/// `<div>ok</div>`), so it refuses nothing there. The DOM backend drops it too since #353 (it
+/// failed on it with `solid/internal` before), and is silent as well.
 #[test]
 fn the_selected_backend_decides() {
     let ssr = with_render(RenderConfig {

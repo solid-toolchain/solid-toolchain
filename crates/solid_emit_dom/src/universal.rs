@@ -406,10 +406,15 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
                 self.native_spread(element, spread, &id, &mut refs, &mut writes, &mut slots)?;
             }
             None => {
-                for slot in &element.attrs {
+                let promoted = solid_plan::effective::dom::promoted_children(element);
+                for (index, slot) in element.attrs.iter().enumerate() {
                     // A `children` attribute is never a prop: the last one is the element's
-                    // child when it has no JSX children (planned there).
+                    // child when it has no JSX children (planned there); another one renders
+                    // nothing, with the roots in it (#353).
                     if matches!(slot, AttrSlot::Children(_)) {
+                        if Some(index) != promoted {
+                            crate::attrs::slot_source(slot, &mut |node| self.drop_source(node));
+                        }
                         continue;
                     }
                     match self.attribute(slot, &id)? {

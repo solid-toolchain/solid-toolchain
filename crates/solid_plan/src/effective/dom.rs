@@ -72,8 +72,20 @@ impl PlanValue<'_> {
     }
 }
 
-/// The source subtree an attribute slot's value is, if it has one (a `children` attribute is
-/// content, which the DOM renders from the element's children).
+/// The last `children` attribute, which the client renders when the plan promoted it.
+pub fn promoted_children(element: &crate::Element) -> Option<usize> {
+    if element.children_source != crate::ChildrenSource::ChildrenAttribute {
+        return None;
+    }
+    element
+        .attrs
+        .iter()
+        .rposition(|slot| matches!(slot, AttrSlot::Children(_)))
+}
+
+/// The source subtree an attribute slot's value is, if it has one. A `children` attribute's is
+/// its expression: the DOM renders the [promoted](promoted_children) one from the element's
+/// children (planned there), and none other (#353).
 pub fn slot_source(slot: &AttrSlot, found: &mut impl FnMut(oxc_syntax::node::NodeId)) {
     let value = match slot {
         AttrSlot::Inline { expression, .. } => {
@@ -85,7 +97,10 @@ pub fn slot_source(slot: &AttrSlot, found: &mut impl FnMut(oxc_syntax::node::Nod
         AttrSlot::Write { value, .. } => value,
         AttrSlot::Event { handler, .. } => &handler.value,
         AttrSlot::Ref(reference) => &reference.value,
-        AttrSlot::Children(_) => return,
+        AttrSlot::Children(children) => match &children.child {
+            Some(child) => &child.value,
+            None => return,
+        },
     };
     if let PlanExpr::Source(value) = value {
         found(value.0);

@@ -127,9 +127,13 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
         }
         let (plans, content) = emitter.plan_attributes(element, skip_xmlns)?;
         // An attribute's value the planning or the template drops is dropped with the roots in
-        // it; those written keep theirs.
-        for slot in &element.attrs {
-            slot_source(slot, &mut |node| self.drop_source(node));
+        // it; those written keep theirs. The promoted `children` attribute is the element's
+        // child, laid out there; another one renders nothing (#353).
+        let promoted = solid_plan::effective::dom::promoted_children(element);
+        for (index, slot) in element.attrs.iter().enumerate() {
+            if Some(index) != promoted {
+                slot_source(slot, &mut |node| self.drop_source(node));
+            }
         }
         let slots_before = self.effect_slots.len();
         let mut writes = Vec::new();
