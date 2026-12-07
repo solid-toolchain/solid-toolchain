@@ -138,7 +138,7 @@ use crate::calls::{
     Calls, Escape, FnId, FunctionKind, PrimitiveCall, Rendered, Role, Site, SiteKind,
     SolidPrimitive,
 };
-use crate::effects::{Ask, Completion, Oracle, Runs, before};
+use crate::effects::{Ask, Completion, Oracle, Runs, Stops, before};
 use crate::modes::Run;
 
 /// Whether a node runs ([module documentation](self)).
@@ -511,6 +511,8 @@ pub fn computes_at_creation(call: &PrimitiveCall) -> bool {
 /// The functions a build is proven to invoke ([module documentation](self)).
 pub struct Executes {
     chains: Chains,
+    /// Each template's parts not proven ([`Executes::template`]), by its index.
+    templates: std::cell::RefCell<FxHashMap<usize, Stops>>,
 }
 
 impl Executes {
@@ -620,7 +622,10 @@ impl Executes {
         };
         let accept = |site: &Site| default(site) || also(site);
         chains.spread(calls, completion, oracle, ask, &accept);
-        Executes { chains }
+        Executes {
+            chains,
+            templates: Default::default(),
+        }
     }
 
     /// [`Executes::find`] with the opted-in `entries`, and `vouched`: callbacks the reader
@@ -638,7 +643,7 @@ impl Executes {
         entries: Entries,
         vouched: &[(FnId, Span)],
     ) -> Self {
-        let Executes { mut chains } =
+        let Executes { mut chains, .. } =
             Self::find_with(calls, completion, oracle, ask, component, entries, &|_| {
                 false
             });
@@ -671,7 +676,10 @@ impl Executes {
             );
         }
         chains.pending.clear();
-        Executes { chains }
+        Executes {
+            chains,
+            templates: Default::default(),
+        }
     }
 
     /// The entry the chain that invoked `function` starts from ([`Chains::entry`]).
@@ -694,6 +702,42 @@ impl Executes {
             Some(anchor) => self.at(calls, completion, oracle, function, anchor, true),
             None => self.at(calls, completion, oracle, function, span, false),
         }
+    }
+
+    /// Fact M6's piece P1 ([`Oracle::template`]): `None` when every part of the template
+    /// holding the native element `element` (its `JSXElement`'s node), but the one whose value
+    /// is at `except`, is proven to complete in the client build, judged on the chain that
+    /// reached the template's function (ruling E's chains with the context unknown: not
+    /// proven); the first part not proven otherwise, or an empty span where nothing is known.
+    /// Whether the element is created is [`Executes::of`]'s question at its tag. Each
+    /// template is judged once.
+    pub fn template(
+        &self,
+        completion: &Completion,
+        oracle: &Oracle<'_>,
+        ask: Ask,
+        element: NodeId,
+        except: Option<Span>,
+    ) -> Option<Runs> {
+        let Some((index, function)) = completion.template(element) else {
+            return Stops::Unknown.but(except);
+        };
+        if let Some(stops) = self.templates.borrow().get(&index) {
+            return stops.but(except);
+        }
+        let contextual = Oracle {
+            contextual: true,
+            ..*oracle
+        };
+        let oracle = match function.and_then(|function| self.chains.entry(function)) {
+            Some(Entry::ExportedFunction) => &contextual,
+            _ => oracle,
+        };
+        let chain = |function: FnId| self.chains.via[function.index()];
+        let stops = oracle.template(completion, index, Some(&chain), ask);
+        let answer = stops.but(except);
+        self.templates.borrow_mut().insert(index, stops);
+        answer
     }
 
     /// Whether `function` is created at least once (the expression that creates it is

@@ -30,6 +30,14 @@
 //!   is silent; so is what it does not prove runs (a callback, a component's children, a
 //!   component whose tag passes a prop it does not prove completes, an element after a
 //!   sibling's dynamic attribute).
+//! - **Every other part of its template completes** (#277, fact M6's piece P1:
+//!   `CheckCx::template`): Solid 2.0.4's client compilers bind a template's eager parts and
+//!   run its inserts first, then one effect computing every other attribute of every element of
+//!   the template, so a throw in any of them stops the class: computed never, or once and never
+//!   again. Every part but the class value itself must be proven to complete with a value the
+//!   renderer takes without running code, under a host that attests the DOM output (a
+//!   universal or dynamic renderer, or one the host does not name, is silent). A `ref`, a
+//!   spread, a component, a props member, a value that may be a function or an object is not.
 //! - **It re-runs** (the evaluation fact, FACTS2 E: `CheckCx::reruns`): `Reruns::Yes`, a proven
 //!   accessor's, memo's or store's read that runs whenever the expression does, of a source
 //!   the module shows can change (a signal or store whose setter is used; a memo that reads
@@ -205,14 +213,21 @@ impl Check for PreferStructuredClass {
             write.path,
             WritePath::Dom { effect: true, .. } | WritePath::Unknown { effect: Some(true) }
         );
-        if ours && effect && write.target == "class" {
-            // The claim is about runtime: the value is computed when the element's effect is
-            // created, with the element, and again on every change. `executes` (research F1)
-            // never proves a node in a native element's attribute (the renderer defers it), so
-            // the filter asks about the element's tag: reported only where the client build is
-            // proven to create the element.
-            cx.report_ran_at(opening.name.span(), expression.span(), MESSAGE, Vec::new());
+        if !(ours && effect && write.target == "class") {
+            return;
         }
+        // The effect computes the value only if every other part of the element's template
+        // completes: the compiler runs the template's eager parts and inserts, then one effect
+        // with every attribute of the template (#277). Fact M6 (P1) proves each one does.
+        if cx.template(node, Some(expression.span())).is_some() {
+            return;
+        }
+        // The claim is about runtime: the value is computed when the element's effect is
+        // created, with the element, and again on every change. `executes` (research F1) never
+        // proves a node in a native element's attribute (the renderer defers it), so the filter
+        // asks about the element's tag: reported only where the client build is proven to
+        // create the element.
+        cx.report_ran_at(opening.name.span(), expression.span(), MESSAGE, Vec::new());
     }
 }
 

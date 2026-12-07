@@ -44,7 +44,8 @@ answer is a fact. The rule reports only what the facts prove; an `Unknown` is si
 | In an effect | render facts: the write's path is `WritePath::Dom { effect: true }`, or `WritePath::Unknown { effect: Some(true) }` when only the effect wrapper is known. The host says whether `effectWrapper` is on (`RenderConfig::effect_wrapper`: a compile's own option; a project's `render.effectWrapper`; a Vite config read whole, `true` when its `solid` object leaves it out, the compiler's default, which Solid's plugin keeps). Left out with no Vite config read, it is unknown, not the compiler's default (W4, #202: a build the host cannot read may pass `effectWrapper: false`). Off or unknown: silent. |
 | The marker, if any, is the build's | host (W4): a project host that does not attest the build's `staticMarker` (`solid-check.json`'s, or a Vite config read whole) checks no module with a comment in or right before its JSX (`/*@once*/` may be the marker: the value is then written once). |
 | The output runs on a client | host: `RenderConfig::generate` is not `ssr` (a compile for the server runs nothing again). |
-| The element is created | executes (research F1, #264): the rule declares `Needs::executes(Build::Client)` and reports through `CheckCx::report_ran_at` at the element's tag: `CheckCx::executes(tag, Client) == Exec::Proven`. The value itself sits in a native element's attribute, which the renderer applies in an effect created with the element (`Completion::deferred`: `executes` proves nothing there), so the filter asks about the tag. A throw in another of the element's inserts or attributes, which the compiler runs first or in the same effect, still stops the value: not judged (#277). |
+| The element is created | executes (research F1, #264): the rule declares `Needs::executes(Build::Client)` and reports through `CheckCx::report_ran_at` at the element's tag: `CheckCx::executes(tag, Client) == Exec::Proven`. The value itself sits in a native element's attribute, which the renderer applies in an effect created with the element (`Completion::deferred`: `executes` proves nothing there), so the filter asks about the tag. |
+| Every other part of its template completes | fact M6, piece P1 (#277): `CheckCx::template(element, Some(value))` is `None`, under a host that attests the DOM output (`RenderConfig::generate` the DOM's or the web's; unknown, universal or dynamic: silent). Solid 2.0.4's client compilers (`@solidjs/babel-plugin` 2.0.3 and this one, hydratable or not) bind a template's eager parts (event handlers, static-marked attributes, `ref`, spreads) and run its inserts first, then create one effect computing every other attribute of every element of the template: a throw in any of them, or in an apply converting a value, stops the class (computed never, or once and never again). Every other part must be proven, in any order: its own steps complete (the completion list, a plain signal's read, a derived accessor whose steps do, a comparison or string building over primitives), and its value is one the renderer takes without running code (an attribute's a primitive; an insert's a primitive or a native element: never a function, an array or another object, which the insert calls, walks or reads `nodeType` of); an event handler a function literal, `null`, a string or number, or a function of the module. Not proven: a `ref`, a spread on any element of the template, a component (fact M6's later pieces), a fragment, a custom element, a namespaced attribute; a template the HTML parser may rebuild, or under `<template>`, `script`, `style`, `noscript`, `textarea` or `title`. |
 | It re-runs | evaluation (FACTS2 E): `CheckCx::reruns(expression) == Reruns::Yes(evidence)`: a proven accessor's, memo's or store's read that runs whenever the expression does, of a source the module shows can change (`Calls::changes`: a signal or store whose setter is used, a memo whose function reads one whenever it runs). |
 | Each piece's printed texts | constants (FACTS2 P): `Values::leaves(piece)`. Every leaf's value is known (`Known`/`OneOf`), except a leaf whose `Admits` both forms print as nothing: a join's nullish leaf, a filtered join's falsy leaf. |
 | An outcome prints the same tokens as an array's item | printed text (FACTS2 P): `print::class_item(value)`: the string's token sequence, the same as `[value]` prints in `Mode::Dom` and `Mode::Ssr`, every token clean, not quirky (`undefined`, or a name a plain object inherits: `print::INHERITED`), not an array index, not repeated. |
@@ -133,6 +134,20 @@ never moves; with it on it does), and the reported shapes hold in other placemen
 a component, an effect shared with other attributes, under `Show`, in a `For` row) and in dev
 output.
 
+A third counts the class's computations (#277, fact M6): 53 probes of an element whose
+template's other parts throw, beside twins that do not and positive controls, compiled by this
+compiler and by `@solidjs/babel-plugin` 2.0.3, rendered in the client and the hydratable builds,
+production and development, then three writes. The 15 reported probes compute their class four
+times in every build; the 22 dead ones (an attribute before or after the class that throws or
+converts an object whose `toString` throws, a throwing insert or later sibling, a child the
+insert calls or walks or whose `nodeType` throws, a throwing component, a nested element's
+attribute, a later element's class, an eager handler or `ref` that throws, a static-marked
+attribute, `<template>`, markup the parser rebuilds, a primitive whose own steps throw) at most
+once, and are silent; 15 are silent though they re-run (recall losses: a `ref`, a spread, a
+custom element ancestor, a component, a props member, a template under `<textarea>`). One is
+reported though it computes once: `[<div class={…} />, <Boom />]`, a throw outside the
+template, which no fact judges yet.
+
 That the reported values re-run is the evaluation fact's own agreement
 (`solid_equiv/tests/evaluation.rs`: nine probes of sources nothing changes must be `Unknown`
 and evaluate once); the print table's is `solid_equiv/tests/printed.rs`.
@@ -191,7 +206,19 @@ above.
   props before the component runs), after a step it does not prove completes (a sibling's
   dynamic attribute or child, a loop, a call, a member read, an operator), or in a module
   whose top level it does not prove completes.
+- Another part of the element's template not proven to complete (#277, fact M6:
+  `CheckCx::template`): a call other than a plain signal's read or a derived accessor's whose
+  steps complete (`title={fmt(x)}`, `title={String(read())}`), a member read (`props.t`), a
+  value that may be an object or a function (`title={props.t}`, `{props.children}`, a signal
+  something writes an object to), a `ref`, a spread, a component, a fragment, a namespaced
+  attribute, a custom element, `<template>` or a raw text element in or above the template, a
+  module that may install Solid's read hook (its reads are not vouched for), an output the
+  host does not attest the DOM's.
 - A value whose classes never change, or with no list.
+
+Not judged: code outside the element's template that throws after it is created (a later item
+of an array, a statement after it, the rest of the parent's render) disposes the effect after
+its first computation.
 
 Not seen by any fact: code that writes the element's classes from outside the render (an event
 handler of the element's own calling `classList.add`, a library, an effect). The string wipes
