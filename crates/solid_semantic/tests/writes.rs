@@ -103,6 +103,7 @@ fn questions<T>(
         reach: &reach,
         ready: &ready,
         foreign: &|_| false,
+        sealed: &|| false,
         suspends: false,
         allow: None,
         contextual: false,

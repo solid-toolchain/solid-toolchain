@@ -35,7 +35,19 @@
 //!      `Proven` is vacuous, never observed false, like an export no importer imports. A module
 //!      importing Solid through a barrel of its own is foreign the same way (the exemption of
 //!      Solid's own packages is caution, not this premise's boundary). Premise gap: an import
-//!      cycle reaching an import before its module initialized it. The importer's
+//!      cycle reaching an import before its module initialized it. Ruling L+: where the
+//!      caller proves that nothing can read the module's bindings once its body fails
+//!      (`Oracle::sealed`: Vite attested, whose loaders rethrow a failed evaluation, not
+//!      webpack 5's default; Solid's own renderer; no import cycle, the module importing
+//!      only Solid's packages) and the dead-code fact proves no certain throw at its load in
+//!      the asked build (D2, `Modes::load`: W7, the two agree), every top-level step counts
+//!      as completed for the exported entries (components, and ruling E's functions): a
+//!      global's read (`Promise`, `Intl`, `document`), a conversion, a call the list does not
+//!      prove, a top-level `await` (fulfilled). Where one throws (or never settles), nothing
+//!      can import the module: vacuous, as above (a module reading `document` at its top
+//!      level never loads on the server). Not the module's own entry, whose code after such
+//!      a step is judged as ever, and no claim of order (F1-S's flush, Mount's reads). The
+//!      importer's
 //!      `createComponent` relies on built-ins this module may replace: only where F4 vouches
 //!      for them (`Completion::renders`);
 //!    - only where the reader opts in ([`Entries::exported_functions`]), ruling E: an exported
@@ -1803,10 +1815,13 @@ impl Executes {
         chains.enter(FnId::MODULE, None, completion, oracle, ask);
         // The exported components, once the module's own code completes: as far as this module
         // shows, what other modules' code does at its top level aside (ruling L).
+        // Ruling L+ last: the caller's proof that nothing reads the module's bindings once its
+        // body fails, where D2 proves no certain throw at load (`Oracle::sealed`).
         let loaded = chains.first(FnId::MODULE).is_none()
             || oracle
                 .first_abrupt_loaded(completion, FnId::MODULE, Some(&|_| None), ask)
-                .is_none();
+                .is_none()
+            || (oracle.sealed)();
         // Ruling Mount's roots: the exported components entered.
         let mut roots = Vec::new();
         // An importer renders it through `createComponent` (F4: `Completion::renders`).

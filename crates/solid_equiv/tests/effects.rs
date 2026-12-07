@@ -834,6 +834,7 @@ fn oracle(probe: &Probe) -> Option<Kind> {
         reach: &reach,
         ready: &ready,
         foreign: &|_| false,
+        sealed: &|| false,
         suspends: probe.suspends,
         allow,
         contextual: false,

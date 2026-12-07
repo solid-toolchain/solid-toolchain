@@ -71,6 +71,7 @@ fn first_in(
         reach: &reach,
         ready: &ready,
         foreign: &|_| false,
+        sealed: &|| false,
         suspends: asked.suspends,
         allow,
         contextual: false,
