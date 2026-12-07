@@ -318,6 +318,9 @@ struct ElementFacts {
     rendered: Option<bool>,
     /// `rendered` before the premise on user code at mount ([`RenderFacts::built_as_written`]).
     built: Option<bool>,
+    /// `built` within the element's own template, wherever that template is placed
+    /// ([`RenderFacts::built_where_placed`]).
+    placed: Option<bool>,
     /// The namespace the parser creates it in ([`RenderFacts::namespace`]).
     namespace: Option<Namespace>,
 }
@@ -337,6 +340,15 @@ enum Select {
 struct Context {
     emitted: Option<bool>,
     rendered: Option<bool>,
+    /// `rendered` within the template being walked, wherever it is placed: a nested root's,
+    /// or a component's child or prop ([`RenderFacts::built_where_placed`]).
+    placed: Option<bool>,
+    /// What this position inserts may render as built ([`inserts_placed`]): its template is
+    /// placed so, and no ancestor in it is a `<template>`, a `<noscript>`, a `<select>`, a
+    /// document shell's tag, a custom element (which may not slot it), or one with a spread,
+    /// a `ref` or an attribute that writes or replaces its content (user code or a write that
+    /// may replace what is inserted).
+    insertable: bool,
     template_root: bool,
     adopted: bool,
     /// Inside a `<template>`: its children are inert, and a client's walk to them is not
@@ -388,6 +400,9 @@ struct Scan<'p> {
     pending: Option<(&'p Plans, &'p [RootKey])>,
     nested: Vec<(Span, RootKey)>,
     in_attribute: Vec<RootKey>,
+    /// The walked root's components and inserts where what they insert may not render as
+    /// built (`inserts_placed`).
+    unplaced: Vec<Span>,
 }
 
 /// The spans a root's elements drop, sorted by start, with the largest end so far: whether a
@@ -551,6 +566,26 @@ impl RenderFacts {
             .and_then(|element| element.built)
     }
 
+    /// [`RenderFacts::built_as_written`] within the element's own template, wherever the
+    /// template is placed: a nested root's (a conditional's branch, a lowered `<Show>`'s body)
+    /// or a component's JSX child or prop, which the component (imported or not) may render
+    /// anywhere, or not at all, is read from its own root down, as a top-level root is. The
+    /// client clones such a template as written and the component inserts the clone through
+    /// the DOM, which never reparses it; whether it is ever placed is not answered (as for any
+    /// root). Everything else decides it as there (the parser's drops within the template, an
+    /// ancestor's content writer, the family's foreign content or client property writes, a
+    /// document shell); only on a fresh client. Not where the template is inserted in this
+    /// module below an element that may not render it as built (`inserts_placed`: a
+    /// `<template>`, a `<noscript>`, a `<select>`, SVG or MathML content, a custom element, an
+    /// ancestor's spread, `ref` or content writer): `None` there, through every nested
+    /// template. `Some(true)` wherever `built_as_written` is.
+    pub fn built_where_placed(&self, plans: &Plans, node: NodeId, mode: Mode) -> Option<bool> {
+        self.mode(plans, mode)
+            .elements
+            .get(&node)
+            .and_then(|element| element.placed)
+    }
+
     /// The namespace the HTML parser creates the planned native element at `node` in, in
     /// `mode` (`solid_html::namespace`): on a fresh client (`Mode::Dom`, a universal renderer's)
     /// its template's, from the root's wrapper (`solid_html::xml_wrapper`, its static `xmlns`)
@@ -635,6 +670,10 @@ impl RenderFacts {
         // A root nested in one of them is not emitted.
         let mut dropped: FxHashMap<RootKey, Dropped> = FxHashMap::default();
         let mut emitted_roots: FxHashMap<RootKey, Option<bool>> = FxHashMap::default();
+        // Per root: the spans of the components and inserts its walk found where what they
+        // insert may not render as built (`inserts_placed`). A root nested in one of them is
+        // not placed.
+        let mut unplaced: FxHashMap<RootKey, Dropped> = FxHashMap::default();
         // Per root: its outermost ancestor root, whose tree it may be mounted in; per such
         // family, what its elements may do to the tree.
         let mut families: FxHashMap<RootKey, usize> = FxHashMap::default();
@@ -685,9 +724,18 @@ impl RenderFacts {
             };
             families.insert(key, family);
             let mut spans = Vec::new();
+            // A nested root inserted where its parent's walk found the position unplaced is
+            // not placed either.
+            let clean = root.parent.is_none_or(|parent| {
+                !unplaced
+                    .get(&parent)
+                    .is_some_and(|unplaced: &Dropped| unplaced.contains(root.span))
+            });
             let context = Context {
                 emitted,
                 rendered,
+                placed: own_template(emitted, clean),
+                insertable: clean,
                 template_root: true,
                 adopted: false,
                 inert: false,
@@ -707,6 +755,7 @@ impl RenderFacts {
             }
             self.walk(&root.node, mode, context, &mut facts, &mut spans, scan);
             dropped.insert(key, Dropped::new(spans));
+            unplaced.insert(key, Dropped::new(std::mem::take(&mut scan.unplaced)));
             scan.pending = None;
             scan.nested.clear();
             in_attribute.extend(scan.in_attribute.drain(..));
@@ -736,6 +785,7 @@ impl RenderFacts {
                 let scan = &scans[element.family];
                 if scan.broken || scan.tree {
                     element.built = element.built.filter(|built| !built);
+                    element.placed = element.placed.filter(|placed| !placed);
                 }
                 if scan.mounted || scan.broken || scan.tree {
                     element.rendered = element.rendered.filter(|rendered| !rendered);
@@ -848,22 +898,28 @@ impl RenderFacts {
                             .attributes
                             .iter()
                             .any(|attribute| fact::content_name(&attribute.name)));
-                let (emitted, rendered) = if incompatible {
-                    (None, None)
+                let (emitted, rendered, placed) = if incompatible {
+                    (None, None, None)
                 } else if unclaimed {
                     (
                         context.emitted,
                         context.rendered.filter(|rendered| !rendered),
+                        context.placed.filter(|placed| !placed),
                     )
                 } else {
-                    (context.emitted, context.rendered)
+                    (context.emitted, context.rendered, context.placed)
                 };
                 // What a hydrating client adopts is the server's: whether the client output
                 // holds its code (a static server-only root holds none) is not claimed.
-                let public = if placement.adopted && mode == Mode::DomHydratable {
-                    (None, None)
+                let (public, public_placed) = if placement.adopted && mode == Mode::DomHydratable {
+                    ((None, None), None)
                 } else {
-                    (emitted, rendered)
+                    ((emitted, rendered), placed)
+                };
+                let public_placed = if markup {
+                    public_placed.filter(|placed| !placed)
+                } else {
+                    public_placed
                 };
                 // The server's markup is parsed where it is written: a root's markup into
                 // whatever element a caller inserts it in (a block closes a `p` around it, an
@@ -956,6 +1012,24 @@ impl RenderFacts {
                 } else {
                     context.select
                 };
+                // What this element's children insert renders as built (`Context::insertable`).
+                let insertable = context.insertable
+                    && !unclaimed
+                    && !matches!(
+                        tag,
+                        "select" | "template" | "noscript" | "html" | "head" | "body"
+                    )
+                    && !element.flags.custom_element
+                    && !element.attrs.iter().any(|slot| match slot {
+                        crate::AttrSlot::Ref(_) => true,
+                        crate::AttrSlot::Write { name, .. }
+                        | crate::AttrSlot::Inline { name, .. } => name.eq_ignore_ascii_case("is"),
+                        _ => false,
+                    })
+                    && !effective
+                        .attributes
+                        .iter()
+                        .any(|attribute| fact::content_name(&attribute.name));
                 let mut emits = effective.content.children.iter().peekable();
                 for (index, child) in element.children.iter().enumerate() {
                     solid_kernel::work::tick();
@@ -983,6 +1057,11 @@ impl RenderFacts {
                         _ if rendered == Some(true) && retained && !boundary && kept => Some(true),
                         _ => None,
                     };
+                    let child_placed = match child_emitted {
+                        Some(false) => Some(false),
+                        _ if placed == Some(true) && retained && !boundary && kept => Some(true),
+                        _ => None,
+                    };
                     let child_foreign = foreign && !fact::integration_point(tag);
                     let child_namespace = match child {
                         PlanNode::Element(child) => child_namespace(namespace, tag, &child.tag),
@@ -1002,6 +1081,8 @@ impl RenderFacts {
                     let context = Context {
                         emitted: child_emitted,
                         rendered: child_rendered,
+                        placed: child_placed,
+                        insertable: insertable && !child_foreign,
                         template_root: false,
                         adopted: placement.adopted,
                         inert: context.inert || tag == "template",
@@ -1032,6 +1113,7 @@ impl RenderFacts {
                         emitted: public_emitted,
                         rendered: public_rendered,
                         built: public_rendered,
+                        placed: public_placed,
                         namespace,
                     },
                 );
@@ -1040,9 +1122,16 @@ impl RenderFacts {
                 if context.emitted != Some(false) {
                     scan_component(component, mode, scan);
                 }
+                let clean = inserts_placed(&context);
+                if !clean {
+                    scan.unplaced.push(component.span);
+                }
                 // A component decides what it does with its children.
                 let context = Context {
                     rendered: context.emitted.filter(|emitted| !emitted),
+                    // Each JSX child or prop of a component is a template of its own, placed
+                    // where the component is.
+                    placed: own_template(context.emitted, clean),
                     template_root: true,
                     adopted: false,
                     select: Select::None,
@@ -1071,7 +1160,12 @@ impl RenderFacts {
                     }
                 }
             }
-            PlanNode::Text { .. } | PlanNode::Insert(_) | PlanNode::Foreign(_) => {}
+            PlanNode::Insert(insert) => {
+                if !inserts_placed(&context) {
+                    scan.unplaced.push(insert.span);
+                }
+            }
+            PlanNode::Text { .. } | PlanNode::Foreign(_) => {}
         }
     }
 
@@ -1300,6 +1394,26 @@ fn component_props(plans: &Plans) -> FxHashMap<NodeId, ComponentProps> {
         }
     }
     found
+}
+
+/// [`Context::placed`] at the start of a template of its own, inserted where `clean` says the
+/// insertion point leaves what it inserts rendered as built: built as written there unless the
+/// mode does not emit it; unknown where the insertion point may not render it.
+fn own_template(emitted: Option<bool>, clean: bool) -> Option<bool> {
+    if emitted == Some(false) {
+        Some(false)
+    } else {
+        clean.then_some(true)
+    }
+}
+
+/// Whether what `context`'s position inserts (a component's output, an insert's nodes, a
+/// nested root) renders as its own template builds it: [`Context::insertable`], not in a
+/// `<template>`'s inert content, not in SVG or MathML content (an HTML element inserted there
+/// gets no box), and not in a `<select>` (whose classic rendering shows only its options, and
+/// whose server markup the parser drops other tags from).
+fn inserts_placed(context: &Context) -> bool {
+    context.insertable && !context.inert && !context.foreign && context.select == Select::None
 }
 
 /// Records raw server HTML a component the mode may emit may write: `Dynamic` writes its props

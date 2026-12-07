@@ -529,3 +529,167 @@ fn a_server_function_that_writes_changes_nothing_outside_its_body() {
         );
     }
 }
+
+/// Recall round: an element written in this module inside a component's JSX children or props
+/// (imported or not, the component unread) is reported: its attribute is the one written
+/// wherever the component renders it (`Render::built_where_placed`: the template read from its
+/// own root down, which the client clones as written and the component inserts through the
+/// DOM). What the rule asks elsewhere still holds there: the parser's drops within that
+/// template, the element's own writers, a value proven, a build that may render it, nothing
+/// hydrating.
+#[test]
+fn inside_components_children_and_props() {
+    let module = |jsx: &str| {
+        format!(
+            "{PRELUDE}import {{ Card }} from \"./card\";\nimport {{ Show }} from \"solid-js\";\nfunction Local(p) {{ return <b>{{p.children}}</b>; }}\nexport const App = (props) => {jsx};\n"
+        )
+    };
+    for (jsx, span) in [
+        ("<Card><div draggable /></Card>", "draggable"),
+        ("<Card header={<div draggable />} />", "draggable"),
+        (
+            "<Card><ul><li draggable={YES}>a</li></ul></Card>",
+            "draggable={YES}",
+        ),
+        (
+            "<Card><img draggable={false} /></Card>",
+            "draggable={false}",
+        ),
+        ("<Local><div draggable /></Local>", "draggable"),
+        (
+            "<div><Card><span draggable>x</span></Card></div>",
+            "draggable",
+        ),
+        ("<Card><Card><p draggable>x</p></Card></Card>", "draggable"),
+        // Review: inserted where an element renders (the parser's rearranging aside: the
+        // client inserts through the DOM, the server's foster parenting keeps the element).
+        ("<p><Card><div draggable /></Card></p>", "draggable"),
+        ("<table><Card><div draggable /></Card></table>", "draggable"),
+        (
+            "<ul><For each={props.l}>{(i) => <li draggable>{i}</li>}</For></ul>",
+            "draggable",
+        ),
+        ("<Card>{c() && <b draggable />}</Card>", "draggable"),
+        ("<Show when={c()}><div draggable /></Show>", "draggable"),
+        ("<div>{c() && <b draggable />}</div>", "draggable"),
+        (
+            "<Card><div autocorrect={false} /></Card>",
+            "autocorrect={false}",
+        ),
+    ] {
+        let source = module(jsx);
+        let (diagnostics, _) = run(&JSX, &source);
+        assert_eq!(spans(&source, &diagnostics), [span], "{jsx}");
+    }
+    for jsx in [
+        // Not built as written within the template.
+        "<Card><select><option><b draggable /></option></select></Card>",
+        "<Card><template><b draggable /></template></Card>",
+        "<Card><noscript><b draggable /></noscript></Card>",
+        "<Card><div innerHTML={props.h}><b draggable /></div></Card>",
+        "<Card><div {...props}><b draggable /></div></Card>",
+        // Something else on the element may write it.
+        "<Card><div {...props} draggable /></Card>",
+        "<Card><div ref={props.r} draggable /></Card>",
+        // A value not proven; the states agree.
+        "<Card><div draggable={c()} /></Card>",
+        "<Card><div draggable={false} /></Card>",
+        "<Card><img draggable /></Card>",
+        // The component's own prop, not an element's attribute.
+        "<Card draggable />",
+        // Review: inserted where it may not render as built, as an element written there
+        // would not be (an inert `<template>`, a `<noscript>`, a classic `<select>`, SVG
+        // content, a custom element that may not slot it, an ancestor's spread, `ref` or
+        // content writer), through a component, a conditional or a `<Show>`.
+        "<template><Card><div draggable /></Card></template>",
+        "<template>{c() && <b draggable />}</template>",
+        "<template><Show when={c()}><div draggable /></Show></template>",
+        "<noscript><Card><div draggable /></Card></noscript>",
+        "<select><Card><li draggable /></Card></select>",
+        "<select>{c() && <li draggable />}</select>",
+        "<select><Show when={c()}><li draggable /></Show></select>",
+        "<select><option>{c() && <b draggable />}</option></select>",
+        "<svg>{c() && <div draggable />}</svg>",
+        "<svg><g>{c() && <div draggable />}</g></svg>",
+        "<svg>{c() && <g>{c() && <div draggable />}</g>}</svg>",
+        "<svg><Card><div draggable /></Card></svg>",
+        "<my-el><Card><div draggable /></Card></my-el>",
+        "<my-el>{c() && <b draggable />}</my-el>",
+        "<div {...props}><Card><div draggable /></Card></div>",
+        "<div {...props}>{c() && <b draggable />}</div>",
+        "<div ref={props.r}><Card><div draggable /></Card></div>",
+        "<div ref={props.r}>{c() && <b draggable />}</div>",
+        "<div textContent={props.t}><Card><b draggable /></Card></div>",
+        "<div textContent={props.t}>{c() && <b draggable />}</div>",
+        "<Card><template><Card><b draggable /></Card></template></Card>",
+    ] {
+        let source = module(jsx);
+        assert!(run(&JSX, &source).0.is_empty(), "{jsx}");
+    }
+    // Where the project may hydrate, or no build renders it: silent.
+    let source = module("<Card><div draggable /></Card>");
+    for hydratable in [Known::Known(true), Known::Unknown] {
+        let setup = Setup { hydratable, ..JSX };
+        assert!(run(&setup, &source).0.is_empty());
+    }
+    let source = format!(
+        "{PRELUDE}import {{ Card }} from \"./card\";\nexport const App = () => {{ if (true) return null; return <Card><div draggable /></Card>; }};\n"
+    );
+    assert!(run(&JSX, &source).0.is_empty());
+}
+
+/// #85 item 1, measured against HTML and Solid 2.0.4 (which prints `true` as `""` and removes
+/// the attribute for `false`, `aria-*` included). `""` is the true state's empty value default
+/// of `spellcheck`, `contenteditable`, `writingsuggestions` (True), `translate` (Yes) and
+/// `autocorrect` (On): `true` is right there. A removed one is in its default or inherit
+/// state, which an ancestor decides (any ancestor of a root is unknown) for all but
+/// `autocorrect`: with no attribute, an element that does not inherit it from a form owner is
+/// On, so `false` on it is reported. `aria-*`: ARIA defines no empty value for its true/false
+/// states, and a role, a native state or an ancestor may decide them: silent.
+#[test]
+fn autocorrect_false_where_no_form_owner_decides() {
+    for (jsx, span) in [
+        ("<div autocorrect={false} />", "autocorrect={false}"),
+        (
+            "<p contenteditable autocorrect={NO}>x</p>",
+            "autocorrect={NO}",
+        ),
+        ("<span autocorrect={1 > 2}>x</span>", "autocorrect={1 > 2}"),
+        (
+            "<form><div autocorrect={false} /></form>",
+            "autocorrect={false}",
+        ),
+    ] {
+        reported(jsx, &[span]);
+    }
+    for jsx in [
+        // A form owner (an ancestor, or `form="id"` anywhere) may give it `off`; an `<input>`
+        // of some types is Off whatever it says.
+        "<input autocorrect={false} />",
+        "<input type=\"password\" autocorrect={false} />",
+        "<textarea autocorrect={false} />",
+        "<button autocorrect={false} />",
+        "<select autocorrect={false} />",
+        "<fieldset autocorrect={false} />",
+        "<output autocorrect={false} />",
+        // `""` is On, as `true` means; keywords; another spelling; a value not proven.
+        "<div autocorrect />",
+        "<div autocorrect={true} />",
+        "<div autocorrect=\"off\" />",
+        "<div autoCorrect={false} />",
+        "<div autocorrect={c()} />",
+        // The other enumerated attributes.
+        "<div spellcheck={false} />",
+        "<div spellcheck={true} />",
+        "<input spellcheck={false} />",
+        "<div contenteditable={false} />",
+        "<div contenteditable={true} />",
+        "<div translate={false} />",
+        "<div writingsuggestions={false} />",
+        "<div aria-hidden={true} />",
+        "<button aria-expanded={true} />",
+        "<div aria-busy={false} />",
+    ] {
+        silent(jsx);
+    }
+}
