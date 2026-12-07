@@ -1362,3 +1362,100 @@ fn children_reads_wake_their_tags() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// M14 K-Show: a `<Show>` of `solid-js` whose only `when` is a truthy literal (and at most a
+/// boolean `keyed`) runs its children at its tag and calls a function child whose `length` is
+/// not 0, on a chain where Solid may create its memos. `solid_equiv`'s `executes` runs the same
+/// shapes.
+const SHOWS: &[(&str, &str, &[&str])] = &[
+    (
+        "a truthy literal when runs its children; a function child whose length is not 0 is called",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nexport function P() { return <Show when={true}><Kid /></Show>; }\nexport function Q() { return <Show when=\"x\">{(v) => <KidB />}</Show>; }\nexport function R() { return <Show when={!0} keyed>{(v) => <KidC />}</Show>; }",
+        &["a P P", "b P P", "c P P"],
+    ),
+    (
+        "twin: a falsy literal, a signal, a 0-length function child",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nexport function P() { return <Show when={0}><Kid /></Show>; }\nexport function Q() { const [on] = createSignal(true); return <Show when={on()}><KidB /></Show>; }\nexport function R() { const v = <Show when={true}>{(x = 1) => <KidC />}</Show>; return null; }",
+        &["a U U", "b U U", "c U U"],
+    ),
+    (
+        "twin: a fallback, a spread, a children attribute",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nconst p = {};\nexport function P() { return <Show when={true} fallback={1}><Kid /></Show>; }\nexport function Q() { return <Show when={true} {...p}><KidB /></Show>; }\nexport function R() { return <Show when={true} children={<KidC />} />; }",
+        &["a U U", "b U U", "c U U"],
+    ),
+    (
+        "twin: a data condition inside its child ranks below it",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction f(x) { return x; }\nexport function P() { let on = 0; return <Show when={true}>{f(on && <Kid />)}</Show>; }\nexport function Q() { let on = 0; return <Show when={true}>{(v) => on && <KidB />}</Show>; }",
+        &["a U U", "b U U", "c U U"],
+    ),
+    (
+        "in a local component, inside a wrapper reading its children",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction Wrap(props) { return props.children; }\nfunction Local() { return <Show when={1}><Kid /></Show>; }\nexport function P() { return <Local />; }\nexport function Q() { return <Wrap><Show when={true}><KidB /></Show></Wrap>; }",
+        &["a P P", "b P P", "c U U"],
+    ),
+    (
+        "at the top level, a function child (the tag, a step that may throw, stops ruling L's exports)",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nconst top = <Show when={true}>{(v) => <KidC />}</Show>;\nexport function P() { return <Kid />; }",
+        &["a U U", "b U U", "c P P"],
+    ),
+    (
+        "twin: an exported function (ruling E, not opted in), a step before the tag throws",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nexport function start() { const v = <Show when={true}><Kid /></Show>; }\nexport function Q() { null.x; return <Show when={true}>{(v) => <KidB />}</Show>; }",
+        &["a U U", "b U U", "c U U"],
+    ),
+];
+
+#[test]
+fn truthy_shows_run_their_children() {
+    let mut failures = Vec::new();
+    for (name, body, expected) in SHOWS {
+        let found = answers(body);
+        if found != *expected {
+            failures.push(format!("{name}: {found:?}, expected {expected:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// M14 K-Show: no hop out of ruling E's chain (`Chains::creates`): the store rule opts in to
+/// exported functions, whose caller's context is unknown (inside an effect's callback,
+/// development throws creating `Show`'s memos before it calls its child), so the write in a
+/// timer that a `<Show>`'s function child registers there stays silent, while the same timer
+/// registered directly is reported.
+#[test]
+fn ruling_e_takes_no_show_hop() {
+    use solid_semantic::calls::Redirected;
+    use solid_semantic::host::{AskRedirects, Host, RenderConfig, TypeScope};
+    let source = "import { createStore, Show } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nexport function start() { const v = <Show when={true}>{(x) => { setTimeout(() => { state.count = 2; }); return null; }}</Show>; }\nexport function control() { setTimeout(() => { state.flag = 3; }); }\n";
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, source, SourceType::jsx()).unwrap();
+    let render = RenderConfig {
+        build: Ok(Build::Client),
+        ..RenderConfig::UNKNOWN
+    };
+    let redirects = || Redirected::NONE;
+    let options = AnalysisOptions {
+        host: Host {
+            programs: TypeScope::Unchecked,
+            render: &render,
+            ask_redirects: Some(AskRedirects(&redirects)),
+            ..Host::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let store = solid_check::rule("solid/no-store-mutation-outside-setter").unwrap();
+    let found: Vec<String> = solid_check::run(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[RuleSetting::new(store, Severity::Warning)],
+    )
+    .into_iter()
+    .map(|diagnostic| {
+        source[diagnostic.span.start as usize..diagnostic.span.end as usize].to_owned()
+    })
+    .collect();
+    assert_eq!(found, ["state.flag"], "{found:?}");
+}

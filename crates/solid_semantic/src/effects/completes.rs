@@ -155,7 +155,9 @@ use oxc_syntax::{
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{Ask, Builds, Kind, Oracle, Runs};
-use crate::calls::{Calls, FnId, FunctionKind, Role, Site, SiteKind, SolidPackage, SolidPrimitive};
+use crate::calls::{
+    Calls, FnId, FunctionKind, Role, Site, SiteKind, SolidComponent, SolidPackage, SolidPrimitive,
+};
 use crate::imports::Imports;
 use crate::intrinsics::Builtin;
 use crate::jsx::{JsxFacts, component_child_kept};
@@ -449,6 +451,26 @@ pub struct Completion {
     /// written), not `delete`'s operand; or a pattern whose first property is `children`,
     /// the first parameter's (no default) or a declarator's whose initializer is `p`.
     children_reads: FxHashMap<FnId, Vec<Span>>,
+    /// K-Show: the tags of Solid's own components that run this module's code as they are
+    /// created, by their names, in source order ([`Completion::hops`]).
+    hops: Vec<(Span, Hop)>,
+    /// The expression containers among the children [`Completion::wakes`] records (a single
+    /// dynamic child; not a `<Show>`'s arrow child, whose body is JSX), the outermost only, in source order
+    /// ([`Completion::in_woken_expression`]).
+    woken_expressions: Vec<Span>,
+}
+
+/// What a tag of one of Solid's own components runs of this module's code as it is created
+/// ([`Completion::hops`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hop {
+    /// K-Show: the children its `children` getter evaluates directly
+    /// ([`Completion::wakes`]), read by `Show` at its creation.
+    Children,
+    /// K-Show: the arrow written as its only child, its body an element or a fragment, which
+    /// `Show` calls once at its creation (its container recorded in [`Completion::wakes`], excused once the call is
+    /// proven).
+    Calls(FnId),
 }
 
 /// W-a: the steps of one function's own code that may complete abruptly on one chain
@@ -640,6 +662,8 @@ impl Completion {
                 wakes: FxHashMap::default(),
                 tag_getters: FxHashMap::default(),
                 children_reads: FxHashMap::default(),
+                hops: Vec::new(),
+                woken_expressions: Vec::new(),
             },
             params: FxHashSet::default(),
             stack: vec![Some(FnId::MODULE)],
@@ -669,6 +693,7 @@ impl Completion {
         record.deferred = outermost(std::mem::take(&mut record.deferred));
         record.reordered = outermost(std::mem::take(&mut record.reordered));
         record.getters = outermost(std::mem::take(&mut record.getters));
+        record.woken_expressions = outermost(std::mem::take(&mut record.woken_expressions));
         record.nest();
         for items in &mut record.items {
             // Among steps ending together, the inner one (it starts later) first: it runs first,
@@ -840,6 +865,39 @@ impl Completion {
         self.children_reads
             .get(&function)
             .map_or(&[], Vec::as_slice)
+    }
+
+    /// K-Show: the tags of Solid's own components that run this module's code as they are
+    /// created, by their names (each a component tag, its evaluation ending with its element:
+    /// [`Completion::site_end`]), in source order, with what they run. A `<Show>`
+    /// that [`Calls::component`] proves is Solid 2.0.4's (a plain tag name, every compiler's
+    /// `createComponent(Show, …)` or the server's `Show(…)`), with only a `when` whose value is
+    /// a literal both compilers pass as it is and that is truthy (no value, a non-empty
+    /// string, `true`, a number other than `0` and `NaN`, `!` of a falsy literal) and at most
+    /// one `keyed` that is a boolean literal or has no value: no spread, no `fallback`, no
+    /// `children` attribute, nothing else. `Show` creates its memos at once, in every build,
+    /// and the last one, its `when` truthy, reads `children` and calls a function child whose
+    /// `length` is not 0 (solid-js 2.0.4's `Show`, client, development and server). Lowered
+    /// (`lowerShow`, a production build's default), it is `when ? children : void 0` in place,
+    /// the test a literal: the same children run there, a callback's body in place of its call.
+    /// Where F4 vouches for `createMemo`'s built-ins ([`premise`]); the context the tag runs in
+    /// and `createComponent`'s premise are the chain's ([`Completion::renders`]).
+    pub fn hops(&self) -> &[(Span, Hop)] {
+        &self.hops
+    }
+
+    /// Whether `span` sits in an expression container among the children a tag's getter
+    /// evaluates ([`Completion::wakes`]: a single dynamic child):
+    /// where a condition of the module's code may stand between the tag and `span`.
+    pub fn in_woken_expression(&self, span: Span) -> bool {
+        within(&self.woken_expressions, span.start)
+    }
+
+    /// K-Show: whether a tag whose name starts at `tag` is one of [`Completion::hops`].
+    pub fn hop_at(&self, tag: u32) -> bool {
+        self.hops
+            .binary_search_by_key(&tag, |(name, _)| name.start)
+            .is_ok()
     }
 
     /// Sorts [`Completion::nested`] and links each place to the innermost one holding it.
@@ -2202,6 +2260,9 @@ impl Items<'_> {
                     .symbol(name)
                     .is_some_and(|symbol| self.calls.bound(symbol).is_some()));
             self.getters(element, local);
+            if !local && let Some(hop) = self.hop(element) {
+                self.record.hops.push((opening.name.span(), hop));
+            }
         } else {
             for attribute in &opening.attributes {
                 if let JSXAttributeItem::Attribute(attribute) = attribute
@@ -2434,12 +2495,34 @@ impl Items<'_> {
         if !plain {
             return;
         }
+        let direct = self.read_children(element);
+        self.woken_expression(element, &direct);
+        if !direct.is_empty() {
+            self.record.wakes.insert(opening.name.span().start, direct);
+        }
+    }
+
+    /// Records the expression container among `direct`, the children of `element` its getter
+    /// evaluates ([`Completion::woken_expressions`]).
+    fn woken_expression(&mut self, element: &JSXElement<'_>, direct: &[Span]) {
+        for child in &element.children {
+            if let JSXChild::ExpressionContainer(container) = child
+                && direct.contains(&container.span)
+            {
+                self.record.woken_expressions.push(container.span);
+            }
+        }
+    }
+
+    /// The children of the component `element` its `children` getter evaluates directly as
+    /// soon as it is read (W-a, [`Completion::wakes`]; K-Show).
+    fn read_children(&self, element: &JSXElement<'_>) -> Vec<Span> {
         let kept: Vec<&JSXChild<'_>> = element
             .children
             .iter()
             .filter(|child| component_child_kept(child))
             .collect();
-        let direct: Vec<Span> = match kept.as_slice() {
+        match kept.as_slice() {
             [] => Vec::new(),
             [child] => match child {
                 JSXChild::Element(_) | JSXChild::Fragment(_) => vec![child.span()],
@@ -2467,10 +2550,94 @@ impl Items<'_> {
                 .filter(|child| matches!(child, JSXChild::Element(_) | JSXChild::Fragment(_)))
                 .map(|child| child.span())
                 .collect(),
-        };
-        if !direct.is_empty() {
-            self.record.wakes.insert(opening.name.span().start, direct);
         }
+    }
+
+    /// K-Show: what the tag `element` of one of Solid's own components (not a local one) runs
+    /// as it is created ([`Completion::hops`]); its children recorded in
+    /// [`Completion::wakes`].
+    fn hop(&mut self, element: &JSXElement<'_>) -> Option<Hop> {
+        let opening = &element.opening_element;
+        // A plain name: the tag's evaluation ends with its element (`Completion::site_end`).
+        if !matches!(&opening.name, JSXElementName::IdentifierReference(_))
+            || self.calls.component(element.node_id()) != Some(SolidComponent::Show)
+        {
+            return None;
+        }
+        let (mut when, mut keyed) = (false, false);
+        for attribute in &opening.attributes {
+            let JSXAttributeItem::Attribute(attribute) = attribute else {
+                return None;
+            };
+            let JSXAttributeName::Identifier(name) = &attribute.name else {
+                return None;
+            };
+            match name.name.as_str() {
+                "when" if !when && truthy_literal(attribute.value.as_ref()) => when = true,
+                "keyed" if !keyed && boolean_literal(attribute.value.as_ref()) => keyed = true,
+                _ => return None,
+            }
+        }
+        if !when || !self.intact(premise(SolidPrimitive::CreateMemo, false)) {
+            return None;
+        }
+        let mut kept = element
+            .children
+            .iter()
+            .filter(|child| component_child_kept(child));
+        // A function literal, the only child: a value (no getter), called when its `length` is
+        // not 0 (its first parameter neither a rest nor defaulted).
+        if let (Some(JSXChild::ExpressionContainer(container)), None) = (kept.next(), kept.next())
+            && let Some(expression) = container.expression.as_expression()
+        {
+            let (node, parameters, lazy, jsx) = match expression {
+                // Its body an element or a fragment: only JSX between the tag and what it
+                // holds (no condition of the module's code, `executes::runs`).
+                Expression::ArrowFunctionExpression(arrow) => (
+                    arrow.node_id(),
+                    &arrow.params,
+                    arrow.r#async,
+                    arrow.get_expression().is_some_and(|body| {
+                        matches!(
+                            body.without_parentheses(),
+                            Expression::JSXElement(_) | Expression::JSXFragment(_)
+                        )
+                    }),
+                ),
+                Expression::FunctionExpression(_) => return None,
+                _ => return self.show_children(element),
+            };
+            let called = parameters
+                .items
+                .first()
+                .is_some_and(|first| first.initializer.is_none());
+            return match self.calls.function(node) {
+                Some(function) if called && !lazy && jsx => {
+                    // Where `Show` calls it, its body is not deferred: the container is
+                    // excused once the hop is taken (`Completion::deferred_unless`).
+                    self.record
+                        .wakes
+                        .insert(opening.name.span().start, vec![container.span]);
+                    Some(Hop::Calls(function))
+                }
+                _ => None,
+            };
+        }
+        self.show_children(element)
+    }
+
+    /// K-Show: a `<Show>`'s children evaluated as its `children` getter is read
+    /// ([`Items::read_children`]), recorded in [`Completion::wakes`].
+    fn show_children(&mut self, element: &JSXElement<'_>) -> Option<Hop> {
+        let direct = self.read_children(element);
+        if direct.is_empty() {
+            return None;
+        }
+        self.woken_expression(element, &direct);
+        self.record
+            .wakes
+            .insert(element.opening_element.name.span().start, direct);
+        Some(Hop::Children)
     }
 
     /// Whether `container`'s expression is dynamic (the JSX facts' `with_tags`), a comment
@@ -3194,6 +3361,52 @@ impl<'a> Visit<'a> for Items<'_> {
     fn visit_ts_type(&mut self, _: &TSType<'a>) {}
 
     fn visit_ts_type_parameter_instantiation(&mut self, _: &TSTypeParameterInstantiation<'a>) {}
+}
+
+/// K-Show: a `<Show>`'s `when` value that is a truthy literal both compilers pass as it is (no
+/// value, a non-empty string, `true`, a number other than `0` and `NaN`, `!` of a falsy
+/// literal): never a getter, and a lowered `<Show>`'s ternary on it never memoized.
+fn truthy_literal(value: Option<&JSXAttributeValue<'_>>) -> bool {
+    fn falsy(expression: &Expression<'_>) -> bool {
+        match expression {
+            Expression::BooleanLiteral(literal) => !literal.value,
+            Expression::NumericLiteral(literal) => literal.value == 0.0,
+            Expression::StringLiteral(literal) => literal.value.is_empty(),
+            Expression::NullLiteral(_) => true,
+            _ => false,
+        }
+    }
+    match value {
+        None => true,
+        Some(JSXAttributeValue::StringLiteral(literal)) => !literal.value.is_empty(),
+        Some(JSXAttributeValue::ExpressionContainer(container)) => {
+            match container.expression.as_expression() {
+                Some(Expression::BooleanLiteral(literal)) => literal.value,
+                Some(Expression::NumericLiteral(literal)) => {
+                    literal.value != 0.0 && !literal.value.is_nan()
+                }
+                Some(Expression::StringLiteral(literal)) => !literal.value.is_empty(),
+                Some(Expression::UnaryExpression(unary)) => {
+                    unary.operator == UnaryOperator::LogicalNot && falsy(&unary.argument)
+                }
+                _ => false,
+            }
+        }
+        Some(_) => false,
+    }
+}
+
+/// K-Show: a `keyed` value read once by `Show`'s setup that runs no code: no value, or a
+/// boolean literal.
+fn boolean_literal(value: Option<&JSXAttributeValue<'_>>) -> bool {
+    match value {
+        None => true,
+        Some(JSXAttributeValue::ExpressionContainer(container)) => matches!(
+            container.expression.as_expression(),
+            Some(Expression::BooleanLiteral(_))
+        ),
+        Some(_) => false,
+    }
 }
 
 /// A conditional or logical expression (`solid_plan`'s `is_condition_shape`, under

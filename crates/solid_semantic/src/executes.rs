@@ -112,6 +112,24 @@
 //!      among woken children may wake in turn. Each site rejected while it waits on a tag is
 //!      examined again only once that tag wakes ([`Parked`], [`Wake`]), and each place the
 //!      renderer defers is walked past once (`Excusal`): linear in the nesting;
+//!    - M14 K-Show, a `<Show>` that creates its memos at once: a tag `Completion::hops` records
+//!      (solid-js 2.0.4's `Show`, proven, a plain tag name; its only `when` a truthy literal
+//!      both compilers pass as it is, at most a boolean `keyed`, nothing else: no spread, no
+//!      `fallback`, no `children` attribute), in a function reached on a chain where Solid may
+//!      create a memo ([`Chains::creates`]: never ruling E's, never a callback a reader
+//!      vouches for) and where F4 vouches for `createComponent` and `createMemo`. `Show`
+//!      reads its children in its last memo at its creation, in every build, development and
+//!      production, client, hydration and server; lowered (`lowerShow`, production), it is
+//!      `when ? children : void 0` in place. Its tag is woken as a W-a tag is: the children its
+//!      getter evaluates directly are not deferred, each judged where it is (its site's steps,
+//!      reach, loops, every place holding it). Where `lowerShow` may rewrite it, the mode
+//!      facts give its region their data reason (a build may fold the ternary), which
+//!      [`runs`] admits for a woken K-Show tag only where nothing but JSX stands between the
+//!      tag and the node (no expression container among woken children: a condition there
+//!      would rank equal and stay hidden). Its only child an arrow whose first parameter is
+//!      neither defaulted nor a rest (`length` not 0) and whose body is an element or a
+//!      fragment: `Show` calls it once, at its tag's end (the tag's own site judged up to
+//!      it), in the holder's context;
 //!
 //!    - a callback the reader vouches for ([`Executes::find_vouched`]: the function and the
 //!      site that registers it), from a site that runs with nothing before its start in the
@@ -164,7 +182,7 @@ use crate::calls::{
     Calls, Escape, FnId, FunctionKind, PrimitiveCall, Rendered, Role, Site, SiteKind,
     SolidPrimitive,
 };
-use crate::effects::{AbruptSteps, Ask, Completion, Deferral, Excusal, Oracle, Runs, before};
+use crate::effects::{AbruptSteps, Ask, Completion, Deferral, Excusal, Hop, Oracle, Runs, before};
 use crate::modes::{Run, Why as Mode};
 
 /// Whether a node runs ([module documentation](self)).
@@ -312,6 +330,9 @@ pub struct Chains {
     /// W-a: by reached function, its steps that may complete abruptly on its chain, found on
     /// the first question about a tag in a getter there ([`Chains::site_runs`]).
     steps: Vec<OnceCell<AbruptSteps>>,
+    /// K-Show: by reached function, whether Solid 2.0.4 may create a memo where its chain runs
+    /// it ([`Chains::creates`]).
+    creates: Vec<bool>,
 }
 
 /// The kind of entry a chain of [`Chains`] starts from ([module documentation](self), point 1).
@@ -352,6 +373,7 @@ impl Chains {
             entry: vec![None; count],
             entered: Vec::new(),
             steps: (0..count).map(|_| OnceCell::new()).collect(),
+            creates: vec![false; count],
         }
     }
 
@@ -388,6 +410,12 @@ impl Chains {
         self.entered.push(function);
         self.via[function.index()] = via;
         self.entry[function.index()] = Some(entry);
+        // The module body and an exported component an importer renders (its entry's hop);
+        // a site's callee only where its site says so (`Chains::spread_woken`, K-Show's hops).
+        self.creates[function.index()] = matches!(
+            (via, entry),
+            (None, Entry::Module) | (Some((FnId::MODULE, u32::MAX)), Entry::ExportedComponent)
+        );
         let contextual = Oracle {
             contextual: true,
             ..*oracle
@@ -505,6 +533,16 @@ impl Chains {
                     oracle,
                     ask,
                 );
+                // A component, a compute function and a direct call run in their caller's
+                // context (an effect's callback is not one: development throws creating a memo
+                // there, `PRIMITIVE_IN_EFFECT_CALLBACK`).
+                self.creates[to.index()] = self.creates[function.index()]
+                    && matches!(
+                        site.kind,
+                        SiteKind::Call
+                            | SiteKind::Callback(Role::Render)
+                            | SiteKind::Callback(Role::Compute)
+                    );
                 stack.append(&mut self.pending);
             }
         }
@@ -546,6 +584,17 @@ impl Chains {
     /// Whether `function` was reached.
     pub fn reached(&self, function: FnId) -> bool {
         self.reached[function.index()]
+    }
+
+    /// K-Show: whether `function` was reached on a chain where Solid 2.0.4 may create a memo,
+    /// in every build: from the module body, an exported component, and from there only
+    /// through components, compute functions, direct calls and K-Show's own hops (each runs
+    /// in its caller's context, or under a memo). Not on ruling E's chains (their context is
+    /// unknown), nor in a callback a reader vouches for, nor in an effect's callback
+    /// (`PRIMITIVE_IN_EFFECT_CALLBACK`), an `onSettled` callback or a tracked effect
+    /// (`PRIMITIVE_IN_FORBIDDEN_SCOPE`): none of them is followed with this set.
+    pub fn creates(&self, function: FnId) -> bool {
+        self.creates[function.index()]
     }
 
     /// The entry the chain that reached `function` starts from; `None` where it was not
@@ -614,12 +663,25 @@ impl Chains {
 /// ([`Mode::Component`]: no other condition on the way, which would rank below it)
 /// where every place the renderer defers holding `span` is children `woken` admits
 /// ([`Completion::deferred_unless`]).
+///
+/// K-Show: also a lowerable `<Show>`'s region ([`Mode::Data`] at its name: a build may fold
+/// the ternary `lowerShow` makes of it) where that tag is one of [`Completion::hops`], woken,
+/// and `span` sits in no expression container among woken children: between the tag and
+/// `span` there is then only JSX (elements, fragments, tags whose children are woken), no
+/// code of the module's that a condition could be part of, which the tag's data would hide
+/// (an equal rank keeps the outer reason).
 fn runs(run: Run, completion: &Completion, span: Span, woken: &Woken<'_>) -> bool {
+    let excused = || {
+        completion.deferred(span) && !completion.deferred_unless(span, woken.woken, woken.excusal)
+    };
     match run {
         Run::Runs => true,
-        Run::Unknown(Mode::Component { .. }) => {
-            completion.deferred(span)
-                && !completion.deferred_unless(span, woken.woken, woken.excusal)
+        Run::Unknown(Mode::Component { .. }) => excused(),
+        Run::Unknown(Mode::Data(tag)) => {
+            completion.hop_at(tag.start)
+                && (woken.woken)(tag.start)
+                && !completion.in_woken_expression(span)
+                && excused()
         }
         _ => false,
     }
@@ -681,8 +743,10 @@ impl Parked {
 /// reached and the site runs there. A site waits, unexamined, on what it waits for: its holder
 /// reached, or a tag it sits in woken (`Deferral::Waits`).
 struct Wake {
-    /// The candidates (their starts are their tags' names'), in order.
-    pending: Vec<Site>,
+    /// The candidates (their starts are their tags' names'), in order; with the hop of a tag
+    /// of Solid's own components (K-Show, [`Completion::hops`]: no component site, `to` the
+    /// function it calls, or the holder).
+    pending: Vec<(Site, Option<Hop>)>,
     /// The candidates to examine at the next step (indices into `pending`).
     ready: Vec<usize>,
     /// The candidates waiting on their holder's being reached.
@@ -691,6 +755,13 @@ struct Wake {
     by_tag: FxHashMap<u32, Vec<usize>>,
     /// How many of [`Chains::entered`] were read.
     seen: usize,
+}
+
+/// What one [`Wake::step`] found: the tags newly woken, each with its holder, and (K-Show)
+/// the functions a hop calls, each with the chain's hop (its holder and its tag's start).
+struct Step {
+    fresh: Vec<(u32, FnId)>,
+    hops: Vec<(FnId, (FnId, u32))>,
 }
 
 impl Wake {
@@ -726,9 +797,26 @@ impl Wake {
                     sites
                         .iter()
                         .filter(|site| tags.contains(&site.span.start))
-                        .copied(),
+                        .map(|&site| (site, None)),
                 );
             }
+        }
+        for &(name, hop) in completion.hops() {
+            solid_kernel::work::tick();
+            let from = calls.enclosing(name.start);
+            let site = Site {
+                from,
+                to: match hop {
+                    Hop::Calls(function) => function,
+                    Hop::Children => from,
+                },
+                span: name,
+                kind: SiteKind::Callback(Role::Render),
+                certain: false,
+                direct: false,
+                props: false,
+            };
+            pending.push((site, Some(hop)));
         }
         Wake {
             ready: (0..pending.len()).collect(),
@@ -762,7 +850,7 @@ impl Wake {
         chains: &Chains,
         accept: &dyn Fn(&Site) -> bool,
         woken: &Woken<'_>,
-    ) -> Vec<(u32, FnId)> {
+    ) -> Step {
         for function in &chains.entered[self.seen..] {
             solid_kernel::work::tick();
             if let Some(waiting) = self.by_holder.remove(function) {
@@ -774,12 +862,43 @@ impl Wake {
         ready.sort_unstable();
         ready.dedup();
         let mut fresh = Vec::new();
+        let mut hops = Vec::new();
         for index in ready {
             solid_kernel::work::tick();
-            let site = &self.pending[index];
+            let (site, hop) = &self.pending[index];
             let (holder, tag) = (site.from, site.span.start);
             if !chains.reached(holder) {
                 self.by_holder.entry(holder).or_default().push(index);
+                continue;
+            }
+            // K-Show: Solid's own component creates its memos where its tag runs (the chain's
+            // context must allow it: never ruling E's, `Chains::creates`), through
+            // `createComponent` (F4: RENDERS).
+            if let Some(hop) = hop {
+                if !chains.creates(holder) || !completion.renders() {
+                    continue;
+                }
+                match hop {
+                    // Each child's own site, and each node in them, is judged where it is: its
+                    // reach, its loops, every step before it in the holder, every place the
+                    // renderer defers holding it (the tag's own excused by this).
+                    Hop::Children => fresh.push((tag, holder)),
+                    // Called once the tag's props are built: the tag runs up to its end.
+                    Hop::Calls(function) => {
+                        match completion.deferral(site.span, woken.woken, woken.excusal) {
+                            Deferral::Runs => {}
+                            Deferral::Waits(other) => {
+                                self.by_tag.entry(other).or_default().push(index);
+                                continue;
+                            }
+                            Deferral::Deferred => continue,
+                        }
+                        if chains.site_runs(calls, completion, oracle, holder, site, ask, woken) {
+                            hops.push((*function, (holder, tag)));
+                            fresh.push((tag, holder));
+                        }
+                    }
+                }
                 continue;
             }
             if chains.entry(holder) == Some(Entry::ExportedFunction) {
@@ -808,7 +927,7 @@ impl Wake {
                 fresh.push((tag, holder));
             }
         }
-        fresh
+        Step { fresh, hops }
     }
 
     /// Whether one of `component`'s children reads runs when the site `via` invokes it: the
@@ -986,9 +1105,18 @@ impl Executes {
             parked.as_mut(),
         );
         loop {
-            let fresh = wake.step(calls, completion, oracle, ask, &chains, &accept, &deferral);
-            if fresh.is_empty() {
+            let Step { fresh, hops } =
+                wake.step(calls, completion, oracle, ask, &chains, &accept, &deferral);
+            if fresh.is_empty() && hops.is_empty() {
                 break;
+            }
+            // K-Show: a hop's callee runs in its holder's context (under `Show`'s memo).
+            for (function, via) in hops {
+                solid_kernel::work::tick();
+                if !chains.reached(function) {
+                    chains.enter(function, Some(via), completion, oracle, ask);
+                    chains.creates[function.index()] = chains.creates[via.0.index()];
+                }
             }
             for (tag, holder) in fresh {
                 woken.borrow_mut().insert(tag);

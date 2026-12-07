@@ -1122,6 +1122,11 @@ fn the_call_must_run() {
 
     // (shape, the call never runs, the same carrier with the call running).
     for (shape, dead, live) in [
+        (
+            "<Show when={false}> (M14 K-Show: a truthy literal runs its children)",
+            "const Inner = () => { @S@ return null; };\nexport const App = () => <Show when={false}><Inner /></Show>;\n".to_owned(),
+            "const Inner = () => { @S@ return null; };\nexport const App = () => <Show when={true}><Inner /></Show>;\n".to_owned(),
+        ),
         // S2, the bank's.
         ("after-return", app("return; @S@"), app("@S@")),
         (
@@ -1242,11 +1247,6 @@ fn the_call_must_run() {
             "sort of one element",
             app("[1].sort(() => { @S@ });"),
             app("[1, 2].sort(() => { @S@ });"),
-        ),
-        (
-            "<Show when={false}>",
-            "const Inner = () => { @S@ return null; };\nexport const App = () => <Show when={false}><Inner /></Show>;\n".to_owned(),
-            "const Inner = () => { @S@ return null; };\nexport const App = () => <Show when={true}><Inner /></Show>;\n".to_owned(),
         ),
         (
             "<For each={[]}>",
