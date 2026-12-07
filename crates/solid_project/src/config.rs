@@ -168,6 +168,9 @@ pub struct Config {
     /// What the project's Vite config proves of Solid's compiles, under `render`
     /// ([`Config::with_vite`]), with the app's directory.
     pub vite: Option<(String, crate::builds::compile::Compile)>,
+    /// What the Vite configs of the workspace the root lies in prove, package by package, where
+    /// no root config was read ([`Config::with_vite`]).
+    pub workspace: Option<crate::builds::compile::Workspace>,
 }
 
 /// The `render` section of `solid-check.json`: what the project builds, as a bundler plugin
@@ -709,6 +712,12 @@ impl Config {
                 compile,
             )
         });
+        // In a workspace (where no root config is read: `root_compile` refuses one), each app
+        // package's own config, where every config of the repository agrees.
+        self.workspace = match self.vite {
+            Some(_) => None,
+            None => crate::builds::compile::workspace_compiles(root),
+        };
     }
 
     /// The one check on the project's attestation of a DOM-free server
@@ -736,7 +745,7 @@ impl Config {
             ..self.render.0.clone()
         };
         let (render, runner_render, server_functions, outside) = match &self.vite {
-            None => (set.over(defaults.render), None, None, None),
+            None => (set.clone().over(defaults.render.clone()), None, None, None),
             Some((directory, compile)) => {
                 // No default under what the config proves: each field it covers is either
                 // proven (its own default modeled, `effectWrapper` absent is `true`) or left
@@ -767,34 +776,75 @@ impl Config {
                 )
             }
         };
+        // A workspace's apps: each app package's modules under what every config agrees on
+        // (the rest under `render`, which holds nothing of them).
+        let workspace = self.workspace.as_ref().map(|workspace| {
+            let under = |vite: RenderConfig| set.clone().over(vite);
+            crate::store::WorkspaceApps {
+                packages: workspace.packages.clone(),
+                apps: workspace
+                    .apps
+                    .iter()
+                    .map(|(directory, compile)| crate::store::WorkspaceApp {
+                        directory: directory.clone(),
+                        render: under(compile.render.clone()),
+                        server_functions: compile.server_functions.then(|| {
+                            under(RenderConfig {
+                                server_directive: Known::Known(Some(
+                                    solid_compile::DEFAULT_SERVER_DIRECTIVE.to_owned(),
+                                )),
+                                ..compile.render.clone()
+                            })
+                        }),
+                    })
+                    .collect(),
+            }
+        });
         // What the configuration states of the compiler's `staticMarker` and `builtIns`
         // attests them wherever its `render` holds (inside a Vite app or out of it); else only
         // the Vite config's reading does, inside its app. Inside it, a statement the reading
         // contradicts is no attestation: the build compiles with the reading's (unknown there).
-        let read = self.vite.as_ref().map(|(_, compile)| &compile.render);
+        // In a workspace's app, every config's reading may compile its modules
+        // (`crate::builds::compile::Workspace::readings`): one that contradicts the statement
+        // leaves it unattested there.
+        let app_reads: Vec<&RenderConfig> = match (&self.vite, &self.workspace) {
+            (Some((_, compile)), _) => vec![&compile.render],
+            (None, Some(workspace)) => workspace.readings.iter().collect(),
+            (None, None) => Vec::new(),
+        };
         let stated = |app: bool| {
+            let reads: &[&RenderConfig] = if app { &app_reads } else { &[] };
             move |mut render: RenderConfig| {
                 if let Some(marker) = &self.static_marker {
-                    let built = read
-                        .and_then(|read| read.static_marker.known())
-                        .filter(|_| app);
-                    render.static_marker = match built {
-                        Some(built) if built != marker => Known::Unknown,
-                        _ => Known::Known(marker.clone()),
+                    let contradicted = reads.iter().any(|read| {
+                        read.static_marker
+                            .known()
+                            .is_some_and(|built| built != marker)
+                    });
+                    render.static_marker = if contradicted {
+                        Known::Unknown
+                    } else {
+                        Known::Known(marker.clone())
                     };
                 }
                 if let Some(built_ins) = &self.built_ins {
-                    let built = read.and_then(|read| read.built_ins.known()).filter(|_| app);
-                    render.built_ins = match built {
-                        Some(built) if built != built_ins => Known::Unknown,
-                        _ => Known::Known(built_ins.clone()),
+                    let contradicted = reads.iter().any(|read| {
+                        read.built_ins
+                            .known()
+                            .is_some_and(|built| built != built_ins)
+                    });
+                    render.built_ins = if contradicted {
+                        Known::Unknown
+                    } else {
+                        Known::Known(built_ins.clone())
                     };
                 }
                 render
             }
         };
         let (render, runner_render, server_functions, outside) = (
-            stated(true)(render),
+            // In a workspace, `render` is what every module outside its apps is checked under.
+            stated(self.vite.is_some())(render),
             runner_render.map(stated(true)),
             server_functions.map(|(directory, render)| (directory, stated(true)(render))),
             outside.map(|(directory, render)| (directory, stated(false)(render))),
@@ -802,7 +852,17 @@ impl Config {
         // The analysis reads the marker and built-ins the configuration states, else the ones
         // the Vite config attests (its app's modules then check with the build's own; every
         // other module's are unattested, `solid_check`'s `attested`), else the compiler's.
-        let vite = self.vite.as_ref().map(|(_, compile)| &compile.render);
+        let vite = self
+            .vite
+            .as_ref()
+            .map(|(_, compile)| &compile.render)
+            .or_else(|| {
+                // Every app of a workspace holds what all its configs agree on.
+                self.workspace
+                    .as_ref()
+                    .and_then(|workspace| workspace.apps.first())
+                    .map(|(_, compile)| &compile.render)
+            });
         let static_marker = self
             .static_marker
             .clone()
@@ -818,6 +878,13 @@ impl Config {
             runner_render,
             server_functions,
             outside,
+            workspace: workspace.map(|mut workspace| {
+                for app in &mut workspace.apps {
+                    app.render = stated(true)(app.render.clone());
+                    app.server_functions = app.server_functions.take().map(stated(true));
+                }
+                workspace
+            }),
             rules: solid_compile::check::RULES
                 .iter()
                 .filter_map(|check| {
