@@ -1936,6 +1936,14 @@ impl Calls {
         self.bindings.values().any(|&function| function == id)
     }
 
+    /// Each plain binding with the function it holds ([`Calls::bound`]'s pairs), in no
+    /// particular order.
+    pub fn bound_pairs(&self) -> impl Iterator<Item = (SymbolId, FnId)> + '_ {
+        self.bindings
+            .iter()
+            .map(|(&symbol, &function)| (symbol, function))
+    }
+
     /// Every function some plain binding holds: [`Calls::plainly_bound`]'s, all at once.
     /// Linear in the module's plain bindings.
     pub fn plain_bindings(&self) -> impl Iterator<Item = FnId> + '_ {
@@ -2199,6 +2207,15 @@ impl Calls {
     pub fn may_be_inert(&self, symbol: SymbolId) -> bool {
         matches!(self.changes(symbol), Changes::Shown(Writer::Setter(_)))
             && self.plain_signals.contains(&symbol)
+    }
+
+    /// Whether the accessor `getter` is a plain signal's: a proven `createSignal` given a value,
+    /// never a function (`PrimitiveCall::value_first`), bound in a tuple of plain `const`s. Its
+    /// value changes only by its setter's calls ([`Calls::setter`]; none when it has no setter
+    /// or nothing names it). Never `createOptimistic` (it reverts on its own), a derived signal
+    /// or a store. Constant time.
+    pub fn plain_signal(&self, getter: SymbolId) -> bool {
+        !self.opaque && (self.plain_signals.contains(&getter) || self.setterless.contains(&getter))
     }
 
     /// Whether the accessor `getter` is a plain signal's given a primitive literal first:

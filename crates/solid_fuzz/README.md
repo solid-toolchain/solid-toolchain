@@ -302,6 +302,26 @@ half before and passes after (the rule offers the fragment alone there):
   union type: TS2339), `components-return-once-this-guard.tsx` (S1: a `this is` method guard,
   `props.shape.isCircle()`: TS2339).
 
+### Fixed findings (#343)
+
+Each a reproduction in `fixes/` whose fixes fail the gate before (32 of them: the settled first
+render shows `<i>yes</i>` where the early return keeps `<b>no</b>`) and is offered no fix after:
+
+- `components-return-once-effect-write.tsx`: the component's signal written by an effect's
+  effect half (a guard and a final conditional), a render effect's apply half, an effect's
+  compute half, a memo, `onSettled`, the component's own run before the guard, a ref, and a
+  function inserted as a child.
+- `components-return-once-module-write.tsx`: a module-level signal written by the module body,
+  an exported writer the module calls, a root's effect, a child component's setup, and a
+  callback or the setter itself given to a component's props.
+
+`components-return-once` now withholds its fixes wherever code that may run before the first
+render settles may write what the test reads (`CheckCx::settle_writes`, which replaces #318's
+`timer_writes`). `components-return-once-confined-write.tsx` holds the twins that keep both
+fixes and pass: another signal's timer write where the test reads plain signals alone (which
+also gives back the two fixes of `Toggle` and `Choice` in
+`components-return-once-derived-accessor.tsx`), and an `onCleanup` callback's write.
+
 ### Fixed findings (#318)
 
 Each a reproduction in `fixes/` whose fixes fail the gate before (12 of them: the settled first

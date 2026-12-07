@@ -103,10 +103,12 @@
 //! snapshot, so the fix would change nothing at run time and only silence the report (#149).
 //! The report stands: the source it was read from is what to move into JSX.
 //!
-//! No fix where a timer's or a microtask's code may write a signal or a store of the module
-//! (`CheckCx::timer_writes`, #318): the write commits as the first render settles, so the fix
-//! would change what that render settles to (the fix check compares that state). The report
-//! stands.
+//! No fix where code that may run before the first render settles may write what the test
+//! reads ([`Scan::settle_writes`], #318, #343: a timer, a microtask, an effect, a memo, a ref,
+//! a component's setup, the run itself, the module body, a component's props): the write
+//! commits at the first flush, after the run read the value, so the fix would change what
+//! that render settles to (the fix check compares that state). A test of plain signals asks
+//! only their setters; any other, every setter of the module. The report stands.
 //!
 //! # Code that never runs (ruling M, #260)
 //!
@@ -295,7 +297,7 @@ impl<'a> Scan<'_, '_, 'a> {
                 continue;
             }
             if last.is_none_or(|last| last.span != span) {
-                let suggestions = if early == 1 && !cx.timer_writes() {
+                let suggestions = if early == 1 {
                     self.props(component);
                     self.guard(statements, guarded, span, scope, &evidence)
                 } else {
@@ -325,7 +327,7 @@ impl<'a> Scan<'_, '_, 'a> {
                     tests.push(&inner.test);
                     next = &inner.alternate;
                 }
-                if !fixable || evidence.stale(&tests) || cx.timer_writes() {
+                if !fixable || evidence.stale(&tests) || self.settle_writes(&tests) {
                     Vec::new()
                 } else {
                     self.props(component);
@@ -338,7 +340,10 @@ impl<'a> Scan<'_, '_, 'a> {
                 else {
                     return;
                 };
-                if !fixable || evidence.stale(&[&logical.left]) || cx.timer_writes() {
+                if !fixable
+                    || evidence.stale(&[&logical.left])
+                    || self.settle_writes(&[&logical.left])
+                {
                     Vec::new()
                 } else {
                     self.props(component);
@@ -492,7 +497,10 @@ impl<'a> Scan<'_, '_, 'a> {
         else {
             return Vec::new();
         };
-        if guard.alternate.is_some() || evidence.stale(&[&guard.test]) {
+        if guard.alternate.is_some()
+            || evidence.stale(&[&guard.test])
+            || self.settle_writes(&[&guard.test])
+        {
             return Vec::new();
         }
         let early_return = match &guard.consequent {
@@ -801,6 +809,80 @@ impl<'a> Scan<'_, '_, 'a> {
             }
         }
         false
+    }
+
+    /// Whether code that may run before the first render settles may change what `tests` read
+    /// (#318, #343): such a write commits at the first flush, after the component's run read
+    /// the value, so a fix moving the tests into JSX would change what that render settles to.
+    /// Where the tests read nothing but plain signals ([`Scan::plain_reads`]), only those
+    /// signals' setters are asked (`CheckCx::settle_writes_of`); otherwise any setter of the
+    /// module (`CheckCx::settle_writes`: a memo, a derived accessor, a prop or a context may
+    /// carry another signal's write into the test).
+    fn settle_writes(&self, tests: &[&Expression<'a>]) -> bool {
+        match self.plain_reads(tests) {
+            Some(setters) => setters
+                .into_iter()
+                .any(|setter| self.cx.settle_writes_of(setter)),
+            None => self.cx.settle_writes(),
+        }
+    }
+
+    /// The setters of the plain signals `tests` read (`Calls::plain_signal`: each value only
+    /// its setter's calls change; none for a signal proven never to change, `Calls::never`),
+    /// when the tests are made of nothing else: such a signal's read (`a()`, no argument),
+    /// a call of the component's derived accessor whose body is made of the same
+    /// ([`Scan::accessor_body`]), a boolean, number, string or `null` literal, `!`, a logical
+    /// operator, `===` and `!==` (no conversion: no code of the value's runs). `None` otherwise.
+    fn plain_reads(&self, tests: &[&Expression<'a>]) -> Option<Vec<SymbolId>> {
+        let cx = self.cx;
+        let calls = cx.calls();
+        let mut setters = Vec::new();
+        let mut accessors = FxHashSet::default();
+        let mut work: Vec<&Expression<'a>> = tests.to_vec();
+        while let Some(expression) = work.pop() {
+            solid_kernel::work::tick();
+            match super::unwrap_ts(expression) {
+                Expression::BooleanLiteral(_)
+                | Expression::NullLiteral(_)
+                | Expression::NumericLiteral(_)
+                | Expression::StringLiteral(_) => {}
+                Expression::UnaryExpression(unary)
+                    if unary.operator == UnaryOperator::LogicalNot =>
+                {
+                    work.push(&unary.argument);
+                }
+                Expression::LogicalExpression(logical) => {
+                    work.push(&logical.left);
+                    work.push(&logical.right);
+                }
+                Expression::BinaryExpression(binary)
+                    if matches!(
+                        binary.operator,
+                        BinaryOperator::StrictEquality | BinaryOperator::StrictInequality
+                    ) =>
+                {
+                    work.push(&binary.left);
+                    work.push(&binary.right);
+                }
+                Expression::CallExpression(call) if call.arguments.is_empty() => {
+                    let Expression::Identifier(callee) = super::unwrap_ts(&call.callee) else {
+                        return None;
+                    };
+                    let symbol = callee.reference_id.get().and_then(|reference| {
+                        cx.facts.scoping.get_reference(reference).symbol_id()
+                    })?;
+                    if calls.plain_signal(symbol) {
+                        if calls.never(symbol).is_none() {
+                            setters.extend(calls.setter(symbol));
+                        }
+                    } else if accessors.insert(symbol) {
+                        work.push(self.accessor_body(symbol)?);
+                    }
+                }
+                _ => return None,
+            }
+        }
+        Some(setters)
     }
 
     /// The body of the component's derived accessor bound to `symbol`: a `const` declarator at
