@@ -10,16 +10,30 @@ vite-app/src/shared/Props.jsx:6:17 solid/no-react-specific-props m:dd4ecc26 f:f1
 vite-app/src/shared/Props.jsx:7:11 solid/no-boolean-enumerated-attribute m:26840c53 f:-
 vite-app/src/shared/Props.jsx:8:28 solid/no-boolean-enumerated-attribute m:73124771 f:-
 vite-app/src/shared/Unbound.tsx:7:7 solid/self-closing-comp m:ce8f8f9a f:34648565
-vite-app-options (unchecked-files) 4 of 13
+vite-app-options (unchecked-files) 0 of 13
+vite-app-options/src/shared/Classes.tsx:8:20 solid/prefer-structured-class m:04b17aab f:-
+vite-app-options/src/shared/Classes.tsx:18:14 solid/prefer-structured-class m:04b17aab f:-
+vite-app-options/src/shared/Dead.tsx:28:32 solid/jsx-no-script-url m:44238009 f:-
 vite-app-options/src/shared/Keyed.jsx:9:26 solid/no-restated-default-options m:90919636 f:2cfeb82f
 vite-app-options/src/shared/Markers.tsx:10:7 solid/self-closing-comp m:ce8f8f9a f:152ac167
 vite-app-options/src/shared/Markup.tsx:4:5 solid/validate-jsx-nesting m:c9a8ee75 f:-
 vite-app-options/src/shared/Markup.tsx:11:10 solid/jsx-no-script-url m:44238009 f:-
-workspace (unchecked-files) 5 of 14
+vite-app-options/src/shared/Props.jsx:6:17 solid/no-react-specific-props m:dd4ecc26 f:f1ed2898
+vite-app-options/src/shared/Props.jsx:7:11 solid/no-boolean-enumerated-attribute m:26840c53 f:-
+vite-app-options/src/shared/Props.jsx:8:28 solid/no-boolean-enumerated-attribute m:73124771 f:-
+vite-app-options/src/shared/Unbound.tsx:7:7 solid/self-closing-comp m:ce8f8f9a f:34648565
+workspace (unchecked-files) 1 of 14
+workspace/packages/app/src/shared/Classes.tsx:8:20 solid/prefer-structured-class m:04b17aab f:-
+workspace/packages/app/src/shared/Classes.tsx:18:14 solid/prefer-structured-class m:04b17aab f:-
+workspace/packages/app/src/shared/Dead.tsx:28:32 solid/jsx-no-script-url m:44238009 f:-
 workspace/packages/app/src/shared/Keyed.jsx:9:26 solid/no-restated-default-options m:90919636 f:2cfeb82f
 workspace/packages/app/src/shared/Markers.tsx:10:7 solid/self-closing-comp m:ce8f8f9a f:152ac167
 workspace/packages/app/src/shared/Markup.tsx:4:5 solid/validate-jsx-nesting m:c9a8ee75 f:-
 workspace/packages/app/src/shared/Markup.tsx:11:10 solid/jsx-no-script-url m:44238009 f:-
+workspace/packages/app/src/shared/Props.jsx:6:17 solid/no-react-specific-props m:dd4ecc26 f:f1ed2898
+workspace/packages/app/src/shared/Props.jsx:7:11 solid/no-boolean-enumerated-attribute m:26840c53 f:-
+workspace/packages/app/src/shared/Props.jsx:8:28 solid/no-boolean-enumerated-attribute m:73124771 f:-
+workspace/packages/app/src/shared/Unbound.tsx:7:7 solid/self-closing-comp m:ce8f8f9a f:34648565
 ssr-app (unchecked-files) 0 of 13
 ssr-app/src/shared/Classes.tsx:8:20 solid/prefer-structured-class m:04b17aab f:-
 ssr-app/src/shared/Dead.tsx:28:32 solid/jsx-no-script-url m:44238009 f:-
