@@ -12,10 +12,13 @@
 //!   a proven Solid `createSignal` given a primitive literal (never the function form), no
 //!   argument spread, the tuple destructured in place into plain `const`s (no tuple binding, no
 //!   rest, no default: [`crate::calls::PrimitiveCall::getter`]), its seed a primitive literal
-//!   written as such ([`Calls::holds_literal`]), and every use of the setter, wherever it is, a
-//!   direct call (not `new`, not tagged) given no argument (`undefined`) or exactly one: a
-//!   primitive literal, through parentheses and TypeScript's wrappers (`set("a" as string)`,
-//!   `satisfies`, `!`, `<T>`). An export, a JSX value such as `ref={set}` or `onChange={set}`,
+//!   written as such ([`Calls::holds_literal`]) or a primitive the constants know, and every
+//!   use of the setter, wherever it is, a direct call (not `new`, not tagged) given no argument
+//!   (`undefined`) or exactly one: a primitive literal, through parentheses and TypeScript's
+//!   wrappers (`set("a" as string)`, `satisfies`, `!`, `<T>`), or a primitive the constants
+//!   know (M9: `set(c ? A : B)` with `const A = "<b>a</b>"`; [`Values::of`] `Known` or `OneOf`,
+//!   no array, nothing resting on a built-in a program may replace: never a function, so never
+//!   an updater). An export, a JSX value such as `ref={set}` or `onChange={set}`,
 //!   an alias, an argument, `.call`, a spread or an updater (`set(p => p + x)`, even one
 //!   returning a literal) leaves the signal open. (`Calls::range` asks the same of bare
 //!   literals and accepts an updater returning one; ruling P does neither.) Solid 2.0.4 gives a plain signal
@@ -50,7 +53,7 @@
 //! candidate signal's setter uses and each candidate store's uses; then hash lookups.
 
 use oxc_ast::ast::{
-    ArrowFunctionBody, ArrowFunctionExpression, BindingPattern, Expression, Function,
+    Argument, ArrowFunctionBody, ArrowFunctionExpression, BindingPattern, Expression, Function,
     ObjectPropertyKind, Program, PropertyKey, ReturnStatement, VariableDeclarationKind,
     VariableDeclarator,
 };
@@ -63,6 +66,7 @@ use oxc_syntax::symbol::SymbolId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::calls::{Calls, SolidPrimitive, Tracked, UseKind};
+use crate::values::{Const, Values};
 
 /// The module's closed bindings (see the module documentation).
 #[derive(Debug, Default)]
@@ -77,20 +81,41 @@ pub struct ModuleClosed {
 
 impl ModuleClosed {
     /// The module's closed bindings: one walk, then one pass over each candidate's uses.
-    pub fn find(program: &Program<'_>, scoping: &Scoping, calls: &Calls, source: &str) -> Self {
+    pub fn find(
+        program: &Program<'_>,
+        scoping: &Scoping,
+        calls: &Calls,
+        values: &Values,
+        source: &str,
+    ) -> Self {
         if calls.opaque() {
             return Self::default();
+        }
+        // The candidate signals' setters and seeds, judged in the walk.
+        let mut setters = FxHashSet::default();
+        let mut signals = FxHashSet::default();
+        for (node, call) in calls.primitive_calls() {
+            solid_kernel::work::tick();
+            if call.proven && call.primitive == SolidPrimitive::CreateSignal && !call.spread {
+                signals.insert(node);
+                setters.extend(call.setter);
+            }
         }
         let mut walk = Walk {
             scoping,
             calls,
-            literal_writes: FxHashSet::default(),
+            values,
+            setters,
+            signals,
+            primitive_writes: FxHashSet::default(),
+            primitive_seeds: FxHashSet::default(),
             stores: Vec::new(),
             functions: Vec::new(),
         };
         walk.visit_program(program);
         let Walk {
-            literal_writes,
+            primitive_writes,
+            primitive_seeds,
             stores,
             functions,
             ..
@@ -99,25 +124,28 @@ impl ModuleClosed {
 
         // Signals: a proven plain `createSignal` given a literal, no spread, every use of the
         // setter a call writing a literal (or nothing).
-        for (_, call) in calls.primitive_calls() {
+        for (node, call) in calls.primitive_calls() {
             solid_kernel::work::tick();
-            if !call.proven
-                || call.primitive != SolidPrimitive::CreateSignal
-                || !call.value_first
-                || call.spread
-            {
+            if !call.proven || call.primitive != SolidPrimitive::CreateSignal || call.spread {
                 continue;
             }
             let Some(getter) = call.getter else {
                 continue;
             };
-            if calls.tracked(getter) != Some(Tracked::Accessor) || !calls.holds_literal(getter) {
+            if calls.tracked(getter) != Some(Tracked::Accessor) {
+                continue;
+            }
+            // The seed: a literal written as such, or a primitive the constants know (never a
+            // function, so the signal is plain, not derived).
+            let seeded = (call.value_first && calls.holds_literal(getter))
+                || primitive_seeds.contains(&node);
+            if !seeded {
                 continue;
             }
             let writes_literals = call.setter.is_none_or(|setter| {
                 calls.uses(setter).iter().all(|(_, used)| {
                     solid_kernel::work::tick();
-                    matches!(used.kind, UseKind::Call { call } if literal_writes.contains(&call))
+                    matches!(used.kind, UseKind::Call { call } if primitive_writes.contains(&call))
                 })
             });
             if writes_literals {
@@ -223,6 +251,20 @@ fn strip<'e, 'a>(expression: &'e Expression<'a>) -> &'e Expression<'a> {
             _ => return current,
         };
     }
+}
+
+/// Whether the constants know every value `expression` can give, each a primitive (no array:
+/// its text is `Array.prototype`'s to write), with no built-in a program may replace.
+fn known_primitive(values: &Values, scoping: &Scoping, expression: &Expression<'_>) -> bool {
+    values
+        .of(scoping, expression)
+        .candidates()
+        .is_some_and(|candidates| {
+            candidates
+                .iter()
+                .all(|candidate| !matches!(candidate, Const::Array(_)))
+        })
+        && !values.relies_on_builtins(expression)
 }
 
 /// A primitive literal written as such (see the module documentation).
@@ -340,9 +382,16 @@ enum Candidate<'e, 'a> {
 struct Walk<'s> {
     scoping: &'s Scoping,
     calls: &'s Calls,
-    /// The calls (not `new`, not tagged) given no argument, or one primitive literal through
-    /// parentheses and TypeScript's wrappers: a literal write, if the callee is a setter.
-    literal_writes: FxHashSet<NodeId>,
+    values: &'s Values,
+    /// The setters of the candidate signals (proven `createSignal`, no spread).
+    setters: FxHashSet<SymbolId>,
+    /// The candidate signals' `createSignal` calls.
+    signals: FxHashSet<NodeId>,
+    /// The calls of a candidate setter (not `new`, not tagged) given no argument, or one
+    /// primitive this module writes ([`Walk::primitive`]): a primitive write.
+    primitive_writes: FxHashSet<NodeId>,
+    /// The candidate signals whose first argument is a primitive the constants know.
+    primitive_seeds: FxHashSet<NodeId>,
     /// The candidate stores: `const [store] = createStore({ … })`, with the literal's keys.
     stores: Vec<(SymbolId, FxHashSet<CompactStr>)>,
     /// The candidate functions, their every result a literal; the binding still to check.
@@ -350,6 +399,14 @@ struct Walk<'s> {
 }
 
 impl Walk<'_> {
+    /// A value every evaluation of which is a primitive this module writes: a literal, or one
+    /// the constants know (M9: `const HTML = "<b>a</b>"`, `c ? A : B`, a template of them),
+    /// never a function (so never an updater) and never resting on a built-in a program may
+    /// replace.
+    fn primitive(&self, expression: &Expression<'_>) -> bool {
+        literal(expression) || known_primitive(self.values, self.scoping, expression)
+    }
+
     fn declarator(&mut self, kind: VariableDeclarationKind, declarator: &VariableDeclarator<'_>) {
         if kind != VariableDeclarationKind::Const {
             return;
@@ -433,14 +490,32 @@ impl<'a> Visit<'a> for Walk<'_> {
     }
 
     fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
-        let literal_write = match call.arguments.as_slice() {
-            [] => true,
-            // A spread is no expression.
-            [argument] => argument.as_expression().is_some_and(literal),
+        let node = call.node_id();
+        if self.signals.contains(&node)
+            && let Some(seed) = call.arguments.first().and_then(Argument::as_expression)
+            && known_primitive(self.values, self.scoping, seed)
+        {
+            self.primitive_seeds.insert(node);
+        }
+        let setter = match strip(&call.callee) {
+            Expression::Identifier(callee) => self
+                .scoping
+                .get_reference(callee.reference_id())
+                .symbol_id()
+                .is_some_and(|symbol| self.setters.contains(&symbol)),
             _ => false,
         };
-        if literal_write {
-            self.literal_writes.insert(call.node_id());
+        let primitive_write = setter
+            && match call.arguments.as_slice() {
+                [] => true,
+                // A spread is no expression.
+                [argument] => argument
+                    .as_expression()
+                    .is_some_and(|argument| self.primitive(argument)),
+                _ => false,
+            };
+        if primitive_write {
+            self.primitive_writes.insert(node);
         }
         walk::walk_call_expression(self, call);
     }

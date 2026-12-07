@@ -100,6 +100,7 @@ impl CheckCx<'_, '_> {
                 &self.module.program,
                 &self.facts.scoping,
                 self.calls(),
+                self.values(),
                 self.source(),
             )
         })

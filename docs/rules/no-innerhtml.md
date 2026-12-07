@@ -105,10 +105,12 @@ give is a literal this module writes, through bindings nothing outside the modul
 - or a leaf is a module-closed literal (ruling P, `solid_semantic::module_closed`), proven by
   construction, each a primitive literal (a string, a number, a boolean, `null`, a template with
   no substitution):
-  - a **signal**'s read `get()`: a proven Solid `createSignal(literal)` (not the function form,
-    no argument spread) destructured in place as `const [get, set]` or `const [get]` (no tuple
-    binding, no rest), every use of `set` a direct call given one literal (through parentheses and
-    TypeScript's `as`, `satisfies`, `!`) or nothing, never
+  - a **signal**'s read `get()`: a proven Solid `createSignal(seed)` (not the function form,
+    no argument spread), its seed a literal or a primitive the constants know (`const A =
+    "<b>a</b>"`), destructured in place as `const [get, set]` or `const [get]` (no tuple
+    binding, no rest), every use of `set` a direct call given nothing or one such value
+    (through parentheses and TypeScript's `as`, `satisfies`, `!`; `set(c ? A : B)` over
+    `const` literals; never a function, an array or a replaceable built-in's result), never
     an updater, never passed on (`onChange={set}`, `ref={set}`), exported, aliased or `.call`ed;
   - a **store**'s member `store.key`: a proven `createStore({ key: literal, … })` given only that
     object literal (plain static keys, no getter, method, computed key, `__proto__` or spread),

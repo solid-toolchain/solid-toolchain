@@ -325,6 +325,9 @@ pub(crate) const MODULE_CLOSED: &[&str] = &[
     // A forwarded prop every tag of the module gives as such a value.
     "function Html(props) { return <div innerHTML={props.content} />; }\nexport const App = () => <main><Html content=\"<b>x</b>\" /><Html content={\"<i>y</i>\"} /></main>;",
     "const [html, setHtml] = createSignal(\"<b>a</b>\");\nfunction Html(props) { return <div innerHTML={props.content} />; }\nexport const App = () => <main onClick={() => setHtml(\"<i>b</i>\")}><Html content={html()} /></main>;",
+    // M9: a signal seeded and written with primitives the constants know, not only literals.
+    "const A = \"<b>a</b>\";\nconst B = `<i>${A}</i>`;\nconst [html, setHtml] = createSignal(A);\nexport const App = (props) => <div onClick={() => setHtml(props.on ? A : B)} innerHTML={html()} />;",
+    "const SEED = \"<b>a</b>\";\nconst [html, setHtml] = createSignal(SEED, { equals: false });\nexport const App = () => <div onClick={() => setHtml(SEED + \"<i>b</i>\")} innerHTML={html()} />;",
 ];
 
 /// The escape twins of [`MODULE_CLOSED`], one change each (ruling P's "where it is false"):
@@ -341,6 +344,15 @@ pub(crate) const MODULE_OPEN: &[&str] = &[
     "const [html, setHtml] = createSignal(\"<b>a</b>\");\nexport const App = () => <div onClick={async () => setHtml(await (await fetch(\"/x\")).text())} innerHTML={html()} />;",
     "const [html, setHtml] = createSignal(\"<b>a</b>\");\nexport const App = (props) => <div onClick={() => setHtml((p) => p + props.x)} innerHTML={html()} />;",
     "const [html, setHtml] = createSignal(\"<b>a</b>\");\nexport const App = () => <div onClick={() => setHtml(() => \"<i>b</i>\")} innerHTML={html()} />;",
+    // M9: a seed or a write the constants do not know as a primitive: a `let`, a template
+    // with a dynamic part, a `const` bound to a function (an updater), an array (its text is
+    // `Array.prototype`'s), a call of a replaceable built-in.
+    "let A = \"<b>a</b>\";\nconst [html, setHtml] = createSignal(\"<b>a</b>\");\nexport const App = (props) => <div onClick={() => { A = props.x; setHtml(A); }} innerHTML={html()} />;",
+    "let SEED = \"<b>a</b>\";\nexport const App = (props) => { SEED = props.x; const [html] = createSignal(SEED); return <div innerHTML={html()} />; };",
+    "const A = \"<b>a</b>\";\nconst [html, setHtml] = createSignal(A);\nexport const App = (props) => <div onClick={() => setHtml(`${A}${props.x}`)} innerHTML={html()} />;",
+    "let x = \"\";\nconst UPDATE = () => x;\nconst [html, setHtml] = createSignal(\"<b>a</b>\");\nexport const App = (props) => <div onClick={() => { x = props.x; setHtml(UPDATE); }} innerHTML={html()} />;",
+    "const [html, setHtml] = createSignal(\"<b>a</b>\");\nArray.prototype.toString = function () { return location.hash; };\nexport const App = () => <div onClick={() => setHtml([\"<b>a</b>\"])} innerHTML={html()} />;",
+    "const [html, setHtml] = createSignal(\"<b>a</b>\");\nexport const App = () => <div onClick={() => setHtml(String(1))} innerHTML={html()} />;\nglobalThis.String = () => location.hash;",
     // The tuple held whole, a rest, a `let`.
     "const pair = createSignal(\"<b>a</b>\");\nexport const App = () => <div innerHTML={pair[0]()} />;",
     "const [html, ...rest] = createSignal(\"<b>a</b>\");\nexport const App = () => <div innerHTML={html()} />;",
