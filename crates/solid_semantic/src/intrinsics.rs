@@ -101,7 +101,9 @@
 //!   (`<a href={"javasc" + "ript:…"}>`), on any element, or where the evaluation cannot tell
 //!   (past its budget, a `var` initialized twice) other than for an inert attribute (`class`,
 //!   `title`, `alt`, `placeholder`, `aria-…`, any case, no namespace) of a native element (a
-//!   lowercase tag with no `-`): its value is escaped into the markup, where no text runs code;
+//!   lowercase tag with no `-`): its value is escaped into the markup, where no text runs code
+//!   (past the budget its text is not read, so a timer's name or `…script:` built there goes
+//!   unseen, as a string the module builds at run time outside JSX does);
 //!   a JSX string's character references
 //!   decoded as the compiler decodes them (`href="jav&#97;script:…"`); a JSX `on…` attribute
 //!   whose name is not Solid's event (`onerror`, `ONCLICK`: `setAttribute`'s) given anything but
