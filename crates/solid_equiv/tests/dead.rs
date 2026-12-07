@@ -892,6 +892,9 @@ fn answers(source: &str, vite: bool) -> Vec<String> {
         } else {
             Known::Unknown
         },
+        // A compile's own options: the marker and built-ins are attested (M4).
+        static_marker: Known::Known(AnalysisOptions::default().static_marker.to_owned()),
+        built_ins: Known::Known(AnalysisOptions::default().built_ins.to_vec()),
         ..RenderConfig::UNKNOWN
     };
     let options = AnalysisOptions {
@@ -1217,6 +1220,9 @@ fn mark_answers(source: &str, vite: bool) -> Vec<String> {
         } else {
             Known::Unknown
         },
+        // A compile's own options: the marker and built-ins are attested (M4).
+        static_marker: Known::Known(AnalysisOptions::default().static_marker.to_owned()),
+        built_ins: Known::Known(AnalysisOptions::default().built_ins.to_vec()),
         ..RenderConfig::UNKNOWN
     };
     let options = AnalysisOptions {

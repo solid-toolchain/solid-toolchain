@@ -935,8 +935,12 @@ fn rule(source: &str, ts: bool) -> Vec<Diagnostic> {
         SourceType::jsx()
     };
     let module = solid_syntax::parse_source(&allocator, source, dialect).unwrap();
+    // A compile's own options: the marker and built-ins the analysis reads are attested (M4).
+    let defaults = AnalysisOptions::default();
     let render = RenderConfig {
         generate: Known::Known(OutputMode::Dom),
+        static_marker: Known::Known(defaults.static_marker.to_owned()),
+        built_ins: Known::Known(defaults.built_ins.to_vec()),
         ..RenderConfig::UNKNOWN
     };
     let options = AnalysisOptions {

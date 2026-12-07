@@ -1200,6 +1200,9 @@ fn answers(source: &str, fact: Fact) -> Vec<String> {
     let module = solid_syntax::parse(&allocator, &document).expect("a probe parses");
     let render = RenderConfig {
         generate: Known::Known(OutputMode::Dom),
+        // A compile's own options: the marker and built-ins are attested (M4).
+        static_marker: Known::Known(AnalysisOptions::default().static_marker.to_owned()),
+        built_ins: Known::Known(AnalysisOptions::default().built_ins.to_vec()),
         ..RenderConfig::UNKNOWN
     };
     let options = AnalysisOptions {
