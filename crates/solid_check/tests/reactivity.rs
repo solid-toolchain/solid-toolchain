@@ -1635,6 +1635,18 @@ fn reads_after_await_never_stale_review() {
         ),
         module(
             "1",
+            "return s();",
+            "",
+            "<div><button onClick={() => setS(2)} /><span textContent=\"x\">{m()}</span></div>",
+        ),
+        module(
+            "1",
+            "return s();",
+            "",
+            "<div innerHTML=\"x\"><button onClick={() => setS(2)} /><span>{m()}</span></div>",
+        ),
+        module(
+            "1",
             "await fail(); return s();",
             "",
             "<p><button onClick={() => setS(2)} />{m()}</p>",
