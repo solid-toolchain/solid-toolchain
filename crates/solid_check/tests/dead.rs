@@ -13,7 +13,7 @@ use solid_semantic::modes::Run;
 const IMPORTS: &str = "import { createSignal, Show, For, Switch, Match } from 'solid-js';\nimport * as solid from 'solid-js';\nimport { isServer } from '@solidjs/web';\n";
 
 /// Reports each marked node's answers, `key client server`, and `(reach …)` where
-/// `CheckCx::reach` also answers `Never` (it must stay as it was).
+/// `CheckCx::reach` answers `Never` in some build.
 struct Probe;
 
 impl Check for Probe {
@@ -420,7 +420,9 @@ fn dead_answers() {
 /// client never runs an extracted function's body (its reference fetches), nor what only that body
 /// calls; on the server an extracted function runs whenever a reference from either build is
 /// called, so nothing it calls is ruled out there, even where the mode facts rule out its
-/// creation in the server build. `CheckCx::reach` keeps its answers.
+/// creation in the server build. `CheckCx::reach` reads the pass too (`Modes::find_extracted`):
+/// `Never` in an extracted body in the client build, and in the server build only where neither
+/// build creates the function (the mode facts; it reads no call graph there).
 #[test]
 fn dead_in_server_function_modules() {
     let app = "export function App() { return <p />; }";
@@ -433,7 +435,7 @@ fn dead_in_server_function_modules() {
         (
             "the body of a server function",
             format!("export async function load() {{ \"use server\"; void \"@a\"; }}\n{app}"),
-            vec!["a D -"],
+            vec!["a D - (reach D -)"],
         ),
         (
             "a helper only a server function calls",
@@ -462,16 +464,23 @@ fn dead_in_server_function_modules() {
         ),
         // The body of a server function the client alone creates: the server runs it on the
         // client's fetch, whatever condition the creation sits under (review of #265/#266).
-        // `CheckCx::reach` keeps its own answer there (`Never` on the server: fact C).
+        // `CheckCx::reach` agrees (the server runs the body on the client's fetch): not `Never` on the server, `Never` on the client.
         (
             "a body created under !isServer",
             "export function App() { if (!isServer) { const f = async () => { \"use server\"; void \"@a\"; }; f(); } return <p />; }".to_owned(),
-            vec!["a D - (reach - D)"],
+            vec!["a D - (reach D -)"],
         ),
         (
             "a nested function's body in a body created under !isServer",
             "export function App() { if (!isServer) { const f = async () => { \"use server\"; const g = async () => { void \"@b\"; }; await g(); void \"@a\"; }; f(); } return <p />; }".to_owned(),
-            vec!["b D - (reach - D)", "a D - (reach - D)"],
+            vec!["b D - (reach D -)", "a D - (reach D -)"],
+        ),
+        (
+            "the body's own isServer guard in a body created under !isServer",
+            "export function App() { if (!isServer) { const f = async () => { \"use server\"; if (!isServer) { void \"@a\"; } void \"@b\"; }; f(); } return <p />; }".to_owned(),
+            // `CheckCx::reach` reads the body's own condition on the server; the dead fact
+            // does not (its server answer in the body is not the mode facts').
+            vec!["a D - (reach D D)", "b D - (reach D -)"],
         ),
         (
             "twin a body created under isServer",
@@ -486,7 +495,9 @@ fn dead_in_server_function_modules() {
         (
             "twin a body created only in a function nothing calls",
             format!("const never = () => {{ if (!isServer) {{ const f = async () => {{ \"use server\"; void \"@a\"; }}; f(); }} }};\n{app}"),
-            vec!["a D D (reach - D)"],
+            // `CheckCx::reach` reads no call graph in such a module: the server answer is the
+            // mode facts' (the client creates it wherever its holder runs).
+            vec!["a D D (reach D -)"],
         ),
         (
             "twin a module-level directive (not read)",
@@ -514,6 +525,89 @@ fn dead_in_server_function_modules() {
         failures.push(format!("unknown directive: {:?}", answers(&unknown)));
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// Compares, at every offset of the module, `CheckCx::reach` with the mode facts
+/// (`CheckCx::modes`) outside the bodies of the functions the host's pass extracts; reports each
+/// offset where they differ.
+struct Outside;
+
+impl Check for Outside {
+    fn rule(&self) -> &'static str {
+        "test/reach-outside"
+    }
+    fn description(&self) -> &'static str {
+        "reach outside extracted bodies"
+    }
+    fn run(&self, cx: &mut CheckCx<'_, '_>) {
+        let extracted = cx.server_functions("use server").to_vec();
+        let calls = cx.calls();
+        let bodies: Vec<(u32, u32)> = calls
+            .functions()
+            .iter()
+            .filter(|info| info.node.is_some_and(|node| extracted.contains(&node)))
+            .map(|info| (info.span.start, info.span.end))
+            .collect();
+        let source = cx.source();
+        let mut found = Vec::new();
+        for offset in 0..source.len() as u32 {
+            if !source.is_char_boundary(offset as usize)
+                || bodies.iter().any(|&(start, end)| {
+                    offset < end && offset >= start && cx.modes().in_body(start, offset)
+                })
+            {
+                continue;
+            }
+            let span = Span::new(offset, offset + 1);
+            if cx.reach(span) != cx.modes().of(span) {
+                found.push(offset);
+            }
+        }
+        assert!(!extracted.is_empty() || bodies.is_empty());
+        for offset in found {
+            cx.report(Span::new(offset, offset + 1), "differs", Vec::new());
+        }
+    }
+}
+
+/// Outside the extracted bodies (their heads included), `CheckCx::reach` in a module the host's
+/// pass extracts functions from answers what the mode facts do: a write in a body (a local of
+/// its own, module state) entangles nothing the mode facts do not (review of fact C's
+/// `CheckCx::reach`).
+#[test]
+fn reach_outside_server_function_bodies_is_the_mode_facts() {
+    let shapes = [
+        "export const App = (props) => (props.on ? <div draggable={true} /> : null);\nexport async function save() { \"use server\"; let n = 0; n++; return n; }",
+        "let saved = 0;\nexport const App = (props) => (props.on ? <p /> : null);\nexport async function save() { \"use server\"; saved++; return saved; }",
+        "export function App(props) { if (!isServer) { const f = async () => { \"use server\"; let n = 0; n++; if (props.x) n--; return n; }; f(); } if (props.on) { void 1; } return <p />; }",
+        "let x = 0;\nif (!isServer) x = 1;\nexport const App = (props) => (props.on ? <p /> : null);\nexport async function save() { \"use server\"; var v = 1; delete globalThis.y; return v; }",
+        "export function make() { return async () => { \"use server\"; let n = 0; n += 1; return n; }; }\nexport const App = (props) => (props.on && typeof document !== \"undefined\" ? <p /> : null);",
+    ];
+    let render = RenderConfig {
+        server_directive: Known::Known(Some("use server".to_owned())),
+        ..RenderConfig::UNKNOWN
+    };
+    let options = AnalysisOptions {
+        host: Host {
+            render: &render,
+            ..Host::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    for body in shapes {
+        let source = format!("{IMPORTS}{body}");
+        let allocator = Allocator::default();
+        let module = solid_syntax::parse_source(&allocator, &source, SourceType::tsx()).unwrap();
+        let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+        let differs = solid_check::run(
+            &module,
+            &facts,
+            None,
+            &options,
+            &[RuleSetting::new(&Outside, Severity::Warning)],
+        );
+        assert!(differs.is_empty(), "{source}: {differs:?}");
+    }
 }
 
 /// The fact is apart: `CheckCx::reach` keeps its answers where only literal control flow or a
