@@ -3903,3 +3903,70 @@ fn a_loop_over_spelled_strings() {
         find,
     );
 }
+
+/// The premises #328's refinements must not take (the design check's counterexamples): a
+/// caller-chosen key (`keyof T`: the prototype-pollution class), a module literal as the
+/// receiver alone (`SEG["constructor"]` is `Object`), a key asserted to a type
+/// (`k as keyof X`), and a key read back from `Object.keys` (jsdom's `Object.keys(document)`
+/// is `["location"]`). Each stays opaque.
+#[test]
+fn unsound_key_premises_stay_opaque() {
+    check(
+        &[
+            (
+                "export function get<T>(o: T, k: keyof T) { return o[k]; }",
+                Opaque,
+            ),
+            ("export const get = <T,>(o: T, k: keyof T) => o[k];", Opaque),
+            (
+                "export function set<T>(o: T, k: keyof T, v: any) { g(o[k], v); }",
+                Opaque,
+            ),
+            (
+                "const SEG = { a: 1, b: 2 }; export const get = (k) => SEG[k];",
+                Opaque,
+            ),
+            (
+                "const SEG = { a: 1 }; export const get = (k) => SEG[k](\"x\");",
+                Opaque,
+            ),
+            (
+                "const SEG = { a: 1 } as const; export const get = (k: keyof typeof SEG) => SEG[k];",
+                Opaque,
+            ),
+            (
+                "const SEG = { a: 1 }; export const get = (o, k) => o[k as keyof typeof SEG];",
+                Opaque,
+            ),
+            (
+                "export const get = (o, k) => o[k as \"a\" | \"b\"];",
+                Opaque,
+            ),
+            (
+                "export const get = (o, k) => o[k satisfies string];",
+                Opaque,
+            ),
+            (
+                "export function f(o) { for (const k of Object.keys(o)) g(o[k]); }",
+                Opaque,
+            ),
+            (
+                "export const f = () => Object.keys(document).map((k) => document[k]);",
+                Opaque,
+            ),
+            (
+                "const K = Object.keys(document); export const f = () => K.map((k) => document[k]);",
+                Opaque,
+            ),
+            (
+                "export function f(o) { for (const k in o) g(o[k]); }",
+                Opaque,
+            ),
+            (
+                "export const f = (o) => Object.keys(o).filter((k) => o[k]).map((k) => o[k]);",
+                Opaque,
+            ),
+        ],
+        find,
+    );
+}
