@@ -1379,9 +1379,10 @@ fn a_narrowed_branch_returning_a_changing_choice_is_reported() {
             1,
         ),
         ("if (!a()) return b() && <i>x</i>; return <b>no</b>;", 1),
+        // #237: `a` is only ever `false`, so the first branch never runs.
         (
             "if (a()) return <i>y</i>; else return b() ? <i>x</i> : <b>y</b>;",
-            2,
+            1,
         ),
     ] {
         let source = format!("{declarations}\nexport function App() {{ {body} }}");
@@ -1395,6 +1396,173 @@ fn a_narrowed_branch_returning_a_changing_choice_is_reported() {
         "{declarations}\nexport function App() {{ if (!a()) {{ const f = () => b() ? 1 : 2; return <i>{{f}}</i>; }} return <b>no</b>; }}"
     );
     assert_none(RULE, &source);
+}
+
+/// #237: an `if`'s branch its test never takes is not walked: the test reads a plain signal
+/// proven never to change, holding a literal (`Calls::held`: no setter, setter uses that never
+/// run, writes of the same literal), every value its sources can take shares one truthiness
+/// (`Calls::range`), or the constants settle it. Only the branch it takes reports. Each dead
+/// form beside a live twin a token apart (the signal written the other truthiness where it
+/// runs, a prop, an unknown call): the twin keeps every report. `solid_equiv`
+/// (`components_return_once`, `DEAD_FORMS`) runs the dead forms under Solid 2.0.4: the return
+/// is never reached.
+#[test]
+fn a_branch_the_test_never_takes_is_not_reported() {
+    const CHOICE: &str = "return b() ? <i>x</i> : <b>y</b>;";
+    const OTHER: &str = "return b() ? <s>x</s> : <u>y</u>;";
+    let live_b = "const [b, setB] = createSignal(false);\nexport const flip = () => setB(true);";
+    let page = |declaration: &str, params: &str, body: &str| {
+        format!(
+            "import {{ createSignal }} from 'solid-js';\nimport {{ check }} from './check';\n{live_b}\n{declaration}\nexport function App({params}) {{\n  {body}\n}}"
+        )
+    };
+    // `a` always `false` (or falsy): a declaration, and the test reading it.
+    let falsy = [
+        "const [a, setA] = createSignal(false);\nfunction never() { setA(true); }",
+        "const [a, setA] = createSignal(false);\nsetTimeout(() => setA(false));",
+        "const [a, setA] = createSignal(0);\nsetTimeout(() => setA(\"\"));",
+        "const [a, setA] = createSignal(0);\nexport const zero = () => setA(() => null);",
+    ];
+    // Its twin a token apart, `a` always truthy: the branch runs.
+    let truthy = [
+        "const [a, setA] = createSignal(true);\nfunction never() { setA(false); }",
+        "const [a, setA] = createSignal(true);\nsetTimeout(() => setA(true));",
+        "const [a, setA] = createSignal(1);\nsetTimeout(() => setA(\"x\"));",
+        "const [a, setA] = createSignal(1);\nexport const one = () => setA(() => 2);",
+    ];
+    // Live: nothing proves which branch runs, so each keeps its report.
+    let live = [
+        (
+            "const [a, setA] = createSignal(false);\nsetTimeout(() => setA(true));",
+            "",
+            "a()",
+        ),
+        (
+            "const [a, setA] = createSignal(false);\nexport const on = () => setA(true);",
+            "",
+            "a()",
+        ),
+        (
+            "const [a, setA] = createSignal(0);\nsetTimeout(() => setA(1));",
+            "",
+            "a()",
+        ),
+        ("", "props", "props.on"),
+        // A setter an importer may call: its values are unknown.
+        (
+            "const [a, setA] = createSignal(false);\nexport { setA };",
+            "",
+            "a()",
+        ),
+        // A writer only a TypeScript `import D = C` alias names (oxc leaves `C` unresolved):
+        // the call graph counts it used, so the write may run (c163be366).
+        (
+            "const [a, setA] = createSignal(false);\nfunction write() { setA(true); }\nexport import run = write;",
+            "",
+            "a()",
+        ),
+        (
+            "const [a, setA] = createSignal(false);\nfunction write() { setA(true); }\nimport run = write;\nsetTimeout(run);",
+            "",
+            "a()",
+        ),
+    ];
+    const X: &str = "return <i>x</i>;";
+    const NO: &str = "return <u>no</u>;";
+    // `(body, its reports where `a` is falsy, where it is truthy, where nothing proves which
+    // branch runs)`; `T` is the test, `N` its negation.
+    type Row = (
+        &'static str,
+        &'static [&'static str],
+        &'static [&'static str],
+        &'static [&'static str],
+    );
+    let bodies: [Row; 5] = [
+        // The issue's: a choice returned directly in the branch never taken.
+        (
+            "if ({T}) CHOICE\n  return <b>no</b>;",
+            &[],
+            &[CHOICE],
+            &[CHOICE],
+        ),
+        // Both branches of an `if`/`else`, each a choice: only the one taken.
+        (
+            "if ({T}) CHOICE\n  else OTHER",
+            &[OTHER],
+            &[CHOICE],
+            &[CHOICE, OTHER],
+        ),
+        (
+            "if ({N}) OTHER\n  else CHOICE",
+            &[OTHER],
+            &[CHOICE],
+            &[OTHER, CHOICE],
+        ),
+        // An early return under a changing test, inside the branch never taken.
+        (
+            "if ({T}) {\n    if (b()) return <i>x</i>;\n  }\n  return <b>no</b>;",
+            &[],
+            &[X],
+            &[X],
+        ),
+        // The never-taken branch's choice does not make the taken one's plain return reported.
+        (
+            "if ({T}) CHOICE\n  else return <u>no</u>;",
+            &[],
+            &[CHOICE],
+            &[CHOICE, NO],
+        ),
+    ];
+    let fill = |body: &str, test: &str| {
+        body.replace("CHOICE", CHOICE)
+            .replace("OTHER", OTHER)
+            .replace("{N}", &format!("!{test}"))
+            .replace("{T}", test)
+    };
+    let mut failures = Vec::new();
+    let mut expect = |source: String, expected: &[&str]| {
+        let found = spans(&source, &check(RULE, &source))
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        if found != expected {
+            failures.push(format!(
+                "{source}\n  expected {expected:?}, found {found:?}"
+            ));
+        }
+    };
+    for (body, when_falsy, when_truthy, when_live) in bodies {
+        for (dead, twin) in falsy.iter().zip(truthy) {
+            expect(page(dead, "", &fill(body, "a()")), when_falsy);
+            expect(page(twin, "", &fill(body, "a()")), when_truthy);
+        }
+        for (declaration, params, test) in live {
+            expect(page(declaration, params, &fill(body, test)), when_live);
+        }
+        // A signal with no setter: its test is no condition that changes (`main`'s answer,
+        // `Changes::Never`), so a choice returned in the branch taken is not reported (recall
+        // lost: a follow-up of #237); an early return under a changing test there is.
+        let nested: &[&str] = if when_truthy == [X] { &[X] } else { &[] };
+        for (literal, expected) in [("false", &[][..]), ("true", nested)] {
+            let declaration = format!("const [a] = createSignal({literal});");
+            expect(page(&declaration, "", &fill(body, "a()")), expected);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// #237: a return in a branch never taken is no early return of the component: the guard
+/// after it is the only one, and its fix leaves the dead `if` as it was (it still never runs).
+#[test]
+fn a_return_never_taken_leaves_the_guard_fix() {
+    let source = "import { createSignal } from 'solid-js';\nconst [a, setA] = createSignal(false);\nfunction never() { setA(true); }\nconst [b, setB] = createSignal(false);\nexport const flip = () => setB(true);\nexport function App() {\n  if (a()) return <s>dead</s>;\n  if (b()) return <i>x</i>;\n  return <b>no</b>;\n}";
+    let diagnostics = check(RULE, source);
+    assert_eq!(spans(source, &diagnostics), ["return <i>x</i>;"]);
+    assert_eq!(diagnostics[0].suggestions.len(), 2);
+    assert_eq!(
+        fixed_by(RULE, source, &diagnostics[0], 1),
+        "import { createSignal } from 'solid-js';\nconst [a, setA] = createSignal(false);\nfunction never() { setA(true); }\nconst [b, setB] = createSignal(false);\nexport const flip = () => setB(true);\nexport function App() {\n  if (a()) return <s>dead</s>;\n  return <>{b() ? <i>x</i> : <b>no</b>}</>;\n}"
+    );
 }
 
 /// Research 2.2: the narrowed `if` runs its branch as plain code only on a proof that its lone
@@ -3098,8 +3266,9 @@ fn code_that_never_runs_is_not_reported() {
         if !check(RULE, &source).is_empty() {
             failures.push(format!("dead form reported:\n{source}"));
         }
+        // The twin reports the early return (#237's choice form, the choice after it too).
         let source = plain_probe(*twin);
-        if spans(&source, &check(RULE, &source)) != ["return <b>early</b>;"] {
+        if spans(&source, &check(RULE, &source)).first() != Some(&"return <b>early</b>;") {
             failures.push(format!("twin not reported:\n{source}"));
         }
     }

@@ -528,7 +528,9 @@ every one tested reported and not reported, every fix applied and re-checked):
   `x || FORCE`, `[s()]`, `typeof x`; through a `const` of the component's too, #149) or by
   every value its signals can take (`Calls::range`: `a() && b()`, `a` only ever written `1` or
   `2`, is always truthy, #207), nor a memo
-  that re-runs to the same value (`Timing::changes`, #149), a branch the constants never take, a return a
+  that re-runs to the same value (`Timing::changes`, #149), a branch the constants never take, nor
+  one an `if`'s test never takes (a signal proven never to change holding a literal, or every
+  value it can take of one truthiness: `Evidence::taken`, #237), a return a
   finalizer overrides, a function only ever called with primitives
   (`FunctionUse::primitive_calls_only`) or used only as the rows of a `const` list of constants
   (`ROWS.map(Row)`, `<For each={ROWS}>{Row}</For>`: per-prop constancy, #159), or code after a statement that always returns (the

@@ -162,6 +162,106 @@ pub const DEAD_FORMS: &[([&str; 5], [&str; 5])] = &[
         ["const make = () => TAG;", "", "", "", ""],
         ["const make = () => TAG;", "", "", "{make()}", ""],
     ),
+    // #237: a branch an `if`'s test never takes (`Evidence::taken`): a plain signal proven
+    // never to change holds a literal (a setter used only where nothing runs it, writes of the
+    // same literal, no setter), or every value it can take is falsy (`Calls::range`); the
+    // `else` of a test always truthy; the issue's choice returned directly in the branch.
+    (
+        [
+            "const [a, setA] = createSignal(false);\nfunction never() { setA(true); }",
+            "if (a()) { EARLY }",
+            "",
+            "TAG",
+            "",
+        ],
+        [
+            "const [a, setA] = createSignal(true);\nfunction never() { setA(true); }",
+            "if (a()) { EARLY }",
+            "",
+            "TAG",
+            "",
+        ],
+    ),
+    (
+        [
+            "const [a, setA] = createSignal(false);\nsetTimeout(() => setA(false));",
+            "if (a()) { EARLY }",
+            "",
+            "TAG",
+            "",
+        ],
+        [
+            "const [a, setA] = createSignal(true);\nsetTimeout(() => setA(false));",
+            "if (a()) { EARLY }",
+            "",
+            "TAG",
+            "",
+        ],
+    ),
+    (
+        [
+            "const [a, setA] = createSignal(0);\nsetTimeout(() => setA(\"\"));",
+            "if (a()) { EARLY }",
+            "",
+            "TAG",
+            "",
+        ],
+        [
+            "const [a, setA] = createSignal(1);\nsetTimeout(() => setA(\"\"));",
+            "if (a()) { EARLY }",
+            "",
+            "TAG",
+            "",
+        ],
+    ),
+    (
+        [
+            "",
+            "const [a] = createSignal(false);\n  if (a()) { EARLY }",
+            "",
+            "TAG",
+            "",
+        ],
+        [
+            "",
+            "const [a] = createSignal(true);\n  if (a()) { EARLY }",
+            "",
+            "TAG",
+            "",
+        ],
+    ),
+    (
+        [
+            "const [a, setA] = createSignal(true);\nfunction never() { setA(false); }",
+            "if (a()) {} else { EARLY }",
+            "",
+            "TAG",
+            "",
+        ],
+        [
+            "const [a, setA] = createSignal(false);\nfunction never() { setA(false); }",
+            "if (a()) {} else { EARLY }",
+            "",
+            "TAG",
+            "",
+        ],
+    ),
+    (
+        [
+            "const [a, setA] = createSignal(false);\nfunction never() { setA(true); }",
+            "if (a()) { EARLY return on() ? <s>x</s> : <u>y</u>; }",
+            "",
+            "TAG",
+            "",
+        ],
+        [
+            "const [a, setA] = createSignal(true);\nfunction never() { setA(true); }",
+            "if (a()) { EARLY return on() ? <s>x</s> : <u>y</u>; }",
+            "",
+            "TAG",
+            "",
+        ],
+    ),
 ];
 
 /// Still reported, where no fact proves the return never runs in both builds, with the
