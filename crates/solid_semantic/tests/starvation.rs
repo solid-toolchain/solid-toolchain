@@ -365,3 +365,44 @@ fn declines_count_from_their_creation_329() {
         assert_eq!(starving(&source), [true], "{source}");
     }
 }
+
+/// #329 review: a registration in a function runs only while that function and its callers
+/// run, whatever gates them; their code after it runs before the timer's task. A user's
+/// listener holding the registration counts (its own code, a microtask it queues, a helper it
+/// calls after, a listener calling the registering helper); another user's listener still does
+/// not (the premise).
+#[test]
+fn a_registrations_callers_are_in_its_window_329() {
+    let button =
+        |body: &str| format!("export const A = () => <button onClick={{() => {{ {body} }}}} />;");
+    assert_eq!(starving(&button(&format!("{TICK} {SPIN}"))), [true]);
+    assert_eq!(
+        starving(&button(&format!(
+            "{TICK} queueMicrotask(() => {{ {SPIN} }});"
+        ))),
+        [true]
+    );
+    assert_eq!(
+        starving(&format!(
+            "const spin = () => {{ {SPIN} }};\n{}",
+            button(&format!("{TICK} spin();"))
+        )),
+        [true]
+    );
+    assert_eq!(
+        starving(&format!(
+            "const reg = () => {{ {TICK} }};\n{}",
+            button(&format!("reg(); {SPIN}"))
+        )),
+        [true]
+    );
+    // The twins: nothing after the registration, another user's listener spinning (a
+    // caller's code counts whole, before the call too: silencing only).
+    assert_eq!(starving(&button(TICK)), [false]);
+    assert_eq!(
+        starving(&format!(
+            "export const A = () => <button onClick={{() => {{ {TICK} }}}} onKeyDown={{() => {{ {SPIN} }}}} />;"
+        )),
+        [false]
+    );
+}
