@@ -21,6 +21,7 @@ mod guards;
 mod host;
 mod imports;
 mod intrinsics;
+mod lands;
 mod listeners;
 mod literal_consts;
 mod modes;
@@ -99,6 +100,7 @@ pub struct Shared {
     caught: caught::Cells,
     server_dom: server_dom::Cells,
     delivery: delivery::Cells,
+    lands: lands::Cells,
 }
 
 impl Shared {
