@@ -616,6 +616,31 @@ const EXTRAS: &[Extra] = &[
         rule: Rule::Silent,
         runs: Runs::Same,
     },
+    // #323: the marker on a split `class` object's value: written once, the read at the use
+    // too.
+    Extra {
+        name: "323 marked static in a class object",
+        declare: "",
+        writes: "",
+        body: r#"const id = props.p;
+  return <p class={{ on: /*@static*/ ID === "NEW", off: props.p === "NEW" }}>x</p>;"#,
+        read: "props.p",
+        app: APP,
+        rule: Rule::Silent,
+        runs: Runs::Same,
+    },
+    // Its twin: no marker, the read at the use is tracked and shows `NEW`.
+    Extra {
+        name: "323 unmarked in a class object",
+        declare: "",
+        writes: "",
+        body: r#"const id = props.p;
+  return <p class={{ on: ID === "NEW" }}>x</p>;"#,
+        read: "props.p",
+        app: APP,
+        rule: Rule::Unfixed("this JSX shows it once"),
+        runs: Runs::Differs,
+    },
     // Blocker 5: a change to a source is not a change to every value read from it.
     Extra {
         name: "5 a key omit removes",
@@ -2483,8 +2508,13 @@ const Ctx = createContext();"#,
 fn rule(source: &str) -> Vec<Diagnostic> {
     let allocator = Allocator::default();
     let module = solid_syntax::parse_source(&allocator, source, SourceType::jsx()).unwrap();
+    // A compile's own options: the harness compiles with the default static marker and
+    // built-ins, so they are attested (M4; #323's marked style value is read only so).
+    let defaults = AnalysisOptions::default();
     let render = RenderConfig {
         generate: Known::Known(OutputMode::Dom),
+        static_marker: Known::Known(defaults.static_marker.to_owned()),
+        built_ins: Known::Known(defaults.built_ins.to_vec()),
         ..RenderConfig::UNKNOWN
     };
     let options = AnalysisOptions {

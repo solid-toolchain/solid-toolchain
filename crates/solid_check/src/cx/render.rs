@@ -160,6 +160,64 @@ impl<'c> CheckCx<'c, '_> {
     /// every other element universal (`Element::universal`: no DOM fact or verdict of it), and
     /// [`Unbuilt::DynamicUnplanned`] over plans built otherwise. Read from the options, no
     /// computation.
+    /// Whether the compiler writes the value at `value` (a property's value in a `style` or
+    /// `class` object on the native element at `element`, a static marker before it:
+    /// `solid_semantic::snapshots::Placement::part`) once and never again, in every client
+    /// build the host makes (#323): in each such mode the render facts say the attribute's
+    /// value is evaluated, and one of the writes the output performs is that value, marked
+    /// (`WriteValue::Dynamic`'s `marked`: written once, outside any effect, whatever
+    /// `effectWrapper` is). The compiler
+    /// reads the marker only on an object it splits (Babel's: static keys, no spread, the DOM's
+    /// renderer); a universal renderer's `setProp`, and the DOM's `style()` on an object it does
+    /// not split, take the whole object in an effect. A `style` object splits only under
+    /// `inlineStyles` (its default), which no host attests: the facts leave whether it is
+    /// evaluated unknown, and so it is not answered (a `class` object splits under every
+    /// option). `false` where
+    /// the host's builds are not known, or none is a client's.
+    pub fn written_once_marked(
+        &self,
+        element: oxc_syntax::node::NodeId,
+        value: oxc_syntax::node::NodeId,
+    ) -> bool {
+        use solid_plan::effective::{WritePath, WriteValue};
+        let Ok(modes) = self.host_modes() else {
+            return false;
+        };
+        if modes.contains(&Mode::Universal) || !modes.iter().any(|mode| !mode.server()) {
+            return false;
+        }
+        let Some(render) = self.render() else {
+            return false;
+        };
+        modes.iter().filter(|mode| !mode.server()).all(|&mode| {
+            render.effective(element, mode).is_some_and(|effective| {
+                !effective.spread
+                    && effective.attributes.iter().any(|attribute| {
+                        // The writes the output performs (its value evaluated), whichever
+                        // writer of the class is last: not where the options decide them.
+                        attribute.evaluated() == Some(true)
+                            && attribute.writes.iter().any(|write| {
+                                solid_kernel::work::tick();
+                                matches!(
+                                    &write.value,
+                                    WriteValue::Dynamic {
+                                        source: Some(source),
+                                        marked: true,
+                                        ..
+                                    } if source.0 == value
+                                ) && matches!(
+                                    write.path,
+                                    WritePath::Dom { effect: false, .. }
+                                        | WritePath::Unknown {
+                                            effect: Some(false) | None
+                                        }
+                                )
+                            })
+                    })
+            })
+        })
+    }
+
     pub fn host_modes(&self) -> Result<&'static [Mode], Unbuilt> {
         let config = self.render_config();
         let hydratable = config.hydratable.known().copied();
