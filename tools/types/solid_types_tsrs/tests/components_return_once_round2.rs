@@ -8,7 +8,7 @@
 //! context, never annotated (B7). Each refused row beside a granting twin.
 //!
 //! Each row shows the report's text and its number of suggestions: `(2)` with the `<Show>`
-//! fix, `(1)` with the fragment alone.
+//! fix, `(1)` with the fragment alone, `(0)` where the rule withholds every fix.
 
 use std::path::{Path, PathBuf};
 
@@ -27,6 +27,9 @@ struct Row {
     granted: bool,
     /// The rule reports the final `return` at all (without it, nothing to grant).
     reported: bool,
+    /// The rule withholds every fix (#343: a write as the component renders, a `ref`'s, an
+    /// escaping setter's), typed or not.
+    withheld: bool,
 }
 
 macro_rules! row {
@@ -37,6 +40,7 @@ macro_rules! row {
             text: $t,
             granted: $g,
             reported: true,
+            withheld: false,
         }
     };
 }
@@ -49,6 +53,20 @@ macro_rules! quiet {
             text: $t,
             granted: false,
             reported: false,
+            withheld: false,
+        }
+    };
+}
+/// A row the rule reports with no fix at all, typed or not.
+macro_rules! withheld {
+    ($n:expr, $t:expr) => {
+        Row {
+            name: $n,
+            extension: "tsx",
+            text: $t,
+            granted: false,
+            reported: true,
+            withheld: true,
         }
     };
 }
@@ -83,10 +101,9 @@ const STRICT_ROWS: &[Row] = &[
         "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean | 1>(true);\n  return open() && <button onClick={(e: MouseEvent & { detail: 1 }) => setOpen(e.detail)} />;\n}\n",
         false
     ),
-    row!(
+    withheld!(
         "a_ref_annot",
-        "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean | \"x\">(true);\n  return open() && <input ref={(el: HTMLInputElement & { value: \"x\" }) => setOpen(el.value)} />;\n}\n",
-        false
+        "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean | \"x\">(true);\n  return open() && <input ref={(el: HTMLInputElement & { value: \"x\" }) => setOpen(el.value)} />;\n}\n"
     ),
     row!(
         "a_export_spec_setter",
@@ -98,15 +115,13 @@ const STRICT_ROWS: &[Row] = &[
         "import { createSignal } from \"solid-js\";\nconst [open, setOpen] = createSignal(true);\nexport default setOpen;\nexport function A() {\n  return open() && <dialog />;\n}\n",
         false
     ),
-    row!(
+    withheld!(
         "a_export_tuple",
-        "import { createSignal } from \"solid-js\";\nconst [open, setOpen] = createSignal(true);\nexport const pair = [open, setOpen] as const;\nexport function A() {\n  return open() && <dialog />;\n}\n",
-        false
+        "import { createSignal } from \"solid-js\";\nconst [open, setOpen] = createSignal(true);\nexport const pair = [open, setOpen] as const;\nexport function A() {\n  return open() && <dialog />;\n}\n"
     ),
-    row!(
+    withheld!(
         "a_returned_pair",
-        "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal(true);\n  (globalThis as any).s = [open, setOpen];\n  return open() && <dialog />;\n}\n",
-        false
+        "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal(true);\n  (globalThis as any).s = [open, setOpen];\n  return open() && <dialog />;\n}\n"
     ),
     row!(
         "a_index_sig",
@@ -198,10 +213,9 @@ const LOOSE_ROWS: &[Row] = &[
         "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean | 1>(true);\n  return open() && <button onClick={(e: MouseEvent & { detail: 1 }) => setOpen(e.detail)} />;\n}\n",
         false
     ),
-    row!(
+    withheld!(
         "l_ref_annot",
-        "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean | \"x\">(true);\n  return open() && <input ref={(el: HTMLInputElement & { value: \"x\" }) => setOpen(el.value)} />;\n}\n",
-        false
+        "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean | \"x\">(true);\n  return open() && <input ref={(el: HTMLInputElement & { value: \"x\" }) => setOpen(el.value)} />;\n}\n"
     ),
     row!(
         "l_annotated_wider",
@@ -372,7 +386,7 @@ fn run(tag: &str, config: &str, rows: &[Row]) -> Vec<String> {
         // No type layer: the fragment alone (T0).
         let fast = finals(shown(&project, path, text), text);
         let expected = if row.reported {
-            vec![format!("{} (1)", report(text))]
+            vec![format!("{} ({})", report(text), usize::from(!row.withheld))]
         } else {
             Vec::new()
         };
@@ -394,7 +408,13 @@ fn run(tag: &str, config: &str, rows: &[Row]) -> Vec<String> {
             vec![format!(
                 "{} ({})",
                 report(text),
-                if row.granted { 2 } else { 1 }
+                if row.withheld {
+                    0
+                } else if row.granted {
+                    2
+                } else {
+                    1
+                }
             )]
         } else {
             Vec::new()

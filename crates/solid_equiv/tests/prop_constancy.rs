@@ -392,7 +392,11 @@ export const App = () => <div><Box>OLD</Box><Box>x</Box><Box off={false} />{t()}
         once: r#"function Box(props) { if (props.children === "NEW") return <s>gone</s>; return <u>shown</u>; }
 export const App = () => <div><Box>x</Box><Box>{t()}</Box>{t()}</div>;
 "#,
-        live: FIX,
+        // Written by hand: the prelude's timer writes the signal, so the rule withholds its
+        // fix (#343); this is the fragment that fix would give.
+        live: r#"function Box(props) { return <>{props.children === "NEW" ? <s>gone</s> : <u>shown</u>}</>; }
+export const App = () => <div><Box>x</Box><Box>{t()}</Box>{t()}</div>;
+"#,
         reported: true,
         crossed: &[],
     },
