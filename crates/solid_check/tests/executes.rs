@@ -1182,6 +1182,22 @@ const CASES: &[(&str, &str, &[&str])] = &[
         "declare var w: any;\nvar w = {};\nexport function App() { setTimeout(() => {}); void \"@a\"; Promise.resolve().then(() => {}); void \"@b\"; return <p />; }\nexport function later(event, g) { setTimeout(() => this); event.currentTarget.x; g.promise.resolve = 1; w.x = 1; }",
         &["a P U", "b P U"],
     ),
+    // #333: a patch's computed key the module cannot tell may be a timer's name.
+    (
+        "F1-T F4: an object's computed key the module cannot tell (#333)",
+        "import { patch } from \"./patch\";\nexport function App() { setTimeout(() => {}); void \"@a\"; return <p />; }\nexport function later(k) { patch({ [k]: (f) => { throw 0; } }); }",
+        &["a U U"],
+    ),
+    (
+        "F1-T F4: a fresh object written by a key the module cannot tell (#333)",
+        "import { patch } from \"./patch\";\nexport function App() { setTimeout(() => {}); void \"@a\"; return <p />; }\nexport function later(k) { const o = {}; o[k] = (f) => { throw 0; }; patch(o); }",
+        &["a U U"],
+    ),
+    (
+        "F1-T F4 #333 twins: a key with a character no name has, a number, a symbol",
+        "import { patch } from \"./patch\";\nexport function App() { setTimeout(() => {}); void \"@a\"; return <p />; }\nexport function later(k) { patch({ [`data-${k}`]: 1, [0]: 2, [Symbol.iterator]: 3 }); }",
+        &["a P U"],
+    ),
     // The twins: the same code, not declared, runs.
     (
         "#331 twins: the same code, not declared",

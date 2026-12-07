@@ -20,9 +20,15 @@
 //!    `e.view.setTimeout = …`, `el.onclick = …`).
 //! 4. **A member defined by a subclass**: a class with an `extends` clause that defines one of
 //!    those names (`class A extends Array { map() {} }`); a timer's or listener's name as any
-//!    object key (`{ setTimeout: … }`, a patch for `Object.assign`).
+//!    object key (`{ setTimeout: … }`, a patch for `Object.assign`). A computed key the module
+//!    cannot tell is any of those names (#333): an object's or a class member's (`{ [k]: f }`,
+//!    `class { static [k] = f }`), or a fresh literal's written member (`const o = {}; o[k] =
+//!    f`; a `delete` puts nothing). Told are the keys [`Intrinsics::opaque`]'s list tells, and a
+//!    text with a character no name has (`` `data-${k}` ``, `"aria-" + k`); a binding or a
+//!    symbol that may not name nothing there makes the key any.
 //! 5. **Every group at once**: a computed member written with a key the module does not spell
-//!    (`o[k] = …`; not a number literal), `Object.assign`, `Object.defineProperty(ies)`,
+//!    or fold to a string (`o[k] = …`; not a number literal; `o["set" + "Timeout"] = …` is that
+//!    name's, route 3, and the name's checks below), `Object.assign`, `Object.defineProperty(ies)`,
 //!    `Object.setPrototypeOf`, `Reflect.set`, `Reflect.defineProperty`,
 //!    `Reflect.deleteProperty`, `Reflect.setPrototypeOf`, `__defineGetter__`/`__defineSetter__`,
 //!    each on anything but a fresh literal (an object or array literal, or a `const` initialized
@@ -767,6 +773,8 @@ impl Intrinsics {
             uses_this: FxHashSet::default(),
             function_spans: FxHashMap::default(),
             timer_this: Vec::new(),
+            patch_keyed: Vec::new(),
+            patch_symbol: false,
         };
         for symbol in scoping.symbol_ids() {
             for reference in scoping.get_resolved_references(symbol) {
@@ -823,6 +831,17 @@ impl Intrinsics {
         }
         if scan.symbol_keyed && scan.found.touched & Builtin::Symbol.bit() != 0 {
             scan.opaque();
+        }
+        // A patch's computed key named nothing only if its bindings hold no string and its
+        // symbols are the built-in `Symbol`'s (#333).
+        if !harmless_bindings(
+            std::mem::take(&mut scan.patch_keyed),
+            scoping,
+            &scan.declarators,
+            &declarators.plain,
+        ) || (scan.patch_symbol && scan.found.touched & Builtin::Symbol.bit() != 0)
+        {
+            scan.patch_any();
         }
         // A function a timer is given whose own `this` it reads: the timer calls it with the
         // global object (#341, G1).
@@ -1195,6 +1214,11 @@ struct Scan<'s, 'a> {
     /// function written in place (`Ok`, by span) or a binding (`Err`): HTML's timers call it
     /// with the global object as `this` (#341, G1).
     timer_this: Vec<Result<Span, SymbolId>>,
+    /// The bindings a patch's computed key reads ([`Scan::patch_key`]), each to be proven
+    /// [harmless](harmless_bindings): else the key may name anything.
+    patch_keyed: Vec<SymbolId>,
+    /// A patch's computed key is a symbol: `Symbol` must be intact.
+    patch_symbol: bool,
 }
 
 /// A JSX attribute that navigates to its value ([`NAVIGATES`], `xlink:href` too, any case), as
@@ -1238,6 +1262,32 @@ fn leading_text<'t>(expression: &'t Expression<'_>) -> Option<&'t str> {
             }
             _ => return None,
         }
+    }
+}
+
+/// Whether every string `expression` may give holds a character that is not an identifier's
+/// (`` `data-${k}` ``, `"aria-" + k`): a concatenation (`+`) one of whose operands, through
+/// nested concatenations, is a string literal or a template with such a character in its text,
+/// or such a template. The result holds that text, so it names no built-in (#333).
+fn names_no_identifier(expression: &Expression<'_>) -> bool {
+    solid_kernel::work::tick();
+    let marked = |text: &str| {
+        text.chars()
+            .any(|c| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+    };
+    match expression.get_inner_expression() {
+        Expression::StringLiteral(literal) => literal.value.as_str().is_some_and(marked),
+        Expression::TemplateLiteral(template) => template.quasis.iter().any(|quasi| {
+            quasi
+                .value
+                .cooked
+                .and_then(|cooked| cooked.as_str())
+                .is_some_and(marked)
+        }),
+        Expression::BinaryExpression(binary) if binary.operator == BinaryOperator::Addition => {
+            names_no_identifier(&binary.left) || names_no_identifier(&binary.right)
+        }
+        _ => false,
     }
 }
 
@@ -1748,8 +1798,8 @@ impl<'a> Scan<'_, 'a> {
         }
     }
 
-    /// A member written, updated or deleted (routes 3, 5, 6 and code writes).
-    fn write(&mut self, member: &MemberExpression<'a>) {
+    /// A member written, updated or deleted (`delete`; routes 3, 5, 6 and code writes).
+    fn write(&mut self, member: &MemberExpression<'a>, delete: bool) {
         if let MemberExpression::ComputedMemberExpression(computed) = member
             && matches!(computed.expression, Expression::NumericLiteral(_))
         {
@@ -1767,33 +1817,49 @@ impl<'a> Scan<'_, 'a> {
             self.touch(Builtin::Symbol);
         }
         match self.member_name(member).map(JSStr::as_str) {
-            Some(Some(name)) => {
-                for group in Builtin::ALL {
-                    if group.member(name) {
-                        self.touch(group);
-                    }
-                }
-                self.install(name);
-                // On any receiver: an alias of the global object (`import g from "global"`).
-                self.promise_written |= name == "Promise";
-                self.stringifier_written |= name == "toString" || name == "valueOf";
-                self.json_written |= name == "toJSON";
-                if name == "__proto__" {
-                    self.all();
-                }
-                if listed(CODE_WRITES, name) {
-                    self.opaque();
-                }
-            }
+            Some(Some(name)) => self.write_named(name),
             // A name with a lone surrogate names no built-in.
             Some(None) => {}
             None => {
-                if !matches!(member, MemberExpression::PrivateFieldExpression(_))
-                    && !self.fresh(Some(member.object()))
-                {
+                let MemberExpression::ComputedMemberExpression(computed) = member else {
+                    return;
+                };
+                // A key the module folds to is its name (`o["set" + "Timeout"] = f`).
+                if let Some(name) = self.told_key(&computed.expression) {
+                    self.write_named(&name);
+                } else if !self.fresh(Some(member.object())) {
                     self.all();
+                } else if !delete {
+                    // A fresh literal written by a key the module cannot tell is a patch
+                    // (`const o = {}; o[k] = f`, as `{ [k]: f }` is: #333); a key deleted
+                    // puts nothing.
+                    match self.patch_key(&computed.expression) {
+                        Some(Some(name)) => self.patch_name(&name),
+                        Some(None) => {}
+                        None => self.patch_any(),
+                    }
                 }
             }
+        }
+    }
+
+    /// A member written by its name, on any receiver (route 3).
+    fn write_named(&mut self, name: &str) {
+        for group in Builtin::ALL {
+            if group.member(name) {
+                self.touch(group);
+            }
+        }
+        self.install(name);
+        // On any receiver: an alias of the global object (`import g from "global"`).
+        self.promise_written |= name == "Promise";
+        self.stringifier_written |= name == "toString" || name == "valueOf";
+        self.json_written |= name == "toJSON";
+        if name == "__proto__" {
+            self.all();
+        }
+        if listed(CODE_WRITES, name) {
+            self.opaque();
         }
     }
 
@@ -2111,6 +2177,79 @@ impl<'a> Scan<'_, 'a> {
         }
     }
 
+    /// A patch's key named `name` (route 4: `{ setTimeout: … }`, `o.setTimeout = …` on a fresh
+    /// `o`): an unseen copier may put it on the global object.
+    fn patch_name(&mut self, name: &str) {
+        for group in [
+            Builtin::Timer,
+            Builtin::Listener,
+            Builtin::Conversions,
+            Builtin::Error,
+        ] {
+            // The conversions' and the errors' members too (`{ stringify }`,
+            // `{ captureStackTrace }`).
+            let named = match group {
+                Builtin::Conversions | Builtin::Error => group.member(name),
+                _ => group.global(name),
+            };
+            if named {
+                self.touch(group);
+            }
+        }
+        self.promise_written |= name == "Promise";
+    }
+
+    /// A patch's key the module cannot tell (#333): it may name any of route 4's names.
+    fn patch_any(&mut self) {
+        for group in [
+            Builtin::Timer,
+            Builtin::Listener,
+            Builtin::Conversions,
+            Builtin::Error,
+        ] {
+            self.touch(group);
+        }
+        self.promise_written = true;
+    }
+
+    /// What a patch's computed key may name (#333), as [`Scan::computed_key`] tells a read's,
+    /// but a key whose binding is not proven [harmless](harmless_bindings) or whose symbol may
+    /// not be the built-in's is [`Scan::patch_any`], not opaque: `Some(Some(name))` a name the
+    /// module spells or folds to, `Some(None)` none (a number, a boolean, a text with a
+    /// character no name has: `` `data-${k}` ``), `None` any.
+    fn patch_key(&mut self, key: &Expression<'a>) -> Option<Option<String>> {
+        if let Some(name) = self.told_key(key) {
+            return Some(Some(name));
+        }
+        let mut budget = FOLD_BUDGET;
+        if let Some(Folded::Number(_) | Folded::Flag(_) | Folded::Nullish) =
+            self.fold(key.get_inner_expression(), &mut budget)
+        {
+            return Some(None);
+        }
+        if names_no_identifier(key) {
+            return Some(None);
+        }
+        let symbol = match key.get_inner_expression() {
+            Expression::StaticMemberExpression(member) => {
+                listed(WELL_KNOWN_SYMBOLS, &member.property.name)
+                    && self.is_global(&member.object, "Symbol")
+            }
+            Expression::CallExpression(call) => self.is_global(&call.callee, "Symbol"),
+            _ => false,
+        };
+        if symbol {
+            self.patch_symbol = true;
+            return Some(None);
+        }
+        let mut bindings = Vec::new();
+        if harmless(key, self.scoping, &mut bindings) {
+            self.patch_keyed.extend(bindings);
+            return Some(None);
+        }
+        None
+    }
+
     /// A key of a destructuring pattern, spelled or computed: a computed one the module
     /// cannot tell may name anything (`const { [k]: w } = document`, #328).
     fn pattern_key(&mut self, key: &PropertyKey<'a>) {
@@ -2270,8 +2409,10 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 Some(None) => {}
                 None => self.opaque(),
             }
-        } else if let Some(name) = self.spelled_key(&member.expression).and_then(JSStr::as_str) {
-            self.named(member.span, object, name);
+        } else if let Some(name) = self.told_key(&member.expression) {
+            // A written member's folded name is its name ([`Scan::write`]): `o["inner" +
+            // "HTML"] = s` is `o.innerHTML = s`.
+            self.named(member.span, object, &name);
         }
         walk::walk_computed_member_expression(self, member);
     }
@@ -2284,21 +2425,21 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             if !self.logical.contains(&member.span()) {
                 self.targets.insert(member.span());
             }
-            self.write(member);
+            self.write(member, false);
         }
         // A navigation, in every write position (a pattern, a loop's head, an update, a
         // compound assignment), to anything but a string the module spells.
         let navigation = match target {
             SimpleAssignmentTarget::AssignmentTargetIdentifier(identifier) => {
                 (self.symbol(identifier).is_none())
-                    .then(|| (identifier.span, identifier.name.as_str()))
+                    .then(|| (identifier.span, identifier.name.to_string()))
             }
             target => target_member(target)
-                .and_then(|member| Some((member.span(), self.member_name(member)?.as_str()?))),
+                .and_then(|member| Some((member.span(), self.told_name(member)?))),
         };
-        if let Some((span, name)) = navigation
+        if let Some((span, name)) = &navigation
             && listed(NAVIGATES, name)
-            && !self.spelled_targets.contains(&span)
+            && !self.spelled_targets.contains(span)
         {
             self.opaque();
         }
@@ -2366,7 +2507,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 argument => {
                     if let Some(member) = unchained_member(argument) {
                         self.targets.insert(member.span());
-                        self.write(member);
+                        self.write(member, true);
                     }
                 }
             }
@@ -2759,23 +2900,21 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         if let PropertyKey::StaticIdentifier(identifier) = key {
             self.reflected(identifier.span, identifier.name.as_str());
         }
-        if let Some(name) = self.key_name(key)
-            && let Some(name) = name.as_str()
-        {
-            for group in [
-                Builtin::Timer,
-                Builtin::Listener,
-                Builtin::Conversions,
-                Builtin::Error,
-            ] {
-                // The conversions' and the errors' members too (`{ stringify }`,
-                // `{ captureStackTrace }`).
-                let named = match group {
-                    Builtin::Conversions | Builtin::Error => group.member(name),
-                    _ => group.global(name),
-                };
-                if named {
-                    self.touch(group);
+        match self.key_name(key) {
+            Some(name) => {
+                if let Some(name) = name.as_str() {
+                    self.patch_name(name);
+                }
+            }
+            // A computed key the module cannot tell may be any of those names (`{ [k]: f }`,
+            // `class { static [k] = f }`, #333).
+            None => {
+                if let Some(expression) = key.as_expression() {
+                    match self.patch_key(expression) {
+                        Some(Some(name)) => self.patch_name(&name),
+                        Some(None) => {}
+                        None => self.patch_any(),
+                    }
                 }
             }
         }

@@ -76,7 +76,6 @@ fn controls_stay_intact() {
         "export const App = (props) => <button onClick={() => props.go()} class=\"b\"><a href=\"/home\">{props.label}</a></button>;",
         "const first = [1][0]; const k = \"count\"; const read = () => store[k]; for (let i = 0; i < n; i++) store[i];",
         "function walk(parent, top) { return parent && top; } const node = { parent: null, top: 0 };",
-        "const cache = {}; export const put = (k, v) => { cache[k] = v; };",
         "const merged = Object.assign({}, a, b); const keys = Object.keys(merged); Object.freeze(merged);",
         "const slice = Array.prototype.slice.call(list, 1); const has = Object.prototype.hasOwnProperty.call(o, \"k\");",
         "import { lazy } from \"solid-js\"; export const Page = lazy(() => import(\"./Page\"));",
@@ -1300,7 +1299,8 @@ fn a_const_string_key_is_spelled() {
         // Recall: the name touches no group (the twin's `let` may hold anything).
         (
             "const key = \"count\"; export const f = (state) => { state[key] = 1; };",
-            "let key = \"count\"; export const f = (state) => { state[key] = 1; };",
+            // A `let` never written holds its initializer: it folds, as a read's key does.
+            "let key = \"count\"; key = k; export const f = (state) => { state[key] = 1; };",
         ),
         (
             "export const f = (state) => { state[key] = 1; }; const key = `count`;",
@@ -1344,14 +1344,16 @@ fn a_const_string_key_is_spelled() {
                 "const key = \"count\"; export function f(state) { var key = g(); state[key] = 1; }",
                 Every,
             ),
-            // A `const` holding anything else.
-            ("const k = \"co\" + \"unt\"; s[k] = 1;", Every),
+            // A `const` holding anything else (a concatenation folds: its name, #333).
+            ("const k = \"constr\" + \"uctor\"; s[k] = 1;", Opaque),
+            ("const k = \"ma\" + \"p\"; s[k] = 1;", Intact(ArrayProto)),
             ("const k = g(); s[k] = 1;", Every),
         ],
         find,
     );
     for source in [
         "const k = \"mop\"; x[k] = f;",
+        "const k = \"co\" + \"unt\"; s[k] = 1;",
         "const k = \"constructer\"; const F = f[k];",
         "const k = \"getAttribute\"; el[k](\"onclick\", s);",
         "const k = \"hreg\"; a[k] = u;",
@@ -2789,9 +2791,10 @@ fn keys_the_module_cannot_tell() {
         "const n = 3; w[n]; const k = \"count\"; w[k]; w[\"na\" + \"me\"]; w[`id`];",
         "const it = w[Symbol.iterator]; const s = w[Symbol(\"a\")]; const f = w[Symbol.for(\"a\")];",
         "const { [0]: a, [Symbol.iterator]: it } = w;",
-        // A write is route 5's (a fresh literal's key leaves the built-ins).
-        "const o = {}; o[k] = v; const p = {}; delete p[k];",
-        "const o = {}; o[k] += 1; o[k]++;",
+        // A write is route 5's (a fresh literal's key leaves the built-ins); a key deleted
+        // puts nothing (a key put is a patch: #333, `a_patch_key_the_module_cannot_tell`).
+        "const p = {}; delete p[k];",
+        "const o = {}; let i = 0; o[i] += 1; o[i]++; for (let j = 0; j < n; j++) o[j] = v;",
         // A spelled reflection, an enumerator of a literal.
         "Reflect.get(o, \"count\"); Object.getOwnPropertyDescriptor(o, \"a\");",
         "Object.values({ a: 1 }); Object.entries([1, 2]); Object.keys(w);",
@@ -2950,4 +2953,73 @@ fn pre_existing_routes_to_the_global_object() {
     // G4 for the DOM globals: an ambient `document` written is the global written.
     assert!(!find("declare let document: any;\ndocument = d;").dom_global_intact("document"));
     assert!(find("let document: any;\ndocument = d;").dom_global_intact("document"));
+}
+
+/// #333: a patch's computed key the module cannot tell (an object literal's, a class member's,
+/// a fresh literal's written member) may be any of route 4's names; a key it folds to is that
+/// name. A written member's folded name keeps its read checks (`innerHTML`, `href`).
+#[test]
+fn a_patch_key_the_module_cannot_tell() {
+    check(
+        &[
+            ("export const p = { [k]: f };", Intact(Timer)),
+            ("export const p = { [k]: f };", Intact(Listener)),
+            ("export const p = { [k]: f };", Intact(Builtin::Conversions)),
+            ("export const p = { [k]: f };", Intact(Builtin::Error)),
+            ("class A { static [k] = f; }", Intact(Timer)),
+            ("class A { [k]() {} }", Intact(Listener)),
+            ("const o = { get [k]() { return f; } };", Intact(Timer)),
+            ("const o = { [g()]: f };", Intact(Timer)),
+            ("const o = { [`on${e}`]: f };", Intact(Timer)),
+            ("const o = { [\"set\" + \"Timeout\"]: f };", Intact(Timer)),
+            (
+                "const o = { [`add${\"EventListener\"}`]: f };",
+                Intact(Listener),
+            ),
+            ("let i = 0; i = s; const o = { [i]: f };", Intact(Timer)),
+            ("const j = s; const o = { [j]: f };", Intact(Timer)),
+            (
+                "const S = Symbol;\nconst o = { [Symbol.iterator]: f };",
+                Intact(Timer),
+            ),
+            ("const o = { [Symbol.for(\"x\")]: f };", Intact(Timer)),
+            ("const o = {};\no[k] = f;", Intact(Timer)),
+            ("const o = {};\no[k] = f;", Intact(Listener)),
+            ("const a = [];\na[k] = f;", Intact(Timer)),
+            (
+                "const o = {};\no[\"set\" + \"Timeout\"] = f;",
+                Intact(Timer),
+            ),
+            ("({})[k] = f;", Intact(Timer)),
+            // A dictionary written by a parameter's key: a patch an unseen copier may put on
+            // the global object (it was a control before #333).
+            (
+                "const cache = {}; export const put = (k, v) => { cache[k] = v; };",
+                Intact(Timer),
+            ),
+            ("const o = {}; o[k] += 1;", Intact(Timer)),
+            ("const o = {}; o[k]++;", Intact(Timer)),
+            ("const o = {}; [o[k]] = f;", Intact(Timer)),
+            // A folded written member keeps its name's checks.
+            ("o[\"inner\" + \"HTML\"] = s;", Opaque),
+            ("a[\"hr\" + \"ef\"] = u;", Opaque),
+            ("a[`text${\"Content\"}`] = u;", Opaque),
+            (
+                "g[\"Pro\" + \"mise\"] = P;\nnew Promise((r) => setTimeout(r));",
+                Opaque,
+            ),
+        ],
+        find,
+    );
+    intact_twins(&[
+        "const o = { [0]: f, [1 + 1]: g, [`data-${k}`]: v, [\"aria-\" + k]: w, [-1]: x };",
+        "const o = { [Symbol.iterator]() {} };",
+        "class A { [Symbol.iterator]() {} static [Symbol.hasInstance]() {} }",
+        "for (let i = 0; i < n; i++) { const o = { [i]: f }; }",
+        "const o = {};\nfor (let i = 0; i < n; i++) o[i] = f;\ndelete o[k];",
+        "const o = {};\no[\"da\" + \"ta\"] = f;",
+        "const o = { [\"a\" + \"b\"]: f, [`x-${k}`]: g };",
+        "const o = { [typeof k]: f, [k === 1 ? 0 : 1]: g };",
+        "const { [0]: first } = xs;",
+    ]);
 }
