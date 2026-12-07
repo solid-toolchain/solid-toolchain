@@ -11,7 +11,7 @@ use oxc_allocator::Allocator;
 use solid_check::{Check, CheckCx, RuleSetting};
 use solid_kernel::{Severity, SourceType, Span};
 use solid_semantic::AnalysisOptions;
-use solid_semantic::executes::Exec;
+use solid_semantic::executes::{Entries, Exec};
 use solid_semantic::host::{Build, Known, OutputMode, RenderConfig};
 use support::scaling::assert_linear;
 
@@ -3219,6 +3219,130 @@ fn provider_children_run_where_their_value_is_read() {
     for (name, body, expected) in PROVIDER_CONTEXTS {
         let found = mounted(body);
         if found != *expected {
+            failures.push(format!("{name}: {found:?}, expected {expected:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Ruling L+: where nothing can read the module's bindings once its body fails (Vite attested,
+/// Solid's renderer, no import cycle: `CheckCx::sealed`) and D2 proves no certain throw at load
+/// (`Modes::load`), an importer reaching an export implies every top-level step completed: an
+/// `await`, a global's read, a conversion, a call the list does not prove. Both exported entries
+/// (a component; ruling E's function, opted in), never the module's own code after the step.
+/// W7: where D2 proves the load throws (it marks the export dead), executes proves nothing;
+/// without Vite, or with a module of the project imported, L+ claims nothing. Runtime twins:
+/// `solid_equiv`'s `executes::loaded_modules_hold_at_runtime`.
+#[test]
+fn ruling_l_plus_every_top_level_step() {
+    struct Loaded;
+    impl Check for Loaded {
+        fn rule(&self) -> &'static str {
+            "test/executes-loaded"
+        }
+        fn description(&self) -> &'static str {
+            "dead and executes at each marker"
+        }
+        fn run(&self, cx: &mut CheckCx<'_, '_>) {
+            let source = cx.source().to_owned();
+            let mut found = Vec::new();
+            for key in ["@a", "@e", "@m"] {
+                let Some(start) = source.find(&format!("\"{key}\"")) else {
+                    continue;
+                };
+                let span = Span::new(start as u32, start as u32 + key.len() as u32 + 2);
+                for build in [Build::Client, Build::Server] {
+                    let dead = if cx.dead(span, build) { "dead" } else { "-" };
+                    let (exec, _) = cx.executes_entries(
+                        span,
+                        build,
+                        Entries {
+                            exported_functions: true,
+                            ..Entries::default()
+                        },
+                    );
+                    let proven = if exec == Exec::Proven { "P" } else { "U" };
+                    found.push(format!("{key} {dead} {proven}"));
+                }
+            }
+            cx.report(Span::new(0, 0), found.join(" | "), Vec::new());
+        }
+    }
+    let exports = "export function App() { void \"@a\"; return <p />; }\nexport function helper() { void \"@e\"; }\n";
+    let both = |answer: &str| format!("@a {answer} | @a {answer} | @e {answer} | @e {answer}");
+    let cases: Vec<(&str, String, bool, String)> = vec![
+        (
+            "an await",
+            format!("await Promise.resolve();\n{exports}"),
+            true,
+            both("- P"),
+        ),
+        (
+            "globals, a conversion, Solid's calls the list does not prove",
+            format!(
+                "const f = new Intl.NumberFormat('en-US');\nconst el = document.getElementById('x');\nconst s = String(f) + Error.name;\ncreateContext();\nawait Promise.resolve();\n{exports}"
+            ),
+            true,
+            both("- P"),
+        ),
+        (
+            "the module's own code after the await",
+            format!("await Promise.resolve();\nvoid \"@m\";\n{exports}"),
+            true,
+            format!("{} | @m - U | @m - U", both("- P")),
+        ),
+        // W7: D2's certain throw.
+        (
+            "null.x after the await",
+            format!("await Promise.resolve();\n// @ts-ignore\nnull.x;\n{exports}"),
+            true,
+            both("dead U"),
+        ),
+        (
+            "a throw",
+            format!("await Promise.resolve();\nthrow new Error('load');\n{exports}"),
+            true,
+            both("dead U"),
+        ),
+        (
+            "no Vite attested",
+            format!("await Promise.resolve();\n{exports}"),
+            false,
+            both("- U"),
+        ),
+        (
+            "a module of the project imported",
+            format!("import {{ x }} from './x';\nawait Promise.resolve(x);\n{exports}"),
+            true,
+            both("- U"),
+        ),
+    ];
+    let vite = support::vite_render();
+    let dom = support::dom_render();
+    let mut failures = Vec::new();
+    for (name, body, attested, expected) in cases {
+        let source = format!("import {{ createContext }} from 'solid-js';\n{body}");
+        let allocator = Allocator::default();
+        let module = solid_syntax::parse_source(&allocator, &source, SourceType::tsx()).unwrap();
+        let options = AnalysisOptions {
+            host: solid_semantic::host::Host {
+                render: if attested { &vite } else { &dom },
+                ..solid_semantic::host::Host::default()
+            },
+            ..AnalysisOptions::default()
+        };
+        let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+        let found: Vec<String> = solid_check::run(
+            &module,
+            &facts,
+            None,
+            &options,
+            &[RuleSetting::new(&Loaded, Severity::Warning)],
+        )
+        .into_iter()
+        .map(|diagnostic| diagnostic.message)
+        .collect();
+        if found != [expected.clone()] {
             failures.push(format!("{name}: {found:?}, expected {expected:?}"));
         }
     }
