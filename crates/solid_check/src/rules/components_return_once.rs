@@ -26,7 +26,10 @@
 //! through a `const` of the component's too, `const ok = props.v || FORCE`, #149), or whatever
 //! values its signals take (`Calls::range`: `a() && b()`, `a` only ever written `1` or `2`, is
 //! always truthy, #207: [`Evidence::flips_never`]); a
-//! branch the constants never take; a return a finalizer that always completes abruptly
+//! branch the constants never take, nor one an `if`'s test never takes because a plain signal
+//! proven never to change holds a literal there (`Calls::held`: `if (a()) return b() ? x : y;`,
+//! `a` only ever `false`) or every value its sources can take shares one truthiness
+//! (`Calls::range`; [`Evidence::taken`], #237: a test not proven so walks both); a return a finalizer that always completes abruptly
 //! overrides; a function only ever called directly with primitives, or (per-prop constancy,
 //! #159) used only as the rows of a `const` list of constants (`ROWS.map(Row)`, `<For
 //! each={ROWS}>{Row}</For>`: its parameter holds those items, no getters); and code after the first statement at the top of the body that
@@ -1354,12 +1357,26 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
         settled_at(self.cx, test, SETTLED_DEPTH, Some(self.truthiness()), false)
     }
 
+    /// The truthiness `test`, an `if`'s that decides the same way on every run, always has:
+    /// the literal a plain signal proven never to change holds, read directly or through `!`
+    /// (`evaluation::held`, the grant of `Calls::never`: a write it proves never runs is no
+    /// value the signal takes); or else settled by what every value of the sources it reads
+    /// shares ([`settled_at`] with `Calls::range`, as [`Evidence::flips_never`] asks). `None`
+    /// when neither is proven: which branch runs is then not known (research C6, #189; #237).
+    fn taken(&self, test: &Expression<'_>) -> Option<bool> {
+        let cx = self.cx;
+        solid_semantic::evaluation::held(&cx.facts.scoping, || cx.calls(), test)
+            .map(|held| held.truthy)
+            .or_else(|| settled_at(cx, test, SETTLED_DEPTH, Some(self.truthiness()), true))
+    }
+
     /// Whether `test`'s truthiness is settled by what every value of the sources it reads
     /// shares (`Calls::range`: `a() && b()`, `a` written `1` then `2`, `b` holding `2`, is
     /// always truthy), as [`settled_at`] settles it. A read that changes among values of one
     /// truthiness never decides differently. Silence only: asked of a test already proven to
-    /// change ([`Evidence::changes`]), never to choose which branch is walked or which read is
-    /// evidence (a branch it opens may hold a read that is no evidence otherwise).
+    /// change ([`Evidence::changes`]), or ([`Evidence::taken`], #237) to leave unwalked the
+    /// branch it never takes, never to make a read evidence (a branch it opens may hold a read
+    /// that is no evidence otherwise): the branch it takes is walked as before.
     fn flips_never(&self, test: &Expression<'_>) -> bool {
         settled_at(self.cx, test, SETTLED_DEPTH, Some(self.truthiness()), true).is_some()
     }
@@ -2098,20 +2115,24 @@ impl<'a> Visit<'a> for Returns<'_, '_, '_, '_, '_> {
     fn visit_if_statement(&mut self, statement: &IfStatement<'a>) {
         self.visit_expression(&statement.test);
         let truthy = self.evidence.settled(&statement.test);
+        // The branch the test can take (#237): where the constants settle it, or where a plain
+        // signal proven never to change holds a literal, or every value its sources can take
+        // shares one truthiness ([`Evidence::taken`], C6's), the other branch never runs, and
+        // nothing in it is walked. Anything less proven walks both.
+        let taken = truthy.or_else(|| self.evidence.taken(&statement.test));
         // A narrowed test, or one whose truthiness never flips whatever values its sources
         // take ([`Evidence::flips_never`]), decides the same way on every run, so its branch
         // runs as plain code, unless a return there is itself a conditional or logical choice
         // that may change: only the early return's report covers that stale choice (review of
-        // #166, round 4).
+        // #166, round 4). A choice in the branch the test never takes is none.
         let changes = truthy.is_none()
             && self.evidence.changes(&statement.test)
             && !((self.evidence.narrowed_read(&statement.test)
                 || self.evidence.flips_never(&statement.test))
-                && !self.changing_choice(&statement.consequent)
-                && !statement
-                    .alternate
-                    .as_ref()
-                    .is_some_and(|alternate| self.changing_choice(alternate)));
+                && !(taken != Some(false) && self.changing_choice(&statement.consequent))
+                && !statement.alternate.as_ref().is_some_and(|alternate| {
+                    taken != Some(true) && self.changing_choice(alternate)
+                }));
         let derived = if changes || truthy.is_some() {
             None
         } else {
@@ -2121,11 +2142,11 @@ impl<'a> Visit<'a> for Returns<'_, '_, '_, '_, '_> {
             self.derived.push(getter);
         }
         self.condition(changes, |this| {
-            if truthy != Some(false) {
+            if taken != Some(false) {
                 this.visit_statement(&statement.consequent);
             }
             if let Some(alternate) = &statement.alternate
-                && truthy != Some(true)
+                && taken != Some(true)
             {
                 this.visit_statement(alternate);
             }
