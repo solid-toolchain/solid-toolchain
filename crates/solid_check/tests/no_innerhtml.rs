@@ -325,6 +325,20 @@ pub(crate) const MODULE_CLOSED: &[&str] = &[
     // A forwarded prop every tag of the module gives as such a value.
     "function Html(props) { return <div innerHTML={props.content} />; }\nexport const App = () => <main><Html content=\"<b>x</b>\" /><Html content={\"<i>y</i>\"} /></main>;",
     "const [html, setHtml] = createSignal(\"<b>a</b>\");\nfunction Html(props) { return <div innerHTML={props.content} />; }\nexport const App = () => <main onClick={() => setHtml(\"<i>b</i>\")}><Html content={html()} /></main>;",
+    // M9: a signal seeded and written with primitives the constants know, not only literals.
+    "const A = \"<b>a</b>\";\nconst B = `<i>${A}</i>`;\nconst [html, setHtml] = createSignal(A);\nexport const App = (props) => <div onClick={() => setHtml(props.on ? A : B)} innerHTML={html()} />;",
+    "const SEED = \"<b>a</b>\";\nconst [html, setHtml] = createSignal(SEED, { equals: false });\nexport const App = () => <div onClick={() => setHtml(SEED + \"<i>b</i>\")} innerHTML={html()} />;",
+    // M9: a setterless store whose literal holds primitives the constants know, a shorthand.
+    "const HTML = \"<b>s</b>\";\nconst [store] = createStore({ html: `<p>${HTML}</p>`, n: 2 });\nexport const App = () => <div innerHTML={store.html} />;",
+    "const html = \"<b>s</b>\";\nconst [store] = createStore({ html });\nexport const App = () => <div innerHTML={store.html} />;",
+    // M9: a closed function returning the constants' text, a closed signal's read, a closed
+    // store's member, or a template of them.
+    "const A = \"<b>a</b>\";\nconst pick = (key) => key ? A : `<i>${A}</i>`;\nexport const App = (props) => <div innerHTML={pick(props.key)} />;",
+    "const [html, setHtml] = createSignal(\"<b>a</b>\");\nfunction pick(on) { if (on) return html(); return \"<i>b</i>\"; }\nexport const App = (props) => <div onClick={() => setHtml(\"<u>c</u>\")} innerHTML={pick(props.on)} />;",
+    "const [store] = createStore({ html: \"<b>s</b>\" });\nconst pick = () => `<p>${store.html}</p>`;\nexport const App = () => <div innerHTML={pick()} />;",
+    // M9: a prop forwarded through two components, every outer tag giving a closed value.
+    "function Html(props) { return <div innerHTML={props.content} />; }\nfunction Card(props) { return <section><Html content={props.body} /></section>; }\nexport const App = () => <main><Card body=\"<b>x</b>\" /><Card body={\"<i>y</i>\"} /></main>;",
+    "function Html(props) { return <div innerHTML={props.content} />; }\nfunction Card(props) { return <section><Html content={props.body} /></section>; }\nfunction Page(props) { return <Card body={props.text} />; }\nexport const App = () => <Page text=\"<b>x</b>\" />;",
 ];
 
 /// The escape twins of [`MODULE_CLOSED`], one change each (ruling P's "where it is false"):
@@ -341,6 +355,18 @@ pub(crate) const MODULE_OPEN: &[&str] = &[
     "const [html, setHtml] = createSignal(\"<b>a</b>\");\nexport const App = () => <div onClick={async () => setHtml(await (await fetch(\"/x\")).text())} innerHTML={html()} />;",
     "const [html, setHtml] = createSignal(\"<b>a</b>\");\nexport const App = (props) => <div onClick={() => setHtml((p) => p + props.x)} innerHTML={html()} />;",
     "const [html, setHtml] = createSignal(\"<b>a</b>\");\nexport const App = () => <div onClick={() => setHtml(() => \"<i>b</i>\")} innerHTML={html()} />;",
+    // M9: a seed or a write the constants do not know as a primitive: a `let`, a template
+    // with a dynamic part, a `const` bound to a function (an updater), an array (its text is
+    // `Array.prototype`'s), a call of a replaceable built-in.
+    "let A = \"<b>a</b>\";\nconst [html, setHtml] = createSignal(\"<b>a</b>\");\nexport const App = (props) => <div onClick={() => { A = props.x; setHtml(A); }} innerHTML={html()} />;",
+    "let SEED = \"<b>a</b>\";\nexport const App = (props) => { SEED = props.x; const [html] = createSignal(SEED); return <div innerHTML={html()} />; };",
+    "const A = \"<b>a</b>\";\nconst [html, setHtml] = createSignal(A);\nexport const App = (props) => <div onClick={() => setHtml(`${A}${props.x}`)} innerHTML={html()} />;",
+    "let x = \"\";\nconst UPDATE = () => x;\nconst [html, setHtml] = createSignal(\"<b>a</b>\");\nexport const App = (props) => <div onClick={() => { x = props.x; setHtml(UPDATE); }} innerHTML={html()} />;",
+    "const [html, setHtml] = createSignal(\"<b>a</b>\");\nArray.prototype.toString = function () { return location.hash; };\nexport const App = () => <div onClick={() => setHtml([\"<b>a</b>\"])} innerHTML={html()} />;",
+    "const [html, setHtml] = createSignal(\"<b>a</b>\");\nexport const App = () => <div onClick={() => setHtml(String(1))} innerHTML={html()} />;\nglobalThis.String = () => location.hash;",
+    // M9: the setter stored in an object or an array, then called from there.
+    "const [html, setHtml] = createSignal(\"<b>a</b>\");\nconst o = { setHtml };\nexport const App = (props) => <div onClick={() => o.setHtml(props.x)} innerHTML={html()} />;",
+    "const [html, setHtml] = createSignal(\"<b>a</b>\");\nconst list = [setHtml];\nexport const App = (props) => <div onClick={() => list[0](props.x)} innerHTML={html()} />;",
     // The tuple held whole, a rest, a `let`.
     "const pair = createSignal(\"<b>a</b>\");\nexport const App = () => <div innerHTML={pair[0]()} />;",
     "const [html, ...rest] = createSignal(\"<b>a</b>\");\nexport const App = () => <div innerHTML={html()} />;",
@@ -363,6 +389,24 @@ pub(crate) const MODULE_OPEN: &[&str] = &[
     "export const App = (props) => { const [store] = createStore({ __proto__: { html: props.x } }); return <div innerHTML={store.html} />; };",
     "export const App = (props) => { const [store] = createStore({ ...props.x }); return <div innerHTML={store.html} />; };",
     "const [store] = createStore({ html: \"<b>s</b>\" });\nexport const App = () => <div innerHTML={store.other} />;",
+    // M9: a store's value the constants do not know as a primitive (a `let` in shorthand, an
+    // array), or a nested object (not followed: `store.a.html` is no key of the literal).
+    "let html = \"<b>s</b>\";\nexport const App = (props) => { html = props.x; const [store] = createStore({ html }); return <div innerHTML={store.html} />; };",
+    "const [store] = createStore({ html: [\"<b>s</b>\"] });\nArray.prototype.toString = function () { return location.hash; };\nexport const App = () => <div innerHTML={store.html} />;",
+    "const [store] = createStore({ a: { html: \"<b>s</b>\" } });\nexport const App = () => <div innerHTML={store.a.html} />;",
+    // M9: a function returning an open signal's read, a store's member its literal does not
+    // hold, a `let`, a template with a parameter in it.
+    "const [html, setHtml] = createSignal(\"<b>a</b>\");\nconst pick = () => html();\nexport const App = (props) => <div onClick={() => setHtml(props.x)} innerHTML={pick()} />;",
+    "const [store] = createStore({ html: \"<b>s</b>\" });\nconst pick = () => store.other;\nexport const App = () => <div innerHTML={pick()} />;",
+    "let A = \"<b>a</b>\";\nconst pick = () => A;\nexport const App = (props) => { A = props.x; return <div innerHTML={pick()} />; };",
+    "const A = \"<b>a</b>\";\nconst pick = (x) => `${A}${x}`;\nexport const App = (props) => <div innerHTML={pick(props.x)} />;",
+    // M9: a prop forwarded through two components, an outer tag giving another value, a
+    // spread, the outer component exported or given as a value.
+    "function Html(props) { return <div innerHTML={props.content} />; }\nfunction Card(props) { return <section><Html content={props.body} /></section>; }\nexport const App = (props) => <main><Card body=\"<b>x</b>\" /><Card body={props.x} /></main>;",
+    "function Html(props) { return <div innerHTML={props.content} />; }\nfunction Card(props) { return <section><Html content={props.body} /></section>; }\nexport const App = (props) => <Card body=\"<b>x</b>\" {...props} />;",
+    "function Html(props) { return <div innerHTML={props.content} />; }\nexport function Card(props) { return <section><Html content={props.body} /></section>; }\nexport const App = () => <Card body=\"<b>x</b>\" />;",
+    "function Html(props) { return <div innerHTML={props.content} />; }\nfunction Card(props) { return <section><Html content={props.body} /></section>; }\nexport const App = (props) => <main><Card body=\"<b>x</b>\" /><Dynamic component={Card} body={props.x} /></main>;",
+    "function Html(props) { return <div innerHTML={props.content} />; }\nfunction Card(props) { return <section><Html content={props.body} /></section>; }\nfunction Page(props) { return <Card body={props.text} />; }\nexport const App = (props) => <Page text={props.x} />;",
     // A function returning anything but a literal, `async`, exported, written, redeclared.
     "const pick = (props) => props.x;\nexport const App = (props) => <div innerHTML={pick(props)} />;",
     "const pick = (props) => { if (props.a) return \"<b>a</b>\"; return props.x; };\nexport const App = (props) => <div innerHTML={pick(props)} />;",
@@ -427,6 +471,19 @@ fn a_setter_write_through_typescript_wrappers() {
     ] {
         assert_eq!(kinds_of(write), ["dangerous"], "{write}");
     }
+    // M9: TypeScript's `import x = setHtml` alias, then a write through it.
+    let alias = format!(
+        "// @ts-nocheck\n{CLOSED_PRELUDE}const [html, setHtml] = createSignal(\"<b>a</b>\");\nimport set = setHtml;\nexport const App = (props: any) => <div onClick={{() => set(props.x)}} innerHTML={{html()}} />;\n"
+    );
+    assert_eq!(reports(&TSX, &alias).len(), 1, "{alias}");
+}
+
+/// M9: a forwarded prop that rests on itself (two components forwarding to each other) is
+/// not proven closed: the least fixpoint gives it nothing.
+#[test]
+fn a_forwarding_cycle_is_not_closed() {
+    let cycle = "function A(p) { return <section><B c={p.c} /></section>; }\nfunction B(p) { return <div innerHTML={p.c}><A c={p.c} /></div>; }\nexport const App = () => <A c=\"<b>x</b>\" />;";
+    assert_eq!(closed_kinds(cycle), ["dangerous"], "{cycle}");
 }
 
 #[test]

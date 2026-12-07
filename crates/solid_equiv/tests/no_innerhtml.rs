@@ -1402,17 +1402,64 @@ const CLOSED_PROBES: &[(&str, bool, Closed)] = &[
         false,
         Closed::Literal(&["<b>\"0\"</b>", "<b>\"1\"</b>"]),
     ),
+    // M9: a signal seeded and written with primitives the constants know (`const`s, a
+    // template and a conditional of them); the twins a token away: a `const` bound to an
+    // updater, a `let`, a template with the payload in it.
+    (
+        "const A = \"<b>a</b>\";\nconst B = `<i>${A}</i>`;\nconst [html, setHtml] = createSignal(A);\nexport const App = () => <div id=\"sink\" onClick={() => setHtml(html() === A ? B : A)} innerHTML={html()} />;",
+        false,
+        Closed::Literal(&["<b>\"a\"</b>", "<i><b>\"a\"</b></i>"]),
+    ),
+    (
+        "const A = \"<b>a</b>\";\nconst UPDATE = () => PWN;\nconst [html, setHtml] = createSignal(A);\nexport const App = () => <div id=\"sink\" onClick={() => setHtml(UPDATE)} innerHTML={html()} />;",
+        true,
+        Closed::Payload,
+    ),
+    (
+        "const A = \"<b>a</b>\";\nconst [html, setHtml] = createSignal(A);\nexport const App = () => <div id=\"sink\" onClick={() => setHtml(`${A}${PWN}`)} innerHTML={html()} />;",
+        true,
+        Closed::Payload,
+    ),
+    (
+        "const [html] = createSignal(PWN);\nexport const App = () => <div id=\"sink\" innerHTML={html()} />;",
+        true,
+        Closed::Payload,
+    ),
     // A store with no setter, read at a key of its literal.
     (
         "const [store] = createStore({ html: \"<b>s</b>\", n: 1 });\nexport const App = () => <div id=\"sink\" innerHTML={store.html} />;",
         false,
         Closed::Literal(&["<b>\"s\"</b>"]),
     ),
+    // M9: a setterless store whose literal holds a `const` (in shorthand); the twin a token
+    // away holds the `let`.
+    (
+        "const A = \"<b>s</b>\";\nconst [store] = createStore({ A, n: 1 });\nexport const App = () => <div id=\"sink\" innerHTML={store.A} />;",
+        false,
+        Closed::Literal(&["<b>\"s\"</b>"]),
+    ),
+    (
+        "const A = \"<b>s</b>\";\nconst [store] = createStore({ A: PWN, n: 1 });\nexport const App = () => <div id=\"sink\" innerHTML={store.A} />;",
+        true,
+        Closed::Payload,
+    ),
     // A local function whose every return is a literal.
     (
         "const pick = (key) => { if (key === \"a\") return \"<b>a</b>\"; return `<i>b</i>`; };\nexport const App = () => <div id=\"sink\" innerHTML={pick(PWN)} />;",
         false,
         Closed::Literal(&["<i>\"b\"</i>"]),
+    ),
+    // M9: a closed function returning a closed signal's read or the constants' text; the twin
+    // a token away returns its parameter.
+    (
+        "const A = \"<b>a</b>\";\nconst [html, setHtml] = createSignal(A);\nconst pick = (key) => key === PWN ? html() : `<i>${A}</i>`;\nexport const App = () => <div id=\"sink\" onClick={() => setHtml(\"<u>c</u>\")} innerHTML={pick(PWN)} />;",
+        false,
+        Closed::Literal(&["<b>\"a\"</b>", "<u>\"c\"</u>"]),
+    ),
+    (
+        "const A = \"<b>a</b>\";\nconst [html, setHtml] = createSignal(A);\nconst pick = (key) => key === PWN ? key : `<i>${A}</i>`;\nexport const App = () => <div id=\"sink\" onClick={() => setHtml(\"<u>c</u>\")} innerHTML={pick(PWN)} />;",
+        true,
+        Closed::Payload,
     ),
     // A forwarded prop every tag gives a literal or a closed signal.
     (
@@ -1424,6 +1471,17 @@ const CLOSED_PROBES: &[(&str, bool, Closed)] = &[
         "function Html(props) { return <div id=\"sink\" innerHTML={props.content} />; }\nexport const App = () => <Html content=\"<b>x</b>\" />;",
         false,
         Closed::Literal(&["<b>\"x\"</b>"]),
+    ),
+    // M9: a prop forwarded through two components; the twin a token away gives the payload.
+    (
+        "function Html(props) { return <div id=\"sink\" innerHTML={props.content} />; }\nfunction Card(props) { return <section><Html content={props.body} /></section>; }\nexport const App = () => <Card body=\"<b>x</b>\" />;",
+        false,
+        Closed::Literal(&["<b>\"x\"</b>"]),
+    ),
+    (
+        "function Html(props) { return <div id=\"sink\" innerHTML={props.content} />; }\nfunction Card(props) { return <section><Html content={props.body} /></section>; }\nexport const App = () => <Card body={PWN} />;",
+        true,
+        Closed::Payload,
     ),
     // The escape twins: the setter escapes (a prop, an alias, `.call`, the tuple held whole).
     (
