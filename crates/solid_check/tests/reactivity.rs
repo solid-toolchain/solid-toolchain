@@ -30,7 +30,7 @@ fn prop_read_once() {
 
 #[test]
 fn signal_and_memo_read_once() {
-    let source = "import { createSignal, createMemo } from 'solid-js';\nfunction Counter() {\n  const [count, setCount] = createSignal(0);\n  const double = createMemo(() => count() * 2);\n  const value = count();\n  const twice = double();\n  return <button onClick={() => { setCount(count() + 1); log(value); }}>{value} {twice}</button>;\n}";
+    let source = "import { createSignal, createMemo } from 'solid-js';\nexport function Counter() {\n  const [count, setCount] = createSignal(0);\n  const double = createMemo(() => count() * 2);\n  const value = count();\n  const twice = double();\n  return <button onClick={() => { setCount(count() + 1); log(value); }}>{value} {twice}</button>;\n}";
     let diagnostics = check(RULE, source);
     // The handler runs later: a stale capture there too.
     assert_eq!(spans(source, &diagnostics), ["value", "value", "twice"]);
@@ -44,7 +44,7 @@ fn signal_and_memo_read_once() {
             .all(|diagnostic| diagnostic.suggestions.is_empty())
     );
     // A signal shown in a closed module's native element: fixed.
-    let source = "import { createSignal } from 'solid-js';\nfunction Counter() {\n  const [count, setCount] = createSignal(0);\n  const value = count();\n  return <p><button onClick={() => setCount(1)}>+</button><span>{value}</span></p>;\n}";
+    let source = "import { createSignal } from 'solid-js';\nexport function Counter() {\n  const [count, setCount] = createSignal(0);\n  const value = count();\n  return <p><button onClick={() => setCount(1)}>+</button><span>{value}</span></p>;\n}";
     let fixed = fixed_all(source);
     assert!(fixed.contains("<span>{count()}</span>"), "{fixed}");
     assert_none(RULE, &fixed);
@@ -285,7 +285,7 @@ fn members_of_a_value_not_reported() {
 
 #[test]
 fn store_reads() {
-    let source = "import { createStore } from 'solid-js';\nconst [state, setState] = createStore({ user: { name: 'a' }, count: 0 });\nexport const bump = () => setState('count', 1);\nfunction Card() {\n  const name = state.user.name;\n  const { count } = state;\n  const user = state.user;\n  return <p title={name}>{count}{user.name}</p>;\n}";
+    let source = "import { createStore } from 'solid-js';\nconst [state, setState] = createStore({ user: { name: 'a' }, count: 0 });\nexport const bump = () => setState('count', 1);\nexport function Card() {\n  const name = state.user.name;\n  const { count } = state;\n  const user = state.user;\n  return <p title={name}>{count}{user.name}</p>;\n}";
     let diagnostics = check(RULE, source);
     // `user.name` reads through: a store's member stays reactive however reached.
     assert_eq!(spans(source, &diagnostics), ["name", "count"]);
@@ -296,7 +296,7 @@ fn store_reads() {
 
 #[test]
 fn props_derived_by_solid() {
-    let source = "import { merge, omit } from 'solid-js';\nconst Component = (_props) => {\n  const props = merge({ value: 'default' }, _props);\n  const rest = omit(_props, 'size');\n  const value = props.value;\n  const kind = rest.kind;\n  return <div class={kind}>{value}</div>;\n};";
+    let source = "import { merge, omit } from 'solid-js';\nexport const Component = (_props) => {\n  const props = merge({ value: 'default' }, _props);\n  const rest = omit(_props, 'size');\n  const value = props.value;\n  const kind = rest.kind;\n  return <div class={kind}>{value}</div>;\n};";
     let diagnostics = check(RULE, source);
     assert_eq!(spans(source, &diagnostics), ["kind", "value"]);
     // Read through `merge` or `omit`, not the component's own props: no calm source, no fix
@@ -347,7 +347,7 @@ fn new_sources_not_reported() {
 /// conversions would run again (review of PR #4, blocker 2).
 #[test]
 fn computed_once_from_reads() {
-    let source = "export const SIZES = { md: 2 };\nfunction Button(props) {\n  const size = props.size ?? 'md';\n  const label = `${props.kind}: ${props.label}`;\n  const scale = SIZES.md * props.zoom;\n  return <button class={size} data-scale={scale} style={{ size }}>{label}</button>;\n}";
+    let source = "export const SIZES = { md: 2 };\nexport function Button(props) {\n  const size = props.size ?? 'md';\n  const label = `${props.kind}: ${props.label}`;\n  const scale = SIZES.md * props.zoom;\n  return <button class={size} data-scale={scale} style={{ size }}>{label}</button>;\n}";
     let diagnostics = check(RULE, source);
     assert_eq!(
         spans(source, &diagnostics),
@@ -417,9 +417,9 @@ fn a_signal_without_its_setter_not_reported() {
     }
     for source in [
         // A setter, a derived signal (a function), a value that is no literal.
-        "import { createSignal } from 'solid-js';\nfunction A() { const [mode, setMode] = createSignal('dark'); const m = mode(); return <i onClick={() => setMode('light')}>{m}</i>; }",
-        "import { createSignal } from 'solid-js';\nfunction A(props) { const [mode] = createSignal(() => props.mode); const m = mode(); return <i>{m}</i>; }",
-        "import { createMemo } from 'solid-js';\nfunction A(props) { const mode = createMemo(() => props.mode); const m = mode(); return <i>{m}</i>; }",
+        "import { createSignal } from 'solid-js';\nexport function A() { const [mode, setMode] = createSignal('dark'); const m = mode(); return <i onClick={() => setMode('light')}>{m}</i>; }",
+        "import { createSignal } from 'solid-js';\nexport function A(props) { const [mode] = createSignal(() => props.mode); const m = mode(); return <i>{m}</i>; }",
+        "import { createMemo } from 'solid-js';\nexport function A(props) { const mode = createMemo(() => props.mode); const m = mode(); return <i>{m}</i>; }",
     ] {
         assert_eq!(check("solid/reactivity", source).len(), 1, "{source}");
     }
@@ -436,9 +436,9 @@ fn called_in_a_re_evaluated_child_is_not_a_component() {
         "solid/components-return-once",
     ];
     for source in [
-        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{Row({ get v() { return v(); } })}</ul>; }",
-        "export {};\nconst Row = ({ v }) => <i>{v}</i>;\nfunction App() { return <ul>{Row({ get v() { return v(); } })}</ul>; }",
-        "export {};\nfunction Row(props) { if (!props.on) return null; return <i />; }\nfunction App() { return <ul>{on() && Row({ on: on() })}</ul>; }",
+        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nexport function App() { return <ul>{Row({ get v() { return v(); } })}</ul>; }",
+        "export {};\nconst Row = ({ v }) => <i>{v}</i>;\nexport function App() { return <ul>{Row({ get v() { return v(); } })}</ul>; }",
+        "export {};\nfunction Row(props) { if (!props.on) return null; return <i />; }\nexport function App() { return <ul>{on() && Row({ on: on() })}</ul>; }",
     ] {
         for rule in rules {
             assert_none(rule, source);
@@ -448,13 +448,13 @@ fn called_in_a_re_evaluated_child_is_not_a_component() {
     // callback: a component. (Its argument's value not proven constant where nothing else
     // keeps the report: `Row({ v: 1 })` holds a constant, audit 3 FP-3.)
     for source in [
-        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{Row({ v: 1 })}<Row v={v()} /></ul>; }",
-        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{Row({ v: 1 })}{render(Row)}</ul>; }",
-        "export function Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{Row({ v: 1 })}</ul>; }",
-        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { const row = Row({ v: v() }); return <ul>{row}</ul>; }",
-        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <Box head={Row({ v: v() })} />; }",
-        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{items().map(() => Row({ v: v() }))}</ul>; }",
-        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{/*@static*/ Row({ v: v() })}</ul>; }",
+        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nexport function App() { return <ul>{Row({ v: 1 })}<Row v={v()} /></ul>; }",
+        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nexport function App() { return <ul>{Row({ v: 1 })}{render(Row)}</ul>; }",
+        "export function Row(props) { const v = props.v; return <i>{v}</i>; }\nexport function App() { return <ul>{Row({ v: 1 })}</ul>; }",
+        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nexport function App() { const row = Row({ v: v() }); return <ul>{row}</ul>; }",
+        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nexport function App() { return <Box head={Row({ v: v() })} />; }",
+        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nexport function App() { return <ul>{items().map(() => Row({ v: v() }))}</ul>; }",
+        "export {};\nfunction Row(props) { const v = props.v; return <i>{v}</i>; }\nexport function App() { return <ul>{/*@static*/ Row({ v: v() })}</ul>; }",
     ] {
         assert_eq!(check("solid/reactivity", source).len(), 1, "{source}");
     }
@@ -999,14 +999,14 @@ fn derived_function_called_once() {
     assert_eq!(fixable(source), (vec![], vec!["oops", "oops"]));
 
     // A signal, computed: reported, no fix (calling it again runs its operators again).
-    let source = "import { createSignal } from 'solid-js';\nfunction C() {\n  const [count, setCount] = createSignal(0);\n  const doubled = () => count() * 2;\n  const d = doubled();\n  return <p onClick={() => setCount(1)}>{d}</p>;\n}";
+    let source = "import { createSignal } from 'solid-js';\nexport function C() {\n  const [count, setCount] = createSignal(0);\n  const doubled = () => count() * 2;\n  const d = doubled();\n  return <p onClick={() => setCount(1)}>{d}</p>;\n}";
     assert_eq!(fixable(source), (vec![], vec!["d"]));
     assert!(check(RULE, source)[0].message.contains(
         "`d` holds `doubled()`, computed from the signal's value when the component ran: this JSX shows it once and never updates. Call `doubled()` here, where the compiler tracks it"
     ));
 
     // A shorthand, a memo that changes, a store path written, parenthesized and typed.
-    let source = "import { createSignal, createMemo, createStore } from 'solid-js';\nfunction C(props) {\n  const [n, setN] = createSignal(0);\n  const m = createMemo(() => n() + 1);\n  const [s, set] = createStore({ a: 1 });\n  const fm = (() => m()) as () => number;\n  const fs = () => s.a;\n  const label = () => props.label;\n  const x = fm();\n  const y = fs();\n  const z = label();\n  return <i onClick={() => { setN(1); set('a', 2); }} title={x}>{y}{fn({ z })}</i>;\n}";
+    let source = "import { createSignal, createMemo, createStore } from 'solid-js';\nexport function C(props) {\n  const [n, setN] = createSignal(0);\n  const m = createMemo(() => n() + 1);\n  const [s, set] = createStore({ a: 1 });\n  const fm = (() => m()) as () => number;\n  const fs = () => s.a;\n  const label = () => props.label;\n  const x = fm();\n  const y = fs();\n  const z = label();\n  return <i onClick={() => { setN(1); set('a', 2); }} title={x}>{y}{fn({ z })}</i>;\n}";
     let (with, without) = fixable(source);
     // Read through a derived function, beside a handler and a call on the element, `fn` a
     // global: no calm source, no fix (#241).
@@ -1939,7 +1939,18 @@ fn the_fix_conditions_are_linear_in_nested_components() {
             let open: String = (0..n)
                 .map(|i| format!("function C{i}(p) {{ const v = s();\n"))
                 .collect();
-            let close = "return <button onClick={() => v} />; }\n".repeat(n);
+            // Each component renders the one declared in it (one nothing renders never runs).
+            let close: String = (0..n)
+                .rev()
+                .map(|i| {
+                    let child = if i + 1 < n {
+                        format!("<C{} />", i + 1)
+                    } else {
+                        String::new()
+                    };
+                    format!("return <button onClick={{() => v}}>{child}</button>; }}\n")
+                })
+                .collect();
             let source = format!(
                 "import {{ createSignal }} from 'solid-js';\nconst [s, setS] = createSignal(0);\nsetS(1);\nexport {open}{close}"
             );
@@ -2602,7 +2613,7 @@ fn no_fix_where_a_live_update_reaches_more_than_a_native_element() {
         ("const rest = {};", "<p {...rest} title={state}>x</p>".into(), SITE),
         ("", "<x-foo title={state} />".into(), SITE),
         ("", "<p is=\"x-foo\" title={state}>x</p>".into(), SITE),
-        ("const Box = (p) => <i>{p.x}</i>;", "<Box><p title={state}>x</p></Box>".into(), SITE),
+        ("const Box = (p) => <i>{p.children}</i>;", "<Box><p title={state}>x</p></Box>".into(), SITE),
         ("", "<p title={state}>x</p>{props.children}".into(), SITE),
         ("", "<p title={state}>x</p><i title={this} />".into(), SITE),
         // S11: an observer, however written.
@@ -2734,4 +2745,55 @@ fn a_live_update_of_a_native_element_keeps_its_fix() {
         fixed_all(source),
         source.replace("<b>{v}</b>", "<b>{s()}</b>")
     );
+}
+
+/// The dead forms and their twins, one table with `solid_equiv/tests/reactivity_dead.rs`.
+#[path = "support/reactivity_dead.rs"]
+mod dead_forms;
+
+/// #259, ruling M: every kind of the rule is silent where the facts prove its site never runs
+/// in either build (`CheckCx::dead`), and so never fixed there. Each dead form beside a twin a
+/// token apart that runs, reported once; then the known attacks, still reported.
+/// `solid_equiv/tests/reactivity_dead.rs` (`dead_forms_never_run`) runs each under Solid 2.0.4.
+#[test]
+fn code_that_never_runs_is_not_reported() {
+    use dead_forms::{DEAD_FORMS, STILL_REPORTED, probe, reported};
+    let mut failures = Vec::new();
+    let vite = vite_render();
+    let mut reports = |kind: char, form: dead_forms::Form, expected: &[&str]| {
+        let source = probe(kind, form, false);
+        let found = if form.vite {
+            check_under(RULE, &source, false, solid_kernel::SourceType::tsx(), &vite)
+        } else {
+            check(RULE, &source)
+        };
+        if spans(&source, &found) != expected {
+            failures.push(format!(
+                "{kind}: {:?}, expected {expected:?}\n{source}",
+                spans(&source, &found)
+            ));
+        }
+    };
+    for (dead, twin) in DEAD_FORMS {
+        for kind in dead.kinds.chars() {
+            reports(kind, *dead, &[]);
+            reports(kind, *twin, &[reported(kind)]);
+        }
+    }
+    for (form, _) in STILL_REPORTED {
+        for kind in form.kinds.chars() {
+            reports(kind, *form, &[reported(kind)]);
+        }
+    }
+    // A throw only the development build makes (`import.meta.env.DEV`, which the host does not
+    // fold here): the production build runs the site. (The after-`await` kind reports only a
+    // read the client build always runs to.)
+    for kind in "WSE".chars() {
+        let form = dead_forms::Form {
+            pre: "if (import.meta.env.DEV) throw new Error(\"x\");",
+            ..dead_forms::FORM
+        };
+        reports(kind, form, &[reported(kind)]);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }

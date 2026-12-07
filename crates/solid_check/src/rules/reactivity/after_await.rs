@@ -302,6 +302,7 @@ fn computation(
             || mentioned.contains(&cx.calls().canonical(read.root))
             || (foreign && cx.escaped(read.root))
             || cx.reach(read.span).client != Run::Runs
+            || super::never_runs(cx, read.span)
             || !delivered(cx, body, read.root)
         {
             continue;

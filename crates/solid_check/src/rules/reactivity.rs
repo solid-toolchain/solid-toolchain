@@ -140,9 +140,37 @@
 //! `merge`/`omit` of it, an alias) assigned or updated, the object itself the target's object.
 //! Solid 2.0.4 never sees it: a prop passed as an expression is a getter without a setter (the
 //! write throws in strict code), a `merge`/`omit` result ignores it, and a write that lands
-//! notifies nothing. Not a write that never runs in either build (`CheckCx::reach`). Only where
+//! notifies nothing. Not a write that never runs in either build (`CheckCx::reach`, then
+//! `CheckCx::dead`: "Code that never runs" below). Only where
 //! TypeScript accepts the write (`report_where_accepted`). No fix. See the submodule's
 //! documentation.
+//!
+//! # Code that never runs (ruling M, #259)
+//!
+//! Every kind is silent, and so unfixed, where the facts prove its site never runs in either
+//! build ([`CheckCx::dead`], asked of a report only): a stale use, a read after `await`, a
+//! write to a prop or a primitive's call in a component never rendered (Solid's control flow
+//! with a literal condition, a path the build folds away, a parent that never completes, a
+//! module that throws at load under a sealed Vite host, a wrapper that never reads the slot
+//! holding it, an empty `<For>`, a function never called, rendered by no one), after a certain
+//! throw or a `return` in its body, in a function never called or an empty array's callback,
+//! or in a part of its own JSX never read. Not "proven to run": the claim (the use shows a
+//! stale value, the write throws or is lost, the call fails) holds wherever the code runs,
+//! whoever renders it. Silent only where neither build runs it, as the writes kind always
+//! was: a stale use or a write the server alone runs still reads or writes there (Solid
+//! 2.0.4's server build runs a computation again when async data it read settles), one the
+//! client alone runs is the case the report describes. Each dead form beside its twin a token
+//! away runs under Solid 2.0.4 in `solid_equiv/tests/reactivity_dead.rs` (client, SSR,
+//! hydratable SSR and hydration, production and development): the dead form's site never
+//! runs, the twin's runs in every run and is reported. Still reported where no fact proves it:
+//! a dead `<Show>`'s `fallback`, a component exported (another module may render it), a module
+//! that throws at load with no Vite host attested, a sibling that throws (solid-refresh may
+//! catch it), one build's branch (`isServer`, a throw only the client makes), a throw only
+//! development makes (`import.meta.env.DEV`), a value bound before it is handed to a wrapper
+//! that drops it (evaluated where bound), a wrapper reading its children through a spread,
+//! `children()`, `omit` or `merge`; and the bank audit's S4 (a `disabled` button's handler),
+//! S8 (a function replaced before its call) and S9 (a built-in the module replaces), which no
+//! fact proves yet.
 //!
 //! # Expected function
 //!
@@ -179,6 +207,7 @@ use oxc_syntax::scope::ScopeId;
 use rustc_hash::FxHashMap;
 use solid_kernel::{Edit, Span, Suggestion};
 use solid_semantic::calls::{Scheduled, SolidPrimitive};
+use solid_semantic::host::Build;
 use solid_semantic::snapshots::{Inline, Read, Snapshot, Source, Typed};
 
 use super::member_access;
@@ -227,7 +256,13 @@ impl Check for Reactivity {
         }
         after_await::after_await(cx, component);
         writes::writes(cx, component);
-        for group in scan(cx, component) {
+        for mut group in scan(cx, component) {
+            // Ruling M (the module documentation, "Code that never runs"): a use neither build
+            // runs is neither reported nor fixed, nor asked about.
+            group.found.retain(|(span, ..)| !never_runs(cx, *span));
+            if group.found.is_empty() {
+                continue;
+            }
             if group.asked.is_empty() {
                 for (span, message, suggestion) in group.found {
                     cx.report(span, message, suggestion.into_iter().collect());
@@ -305,8 +340,18 @@ fn expected_function(cx: &mut CheckCx<'_, '_>, call: &CallExpression<'_>) {
     let message = format!(
         "Solid's `{name}` takes a function as its first argument, and this is not one: it is a value, evaluated once, here, which `{name}` cannot call. Pass a function that returns it (`() => …`)"
     );
+    // Ruling M: a call neither build runs never fails.
+    if never_runs(cx, call.span) {
+        return;
+    }
     let diagnostic = cx.diagnostic(argument.span(), message, Vec::new());
     cx.report_unless_checked(diagnostic);
+}
+
+/// Whether the facts prove the code at `span` never runs in either build ([`CheckCx::dead`]):
+/// every kind of the rule is then silent (the module documentation, "Code that never runs").
+fn never_runs(cx: &CheckCx<'_, '_>, span: Span) -> bool {
+    cx.dead(span, Build::Client) && cx.dead(span, Build::Server)
 }
 
 /// Whether a value written in place is truthy whatever runs: an object, array or regexp
