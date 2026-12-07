@@ -769,21 +769,35 @@ impl Config {
         };
         // What the configuration states of the compiler's `staticMarker` and `builtIns`
         // attests them wherever its `render` holds (inside a Vite app or out of it); else only
-        // the Vite config's reading does, inside its app.
-        let stated = |mut render: RenderConfig| {
-            if let Some(marker) = &self.static_marker {
-                render.static_marker = Known::Known(marker.clone());
+        // the Vite config's reading does, inside its app. Inside it, a statement the reading
+        // contradicts is no attestation: the build compiles with the reading's (unknown there).
+        let read = self.vite.as_ref().map(|(_, compile)| &compile.render);
+        let stated = |app: bool| {
+            move |mut render: RenderConfig| {
+                if let Some(marker) = &self.static_marker {
+                    let built = read
+                        .and_then(|read| read.static_marker.known())
+                        .filter(|_| app);
+                    render.static_marker = match built {
+                        Some(built) if built != marker => Known::Unknown,
+                        _ => Known::Known(marker.clone()),
+                    };
+                }
+                if let Some(built_ins) = &self.built_ins {
+                    let built = read.and_then(|read| read.built_ins.known()).filter(|_| app);
+                    render.built_ins = match built {
+                        Some(built) if built != built_ins => Known::Unknown,
+                        _ => Known::Known(built_ins.clone()),
+                    };
+                }
+                render
             }
-            if let Some(built_ins) = &self.built_ins {
-                render.built_ins = Known::Known(built_ins.clone());
-            }
-            render
         };
         let (render, runner_render, server_functions, outside) = (
-            stated(render),
-            runner_render.map(stated),
-            server_functions.map(|(directory, render)| (directory, stated(render))),
-            outside.map(|(directory, render)| (directory, stated(render))),
+            stated(true)(render),
+            runner_render.map(stated(true)),
+            server_functions.map(|(directory, render)| (directory, stated(true)(render))),
+            outside.map(|(directory, render)| (directory, stated(false)(render))),
         );
         // The analysis reads the marker and built-ins the configuration states, else the ones
         // the Vite config attests (its app's modules then check with the build's own; every
@@ -1148,15 +1162,24 @@ mod tests {
         let outside = checks.render_of("/lib/b.tsx");
         assert_eq!(outside.static_marker, Known::Unknown);
         assert_eq!(outside.property_reads_kept, Known::Unknown);
-        // The file's over the Vite config's.
+        // The file's for the analysis; inside the app, one the Vite config contradicts is
+        // unattested (the build compiles `@once`), one it agrees with attested.
         let mut stated = parse(r#"{ "staticMarker": "@static", "builtIns": ["Show"] }"#).unwrap();
         stated.vite = Some(("/app".to_owned(), compile.clone()));
         let checks = stated.checks();
         assert_eq!(checks.static_marker, "@static");
-        assert_eq!(
-            checks.render_of("/app/src/a.tsx").static_marker,
-            Known::Known("@static".to_owned())
-        );
+        let inside = checks.render_of("/app/src/a.tsx");
+        assert_eq!(inside.static_marker, Known::Unknown);
+        assert_eq!(inside.built_ins, Known::Unknown);
+        let outside = checks.render_of("/lib/b.tsx");
+        assert_eq!(outside.static_marker, Known::Known("@static".to_owned()));
+        assert_eq!(outside.built_ins, Known::Known(vec!["Show".to_owned()]));
+        let mut agreeing = parse(r#"{ "staticMarker": "@once", "builtIns": ["For"] }"#).unwrap();
+        agreeing.vite = Some(("/app".to_owned(), compile.clone()));
+        let checks = agreeing.checks();
+        let inside = checks.render_of("/app/src/a.tsx");
+        assert_eq!(inside.static_marker, Known::Known("@once".to_owned()));
+        assert_eq!(inside.built_ins, Known::Known(vec!["For".to_owned()]));
         // A marker the Vite config leaves unknown: the compiler's default for the analysis,
         // unattested for the app (the gate).
         let mut unknown = parse("{}").unwrap();
