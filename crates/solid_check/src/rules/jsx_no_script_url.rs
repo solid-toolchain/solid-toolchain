@@ -11,16 +11,19 @@
 //! An attribute of a native element, in a build that may render it, whose value the element's
 //! own attributes leave in a URL sink as a `javascript:` URL. Each part is a fact:
 //!
-//! - **In some build** (FACTS M, [`CheckCx::reach`]): the client's (the DOM output; when the
-//!   host says the project hydrates, also the hydrating client's) or the server's (unless the host
-//!   says no server render exists), where the mode facts do not rule the element out:
-//!   [`Run::may_run`](solid_semantic::modes::Run::may_run) (`Runs`, or a condition on runtime
-//!   data, on data the build may entangle, or on the environment: `location`, `document`,
-//!   `import.meta.env`, none of which proves it never renders). An `isServer` branch the other
-//!   build takes, code after an early exit, an unreferenced function: not reported in that
-//!   build; a fold on replaceable built-ins, a module too deep: silent. Nor where the
-//!   dead-code fact proves that build never builds the element ([`CheckCx::dead`], ruling M:
-//!   "Code that never runs" below).
+//! - **Landing in some build** (#230, [`CheckCx::lands`]): the client's (the DOM output; when
+//!   the host says the project hydrates, also the hydrating client's) or the server's (unless
+//!   the host says no server render exists), where the element runs whenever an entry runs
+//!   (the module body, a function exported, the importer's premise), with no condition the
+//!   build leaves undecided on the way: the mode facts' [`Run::Runs`](solid_semantic::modes::Run)
+//!   in its own function and at each render site or direct call up to the entry. A condition
+//!   on runtime data or the environment (`location`, `import.meta.env` unattested), a
+//!   component's props or children (`<Show>`, `<For>`, a wrapper that may drop them), a
+//!   callback, a function passed or stored: silent. An `isServer` branch the other build
+//!   takes, code after an early exit, an unreferenced function: not reported in that build; a
+//!   fold on replaceable built-ins, a module too deep: silent. Nor where the dead-code fact
+//!   proves that build never builds the element ([`CheckCx::dead`], ruling M: "Code that never
+//!   runs" below).
 //! - **Emitted** in that mode (the render facts' `emitted`): not a value the mode drops.
 //! - **A URL sink** in the element's namespace in that mode (the render facts' namespace,
 //!   `RenderFacts::namespace`; the sink catalog `solid_html::url`): HTML's attributes reflected
@@ -66,17 +69,19 @@
 //!
 //! # Code that never runs (ruling M, #261)
 //!
-//! Reported unless the facts prove the element is never built in every build that may render
-//! it ([`CheckCx::dead`], asked per build): Solid's `<Show>`, `<Match>` and `<For>` with a
-//! literal condition (the parts never read), code after a certain throw (`null.x`, an IIFE or a
-//! local function that always throws), a function never called, a slot a local component never
-//! reads, a module that throws at load where nothing can read its exports. Not "proven to run":
-//! a URL in a component that may be rendered is the sink, whoever renders it. A forwarded site
-//! is the same, asked at the site. Still reported where no fact proves it dead: an empty
-//! array's callback (F4 never takes `Array.prototype` as intact in a module that spells a
-//! `javascript:` URL), a function value replaced before its call, an own `forEach` or `call`, a
-//! guard over a constant string (`U.startsWith("javascript:") ? null : <a href={U} />`, #254),
-//! a component the module imports that ignores its children.
+//! Silent where the facts prove the element is never built in a build ([`CheckCx::dead`],
+//! asked per build): Solid's `<Show>`, `<Match>` and `<For>` with a literal condition (the
+//! parts never read), code after a certain throw (`null.x`, an IIFE or a local function that
+//! always throws), a function never called, a slot a local component never reads, a module
+//! that throws at load where nothing can read its exports. Since #230 also wherever it is not
+//! proven to land ([`CheckCx::lands`], above): an array's callback, a guard over a constant
+//! string (`U.startsWith("javascript:") ? null : <a href={U} />`, #254), a component's
+//! children, an imported one that ignores them among them. Not "proven to run" in F1's sense
+//! ([`CheckCx::executes`] cannot vouch for the built-ins in a module that spells a
+//! `javascript:` URL): an exported component is an entry, whoever renders it. A forwarded site
+//! is the same, asked at the site. Missed (#230's price): the children of `<Show when={true}>`,
+//! a `<Show>` fallback, `<For each={[1]}>`'s callback, a local wrapper's children it reads, a
+//! condition the environment decides (`import.meta.env.DEV`).
 //!
 //! # Forwarded by a component (#80 item 1)
 //!
@@ -203,7 +208,6 @@ use solid_plan::Confident;
 use solid_plan::effective::print::{Printed, print};
 use solid_plan::effective::{Mode, Reasons, Sink, WritePath, WriteValue};
 use solid_semantic::Needs;
-use solid_semantic::host::Build;
 use solid_semantic::modes;
 use solid_semantic::values::Values;
 
@@ -347,14 +351,6 @@ fn builds(cx: &CheckCx<'_, '_>) -> Vec<(modes::Mode, Mode)> {
     builds
 }
 
-/// The build [`CheckCx::dead`] is asked about for a mode facts' build.
-fn build_of(build: modes::Mode) -> Build {
-    match build {
-        modes::Mode::Client => Build::Client,
-        modes::Mode::Server => Build::Server,
-    }
-}
-
 /// The content attribute `name` (as written) lands in on `tag` in `namespace`, when that is a
 /// URL sink: a `prop:` IDL name the catalog says reflects one, or the attribute itself (its
 /// lowercase name on an HTML element, which lowercases names).
@@ -428,7 +424,6 @@ fn check(
             None => return,
         }
     };
-    let reach = cx.reach(element.span);
     let sink = Sinked {
         node: element.node_id(),
         tag,
@@ -439,8 +434,10 @@ fn check(
         cx,
         render,
         &sink,
-        // Ruling M (#261): not in a build the dead-code fact proves never builds the element.
-        |build| reach.of(build).may_run() && !cx.dead(element.span, build_of(build)),
+        // #230: only where the element lands in that build: no condition the build leaves
+        // undecided between it and an entry ([`CheckCx::lands`]); ruling M's dead code among
+        // them.
+        |build| cx.lands(element.span, build),
         unchecked,
         &|sink, mode| dynamic_script_url(cx, attribute, sink, mode),
         // A value whose own text leaves the scheme open in a mode is not judged there (#244).
@@ -700,7 +697,6 @@ fn forwarded_attribute(
     if !unchecked && twice {
         return;
     }
-    let site = cx.reach(element.span);
     let mut found: Option<(String, String, Runs)> = None;
     for forward in &forwards {
         solid_kernel::work::tick();
@@ -730,16 +726,12 @@ fn forwarded_attribute(
             cx,
             render,
             &sinked,
-            // The site runs whenever its function's body does, and the sink whenever the
-            // component's does: no condition the build leaves undecided on either way, a
-            // component element's among them (a `<Show>`, a `<For>`, a wrapper that drops its
-            // children, a data condition).
-            // Nor a site the dead-code fact proves never runs in the build (ruling M, #261).
-            |build| {
-                site.of(build) == modes::Run::Runs
-                    && reach.of(build) == modes::Run::Runs
-                    && !cx.dead(element.span, build_of(build))
-            },
+            // The sink runs whenever the component's body does, and the site lands
+            // ([`CheckCx::lands`], #230): no condition the build leaves undecided on either way,
+            // a component element's among them (a `<Show>`, a `<For>`, a wrapper that drops
+            // its children, a data condition), nor any between the site and an entry; nor a
+            // site the dead-code fact proves never runs in the build (ruling M, #261).
+            |build| reach.of(build) == modes::Run::Runs && cx.lands(element.span, build),
             unchecked,
             &|sink, mode| forwarded_script_url(cx, attribute, sink, mode),
             // Only a value written in the element is judged ([`forwarded_script_url`]).

@@ -742,31 +742,24 @@ export const V = () => <div>{isServer ? <div><a href="javascript:x" /></div> : <
     let root = r#"import { isServer } from "@solidjs/web";
 export const V = () => <div>{isServer ? <a href="javascript:x" /> : <b />}</div>;"#;
     assert_reports(&TSX, root, &[]);
-    // A condition the environment decides (not folded): may render (opus-pr19-r2 B2).
+    // A condition the environment decides (not folded): undecided, so silent (#230; it was
+    // reported as "may render", opus-pr19-r2 B2).
     assert_reports(
         &TSX,
         r#"export const V = () => <div>{import.meta.env.DEV ? <a href="javascript:x" /> : <b />}</div>;"#,
-        &[r#"href="javascript:x""#],
+        &[],
     );
-    // Host data read in the client (`location`, `document`): may render.
-    assert_reports(
-        &TSX,
+    // Host data read in the client (`location`, `document`), data in a module the
+    // environment entangles (a `fetch` flowing into a value), runtime data: each may leave the
+    // element out, so silent (#230; reported before as "may render").
+    for source in [
         r#"export const V = () => <div>{location.pathname !== "/" ? <a href="javascript:x" /> : <b />}</div>;"#,
-        &[r#"href="javascript:x""#],
-    );
-    // Data in a module the environment entangles (a `fetch` flowing into a value): may render.
-    assert_reports(
-        &TSX,
         r#"const load = () => fetch("/x");
 export const V = (p: { ok: boolean }) => <div>{p.ok ? <a href="javascript:x" /> : <b />}</div>;"#,
-        &[r#"href="javascript:x""#],
-    );
-    // Runtime data: may render.
-    assert_reports(
-        &TSX,
         r#"declare const c: boolean; export const V = () => <div>{c ? <a href="javascript:x" /> : <b />}</div>;"#,
-        &[r#"href="javascript:x""#],
-    );
+    ] {
+        assert_reports(&TSX, source, &[]);
+    }
     // A hydrating client adopts the server's markup.
     let hydrating = RenderConfig {
         hydratable: Known::Known(true),
@@ -786,7 +779,7 @@ export const V = (p: { ok: boolean }) => <div>{p.ok ? <a href="javascript:x" /> 
     // DOM template's (opus-pr19-r2 B1).
     for source in [
         r#"export const Nav = () => <a href="javascript:void(0)">x</a>;"#,
-        r#"export const C = (p: { ok: boolean }) => <div>{p.ok ? <a href="javascript:void(0)">x</a> : null}</div>;"#,
+        r#"export const C = (p: { ok: boolean }) => <div>{true ? <a href="javascript:void(0)">x</a> : null}</div>;"#,
     ] {
         assert_eq!(
             run_under(&TSX, Some(&hydrating), source).len(),
@@ -1406,9 +1399,14 @@ fn eslint_plugin_suite() {
     for source in VALID {
         assert_reports(&TYPED, source, &[]);
     }
-    for (index, source) in INVALID.iter().enumerate() {
-        let expected = if [1, 2].contains(&index) { 0 } else { 1 };
-        assert_eq!(reported(&TYPED, source).len(), expected, "{source}");
+    // #230: each is a possible classic script (no `import`, no `export`), whose call graph is
+    // opaque, so nothing proves the element lands; and none inserts it anywhere. Silent. As a
+    // module's exported component, the same URLs are reported.
+    for source in INVALID {
+        assert_eq!(reported(&TYPED, source).len(), 0, "{source}");
+        let exported = source.replace("let el = ", "export const El = () => ");
+        let expected = if exported.contains("<a ") { 1 } else { 0 };
+        assert_eq!(reported(&TYPED, &exported).len(), expected, "{exported}");
     }
 }
 
@@ -1477,8 +1475,8 @@ fn checklist_identity_builds_and_coverage() {
         .len(),
         1
     );
-    // A2: `isServer` through a namespace (not folded: the environment's, may render), a
-    // shadowing parameter (data: may render), a `const` alias (folded).
+    // A2: `isServer` through a namespace (folded per build: the client renders it), a
+    // shadowing parameter (data): undecided, so silent (#230); a `const` alias (folded).
     assert_reports(
         &TSX,
         r#"import * as W from "@solidjs/web";
@@ -1488,7 +1486,7 @@ export const V = () => <div>{W.isServer ? <b /> : <a href="javascript:x" />}</di
     assert_reports(
         &TSX,
         r#"export const V = (isServer: boolean) => <div>{isServer ? <b /> : <a href="javascript:x" />}</div>;"#,
-        &[URL],
+        &[],
     );
     assert_reports(
         &TSX,
@@ -1497,18 +1495,20 @@ const server = isServer;
 export function V() { if (server) return <b />; return server ? <a href="javascript:x" /> : <b />; }"#,
         &[],
     );
-    // An `isServer` of another module: not Solid's.
+    // An `isServer` of another module: not Solid's, data, so undecided: silent (#230; here the
+    // `<a>` is in fact never built, the guard returning first).
     assert_reports(
         &TSX,
         r#"import { isServer } from "./env";
 export function V() { if (isServer) return <b />; return isServer ? <a href="javascript:x" /> : <b />; }"#,
-        &[URL],
+        &[],
     );
-    // C2: `import.meta.env`, `typeof window` on the server: the environment's, may render.
+    // C2: `import.meta.env` with no host attesting its values: the environment's, undecided,
+    // so silent (#230; reported before as "may render").
     assert_reports(
         &TSX,
         r#"export const V = () => <div>{import.meta.env.SSR ? <div><a href="javascript:x" /></div> : <b />}</div>;"#,
-        &[URL],
+        &[],
     );
     // C3: a `switch` case that returns, a labelled jump, a loop whose body returns, a hoisted
     // function declaration after a return (reached through its hoisting), a classic script.
@@ -1525,7 +1525,8 @@ export function V() { if (isServer) return <b />; return isServer ? <a href="jav
     assert_reports(
         &TSX,
         r#"declare const items: number[]; export function V() { for (const _ of items) { return <b />; } return <a href="javascript:x" />; }"#,
-        &[URL],
+        // Built only when `items` is empty: undecided, silent (#230).
+        &[],
     );
     assert_reports(
         &TSX,
@@ -1535,7 +1536,9 @@ export function V() { if (isServer) return <b />; return isServer ? <a href="jav
     assert_reports(
         &TSX,
         r#"const A = () => <a href="javascript:x">x</a>;"#,
-        &[URL],
+        // A possible classic script: its call graph is opaque, so whether another script
+        // renders `A` is undecided: silent (#230).
+        &[],
     );
     // C4: `effectWrapper: false`, `hydratable: false`, a static marker.
     for render in [
@@ -1628,11 +1631,14 @@ fn code_that_never_runs_is_not_reported() {
         ("export const App = () => { let v = \"none\"; true && (v = SINK); return <main>{v}</main>; };".into(), true),
         // D1, Solid's control flow with a literal condition.
         ("export const App = () => <main><Show when={false}>{SINK}</Show></main>;".into(), false),
-        ("export const App = () => <main><Show when={true}>{SINK}</Show></main>;".into(), true),
+        // #230: a component's children run only as it reads them; `lands` decides no
+        // component, Solid's own included (F1's K-Show needs F4, which a `javascript:` URL
+        // never leaves intact): silent.
+        ("export const App = () => <main><Show when={true}>{SINK}</Show></main>;".into(), false),
         ("export const App = () => <main><Show when={false}>{() => SINK}</Show></main>;".into(), false),
-        ("export const App = () => <main><Show when={false} fallback={SINK}>x</Show></main>;".into(), true),
+        ("export const App = () => <main><Show when={false} fallback={SINK}>x</Show></main>;".into(), false),
         ("export const App = () => <main><For each={[]}>{() => SINK}</For></main>;".into(), false),
-        ("export const App = () => <main><For each={[1]}>{() => SINK}</For></main>;".into(), true),
+        ("export const App = () => <main><For each={[1]}>{() => SINK}</For></main>;".into(), false),
         // S2 and D2, after an abrupt completion or a certain throw.
         ("export const App = () => { return <main />; return SINK; };".into(), false),
         (tries("throw 0;"), false),
@@ -1650,10 +1656,12 @@ fn code_that_never_runs_is_not_reported() {
         ("export function used() { return SINK; }\nexport const App = () => <main />;".into(), true),
         // D3, a slot a local component never reads.
         ("const W = (p) => <p />;\nexport const App = () => <main><W>{SINK}</W></main>;".into(), false),
-        ("const W = (p) => <p>{p.children}</p>;\nexport const App = () => <main><W>{SINK}</W></main>;".into(), true),
-        // Still reported: an empty array's callback (D4) needs `Array.prototype` intact (F4),
-        // and a module spelling a `javascript:` URL never is (it may run code).
-        ("export const App = () => { let v = \"none\"; [].forEach(() => { v = SINK; }); return <main>{v}</main>; };".into(), true),
+        ("const W = (p) => <p>{p.children}</p>;\nexport const App = () => <main><W>{SINK}</W></main>;".into(), false),
+        // An array method's callback is undecided (#230): silent, an empty array's (D4 needs
+        // `Array.prototype` intact, F4, which a `javascript:` URL never leaves) and a full
+        // one's alike.
+        ("export const App = () => { let v = \"none\"; [].forEach(() => { v = SINK; }); return <main>{v}</main>; };".into(), false),
+        ("export const App = () => { let v = \"none\"; [1].forEach(() => { v = SINK; }); return <main>{v}</main>; };".into(), false),
     ];
     let mut failures = Vec::new();
     for (shape, live) in &shapes {
@@ -1718,6 +1726,86 @@ fn code_that_never_runs_is_not_reported() {
                 "expected {:?}, found {found:?}: {source}",
                 (reported, without_server)
             ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// #230: reported only where the element lands, with no condition the build leaves undecided
+/// between it and an entry (the module body, an export): a component's props and children
+/// (Solid's or a foreign wrapper's, which may drop them), a callback, a function passed or
+/// stored, a data or environment condition, at any depth through the render sites of a local
+/// component. Each silent shape has a reported twin. `solid_equiv/tests/jsx_no_script_url.rs`
+/// (`unrendered_children_never_hold_the_url`) runs them.
+#[test]
+fn unrendered_children_are_not_reported() {
+    const SPAN: &str = r#"href="javascript:x""#;
+    const TO: &str = r#"to="javascript:x""#;
+    let silent = [
+        // A foreign wrapper's children, and a local component rendered only there.
+        "import { W } from \"./w\";\nexport const App = () => <main><W><a href=\"javascript:x\">x</a></W></main>;",
+        "import { W } from \"./w\";\nconst L = () => <a href=\"javascript:x\">x</a>;\nexport const App = () => <main><W><L /></W></main>;",
+        // A local wrapper that ignores its children (no D3 read: a spread hides its reads).
+        "const W = (p) => <p {...p} children={null} />;\nconst L = () => <a href=\"javascript:x\">x</a>;\nexport const App = () => <main><W><L /></W></main>;",
+        // Solid's control flow, a condition never decided, and two levels of local components.
+        "import { Show } from \"solid-js\";\nconst L = () => <a href=\"javascript:x\">x</a>;\nconst M = () => <div><L /></div>;\nexport const App = () => <main><Show when={false}><M /></Show></main>;",
+        "import { For } from \"solid-js\";\nconst L = () => <a href=\"javascript:x\">x</a>;\nexport const App = () => <main><For each={[]}>{() => <L />}</For></main>;",
+        "import { ok } from \"./ok\";\nconst U = \"javascript:x\";\nexport const App = () => <main>{ok(U) ? <a href={U}>x</a> : null}</main>;",
+        "import { ok } from \"./ok\";\nconst L = () => <a href=\"javascript:x\">x</a>;\nexport const App = () => <main>{ok() && <L />}</main>;",
+        // A component handed away, called back, or stored: whether it runs is not this module's.
+        "import { Dynamic } from \"@solidjs/web\";\nconst L = () => <a href=\"javascript:x\">x</a>;\nexport const App = () => <main><Dynamic component={L} /></main>;",
+        "import { route } from \"./router\";\nconst L = () => <a href=\"javascript:x\">x</a>;\nroute({ component: L });",
+        "const L = () => <a href=\"javascript:x\">x</a>;\nexport const App = () => <main>{[1].map(() => <L />)}</main>;",
+        "const L = () => <a href=\"javascript:x\">x</a>;\nexport const App = () => <main><button onClick={() => L()}>x</button></main>;",
+        "const L = () => <a href=\"javascript:x\">x</a>;\nexport const Ls = [L];",
+        // Its function never rendered at all.
+        "const L = () => <a href=\"javascript:x\">x</a>;\nexport const App = () => <main />;",
+        // Recursion no entry reaches.
+        "import { ok } from \"./ok\";\nconst L = () => <div><a href=\"javascript:x\">x</a><L /></div>;\nexport const App = () => <main>{ok() && <L />}</main>;",
+    ];
+    let reported_ = [
+        // The twins: the same element where it lands.
+        "import { W } from \"./w\";\nexport const App = () => <main><a href=\"javascript:x\">x</a><W /></main>;",
+        "import { W } from \"./w\";\nconst L = () => <a href=\"javascript:x\">x</a>;\nexport const App = () => <main><W /><L /></main>;",
+        "const L = () => <a href=\"javascript:x\">x</a>;\nconst M = () => <div><L /></div>;\nexport const App = () => <main><M /></main>;",
+        "const L = () => <a href=\"javascript:x\">x</a>;\nexport const App = () => <main>{L()}</main>;",
+        "const L = () => <a href=\"javascript:x\">x</a>;\nexport default function App() { return <main><L /></main>; }",
+        "const L = () => <div><a href=\"javascript:x\">x</a><L /></div>;\nexport const App = () => <main><L /></main>;",
+        "export const L = () => <a href=\"javascript:x\">x</a>;",
+    ];
+    let mut failures = Vec::new();
+    for (sources, expected) in [(&silent[..], &[][..]), (&reported_[..], &[SPAN][..])] {
+        for source in sources {
+            for setup in [&JSX, &TSX] {
+                if reported(setup, source) != expected {
+                    failures.push(format!("expected {expected:?}: {source}"));
+                }
+            }
+        }
+    }
+    // A forwarded site (#80 item 1) lands as a native element does.
+    const LINK: &str = "function Link(props) { return <a href={props.to}>x</a>; }\n";
+    for (site, expected) in [
+        (
+            "import { W } from \"./w\";\nexport const App = () => <W><Link to=\"javascript:x\" /></W>;",
+            &[][..],
+        ),
+        (
+            "const S = () => <Link to=\"javascript:x\" />;\nexport const App = () => <main>{[1].map(() => <S />)}</main>;",
+            &[][..],
+        ),
+        (
+            "const S = () => <Link to=\"javascript:x\" />;\nexport const App = () => <main><S /></main>;",
+            &[TO][..],
+        ),
+        (
+            "export const App = () => <main><Link to=\"javascript:x\" /></main>;",
+            &[TO][..],
+        ),
+    ] {
+        let source = format!("{LINK}{site}\n");
+        if reported(&JSX, &source) != expected {
+            failures.push(format!("expected {expected:?}: {source}"));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
