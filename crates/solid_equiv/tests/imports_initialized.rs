@@ -238,6 +238,38 @@ fn probes() -> Vec<Probe> {
             ],
             answers: "U U",
         },
+        // A module with ES module syntax and CommonJS's `exports` or `module` (research F1's
+        // CommonJS rule, `Summary::esm`): Rolldown and Vite's loaders read it as an ES module,
+        // so the read completes wherever the module ran (`exports.D` is dropped from the
+        // bundles; Vite's dev server serves it as written, and `exports` is undefined there:
+        // it fails to load, vacuous); a module that writes `module.exports` behind a test of
+        // `module` runs as an ES module everywhere. No run witnesses the rule here: it is
+        // caution (a loader with CommonJS interop for such a module would read the export
+        // through `exports`).
+        Probe {
+            name: "mixed commonjs, exports",
+            config: CONFIG,
+            files: vec![
+                ("src/entry.jsx", entry("")),
+                ("src/i.jsx", plain()),
+                ("src/t.js", "export const C = { n: 1 };\nexports.D = 1;\n".into()),
+            ],
+            answers: "U U",
+        },
+        Probe {
+            name: "mixed commonjs, module.exports",
+            config: CONFIG,
+            files: vec![
+                ("src/entry.jsx", entry("")),
+                ("src/i.jsx", plain()),
+                (
+                    "src/t.js",
+                    "export const C = { n: 1 };\nif (typeof module === \"object\") module.exports = { C: 1 };\n"
+                        .into(),
+                ),
+            ],
+            answers: "U U",
+        },
         // A namespace of ES modules, acyclic: its members are initialized.
         Probe {
             name: "namespace",
