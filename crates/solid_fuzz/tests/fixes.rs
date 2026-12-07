@@ -375,59 +375,27 @@ fn a_list_renders_the_same_through_for() {
     assert!(runtime(&case, &bad).is_some());
 }
 
-/// `offer` with each unbound callee it writes (`(0, props.show)`) bound again (`props.show`):
-/// F1's fix as it was, which calls the prop as a method of `props`.
-fn bound(offer: &Offer) -> Offer {
-    let edits = offer
-        .edits
-        .iter()
-        .map(|edit| fixes::Edit {
-            replacement: edit
-                .replacement
-                .strip_prefix("(0, ")
-                .and_then(|rest| rest.strip_suffix(')'))
-                .unwrap_or(&edit.replacement)
-                .to_owned(),
-            ..edit.clone()
-        })
-        .collect();
-    Offer {
-        edits,
-        ..offer.clone()
-    }
-}
-
 #[test]
 #[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
 fn a_destructured_call_keeps_its_receiver() {
-    // F1: the fix keeps the call unbound, `(0, props.show)()`, so `this` stays `undefined`, and
-    // `{show()}` still inserts the callee itself (with no props, nothing renders). `Spinner` is
-    // rendered by this module alone, passed values the same at every read (the parameter fix's
-    // premise, #192/#195): `show` forwarded plain from the exported `App`'s own local, `label` a
-    // signal's read.
+    // F1's input: the parameter fix would keep the call unbound, `(0, props.show)()`. Since
+    // #247 (train 6, B2) no-destructure withholds the parameter fix whenever a key is not
+    // constant (`label={label()}` follows a signal), so the rule reports and offers no fix.
+    // The receiver-keeping edit is unreachable until a premise brings the fix back (#247, C1).
     let source = "import { createSignal } from 'solid-js';\nconst [label, setLabel] = createSignal('x');\nexport { setLabel };\nfunction Spinner({ show, label }) { return <i>{show()}{label}</i>; }\nexport function App({ show }) { return <Spinner show={show} label={label()} />; }\n";
-    let (case, offer) = offer(
+    assert!(no_offer(
         source,
         "solid/no-destructure",
         "Use `props` and read each prop where it is used",
-    );
-    assert!(
-        offer
-            .apply(&case.input.source)
-            .contains("(0, props.show)()"),
-        "{offer:?}"
-    );
-    assert!(
-        runtime(&case, &offer).is_none(),
-        "{:?}",
-        runtime(&case, &offer)
-    );
-    // Bound, as F1's fix was: the callee sees `Spinner`'s props as `this`.
-    let failure = runtime(&case, &bound(&offer)).expect("`this` changes");
-    assert!(
-        matches!(&failure, Failure::Behaviour { category, after, .. } if category == "calls" && after.contains("this={show,label}")),
-        "{failure:?}"
-    );
+    ));
+}
+
+/// Whether `rule` offers no `fix` on `source` (withheld).
+fn no_offer(source: &str, rule: &str, fix: &str) -> bool {
+    let case = case(source);
+    !fixes::offers(&case, &fixes::fix_tasks(), &fixes::one_rule(rule))
+        .into_iter()
+        .any(|offer| offer.fix == fix)
 }
 
 // Review round 2 (rev-pr40): the fix check's equivalences hide nothing but the declared change.
@@ -892,13 +860,13 @@ fn absent_props_reach_else_branches_and_defaults() {
     behaviour_fails(&case, &rewritten(&case, &offer, "none", "nope"), "dom");
     // The rule offers no fix where a prop has a default; a fix that dropped it (written here
     // under the rule's contract) renders the default only when the prop is absent.
-    // (The offer's template: a component its module renders with a signal's read, where the
-    // parameter fix is offered.)
-    let (_, template) = fix_of(
-        "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal('x');\nexport { setS };\nfunction A({ a }) { return <i>{a}</i>; }\nexport const App = () => <A a={s()} />;\n",
-        "solid/no-destructure",
-        "Use `props` and read each prop where it is used",
-    );
+    // (The offer's template: this test's own offer, relabelled as no-destructure's fix. The
+    // parameter fix it used to borrow is withheld since #247, train 6.)
+    let template = Offer {
+        rule: "solid/no-destructure".to_owned(),
+        fix: "Use `props` and read each prop where it is used".to_owned(),
+        ..offer.clone()
+    };
     let source = "export function A({ a = \"dflt\" }) { return <i>{a}</i>; }\n";
     let case = case_of(source);
     let dropped = Offer {
@@ -1337,32 +1305,18 @@ fn the_blind_spots_of_58_are_observed() {
 #[test]
 #[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
 fn a_pin_holds_only_its_own_difference() {
+    // sol-pr40 P1 pinned F1's bound fix on this reproduction. Since #247 (train 6, B2) the
+    // parameter fix is withheld here, so there is no offer to pin; the pin's own contract is
+    // still exercised by the other pinned fixes. Follow-up: re-pin on another rule's fix.
     let source = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixes/no-destructure-call.tsx"),
     )
     .expect("the reproduction");
-    let (case, offer) = fix_of(
+    assert!(no_offer(
         &source,
         "solid/no-destructure",
         "Use `props` and read each prop where it is used",
-    );
-    // F1's fix as it was (bound), which the gate pinned.
-    let offer = bound(&offer);
-    let pinned = runtime(&case, &offer).expect("F1").signature();
-    let extra = tampered(
-        &case,
-        &offer,
-        "function Spinner",
-        "import { isServer } from \"@solidjs/web\";\nfunction Spinner",
-    );
-    let more = tampered(
-        &case,
-        &extra,
-        "return",
-        "if (isServer) props.show(\"extra\"); return",
-    );
-    let signature = runtime(&case, &more).expect("F1 and more").signature();
-    assert_ne!(signature, pinned);
+    ));
 }
 
 /// #118 over F3's module (`fuzz/5eed/8062`): a list in a component's children, with a later
