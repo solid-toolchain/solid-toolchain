@@ -30,22 +30,26 @@
 //!   `import.meta`, and `import.meta.env.*` where the host attests Vite replaces it; a native
 //!   element whose attributes are literals or event handlers (`on…` holding a function, `null`,
 //!   `undefined`, a string or a number: [`Items::handler`]) and whose children are text,
-//!   literals or elements; a declarator's array pattern over a call of a proven primitive that
+//!   literals or elements, in the client build where F4 answers that the module leaves the DOM
+//!   intact (and the listeners, with an `on…` attribute: [`Hazard::Client`]); a declarator's array pattern over a call of a proven primitive that
 //!   returns a tuple (`const [a, setA] = createSignal(…)`, `const [s]: [S, unknown] =
 //!   createStore(…)`: `createSignal`, `createOptimistic`, `createStore`,
 //!   `createOptimisticStore`, which return an array literal in every build of Solid 2.0.4,
-//!   whatever their arguments): the standard `[getter, setter]` (under the built-in iterator's
-//!   premise, as before F4), and any number of elements, holes and a rest element (a default
-//!   and a nested pattern are steps of their own) where F4 answers that the module leaves
-//!   `Array` intact (`intact(ArrayProto)`: the iterator is the built-in one); a call of
+//!   whatever their arguments): the standard `[getter, setter]`, and any number of elements,
+//!   holes and a rest element (a default and a nested pattern are steps of their own), where F4
+//!   answers that the module leaves `Array` intact (`intact(ArrayProto)`: the iterator is the
+//!   built-in one, [`TUPLE`]); a call of
 //!   - (each with no options argument at all, not even `undefined`, and no spread argument:
 //!     Solid reads options, given or inherited, and acts on them: `lazy`, `name`,
 //!     `_extraConfig`; #105 round 4)
+//!   - (each only where F4 answers that the module leaves intact the built-ins Solid's code
+//!     for it relies on, [`premise`]: `Array` and `Function.prototype`, and the timers for
+//!     `createMemo`, either effect and a store given a derive function)
 //!   - `createSignal(value)`, or `createStore` over an array literal or an object literal
 //!     [`plain_object`] accepts (over `null` or a primitive it throws in the browser; it reads
 //!     the seed's prototype);
-//!   - in the client build only, where F4 answers `intact(ArrayProto)` (Solid's client entry
-//!     passes these on spread), with such a seed and options a [`plain_object`] of `shallow`,
+//!   - in the client build only (Solid's client entry passes these on spread), with such a
+//!     seed and options a [`plain_object`] of `shallow`,
 //!     `key` and `seedLoadingValue` alone (each only compared or tested; `name` may be
 //!     converted in development), and where `shallow` holds anything but the literal `false`,
 //!     a seed whose every value is a primitive literal or a fresh array or object literal
@@ -142,6 +146,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::{Ask, Builds, Kind, Oracle, Runs};
 use crate::calls::{Calls, FnId, FunctionKind, Site, SolidPrimitive};
 use crate::imports::Imports;
+use crate::intrinsics::Builtin;
 use crate::jsx::{JsxFacts, component_child_kept};
 use crate::modes::Run;
 
@@ -200,11 +205,11 @@ enum Hazard {
     Call(Callee),
     /// `const [a, b] = call(…)`: iterates what the call returns. Proven where the call is a
     /// proven primitive that returns a tuple ([`SolidPrimitive::returns_tuple`]: an array
-    /// literal in every build of Solid 2.0.4, whatever its arguments), and the pattern is the
-    /// standard `[getter, setter]` ([`crate::calls::PrimitiveCall::setter`], under the
-    /// built-in iterator's premise, as before F4) or F4 answers that the module leaves `Array`
-    /// intact: any pattern over a fresh array then completes (fewer or more elements, holes, a
-    /// rest element; a default and a nested pattern are steps of their own).
+    /// literal in every build of Solid 2.0.4, whatever its arguments), where F4 answers that
+    /// the module leaves `Array` intact ([`TUPLE`]: the iterator is the built-in one): any
+    /// pattern over a fresh array then completes, the standard `[getter, setter]`
+    /// ([`crate::calls::PrimitiveCall::setter`]) as fewer or more elements, holes, a rest
+    /// element (a default and a nested pattern are steps of their own).
     Tuple(bool),
     /// A read the list does not prove, recorded apart for a caller that vouches for it
     /// ([`Oracle::completes_vouched`]); `Abrupt` everywhere else, as before it was recorded.
@@ -216,6 +221,11 @@ enum Hazard {
     /// depth). Recorded in the function holding the tag, at the getter: in its temporal dead
     /// zone unless initialized first; nothing in the client build.
     Hoisted(SymbolId),
+    /// Abrupt in the client build only: a native element where F4 does not answer that the
+    /// module leaves intact the DOM the client build's template clones (`document`,
+    /// `cloneNode`, `importNode`: [`Builtin::Dom`]) and, with an `on…` attribute, the
+    /// listeners it attaches ([`Builtin::Listener`]). The server build writes a string.
+    Client(Kind),
 }
 
 /// A read the list does not prove completes normally ([`Hazard::Read`]): only a caller that
@@ -280,6 +290,50 @@ enum Primitive {
     RenderEffect(Option<FnId>, Option<FnId>),
 }
 
+/// The built-ins (F4 groups, [`crate::intrinsics::Intrinsics::intact`]) Solid 2.0.4's code
+/// relies on to complete a proven call of `primitive` (`derive`: a store given a function
+/// first), in any build: its claim holds only where the module leaves them intact (a module
+/// that writes `Function.prototype.bind`, or `Array.prototype[Symbol.iterator]`, may make the
+/// call throw). Recorded by calling each primitive with every built-in of every group wrapped
+/// (`solid-js` and `@solidjs/signals` 2.0.4, the browser and node conditions, production and
+/// development, at the top level and under an owner), and read off the hydration paths:
+///
+/// - the client entry passes `createMemo`, `createEffect`, `createOptimistic` and every store
+///   creator on through `(...args) => f(...args)`: Array iteration ([`Builtin::ArrayProto`]);
+///   development pushes to arrays under an owner (`createSignal` too) and joins and reverses
+///   them in its warnings;
+/// - an accessor and a setter are bound (`read.bind(null, node)`), an effect's halves called
+///   through `call` ([`Builtin::FunctionProto`]);
+/// - an effect created outside a flush schedules one (`queueMicrotask(flush)`), and hydration
+///   reads a memo's, an effect's or a derived store's serialized value through `then` and
+///   `queueMicrotask` ([`Builtin::Timer`]);
+/// - nothing reads `Object`'s or `Reflect`'s statics on these paths, and the server build
+///   (`server.js`) touches none of the groups: the premise is taken for every build alike.
+fn premise(primitive: SolidPrimitive, derive: bool) -> &'static [Builtin] {
+    match primitive {
+        SolidPrimitive::CreateSignal | SolidPrimitive::CreateOptimistic => {
+            &[Builtin::ArrayProto, Builtin::FunctionProto]
+        }
+        SolidPrimitive::CreateStore
+        | SolidPrimitive::CreateOptimisticStore
+        | SolidPrimitive::CreateProjection
+            if !derive =>
+        {
+            &[Builtin::ArrayProto, Builtin::FunctionProto]
+        }
+        _ => &[Builtin::ArrayProto, Builtin::FunctionProto, Builtin::Timer],
+    }
+}
+
+/// What `createComponent` relies on to call a component at once ([`Completion::renders`]) (Solid 2.0.4's client build:
+/// `untrack` binds under an owner; development copies the props with `Object.assign`): an
+/// importer rendering an exported component, a tag of the module rendering a local one.
+const RENDERS: &[Builtin] = &[Builtin::FunctionProto, Builtin::ObjectStatics];
+
+/// What `const [a, b] = call(…)` relies on to destructure the fresh array a primitive returns:
+/// the built-in array iterator ([`Hazard::Tuple`]).
+const TUPLE: &[Builtin] = &[Builtin::ArrayProto];
+
 #[derive(Clone, Debug)]
 struct Item {
     span: Span,
@@ -342,15 +396,21 @@ pub struct Completion {
     homes: FxHashMap<ScopeId, FnId>,
     /// Whether each function returns, per build: decided once, whatever asks first.
     returns: RefCell<FxHashMap<(Builds, bool, FnId), Proof>>,
+    /// The proven calls of Solid's primitives whose built-ins F4 does not vouch for
+    /// ([`premise`]): Solid's code for them may throw before it computes anything.
+    unpremised: FxHashSet<NodeId>,
+    /// F4 vouches for what `createComponent` relies on ([`RENDERS`]): set by the caller that
+    /// asks `executes` ([`Completion::vouch_renders`]), unset (not vouched) otherwise.
+    renders: std::cell::OnceCell<bool>,
 }
 
 impl Completion {
     /// The record of `program`, whose call graph is `calls`, imports `imports` and JSX facts
     /// `jsx` (whether a component's prop or child is dynamic: [`Completion::getter`]);
-    /// `meta_env`: the host attests Vite replaces `import.meta.env.*`; `arrays`: whether F4
-    /// answers that the module leaves `Array` and its prototypes intact
-    /// ([`crate::intrinsics::Builtin::ArrayProto`]: an array's iterator is the built-in one,
-    /// [`Hazard::Tuple`]), asked at most once, only where a step needs it. One walk of the
+    /// `meta_env`: the host attests Vite replaces `import.meta.env.*`; `intact`: whether F4
+    /// answers that the module leaves a group of built-ins intact ([`premise`], [`TUPLE`],
+    /// [`RENDERS`], [`Hazard::Client`]), each group asked at most once, only where a claim
+    /// needs it. One walk of the
     /// program: callers keep it under the depth gate (a module whose `calls` is opaque is never
     /// asked).
     pub fn of(
@@ -360,7 +420,7 @@ impl Completion {
         imports: &Imports,
         jsx: &JsxFacts,
         meta_env: bool,
-        arrays: &dyn Fn() -> bool,
+        intact: &dyn Fn(Builtin) -> bool,
     ) -> Self {
         let count = calls.functions().len();
         let mut items = Items {
@@ -373,8 +433,8 @@ impl Completion {
             hoists: FxHashSet::default(),
             hoist: None,
             meta_env,
-            arrays,
-            arrays_intact: std::cell::Cell::new(None),
+            intact,
+            asked: std::cell::Cell::new((0, 0)),
             record: Completion {
                 items: vec![Vec::new(); count],
                 walked: vec![false; count],
@@ -390,6 +450,8 @@ impl Completion {
                 jumpy: FxHashSet::default(),
                 homes: FxHashMap::default(),
                 returns: RefCell::default(),
+                unpremised: FxHashSet::default(),
+                renders: std::cell::OnceCell::new(),
             },
             params: FxHashSet::default(),
             stack: vec![Some(FnId::MODULE)],
@@ -503,6 +565,28 @@ impl Completion {
     /// `async` or a generator: a call does not run its whole body.
     pub fn lazy(&self, function: FnId) -> bool {
         self.lazy[function.index()]
+    }
+
+    /// Whether F4 vouches for the built-ins Solid 2.0.4's code relies on to run the proven
+    /// primitive call `call` ([`premise`]): its compute function runs at creation only then.
+    pub fn premised(&self, call: NodeId) -> bool {
+        !self.unpremised.contains(&call)
+    }
+
+    /// Whether F4 vouches for the built-ins `createComponent` relies on to call a component
+    /// at once ([`RENDERS`]: `Function.prototype.bind`, `Object.assign`): a tag of the module
+    /// rendering a local component, an importer rendering an exported one. `false` until
+    /// [`Completion::vouch_renders`] answers.
+    pub fn renders(&self) -> bool {
+        self.renders.get().copied().unwrap_or(false)
+    }
+
+    /// Answers [`Completion::renders`] with `intact` (F4's, as [`Completion::of`]'s), once:
+    /// asked by whoever builds `executes`, not by the walk (F4 costs a walk of its own, which a
+    /// module whose `executes` nobody asks does not pay).
+    pub fn vouch_renders(&self, intact: &dyn Fn(Builtin) -> bool) {
+        self.renders
+            .get_or_init(|| RENDERS.iter().all(|&group| intact(group)));
     }
 
     /// A generator: a call runs none of its body.
@@ -716,6 +800,7 @@ impl Oracle<'_> {
                 None => true,
             },
             Hazard::Tuple(proven) => !proven,
+            Hazard::Client(_) => ask.builds != Builds::Server,
             Hazard::Read(_) => true,
             Hazard::Hoisted(symbol) => {
                 ask.builds != Builds::Client
@@ -961,6 +1046,7 @@ impl Item {
             Hazard::Call(_) | Hazard::Read(Read::Call(_)) => Kind::Call,
             Hazard::Read(Read::Member(_)) => Kind::Getter,
             Hazard::Tuple(_) => Kind::Iterator,
+            Hazard::Client(kind) => kind.clone(),
         }
     }
 }
@@ -983,9 +1069,10 @@ struct Items<'w> {
     /// and its span.
     hoist: Option<(usize, Span)>,
     meta_env: bool,
-    /// Whether F4 answers `intact(ArrayProto)` ([`Completion::of`]), and its answer once asked.
-    arrays: &'w dyn Fn() -> bool,
-    arrays_intact: std::cell::Cell<Option<bool>>,
+    /// F4's `intact` ([`Completion::of`]), and its answers once asked: the groups asked, and
+    /// those intact among them.
+    intact: &'w dyn Fn(Builtin) -> bool,
+    asked: std::cell::Cell<(u8, u8)>,
     record: Completion,
     /// The parameters' bindings, read as lexical ones (initialized in order).
     params: FxHashSet<SymbolId>,
@@ -1045,15 +1132,43 @@ impl Items<'_> {
         }
     }
 
-    /// F4's `intact(ArrayProto)`, asked once.
-    fn arrays(&self) -> bool {
-        match self.arrays_intact.get() {
-            Some(intact) => intact,
-            None => {
-                let intact = (self.arrays)();
-                self.arrays_intact.set(Some(intact));
-                intact
+    /// Whether F4 answers that the module leaves every group of `groups` intact, each group
+    /// asked once.
+    fn intact(&self, groups: &[Builtin]) -> bool {
+        groups.iter().all(|&group| {
+            let bit = 1 << group as u8;
+            let (asked, intact) = self.asked.get();
+            if asked & bit != 0 {
+                return intact & bit != 0;
             }
+            let answer = (self.intact)(group);
+            self.asked
+                .set((asked | bit, if answer { intact | bit } else { intact }));
+            answer
+        })
+    }
+
+    /// `claim`, a call of `primitive` (`derive`: given a function literal first), where F4
+    /// answers that the module leaves intact the built-ins Solid 2.0.4's code for it relies
+    /// on ([`premise`]); otherwise not proven. Asked only of a claim that holds otherwise.
+    fn premised(
+        &mut self,
+        call: NodeId,
+        primitive: SolidPrimitive,
+        derive: bool,
+        claim: Primitive,
+    ) -> Primitive {
+        let holds = match claim {
+            Primitive::Completes(holds) | Primitive::Client(holds) => holds,
+            Primitive::Effect(compute, effect) | Primitive::RenderEffect(compute, effect) => {
+                compute.is_some() || effect.is_some()
+            }
+        };
+        if holds && !self.intact(premise(primitive, derive)) {
+            self.record.unpremised.insert(call);
+            Primitive::Completes(false)
+        } else {
+            claim
         }
     }
 
@@ -1317,65 +1432,73 @@ impl Items<'_> {
             || matches!(argument(0), Some(Expression::FunctionExpression(function))
                 if !function.generator);
         let callee = match self.calls.primitive(call.node_id()) {
-            Some(primitive) => Callee::Primitive(if !primitive.proven || primitive.spread {
-                // #105 round 4: no options argument at all (Solid reads options it is not
-                // given, and what it is given: `lazy`, `name`, `_extraConfig`, an inherited
-                // getter), no spread.
-                Primitive::Completes(false)
-            } else {
-                let literal = |index: usize| {
-                    primitive
-                        .callbacks
-                        .iter()
-                        .find(|(at, _)| *at == index)
-                        .map(|(_, function)| *function)
-                };
-                match primitive.primitive {
-                    SolidPrimitive::CreateSignal => Primitive::Completes(
-                        primitive.value_first && matches!(primitive.arity, Some(0 | 1)),
-                    ),
-                    SolidPrimitive::CreateStore
-                        if primitive.value_first && object && primitive.arity == Some(1) =>
-                    {
-                        Primitive::Completes(true)
+            Some(primitive) => Callee::Primitive(self.premised(
+                call.node_id(),
+                primitive.primitive,
+                derive,
+                if !primitive.proven || primitive.spread {
+                    // #105 round 4: no options argument at all (Solid reads options it is not
+                    // given, and what it is given: `lazy`, `name`, `_extraConfig`, an inherited
+                    // getter), no spread.
+                    Primitive::Completes(false)
+                } else {
+                    let literal = |index: usize| {
+                        primitive
+                            .callbacks
+                            .iter()
+                            .find(|(at, _)| *at == index)
+                            .map(|(_, function)| *function)
+                    };
+                    match primitive.primitive {
+                        SolidPrimitive::CreateSignal => Primitive::Completes(
+                            primitive.value_first && matches!(primitive.arity, Some(0 | 1)),
+                        ),
+                        SolidPrimitive::CreateStore
+                            if primitive.value_first && object && primitive.arity == Some(1) =>
+                        {
+                            Primitive::Completes(true)
+                        }
+                        // Client build, Solid 2.0.4 (`solid_equiv`'s `executes`, "derived, optioned,
+                        // optimistic and projection stores"):
+                        // `createStore(seed, options)`, `createOptimisticStore(seed[, options])`, and
+                        // `createStore`, `createOptimisticStore` or `createProjection` given
+                        // `(derive, seed[, options])`: a derive's throw (or rejection) is caught by
+                        // the projection's `computed`. The client entry passes them on spread
+                        // (`(...args) => createStore$1(...args)`): Array iteration again
+                        // ([`Items::premised`]).
+                        SolidPrimitive::CreateStore
+                        | SolidPrimitive::CreateOptimisticStore
+                        | SolidPrimitive::CreateProjection => {
+                            Primitive::Client(match (primitive.arity, derive) {
+                                (Some(2), true) => seed(1),
+                                (Some(3), true) => seed(1) && options(2, 1),
+                                (Some(1), false) => {
+                                    primitive.primitive == SolidPrimitive::CreateOptimisticStore
+                                        && object
+                                }
+                                (Some(2), false) => {
+                                    primitive.primitive != SolidPrimitive::CreateProjection
+                                        && object
+                                        && options(1, 0)
+                                }
+                                _ => false,
+                            })
+                        }
+                        // Solid 2.0.4 catches what the compute function throws, with or without an
+                        // `Errored` boundary (`solid_equiv`'s `pure_writes_reach`, "creation").
+                        SolidPrimitive::CreateMemo => {
+                            Primitive::Completes(primitive.arity == Some(1))
+                        }
+                        SolidPrimitive::CreateEffect if primitive.arity == Some(2) => {
+                            Primitive::Effect(literal(0), literal(1))
+                        }
+                        SolidPrimitive::CreateRenderEffect if primitive.arity == Some(2) => {
+                            Primitive::RenderEffect(literal(0), literal(1))
+                        }
+                        _ => Primitive::Completes(false),
                     }
-                    // Client build, Solid 2.0.4 (`solid_equiv`'s `executes`, "derived, optioned,
-                    // optimistic and projection stores"):
-                    // `createStore(seed, options)`, `createOptimisticStore(seed[, options])`, and
-                    // `createStore`, `createOptimisticStore` or `createProjection` given
-                    // `(derive, seed[, options])`: a derive's throw (or rejection) is caught by
-                    // the projection's `computed`. The client entry passes them on spread
-                    // (`(...args) => createStore$1(...args)`): Array iteration again.
-                    SolidPrimitive::CreateStore
-                    | SolidPrimitive::CreateOptimisticStore
-                    | SolidPrimitive::CreateProjection => Primitive::Client(
-                        match (primitive.arity, derive) {
-                            (Some(2), true) => seed(1),
-                            (Some(3), true) => seed(1) && options(2, 1),
-                            (Some(1), false) => {
-                                primitive.primitive == SolidPrimitive::CreateOptimisticStore
-                                    && object
-                            }
-                            (Some(2), false) => {
-                                primitive.primitive != SolidPrimitive::CreateProjection
-                                    && object
-                                    && options(1, 0)
-                            }
-                            _ => false,
-                        } && self.arrays(),
-                    ),
-                    // Solid 2.0.4 catches what the compute function throws, with or without an
-                    // `Errored` boundary (`solid_equiv`'s `pure_writes_reach`, "creation").
-                    SolidPrimitive::CreateMemo => Primitive::Completes(primitive.arity == Some(1)),
-                    SolidPrimitive::CreateEffect if primitive.arity == Some(2) => {
-                        Primitive::Effect(literal(0), literal(1))
-                    }
-                    SolidPrimitive::CreateRenderEffect if primitive.arity == Some(2) => {
-                        Primitive::RenderEffect(literal(0), literal(1))
-                    }
-                    _ => Primitive::Completes(false),
-                }
-            }),
+                },
+            )),
             None => Callee::Function(match call.callee.get_inner_expression() {
                 Expression::Identifier(identifier) => {
                     let symbol = self.symbol(identifier);
@@ -1482,6 +1605,28 @@ impl Items<'_> {
                 }
             }
             return;
+        }
+        // The client build clones it from a template, and attaches the listeners it is given
+        // (a function or a binding: a string or a number is written into the template).
+        let listens = opening.attributes.iter().any(|attribute| {
+            matches!(attribute, JSXAttributeItem::Attribute(attribute)
+                if matches!(&attribute.name, JSXAttributeName::Identifier(name)
+                    if name.name.starts_with("on"))
+                    && matches!(&attribute.value,
+                        Some(JSXAttributeValue::ExpressionContainer(container))
+                            if matches!(container.expression.as_expression()
+                                .map(Expression::get_inner_expression),
+                                Some(Expression::ArrowFunctionExpression(_)
+                                    | Expression::FunctionExpression(_)
+                                    | Expression::Identifier(_)))))
+        });
+        let dom: &[Builtin] = if listens {
+            &[Builtin::Dom, Builtin::Listener]
+        } else {
+            &[Builtin::Dom]
+        };
+        if !self.intact(dom) {
+            self.push(element.span, Hazard::Client(Kind::Jsx));
         }
         for attribute in &opening.attributes {
             match attribute {
@@ -2098,12 +2243,12 @@ impl<'a> Visit<'a> for Items<'_> {
         let span = self.step(pattern.node_id(), pattern.span);
         match self.tuple.take() {
             Some((node, call)) if node == pattern.node_id() => {
-                // The standard `[getter, setter]` shape as before F4 (its premise: the
-                // built-in iterator); every other shape where F4 vouches for it (F1-P).
+                // Any shape over the fresh array, where F4 vouches for the built-in iterator
+                // ([`TUPLE`]): the standard `[getter, setter]` too.
                 let proven = self.calls.primitive(call).is_some_and(|call| {
                     call.proven
-                        && (call.setter.is_some()
-                            || (call.primitive.returns_tuple() && self.arrays()))
+                        && (call.setter.is_some() || call.primitive.returns_tuple())
+                        && self.intact(TUPLE)
                 });
                 let root = self.destructured(pattern.node_id());
                 self.push_rooted(span, Hazard::Tuple(proven), root);

@@ -229,10 +229,7 @@ impl CheckCx<'_, '_> {
                         self.imports(),
                         self.facts.jsx(),
                         self.meta_env().ssr,
-                        &|| {
-                            self.intrinsics()
-                                .intact(solid_semantic::intrinsics::Builtin::ArrayProto)
-                        },
+                        &|group| self.intrinsics().intact(group),
                     )
                 })
             })
@@ -445,6 +442,7 @@ impl CheckCx<'_, '_> {
                 .get_or_init(|| ComponentShapes::find_used(&self.module.program, calls))
                 .contains(node)
         };
+        completion.vouch_renders(&|group| self.intrinsics().intact(group));
         Executes::find_vouched(calls, completion, oracle, ask, &component, entries, vouched)
     }
 }
