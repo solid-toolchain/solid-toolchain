@@ -99,8 +99,11 @@
 //!      component the object literal the compiler wrote, in every build, so the read runs the
 //!      `children` getter at once, which evaluates the children it holds directly: one
 //!      element, fragment or dynamic expression that is not a condition, or the elements and
-//!      fragments among several (a condition, and a dynamic expression among several, is
-//!      behind `memo`; a static-marked or function child is a value, never run by the read).
+//!      fragments among several (a dynamic expression among several is behind `memo`, which
+//!      may not call it; a function child is a value, never run by the read). A single
+//!      condition child and a single static-marked one are left out, conservatively: both
+//!      compilers keep them in the getter (a condition's test in a `memo` called in place),
+//!      so the read would run them.
 //!      Those children are then not deferred (`Completion::deferred_unless`; the mode facts'
 //!      `Why::Component` there: [`runs`]); their steps are judged in the code holding the
 //!      tag, every step before them included but a woken tag's own getters, which run when

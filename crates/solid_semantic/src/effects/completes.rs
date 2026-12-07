@@ -813,9 +813,12 @@ impl Completion {
     /// with no spread attribute and no `children` attribute (Solid's compilers write the props
     /// as one object literal, the children last; `createComponent` passes it on as is, in
     /// every build of Solid 2.0.4): one element or fragment, or one dynamic expression that is
-    /// not a condition (a condition, and each dynamic expression among several children, is
-    /// wrapped in `memo`, which may not evaluate it); among several, the elements and
-    /// fragments.
+    /// not a condition; among several, the elements and fragments. Each dynamic expression
+    /// among several children is wrapped in `memo` (which, with no owner, returns its function
+    /// uncalled). A single condition child, and a single static-marked one (`/*@once*/`), are
+    /// left out though the read runs them (both compilers keep them in the getter, a
+    /// condition's test in a `memo` called in place): conservative, not required
+    /// (`condition_shaped`).
     pub fn wakes(&self) -> impl Iterator<Item = u32> + '_ {
         self.wakes.keys().copied()
     }
@@ -2440,8 +2443,9 @@ impl Items<'_> {
             [] => Vec::new(),
             [child] => match child {
                 JSXChild::Element(_) | JSXChild::Fragment(_) => vec![child.span()],
-                // Evaluated in the getter, unless the compiler wraps it in `memo` (a condition:
-                // `wrap_conditionals`, on by default).
+                // Evaluated in the getter. A condition is too (both compilers memo only its
+                // test, called in place), and so is a static-marked child (`self.dynamic`
+                // false: both keep a getter); leaving them out only loses proofs.
                 JSXChild::ExpressionContainer(container)
                     if self.dynamic(container)
                         && container
@@ -2456,7 +2460,8 @@ impl Items<'_> {
                 }
                 _ => Vec::new(),
             },
-            // An array of the children: each dynamic expression behind `memo`.
+            // An array of the children: each dynamic expression behind `memo` (with no owner,
+            // its function returned uncalled).
             several => several
                 .iter()
                 .filter(|child| matches!(child, JSXChild::Element(_) | JSXChild::Fragment(_)))
@@ -3191,9 +3196,12 @@ impl<'a> Visit<'a> for Items<'_> {
     fn visit_ts_type_parameter_instantiation(&mut self, _: &TSTypeParameterInstantiation<'a>) {}
 }
 
-/// The pattern `pattern` is, with the end of what binds it, when it destructures.
-/// A conditional or logical expression: what the compilers wrap in `memo` as a dynamic child
-/// (`solid_plan`'s `is_condition_shape`, under `wrap_conditionals`).
+/// A conditional or logical expression (`solid_plan`'s `is_condition_shape`, under
+/// `wrap_conditionals`): W-a does not wake a single condition child (`Items::wake`). Not
+/// because it would not run: in Solid 2.0.4 both compilers (ours, and
+/// `@solidjs/babel-plugin` 2.0.3) keep a single condition child plain in the getter and wrap
+/// only its test in `memo`, called in place (`_$memo(() => !!x())() ? … : …`), so the read
+/// runs it. The exclusion is conservative: it only loses proofs. Do not read it as required.
 fn condition_shaped(expression: &Expression<'_>) -> bool {
     matches!(
         expression,
@@ -3212,6 +3220,7 @@ fn children_first(pattern: &BindingPattern<'_>) -> Option<Span> {
         .then_some(object.span)
 }
 
+/// The pattern `pattern` is, with the end of what binds it, when it destructures.
 fn anchored(pattern: &BindingPattern<'_>, end: u32) -> Option<(NodeId, u32)> {
     match pattern {
         BindingPattern::ObjectPattern(object) => Some((object.node_id(), end)),
