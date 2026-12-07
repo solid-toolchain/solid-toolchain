@@ -160,7 +160,8 @@ what guarantees a check is read-only.
   (gaps-server-rules E): whether the module visibly installs or replaces `document`, `window`
   or another DOM global (a write of the global or of a member named so on any receiver, an
   object's or class field's key, a computed one the module does not spell, a string naming it,
-  `Object.assign`/`defineProperty` on anything not fresh, `Object`/`Reflect` reached as a member,
+  `Object.assign`/`defineProperty` on anything not fresh (but `Object.assign` with literal
+  sources of spelled keys: those keys, A1), `Object`/`Reflect` reached as a member,
   a destructuring key or a string the module spells, a prototype reached by reflection (#290),
   code from a string); reaching the global object alone does not count.
   `CheckCx::starvation()` (`cx/starvation.rs`, a cell): `solid_semantic::starvation`, whether
