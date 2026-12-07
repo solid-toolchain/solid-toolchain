@@ -16,7 +16,8 @@
 //!
 //! - **Proven to complete normally**: literals (a template only without substitutions);
 //!   function and arrow literals; `!`, `typeof`, `void`, `===`, `!==`, `&&`, `||`, `??`,
-//!   `?:`, sequences, parentheses, TypeScript's assertions; array and object literals without
+//!   `?:`, sequences, parentheses, TypeScript's assertions; a template's conversion of
+//!   `createUniqueId()` (a string or `undefined` wherever the call completes); array and object literals without
 //!   spreads or computed keys; a read of a `var`, a function, a `catch` binding, an import the
 //!   oracle vouches initialized ([`Oracle::ready`]: Solid's own packages where the host proves
 //!   their identity, an import the host proves is `isServer` re-exported; they import nothing
@@ -65,6 +66,10 @@
 //!     literal in place, not a generator: the projection's `computed` catches what it throws
 //!     (or rejects) at creation; the server build's runs it and rethrows (`solid_equiv`'s
 //!     `executes`, "derived, optioned, optimistic and projection stores");
+//!   - `createUniqueId()` of `solid-js` (no argument, S2), in the client build where the host
+//!     attests output that never hydrates and proves Solid's identity
+//!     ([`Completion::with_unique_ids`]): Solid 2.0.4 returns `` `cl-${n}` `` there (a
+//!     hydrating client and the server build throw without an owner carrying an id);
 //!   - `createMemo(fn)` (a function literal in place): Solid 2.0.4 catches what the compute
 //!     function throws at creation, with or without an `Errored` boundary, in both builds
 //!     (`solid_equiv`'s `pure_writes_reach`, "creation"; `completes`);
@@ -348,6 +353,11 @@ enum Primitive {
     /// every build. The client build's registers `fn` (an owner's tracked effect, or a queued
     /// job); the server build's only takes a child id (`getNextChildId`) and never calls `fn`.
     Settled(Option<FnId>),
+    /// S2: `createUniqueId()` of `solid-js`. Solid 2.0.4's client build returns
+    /// `` `cl-${counter++}` `` while nothing hydrates (`sharedConfig.hydrating` false); a
+    /// hydrating client and the server build need an owner carrying an id, and throw without
+    /// one. Completes normally in the client build only, where [`Completion::unique_ids`] holds.
+    UniqueId,
 }
 
 /// The built-ins (F4 groups, [`crate::intrinsics::Intrinsics::intact`]) Solid 2.0.4's code
@@ -508,6 +518,8 @@ pub struct Completion {
     blame: std::cell::Cell<Blame>,
     /// [`Completion::blame`] of each function proof kept in the flush mode.
     blames: RefCell<FxHashMap<(Builds, u8, FnId), Blame>>,
+    /// [`Completion::unique_ids`].
+    unique_ids: bool,
 }
 
 /// The callbacks a flush-mode proof ([`Oracle::flushing`]) queued that are not proven to
@@ -604,6 +616,7 @@ impl Completion {
                 settled: Vec::new(),
                 blame: std::cell::Cell::new(Blame::None),
                 blames: RefCell::default(),
+                unique_ids: false,
             },
             params: FxHashSet::default(),
             stack: vec![Some(FnId::MODULE)],
@@ -772,6 +785,24 @@ impl Completion {
     pub fn vouch_renders(&self, intact: &dyn Fn(Builtin) -> bool) {
         self.renders
             .get_or_init(|| RENDERS.iter().all(|&group| intact(group)));
+    }
+
+    /// The record, where the host proves Solid's identity and attests output that never
+    /// hydrates (`hydratable: false`) when `fresh` holds: `createUniqueId()` of `solid-js` then
+    /// completes normally in the client build ([`Primitive::UniqueId`]). `false` (never
+    /// proven) unless the caller says so. The `hydratable` gate is conservative, not
+    /// load-bearing: on every path F1 follows, the owner chain has an id (`hydrate()` gives its
+    /// root `""` and owners inherit it), so a hydrating client's call would complete too; it
+    /// matters only if F1 ever follows `runWithOwner` callbacks.
+    pub fn with_unique_ids(mut self, fresh: bool) -> Self {
+        self.unique_ids = fresh;
+        self
+    }
+
+    /// Whether `createUniqueId()` completes normally in the client build
+    /// ([`Completion::with_unique_ids`]).
+    pub fn unique_ids(&self) -> bool {
+        self.unique_ids
     }
 
     /// A generator: a call runs none of its body.
@@ -1109,6 +1140,9 @@ impl Oracle<'_> {
                     false
                 }
             },
+            Hazard::Call(Callee::Primitive(Primitive::UniqueId)) => {
+                !(completion.unique_ids && ask.builds == Builds::Client)
+            }
             Hazard::Call(Callee::Primitive(Primitive::Effect(compute, effect)))
                 if ask.builds == Builds::Client =>
             {
@@ -1585,6 +1619,7 @@ impl Items<'_> {
             Primitive::Completes(holds) | Primitive::Client(holds) | Primitive::Props(holds) => {
                 holds
             }
+            Primitive::UniqueId => true,
             Primitive::Effect(compute, effect) | Primitive::RenderEffect(compute, effect) => {
                 compute.is_some() || effect.is_some()
             }
@@ -1889,6 +1924,26 @@ impl Items<'_> {
         }
     }
 
+    /// `createUniqueId()` (S2): a direct call (no `?.`, no argument) of a named import of
+    /// `createUniqueId` from `solid-js`. Its value is a string or `undefined` wherever the call
+    /// completes in Solid 2.0.4 (`` `cl-${n}` ``, `getNextChildId`'s `prefix + id`, or
+    /// `undefined` under `NoHydration`): a template converts it without running code.
+    fn unique_id(&self, call: &CallExpression<'_>) -> bool {
+        let Expression::Identifier(callee) = call.callee.get_inner_expression() else {
+            return false;
+        };
+        !call.optional
+            && call.arguments.is_empty()
+            && self
+                .symbol(callee)
+                .and_then(|symbol| self.imports.get(symbol))
+                .is_some_and(|import| {
+                    !import.is_namespace()
+                        && &*import.source == "solid-js"
+                        && import.imported == "createUniqueId"
+                })
+    }
+
     fn call(&mut self, call: &CallExpression<'_>) {
         let argument = |index: usize| {
             call.arguments
@@ -2027,6 +2082,7 @@ impl Items<'_> {
                     }
                 },
             )),
+            None if self.unique_id(call) => Callee::Primitive(Primitive::UniqueId),
             None => Callee::Function(match call.callee.get_inner_expression() {
                 Expression::Identifier(identifier) => {
                     let symbol = self.symbol(identifier);
@@ -2770,7 +2826,9 @@ impl Items<'_> {
                             | Expression::BooleanLiteral(_)
                             | Expression::NullLiteral(_)
                             | Expression::BigIntLiteral(_)
-                    ) {
+                    ) && !matches!(substitution.get_inner_expression(),
+                        Expression::CallExpression(call) if self.unique_id(call))
+                    {
                         self.discharge(None, substitution);
                         let root = self.root(substitution);
                         self.push_rooted(

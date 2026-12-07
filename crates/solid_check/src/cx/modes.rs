@@ -231,6 +231,14 @@ impl CheckCx<'_, '_> {
                         self.meta_env().ssr,
                         &|group| self.intrinsics().intact(group),
                     )
+                    // S2: Solid 2.0.4's client `createUniqueId()` is `cl-${n}` while nothing
+                    // hydrates: only where the host attests output that never hydrates
+                    // (`hydratable: false`; unattested is unknown, M4) and proves Solid's
+                    // identity.
+                    .with_unique_ids(
+                        self.render_config().hydratable.known() == Some(&false)
+                            && self.solid_host().unproven.is_none(),
+                    )
                 })
             })
             .as_ref()
