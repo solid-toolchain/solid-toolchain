@@ -1334,6 +1334,12 @@ fn source(body: &str) -> (String, Vec<String>) {
 
 /// The facts' answers at each marker of `source`, `key client server`.
 fn answers(source: &str, fact: Fact) -> Vec<String> {
+    answers_with(source, fact, Known::Unknown)
+}
+
+/// [`answers`] where the host attests `hydratable` (S2: `Known(false)`, output that never
+/// hydrates).
+fn answers_with(source: &str, fact: Fact, hydratable: Known<bool>) -> Vec<String> {
     struct Ask(Fact);
     impl Check for Ask {
         fn rule(&self) -> &'static str {
@@ -1400,6 +1406,7 @@ fn answers(source: &str, fact: Fact) -> Vec<String> {
     let module = solid_syntax::parse(&allocator, &document).expect("a probe parses");
     let render = RenderConfig {
         generate: Known::Known(OutputMode::Dom),
+        hydratable,
         // A compile's own options: the marker and built-ins are attested (M4).
         static_marker: Known::Known(AnalysisOptions::default().static_marker.to_owned()),
         built_ins: Known::Known(AnalysisOptions::default().built_ins.to_vec()),
@@ -1594,6 +1601,179 @@ fn check(probes: &[Probe], fact: Fact) {
     eprintln!("{}", table.join("\n"));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(proven >= 10, "{proven} proven answers");
+}
+
+/// S2 (`createUniqueId()` of `solid-js`, and its template conversion): `(name, body, [(facts,
+/// runtime)])` per key. `facts` is `key c s c s`: `executes` in the client and server builds
+/// where the host attests output that never hydrates (`hydratable: false`), then where it
+/// attests nothing. `runtime` is `dom hydration server`: the DOM build's runs (`R` all ran,
+/// `~` some, `-` none), the DOM hydratable build's with a real hydration of the SSR hydratable
+/// build's markup (only where the server rendered some), the SSR builds' (plain, which
+/// renders `App` under a `createRoot` with no id, and hydratable, under `renderToString`).
+const UNIQUE_IDS: &[Anchored] = &[
+    (
+        "S2 a template of createUniqueId() in a component",
+        "import { createUniqueId } from \"solid-js\";\nexport function App() { const id = `x-${createUniqueId()}`; S(a); return <p id={id} />; }",
+        &[("a P U U U", "R R ~")],
+    ),
+    (
+        "S2 createUniqueId() bare and twice, in a local component",
+        "import { createUniqueId } from \"solid-js\";\nfunction Row() { const a = createUniqueId(); const b = `${createUniqueId()}-label`; S(a); return <i id={a} />; }\nexport function App() { return <div><Row /></div>; }",
+        &[("a P U U U", "R R ~")],
+    ),
+    // Outside an owner: the client build's fresh render still counts; the server build throws
+    // (`createUniqueId cannot be used outside of a reactive context`).
+    (
+        "S2 createUniqueId() at module scope, no owner",
+        "import { createUniqueId } from \"solid-js\";\nconst id = createUniqueId(); S(a);",
+        &[("a P U U U", "R R -")],
+    ),
+    // A hydrating client needs an owner (`getNextContextId cannot be used under non-hydrating
+    // context`): `runWithOwner(null, …)` here; a module a `lazy` loads during hydration, at its
+    // top level. Never proven where hydration is not ruled out (and `runWithOwner` is not
+    // followed at all).
+    (
+        "S2 twin: no owner while hydrating",
+        "import { createUniqueId, runWithOwner } from \"solid-js\";\nexport function App() { if (!isServer) runWithOwner(null, () => { const id = createUniqueId(); S(a); }); return <p />; }",
+        &[("a U U U U", "R ~ -")],
+    ),
+    // A user `createRoot` under a real hydration gets an id (`hydratedCreateRoot`): it completes.
+    (
+        "S2 under a user createRoot (not followed)",
+        "import { createUniqueId } from \"solid-js\";\nfunction Inner() { const id = createUniqueId(); S(a); return <p id={id} />; }\nexport function App() { return createRoot(() => <Inner />); }",
+        &[("a U U U U", "R R ~")],
+    ),
+    (
+        "S2 twin: a namespace member",
+        "solid.createUniqueId(); S(a);",
+        &[("a U U U U", "R R -")],
+    ),
+    (
+        "S2 twin: an optional call",
+        "import { createUniqueId } from \"solid-js\";\ncreateUniqueId?.(); S(a);",
+        &[("a U U U U", "R R -")],
+    ),
+    (
+        "S2 twin: an argument",
+        "import { createUniqueId } from \"solid-js\";\n(createUniqueId as any)(1); S(a);",
+        &[("a U U U U", "R R -")],
+    ),
+    (
+        "S2 twin: a shadowed createUniqueId converted",
+        "((createUniqueId) => `x-${createUniqueId()}`)(() => ({ toString() { throw new Error(\"s\"); } })); S(a);",
+        &[("a U U U U", "- - -")],
+    ),
+    (
+        "S2 twin: createUniqueId of another module",
+        "import { pair as createUniqueId } from \"@TESTS@/foreign-stub.ts\";\nconst id = `x-${createUniqueId()}`; S(a);",
+        &[("a U U U U", "R R R")],
+    ),
+];
+
+/// [`UNIQUE_IDS`]: each declared fact and runtime holds, and every `P` ran in its build's
+/// every run: with `hydratable: false` the DOM build's (and the server's); unattested, a
+/// real hydration's too.
+fn check_unique_ids() {
+    let tests = concat!(env!("CARGO_MANIFEST_DIR"), "/tests");
+    let prepared: Vec<(String, String, Vec<String>)> = UNIQUE_IDS
+        .iter()
+        .map(|(name, body, _)| {
+            let (source, keys) = source(&body.replace("@TESTS@", tests));
+            ((*name).to_owned(), source, keys)
+        })
+        .collect();
+    let ran = run_with(&prepared, true);
+    let mut failures = Vec::new();
+    let mut table = Vec::new();
+    let mut proven = 0;
+    for (index, ((name, _, declared), (_, source, keys))) in
+        UNIQUE_IDS.iter().zip(&prepared).enumerate()
+    {
+        let runs = &ran[index * ENVIRONMENTS.len()..(index + 1) * ENVIRONMENTS.len()];
+        for run in runs {
+            if run
+                .errors
+                .iter()
+                .any(|error| error.starts_with("bundle") || error.contains("compile:"))
+            {
+                failures.push(format!("{name}: {:?}", run.errors));
+            }
+        }
+        let fresh = answers_with(source, Fact::Executes, Known::Known(false));
+        let unattested = answers(source, Fact::Executes);
+        let found: Vec<String> = fresh
+            .iter()
+            .zip(&unattested)
+            .map(|(fresh, unattested)| {
+                format!(
+                    "{fresh} {}",
+                    &unattested[unattested.find(' ').unwrap() + 1..]
+                )
+            })
+            .collect();
+        let facts: Vec<&str> = declared.iter().map(|(fact, _)| *fact).collect();
+        if found != facts {
+            failures.push(format!(
+                "{name}: the fact says {found:?}, declared {facts:?}"
+            ));
+        }
+        for ((key, answer), (_, runtime)) in keys.iter().zip(&found).zip(declared.iter()) {
+            let mark = format!("s:{key}");
+            let side = |lists: &dyn Fn(&Ran) -> Vec<&Vec<String>>| {
+                let hits: Vec<bool> = runs
+                    .iter()
+                    .flat_map(|run| lists(run).into_iter().map(|list| list.contains(&mark)))
+                    .collect();
+                if hits.iter().all(|hit| *hit) {
+                    "R"
+                } else if hits.iter().any(|hit| *hit) {
+                    "~"
+                } else {
+                    "-"
+                }
+            };
+            let dom = side(&|run| vec![&run.client]);
+            let hydrated = side(&|run| {
+                let mut lists = vec![&run.hydrate];
+                if run.ssr.iter().any(|mark| mark.starts_with("html:")) {
+                    lists.push(&run.rehydrate);
+                }
+                lists
+            });
+            let server = side(&|run| vec![&run.server, &run.ssr]);
+            let fields: Vec<&str> = answer.split(' ').collect();
+            proven += fields[1..].iter().filter(|field| **field == "P").count();
+            // `hydratable: false`: the DOM build's runs judge the client build.
+            let wrong = (fields[1] == "P" && dom != "R")
+                || (fields[2] == "P" && server != "R")
+                // Unattested: a hydrating client is the client build too.
+                || (fields[3] == "P" && (dom != "R" || hydrated != "R"))
+                || (fields[4] == "P" && server != "R");
+            if wrong {
+                failures.push(format!(
+                    "{name} `{key}`: proven ({answer}) where it did not run: dom {dom} hydrated {hydrated} server {server}: {runs:?}"
+                ));
+            }
+            let observed = format!("{dom} {hydrated} {server}");
+            if observed != *runtime {
+                failures.push(format!(
+                    "{name} `{key}`: ran {observed}, declared {runtime}: {runs:?}"
+                ));
+            }
+            table.push(format!(
+                "{name} `{key}` | fact {answer} | runtime dom {dom} hydrated {hydrated} server {server}"
+            ));
+        }
+    }
+    eprintln!("{}", table.join("\n"));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(proven >= 3, "{proven} proven answers");
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn unique_ids_hold_at_runtime() {
+    check_unique_ids();
 }
 
 #[test]

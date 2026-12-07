@@ -12,7 +12,7 @@ use solid_check::{Check, CheckCx, RuleSetting};
 use solid_kernel::{Severity, SourceType, Span};
 use solid_semantic::AnalysisOptions;
 use solid_semantic::executes::Exec;
-use solid_semantic::host::Build;
+use solid_semantic::host::{Build, Known, RenderConfig};
 use support::scaling::assert_linear;
 
 const IMPORTS: &str = "import { createSignal, createStore, createMemo, createEffect, createRenderEffect, createRoot, Show, For } from 'solid-js';\nimport { isServer } from '@solidjs/web';\n";
@@ -108,10 +108,21 @@ impl Check for Probe {
 }
 
 fn answers(body: &str) -> Vec<String> {
+    answers_with(body, Known::Unknown)
+}
+
+/// [`answers`] where the host attests `hydratable` (F1-S2).
+fn answers_with(body: &str, hydratable: Known<bool>) -> Vec<String> {
     let source = format!("{IMPORTS}{body}");
     let allocator = Allocator::default();
     let module = solid_syntax::parse_source(&allocator, &source, SourceType::tsx()).unwrap();
-    let render = support::attesting(Default::default(), &AnalysisOptions::default());
+    let render = support::attesting(
+        RenderConfig {
+            hydratable,
+            ..Default::default()
+        },
+        &AnalysisOptions::default(),
+    );
     let options = AnalysisOptions {
         host: solid_semantic::host::Host {
             render: &render,
@@ -910,6 +921,63 @@ fn section_s_rows_against_executes() {
 /// is in no import cycle (it imports only Solid's packages), and claims nothing where it imports
 /// a module of the project, which may import it back and call an export first, nor where no
 /// bundler is attested; without the throw, neither claims.
+/// F1-S2: `createUniqueId()` of `solid-js` completes in the client build only where the host
+/// attests output that never hydrates (Solid 2.0.4's client returns `cl-${n}` there; a
+/// hydrating client and the server build need an owner with an id), and a template converts
+/// its string. Each row: the body, then each key's answers with `hydratable: false`,
+/// unattested, and `hydratable: true`.
+#[test]
+fn unique_ids_need_output_that_never_hydrates() {
+    const ROWS: &[(&str, &str, &[&str], &[&str])] = &[
+        (
+            "a template of createUniqueId() in a component",
+            "import { createUniqueId } from 'solid-js';\nexport function App() { const id = `x-${createUniqueId()}`; void \"@a\"; return <p id={id} />; }",
+            &["a P U"],
+            &["a U U"],
+        ),
+        (
+            "renamed, bare, at module scope",
+            "import { createUniqueId as uid } from 'solid-js';\nconst a = uid(); void \"@a\";\nconst b = `${(uid())}-${uid()}`; void \"@b\";",
+            &["a P U", "b P U"],
+            &["a U U", "b U U"],
+        ),
+        (
+            "twin: a namespace member, an optional call, an argument",
+            "import * as solid from 'solid-js';\nimport { createUniqueId } from 'solid-js';\nexport function A() { solid.createUniqueId(); void \"@a\"; return <p />; }\nexport function B() { createUniqueId?.(); void \"@b\"; return <p />; }\nexport function C() { (createUniqueId as any)(1); void \"@c\"; return <p />; }",
+            &["a U U", "b U U", "c U U"],
+            &["a U U", "b U U", "c U U"],
+        ),
+        (
+            "twin: another package's, Solid's web package's, a shadowing parameter",
+            "import { createUniqueId } from 'ids';\nimport { createUniqueId as webId } from '@solidjs/web';\nexport function A() { createUniqueId(); void \"@a\"; return <p />; }\nexport function B() { webId(); void \"@b\"; return <p />; }\nexport function C(createUniqueId) { `${createUniqueId()}`; void \"@c\"; return <p />; }",
+            &["a U U", "b U U", "c U U"],
+            &["a U U", "b U U", "c U U"],
+        ),
+        (
+            "twin: the function itself converted",
+            "import { createUniqueId } from 'solid-js';\nexport function App() { const id = `x-${createUniqueId}`; void \"@a\"; return <p />; }",
+            &["a U U"],
+            &["a U U"],
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, body, fresh, unattested) in ROWS {
+        for (hydratable, expected) in [
+            (Known::Known(false), *fresh),
+            (Known::Unknown, *unattested),
+            (Known::Known(true), *unattested),
+        ] {
+            let found = answers_with(body, hydratable.clone());
+            if found != expected {
+                failures.push(format!(
+                    "{name} ({hydratable:?}): found {found:?}, expected {expected:?}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 #[test]
 fn ruling_l_agrees_with_dead_code() {
     struct Agree;
