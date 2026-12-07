@@ -186,7 +186,11 @@
 //!   `srcdoc`; `createElement(NS)` of a tag the module does not spell; one of those seven held
 //!   other than as a direct callee (`el.setAttribute.call(…)`, an alias, a destructuring key);
 //!   a member `open` called with a first argument that is not a URL the module tells (as a
-//!   navigation's, below: `document.open(url, "_self", "")` is `window.open`); a
+//!   navigation's, below: `document.open(url, "_self", "")` is `window.open`), but on a
+//!   module `const` object literal that owns it (R5, [`Scan::own_open`]: no spread, no
+//!   computed key, every `open` a method or a function or arrow value; never written,
+//!   exported nor redeclared, every reference a member read, no member `open` written on any
+//!   receiver, no key the module does not spell written); a
 //!   `<script>` element; a JSX `on…` attribute (any case) given a string, or any `attr:on…`;
 //!   a JSX attribute's value the compiler folds into the markup (its static evaluation, taken
 //!   wide: a binding never written for its initializer, wherever it is read), under an `on…`
@@ -801,6 +805,10 @@ impl Intrinsics {
             patch_symbol: false,
             members_written: std::mem::take(&mut declarators.written),
             held_objects: FxHashSet::default(),
+            open_receivers: Vec::new(),
+            open_written: false,
+            member_reads: FxHashMap::default(),
+            exported: FxHashSet::default(),
         };
         for symbol in scoping.symbol_ids() {
             for reference in scoping.get_resolved_references(symbol) {
@@ -868,6 +876,12 @@ impl Intrinsics {
         ) || (scan.patch_symbol && scan.found.touched & Builtin::Symbol.bit() != 0)
         {
             scan.patch_any();
+        }
+        // R5: a member `open` called on a literal of the module's that owns it.
+        for symbol in std::mem::take(&mut scan.open_receivers) {
+            if !scan.own_open(symbol) {
+                scan.opaque();
+            }
         }
         // A function a timer is given whose own `this` it reads: the timer calls it with the
         // global object (#341, G1).
@@ -1269,6 +1283,18 @@ struct Scan<'s, 'a> {
     members_written: FxHashSet<Span>,
     /// The global objects (`window`, …) read only for such a member, by span: not reached.
     held_objects: FxHashSet<Span>,
+    /// The bindings a member `open` is called on with a URL the module does not tell (R5):
+    /// each must be [its own literal's](Scan::own_open), else opaque.
+    open_receivers: Vec<SymbolId>,
+    /// A member named `open` written on any receiver (`this.open = …` in a literal's method),
+    /// or a key the module does not spell ([`Scan::all`]): no literal's `open` is its own.
+    open_written: bool,
+    /// Each binding's references that are a member's object, read (not in a write position):
+    /// `o.x`, `o["x"]`, `o.x()`.
+    member_reads: FxHashMap<SymbolId, usize>,
+    /// The bindings an `export` declaration declares (`export const o = …`): an importer
+    /// holds them, with no reference here.
+    exported: FxHashSet<SymbolId>,
 }
 
 /// A JSX attribute that navigates to its value ([`NAVIGATES`], `xlink:href` too, any case), as
@@ -1735,6 +1761,8 @@ impl<'a> Scan<'_, 'a> {
         // or a function's `toString`.
         self.promise_written = true;
         self.stringifier_written = true;
+        // Or `open` (R5).
+        self.open_written = true;
         // A key the module does not spell may be `document`, on the global object.
         self.found.installed = u16::MAX;
     }
@@ -2054,6 +2082,7 @@ impl<'a> Scan<'_, 'a> {
         self.promise_written |= name == "Promise";
         self.stringifier_written |= name == "toString" || name == "valueOf";
         self.json_written |= name == "toJSON";
+        self.open_written |= name == "open";
         if name == "__proto__" {
             self.all();
         }
@@ -2488,6 +2517,82 @@ impl<'a> Scan<'_, 'a> {
         }
     }
 
+    /// A member `open` called on `receiver` with a URL the module does not tell: opaque
+    /// (`document.open(url, "_self", "")` is `window.open`), unless `receiver` is a binding
+    /// whose `open` is its literal's own ([`Scan::own_open`], decided once the walk is done).
+    fn open_unknown(&mut self, receiver: Option<&Expression<'a>>) {
+        match receiver.map(Expression::get_inner_expression) {
+            Some(Expression::Identifier(identifier)) if self.symbol(identifier).is_some() => {
+                let symbol = self.symbol(identifier).unwrap_or_else(|| unreachable!());
+                self.open_receivers.push(symbol);
+            }
+            _ => self.opaque(),
+        }
+    }
+
+    /// R5: `symbol`'s member `open` is a function the module writes in place: a `const`
+    /// initialized with an object literal (no spread, no computed key) whose every `open` is
+    /// a method or a function or arrow value (not a getter, not another value), never
+    /// written nor redeclared, every reference a member read (it never escapes: no argument,
+    /// return, alias, pattern or written member), and no member `open` written on any
+    /// receiver nor a key the module does not spell (a method's `this.open = …`).
+    fn own_open(&self, symbol: SymbolId) -> bool {
+        let Some(&(VariableDeclarationKind::Const, Some(init))) = self.declarators.get(&symbol)
+        else {
+            return false;
+        };
+        let Expression::ObjectExpression(object) = init.get_inner_expression() else {
+            return false;
+        };
+        let mut owns = false;
+        for property in &object.properties {
+            let (key, function) = match property {
+                ObjectPropertyKind::ObjectProperty(property) => (
+                    &property.key,
+                    matches!(
+                        property.value.get_inner_expression(),
+                        Expression::FunctionExpression(_) | Expression::ArrowFunctionExpression(_)
+                    ),
+                ),
+                ObjectPropertyKind::MethodProperty(method) => {
+                    (&method.key, method.kind == ObjectMethodKind::Method)
+                }
+                ObjectPropertyKind::SpreadProperty(_) => return false,
+            };
+            // A computed key the module does not spell may be `open`.
+            let Some(name) = key.static_name() else {
+                return false;
+            };
+            if name == "open" {
+                if !function {
+                    return false;
+                }
+                owns = true;
+            }
+        }
+        let references = self
+            .scoping
+            .get_resolved_references(symbol)
+            .inspect(|_| solid_kernel::work::tick())
+            .count();
+        owns && !self.open_written
+            && self.scoping.symbol_redeclarations(symbol).is_empty()
+            && !self.written.contains(&symbol)
+            && !self.exported.contains(&symbol)
+            && self.member_reads.get(&symbol).copied() == Some(references)
+    }
+
+    /// A member read on `object` (`member` its span): counted for `object`'s binding
+    /// ([`Scan::member_reads`]).
+    fn member_read(&mut self, object: &Expression<'a>, member: Span) {
+        if let Expression::Identifier(identifier) = object
+            && let Some(symbol) = self.symbol(identifier)
+            && !self.members_written.contains(&member)
+        {
+            *self.member_reads.entry(symbol).or_default() += 1;
+        }
+    }
+
     /// A call's routes by its callee's name `name` ([`Visit::visit_call_expression`]), on
     /// `receiver` when the callee is a member.
     fn call_named(
@@ -2606,10 +2711,10 @@ impl<'a> Scan<'_, 'a> {
                     let known = self.url_known(first, &mut budget);
                     self.strict = false;
                     if !known {
-                        self.opaque();
+                        self.open_unknown(receiver);
                     }
                 } else if !call.arguments.is_empty() {
-                    self.opaque();
+                    self.open_unknown(receiver);
                 }
             }
             Some("assign" | "replace")
@@ -2753,6 +2858,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             self.consumed.insert(object.span());
         }
         self.places.insert(object.span());
+        self.member_read(object, member.span);
         let read = self
             .global_object_read(&member.object, member.span, || {
                 Some(member.property.name.to_string())
@@ -2777,6 +2883,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 .insert(member.expression.get_inner_expression().span());
         }
         self.places.insert(object.span());
+        self.member_read(object, member.span);
         let read = self
             .global_object_read(&member.object, member.span, || {
                 match member.static_property_name() {
@@ -3039,6 +3146,19 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             }
         }
         walk::walk_variable_declaration(self, declaration);
+    }
+
+    fn visit_export_declaration(&mut self, export: &ExportDeclaration<'a>) {
+        if let Declaration::VariableDeclaration(variables) = &export.declaration {
+            for declarator in &variables.declarations {
+                for binding in declarator.id.get_binding_identifiers() {
+                    if let Some(symbol) = binding.symbol_id.get() {
+                        self.exported.insert(symbol);
+                    }
+                }
+            }
+        }
+        walk::walk_export_declaration(self, export);
     }
 
     fn visit_import_declaration(&mut self, declaration: &ImportDeclaration<'a>) {

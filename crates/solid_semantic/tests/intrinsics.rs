@@ -3321,3 +3321,124 @@ fn a_choice_of_told_keys() {
         find,
     );
 }
+
+/// R5: a member `open` called on a module `const` object literal that owns it (a method, or
+/// a function or arrow value), never written, never escaping, is the module's own function,
+/// not `window.open`, whatever its URL. Each premise dropped stays opaque.
+#[test]
+fn an_open_the_literal_owns() {
+    for source in [
+        "const menu = { open(u) { return u; }, close() {} }; menu.open(url); menu.close();",
+        "const menu = { open: (u) => u }; menu.open(url, \"_self\", \"\");",
+        "const menu = { open: function (u) { return u; } }; export const go = () => menu[\"open\"](url);",
+        "const menu = { open() {} }; menu?.open(url); (menu as any).open(...args);",
+        "const menu = { open() {}, x: 1 }; const y = menu.x; menu.open(url);",
+    ] {
+        assert!(all_intact(source), "intact expected:\n{source}");
+    }
+    check(
+        &[
+            // Not its own function.
+            ("const menu = { open: lib.open }; menu.open(url);", Opaque),
+            (
+                "const menu = { get open() { return lib.open; } }; menu.open(url);",
+                Opaque,
+            ),
+            (
+                "const menu = { ...lib, open() {} }; menu.open(url);",
+                Opaque,
+            ),
+            (
+                "const menu = { open() {}, ...lib }; menu.open(url);",
+                Opaque,
+            ),
+            (
+                "const menu = { open() {}, [k]: lib.open }; menu.open(url);",
+                Opaque,
+            ),
+            (
+                "const menu = { open() {}, open: lib.open }; menu.open(url);",
+                Opaque,
+            ),
+            ("const menu = {}; menu.open(url);", Opaque),
+            ("let menu = { open() {} }; menu.open(url);", Opaque),
+            ("var menu = { open() {} }; menu.open(url);", Opaque),
+            ("const menu = lib.menu; menu.open(url);", Opaque),
+            (
+                "const menu = { open() {} }; export function f(d) { d.open(url); }",
+                Opaque,
+            ),
+            // Written.
+            (
+                "const menu = { open() {} }; menu.open = lib.open; menu.open(url);",
+                Opaque,
+            ),
+            (
+                "const menu = { open() {} }; menu[\"open\"] = lib.open; menu.open(url);",
+                Opaque,
+            ),
+            (
+                "const menu = { open() {} }; menu.open ||= lib.open; menu.open(url);",
+                Opaque,
+            ),
+            (
+                "const menu = { open() {} }; delete menu.open; menu.open(url);",
+                Opaque,
+            ),
+            (
+                "const menu = { open() {}, set(w) { this.open = w.open; } }; menu.set(lib); menu.open(url);",
+                Opaque,
+            ),
+            (
+                "const menu = { open() {}, set(w) { this[k] = w.open; } }; menu.set(lib); menu.open(url);",
+                Opaque,
+            ),
+            (
+                "const menu = { open() {}, set(w) { Object.assign(this, w); } }; menu.set(lib); menu.open(url);",
+                Opaque,
+            ),
+            (
+                "const menu = { open() {} }; Object.assign(menu, lib); menu.open(url);",
+                Opaque,
+            ),
+            (
+                "const menu = { open() {} }; Object.defineProperty(menu, \"open\", d); menu.open(url);",
+                Opaque,
+            ),
+            (
+                "const menu = { open() {} }; Object.setPrototypeOf(menu, p); menu.open(url);",
+                Every,
+            ),
+            // Escaping: another module may write it.
+            (
+                "const menu = { open() {} }; export { menu }; menu.open(url);",
+                Opaque,
+            ),
+            ("export const menu = { open() {} }; menu.open(url);", Opaque),
+            (
+                "const menu = { open() {} }; register(menu); menu.open(url);",
+                Opaque,
+            ),
+            (
+                "const menu = { open() {} }; const m = menu; menu.open(url);",
+                Opaque,
+            ),
+            (
+                "const menu = { open() {} }; const { open } = menu; menu.open(url);",
+                Opaque,
+            ),
+            (
+                "const menu = { open() {} }; export const f = () => menu; menu.open(url);",
+                Opaque,
+            ),
+            (
+                "const menu = { open() {} }; const all = [menu]; menu.open(url);",
+                Opaque,
+            ),
+            // The global object's `open` stays one.
+            ("document.open(url, \"_self\", \"\");", Opaque),
+            ("window.open(url);", Opaque),
+        ],
+        find,
+    );
+}
