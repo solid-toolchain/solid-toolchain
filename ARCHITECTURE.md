@@ -819,13 +819,17 @@ every one tested reported and not reported, every fix applied and re-checked):
   scripts' to assign; never a file the compiler transforms, JSX, `.jsx`/`.tsx` or `.tsrx`,
   which is an ES module, nor CommonJS, where a top-level `var` of a module function
   parameter's name keeps the parameter's value), nor a namespace's exported `let`/`var` (a
-  property of the namespace object, `N.x`, which `N.x = 5` writes). Only where TypeScript checks nothing (D12):
-  in a checked file (a TypeScript dialect, `.tsrx` included, or `// @ts-check`) its
-  control-flow typing reports these variables where a read can go wrong (TS2454, TS2722,
-  TS18048, TS7005, TS7034), so the rule is silent there and what TypeScript accepts is a
-  documented false negative; under `// @ts-nocheck`, every case; in JavaScript with no pragma
-  the coverage fact decides (`TypeScope`, D12 *Host facts*): none where a checking program
-  holds the file or the host cannot tell; where the host knows no checking program holds it,
+  property of the namespace object, `N.x`, which `N.x = 5` writes). Where TypeScript checks the file, only what
+  it does not report (D12): in a checked file (a TypeScript dialect, `.tsrx` included,
+  `// @ts-check`, or JavaScript a checking program may hold) TypeScript reports a never-assigned
+  variable (TS2454) unless its type takes `undefined`, and one with no type that is exported
+  (TS7005) or read from another flow container (TS7034); the rule reports a type that takes
+  `undefined` as written (`T | undefined`, `any`, `unknown`), `let x!: T` and no type read
+  where it is declared (guarded by the type layer, `report_unless_rejected`), and any other
+  type only where the type layer says TypeScript reports none of those codes over the
+  declarator and its references (`report_where_accepted`); under `// @ts-nocheck`, every case;
+  in JavaScript with no pragma the coverage fact decides (`TypeScope`, D12 *Host facts*): the
+  checked reading where a checking program may hold the file; where the host knows no checking program holds it,
   every case but what `checkJs` would report (a JSDoc `@type`, an exported `let`/`var`, a
   script global read in a flow container), kept so the move to the fact added no report. In sloppy code (a possible classic script or CommonJS), a `var` an Annex B
   block function assigns and `var arguments` are skipped. A pruned walk: only the statements

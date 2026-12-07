@@ -208,6 +208,7 @@ crates/solid_diff/probes/dom-marker-claim-run.tsx:1:82 solid/self-closing-comp
 crates/solid_diff/probes/dom-marker-claim-run.tsx:1:105 solid/self-closing-comp
 crates/solid_diff/probes/dom-show-callback-bare-prop.tsx:3:7 solid/no-unused-signal
 crates/solid_diff/probes/dom-show-callback-bare.tsx:2:7 solid/no-unused-signal
+crates/solid_diff/probes/dom-show-callback-inert-when.tsx:6:5 solid/no-unassigned-vars
 crates/solid_diff/probes/dom-show-callback-marked-body.tsx:4:7 solid/no-unused-signal
 crates/solid_diff/probes/dom-show-callback-marked.tsx:2:7 solid/no-unused-signal
 crates/solid_diff/probes/dom-show-callback-param-name.tsx:4:7 solid/no-unused-signal
@@ -221,6 +222,8 @@ crates/solid_diff/probes/dom-static-invalid.tsx:4:28 solid/validate-jsx-nesting
 crates/solid_diff/probes/dynamic-nesting-after-component.tsx:3:3 solid/validate-jsx-nesting
 crates/solid_diff/probes/dynamic-nesting-dom-in-universal.tsx:3:3 solid/validate-jsx-nesting
 crates/solid_diff/probes/refresh-hoisting.tsx:38:31 solid/no-destructure
+crates/solid_diff/probes/refresh-signature-syntax.tsx:36:17 solid/no-unassigned-vars
+crates/solid_diff/probes/refresh-signature-syntax.tsx:37:7 solid/no-unassigned-vars
 crates/solid_diff/probes/server-fn-capture-arguments-module.ts:5:10 solid/no-invalid-server-capture
 crates/solid_diff/probes/server-fn-capture-arguments.ts:4:12 solid/no-invalid-server-capture
 crates/solid_diff/probes/server-fn-capture-binding.ts:4:12 solid/no-invalid-server-capture
