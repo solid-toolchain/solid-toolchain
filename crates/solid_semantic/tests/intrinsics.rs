@@ -2838,3 +2838,116 @@ fn the_proxy_group() {
         find("const p = new Proxy({}, {}); const r = Proxy.revocable({}, {}); typeof Proxy;");
     assert!(!found.opaque() && Builtin::ALL.iter().all(|&group| found.intact(group)));
 }
+
+/// Every group intact and the module not opaque, for each source.
+fn intact_twins(sources: &[&str]) {
+    let failures: Vec<&str> = sources
+        .iter()
+        .copied()
+        .filter(|source| !all_intact(source))
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "every group intact expected:\n{}",
+        failures.join("\n\n")
+    );
+}
+
+/// #341: four routes to the global object F4 answered intact (design-f4-window-css §6), and
+/// two found on the way (a `delete` through an optional chain, a callee named by a folded key).
+/// Each with twins a token apart that stay intact.
+#[test]
+fn pre_existing_routes_to_the_global_object() {
+    check(
+        &[
+            // G1: a timer calls its callback with the global object as `this`.
+            (
+                "export function f() { setTimeout(function () { this.Promise.resolve = () => 0; }, 0); }",
+                Opaque,
+            ),
+            ("setInterval(function () { const w = this; }, 9);", Opaque),
+            ("g.setTimeout(function () { this.x; });", Opaque),
+            ("function tick() { this.x; }\nsetTimeout(tick);", Opaque),
+            (
+                "const tick = function () { return () => this.x; };\nsetTimeout(tick, 1);",
+                Opaque,
+            ),
+            ("setTimeout(async function* () { yield this; });", Opaque),
+            ("setTimeout(function () { class A { x = this; } });", Opaque),
+            // G2: the current event, and Firefox's aliases of the window.
+            (
+                "export function f() { return event.currentTarget; }",
+                Opaque,
+            ),
+            ("content.Promise.resolve = () => 0;", Opaque),
+            ("const w = _content;", Opaque),
+            // G3: a member of a member named `Promise` or `Symbol`, on any receiver.
+            (
+                "export function f(g) { g.Promise.resolve = () => 0; }",
+                Intact(Timer),
+            ),
+            (
+                "export function f(g) { const P = g.Promise; P.resolve = f; }",
+                Intact(Timer),
+            ),
+            (
+                "export function f(g) { const P = g?.Promise; }",
+                Intact(Timer),
+            ),
+            ("g[\"Promise\"].resolve = 1;", Intact(Timer)),
+            ("g[\"Pro\" + \"mise\"].all = 1;", Intact(Timer)),
+            (
+                "export function f(g) { g.Symbol.for = f; }",
+                Intact(Builtin::Symbol),
+            ),
+            ("const S = g.Symbol; S.for = f;", Intact(Builtin::Symbol)),
+            // G4: an ambient binding is the global.
+            (
+                "declare const window: any;\nwindow.Promise.resolve = () => 0;",
+                Opaque,
+            ),
+            (
+                "declare const window: any;\nexport const w = () => window;",
+                Opaque,
+            ),
+            ("declare var self: any;\nconst w = self;", Opaque),
+            // Found on the way: `delete` through an optional chain; a callee's folded name.
+            ("delete g?.then;", Intact(Timer)),
+            ("delete (g as any)?.addEventListener;", Intact(Listener)),
+            ("g[\"set\" + \"Timeout\"](\"tick()\");", Opaque),
+            ("g[`set${\"Interval\"}`](s, 9);", Opaque),
+        ],
+        find,
+    );
+    intact_twins(&[
+        // G1: an arrow's `this` is its function's; a nested function's own; other timers.
+        "setTimeout(() => this, 0);",
+        "setTimeout(function () { function g() { this.x; } }, 0);",
+        "setTimeout(function () { const o = { m() { return this; } }; }, 0);",
+        "function tick() {}\nsetTimeout(tick);\nclass A { m() { this.x; } }",
+        "const tick = () => {};\nsetTimeout(tick);\nfunction other() { this.x; }",
+        "requestAnimationFrame(function () { this.x; });",
+        "queueMicrotask(function () { this.x; });",
+        "el.addEventListener(\"click\", function () { this.x; });",
+        // G2: a binding named so.
+        "export function f(event) { return event.currentTarget; }",
+        "export function f() { const content = 1; return content; }",
+        // G3: read, called, constructed, `instanceof`.
+        "export function f(g) { return g.Promise.resolve(1); }",
+        "export function f(g) { return new g.Promise((r) => r(1)); }",
+        "export function f(g, x) { return x instanceof g.Promise; }",
+        "export function f(g) { return g.Promise(); }",
+        "export function f(g) { return [g.Symbol.iterator, g.Symbol(\"x\")]; }",
+        "export function f(g) { g.promise.resolve = 1; g.Promises.x = 1; }",
+        // G4: a binding with a declaration that is not ambient.
+        "declare var w: any;\nvar w = {};\nw.x;",
+        "declare function f(): void;\nfunction f() {}\nf();",
+        "function f() {}\nsetTimeout(f);",
+        // The twins of the found ones.
+        "delete g?.x;",
+        "g[\"set\" + \"Timeout\"](() => {});",
+    ]);
+    // G4 for the DOM globals: an ambient `document` written is the global written.
+    assert!(!find("declare let document: any;\ndocument = d;").dom_global_intact("document"));
+    assert!(find("let document: any;\ndocument = d;").dom_global_intact("document"));
+}

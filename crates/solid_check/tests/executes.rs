@@ -1156,6 +1156,32 @@ const CASES: &[(&str, &str, &[&str])] = &[
         "export function App() { setTimeout(() => {}); void \"@a\"; setTimeout.call(null, () => {}); void \"@b\"; return <p />; }",
         &["a U U", "b U U"],
     ),
+    // #341: four routes to the global object F4 missed; F1-T must not hold past any of them.
+    (
+        "F1-T F4: a timer's callback gets the global object as `this` (#341 G1)",
+        "export function App() { Promise.resolve().then(() => {}); void \"@a\"; return <p />; }\nexport function later() { setTimeout(function () { const P = this.Promise; P.resolve = () => { throw 0; }; }); }",
+        &["a U U"],
+    ),
+    (
+        "F1-T F4: the global `event` (#341 G2)",
+        "export function App() { setTimeout(() => {}); void \"@a\"; return <p />; }\nexport function later() { event.currentTarget.setTimeout(() => {}); }",
+        &["a U U"],
+    ),
+    (
+        "F1-T F4: `Promise.resolve` written on any receiver (#341 G3)",
+        "export function App() { Promise.resolve().then(() => {}); void \"@a\"; return <p />; }\nexport function later(g) { g.Promise.resolve = () => { throw 0; }; }",
+        &["a U U"],
+    ),
+    (
+        "F1-T F4: an ambient `declare const window` is the global object (#341 G4)",
+        "declare const window: any;\nexport function App() { Promise.resolve().then(() => {}); void \"@a\"; return <p />; }\nexport function later() { window.Promise.resolve = () => { throw 0; }; }",
+        &["a U U"],
+    ),
+    (
+        "F1-T F4 #341 twins: an arrow's `this`, a parameter `event`, a lowercase member, a real binding",
+        "declare var w: any;\nvar w = {};\nexport function App() { setTimeout(() => {}); void \"@a\"; Promise.resolve().then(() => {}); void \"@b\"; return <p />; }\nexport function later(event, g) { setTimeout(() => this); event.currentTarget.x; g.promise.resolve = 1; w.x = 1; }",
+        &["a P U", "b P U"],
+    ),
     // The twins: the same code, not declared, runs.
     (
         "#331 twins: the same code, not declared",
