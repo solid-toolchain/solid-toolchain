@@ -56,6 +56,13 @@
 //!   too; a call only the server build runs is never reported. Missed reports, never false
 //!   ones: a spread argument (the array's iterator, a built-in the module may replace), a
 //!   function only an unseen caller calls.
+//! - **Ruling UC** (`CheckCx::opt_in_under_provider`): the call counts as running after a
+//!   plain call of an imported context hook (`useDialogContext()`) on an exported
+//!   component's render path, where the project host summarizes the hook (its only throw is
+//!   its provider check) and some module renders that context's provider. The report is the
+//!   call's own: where the component is rendered outside the provider, the hook throws first
+//!   and the call never runs, so nothing false is reported. Only the client build's question
+//!   takes the premise; the server build's (`@solidjs/signals`) does not.
 //! - **TypeScript** (`CheckCx::report_unless_checked`): Solid 2.0.4's types declare only the
 //!   two-function forms, so TypeScript rejects every such call in a file it checks (TS2554;
 //!   TS2556 for a spread). Reported only where the coverage fact proves the file unchecked
@@ -138,6 +145,10 @@ impl Check for NoSingleArgCreateEffect {
             return;
         }
         let package = primitive.package;
+        // Ruling UC: the report is anchored on the call itself, which `executes` proves runs;
+        // where a hook before it is rendered outside its provider, it throws and the call
+        // never runs (`CheckCx::opt_in_under_provider`).
+        cx.opt_in_under_provider();
         match throws(cx, package, call) {
             Throws::Proven => {
                 let diagnostic = cx.diagnostic(call.span, message, Vec::new());

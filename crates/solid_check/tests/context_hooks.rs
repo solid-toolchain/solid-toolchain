@@ -252,8 +252,8 @@ fn premises_of_the_host() {
     assert_eq!(answers(body, &vite_render(), &test), ["content U U"]);
 }
 
-/// No rule opts in yet: every rule reports the same with and without the premise, over shapes
-/// where the premise moves `executes_under_provider`.
+/// A rule that does not opt in reports the same with and without the premise: every rule but
+/// `no-single-arg-create-effect`, over shapes where the premise moves `executes`.
 #[test]
 fn rules_that_do_not_opt_in_never_see_it() {
     let source = format!(
@@ -272,7 +272,49 @@ fn rules_that_do_not_opt_in_never_see_it() {
         for dialect in [SourceType::tsx(), SourceType::jsx()] {
             let with = run(&source, &render, &HOSTED, &rules, dialect);
             let without = run(&source, &render, &unhooked, &rules, dialect);
-            assert_eq!(with, without, "{}", check.rule());
+            if check.rule() == "solid/no-single-arg-create-effect" && dialect == SourceType::jsx() {
+                // The source does move the premise: the reader that opts in reports more.
+                assert_eq!((with.len(), without.len()), (1, 0));
+            } else {
+                assert_eq!(with, without, "{}", check.rule());
+            }
         }
     }
+}
+
+/// The reader that opts in: its report after the hook's call, only with the premise (in
+/// JavaScript: TypeScript reports the call in a file it checks).
+#[test]
+fn single_arg_effect_after_a_hook() {
+    let rule = solid_check::rule("solid/no-single-arg-create-effect").unwrap();
+    let rules = [RuleSetting::new(rule, Severity::Warning)];
+    // A compile for the client build.
+    let render = RenderConfig {
+        build: Ok(Build::Client),
+        ..vite_render()
+    };
+    let unhooked = Hosted {
+        hook: false,
+        test_module: false,
+    };
+    let reported = |body: &str, hosted: &Hosted| {
+        let source = format!("{IMPORTS}{body}");
+        run(&source, &render, hosted, &rules, SourceType::jsx())
+            .iter()
+            .map(|diagnostic| {
+                source[diagnostic.span.start as usize..diagnostic.span.end as usize].to_owned()
+            })
+            .collect::<Vec<_>>()
+    };
+    let content =
+        "export function Content() { useDialog(); createEffect(() => 1); return <div />; }";
+    assert_eq!(reported(content, &HOSTED), ["createEffect(() => 1)"]);
+    assert!(reported(content, &unhooked).is_empty());
+    // A handler's: never.
+    let click = "export function Click() { return <button onClick={() => { useDialog(); createEffect(() => 1); }} />; }";
+    assert!(reported(click, &HOSTED).is_empty());
+    // Before the hook: reported either way.
+    let before = "export function Before() { createEffect(() => 1); useDialog(); return <div />; }";
+    assert_eq!(reported(before, &HOSTED), ["createEffect(() => 1)"]);
+    assert_eq!(reported(before, &unhooked), ["createEffect(() => 1)"]);
 }

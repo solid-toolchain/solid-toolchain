@@ -1,6 +1,9 @@
 //! Ruling UC's project side (`query::ConstantQuery::provided_hook`): an import of a context
 //! hook the host summarizes, whose contexts some module of the project provides, answers
-//! `Fact::Hook`.
+//! `Fact::Hook`; and `solid/no-single-arg-create-effect`, which opts in, reports a call after
+//! the hook's on an exported component's render path. An edit that adds or removes the provider
+//! anywhere re-asks the importers that asked (`Project::propagate`'s `hook_readers`).
+//! `solid_equiv`'s `context_hooks` runs the shapes under Vite.
 
 use std::collections::BTreeMap;
 
@@ -64,6 +67,8 @@ impl solid_project::Resolver for Disk {
         }
     }
 }
+
+const EFFECT: &str = "solid/no-single-arg-create-effect";
 
 const SPA_CONFIG: &str =
     "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid()] };\n";
@@ -133,6 +138,19 @@ fn id(project: &Project<Disk>, path: &str) -> FileId {
         .unwrap_or_else(|| panic!("no {path}"))
 }
 
+fn reported(project: &Project<Disk>, path: &str) -> Vec<String> {
+    let file = id(project, path);
+    let text = project.text(file).unwrap();
+    project
+        .diagnostics(file)
+        .into_iter()
+        .filter(|diagnostic| diagnostic.code == EFFECT)
+        .map(|diagnostic| {
+            text[diagnostic.span.start as usize..diagnostic.span.end as usize].to_owned()
+        })
+        .collect()
+}
+
 fn hook(project: &Project<Disk>, importer: &str, specifier: &str, name: &str) -> bool {
     let importer = id(project, importer);
     match ConstantQuery::new(project.graph(), project).fact(importer, specifier, &hook_key(name)) {
@@ -196,4 +214,36 @@ export function Dialog(props) { return <DialogContext value={undefined}>{props.c
 import { DialogContext } from './barrel.js';
 export function Dialog(props) { return <DialogContext value={1}>{props.children}</DialogContext>; }");
     assert!(hook(&spa(&through), content, "./dialog.jsx", "useDialog"));
+}
+
+#[test]
+fn the_reader_and_edits_elsewhere() {
+    let mut project = spa(&files());
+    let content = "/spa/src/Content.jsx";
+    assert_eq!(reported(&project, content), ["createEffect(() => 1)"]);
+    // The provider removed in another module: the importer is asked again.
+    project.update(
+        "/spa/src/Dialog.jsx",
+        "// @ts-nocheck\nexport function Dialog(props) { return props.children; }",
+    );
+    assert!(reported(&project, content).is_empty());
+    // Back, in a new module.
+    project.update(
+        "/spa/src/Other.jsx",
+        "// @ts-nocheck\nimport { DialogContext } from './dialog.jsx';\nexport const P = () => <DialogContext value={2}><i /></DialogContext>;",
+    );
+    assert_eq!(reported(&project, content), ["createEffect(() => 1)"]);
+    // And gone again with the module.
+    project.remove("/spa/src/Other.jsx");
+    assert!(reported(&project, content).is_empty());
+    // The hook's own module edited to a hook that reads a getter first: no longer one.
+    let mut project = spa(&files());
+    project.update(
+        "/spa/src/dialog.jsx",
+        "// @ts-nocheck
+import { createContext, useContext } from 'solid-js';
+export const DialogContext = createContext();
+export function useDialog() { const c = useContext(DialogContext); if (c === undefined) throw new Error('x'); return c.value; }",
+    );
+    assert!(reported(&project, content).is_empty());
 }

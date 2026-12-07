@@ -494,6 +494,24 @@ impl<'c, 'a> CheckCx<'c, 'a> {
         }
     }
 
+    /// For a rule that declares [`Needs::executes`]: its later reports count ruling UC's
+    /// premise (`solid_semantic::executes::Entries::under_provider`): a plain call of an
+    /// imported context hook the host summarizes completes on a component's render path
+    /// beneath its providers. Only for a report anchored on the node `executes` proves runs
+    /// (where the premise fails, the hook throws and that node never runs). Once per module: a
+    /// later call keeps what the first found. A rule that does not filter: nothing.
+    pub(crate) fn opt_in_under_provider(&mut self) {
+        if self.vouched.is_none() {
+            self.vouch_invoked(
+                solid_semantic::executes::Entries {
+                    under_provider: true,
+                    ..Default::default()
+                },
+                &[],
+            );
+        }
+    }
+
     // no-invalid-server-capture: begin
     /// [`CheckCx::report`], in server-only code too: for what is wrong with the server code
     /// itself (a server function's captures), with no fix. (`valid-use-server`'s helper too.)
