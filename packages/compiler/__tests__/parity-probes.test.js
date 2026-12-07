@@ -674,6 +674,32 @@ const f = <div><hr>text</hr><wbr><i /></wbr>tail</div>;
 const g = <br>{c() && <i>{x()}</i>}</br>;
 const h = <div><input>{c() ? <b /> : <i />}</input>{y()}</div>;
 `,
+  // #282 review: every void tag, foreign-content namesakes, non-void lookalikes,
+  // `children` attributes and spreads on void elements. Not here (pre-existing on main):
+  // JSX in a void element's `children` attribute (the DOM's dropped-children ICE), and
+  // `<keygen>` with children, and `<div><col>`, `<svg><link>`, `<svg><source>` with or without
+  // children (the SSR's markup check refuses them; babel compiles them).
+  "every void element discards children": `
+const a = <div><area>{a()}</area><base>{a()}</base><embed>{a()}</embed><link>{a()}</link><meta>{a()}</meta><param>{a()}</param><source>{a()}</source><track>{a()}</track>{z()}</div>;
+const b = <div><menuitem>{b()}</menuitem><my-br>{c()}</my-br>{z()}</div>;
+const c = <svg><image>{a()}</image></svg>;
+const g = <table><colgroup><col>{a()}</col><col span={n()}>x</col></colgroup></table>;
+const d = <math><mi>{a()}</mi></math>;
+const e = <template><br>{a()}</br><i>{b()}</i></template>;
+const f = <div><Br>{a()}</Br><br>{a()}</br></div>;
+`,
+  "void element children attribute and spread": `
+const a = <div><input children={a()} /><br children="x" />{z()}</div>;
+const b = <div><input {...p}>{a()}</input>{z()}</div>;
+const c = <div><input {...p} children={a()} />{z()}</div>;
+const d = <br {...p}>{a()}</br>;
+const e = <div><input ref={r} onClick={h} value={v()}>{a()}<Comp /></input><span>{y()}</span></div>;
+const f = <Comp><br>{a()}</br></Comp>;
+const g = <div><br><Show when={a()}>{b()}</Show></br><For each={xs()}>{i => <img>{i}</img>}</For></div>;
+const h = <div><br>{/* c */}</br><br>{}</br><br>{" "}</br></div>;
+const i = <img>{a()}</img>;
+const j = <div><img src={s()}><div><input>{a()}</input></div></img>{b()}</div>;
+`,
 
   // Round 4: generated-uid collisions with user code, whitespace idioms,
   // child-property/children conflicts, duplicate attributes, stateful DOM
