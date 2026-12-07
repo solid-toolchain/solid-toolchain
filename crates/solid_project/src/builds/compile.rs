@@ -19,7 +19,12 @@
 //!   options; and no code file in it but the root's configs names Vite (an import of `vite`,
 //!   `@solidjs/vite-plugin`, `vite-plugin-*`, `@storybook/solid-vite`, …: a programmatic
 //!   build, `build({ configFile: false, plugins: [solid({ ssr: true })] })`, or a tool's
-//!   config, compiles with options of its own; [`names_vite`]);
+//!   config, compiles with options of its own; [`names_vite`]) or another compiler of Solid's
+//!   JSX ([`names_solid_compiler`]: `unplugin-solid`, Babel's preset or a Babel runner, Vinxi,
+//!   Astro's or Farm's plugin); no Babel configuration (`.babelrc`, `babel.config.js`, a
+//!   manifest's `babel`), no script of any package there running `vite` with another config,
+//!   root or mode, and no link to a directory, a config, a manifest or code (which the walk does
+//!   not follow): the workspace's refusals ([`RepositoryFiles`], #338);
 //! - the root, nor any directory above it, is no workspace's (`pnpm-workspace.yaml`,
 //!   `lerna.json`, `nx.json`, `turbo.json`, `rush.json`, a `package.json` with `workspaces`):
 //!   another package's app may compile this one's sources;
@@ -28,8 +33,9 @@
 //!   `--config` (`-c`), another root (a positional argument) or a `--mode` (`-m`; the plugin
 //!   compiles `mode: "test"` without hydration): the build may read another;
 //! - the `@solidjs/vite-plugin` Node resolves from the root (its `package.json` in a
-//!   `node_modules` at the root or above it) is that package, at a release of [`READ_VERSION`]
-//!   (`3.0.<n>`, no prerelease):
+//!   `node_modules` at the root or above it, and no Yarn Plug'n'Play loader, `.pnp.cjs` or
+//!   `.pnp.js`, there: Node would resolve from Yarn's cache) is that package, at a release of
+//!   [`READ_VERSION`] (`3.0.<n>`, no prerelease):
 //!   the one whose `getSolidOptions` and server-function pass this reading follows
 //!   (`crates/solid_equiv/tests/host_attestation.rs` runs it).
 //!
@@ -603,14 +609,19 @@ pub fn is_host_config_name(name: &str) -> bool {
             .any(|part| name.contains(part))
 }
 
+/// Yarn Plug'n'Play's loader: where it sits, Node resolves packages through it, not through a
+/// `node_modules` ([`read_plugin_installed`]).
+const PNP_FILES: [&str; 2] = [".pnp.cjs", ".pnp.js"];
+
 /// Whether a file named `name` may move what [`root_compile`] or [`workspace_compiles`]
 /// answers: a config ([`is_host_config_name`]), a manifest (its scripts, its `workspaces`), a
-/// workspace's marker, a Babel configuration, or an ignore file (which configs
-/// the walk sees).
+/// workspace's marker, a Babel configuration, Yarn's Plug'n'Play loader, or an ignore file
+/// (which configs the walk sees).
 pub fn is_host_input(name: &str) -> bool {
     is_host_config_name(name)
         || WORKSPACE_MARKERS.contains(&name)
         || BABEL_DATA_CONFIGS.contains(&name)
+        || PNP_FILES.contains(&name)
         || matches!(name, "package.json" | ".gitignore" | ".ignore")
 }
 
@@ -740,39 +751,109 @@ pub fn code_names_host(path: &Path) -> bool {
             .is_ok_and(|text| names_vite(&text) || names_solid_compiler(&text))
 }
 
+/// What a walk of a repository finds, as the command line walks it (`.gitignore` respected,
+/// hidden directories read, `.git` and `node_modules` skipped): shared by [`root_compile`]
+/// ([`sole_vite_app`]) and [`workspace_compiles`].
+struct RepositoryFiles {
+    /// Each directory holding a `package.json`.
+    packages: Vec<PathBuf>,
+    /// Each file of a config's name, Vite's or Vitest's ([`is_host_config_name`]).
+    configs: Vec<PathBuf>,
+    /// Each other code file ([`is_code_name`]).
+    code: Vec<PathBuf>,
+}
+
+impl RepositoryFiles {
+    /// The walk of `repository`; `None` where a Babel configuration sits in it (any of them may
+    /// compile JSX with Solid's preset by its short name), or a link the walk does not follow:
+    /// to a directory (a package, configs, code elsewhere), a config, a manifest or code.
+    fn walk(repository: &Path) -> Option<RepositoryFiles> {
+        let mut files = RepositoryFiles {
+            packages: Vec::new(),
+            configs: Vec::new(),
+            code: Vec::new(),
+        };
+        for entry in ignore::WalkBuilder::new(repository)
+            .require_git(false)
+            .hidden(false)
+            .filter_entry(|entry| {
+                entry.file_name() != "node_modules" && entry.file_name() != ".git"
+            })
+            .build()
+            .flatten()
+        {
+            solid_kernel::work::tick();
+            if entry.path_is_symlink()
+                && (entry.path().is_dir()
+                    || entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| is_host_input(name) || is_code_name(name)))
+            {
+                return None;
+            }
+            if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str() else {
+                continue;
+            };
+            let Some(directory) = entry.path().parent() else {
+                continue;
+            };
+            if BABEL_DATA_CONFIGS.contains(&name) {
+                return None;
+            }
+            if name == "package.json" {
+                files.packages.push(directory.to_path_buf());
+            } else if is_host_config_name(name) {
+                files.configs.push(entry.into_path());
+            } else if is_code_name(name) {
+                files.code.push(entry.into_path());
+            }
+        }
+        Some(files)
+    }
+
+    /// Whether something but the configs read may compile the repository's modules: a script of
+    /// any package that runs `vite` with another config, root or mode ([`scripts_elsewhere`]), a
+    /// manifest not read or with a `babel` key (Babel's configuration, which may name Solid's
+    /// preset), or a code file but the configs that names Vite ([`names_vite`]: a programmatic
+    /// build, a tool's config) or another compiler of Solid's JSX ([`names_solid_compiler`]).
+    fn foreign_compile(&self) -> bool {
+        self.packages.iter().any(|package| {
+            solid_kernel::work::tick();
+            scripts_elsewhere(package).0
+                || std::fs::read_to_string(package.join("package.json"))
+                    .ok()
+                    .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                    .is_none_or(|manifest| manifest.get("babel").is_some())
+        }) || self.code.iter().any(|path| {
+            solid_kernel::work::tick();
+            std::fs::read_to_string(path)
+                .is_ok_and(|text| names_vite(&text) || names_solid_compiler(&text))
+        })
+    }
+}
+
 /// Whether nothing but the configs at `root` may compile its modules: no config of Vite or
-/// Vitest elsewhere in `repository` and no code file there but the root's configs naming Vite
-/// ([`names_vite`]), as the command line walks it (`.gitignore` respected, hidden directories
-/// read, `.git` and `node_modules` skipped), and no config of either in a directory above the
-/// root.
+/// Vitest in a directory above the root, and, in `repository` ([`RepositoryFiles`], #338, the
+/// workspace's refusals): no Babel configuration nor link the walk does not follow, no config
+/// of Vite or Vitest but at the root, and nothing else that may compile its modules
+/// ([`RepositoryFiles::foreign_compile`]: a script running `vite` with another config, root or
+/// mode, a manifest's `babel`, code naming Vite or another compiler of Solid's JSX).
 pub fn sole_vite_app(root: &Path, repository: &Path) -> bool {
     if root.ancestors().skip(1).any(holds_host_config) {
         return false;
     }
-    for entry in ignore::WalkBuilder::new(repository)
-        .require_git(false)
-        .hidden(false)
-        .filter_entry(|entry| entry.file_name() != "node_modules" && entry.file_name() != ".git")
-        .build()
-        .flatten()
-    {
-        solid_kernel::work::tick();
-        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
-            continue;
-        }
-        let Some(name) = entry.file_name().to_str() else {
-            continue;
-        };
-        let at_root = entry.path().parent() == Some(root);
-        if is_host_config_name(name) {
-            if !at_root {
-                return false;
-            }
-        } else if code_names_vite(entry.path()) {
-            return false;
-        }
-    }
-    true
+    let Some(files) = RepositoryFiles::walk(repository) else {
+        return false;
+    };
+    files
+        .configs
+        .iter()
+        .all(|config| config.parent() == Some(root))
+        && !files.foreign_compile()
 }
 
 /// Whether `root` or a directory above it is a workspace's root ([`workspace_root`]).
@@ -865,8 +946,17 @@ pub fn script_elsewhere(script: &str) -> (bool, bool) {
 
 /// Whether the `@solidjs/vite-plugin` Node resolves from `root` (the first `node_modules` at
 /// the root or above it holding it) is that package at a release of [`READ_VERSION`]
-/// (`3.0.<n>`: no prerelease, whose `getSolidOptions` may differ, no build metadata).
+/// (`3.0.<n>`: no prerelease, whose `getSolidOptions` may differ, no build metadata). Never
+/// where Yarn's Plug'n'Play resolves packages for the root ([`PNP_FILES`] at the root or above
+/// it): Node then resolves from Yarn's cache, and a `node_modules` left beside it may hold
+/// another version.
 pub fn read_plugin_installed(root: &Path) -> bool {
+    if root
+        .ancestors()
+        .any(|directory| PNP_FILES.iter().any(|name| directory.join(name).exists()))
+    {
+        return false;
+    }
     root.ancestors()
         .map(|directory| {
             directory
@@ -1119,52 +1209,25 @@ pub fn workspace_compiles(root: &Path) -> Option<Workspace> {
     {
         return None;
     }
-    let mut packages = Vec::new();
+    let RepositoryFiles {
+        packages,
+        configs: config_files,
+        code,
+    } = RepositoryFiles::walk(repository)?;
     // Each directory holding a config of Vite's (by any name a command may give it), with them.
+    // Vitest's own files compile only its test modules (never proven here).
     let mut configs: rustc_hash::FxHashMap<PathBuf, Vec<PathBuf>> = Default::default();
-    let mut code = Vec::new();
-    for entry in ignore::WalkBuilder::new(repository)
-        .require_git(false)
-        .hidden(false)
-        .filter_entry(|entry| entry.file_name() != "node_modules" && entry.file_name() != ".git")
-        .build()
-        .flatten()
-    {
+    for config in config_files {
         solid_kernel::work::tick();
-        // A link the walk does not follow: a package, a config or code elsewhere.
-        if entry.path_is_symlink()
-            && (entry.path().is_dir()
-                || entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|name| is_host_input(name) || is_code_name(name)))
-        {
-            return None;
-        }
-        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
-            continue;
-        }
-        let Some(name) = entry.file_name().to_str() else {
-            continue;
-        };
-        let Some(directory) = entry.path().parent() else {
-            continue;
-        };
-        if BABEL_DATA_CONFIGS.contains(&name) {
-            return None;
-        }
-        if name == "package.json" {
-            packages.push(directory.to_path_buf());
-        } else if is_host_config_name(name) {
-            // Vitest's own files compile only its test modules (never proven here).
-            if !name.starts_with("vitest.") {
-                configs
-                    .entry(directory.to_path_buf())
-                    .or_default()
-                    .push(entry.path().to_path_buf());
-            }
-        } else if is_code_name(name) {
-            code.push(entry.into_path());
+        let vitest = config
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("vitest."));
+        if let (false, Some(directory)) = (vitest, config.parent()) {
+            configs
+                .entry(directory.to_path_buf())
+                .or_default()
+                .push(config.clone());
         }
     }
     let package_set: rustc_hash::FxHashSet<&PathBuf> = packages.iter().collect();
@@ -1201,26 +1264,18 @@ pub fn workspace_compiles(root: &Path) -> Option<Workspace> {
     if apps.is_empty() {
         return None;
     }
-    // Any script of the workspace's that runs Vite with another config, root or mode.
-    for package in &packages {
-        solid_kernel::work::tick();
-        if scripts_elsewhere(package).0
-            || std::fs::read_to_string(package.join("package.json"))
-                .ok()
-                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-                .is_none_or(|manifest| manifest.get("babel").is_some())
-        {
-            return None;
-        }
-    }
-    // A programmatic build, a tool compiling with Vite, or another compiler of Solid's.
-    if code.iter().any(|path| {
-        solid_kernel::work::tick();
-        std::fs::read_to_string(path)
-            .is_ok_and(|text| names_vite(&text) || names_solid_compiler(&text))
-    }) {
+    // Any script of the workspace's that runs Vite with another config, root or mode, a
+    // manifest's `babel`, a programmatic build, a tool compiling with Vite, or another compiler
+    // of Solid's.
+    let files = RepositoryFiles {
+        packages,
+        configs: Vec::new(),
+        code,
+    };
+    if files.foreign_compile() {
         return None;
     }
+    let packages = files.packages;
     // A config that may drop a property read makes the premise fail everywhere: `false`, never
     // the unknown a meet would leave (which keeps the premise).
     let drops = readings
