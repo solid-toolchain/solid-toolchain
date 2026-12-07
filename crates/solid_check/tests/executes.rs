@@ -1506,3 +1506,186 @@ fn ruling_e_takes_no_show_hop() {
     .collect();
     assert_eq!(found, ["state.flag"], "{found:?}");
 }
+
+/// Ruling Mount ([`solid_semantic::executes::Entries::mount`]): reports each `"@key"` string
+/// literal's answers, `key shared mount tag`: the shared answer (`CheckCx::executes`, every
+/// rule's and fact F2's), the answer with Mount opted in, each `client`/`server` `P` or `U`,
+/// and `m` where the opted-in answer rests on Mount (`Executes::mounted`), `-` otherwise.
+struct Mounted;
+
+impl Check for Mounted {
+    fn rule(&self) -> &'static str {
+        "test/executes-mounted"
+    }
+    fn description(&self) -> &'static str {
+        "the executes answers at each marked node, with and without ruling Mount"
+    }
+    fn run(&self, cx: &mut CheckCx<'_, '_>) {
+        use solid_semantic::executes::Entries;
+        let source = cx.source();
+        let mut found = Vec::new();
+        let mut at = 0;
+        while let Some(offset) = source[at..].find("\"@") {
+            let start = at + offset;
+            let end = source[start + 1..].find('"').unwrap() + start + 2;
+            let key = &source[start + 2..end - 1];
+            let span = Span::new(start as u32, end as u32);
+            let letter = |exec: Exec| if exec == Exec::Proven { "P" } else { "U" };
+            let mount = Entries {
+                mount: true,
+                ..Entries::default()
+            };
+            let (client, tag) = cx.executes_entries(span, Build::Client, mount);
+            let (server, server_tag) = cx.executes_entries(span, Build::Server, mount);
+            found.push(format!(
+                "{key} {}{} {}{} {}",
+                letter(cx.executes(span, Build::Client)),
+                letter(cx.executes(span, Build::Server)),
+                letter(client),
+                letter(server),
+                if tag || server_tag { "m" } else { "-" }
+            ));
+            at = end;
+        }
+        for message in found {
+            cx.report(Span::new(0, 0), message, Vec::new());
+        }
+    }
+}
+
+fn mounted(body: &str) -> Vec<String> {
+    let source = format!("{IMPORTS}{body}");
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, &source, SourceType::tsx()).unwrap();
+    let render = support::attesting(Default::default(), &AnalysisOptions::default());
+    let options = AnalysisOptions {
+        host: solid_semantic::host::Host {
+            render: &render,
+            ..Default::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    solid_check::run(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[RuleSetting::new(&Mounted, Severity::Warning)],
+    )
+    .into_iter()
+    .map(|diagnostic| diagnostic.message)
+    .collect()
+}
+
+/// Ruling Mount, the consumed fact: each case's body after [`IMPORTS`], and each key's
+/// `key shared mount tag` ([`Mounted`]).
+const MOUNTS: &[(&str, &str, &[&str])] = &[
+    (
+        "a thunk in a returned array is called (App holds JSX of its own: component-shaped)",
+        "function Kid() { void \"@a\"; return null; }\nexport function App() { void \"@c\"; return [<p />, () => { void \"@b\"; return <Kid />; }]; }",
+        &["a UU PP m", "c PP PP -", "b UU PP m"],
+    ),
+    (
+        "what a thunk returns is read: a thunk in it is called, a component it renders runs",
+        "function Kid() { void \"@a\"; return null; }\nexport function App() { return [<p />, () => () => { void \"@b\"; return 1; }, function () { void \"@c\"; return <Kid />; }]; }",
+        &["a UU PP m", "b UU PP m", "c UU PP m"],
+    ),
+    (
+        "twin: a thunk with a parameter is not called (the client calls length 0 only)",
+        "export function App() { return [<p />, (x) => { void \"@a\"; return 1; }]; }",
+        &["a UU UU -"],
+    ),
+    (
+        "twin: a defaulted or rest parameter (length 0, still not a thunk the ruling grants)",
+        "export function App() { return [<p />, (x = 1) => { void \"@a\"; return 1; }, (...r) => { void \"@b\"; return 1; }]; }",
+        &["a UU UU -", "b UU UU -"],
+    ),
+    (
+        "twin: async and generator thunks",
+        "export function App() { return [<p />, async () => { void \"@a\"; return 1; }, function* () { void \"@b\"; }]; }",
+        &["a UU UU -", "b UU UU -"],
+    ),
+    (
+        "an earlier part that may throw ends the read; a later one does not",
+        "const x = 1;\nexport function App() { return [<p />, () => { void \"@a\"; return 1; }, x, () => { void \"@b\"; return 1; }]; }",
+        &["a UU PP m", "b UU UU -"],
+    ),
+    (
+        "an earlier thunk that may throw ends the read",
+        "export function App() { return [<p />, () => { throw 1; }, () => { void \"@a\"; return 1; }]; }",
+        &["a UU UU -"],
+    ),
+    (
+        "an earlier thunk that completes does not",
+        "export function App() { return [<p />, () => 1, () => { void \"@a\"; return 1; }]; }",
+        &["a UU PP m"],
+    ),
+    (
+        "twin: the return does not complete (a component tag after the thunk may throw)",
+        "function Boom() { throw 1; }\nexport function App() { return [() => { void \"@a\"; return 1; }, <Boom />]; }",
+        &["a UU UU -"],
+    ),
+    (
+        "twin: a step before the return may throw",
+        "export function App() { null.x; return [<p />, () => { void \"@a\"; return 1; }]; }",
+        &["a UU UU -"],
+    ),
+    (
+        "twin: a conditional return",
+        "export function App(props) { if (props.x) return [<p />, () => { void \"@a\"; return 1; }]; return <b />; }",
+        &["a UU UU -"],
+    ),
+    (
+        "twin: a value built and dropped (const v = …) is not returned",
+        "export function App() { const v = [<p />, () => { void \"@a\"; return 1; }]; return <b />; }",
+        &["a UU UU -"],
+    ),
+    (
+        "twin: a local component's return is no root",
+        "function Inner() { return [<p />, () => { void \"@a\"; return 1; }]; }\nexport function App() { return <Inner />; }",
+        &["a UU UU -"],
+    ),
+    (
+        "twin: an exported function that is not component-shaped (ruling E) is no root",
+        "export function helper() { return [() => { void \"@a\"; return 1; }]; }",
+        &["a UU UU -"],
+    ),
+    (
+        "twin: an exported let, written",
+        "export let App = () => [<p />, () => { void \"@a\"; return 1; }];\nApp = () => null;",
+        &["a UU UU -"],
+    ),
+    (
+        "twin: an anonymous default export",
+        "export default () => [<p />, () => { void \"@a\"; return 1; }];",
+        &["a UU UU -"],
+    ),
+    (
+        "twin: a return in a nested function is no root",
+        "export function App() { const f = () => [() => { void \"@a\"; return 1; }]; f(); return <p />; }",
+        &["a UU UU -"],
+    ),
+    (
+        "an arrow's expression body is returned",
+        "export const App = () => [<p />, () => { void \"@a\"; return 1; }];",
+        &["a UU PP m"],
+    ),
+    (
+        "fragments and parentheses are looked through",
+        "export function App() { return (<><p />{/* c */}text<>{null}</></>); }\nexport function B() { return (<><i />{() => 1}</>); }",
+        &[],
+    ),
+];
+
+#[test]
+fn mount_reads_what_an_exported_component_returns() {
+    let mut failures = Vec::new();
+    for (name, body, expected) in MOUNTS {
+        let found = mounted(body);
+        if found != *expected {
+            failures.push(format!("{name}: {found:?}, expected {expected:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

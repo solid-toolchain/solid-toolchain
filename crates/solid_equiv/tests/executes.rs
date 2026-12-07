@@ -40,7 +40,7 @@ use solid_kernel::{Document, Severity, Span};
 use solid_semantic::AnalysisOptions;
 use solid_semantic::calls::FnId;
 use solid_semantic::effects::{Completes, Upto};
-use solid_semantic::executes::Exec;
+use solid_semantic::executes::{Entries, Exec};
 use solid_semantic::host::{Build, Host, Known, OutputMode, RenderConfig};
 
 const HEADER: &str = "import { createSignal, createStore, createMemo, createEffect, createRenderEffect, createRoot, Show, For } from \"solid-js\";\nimport * as solid from \"solid-js\";\nimport { isServer } from \"@solidjs/web\";\n";
@@ -56,6 +56,58 @@ const SSR_FOOTER: &str = "\nimport { createComponent as __cc } from \"solid-js\"
 /// [`FOOTER`] for the hydration of [`SSR_FOOTER`]'s markup in `#root`.
 const REHYDRATE_FOOTER: &str = "\nimport { createComponent as __cc, flush as __fl } from \"solid-js\";\nimport { hydrate as __hy } from \"@solidjs/web\";\ntry { if (typeof App === \"function\") { __hy(() => __cc(App, {}), document.getElementById(\"root\")); __fl(); } } catch (__e) {} finally { globalThis.done = new Promise((resolve) => setTimeout(resolve, 0)).then(() => { @MARKS@ }); }\n";
 
+/// Ruling Mount: [`FOOTER`] for the client builds, reading `App`'s value as an importer that
+/// renders it does (`render` into the body: `insert` reads it).
+const READ_FOOTER: &str = "\nimport { createComponent as __cc, flush as __fl } from \"solid-js\";\nimport { render as __rd } from \"@solidjs/web\";\ntry { if (typeof App === \"function\") { __rd(() => __cc(App, {}), document.body); __fl(); } } catch (__e) {} finally { globalThis.done = new Promise((resolve) => setTimeout(resolve, 0)).then(() => { @MARKS@ }); }\n";
+
+/// Ruling Mount: [`FOOTER`] for the server build, rendering `App` to a string
+/// (`resolveSSRNode` reads its value).
+const READ_SERVER_FOOTER: &str = "\nimport { createComponent as __cc } from \"solid-js\";\nimport { renderToString as __rts } from \"@solidjs/web\";\ntry { if (typeof App === \"function\") __rts(() => __cc(App, {})); } catch (__e) {} finally { globalThis.done = new Promise((resolve) => setTimeout(resolve, 0)).then(() => { @MARKS@ }); }\n";
+
+/// Ruling Mount's residual, every build: a parent that reads `App`'s element from its
+/// `children` and drops it.
+const PEEK_FOOTER: &str = "\nimport { createComponent as __cc, createRoot as __cr, flush as __fl } from \"solid-js\";\ntry { if (typeof App === \"function\") { __cr(() => __cc((p) => { p.children; return null; }, { get children() { return __cc(App, {}); } })); __fl(); } } catch (__e) {} finally { globalThis.done = new Promise((resolve) => setTimeout(resolve, 0)).then(() => { @MARKS@ }); }\n";
+
+/// Ruling Mount's residual, the client builds: `App` rendered under `Errored` beside a later
+/// sibling that throws (the array is never read).
+const ERRORED_FOOTER: &str = "\nimport { createComponent as __cc, flush as __fl, Errored as __Er } from \"solid-js\";\nimport { render as __rd } from \"@solidjs/web\";\ntry { if (typeof App === \"function\") { __rd(() => __cc(__Er, { fallback: \"e\", get children() { return [__cc(App, {}), __cc(() => { throw new Error(\"b\"); }, {})]; } }), document.body); __fl(); } } catch (__e) {} finally { globalThis.done = new Promise((resolve) => setTimeout(resolve, 0)).then(() => { @MARKS@ }); }\n";
+
+/// [`ERRORED_FOOTER`] for the server build.
+const ERRORED_SERVER_FOOTER: &str = "\nimport { createComponent as __cc, Errored as __Er } from \"solid-js\";\nimport { renderToString as __rts } from \"@solidjs/web\";\ntry { if (typeof App === \"function\") __rts(() => __cc(__Er, { fallback: \"e\", get children() { return [__cc(App, {}), __cc(() => { throw new Error(\"b\"); }, {})]; } })); } catch (__e) {} finally { globalThis.done = new Promise((resolve) => setTimeout(resolve, 0)).then(() => { @MARKS@ }); }\n";
+
+/// Ruling Mount, the client builds: `App` behind an importer's `lazy`, rendered by `render`;
+/// the marks read after the module resolves and one more flush.
+const LAZY_FOOTER: &str = "\nimport { createComponent as __cc, flush as __fl, lazy as __lz } from \"solid-js\";\nimport { render as __rd } from \"@solidjs/web\";\ntry { if (typeof App === \"function\") { const __L = __lz(() => Promise.resolve({ default: App })); __rd(() => __cc(__L, {}), document.body); __fl(); } } catch (__e) {} finally { globalThis.done = new Promise((resolve) => setTimeout(resolve, 0)).then(() => { __fl(); return new Promise((resolve) => setTimeout(resolve, 0)); }).then(() => { @MARKS@ }); }\n";
+
+/// How a run renders `App`: the client builds' footer, the server build's, and whether the SSR
+/// hydratable build's markup is hydrated too (which reads `App`'s value).
+#[derive(Clone, Copy)]
+struct Footers {
+    client: &'static str,
+    server: &'static str,
+    rehydrate: bool,
+}
+
+/// `App` created in a root and its value dropped, as ever.
+const DROP: Footers = Footers {
+    client: FOOTER,
+    server: FOOTER,
+    rehydrate: false,
+};
+
+/// [`DROP`], and a real hydration ([`check_anchored`]).
+const DROP_REHYDRATE: Footers = Footers {
+    rehydrate: true,
+    ..DROP
+};
+
+/// `App` rendered by `render`, `renderToString` and a real hydration: its value read.
+const READ: Footers = Footers {
+    client: READ_FOOTER,
+    server: READ_SERVER_FOOTER,
+    rehydrate: true,
+};
+
 /// The question a probe asks at its markers.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fact {
@@ -65,6 +117,8 @@ enum Fact {
     Executes,
     /// [`Fact::Executes`], or `created` at a key's `/*{key*/ … /*}*/` range.
     Anchors,
+    /// `executes` at the marker with ruling Mount opted in (`Entries::mount`).
+    Mounted,
 }
 
 /// (name, body after [`HEADER`] with `S(key)` markers, the answers each key must have:
@@ -1749,6 +1803,196 @@ const DYNAMICS: &[Anchored] = &[
     ),
 ];
 
+/// Ruling Mount and the consumed fact (`Entries::mount`): what a read of an exported
+/// component's returned value runs, `App` rendered by `render`, `renderToString` and a real
+/// hydration ([`READ`]), so its value is read. Each key's answer is the one with Mount opted in.
+const MOUNT_READS: &[Anchored] = &[
+    (
+        "Mount a thunk in a returned array is called, a component it renders runs",
+        "function Kid() { S(a); return null; }\nexport function App() { return [<p />, () => { S(b); return <Kid />; }]; }",
+        &[("a P P", "R R"), ("b P P", "R R")],
+    ),
+    (
+        "Mount what a thunk returns is read: a thunk, a function expression",
+        "export function App() { return [<p />, () => () => { S(a); return 1; }, function () { S(b); return 1; }]; }",
+        &[("a P P", "R R"), ("b P P", "R R")],
+    ),
+    (
+        "Mount an arrow's expression body, in a fragment of text",
+        "export const App = () => [<>x<p /></>, () => { S(a); return 1; }];",
+        &[("a P P", "R R")],
+    ),
+    (
+        "Mount twin: a thunk with a parameter (the client skips it, the server calls it)",
+        "export function App() { return [<p />, (x) => { S(a); return 1; }]; }",
+        &[("a U U", "- R")],
+    ),
+    (
+        "Mount twin: a generator thunk runs none of its body",
+        "export function App() { return [<p />, function* () { S(a); }]; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "Mount twin: an earlier thunk throws, the read stops",
+        "export function App() { return [<p />, () => t(), () => { S(a); return 1; }]; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "Mount an earlier thunk that completes",
+        "export function App() { return [<p />, () => 1, () => { S(a); return 1; }]; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "Mount calibration: an earlier binding read (it may hold a throwing thunk: not claimed)",
+        "const x = 1;\nexport function App() { return [<p />, x, () => { S(a); return 1; }]; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "Mount twin: an earlier binding read holds a throwing thunk, the read stops",
+        "const f = () => t();\nexport function App() { return [<p />, f, () => { S(a); return 1; }]; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "Mount twin: the return does not complete (a later component throws)",
+        "function Boom() { t(); return null; }\nexport function App() { return [() => { S(a); return 1; }, <Boom />]; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "Mount twin: a step before the return throws",
+        "export function App() { t(); return [<p />, () => { S(a); return 1; }]; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "Mount twin: a local component's value dropped (no root)",
+        "function Inner() { return [<p />, () => { S(a); return 1; }]; }\nexport function App() { const v = <Inner />; return <p />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "Mount twin: an exported function that is not a component (ruling E)",
+        "export function helper() { return [() => { S(a); return 1; }]; }\nexport function App() { return <p />; }",
+        &[("a U U", "- -")],
+    ),
+];
+
+/// Ruling Mount's residual: an importer that drops the value. Each key's answers (the shared
+/// one every rule and fact F2 read, then the one with Mount opted in) and runtime.
+type Dropped = (
+    &'static str,
+    &'static str,
+    Footers,
+    &'static [(&'static str, &'static str, &'static str)],
+);
+
+/// What Mount grants where the value is dropped: never observed (vacuous), never in the shared
+/// answer.
+const DROPS: &[Dropped] = &[
+    (
+        "Mount dropped: created in a root",
+        "export function App() { return [<p />, () => { S(a); return 1; }]; }",
+        DROP,
+        &[("a U U", "a P P", "- -")],
+    ),
+    (
+        "Mount dropped: a parent reads its children and drops them",
+        "export function App() { return [<p />, () => { S(a); return 1; }]; }",
+        Footers {
+            client: PEEK_FOOTER,
+            server: PEEK_FOOTER,
+            rehydrate: false,
+        },
+        &[("a U U", "a P P", "- -")],
+    ),
+    (
+        "Mount dropped: a later sibling throws under Errored",
+        "export function App() { return [<p />, () => { S(a); return 1; }]; }",
+        Footers {
+            client: ERRORED_FOOTER,
+            server: ERRORED_SERVER_FOOTER,
+            rehydrate: false,
+        },
+        &[("a U U", "a P P", "- -")],
+    ),
+    (
+        "Mount behind an importer's lazy: read in a later flush",
+        "export function App() { return [<p />, () => { S(a); return 1; }]; }",
+        Footers {
+            client: LAZY_FOOTER,
+            server: READ_SERVER_FOOTER,
+            rehydrate: false,
+        },
+        &[("a U U", "a P P", "R R")],
+    ),
+    (
+        "K-Provider calibration (follows P0, not claimed): an element child, a function child of length 0 or 1",
+        "import { createContext } from \"solid-js\";\nconst Ctx = createContext(0);\nfunction Kid() { S(a); return null; }\nfunction Fn() { S(b); return null; }\nfunction Arg() { S(c); return null; }\nexport function App() { return [<Ctx value={1}><Kid /></Ctx>, <Ctx value={2}>{() => <Fn />}</Ctx>, <Ctx value={3}>{(x) => <Arg />}</Ctx>]; }",
+        READ,
+        &[
+            ("a U U", "a U U", "R R"),
+            ("b U U", "b U U", "R R"),
+            ("c U U", "c U U", "- R"),
+        ],
+    ),
+    (
+        "K-Provider calibration: dropped, its children never run (lazy in every build)",
+        "import { createContext } from \"solid-js\";\nconst Ctx = createContext(0);\nfunction Kid() { S(a); return null; }\nexport function App() { const v = <Ctx value={1}><Kid /></Ctx>; return <p />; }",
+        READ,
+        &[("a U U", "a U U", "- -")],
+    ),
+];
+
+/// Runs [`DROPS`]: the shared answer is `U` wherever the marker did not run everywhere, and
+/// both answers and the runtime are as declared.
+fn check_dropped(probes: &[Dropped]) {
+    let mut failures = Vec::new();
+    let mut table = Vec::new();
+    for (name, body, footers, declared) in probes {
+        let (source, keys) = source(&format!("{T}{body}"));
+        let prepared = vec![((*name).to_owned(), source.clone(), keys.clone())];
+        let runs = run_with(&prepared, *footers);
+        let shared = answers(&source, Fact::Executes);
+        let mounted = answers(&source, Fact::Mounted);
+        for (index, key) in keys.iter().enumerate() {
+            let mark = format!("s:{key}");
+            let side = |marks: &dyn Fn(&Ran) -> Vec<&Vec<String>>| {
+                let hits: Vec<bool> = runs
+                    .iter()
+                    .flat_map(|run| marks(run).into_iter().map(|list| list.contains(&mark)))
+                    .collect();
+                if hits.iter().all(|hit| *hit) {
+                    "R"
+                } else if hits.iter().any(|hit| *hit) {
+                    "~"
+                } else {
+                    "-"
+                }
+            };
+            let client = side(&|run| vec![&run.client, &run.hydrate]);
+            let server = side(&|run| vec![&run.server]);
+            let observed = format!("{client} {server}");
+            let (want_shared, want_mounted, want_runtime) = declared[index];
+            let fields: Vec<&str> = shared[index].split(' ').collect();
+            if (fields[1] == "P" && client != "R") || (fields[2] == "P" && server != "R") {
+                failures.push(format!("{name} `{key}`: the shared answer {} where it did not run everywhere ({observed})", shared[index]));
+            }
+            if shared[index] != want_shared
+                || mounted[index] != want_mounted
+                || observed != want_runtime
+            {
+                failures.push(format!(
+                    "{name} `{key}`: shared {} mount {} ran {observed}, declared {want_shared} / {want_mounted} / {want_runtime}: {runs:?}",
+                    shared[index], mounted[index]
+                ));
+            }
+            table.push(format!(
+                "{name} `{key}` | shared {} | mount {} | runtime {observed}",
+                shared[index], mounted[index]
+            ));
+        }
+    }
+    eprintln!("{}", table.join("\n"));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// Runs [`ANCHORS`]: every declared answer and runtime holds, and every `P` ran in every run of
 /// its side.
 fn check_anchors() {
@@ -1757,6 +2001,11 @@ fn check_anchors() {
 
 /// Runs `probes` as [`ANCHORS`] are run.
 fn check_anchored(probes: &[Anchored]) {
+    check_anchored_with(probes, Fact::Anchors, DROP_REHYDRATE);
+}
+
+/// [`check_anchored`], asking `fact`, `App` rendered by `footers`.
+fn check_anchored_with(probes: &[Anchored], fact: Fact, footers: Footers) {
     // `foreign-stub.ts` is beside this file.
     let tests = concat!(env!("CARGO_MANIFEST_DIR"), "/tests");
     let prepared: Vec<(String, String, Vec<String>)> = probes
@@ -1766,7 +2015,7 @@ fn check_anchored(probes: &[Anchored]) {
             ((*name).to_owned(), source, keys)
         })
         .collect();
-    let ran = run_with(&prepared, true);
+    let ran = run_with(&prepared, footers);
     let mut failures = Vec::new();
     let mut table = Vec::new();
     for (index, ((name, _, declared), (_, source, keys))) in
@@ -1782,7 +2031,7 @@ fn check_anchored(probes: &[Anchored]) {
                 failures.push(format!("{name}: {:?}", run.errors));
             }
         }
-        let found = answers(source, Fact::Anchors);
+        let found = answers(source, fact);
         let facts: Vec<&str> = declared.iter().map(|(fact, _)| *fact).collect();
         if found != facts {
             failures.push(format!(
@@ -1887,6 +2136,17 @@ fn answers(source: &str, fact: Fact) -> Vec<String> {
                 let answer = |build: Build| -> &'static str {
                     let proven = match self.0 {
                         Fact::Executes => cx.executes(span, build) == Exec::Proven,
+                        Fact::Mounted => {
+                            cx.executes_entries(
+                                span,
+                                build,
+                                Entries {
+                                    mount: true,
+                                    ..Entries::default()
+                                },
+                            )
+                            .0 == Exec::Proven
+                        }
                         Fact::Anchors => match (range("<", "/*>*/"), range("{", "/*}*/")) {
                             (Some(range), _) => cx.executes(range, build) == Exec::Proven,
                             (None, Some(range)) => cx.created(range, build) == Exec::Proven,
@@ -1942,10 +2202,12 @@ fn answers(source: &str, fact: Fact) -> Vec<String> {
     static COMPLETES: Ask = Ask(Fact::Completes);
     static EXECUTES: Ask = Ask(Fact::Executes);
     static ANCHORED: Ask = Ask(Fact::Anchors);
+    static MOUNTED: Ask = Ask(Fact::Mounted);
     let probe: &'static Ask = match fact {
         Fact::Completes => &COMPLETES,
         Fact::Executes => &EXECUTES,
         Fact::Anchors => &ANCHORED,
+        Fact::Mounted => &MOUNTED,
     };
     solid_check::run(
         &module,
@@ -1975,19 +2237,21 @@ struct Ran {
 }
 
 fn run(probes: &[(String, String, Vec<String>)]) -> Vec<Ran> {
-    run_with(probes, false)
+    run_with(probes, DROP)
 }
 
-/// [`run`], with `rehydrate` a real hydration too: the SSR hydratable build renders `App` to a
-/// string, and the DOM hydratable build hydrates it.
-fn run_with(probes: &[(String, String, Vec<String>)], rehydrate: bool) -> Vec<Ran> {
+/// [`run`], `App` rendered by `footers`; with `footers.rehydrate` a real hydration too: the
+/// SSR hydratable build renders `App` to a string, and the DOM hydratable build hydrates it.
+fn run_with(probes: &[(String, String, Vec<String>)], footers: Footers) -> Vec<Ran> {
+    let rehydrate = footers.rehydrate;
     let mut input: Vec<serde_json::Value> = Vec::new();
     for (name, source, keys) in probes {
         let marks: String = keys
             .iter()
             .map(|key| format!("if (__s_{key}) m(\"s:{key}\"); "))
             .collect();
-        let footer = FOOTER.replace("@MARKS@", &marks);
+        let footer = footers.client.replace("@MARKS@", &marks);
+        let server_footer = footers.server.replace("@MARKS@", &marks);
         for (env, side) in ENVIRONMENTS {
             let backend = Backend::parse(side).unwrap();
             let compile_with =
@@ -2001,7 +2265,7 @@ fn run_with(probes: &[(String, String, Vec<String>)], rehydrate: bool) -> Vec<Ra
                 "env": env,
                 "client": compile(Mode::Dom),
                 "hydrate": compile(Mode::DomHydratable),
-                "server": compile(Mode::Ssr),
+                "server": compile_with(Mode::Ssr, &server_footer),
             });
             if rehydrate {
                 case["ssr"] = compile_with(Mode::SsrHydratable, SSR_FOOTER).into();
@@ -2162,4 +2426,16 @@ fn truthy_shows_hold_at_runtime() {
 #[ignore = "needs Node and `pnpm install`"]
 fn dynamic_components_hold_at_runtime() {
     check_anchored(DYNAMICS);
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn mount_reads_hold_at_runtime() {
+    check_anchored_with(MOUNT_READS, Fact::Mounted, READ);
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn mount_dropped_values_are_vacuous() {
+    check_dropped(DROPS);
 }
