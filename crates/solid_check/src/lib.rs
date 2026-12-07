@@ -371,6 +371,9 @@ pub struct CheckCx<'c, 'a> {
     /// ([`CheckCx::vouch_invoked`]): what [`CheckCx::push`] asks instead of
     /// [`CheckCx::executes`] once set.
     vouched: Option<solid_semantic::executes::Executes>,
+    /// The rule's reports take ruling UC's premise ([`CheckCx::opt_in_under_provider`]):
+    /// asked of [`CheckCx::executes_under_provider`], found once per module and build.
+    under_provider: bool,
     out: &'c mut Checked,
 }
 
@@ -472,6 +475,7 @@ impl<'c, 'a> CheckCx<'c, 'a> {
         self.filtered.is_none_or(|build| {
             let exec = match &self.vouched {
                 Some(executes) => self.executes_by(executes, span, build),
+                None if self.under_provider => self.executes_under_provider(span, build),
                 None => self.executes(span, build),
             };
             exec == solid_semantic::executes::Exec::Proven
@@ -498,18 +502,11 @@ impl<'c, 'a> CheckCx<'c, 'a> {
     /// premise (`solid_semantic::executes::Entries::under_provider`): a plain call of an
     /// imported context hook the host summarizes completes on a component's render path
     /// beneath its providers. Only for a report anchored on the node `executes` proves runs
-    /// (where the premise fails, the hook throws and that node never runs). Once per module: a
-    /// later call keeps what the first found. A rule that does not filter: nothing.
+    /// (where the premise fails, the hook throws and that node never runs). Its answers are
+    /// found once per module and build, shared with every reader that opts in (a rule that
+    /// vouches for callbacks keeps its own). A rule that does not filter: nothing.
     pub(crate) fn opt_in_under_provider(&mut self) {
-        if self.vouched.is_none() {
-            self.vouch_invoked(
-                solid_semantic::executes::Entries {
-                    under_provider: true,
-                    ..Default::default()
-                },
-                &[],
-            );
-        }
+        self.under_provider = true;
     }
 
     // no-invalid-server-capture: begin
@@ -1092,6 +1089,7 @@ fn context<'c, 'a>(
             setting.check.needs().executes_build()
         },
         vouched: None,
+        under_provider: false,
         out,
     }
 }
