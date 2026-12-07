@@ -1091,6 +1091,25 @@ const U = () => { const el = T(); queueMicrotask(() => document.body.append(el))
 const Inner = () => <Errored fallback={<b>e</b>}><U /></Errored>;"#,
         Missed,
     ),
+    // Hydration, an insert that throws in the client alone: the server's markup holds the
+    // template with the server's value (safe here), and the client's throw comes before any
+    // effect writes its own: the hydrated DOM keeps the server's. Under a boundary too, where
+    // the client returns the template and the boundary's fallback replaces it.
+    probe(
+        r#"import { isServer } from "@solidjs/web";
+const boom = () => { if (!isServer) throw new Error("b"); return ""; };
+const T = () => <main><a href={isServer ? "/" : "javascript:void(0)"}>x</a>{boom()}</main>;
+const Inner = () => { try { return T(); } catch { return <b>e</b>; } };"#,
+        Safe,
+    ),
+    probe(
+        r#"import { isServer } from "@solidjs/web";
+import { Errored } from "solid-js";
+const boom = () => { if (!isServer) throw new Error("b"); return ""; };
+export const T = () => <main><a href={isServer ? "/" : "javascript:void(0)"}>x</a>{boom()}</main>;
+const Inner = () => <Errored fallback={<b>e</b>}><T /></Errored>;"#,
+        Safe,
+    ),
     // S3 and D0, a function never called.
     probe(
         r#"const Inner = () => { const never = () => <div><a href="javascript:void(0)">x</a></div>; return <main />; };"#,
