@@ -183,7 +183,7 @@ pub fn run(
                                 .file_name()
                                 .and_then(|name| name.to_str())
                                 .is_some_and(solid_project::builds::compile::is_host_input)
-                                || solid_project::builds::compile::code_names_vite(path)
+                                || solid_project::builds::compile::code_names_host(path)
                                 || (matches!(
                                     event.kind,
                                     notify::EventKind::Modify(notify::event::ModifyKind::Name(_))

@@ -1292,7 +1292,7 @@ impl Server {
                                 .rsplit('/')
                                 .next()
                                 .is_some_and(solid_project::builds::compile::is_host_input)
-                                || solid_project::builds::compile::code_names_vite(
+                                || solid_project::builds::compile::code_names_host(
                                     std::path::Path::new(path),
                                 )))
                 })
