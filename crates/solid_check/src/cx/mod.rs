@@ -5,6 +5,7 @@
 
 mod calls;
 mod caught;
+mod changes;
 mod comments;
 mod component_props;
 mod components;
@@ -65,6 +66,7 @@ pub struct Shared {
     literal_consts: literal_consts::Cells,
     modes: modes::Cells,
     dead: dead::Cells,
+    changes: changes::Cells,
     unread: unread::Cells,
     origins: origins::Cells,
     server: server::Cells,

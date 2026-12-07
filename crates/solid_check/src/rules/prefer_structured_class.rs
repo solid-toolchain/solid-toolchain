@@ -220,10 +220,16 @@ impl Check for PreferStructuredClass {
 /// open(); … on()`), of a plain signal fact F2 proves flips after the enclosing component's
 /// run read it (`CheckCx::flips`: a write of the other truthiness commits once the run
 /// returned, the component staying mounted). The class's effect, created with the element,
-/// read the first value; the write changes it, and the class is computed again.
+/// read the first value; the write changes it, and the class is computed again. Not a class
+/// whose every leaf never changes (`Slots::never`, `CheckCx::unchanging`, fact M1).
 fn reruns(cx: &CheckCx<'_, '_>, expression: &Expression<'_>) -> bool {
     let slots = cx.slots(expression);
-    slots.certain.is_some()
+    // Every leaf invariant or a plain signal that never changes (`Slots::never`, with fact M1:
+    // `CheckCx::unchanging`): the class is computed once.
+    (slots.certain.is_some()
+        && !slots
+            .never
+            .is_some_and(|never| never.holds_by(|getter| cx.unchanging(getter))))
         || slots.derived.is_some_and(|evidence| {
             evidence.kind == Tracked::Accessor
                 && cx

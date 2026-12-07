@@ -857,7 +857,11 @@ impl Settled {
                 _ => None,
             };
             // Only a write seen seeds: a write not shown and a proof it never changes both
-            // leave the source out (silence: what reads only it is not shown to change).
+            // leave the source out (silence: what reads only it is not shown to change). A
+            // signal's write ruled out by fact M1 (`solid_check`'s `CheckCx::changes`) still
+            // seeds here, as `Calls::changes` answers: the re-runs close over a function's
+            // first changing read, which an ineffective one would hide (#166). Only a store's
+            // dead write is dropped, per path (`Stores::find`).
             if let Some(symbol) = symbol
                 && let Changes::Shown(_) = calls.changes(symbol)
             {

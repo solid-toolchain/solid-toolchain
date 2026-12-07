@@ -1447,6 +1447,50 @@ export const App = () => <Data />;";
     assert_eq!(after_await(source), ["s()"]);
 }
 
+/// Fact M1 (#246 shapes 1 and 3): a read after an `await` of a signal no write of which can
+/// change it is silent: the only writer is under a literal `<Show when={false}>` (D1), or after
+/// a call of a helper that always throws (D2), so the computation never sees a stale value.
+/// Each twin, one token apart, keeps the report. Shapes 4 (a memo never read) and 7 (`l() ?
+/// "x" : "x"`) are not M1's (the write runs and changes the signal) and stay reported.
+#[test]
+fn reads_after_await_of_signals_no_write_changes() {
+    let memo = "const m = createMemo(async () => { await null; return s(); });";
+    for (prefix, body, reported) in [
+        (
+            "",
+            "return <p>{m()}<Show when={false}>WRITER</Show></p>;",
+            false,
+        ),
+        (
+            "",
+            "return <p>{m()}<Show when={true}>WRITER</Show></p>;",
+            true,
+        ),
+        (
+            "function boom() { throw new Error(); }",
+            "boom();\n  return <p>{m()}WRITER</p>;",
+            false,
+        ),
+        (
+            "function boom() { throw new Error(); }",
+            "boom;\n  return <p>{m()}WRITER</p>;",
+            true,
+        ),
+        // Shape 7: the write changes the signal; what the memo computes of it does not.
+        (
+            "",
+            "const n = createMemo(async () => { await null; return s() ? 'x' : 'x'; });\n  return <p>{n()}{m()}WRITER</p>;",
+            true,
+        ),
+    ] {
+        let body = body.replace("WRITER", WRITER);
+        let source = format!(
+            "{AWAIT_PRELUDE}import {{ Show }} from 'solid-js';\n{prefix}\nexport function Data(props) {{\n  {LOCAL}\n  {memo}\n  {body}\n}}\nexport const App = () => <Data />;"
+        );
+        assert_eq!(!after_await(&source).is_empty(), reported, "{source}");
+    }
+}
+
 /// A computation the module can run again by hand is silent (sol round 2): Solid's `refresh`
 /// under another name, a namespace of a Solid module, a boundary's reset passed down as a prop;
 /// the same module without them is reported.

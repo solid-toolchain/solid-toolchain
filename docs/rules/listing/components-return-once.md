@@ -75,6 +75,10 @@
   or handed on, so a caller it does not see may pass a getter; rendered alone, the per-prop
   constancy decides and what it cannot prove constant is no grant). A signal's read there is
   not evidence: nothing local proves it changes after the component read it.
+  A test every leaf of which is invariant or a read of a plain signal no write of which can change it (fact M1, `CheckCx::unchanging`: every use of its setter may not run, is dead in both builds, `CheckCx::dead`, a branch the constants never take, after a certain throw, a literal `<Show when={false}>`'s children, a slot a local component never reads, an empty array's callback, or writes the value held, the initial literal, `set(s())`, `set((p) => p)`; a setter passed on, exported or aliased is a premise: whoever receives it may write another value) is no change,
+  as one only a setterless signal reads. A write before the read in the same run is no
+  exception (`if ((setS(1), s())) return …`, #240): Solid 2.0.4 stages it, the read returns the
+  committed value, and the flush then changes it.
   A derived accessor's call in an `if`'s test (`const on = () => open(); if (on()) return …`,
   fact C7's `Slots::derived`) is evidence only through fact F2 (`CheckCx::flips_choice`): the
   plain signal it reads is created by the exported component with a literal (a component

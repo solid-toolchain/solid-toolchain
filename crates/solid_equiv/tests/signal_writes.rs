@@ -29,8 +29,19 @@
 //!   memo `a() ? b() : 0`, conditions `a() || m()`, `(a() + zero()) || b()`, `a() || (hold() ||
 //!   b())`, snapshots `a() + m()`, `a() + (hold() ? 0 : b())`: the reviews of #166), and the
 //!   reads of a component declared after an early return.
-//! - **Reported, not stale** (a conservative report, as on `main`): a write only a branch the
-//!   constants never take holds, or one after a `return` (#173); a narrowed signal's read that
+//! - **Fact M1, effective change** (`m1-*`; `CheckCx::unchanging`: silent, no difference): a
+//!   lone read of a plain signal whose every setter use is dead in both builds (`CheckCx::dead`:
+//!   a branch the constants never take or one after a `return`, #173; a literal `<Show
+//!   when={false}>`'s children; a slot a local component never reads; an empty array's
+//!   callback; after a certain throw) or writes the value held (`set(s())`, `set((p) => p)`),
+//!   in an early return or a snapshot. Each twin, one token apart, is reported and stale. A
+//!   write before the read in the same run (`(setS(true), s())`, #240) is reported and stale:
+//!   Solid 2.0.4 stages it, the read returns the committed value, and the flush changes it.
+//!   A `NaN` seed (`m1-nan-*`): `setS(s())` notifies (`NaN !== NaN`) and every read is still
+//!   `NaN` (no difference), but `createSignal(NaN)` is not proven given a value (`NaN` is a
+//!   global the module reads), so it is no plain signal and stays reported (conservative).
+//!   Given `0 / 0` (a value), the same write is silent: the value stays `NaN`.
+//! - **Reported, not stale** (a conservative report, as on `main`): a narrowed signal's read that
 //!   is not alone (`a() ?? b()`, `a` holding `0`: `b` never runs), read through a `const`
 //!   (`const on = a(); if (on)`), or compared otherwise than strictly with a literal (`s() >
 //!   0`); a store's setter used only in a function nothing runs; a snapshot of a derived
@@ -184,6 +195,24 @@ const SHOW_KEYED: &str = "import { Show } from \"solid-js\";\nexport function Ap
 /// `Child` in a `<Show>` closed by a timer registered before the one that writes its prop.
 const DISPOSED_BEFORE_PROP: &str = "import { Show } from \"solid-js\";\nexport function App() {\n  const [n, setN] = createSignal(0);\n  const [show, setShow] = createSignal(true);\n  setTimeout(() => setShow(false));\n  setTimeout(() => setN(1));\n  return <div><Show when={show()}><Child n={n()} /></Show></div>;\n}\n";
 
+/// Fact M1 (effective change): `App`s rendering a writer of the module's `s` beside `Child`.
+const M1_SHOW_FALSE: &str = "import { Show } from \"solid-js\";\nexport function App() {\n  return <div><Show when={false}><i onClick={() => setS(true)}>w</i></Show><Child /></div>;\n}\n";
+const M1_SHOW_TRUE: &str = "import { Show } from \"solid-js\";\nexport function App() {\n  return <div><Show when={true}><i onClick={() => setS(true)}>w</i></Show><Child /></div>;\n}\n";
+const M1_KID_UNREAD: &str = "function Kid() {\n  return <p>k</p>;\n}\nexport function App() {\n  return <div><Kid onPick={() => setS(true)} /><Child /></div>;\n}\n";
+const M1_KID_READS: &str = "function Kid(props) {\n  return <p onClick={props.onPick}>k</p>;\n}\nexport function App() {\n  return <div><Kid onPick={() => setS(true)} /><Child /></div>;\n}\n";
+const M1_EMPTY_ARRAY: &str = "export function App() {\n  return <div><i onClick={() => [].forEach(() => setS(true))}>w</i><Child /></div>;\n}\n";
+const M1_ONE_ARRAY: &str = "export function App() {\n  return <div><i onClick={() => [0].forEach(() => setS(true))}>w</i><Child /></div>;\n}\n";
+const M1_THROWS_FIRST: &str = "export function App() {\n  return <div><i onClick={() => { (null as any).x; setS(true); }}>w</i><Child /></div>;\n}\n";
+const M1_OPTIONAL_FIRST: &str = "export function App() {\n  return <div><i onClick={() => { (null as any)?.x; setS(true); }}>w</i><Child /></div>;\n}\n";
+const M1_SAME_VALUE: &str = "export function App() {\n  return <div><i onClick={() => setS(s())}>w</i><Child /></div>;\n}\n";
+const M1_OTHER_VALUE: &str = "export function App() {\n  return <div><i onClick={() => setS(!s())}>w</i><Child /></div>;\n}\n";
+const M1_IDENTITY: &str = "export function App() {\n  return <div><i onClick={() => setS((p) => p)}>w</i><Child /></div>;\n}\n";
+const M1_NEGATION: &str = "export function App() {\n  return <div><i onClick={() => setS((p) => !p)}>w</i><Child /></div>;\n}\n";
+
+/// A store's write of `on` under a literal `<Show>` (fact M1: `Stores::find` drops a setter call
+/// dead in both builds), and its twin.
+const M1_STORE_SHOW_FALSE: &str = "import { Show } from \"solid-js\";\nexport function App() {\n  return <div><Show when={false}><i onClick={() => setSt((d) => { d.on = true; })}>w</i></Show><Child /></div>;\n}\n";
+const M1_STORE_SHOW_TRUE: &str = "import { Show } from \"solid-js\";\nexport function App() {\n  return <div><Show when={true}><i onClick={() => setSt((d) => { d.on = true; })}>w</i></Show><Child /></div>;\n}\n";
 const PROBES: &[Probe] = &[
     // Never changes.
     Probe {
@@ -226,7 +255,7 @@ if (DEBUG) setTimeout(() => setS(true));"#,
         local: "",
         shape: Shape::Return,
         rule: CRO,
-        reported: true,
+        reported: false,
         stale: false,
     },
     Probe {
@@ -238,7 +267,7 @@ setTimeout(() => { if (DEBUG) setS(true); });"#,
         local: "",
         shape: Shape::Return,
         rule: CRO,
-        reported: true,
+        reported: false,
         stale: false,
     },
     Probe {
@@ -252,7 +281,7 @@ if (DEBUG) both();"#,
         local: "",
         shape: Shape::Return,
         rule: CRO,
-        reported: true,
+        reported: false,
         stale: false,
     },
     Probe {
@@ -333,7 +362,7 @@ setTimeout(write);"#,
         local: "",
         shape: Shape::Return,
         rule: CRO,
-        reported: true,
+        reported: false,
         stale: false,
     },
     Probe {
@@ -2955,6 +2984,270 @@ const n = createMemo(() => b());"#,
         rule: REACTIVITY,
         reported: true,
         stale: true,
+    },
+    Probe {
+        name: "m1-dead-module-write",
+        declarations: r#"const DEBUG = false;
+const [s, setS] = createSignal(false);
+if (DEBUG) setS(true);"#,
+        local: r#""#,
+        condition: r#"s()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "m1-live-module-timer",
+        declarations: r#"const DEBUG = true;
+const [s, setS] = createSignal(false);
+if (DEBUG) setTimeout(() => setS(true));"#,
+        local: r#""#,
+        condition: r#"s()"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "m1-show-silent",
+        declarations: r#"const [s, setS] = createSignal(false);"#,
+        local: r#""#,
+        condition: r#"s()"#,
+        shape: Shape::ChildIn(M1_SHOW_FALSE, false),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "m1-show-twin",
+        declarations: r#"const [s, setS] = createSignal(false);"#,
+        local: r#""#,
+        condition: r#"s()"#,
+        shape: Shape::ChildIn(M1_SHOW_TRUE, false),
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "m1-kid-silent",
+        declarations: r#"const [s, setS] = createSignal(false);"#,
+        local: r#""#,
+        condition: r#"s()"#,
+        shape: Shape::ChildIn(M1_KID_UNREAD, false),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "m1-kid-twin",
+        declarations: r#"const [s, setS] = createSignal(false);"#,
+        local: r#""#,
+        condition: r#"s()"#,
+        shape: Shape::ChildIn(M1_KID_READS, false),
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "m1-array-silent",
+        declarations: r#"const [s, setS] = createSignal(false);"#,
+        local: r#""#,
+        condition: r#"s()"#,
+        shape: Shape::ChildIn(M1_EMPTY_ARRAY, false),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "m1-array-twin",
+        declarations: r#"const [s, setS] = createSignal(false);"#,
+        local: r#""#,
+        condition: r#"s()"#,
+        shape: Shape::ChildIn(M1_ONE_ARRAY, false),
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "m1-throw-silent",
+        declarations: r#"const [s, setS] = createSignal(false);"#,
+        local: r#""#,
+        condition: r#"s()"#,
+        shape: Shape::ChildIn(M1_THROWS_FIRST, false),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "m1-throw-twin",
+        declarations: r#"const [s, setS] = createSignal(false);"#,
+        local: r#""#,
+        condition: r#"s()"#,
+        shape: Shape::ChildIn(M1_OPTIONAL_FIRST, false),
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "m1-same-value-silent",
+        declarations: r#"const [s, setS] = createSignal(false);"#,
+        local: r#""#,
+        condition: r#"s()"#,
+        shape: Shape::ChildIn(M1_SAME_VALUE, false),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "m1-same-value-twin",
+        declarations: r#"const [s, setS] = createSignal(false);"#,
+        local: r#""#,
+        condition: r#"s()"#,
+        shape: Shape::ChildIn(M1_OTHER_VALUE, false),
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "m1-identity-silent",
+        declarations: r#"const [s, setS] = createSignal(false);"#,
+        local: r#""#,
+        condition: r#"s()"#,
+        shape: Shape::ChildIn(M1_IDENTITY, false),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "m1-identity-twin",
+        declarations: r#"const [s, setS] = createSignal(false);"#,
+        local: r#""#,
+        condition: r#"s()"#,
+        shape: Shape::ChildIn(M1_NEGATION, false),
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "m1-write-before-read",
+        declarations: r#""#,
+        local: r#"const [s, setS] = createSignal(false);"#,
+        condition: r#"(setS(true), s())"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "m1-write-before-read-module",
+        declarations: r#"const [s, setS] = createSignal(false);"#,
+        local: r#""#,
+        condition: r#"(setS(true), s())"#,
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "m1-show-snapshot",
+        declarations: r#"const [s, setS] = createSignal(false);"#,
+        local: r#""#,
+        condition: r#"s() ? "y" : "n""#,
+        shape: Shape::ChildSnapshotIn(M1_SHOW_FALSE, false),
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "m1-show-snapshot-twin",
+        declarations: r#"const [s, setS] = createSignal(false);"#,
+        local: r#""#,
+        condition: r#"s() ? "y" : "n""#,
+        shape: Shape::ChildSnapshotIn(M1_SHOW_TRUE, false),
+        rule: REACTIVITY,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "m1-same-value-snapshot",
+        declarations: r#"const [s, setS] = createSignal(false);"#,
+        local: r#""#,
+        condition: r#"s() ? "y" : "n""#,
+        shape: Shape::ChildSnapshotIn(M1_SAME_VALUE, false),
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "m1-same-value-snapshot-twin",
+        declarations: r#"const [s, setS] = createSignal(false);"#,
+        local: r#""#,
+        condition: r#"s() ? "y" : "n""#,
+        shape: Shape::ChildSnapshotIn(M1_OTHER_VALUE, false),
+        rule: REACTIVITY,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "m1-store-show-snapshot",
+        declarations: r#"const [st, setSt] = createStore({ on: false });"#,
+        local: r#""#,
+        condition: r#"st.on ? "y" : "n""#,
+        shape: Shape::ChildSnapshotIn(M1_STORE_SHOW_FALSE, false),
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "m1-store-show-snapshot-twin",
+        declarations: r#"const [st, setSt] = createStore({ on: false });"#,
+        local: r#""#,
+        condition: r#"st.on ? "y" : "n""#,
+        shape: Shape::ChildSnapshotIn(M1_STORE_SHOW_TRUE, false),
+        rule: REACTIVITY,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "m1-nan-same-value-return",
+        declarations: r#"const [s, setS] = createSignal(NaN);"#,
+        local: r#""#,
+        condition: r#"s()"#,
+        shape: Shape::ChildIn(M1_SAME_VALUE, false),
+        rule: CRO,
+        reported: true,
+        stale: false,
+    },
+    Probe {
+        name: "m1-nan-same-value-snapshot",
+        declarations: r#"const [s, setS] = createSignal(NaN);"#,
+        local: r#""#,
+        condition: r#"s()"#,
+        shape: Shape::ChildSnapshotIn(M1_SAME_VALUE, false),
+        rule: REACTIVITY,
+        reported: true,
+        stale: false,
+    },
+    Probe {
+        name: "m1-nan-computed-return",
+        declarations: r#"const [s, setS] = createSignal(0 / 0);"#,
+        local: r#""#,
+        condition: r#"s()"#,
+        shape: Shape::ChildIn(M1_SAME_VALUE, false),
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "m1-nan-computed-snapshot",
+        declarations: r#"const [s, setS] = createSignal(0 / 0);"#,
+        local: r#""#,
+        condition: r#"s()"#,
+        shape: Shape::ChildSnapshotIn(M1_SAME_VALUE, false),
+        rule: REACTIVITY,
+        reported: false,
+        stale: false,
     },
 ];
 

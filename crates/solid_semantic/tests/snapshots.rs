@@ -102,7 +102,7 @@ fn facts_with(source: &str, premises: Premises) -> Facts {
     let values = Values::find(&module.program, &scoping, &imports, None, false);
     let origins = Origins::find(&module.program, &scoping, &imports);
     let opaque = may_be_opaque(&module.program, &scoping);
-    let stores = Stores::find(&module.program, &scoping, &calls);
+    let stores = Stores::find(&module.program, &scoping, &calls, &|_, _| false);
     let eager = Eager {
         scoping,
         imports,

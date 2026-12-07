@@ -1171,9 +1171,9 @@ fn sources_no_write_can_change_not_reported() {
         "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false, { equals: false });\nsetTimeout(() => setS(true));",
         "import { createOptimistic } from 'solid-js';\nconst [s, setS] = createOptimistic(false);\nsetTimeout(() => setS(false));",
         "import { createOptimistic } from 'solid-js';\nconst [s, setS] = createOptimistic(false);\nfunction never() { setS(true); }",
-        // Only in a branch the constants never take: not ruled out (#173; a conservative
-        // report, no difference at runtime).
-        "import { createSignal } from 'solid-js';\nconst DEBUG = false;\nconst [s, setS] = createSignal(false);\nif (DEBUG) setS(true);",
+        // Only in a branch the constants never take, but the constant a `let` (fact M1 rules
+        // out the `const`'s, #173: `a_write_that_never_changes_the_signal_is_no_change`).
+        "import { createSignal } from 'solid-js';\nlet DEBUG = false;\nconst [s, setS] = createSignal(false);\nif (DEBUG) setS(true);",
         // A use the facts do not follow: passed on, exported, aliased, `new`, a tagged template.
         "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nregister(setS);",
         "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nexport { setS };",
@@ -2718,4 +2718,85 @@ fn the_and_show_fix_only_where_falsy_renders_nothing() {
             "{source}: {messages:?}"
         );
     }
+}
+
+/// Fact M1 (effective change, `CheckCx::unchanging`): an early return on a lone read of a
+/// signal no write of which can change it is silent; each twin, one token apart, is reported.
+/// The writes: one in a branch the constants never take (#173), under a literal `<Show
+/// when={false}>`, in a slot a local component never reads, in an empty array's callback,
+/// after a certain throw, of the value read, by an identity updater. A write before the read
+/// in the same run (#240) is reported: Solid 2.0.4 stages it, the read returns the committed
+/// value, and the flush then changes it (`solid_equiv`'s `signal_writes`, `m1-*`).
+#[test]
+fn a_write_that_never_changes_the_signal_is_no_change() {
+    let page = |module: &str, writer: &str| {
+        format!(
+            "import {{ createSignal, Show }} from \"solid-js\";\n{module}\nconst [s, setS] = createSignal(false);\nexport function Page() {{\n  if (s()) return <i>yes</i>;\n  return <b>no</b>;\n}}\nexport function App() {{\n  return <div>{writer}<Page /></div>;\n}}\n"
+        )
+    };
+    let kid = "function Kid() { return <p />; }";
+    let reads = "function Kid(props) { return <p onClick={props.onPick} />; }";
+    for (module, writer, reported) in [
+        ("const DEBUG = false;\nif (DEBUG) setS(true);", "", false),
+        ("let DEBUG = false;\nif (DEBUG) setS(true);", "", true),
+        (
+            "",
+            "<Show when={false}><i onClick={() => setS(true)} /></Show>",
+            false,
+        ),
+        (
+            "",
+            "<Show when={s}><i onClick={() => setS(true)} /></Show>",
+            true,
+        ),
+        (kid, "<Kid onPick={() => setS(true)} />", false),
+        (reads, "<Kid onPick={() => setS(true)} />", true),
+        (
+            "",
+            "<i onClick={() => [].forEach(() => setS(true))} />",
+            false,
+        ),
+        (
+            "",
+            "<i onClick={() => [0].forEach(() => setS(true))} />",
+            true,
+        ),
+        ("", "<i onClick={() => { null.x; setS(true); }} />", false),
+        ("", "<i onClick={() => { null?.x; setS(true); }} />", true),
+        ("", "<i onClick={() => setS(s())} />", false),
+        ("", "<i onClick={() => setS(!s())} />", true),
+        ("", "<i onClick={() => setS((p) => p)} />", false),
+        ("", "<i onClick={() => setS((p) => !p)} />", true),
+        // Passed on: whoever receives it may write another value (the premise).
+        ("", "<i onClick={setS} />", true),
+    ] {
+        let source = page(module, writer);
+        assert_eq!(!check(RULE, &source).is_empty(), reported, "{source}");
+    }
+    // A `NaN` seed: `setS(s())` notifies (`NaN !== NaN`) and every read is `NaN`, but
+    // `createSignal(NaN)` is not proven given a value (`NaN` is a global the module reads):
+    // no plain signal, so fact M1 does not narrow it; a conservative report, as on `main`
+    // (`solid_equiv`'s `m1-nan-*`: no difference at run time). Given `0 / 0`, a value: the
+    // write leaves `NaN`, silent (N1); its twin writes another value.
+    for (seed, write, reported) in [
+        ("NaN", "setS(s())", true),
+        ("NaN", "setS(1)", true),
+        ("0 / 0", "setS(s())", false),
+        ("0 / 0", "setS(1)", true),
+    ] {
+        let source = format!(
+            "import {{ createSignal }} from \"solid-js\";\nconst [s, setS] = createSignal({seed});\nexport function Page() {{\n  if (s()) return <i>yes</i>;\n  return <b>no</b>;\n}}\nexport const W = () => <i onClick={{() => {write}}} />;\n"
+        );
+        assert_eq!(!check(RULE, &source).is_empty(), reported, "{source}");
+    }
+    // #240: written before the read, in the same run.
+    for test in ["(setS(1), s())", "(s(), setS(1), s())"] {
+        let source = format!(
+            "import {{ createSignal }} from \"solid-js\";\nexport function Page() {{\n  const [s, setS] = createSignal(false);\n  if ({test}) return <i>yes</i>;\n  return <b>no</b>;\n}}\n"
+        );
+        assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    }
+    // Such a signal beside a changing one keeps the changing read's evidence (#166).
+    let source = "import { createSignal } from \"solid-js\";\nconst DEBUG = false;\nconst [a, setA] = createSignal(false);\nif (DEBUG) setA(true);\nconst [b, setB] = createSignal(0);\nexport const W = () => <i onClick={() => setB(1)} />;\nexport function Page() {\n  if (a() || b()) return <i>yes</i>;\n  return <b>no</b>;\n}\n";
+    assert_eq!(check(RULE, source).len(), 1, "{source}");
 }

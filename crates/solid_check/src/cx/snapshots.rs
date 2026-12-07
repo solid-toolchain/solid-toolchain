@@ -193,10 +193,14 @@ impl CheckCx<'_, '_> {
     /// the depth gate (the call graph is opaque there).
     pub fn stores(&self) -> &Stores {
         self.reads_identity();
-        self.shared
-            .snapshots
-            .stores
-            .get_or_init(|| Stores::find(&self.module.program, &self.facts.scoping, self.calls()))
+        self.shared.snapshots.stores.get_or_init(|| {
+            Stores::find(
+                &self.module.program,
+                &self.facts.scoping,
+                self.calls(),
+                &|store, span| self.dead_write(store, span),
+            )
+        })
     }
 
     /// The module's premise-free re-runs and tracked positions

@@ -46,6 +46,7 @@ use oxc_ast::AstKind;
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
+use oxc_span::Span;
 use oxc_syntax::symbol::SymbolId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -118,8 +119,15 @@ fn joined(path: &[impl AsRef<str>]) -> String {
 }
 
 impl Stores {
-    /// The store write paths of `program`.
-    pub fn find(program: &Program<'_>, scoping: &Scoping, calls: &Calls) -> Stores {
+    /// The store write paths of `program`. A call of a setter whose callee `ineffective` rules
+    /// out, given the store (the host's: fact M1, code proven dead in every build where the
+    /// store's creation is not) writes nothing.
+    pub fn find(
+        program: &Program<'_>,
+        scoping: &Scoping,
+        calls: &Calls,
+        ineffective: &dyn Fn(SymbolId, Span) -> bool,
+    ) -> Stores {
         let mut found = Stores::default();
         if calls.opaque() {
             return found;
@@ -152,6 +160,7 @@ impl Stores {
         }
         let mut walk = Walk {
             scoping,
+            ineffective,
             setters,
             drafts: FxHashMap::default(),
             called: FxHashMap::default(),
@@ -228,6 +237,8 @@ enum Usage {
 
 struct Walk<'s> {
     scoping: &'s Scoping,
+    /// A setter's call that writes nothing (see [`Stores::find`]).
+    ineffective: &'s dyn Fn(SymbolId, Span) -> bool,
     /// Each decided store's setter, and the store.
     setters: FxHashMap<SymbolId, SymbolId>,
     /// Each draft parameter of a setter's function literal, and the store.
@@ -406,6 +417,13 @@ impl<'a> Visit<'a> for Walk<'_> {
                     && let Some(&store) = self.setters.get(&setter)
                 {
                     *self.called.entry(setter).or_insert(0) += 1;
+                    if (self.ineffective)(store, callee.span) {
+                        // Its arguments are read as any code, no draft among them.
+                        for argument in &call.arguments {
+                            self.visit_argument(argument);
+                        }
+                        return;
+                    }
                     let draft = match call.arguments.as_slice() {
                         [argument] if !call.optional => {
                             argument.as_expression().and_then(|it| self.draft(it))
