@@ -31,14 +31,14 @@ use std::cell::{OnceCell, RefCell};
 
 use rustc_hash::FxHashMap;
 
-use oxc_syntax::symbol::SymbolId;
+use oxc_syntax::{node::NodeId, symbol::SymbolId};
 use solid_kernel::Span;
 use solid_semantic::called::Called;
 use solid_semantic::calls::{FnId, FunctionKind};
 use solid_semantic::components::ComponentShapes;
-use solid_semantic::effects::{Ask, Builds, Completion, Context, Oracle};
+use solid_semantic::effects::{Ask, Builds, Completion, Context, Kind, Oracle, Runs};
 use solid_semantic::executes::{Entries, Exec, Executes, Why};
-use solid_semantic::host::{Build, Known};
+use solid_semantic::host::{Build, Known, OutputMode};
 use solid_semantic::modes::{MetaEnv, Modes, Reach, ServerDom};
 use solid_semantic::values::Exported;
 use solid_semantic::writes::{Choice, Flip, Module, Writes};
@@ -342,6 +342,36 @@ impl CheckCx<'_, '_> {
                 self.find_executes(completion, oracle, ask, Entries::default(), &[])
             });
             executes.created(calls, completion, oracle, id)
+        })
+    }
+
+    /// Fact M6's piece P1 in the client build (`solid_semantic::executes::Executes::template`,
+    /// `Oracle::template`): `None` when every part of the template holding the native element
+    /// `element` (its `JSXElement`'s node), but the one whose value is at `except`, is proven
+    /// to complete, so that, the element created ([`CheckCx::executes`] at its tag), every
+    /// compute of the template runs at creation. Only where the host attests the DOM output
+    /// (`generate` the DOM's, or the web's: each build compiles for itself), never a universal
+    /// or dynamic renderer's: the first part not proven, or an empty span, otherwise.
+    pub fn template(&self, element: NodeId, except: Option<Span>) -> Option<Runs> {
+        let unknown = Some(Runs {
+            span: Span::empty(0),
+            kind: Kind::Unlisted,
+        });
+        let Some(completion) = self.completion() else {
+            return unknown;
+        };
+        if !matches!(
+            self.render_config().generate.known(),
+            Some(OutputMode::Dom | OutputMode::Web)
+        ) {
+            return unknown;
+        }
+        let cell = &self.shared.modes.executes[0];
+        self.completes_oracle(Build::Client, |oracle, ask| {
+            let executes = cell.get_or_init(|| {
+                self.find_executes(completion, oracle, ask, Entries::default(), &[])
+            });
+            executes.template(completion, oracle, ask, element, except)
         })
     }
 

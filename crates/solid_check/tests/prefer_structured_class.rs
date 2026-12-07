@@ -297,12 +297,23 @@ fn the_write_is_bound_in_an_effect() {
         ..host(Some(false), Some(true))
     };
     assert!(!reported_under(body, &server));
-    // An unknown output mode is the DOM's until the host says otherwise.
+    // An unknown output mode may be a universal renderer's: fact M6 (the template's parts, #277)
+    // holds of the DOM's output only, which the host attests.
     let unknown_mode = RenderConfig {
         generate: Known::Unknown,
         ..host(None, Some(true))
     };
-    assert!(reported_under(body, &unknown_mode));
+    assert!(!reported_under(body, &unknown_mode));
+    for generate in [
+        OutputMode::Universal,
+        OutputMode::Dynamic(vec!["div".into()]),
+    ] {
+        let other = RenderConfig {
+            generate: Known::Known(generate),
+            ..host(None, Some(true))
+        };
+        assert!(!reported_under(body, &other));
+    }
 }
 
 #[test]
@@ -1394,4 +1405,199 @@ fn a_signal_no_write_changes_is_no_rerun() {
         let body = format!("const [on, setOn] = createSignal(false);\n{writer}\n{class}");
         assert_eq!(reported(&body), expected, "{body}");
     }
+}
+
+/// Issue #277, fact M6 (P1: `Oracle::template`): Solid 2.0.4's client compiler binds a
+/// template's eager parts and runs its inserts, then creates one effect computing every
+/// attribute of every element of the template. A throw in any of them stops the class effect
+/// (computed never, or once and never again). The rule reports only where every other part of
+/// the element's template is proven to complete, with a value the renderer takes without
+/// running code. Each row silent, beside a live twin that still reports. The runtime's class
+/// computations: `solid_equiv`'s `structured_class`
+/// (`a_throw_elsewhere_in_the_template_stops_the_class_effect`), the same rows.
+#[test]
+fn a_throw_elsewhere_in_the_template_is_silent() {
+    const CLASS: &str = r#"class={`btn ${active() ? "on" : ""}`}"#;
+    let head = "function fail() { throw new Error(\"x\"); }\nfunction boom() { throw new Error(\"boom\"); }\nfunction Boom() { throw new Error(\"boom\"); }\nfunction Pass() { return <i />; }\nconst fnVar = () => null.x;\nconst odd = { get nodeType() { throw new Error(\"n\"); } };\nconst sp = {};\n";
+    let component = |jsx: &str| {
+        module(&format!(
+            "{head}export const El = (props) => {};",
+            jsx.replace("@C@", CLASS)
+        ))
+    };
+    for (row, silent, live) in [
+        // The issue's rows: each throws at runtime.
+        (
+            "an attribute before class throws",
+            "<div title={null.x} @C@ />",
+            "<div title={kind()} @C@ />",
+        ),
+        (
+            "an attribute before class calls a throwing helper",
+            "<div title={fail()} @C@ />",
+            r#"<div title={kind() ? "a" : "b"} @C@ />"#,
+        ),
+        (
+            "a child insert throws",
+            "<div @C@>{null.x}</div>",
+            "<div @C@>{kind()}</div>",
+        ),
+        (
+            "a child function throws when the insert calls it",
+            "<div @C@>{() => null.x}</div>",
+            r#"<div @C@>{active() ? "y" : "n"}</div>"#,
+        ),
+        (
+            "a child binding holding a function",
+            "<div @C@>{fnVar}</div>",
+            "<div @C@>{undefined}</div>",
+        ),
+        (
+            "a child array of a function",
+            "<div @C@>{[() => null.x]}</div>",
+            "<div @C@>{<b />}</div>",
+        ),
+        (
+            "a child object whose nodeType throws",
+            "<div @C@>{odd}</div>",
+            "<div @C@>{null}</div>",
+        ),
+        (
+            "a sibling insert after the element throws",
+            "<section><div @C@ />{null.x}</section>",
+            "<section><div @C@ />{kind()}</section>",
+        ),
+        (
+            "a sibling component after the element throws",
+            "<section><div @C@ /><Boom /></section>",
+            "<section><div @C@ /><b /></section>",
+        ),
+        (
+            "an attribute after class throws",
+            "<div @C@ id={null.x} />",
+            "<div @C@ id={kind()} />",
+        ),
+        (
+            "an attribute after class converts an object whose toString throws",
+            "<div @C@ title={{ toString() { throw 0; } }} />",
+            r#"<div @C@ title={"a" + (active() ? "x" : "y")} />"#,
+        ),
+        (
+            "a nested element's attribute throws",
+            "<div @C@><span title={null.x} /></div>",
+            "<div @C@><span title={kind()} /></div>",
+        ),
+        (
+            "a later element's class throws",
+            r#"<section><div @C@ /><p class={null.x ? "on" : ""} /></section>"#,
+            r#"<section><div @C@ /><p class={active() ? "on" : ""} /></section>"#,
+        ),
+        (
+            "an event handler evaluated at creation throws",
+            "<div @C@ onClick={boom()} />",
+            "<div @C@ onClick={() => boom()} />",
+        ),
+        (
+            "a static-marked attribute throws",
+            "<div @C@ data-x={/*@static*/ boom()} />",
+            "<div @C@ data-x={/*@static*/ 1} />",
+        ),
+        (
+            "a primitive value whose steps throw",
+            "<div title={!fail()} @C@ />",
+            "<div title={!kind()} @C@ />",
+        ),
+        (
+            "a nested attribute whose steps throw",
+            "<div @C@><b title={typeof null.x} /></div>",
+            "<div @C@><b title={typeof kind()} /></div>",
+        ),
+        // Not proven, whether or not they throw (recall losses where they do not).
+        (
+            "a ref",
+            "<div @C@ ref={(el) => null.x} />",
+            "<div @C@ onClick={() => flip()} />",
+        ),
+        ("a spread on the root", "<div @C@ {...sp} />", "<div @C@ />"),
+        (
+            "a spread on a nested element",
+            "<div @C@><span {...sp} /></div>",
+            "<div @C@><span /></div>",
+        ),
+        (
+            "under <template>",
+            "<template><div @C@ /></template>",
+            "<section><div @C@ /></section>",
+        ),
+        (
+            "under <noscript>",
+            "<noscript><div @C@ /></noscript>",
+            "<section><div @C@ /></section>",
+        ),
+        // (An element in an insert is never proven created: `executes` at its tag.)
+        (
+            "a template under <textarea>",
+            "<textarea>{<div @C@ />}</textarea>",
+            "<div @C@ />",
+        ),
+        (
+            "markup the parser restructures",
+            "<p><div @C@ /></p>",
+            "<p><span @C@ /></p>",
+        ),
+        (
+            "a custom element ancestor",
+            "<my-el><div @C@ /></my-el>",
+            "<section><div @C@ /></section>",
+        ),
+        (
+            "a template literal of a string signal",
+            "<div @C@>{`n ${props.t}`}</div>",
+            "<div @C@>{`n ${kind()}`}</div>",
+        ),
+        (
+            "a concatenation of an object",
+            r#"<div @C@ title={"a" + props.t} />"#,
+            r#"<div @C@ title={"a" + kind()} />"#,
+        ),
+        (
+            "a component given a throwing prop",
+            "<section><div @C@ /><Pass a={null.x} /></section>",
+            "<section><div @C@ /><i a={kind()} /></section>",
+        ),
+        (
+            "a props member",
+            "<div title={props.t} @C@ />",
+            "<div title={kind()} @C@ />",
+        ),
+        (
+            "an insert of the children",
+            "<div @C@>{props.children}</div>",
+            "<div @C@>{kind()}</div>",
+        ),
+        (
+            "a signal whose values may be objects",
+            "<div title={obj()} @C@ />",
+            "<div title={kind()} @C@ />",
+        ),
+    ] {
+        let silent = component(silent).replace(
+            "const sp = {};",
+            "const sp = {};\nconst [obj, setObj] = createSignal(\"a\");\nexport const put = () => setObj({});",
+        );
+        let live = component(live);
+        assert!(check(RULE, &silent).is_empty(), "{row}\n{silent}");
+        assert_eq!(check(RULE, &live).len(), 1, "{row}: twin\n{live}");
+    }
+    // A module that may install Solid's read hook vouches for no signal read.
+    let hooked = module(&format!(
+        "import {{ setReadWatch }} from \"solid-js\";\nexport const install = () => setReadWatch(() => {{ throw 0; }});\nexport const El = () => <div title={{kind()}} {CLASS} />;"
+    ));
+    assert!(check(RULE, &hooked).is_empty());
+    // A universal renderer's elements, or an output the host does not attest: not proven.
+    let universal = module(&format!(
+        "export const El = () => <div title={{kind()}} {CLASS} />;"
+    ));
+    assert!(check_with(RULE, &universal, true).is_empty());
+    assert_eq!(check(RULE, &universal).len(), 1);
 }

@@ -103,6 +103,11 @@
 //! import the oracle calls foreign ([`Oracle::foreign`]); every other question judges them as
 //! the list does.
 //!
+//! **Templates** (fact M6, piece P1: `Oracle::template`, in `template.rs`): the walk also
+//! records each native template of the client build, its parts and what their values may be;
+//! a question about one judges its parts' own steps by this list, vouching besides for a plain
+//! signal's read and a conversion of primitives. No other question reads them.
+//!
 //! A destructuring pattern's own step (the properties it reads, the iterator it takes) ends
 //! with the declarator or parameter binding it ([`Completion::anchor`]): after its initializer
 //! or default, written after it. A nested pattern's step, a default's and a computed key's
@@ -149,6 +154,9 @@ use crate::imports::Imports;
 use crate::intrinsics::Builtin;
 use crate::jsx::{JsxFacts, component_child_kept};
 use crate::modes::Run;
+
+mod template;
+pub use template::Stops;
 
 /// The longest chain of calls of module functions below a function proven to return.
 pub const DEEPEST: u32 = 16;
@@ -402,6 +410,8 @@ pub struct Completion {
     /// F4 vouches for what `createComponent` relies on ([`RENDERS`]): set by the caller that
     /// asks `executes` ([`Completion::vouch_renders`]), unset (not vouched) otherwise.
     renders: std::cell::OnceCell<bool>,
+    /// The client build's templates (fact M6, [`Oracle::template`]).
+    templates: template::Templates,
 }
 
 impl Completion {
@@ -452,6 +462,7 @@ impl Completion {
                 returns: RefCell::default(),
                 unpremised: FxHashSet::default(),
                 renders: std::cell::OnceCell::new(),
+                templates: template::Templates::default(),
             },
             params: FxHashSet::default(),
             stack: vec![Some(FnId::MODULE)],
@@ -466,10 +477,14 @@ impl Completion {
             roots: FxHashMap::default(),
             holders: FxHashMap::default(),
             destructures: None,
+            walk: template::Walk::default(),
         };
         items.record.walked[FnId::MODULE.index()] = true;
         items.visit_program(program);
+        items.signals();
+        let dynamic = items.walk.imports;
         let mut record = items.record;
+        record.templates.hook(program, scoping, dynamic);
         record.deferred = outermost(std::mem::take(&mut record.deferred));
         record.reordered = outermost(std::mem::take(&mut record.reordered));
         record.getters = outermost(std::mem::take(&mut record.getters));
@@ -1106,6 +1121,8 @@ struct Items<'w> {
     /// The pattern about to be walked that a module-level declarator binds whose initializer's
     /// value is an import's ([`Items::root`]), and that import.
     destructures: Option<(NodeId, SymbolId)>,
+    /// What recording the templates keeps ([`Oracle::template`]).
+    walk: template::Walk,
 }
 
 /// The globals a read of cannot throw in the browser: not `window` or `document`, which a Web
@@ -1556,6 +1573,7 @@ impl Items<'_> {
     }
 
     fn element(&mut self, element: &JSXElement<'_>) {
+        self.template(element);
         let opening = &element.opening_element;
         let native = matches!(&opening.name, JSXElementName::Identifier(name)
             if !name.name.contains('-'));
@@ -1990,6 +2008,7 @@ impl Items<'_> {
                             | Expression::NullLiteral(_)
                             | Expression::BigIntLiteral(_)
                     ) {
+                        self.discharge(None, substitution);
                         let root = self.root(substitution);
                         self.push_rooted(
                             substitution.span(),
@@ -2006,6 +2025,7 @@ impl Items<'_> {
                     binary.operator,
                     BinaryOperator::StrictEquality | BinaryOperator::StrictInequality
                 ) {
+                    self.discharge(Some(binary), expression);
                     self.always(binary.span, Kind::Conversion);
                 }
             }
@@ -2040,7 +2060,10 @@ impl Items<'_> {
             }
             Expression::AwaitExpression(expression) => self.always(expression.span, Kind::Thenable),
             Expression::YieldExpression(expression) => self.always(expression.span, Kind::Suspends),
-            Expression::ImportExpression(expression) => self.always(expression.span, Kind::Import),
+            Expression::ImportExpression(expression) => {
+                self.walk.imports = true;
+                self.always(expression.span, Kind::Import);
+            }
             Expression::ClassExpression(class) => self.always(class.span, Kind::Class),
             Expression::UpdateExpression(update) => self.always(update.span, Kind::Write),
             Expression::ComputedMemberExpression(member) => self.computed(member.span, expression),
@@ -2061,7 +2084,9 @@ impl<'a> Visit<'a> for Items<'_> {
 
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
         self.element(element);
+        let raw = self.entered(element);
         walk::walk_jsx_element(self, element);
+        self.left(raw);
     }
 
     fn visit_jsx_fragment(&mut self, fragment: &JSXFragment<'a>) {
