@@ -54,9 +54,9 @@
 //!    destructuring key `prototype` or `__proto__`; `getPrototypeOf`, `__lookupGetter__` or
 //!    `__lookupSetter__` held other than as a direct callee (`Object.getPrototypeOf.call(…)`,
 //!    an alias, a destructuring key). A prototype is followed through an optional chain too
-//!    (`Array?.prototype`, `Object.getPrototypeOf?.(x)`). Left to the premise, as a computed read
-//!    is: a key built at runtime from no string the module spells (`["proto", "type"].join("")`,
-//!    `/prototype/.source`, `Object.values(Object.getOwnPropertyDescriptors(Array))`).
+//!    (`Array?.prototype`, `Object.getPrototypeOf?.(x)`). A key built at runtime from no string
+//!    the module spells (`["proto", "type"].join("")`) is a key the module cannot tell: opaque
+//!    (#328, below).
 //! 6. **Timers only**: a canceller named anywhere (`clearTimeout`, as a global, a member, a key
 //!    or in a string): its handle is guessable (`for (let i = 0; i < 99; i++) clearTimeout(i)`);
 //!    a timer's name in a string; `Promise` written or shadowed, a member of it written
@@ -68,6 +68,9 @@
 //!    `<slot>` or `slot`, `customElements`, `createElement` of a name with `-` or with options,
 //!    `component="x-foo"`, `component={"x-foo"}` or a template with no substitution, a class
 //!    extending a DOM global).
+//! 8. **`Symbol` only**: a member of the global `Symbol` written (`Symbol.for = …`; the
+//!    well-known symbols are not writable), or `Symbol` held other than called or read through
+//!    `.name` (`const S = Symbol`).
 //!
 //! [`Intrinsics::opaque`] (nothing is intact) holds when the module reaches the global object
 //! or code built from a string at all:
@@ -78,6 +81,26 @@
 //! `({ defaultView: { eval: e } } = document)`). A computed key spells its name, read or
 //! written, when it is a `const` initialized with a string (`const k = "count"; s[k] = 1`).
 //!
+//! - **A key the module cannot tell** (#328): it may be `constructor` (the `Function`
+//!   constructor), `defaultView` (the global object), a canceller, on any receiver (every value
+//!   reaches a constructor): a computed member read (`f[k]`, `document[k][j]`, `x?.[k]`; a
+//!   written member is route 5's, but a logical assignment's, whose value is the member read
+//!   when it short-circuits: `(document[k] ||= 0)`) or a computed key of a destructuring
+//!   pattern (`const { [k]: w } = document`), whose key is neither a string the module spells
+//!   or folds to (then it is that name, read: `x["constr" + "uctor"]`) nor a value that names
+//!   nothing: a number, a bigint, a boolean, `null`, `undefined`, a `typeof`'s string, an
+//!   arithmetic, bitwise, comparison or unary result, a concatenation of those, a symbol of
+//!   the built-in `Symbol` (`x[Symbol.iterator]`, `Symbol("…")`, `Symbol.for(…)`, where
+//!   [`Builtin::Symbol`] is intact), or a binding only ever holding one (declared alone with an
+//!   initializer, never redeclared, every write `=`, `op=` or `++` given one: a loop's counter,
+//!   `for (let i = 0; i < n; i++) x[i]`). Not told: a parameter (`(k) => o[k]`), a call's
+//!   result, a `for … in` key, an import, a TypeScript assertion (`k as "a" | "b"`). The same
+//!   key given `Reflect.get` or `Object.getOwnPropertyDescriptor` (`Reflect.get(document,
+//!   "default" + "View")`; a told one reads its name on the receiver); `Reflect`'s `get`,
+//!   `getOwnPropertyDescriptor`, `apply` or `construct`, or `Object`'s `values`, `entries` or
+//!   `getOwnPropertyDescriptor(s)`, held other than as a direct callee; `Object.values`,
+//!   `entries` or `getOwnPropertyDescriptors` of anything but an object or array literal with
+//!   no spread written in place (`Object.values(document)[0]` is `location`).
 //! - **The global object**: an unresolved `globalThis`, `window`, `self`, `top`, `parent`,
 //!   `frames`, `opener`, `open`, `global`, `Function` or `eval`; the global object's own
 //!   `addEventListener`, `removeEventListener` or `dispatchEvent` read unqualified (its
@@ -88,12 +111,17 @@
 //!   is the global object: [`crate::script::is_script`]).
 //! - **Code from a string**: a member `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `srcdoc`,
 //!   `createContextualFragment`, `setHTMLUnsafe`, `parseHTMLUnsafe`, `parseFromString`,
-//!   `execCommand`, `write` or `writeln`, or `textContent`, `innerText` or `text` written (a
-//!   script element's text); the same names as JSX attributes; `setAttribute`,
-//!   `setAttributeNS`, `createAttribute(NS)` of a name the module does not spell, of an `on…`
-//!   name (any case) or `srcdoc`; `createElement(NS)` of a tag the module does not spell; one
-//!   of those six held other than as a direct callee (`el.setAttribute.call(…)`, an alias, a
-//!   destructuring key); a
+//!   `execCommand`, `write` or `writeln`, or `textContent`, `innerText`, `text` or `nodeValue`
+//!   written (a script element's text, an `Attr`'s); a member `attributes`,
+//!   `getAttributeNode(NS)`, `setAttributeNode(NS)` or `evaluate` (an XPath result): each
+//!   hands out an `Attr`, whose `value` written is the attribute's (#328:
+//!   `b.toggleAttribute("onclick"); b.getAttributeNode("onclick").value = s`); the same names
+//!   as JSX attributes; `setAttribute`, `setAttributeNS`, `createAttribute(NS)` or
+//!   `toggleAttribute` of a name the module does not spell, of an `on…` name (any case) or
+//!   `srcdoc`; `createElement(NS)` of a tag the module does not spell; one of those seven held
+//!   other than as a direct callee (`el.setAttribute.call(…)`, an alias, a destructuring key);
+//!   a member `open` called with a first argument that is not a URL the module tells (as a
+//!   navigation's, below: `document.open(url, "_self", "")` is `window.open`); a
 //!   `<script>` element; a JSX `on…` attribute (any case) given a string, or any `attr:on…`;
 //!   a JSX attribute's value the compiler folds into the markup (its static evaluation, taken
 //!   wide: a binding never written for its initializer, wherever it is read), under an `on…`
@@ -173,14 +201,13 @@
 //!
 //! Left to ruling U (unseen code installs nothing): a key built at runtime with no key the
 //! module spells (`Object.fromEntries`, `JSON.parse`, a fresh object written as `o[k] = …`)
-//! handed to an unseen copier, and a value read through a computed key the module does not
-//! spell (`globalThis[k]`, as unseen as an import's value).
+//! handed to an unseen copier. A value read through a key the module cannot tell
+//! (`globalThis[k]`) is opaque (#328): it may be the `Function` constructor.
 //!
 //! **Not a replacement**: calling or reading a built-in (`setTimeout(fn)`, `[1, 2].map(f)`,
 //! `el.addEventListener("click", f)`, `document.body`); an object's own method of an unrelated
-//! name; a computed member read (`w[k]`, or a computed destructuring key `const { [k]: v } = w`:
-//! what it yields is as unseen as an import's value);
-//! a `Proxy` or an instance's own type (the receiver's question, not the built-in's); `typeof`
+//! name; a computed member read whose key names nothing (`xs[i]`, `x[Symbol.iterator]`); a
+//! `Proxy` or an instance's own type (the receiver's question, not the built-in's); `typeof`
 //! of a global, through parentheses and TypeScript's wrappers (`typeof window !==
 //! "undefined"`, `typeof setTimeout`): a string naming its type, the value neither held nor
 //! called (the global object's getter for it is a built-in or the premise's; `window` reached
@@ -225,16 +252,20 @@ pub enum Builtin {
     /// The `Node`, `Element`, `CharacterData` and `HTMLElement` prototypes, `document`,
     /// `customElements`, the observers.
     Dom,
+    /// `Symbol`: called (`Symbol("")`, Solid's `createContext`), its statics (`Symbol.for`,
+    /// the well-known symbols, a computed key's: #328).
+    Symbol,
 }
 
 impl Builtin {
-    pub const ALL: [Builtin; 6] = [
+    pub const ALL: [Builtin; 7] = [
         Builtin::Timer,
         Builtin::Listener,
         Builtin::ArrayProto,
         Builtin::FunctionProto,
         Builtin::ObjectStatics,
         Builtin::Dom,
+        Builtin::Symbol,
     ];
 
     const fn bit(self) -> u8 {
@@ -258,6 +289,7 @@ impl Builtin {
                     || ((name.starts_with("HTML") || name.starts_with("SVG"))
                         && name.ends_with("Element"))
             }
+            Builtin::Symbol => name == "Symbol",
         }
     }
 
@@ -271,6 +303,9 @@ impl Builtin {
                 Builtin::FunctionProto => listed("apply bind call", name),
                 Builtin::ObjectStatics => listed(OBJECT_MEMBERS, name),
                 Builtin::Dom => listed(DOM_MEMBERS, name),
+                // A static written is a member of the global `Symbol` written (`Symbol.for =
+                // …`, [`Scan::write`]); the well-known symbols are not writable.
+                Builtin::Symbol => false,
             }
     }
 }
@@ -322,9 +357,10 @@ pub const INSTALLABLE: [&str; 9] = [
 ];
 /// Members that parse markup or run code from a string, however they are used.
 const CODE_MEMBERS: &str = "createContextualFragment execCommand innerHTML insertAdjacentHTML \
-    outerHTML parseFromString parseHTMLUnsafe setHTMLUnsafe srcdoc write writeln";
+    outerHTML parseFromString parseHTMLUnsafe setHTMLUnsafe srcdoc write writeln \
+    attributes evaluate getAttributeNode getAttributeNodeNS setAttributeNode setAttributeNodeNS";
 /// Members whose write sets a script element's text.
-const CODE_WRITES: &str = "innerText text textContent";
+const CODE_WRITES: &str = "innerText nodeValue text textContent";
 /// Members and globals whose write navigates (a `javascript:` URL runs code).
 const NAVIGATES: &str = "action formAction href location src";
 /// The key-writing statics of `Object` and `Reflect`: their first argument is written.
@@ -341,7 +377,7 @@ const REFLECTED: &str = "Object Reflect __proto__ prototype";
 const EVALUATORS: &str = "setInterval setTimeout";
 /// The calls whose spelled arguments say whether they make code: called only directly.
 const SPELLED_CALLS: &str = "createAttribute createAttributeNS createElement createElementNS \
-    setAttribute setAttributeNS";
+    setAttribute setAttributeNS toggleAttribute";
 
 fn listed(table: &str, name: &str) -> bool {
     table.split_ascii_whitespace().any(|word| word == name)
@@ -516,7 +552,11 @@ pub struct Intrinsics {
 impl Intrinsics {
     /// Two walks of `program` (its declarators, then the routes) and one pass over its symbols.
     pub fn find<'a>(program: &Program<'a>, scoping: &Scoping) -> Intrinsics {
-        let mut declarators = Declarators::default();
+        let mut declarators = Declarators {
+            scoping,
+            found: FxHashMap::default(),
+            plain: FxHashMap::default(),
+        };
         declarators.visit_program(program);
         let mut scan = Scan {
             scoping,
@@ -531,6 +571,10 @@ impl Intrinsics {
             code: Vec::new(),
             functions: FxHashSet::default(),
             declarators: declarators.found,
+            keyed: Vec::new(),
+            targets: FxHashSet::default(),
+            logical: FxHashSet::default(),
+            symbol_keyed: false,
             resolvers: FxHashSet::default(),
             promise_written: false,
             stringified: Vec::new(),
@@ -569,6 +613,14 @@ impl Intrinsics {
             }
         }
         scan.visit_program(program);
+        if !harmless_bindings(
+            std::mem::take(&mut scan.keyed),
+            scoping,
+            &scan.declarators,
+            &declarators.plain,
+        ) {
+            scan.opaque();
+        }
         for symbol in std::mem::take(&mut scan.receivers) {
             match scan.fresh.get(&symbol) {
                 Some(true) => scan.touch(Builtin::ArrayProto),
@@ -590,6 +642,9 @@ impl Intrinsics {
             || (!scan.stringified.is_empty()
                 && (scan.stringifier_written || !scan.stringified.iter().all(function)))
         {
+            scan.opaque();
+        }
+        if scan.symbol_keyed && scan.found.touched & Builtin::Symbol.bit() != 0 {
             scan.opaque();
         }
         scan.found.stringifier = scan.stringifier_written || scan.json_written;
@@ -638,29 +693,173 @@ impl Intrinsics {
 /// The first walk: each binding declared alone by a declarator with an initializer, its
 /// declaration's kind, and the initializer (`None` when several declarators initialize it: a
 /// `var`).
-#[derive(Default)]
-struct Declarators<'a> {
+struct Declarators<'s, 'a> {
+    scoping: &'s Scoping,
     found: FxHashMap<SymbolId, (VariableDeclarationKind, Option<&'a Expression<'a>>)>,
+    /// Each binding's plain writes ([`harmless_bindings`]): how many (`x = e`, `x op= e`,
+    /// `x++`), and the right sides whose value it may then hold (`=`, a logical assignment's,
+    /// `+=`'s; another arithmetic operator's result is a number whatever its operands).
+    plain: FxHashMap<SymbolId, (usize, Vec<&'a Expression<'a>>)>,
 }
 
-impl<'a> Visit<'a> for Declarators<'a> {
+impl<'a> Declarators<'_, 'a> {
+    fn plain_write(
+        &mut self,
+        identifier: &IdentifierReference<'a>,
+        value: Option<&'a Expression<'a>>,
+    ) {
+        let Some(symbol) = identifier
+            .reference_id
+            .get()
+            .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
+        else {
+            return;
+        };
+        let (count, values) = self.plain.entry(symbol).or_default();
+        *count += 1;
+        values.extend(value);
+    }
+}
+
+impl<'a> Visit<'a> for Declarators<'_, 'a> {
     fn enter_node(&mut self, kind: oxc_ast::AstKind<'a>) {
         solid_kernel::work::tick();
-        if let oxc_ast::AstKind::VariableDeclaration(declaration) = kind {
-            let kind = declaration.kind;
-            for declarator in &declaration.declarations {
-                if let BindingPattern::BindingIdentifier(binding) = &declarator.id
-                    && let Some(symbol) = binding.symbol_id.get()
-                    && let Some(init) = &declarator.init
-                {
-                    self.found
-                        .entry(symbol)
-                        .and_modify(|(_, init)| *init = None)
-                        .or_insert((kind, Some(init)));
+        match kind {
+            oxc_ast::AstKind::VariableDeclaration(declaration) => {
+                let kind = declaration.kind;
+                for declarator in &declaration.declarations {
+                    if let BindingPattern::BindingIdentifier(binding) = &declarator.id
+                        && let Some(symbol) = binding.symbol_id.get()
+                        && let Some(init) = &declarator.init
+                    {
+                        self.found
+                            .entry(symbol)
+                            .and_modify(|(_, init)| *init = None)
+                            .or_insert((kind, Some(init)));
+                    }
                 }
             }
+            oxc_ast::AstKind::AssignmentExpression(assignment) => {
+                if let AssignmentTarget::AssignmentTargetIdentifier(identifier) = &assignment.left {
+                    let kept = matches!(
+                        assignment.operator,
+                        AssignmentOperator::Assign
+                            | AssignmentOperator::Addition
+                            | AssignmentOperator::LogicalOr
+                            | AssignmentOperator::LogicalAnd
+                            | AssignmentOperator::LogicalNullish
+                    );
+                    self.plain_write(identifier, kept.then_some(&assignment.right));
+                }
+            }
+            oxc_ast::AstKind::UpdateExpression(update) => {
+                if let SimpleAssignmentTarget::AssignmentTargetIdentifier(identifier) =
+                    &update.argument
+                {
+                    self.plain_write(identifier, None);
+                }
+            }
+            _ => {}
         }
     }
+}
+
+/// Whether `expression`'s value, as a property key, names no built-in whatever its operands
+/// (#328): a number, a bigint, a boolean, `null`, `undefined` or a `typeof` string, or a
+/// concatenation of those. A binding it reads is pushed on `bindings`, each to be proven so
+/// once the walk knows its writes ([`harmless_bindings`]).
+fn harmless(expression: &Expression<'_>, scoping: &Scoping, bindings: &mut Vec<SymbolId>) -> bool {
+    solid_kernel::work::tick();
+    match expression.get_inner_expression() {
+        Expression::NumericLiteral(_)
+        | Expression::BigIntLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_)
+        // A number, whatever its operand.
+        | Expression::UpdateExpression(_) => true,
+        // `-`, `+`, `~`: a number or a bigint; `!`, `delete`: a boolean; `typeof`: a type's
+        // name; `void`: `undefined`.
+        Expression::UnaryExpression(_) => true,
+        // `+` of two such values is one (`"undefined1"`, `"functionobject"` name nothing);
+        // every other operator gives a number, a bigint or a boolean.
+        Expression::BinaryExpression(binary) => {
+            binary.operator != BinaryOperator::Addition
+                || (harmless(&binary.left, scoping, bindings)
+                    && harmless(&binary.right, scoping, bindings))
+        }
+        Expression::ConditionalExpression(conditional) => {
+            harmless(&conditional.consequent, scoping, bindings)
+                && harmless(&conditional.alternate, scoping, bindings)
+        }
+        // `&&` returns its left side only when falsy: `""`, `0`, `NaN`, `null`, … name nothing.
+        Expression::LogicalExpression(logical) => {
+            (logical.operator == LogicalOperator::And
+                || harmless(&logical.left, scoping, bindings))
+                && harmless(&logical.right, scoping, bindings)
+        }
+        Expression::SequenceExpression(sequence) => sequence
+            .expressions
+            .last()
+            .is_some_and(|last| harmless(last, scoping, bindings)),
+        Expression::Identifier(identifier) => {
+            match identifier
+                .reference_id
+                .get()
+                .and_then(|reference| scoping.get_reference(reference).symbol_id())
+            {
+                Some(symbol) => {
+                    bindings.push(symbol);
+                    true
+                }
+                None => matches!(identifier.name.as_str(), "undefined" | "NaN" | "Infinity"),
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Whether each of `bindings`, and each binding their values read, only ever holds a
+/// [harmless](harmless) value: declared alone with an initializer (no redeclaration), every
+/// write a plain one ([`Declarators::plain`]) whose kept right side is harmless. A loop's
+/// counter (`for (let i = 0; i < n; i++)`) is.
+fn harmless_bindings(
+    bindings: Vec<SymbolId>,
+    scoping: &Scoping,
+    declarators: &FxHashMap<SymbolId, (VariableDeclarationKind, Option<&Expression<'_>>)>,
+    plain: &FxHashMap<SymbolId, (usize, Vec<&Expression<'_>>)>,
+) -> bool {
+    let mut seen = FxHashSet::default();
+    let mut pending = bindings;
+    while let Some(symbol) = pending.pop() {
+        if !seen.insert(symbol) {
+            continue;
+        }
+        let Some(&(_, Some(init))) = declarators.get(&symbol) else {
+            return false;
+        };
+        if !scoping.symbol_redeclarations(symbol).is_empty() {
+            return false;
+        }
+        let writes = scoping
+            .get_resolved_references(symbol)
+            .filter(|reference| {
+                solid_kernel::work::tick();
+                reference.is_write()
+            })
+            .count();
+        let (count, values) = plain
+            .get(&symbol)
+            .map_or((0, &[][..]), |(count, values)| (*count, values.as_slice()));
+        if writes != count
+            || !harmless(init, scoping, &mut pending)
+            || !values
+                .iter()
+                .all(|value| harmless(value, scoping, &mut pending))
+        {
+            return false;
+        }
+    }
+    true
 }
 
 /// What an expression folds to under the JSX transform's static evaluation
@@ -736,6 +935,15 @@ struct Scan<'s, 'a> {
     functions: FxHashSet<SymbolId>,
     /// The first walk's declarators ([`Declarators`]).
     declarators: FxHashMap<SymbolId, (VariableDeclarationKind, Option<&'a Expression<'a>>)>,
+    /// The bindings a computed key reads, each to be proven [harmless](harmless_bindings).
+    keyed: Vec<SymbolId>,
+    /// The members written, updated or deleted, by span: not read by a computed key, unless a
+    /// logical assignment's (`(document[k] ||= 0)` is the value read when it is truthy).
+    targets: FxHashSet<Span>,
+    /// The members a logical assignment targets, by span.
+    logical: FxHashSet<Span>,
+    /// A computed key is a symbol ([`Scan::computed_key`]): `Symbol` must be intact.
+    symbol_keyed: bool,
     /// The first two plain parameters of an arrow passed straight to `new Promise`: the
     /// resolving functions, whatever the executor does.
     resolvers: FxHashSet<SymbolId>,
@@ -882,6 +1090,51 @@ impl<'a> Scan<'_, 'a> {
             self.spelled_key(key.as_expression()?)
                 .map(StaticPropertyName::from)
         })
+    }
+
+    /// What a computed key (a member's, a pattern's) may name (#328): `Some(Some(name))` one
+    /// the module spells (a string, a `const` holding one, a concatenation or a template it
+    /// folds to one), `Some(None)` none ([harmless](harmless): a number, a boolean, …), `None`
+    /// any (`k`, `["default", "View"].join("")`, a call's result, a parameter).
+    fn computed_key(&mut self, key: &Expression<'a>) -> Option<Option<String>> {
+        if let Some(name) = self.spelled_key(key) {
+            return Some(name.as_str().map(str::to_owned));
+        }
+        let mut budget = FOLD_BUDGET;
+        match self.fold(key.get_inner_expression(), &mut budget) {
+            Some(Folded::Text(text)) if text.raw.whole => return Some(Some(text.raw.head)),
+            Some(Folded::Number(_) | Folded::Flag(_) | Folded::Nullish) => return Some(None),
+            _ => {}
+        }
+        // A symbol names no string key: `Symbol.iterator` (the well-known ones are not
+        // writable), `Symbol("x")`, `Symbol.for("x")`, where `Symbol` is the built-in.
+        let symbol = match key.get_inner_expression() {
+            Expression::StaticMemberExpression(member) => self.is_global(&member.object, "Symbol"),
+            Expression::CallExpression(call) => {
+                self.is_global(&call.callee, "Symbol")
+                    || call
+                        .callee
+                        .get_inner_expression()
+                        .as_member_expression()
+                        .is_some_and(|member| {
+                            member
+                                .static_property_name()
+                                .is_some_and(|name| name == "for")
+                                && self.is_global(member.object(), "Symbol")
+                        })
+            }
+            _ => false,
+        };
+        if symbol {
+            self.symbol_keyed = true;
+            return Some(None);
+        }
+        let mut bindings = Vec::new();
+        if harmless(key, self.scoping, &mut bindings) {
+            self.keyed.extend(bindings);
+            return Some(None);
+        }
+        None
     }
 
     /// What a JSX attribute's expression folds to in the markup (`solid_plan`'s `fold`): a
@@ -1235,6 +1488,22 @@ impl<'a> Scan<'_, 'a> {
         }
     }
 
+    /// An object or array literal written in place with no spread: its own values are the
+    /// module's expressions, each walked.
+    fn literal(&self, expression: &Expression<'a>) -> bool {
+        match expression.get_inner_expression() {
+            Expression::ObjectExpression(object) => object
+                .properties
+                .iter()
+                .all(|property| matches!(property, ObjectPropertyKind::ObjectProperty(_))),
+            Expression::ArrayExpression(array) => array
+                .elements
+                .iter()
+                .all(|element| !matches!(element, ArrayExpressionElement::SpreadElement(_))),
+            _ => false,
+        }
+    }
+
     /// A member written, updated or deleted (routes 3, 5, 6 and code writes).
     fn write(&mut self, member: &MemberExpression<'a>) {
         if let MemberExpression::ComputedMemberExpression(computed) = member
@@ -1247,6 +1516,9 @@ impl<'a> Scan<'_, 'a> {
         }
         if self.is_global(member.object(), "Promise") {
             self.touch(Builtin::Timer);
+        }
+        if self.is_global(member.object(), "Symbol") {
+            self.touch(Builtin::Symbol);
         }
         match self.member_name(member).map(JSStr::as_str) {
             Some(Some(name)) => {
@@ -1530,6 +1802,19 @@ impl<'a> Scan<'_, 'a> {
         {
             self.opaque();
         }
+        // A reflective reader or an enumerator held (`const g = Reflect.get`): its key and
+        // receiver unseen (#328).
+        if !called
+            && ((self.is_global(object, "Reflect")
+                && listed("apply construct get getOwnPropertyDescriptor", name))
+                || (self.is_global(object, "Object")
+                    && listed(
+                        "entries getOwnPropertyDescriptor getOwnPropertyDescriptors values",
+                        name,
+                    )))
+        {
+            self.opaque();
+        }
         if name == "location" && self.is_global(object, "document") && !self.places.contains(&span)
         {
             self.opaque();
@@ -1559,6 +1844,25 @@ impl<'a> Scan<'_, 'a> {
             }
             None if key.as_expression().is_some() => self.found.installed = u16::MAX,
             None => {}
+        }
+    }
+
+    /// A key of a destructuring pattern, spelled or computed: a computed one the module
+    /// cannot tell may name anything (`const { [k]: w } = document`, #328).
+    fn pattern_key(&mut self, key: &PropertyKey<'a>) {
+        if let Some(name) = key.static_name() {
+            if let Some(name) = name.as_str() {
+                self.pattern(name);
+            }
+            return;
+        }
+        let Some(key) = key.as_expression() else {
+            return;
+        };
+        match self.computed_key(key) {
+            Some(Some(name)) => self.pattern(&name),
+            Some(None) => {}
+            None => self.opaque(),
         }
     }
 
@@ -1601,6 +1905,13 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             && !self.constructed.contains(&span)
         {
             self.touch(Builtin::Timer);
+        }
+        // `Symbol` held (`const S = Symbol; S.for = …`): but called or read through `.name`.
+        if self.is_global(inner, "Symbol")
+            && !self.consumed.contains(&span)
+            && !self.callees.contains(&span)
+        {
+            self.touch(Builtin::Symbol);
         }
         if self.is_global(inner, "location") && !self.places.contains(&span) {
             self.opaque();
@@ -1658,6 +1969,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             || self.is_global(object, "Object")
             || self.is_global(object, "Reflect")
             || self.is_global(object, "Promise")
+            || self.is_global(object, "Symbol")
         {
             self.consumed.insert(object.span());
         }
@@ -1680,11 +1992,20 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 .insert(member.expression.get_inner_expression().span());
         }
         self.places.insert(object.span());
-        if let Some(name) = member
-            .static_property_name()
-            .or_else(|| self.spelled_key(&member.expression))
-            .and_then(JSStr::as_str)
-        {
+        if let Some(name) = member.static_property_name() {
+            if let Some(name) = name.as_str() {
+                self.named(member.span, object, name);
+            }
+        } else if !self.targets.contains(&member.span) {
+            // A read (#328): a key the module spells or folds to is its name; one it cannot
+            // tell may be `constructor` (the `Function` constructor), `defaultView` (the global
+            // object), a canceller, on any receiver (`(() => {})[k]`, `document[k][j]`).
+            match self.computed_key(&member.expression) {
+                Some(Some(name)) => self.named(member.span, object, &name),
+                Some(None) => {}
+                None => self.opaque(),
+            }
+        } else if let Some(name) = self.spelled_key(&member.expression).and_then(JSStr::as_str) {
             self.named(member.span, object, name);
         }
         walk::walk_computed_member_expression(self, member);
@@ -1695,6 +2016,9 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             self.places.insert(member.span());
         }
         if let Some(member) = target_member(target) {
+            if !self.logical.contains(&member.span()) {
+                self.targets.insert(member.span());
+            }
             self.write(member);
         }
         // A navigation, in every write position (a pattern, a loop's head, an update, a
@@ -1729,6 +2053,14 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             Expression::TemplateLiteral(template) => template.single_quasi().is_some(),
             _ => false,
         };
+        if assignment.operator.is_logical()
+            && let Some(member) = assignment
+                .left
+                .as_simple_assignment_target()
+                .and_then(target_member)
+        {
+            self.logical.insert(member.span());
+        }
         if spelled && let Some(target) = assignment.left.as_simple_assignment_target() {
             let span = match target {
                 SimpleAssignmentTarget::AssignmentTargetIdentifier(identifier) => {
@@ -1767,6 +2099,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 }
                 argument => {
                     if let Some(member) = argument.as_member_expression() {
+                        self.targets.insert(member.span());
                         self.write(member);
                     }
                 }
@@ -1796,7 +2129,42 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         let statics = receiver.is_some_and(|receiver| {
             self.is_global(receiver, "Object") || self.is_global(receiver, "Reflect")
         });
+        let reflect = receiver.is_some_and(|receiver| self.is_global(receiver, "Reflect"));
+        let object = receiver.is_some_and(|receiver| self.is_global(receiver, "Object"));
         match name {
+            // A member read by reflection (#328): `Reflect.get(document, "default" + "View")`,
+            // `Object.getOwnPropertyDescriptor(w, k)`, by the name its key spells, or any.
+            Some(name @ ("get" | "getOwnPropertyDescriptor"))
+                if reflect || (object && name == "getOwnPropertyDescriptor") =>
+            {
+                let target = call.arguments.first().and_then(Argument::as_expression);
+                match (
+                    target,
+                    call.arguments.get(1).and_then(Argument::as_expression),
+                ) {
+                    (Some(target), Some(key)) if call.arguments.len() <= 3 => {
+                        match self.computed_key(key) {
+                            Some(Some(name)) => self.named(call.span, target, &name),
+                            Some(None) => {}
+                            None => self.opaque(),
+                        }
+                    }
+                    _ => self.opaque(),
+                }
+            }
+            // An enumerator (#328): its result holds the receiver's own values
+            // (`Object.values(document)[0]` is `location`), any of them: but a literal's,
+            // whose values the module writes.
+            Some("values" | "entries" | "getOwnPropertyDescriptors") if object => {
+                if !call
+                    .arguments
+                    .first()
+                    .and_then(Argument::as_expression)
+                    .is_some_and(|target| self.literal(target))
+                {
+                    self.opaque();
+                }
+            }
             Some(name) if statics && listed(KEY_WRITERS, name) => {
                 if !self.fresh(call.arguments.first().and_then(Argument::as_expression)) {
                     self.all();
@@ -1808,8 +2176,8 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 }
             }
             Some(
-                name
-                @ ("setAttribute" | "setAttributeNS" | "createAttribute" | "createAttributeNS"),
+                name @ ("setAttribute" | "setAttributeNS" | "createAttribute" | "createAttributeNS"
+                | "toggleAttribute"),
             ) => {
                 let index = usize::from(name.ends_with("NS"));
                 let spelled = Self::spelled(call, index);
@@ -1839,6 +2207,21 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 }
             }
             Some("setTimeout" | "setInterval") => self.callback(call),
+            // `document.open(url, "_self", "")` is `window.open` (#328): a member `open` given
+            // a URL the module does not tell (`xhr.open("GET", u)` is told: its method).
+            Some("open") if receiver.is_some() => {
+                if let Some(first) = call.arguments.first().and_then(Argument::as_expression) {
+                    let mut budget = FOLD_BUDGET;
+                    self.strict = true;
+                    let known = self.url_known(first, &mut budget);
+                    self.strict = false;
+                    if !known {
+                        self.opaque();
+                    }
+                } else if !call.arguments.is_empty() {
+                    self.opaque();
+                }
+            }
             Some("assign" | "replace")
                 if receiver.is_some_and(|receiver| self.is_location(receiver))
                     && Self::spelled(call, 0).is_none() =>
@@ -1902,11 +2285,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     }
 
     fn visit_binding_property(&mut self, property: &BindingProperty<'a>) {
-        if let Some(name) = self.key_name(&property.key)
-            && let Some(name) = name.as_str()
-        {
-            self.pattern(name);
-        }
+        self.pattern_key(&property.key);
         walk::walk_binding_property(self, property);
     }
 
@@ -1922,11 +2301,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         &mut self,
         property: &AssignmentTargetPropertyProperty<'a>,
     ) {
-        if let Some(name) = self.key_name(&property.name)
-            && let Some(name) = name.as_str()
-        {
-            self.pattern(name);
-        }
+        self.pattern_key(&property.name);
         walk::walk_assignment_target_property_property(self, property);
     }
 

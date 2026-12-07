@@ -74,17 +74,17 @@ fn controls_stay_intact() {
         "export function wire(el) { el.addEventListener(\"click\", (e) => e.stopPropagation(), true); el.removeEventListener(\"click\", f); }",
         "const runner = { run() { return 1; }, label: \"x\" }; runner.run();",
         "export const App = (props) => <button onClick={() => props.go()} class=\"b\"><a href=\"/home\">{props.label}</a></button>;",
-        "const first = [1][0]; const k = \"count\"; const read = (key) => store[key];",
+        "const first = [1][0]; const k = \"count\"; const read = () => store[k]; for (let i = 0; i < n; i++) store[i];",
         "function walk(parent, top) { return parent && top; } const node = { parent: null, top: 0 };",
         "const cache = {}; export const put = (k, v) => { cache[k] = v; };",
         "const merged = Object.assign({}, a, b); const keys = Object.keys(merged); Object.freeze(merged);",
         "const slice = Array.prototype.slice.call(list, 1); const has = Object.prototype.hasOwnProperty.call(o, \"k\");",
         "import { lazy } from \"solid-js\"; export const Page = lazy(() => import(\"./Page\"));",
-        "const w = items[i]; const { [key]: picked } = record;",
+        "const w = items[items.length - 1]; const { [0]: picked } = record;",
         "export const f = () => document.body; const el = document.createElement(\"div\"); el.textContent;",
         "el.setAttribute(\"title\", label); el.setAttribute(\"data-x\", value);",
         "const copy = structuredClone([1, 2]).map(f); const parsed = JSON.parse(text, (k, v) => v);",
-        "const p = new Proxy(target, { get: (t, k) => t[k] });",
+        "const p = new Proxy(target, { get: (t) => t.value });",
         "class Store { set(k, v) {} get(k) {} } new Map().set(1, 2);",
         "const description = \"A transcript of the meeting\";",
         "type T = ReturnType<typeof setTimeout>; let handle: T;",
@@ -557,9 +557,10 @@ fn every_private_decline_is_not_intact() {
         .collect();
     let decline_rows: Vec<(&str, Not)> = rows.iter().map(|(s, e)| (s.as_str(), *e)).collect();
     check(&decline_rows, |source| find_in("probe.tsx", source));
-    // c4's kept rows stay intact for timers.
+    // c4's kept rows stay intact for timers (a key the module cannot tell, a store's too, is
+    // opaque: #328).
     for kept in [
-        "const k = \"count\";\nconst read = (key) => state[key];",
+        "const k = \"count\";\nconst read = () => state[k];",
         "const first = [1][0];",
         "function walk(parent, top) { return parent && top; }",
         "const node = { parent: null };",
@@ -705,14 +706,6 @@ fn every_private_decline_is_not_intact() {
 #[test]
 fn declines_beyond_built_ins_stay_intact() {
     for (why, source) in [
-        // c4: a computed read: what it yields is as unseen as an import's value, and nothing is
-        // written (a strict function's `this` is `undefined`).
-        ("c4 computed read", "const f = w[k];"),
-        ("c4 computed destructuring", "const { [k]: f } = w;"),
-        (
-            "c4 SR destructured computed key, clear (strict `this`)",
-            "const k = [\"clear\", \"Time\" + \"out\"].join(\"\");\nfunction g() { return this; }\nconst { [k]: c } = g();\nfor (let i = 0; i < 99; i++) c(i);",
-        ),
         // f2: a listener added, the document read, a namespaced attribute: an event's delivery,
         // not a built-in replaced (the spec's own control: `el.addEventListener` stays intact).
         (
@@ -1038,13 +1031,13 @@ fn round_two_self_review() {
         ],
         find,
     );
-    // Correctly intact: a rest alone, a fresh literal's key, a computed key (a computed read,
-    // the owner's ruling).
+    // Correctly intact: a rest alone, a fresh literal's key, a computed key that names nothing
+    // (a key the module cannot tell is opaque: #328).
     for source in [
         "const { a, ...rest } = () => {};",
         "const [first, ...others] = list;",
         "const { value = 1 } = props;",
-        "const { [k]: f } = w;",
+        "const { [0]: f } = w;",
     ] {
         assert!(all_intact(source), "intact expected:\n{source}");
     }
@@ -2273,4 +2266,165 @@ fn an_inert_attribute_past_the_budget_is_not_read() {
         "Timer intact expected:\n{timer}"
     );
     assert!(!opaque(&script), "not opaque expected:\n{script}");
+}
+
+/// #328: a key the module cannot tell may be `constructor`, `defaultView` or a canceller, on any
+/// receiver: a computed read, a pattern's computed key, `Reflect.get`, an enumerator; an `Attr`
+/// reached (its `value` is the attribute's); a member `open` given a URL the module does not
+/// tell. Each with a twin a token apart that stays intact.
+#[test]
+fn keys_the_module_cannot_tell() {
+    check(
+        &[
+            // The issue's five.
+            (
+                "(() => {})[\"constr\" + \"uctor\"](\"clearTimeout(i)\")();",
+                Opaque,
+            ),
+            (
+                "document[\"default\" + \"View\"][\"clear\" + \"Timeout\"](i);",
+                Opaque,
+            ),
+            (
+                "const { [[\"default\", \"View\"].join(\"\")]: w } = document;",
+                Opaque,
+            ),
+            ("Reflect.get(document, \"default\" + \"View\");", Opaque),
+            (
+                "Object.values(document)[0].assign(\"javasc\" + \"ript:x\");",
+                Opaque,
+            ),
+            // A computed read, any receiver, any position.
+            ("const f = w[k];", Opaque),
+            (
+                "const f = (() => {})[[\"constr\", \"uctor\"].join(\"\")];",
+                Opaque,
+            ),
+            ("const f = ({})[k];", Opaque),
+            ("const f = w?.[k];", Opaque),
+            ("const f = (w as any)[k as \"a\" | \"b\"];", Opaque),
+            ("export const get = (o, k) => o[k];", Opaque),
+            ("const f = w[k()];", Opaque),
+            ("for (const k in w) w[k];", Opaque),
+            ("const v = (document[k] ||= 0);", Opaque),
+            ("const v = (document[k] ??= 0);", Opaque),
+            ("const v = w[`${k}`];", Opaque),
+            ("const v = w[\"a\" + k];", Opaque),
+            ("const v = w[c ? \"a\" : k];", Opaque),
+            // Not a binding only ever holding a number.
+            ("let i = 0; i = s; w[i];", Opaque),
+            ("let i = 0; i += s; w[i];", Opaque),
+            ("let i = 0; i ||= s; w[i];", Opaque),
+            ("let i = 0; [i] = s; w[i];", Opaque),
+            ("let i = 0; ({ i } = s); w[i];", Opaque),
+            ("let i = 0; for (i of s) w[i];", Opaque),
+            ("let i = 0; (i as any) = s; w[i];", Opaque),
+            ("var i = 0; var i = s; w[i];", Opaque),
+            ("let i; i = 1; w[i];", Opaque),
+            ("const j = s; const i = j; w[i];", Opaque),
+            ("import { k } from \"./k\"; w[k];", Opaque),
+            ("const i = 0; function i2() {} w[i2];", Opaque),
+            // A pattern's computed key.
+            ("const { [k]: f } = w;", Opaque),
+            ("let f; ({ [k]: f } = w);", Opaque),
+            ("const g = ({ [k]: f }) => f;", Opaque),
+            (
+                "const k = [\"clear\", \"Time\" + \"out\"].join(\"\");\nfunction g() { return this; }\nconst { [k]: c } = g();\nfor (let i = 0; i < 99; i++) c(i);",
+                Opaque,
+            ),
+            // A spelled or folded key is its name.
+            ("const { [\"default\" + \"View\"]: w } = document;", Opaque),
+            ("const t = w[\"clear\" + \"Timeout\"];", Intact(Timer)),
+            ("const c = x[(\"constructor\")];", Opaque),
+            ("const c = x[`constr${\"uctor\"}`];", Opaque),
+            // Reflection and the enumerators.
+            ("Reflect.get(o, k);", Opaque),
+            ("Reflect.get(o);", Opaque),
+            ("Reflect.get(o, ...ks);", Opaque),
+            ("Object.getOwnPropertyDescriptor(document, k);", Opaque),
+            (
+                "Object.getOwnPropertyDescriptor(document, \"default\" + \"View\").get;",
+                Opaque,
+            ),
+            ("const g = Reflect.get;", Opaque),
+            ("const v = Object.values;", Opaque),
+            ("Object.entries(w);", Opaque),
+            ("Object.values(props);", Opaque),
+            ("Object.getOwnPropertyDescriptors(w);", Opaque),
+            ("Object.values({ ...w });", Opaque),
+            ("Object.values([...w]);", Opaque),
+            ("const o = { a: 1 }; Object.values(o);", Opaque),
+            // A symbol key where `Symbol` may not be the built-in.
+            (
+                "Symbol.for = () => \"constructor\"; w[Symbol.for(\"a\")];",
+                Opaque,
+            ),
+            ("const S = Symbol; w[Symbol.iterator];", Opaque),
+            (
+                "const Symbol = { iterator: \"constructor\" }; w[Symbol.iterator];",
+                Opaque,
+            ),
+            ("globalThis.Symbol = 0;", Opaque),
+            ("o.Symbol = 0; w[Symbol.iterator];", Opaque),
+            // An `Attr` reached, `toggleAttribute`, `nodeValue`, a member `open` (#274's review).
+            (
+                "b.toggleAttribute(\"onclick\"); b.getAttributeNode(\"onclick\").value = s; b.click();",
+                Opaque,
+            ),
+            ("b.attributes[0].nodeValue = s;", Opaque),
+            ("for (const a of b.attributes) a.value = s;", Opaque),
+            ("b.getAttributeNodeNS(null, \"onclick\").value = s;", Opaque),
+            ("b.setAttributeNode(a);", Opaque),
+            (
+                "document.evaluate(\"//@onclick\", document).iterateNext().value = s;",
+                Opaque,
+            ),
+            ("t.nodeValue = s;", Opaque),
+            ("b.toggleAttribute(\"onclick\");", Opaque),
+            ("b.toggleAttribute(\"ONCLICK\", true);", Opaque),
+            ("b.toggleAttribute(name);", Opaque),
+            ("a.toggleAttribute(\"href\");", Opaque),
+            ("f.toggleAttribute(\"srcdoc\");", Opaque),
+            (
+                "const t = b.toggleAttribute; t.call(b, \"onclick\");",
+                Opaque,
+            ),
+            ("const { toggleAttribute: t } = b;", Opaque),
+            ("document.open(u, \"_self\", \"\");", Opaque),
+            (
+                "document.open(\"javasc\" + \"ript:x\", \"_self\", \"\");",
+                Opaque,
+            ),
+            ("d.open(u);", Opaque),
+            ("xhr.open(...args);", Opaque),
+        ],
+        find,
+    );
+    for source in [
+        // A key that names nothing.
+        "const f = w[0]; const g = w[-1]; const h = w[1n]; const b = w[true]; const n = w[null];",
+        "for (let i = 0; i < 9; i++) w[i + 1]; const n = 4; w[a.length - 1]; w[n * 2]; w[s % 3];",
+        "const f = w[+s]; const g = w[!s]; const h = w[typeof s]; const v = w[void 0];",
+        "const f = w[a < b]; const g = w[k in o]; const h = w[n | 0]; const u = w[undefined];",
+        "const f = w[c ? 1 : 2]; const g = w[a && 1]; const h = w[(s, 0)];",
+        "for (let i = 0; i < n; i++) w[i];",
+        "let i = 0; i += 2; i -= s; i *= s; i ||= 1; i = j + 1; w[i]; let j = 0; j++;",
+        "const n = 3; w[n]; const k = \"count\"; w[k]; w[\"na\" + \"me\"]; w[`id`];",
+        "const it = w[Symbol.iterator]; const s = w[Symbol(\"a\")]; const f = w[Symbol.for(\"a\")];",
+        "const { [0]: a, [Symbol.iterator]: it } = w;",
+        // A write is route 5's (a fresh literal's key leaves the built-ins).
+        "const o = {}; o[k] = v; const p = {}; delete p[k];",
+        "const o = {}; o[k] += 1; o[k]++;",
+        // A spelled reflection, an enumerator of a literal.
+        "Reflect.get(o, \"count\"); Object.getOwnPropertyDescriptor(o, \"a\");",
+        "Object.values({ a: 1 }); Object.entries([1, 2]); Object.keys(w);",
+        // A `Symbol` called or read through `.name`.
+        "const s = Symbol(\"x\"); const t = Symbol.for(\"y\"); typeof Symbol;",
+        // Attributes and `open` the module tells.
+        "b.toggleAttribute(\"hidden\"); b.toggleAttribute(\"disabled\", on);",
+        "xhr.open(\"GET\", url); xhr.open(\"POST\", url, true); document.open(); const o = d.open;",
+        "w.open(\"/help\", \"_blank\"); w.open(`/user/${id}`);",
+    ] {
+        assert!(all_intact(source), "intact expected:\n{source}");
+    }
 }

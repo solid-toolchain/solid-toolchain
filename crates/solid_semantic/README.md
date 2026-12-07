@@ -181,16 +181,22 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   (no reverse query over importers).
   And `intrinsics` (`Intrinsics::find`, F4; no rule reads it yet): whether the module may
   replace or observe a group of built-ins (`Builtin::{Timer, Listener, ArrayProto,
-  FunctionProto, ObjectStatics, Dom}`). `intact(group)` holds unless the module visibly writes
+  FunctionProto, ObjectStatics, Dom, Symbol}`). `intact(group)` holds unless the module visibly writes
   or shadows one of the group's globals, writes one of its names as a member on any receiver
   (or a subclass defines it), writes a computed member or calls `Object.assign` and its kin on
   anything but a fresh literal, holds one of those writers other than as a direct callee
   (`const d = Object.defineProperty`, `.call`, `.bind`), holds `Object`, `Reflect` or a
   built-in prototype as a value, or (timers) names a canceller or writes or holds `Promise`, or
-  (the DOM) names an observer or a custom element; a computed key that is a `const` string
-  counts as the name it spells. `opaque()` (nothing intact): the module
+  (the DOM) names an observer or a custom element, or (`Symbol`) writes a member of the global
+  `Symbol` or holds it; a computed key that is a `const` string counts as the name it spells.
+  `opaque()` (nothing intact): the module reads a key it cannot tell (#328: a computed member
+  read or destructuring key that folds to no string it spells and to no value naming nothing,
+  such as a number, a loop's counter or a built-in symbol; `Reflect.get`; `Object.values`,
+  `entries`, `getOwnPropertyDescriptor(s)` but of a literal), reaches an `Attr`
+  (`attributes`, `getAttributeNode`, `toggleAttribute` of an `on…` name, `nodeValue` written),
+  calls a member `open` with a URL it does not tell, or
   reaches the global object (`globalThis`, `window`, `defaultView`, `Function`, `eval`,
-  `.constructor`, sloppy `this`, `with`, ...; a destructuring key counts as a member) or runs
+  `.constructor`, sloppy `this`, `with`, ...; a destructuring key counts as a member), or runs
   code from a string (markup sinks, a string handler, an `on…` attribute value the compiler
   folds into the markup or `setAttribute` writes, `setTimeout` held other than as a direct
   callee or given anything but a function it proves (a `new Promise` resolver included), a

@@ -1006,6 +1006,29 @@ const ANCHORS: &[Anchored] = &[
         "import { run } from \"@TESTS@/foreign-stub.ts\";\nrun(() => { const o: any = {}; o.handleEvent = 0; });\nexport function App() { const el = <div />; S(a); const on = <div onScroll={() => {}} />; S(b); return <p />; }",
         &[("a P P", "R R"), ("b U P", "R R")],
     ),
+    // #328: the same replacement as string code reached through a key the module cannot tell
+    // (`Function` by `constructor`, the global object by `defaultView`): opaque, so nothing is
+    // proven; the twin's key folds to a name that reaches nothing and keeps its answer.
+    (
+        "F4 #328 Function through a key the module cannot tell: the array iterator replaced",
+        "import { run } from \"@TESTS@/foreign-stub.ts\";\nrun(() => { if (typeof window === \"undefined\") return; const k = [\"constr\", \"uctor\"].join(\"\"); (() => {})[k](\"let n = 1; const it = [][Symbol.iterator]; Array.prototype[Symbol.iterator] = function () { if (n) { n = 0; throw new Error('iterator'); } return it.call(this); };\")(); });\nexport function App() { S(z); const [r, w] = createSignal(0); S(a); return <p />; }",
+        &[("z U U", "R R"), ("a U U", "- R")],
+    ),
+    (
+        "F4 #328 Function through a key the module folds: the array iterator replaced",
+        "import { run } from \"@TESTS@/foreign-stub.ts\";\nrun(() => { if (typeof window === \"undefined\") return; (() => {})[\"constr\" + \"uctor\"](\"let n = 1; const it = [][Symbol.iterator]; Array.prototype[Symbol.iterator] = function () { if (n) { n = 0; throw new Error('iterator'); } return it.call(this); };\")(); });\nexport function App() { S(z); const [r, w] = createSignal(0); S(a); return <p />; }",
+        &[("z U U", "R R"), ("a U U", "- R")],
+    ),
+    (
+        "F4 #328 the global object through Reflect.get: bind replaced",
+        "import { run } from \"@TESTS@/foreign-stub.ts\";\nrun(() => { if (typeof window === \"undefined\") return; const w = Reflect.get(document, \"default\" + \"View\"); const F = Reflect.get(w, \"Func\" + \"tion\"); F(\"let n = 1; const b = Function.prototype.bind; Function.prototype.bind = function (...x) { if (n) { n = 0; throw new Error('bind'); } return b.apply(this, x); };\")(); });\nexport function App() { S(a); return <p />; }",
+        &[("a U U", "- R")],
+    ),
+    (
+        "F4 #328 twin: keys that name nothing (a counter, a symbol, a folded name)",
+        "import { run } from \"@TESTS@/foreign-stub.ts\";\nrun(() => { const xs = [1, 2]; for (let i = 0; i < xs.length; i++) xs[i]; const it = xs[Symbol.iterator]; const n = (() => {})[\"na\" + \"me\"]; });\nexport function App() { S(z); const [r, w] = createSignal(0); S(a); return <p />; }",
+        &[("z P P", "R R"), ("a P P", "R R")],
+    ),
     (
         "created where an expression creates it",
         "const save = (S(b), /*{b*/async () => 1/*}*/);\nexport function App() { const f = (S(a), /*{a*/() => 1/*}*/); return <p />; }",
