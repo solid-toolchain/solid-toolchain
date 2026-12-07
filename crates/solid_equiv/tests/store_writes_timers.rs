@@ -543,6 +543,18 @@ const PROBES: &[(&str, &str)] = &[
         "274 twin observer-free append",
         "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst el = document.createElement(\"i\");\nel.append(\"x\");\nexport const App = () => <p />;\nexport const result = () => state.count;",
     ),
+    (
+        "274 twin escaped array element, finite",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst fs = [() => queueMicrotask(() => {})];\nfs[0]();\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 twin escaped self-application, finite",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst f = (g) => queueMicrotask(() => g);\nf(f);\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 twin set forEach, deleting",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst s = new Set([0]);\ns.forEach((v) => { s.delete(v); });\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
 ];
 
 /// The probes the rule must report (live controls: the whitelisted registrations).
@@ -581,6 +593,9 @@ const REPORTED: &[&str] = &[
     "274 twin listener, no dispatch",
     "274 twin setter in a handler",
     "274 twin observer-free append",
+    "274 twin escaped array element, finite",
+    "274 twin escaped self-application, finite",
+    "274 twin set forEach, deleting",
 ];
 
 /// The #274 probes the rule must leave silent whose write never ran (the timer cancelled first),
@@ -662,6 +677,38 @@ const STARVED: &[(&str, &str)] = &[
     (
         "274 mutation observer feeding itself",
         "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst el = document.createElement(\"i\");\nnew MutationObserver(() => { el.append(\"x\"); }).observe(el, { childList: true });\nel.append(\"x\");\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 escaped array element",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst fs = [() => queueMicrotask(fs[0])];\nfs[0]();\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 escaped destructured element",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst [loop] = [() => queueMicrotask(loop)];\nloop();\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 escaped later assignment",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nlet f;\nf = () => queueMicrotask(f);\nf();\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 escaped member assignment",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst box = {};\nbox.f = () => queueMicrotask(box.f);\nbox.f();\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 escaped Map entry",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst m = new Map();\nm.set(\"k\", () => queueMicrotask(m.get(\"k\")));\nm.get(\"k\")();\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 escaped self-application",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst f = (g) => queueMicrotask(() => g(g));\nf(f);\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 set forEach re-adding",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst s = new Set([0]);\ns.forEach((v) => { s.delete(v); s.add(v); });\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 map forEach re-setting",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst m = new Map([[0, 0]]);\nm.forEach((v, k) => { m.delete(k); m.set(k, v); });\nexport const App = () => <p />;\nexport const result = () => state.count;",
     ),
 ];
 
@@ -874,6 +921,8 @@ enum Alone {
     HungAfterWrite,
     /// The case ended.
     Done { warned: bool },
+    /// Killed before the probe's code started (bundling took the deadline): proves nothing.
+    NotStarted,
 }
 
 /// Starts `source` alone in one build; [`settle`] reads what it did.
@@ -926,8 +975,11 @@ fn settle(mut child: std::process::Child, deadline: std::time::Instant) -> Alone
     }
     let warned = stream.lines().any(|line| line.starts_with("WARN "));
     let done = stream.lines().any(|line| line.starts_with("DONE "));
+    let started = stream.lines().any(|line| line.starts_with("STARTED "));
     match (finished && done, warned) {
         (true, warned) => Alone::Done { warned },
+        // A hang counts only once the probe's code started (not a slow bundle).
+        (false, false) if !started => Alone::NotStarted,
         (false, false) => Alone::Hung,
         (false, true) => Alone::HungAfterWrite,
     }
@@ -941,7 +993,17 @@ fn settle(mut child: std::process::Child, deadline: std::time::Instant) -> Alone
 #[test]
 #[ignore = "needs Node and `pnpm install`"]
 fn starved_timers_never_run() {
-    let started: Vec<_> = STARVED
+    let mut failures = Vec::new();
+    // A few at a time, each batch with its own deadline: every process gets the machine.
+    for batch in STARVED.chunks(STARVED_BATCH) {
+        starve(batch, &mut failures);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Runs `batch` alone (both builds of each at once) and records what failed.
+fn starve(batch: &[(&str, &str)], failures: &mut Vec<String>) {
+    let started: Vec<_> = batch
         .iter()
         .map(|(name, source)| {
             (
@@ -953,7 +1015,6 @@ fn starved_timers_never_run() {
         })
         .collect();
     let deadline = std::time::Instant::now() + DEADLINE;
-    let mut failures = Vec::new();
     for (name, source, production, development) in started {
         let production = settle(production, deadline);
         let development = settle(development, deadline);
@@ -970,5 +1031,7 @@ fn starved_timers_never_run() {
             ));
         }
     }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// How many [`STARVED`] probes run at once (two processes each).
+const STARVED_BATCH: usize = 6;

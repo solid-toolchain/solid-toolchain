@@ -13,9 +13,11 @@
 //   value     `JSON.stringify(result())` at the end of the run,
 //   warnings  the diagnostics Solid reported with `STORE_WRITE_OUTSIDE_SETTER`,
 //   errors    what threw or was logged as an error.
-// With `STORE_WRITES_STREAM` set, each warning and each case's end are also written to stderr
-// as they happen (`WARN <key>`, `DONE <key>`): a case whose code never ends (an endless loop,
-// a microtask chain) never writes stdout, and the harness reads what ran before it killed it.
+// With `STORE_WRITES_STREAM` set, the start of each case's code (once bundled), each warning
+// and each case's end are also written to stderr as they happen (`STARTED <key>`, `WARN <key>`,
+// `DONE <key>`): a case whose code never ends (an endless loop, a microtask chain) never writes
+// stdout, and the harness reads what ran before it killed it (a hang counts only once the
+// case's code started, so a slow bundle under load proves nothing).
 //
 // Each case: `App` is rendered under `createRoot` into the document and flushed (phase
 // `render`), and the importer's `calls` run and are flushed; then every element with `data-probe` is clicked from the runner's own stack, as a
@@ -119,6 +121,7 @@ async function run(testCase) {
   };
   window.console.error = (...args) => out.errors.push("console.error: " + text(args));
   window.addEventListener("error", (event) => out.errors.push("uncaught: " + (event.message || event.error)));
+  stream("STARTED");
   try {
     window.eval(code);
   } catch (error) {

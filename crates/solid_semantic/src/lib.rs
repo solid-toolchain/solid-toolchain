@@ -48,6 +48,7 @@ pub mod serializable;
 pub mod server;
 pub mod shadowing;
 pub mod show;
+pub mod starvation;
 pub mod static_value;
 pub mod values;
 pub mod writes;
@@ -74,6 +75,7 @@ pub use shadowing::{BuiltinShadowing, Shadowing};
 pub use show::{Fallback, ShowChildren, ShowFacts, ShowForm, ShowLowering};
 pub use source_names::{OptionsSlot, SourceName, SourceNames};
 pub use stamps::Stamps;
+pub use starvation::Starvation;
 pub use static_value::StaticValue;
 pub use values::{Const, Source, Value, Values};
 
