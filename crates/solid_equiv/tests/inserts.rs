@@ -227,6 +227,175 @@ const PROBES: &[Probe] = &[
         Wrapper::On,
         &[("b U U", "~")],
     ),
+    // ---- Review of P4 (2026-12-07): attribute forms the two compilers order differently from
+    // their reading, sibling templates, and hydration of markup the server rendered without it.
+    (
+        "an `innerHTML` before it (P1 declines it: a recall loss)",
+        r#"export function App() { return <div innerHTML={null.x}>{!isServer ? <C /> : null}</div>; }"#,
+        Wrapper::On,
+        &[("a U U", "R")],
+    ),
+    (
+        "an `<input>`'s `value` and `checked` are computed in the effect",
+        r#"export function App() { return <div><input value={null.x} checked={null.y} />{!isServer ? <C /> : null}</div>; }"#,
+        Wrapper::On,
+        &[("a P U", "R")],
+    ),
+    (
+        "a `<select>`'s `value` (set after its children: not proven, a recall loss)",
+        r#"export function App() { return <select value={null.x}><option />{!isServer ? <C /> : null}</select>; }"#,
+        Wrapper::On,
+        &[("a U U", "R")],
+    ),
+    (
+        "`class` and `style` objects are computed in the effect",
+        r#"export function App() { return <div class={{ a: null.x }} style={{ color: null.y }}>{!isServer ? <C /> : null}</div>; }"#,
+        Wrapper::On,
+        &[("a P U", "R")],
+    ),
+    (
+        "an SVG element's attribute before it",
+        r#"export function App() { return <div><svg><circle r={null.x} /></svg>{!isServer ? <C /> : null}</div>; }"#,
+        Wrapper::On,
+        &[("a P U", "R")],
+    ),
+    (
+        "a lowercase `onclick` (an effect attribute in Babel: eager here, a recall loss)",
+        r#"export function App() { return <div onclick={null.x}>{!isServer ? <C /> : null}</div>; }"#,
+        Wrapper::On,
+        &[("a U U", "R")],
+    ),
+    (
+        "a `children` attribute is an insert before it",
+        r#"export function App() { return <div><span children={boom()} />{!isServer ? <C /> : null}</div>; }"#,
+        Wrapper::On,
+        &[("a U U", "-")],
+    ),
+    (
+        "a `new` before it is no dynamic value (eager)",
+        r#"export function App() { return <div title={new Boom()}>{!isServer ? <C /> : null}</div>; }"#,
+        Wrapper::On,
+        &[("a U U", "-")],
+    ),
+    (
+        "an operator's conversion before it is no dynamic value (eager)",
+        r#"export function App() { return <div title={o + 1}>{!isServer ? <C /> : null}</div>; }"#,
+        Wrapper::On,
+        &[("a U U", "-")],
+    ),
+    (
+        "a tagged template is dynamic (in the effect)",
+        r#"export function App() { return <div title={boom``}>{!isServer ? <C /> : null}</div>; }"#,
+        Wrapper::On,
+        &[("a P U", "R")],
+    ),
+    (
+        "`instanceof` over identifiers is no dynamic value (eager)",
+        r#"export function App() { return <div title={o instanceof o}>{!isServer ? <C /> : null}</div>; }"#,
+        Wrapper::On,
+        &[("a U U", "-")],
+    ),
+    (
+        "an `in` test is dynamic (in the effect)",
+        r#"export function App() { return <div title={o in 1}>{!isServer ? <C /> : null}</div>; }"#,
+        Wrapper::On,
+        &[("a P U", "R")],
+    ),
+    (
+        "an unresolved global read is no dynamic value (eager)",
+        r#"export function App() { return <div title={nope}>{!isServer ? <C /> : null}</div>; }"#,
+        Wrapper::On,
+        &[("a U U", "-")],
+    ),
+    (
+        "a dynamic attribute on an ancestor of its element",
+        r#"export function App() { return <div title={null.x}><span>{!isServer ? <C /> : null}</span></div>; }"#,
+        Wrapper::On,
+        &[("a P U", "R")],
+    ),
+    (
+        "an optional call is dynamic (in the effect)",
+        r#"export function App() { return <div title={boom?.()}>{!isServer ? <C /> : null}</div>; }"#,
+        Wrapper::On,
+        &[("a P U", "R")],
+    ),
+    (
+        "a real hydration of markup the server rendered without it (it renders an element)",
+        r#"function D() { S(a); return <span>d</span>; }
+export function App() { return <div>{!isServer ? <D /> : null}<b>after</b></div>; }"#,
+        Wrapper::On,
+        &[("a P U", "R")],
+    ),
+    (
+        "a real hydration where the server rendered other markup in its place",
+        r#"function D() { S(a); return <span>d</span>; }
+export function App() { return <div>{!isServer ? <D /> : <i>srv</i>}<b>{cond() ? 1 : 2}</b></div>; }"#,
+        Wrapper::On,
+        &[("a P U", "R")],
+    ),
+    (
+        "a comment between the attribute's name and its value",
+        r#"export function App() { return <div title=/* c */{boom()}>{!isServer ? <C /> : null}</div>; }"#,
+        Wrapper::On,
+        &[("a U U", "R")],
+    ),
+    (
+        "an earlier template of the function throws",
+        r#"export function App() { const t = <p>{null.x}</p>; return <div>{!isServer ? <C /> : null}</div>; }"#,
+        Wrapper::On,
+        &[("a U U", "-")],
+    ),
+    (
+        "an earlier template of the same fragment throws",
+        r#"export function App() { return <><p>{null.x}</p><div>{!isServer ? <C /> : null}</div></>; }"#,
+        Wrapper::On,
+        &[("a U U", "-")],
+    ),
+    (
+        "a marker comment before the attribute's name does not mark its value",
+        r#"export function App() { return <div /*@static*/ title={null.x}>{!isServer ? <C /> : null}</div>; }"#,
+        Wrapper::On,
+        &[("a P U", "R")],
+    ),
+    (
+        "two inserts after a dynamic attribute",
+        r#"export function App() { return <div title={null.x}>{!isServer ? <C /> : null}{!isServer ? <C /> : null}</div>; }"#,
+        Wrapper::On,
+        &[("a P U", "R")],
+    ),
+    (
+        "a component before it in the same container throws",
+        r#"function E() { S(a); return null; }
+function W() { return <i>{null.x}</i>; }
+export function App() { return <div>{!isServer ? <><W /><E /></> : null}</div>; }"#,
+        Wrapper::On,
+        &[("a U U", "-")],
+    ),
+    (
+        "a component tag before it in an array in the same container throws",
+        r#"function E(p) { S(a); return null; }
+export function App() { return <div>{!isServer ? [<Boom />, <E />] : null}</div>; }"#,
+        Wrapper::On,
+        &[("a U U", "-")],
+    ),
+    (
+        "a document `<html>` (its hydratable code claims with no template to fall back on)",
+        r#"export function App() { return <html><head /><body>{!isServer ? <C /> : null}</body></html>; }"#,
+        Wrapper::On,
+        &[("a U U", "-")],
+    ),
+    (
+        "a document `<head>`",
+        r#"export function App() { return <head>{!isServer ? <C /> : null}</head>; }"#,
+        Wrapper::On,
+        &[("a U U", "-")],
+    ),
+    (
+        "a document `<body>`",
+        r#"export function App() { return <body>{!isServer ? <C /> : null}</body>; }"#,
+        Wrapper::On,
+        &[("a U U", "-")],
+    ),
 ];
 
 /// The probe's source the facts read: [`HEADER`], the markers' flags, `C`, the body.
