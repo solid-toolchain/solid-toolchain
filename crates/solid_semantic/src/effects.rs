@@ -452,6 +452,13 @@ pub struct Oracle<'s> {
     /// [`Oracle::first_abrupt_loaded`](crate::effects::Oracle::first_abrupt_loaded), of the
     /// import at the root of a module-level step; `&|_| false` claims nothing.
     pub foreign: &'s dyn Fn(SymbolId) -> bool,
+    /// Ruling L+: the caller proves that nothing can read the module's bindings once its body
+    /// fails (a host whose loader rethrows a module's failed evaluation, the module in no
+    /// import cycle) and that the dead-code fact proves no certain throw at its load in the
+    /// asked build (D2, `Modes::load`). An importer rendering an exported component, or calling
+    /// an exported function, then implies the module's every top-level step completed
+    /// normally. Asked only by [`Executes::find_with`](crate::executes::Executes::find_with), once, where ruling L alone does not prove the module loaded; `&|| false` claims nothing.
+    pub sealed: &'s dyn Fn() -> bool,
     /// Whether an `await` of a primitive literal counts ([`Kind::Suspends`]): it completes
     /// and runs no code of its own, but other jobs run while it waits. Off for a question
     /// about this evaluation alone (does the body reach this read?), on for one about what can

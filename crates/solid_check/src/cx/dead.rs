@@ -203,6 +203,12 @@ impl CheckCx<'_, '_> {
             .unwrap_or_else(|| self.modes())
     }
 
+    /// Whether the module's body runs to its end in each build, on the dead-code fact's
+    /// answers (D2's certain throws, `Modes::load`): `Never` where it never completes.
+    pub(crate) fn dead_load(&self) -> Reach {
+        self.dead_modes().load()
+    }
+
     /// The functions proven never run on [`CheckCx::dead_modes`], in every module
     /// (`Called::find_every`); [`CheckCx::called`]'s where it reads the same answers (the
     /// module's own mode facts, with a `Never` in them).
@@ -277,7 +283,7 @@ impl CheckCx<'_, '_> {
     ///   or an asset counts as a module of the project: Vite resolves `./theme.css` to
     ///   `./theme.css.ts` where no `theme.css` exists, and an alias may send `./logo.svg` to a
     ///   script, either of which may import this module back.
-    fn sealed(&self) -> bool {
+    pub(crate) fn sealed(&self) -> bool {
         let render = self.render_config();
         if render.vite_env != Known::Known(true) || self.options.host.test_module {
             return false;

@@ -416,12 +416,25 @@ impl CheckCx<'_, '_> {
                     .get(symbol)
                     .is_some_and(|import| !solid_semantic::is_solid_module(&import.source))
         };
+        // Ruling L+: where nothing can read the module's bindings once its body fails
+        // (`CheckCx::sealed`, research D2's own gate), an importer reaching an export implies
+        // the body completed, unless D2 proves a certain throw at load in this build (W7: the
+        // two never disagree). Asked once, only where ruling L alone does not prove it.
+        let sealed = || {
+            self.depth().is_ok()
+                && self.sealed()
+                && match build {
+                    Build::Client => self.dead_load().client,
+                    Build::Server => self.dead_load().server,
+                } != solid_semantic::modes::Run::Never
+        };
         let oracle = Oracle {
             scoping: &self.facts.scoping,
             context: &context,
             reach: &reach,
             ready: &ready,
             foreign: &foreign,
+            sealed: &sealed,
             suspends: false,
             allow: None,
             contextual: false,

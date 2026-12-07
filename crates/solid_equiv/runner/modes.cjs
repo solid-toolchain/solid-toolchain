@@ -9,7 +9,9 @@
 // is `production` or `development`, the package condition and `NODE_ENV` the builds are bundled
 // under (Solid's `dev.js` entries and its development checks in the latter); with
 // `vite: true`, `import.meta.env.SSR`, `DEV` and `PROD` are replaced as Vite replaces them
-// (`SSR` true in the server build only, `DEV` in development). Output (stdout): a JSON array
+// (`SSR` true in the server build only, `DEV` in development); with `esm: true`, each build is
+// bundled as an ES module (top-level `await` allowed, as Vite's output is) and run as the body of
+// an `async` function, its `done` the probe's once that body completes. Output (stdout): a JSON array
 // of `{ key, env, client, hydrate, server, ssr, rehydrate, errors }`, each build's list the
 // names `m(name)` logged, in order.
 //
@@ -29,12 +31,12 @@ const { requireFromCompiler, compilerDir } = require("./paths.cjs");
 const esbuild = requireFromCompiler("esbuild");
 const { JSDOM } = requireFromCompiler("jsdom");
 
-async function bundle(code, platform, env, vite) {
+async function bundle(code, platform, env, vite, esm) {
   const result = await esbuild.build({
     stdin: { contents: code, resolveDir: compilerDir, sourcefile: "probe.ts", loader: "ts" },
     bundle: true,
     write: false,
-    format: platform === "node" ? "cjs" : "iife",
+    format: esm ? "esm" : platform === "node" ? "cjs" : "iife",
     platform,
     target: "es2022",
     logLevel: "silent",
@@ -52,7 +54,15 @@ async function bundle(code, platform, env, vite) {
         : {})
     }
   });
-  return result.outputFiles[0].text;
+  // An ES module's own exports (`export { App };`) leave with the module syntax.
+  const text = esm
+    ? result.outputFiles[0].text.replace(/^export\s*\{[^}]*\};?\s*$/gm, "")
+    : result.outputFiles[0].text;
+  // The module's body as an `async` function's: a top-level `await` waits there, and the
+  // probe's own `done` (set by its footer once the body reaches it) is awaited after it.
+  return esm
+    ? `globalThis.done = (async () => {\n${text}\n})().then(() => globalThis.done);`
+    : text;
 }
 
 // With `html`, the server's markup is in `#root` and the hydration bootstrap's state is set,
@@ -141,17 +151,18 @@ async function run(testCase) {
   Object.assign(out, { ssr: [], rehydrate: [] });
   try {
     const vite = Boolean(testCase.vite);
-    out.client = await runClient(await bundle(testCase.client, "browser", env, vite), out.errors, "client");
-    out.hydrate = await runClient(await bundle(testCase.hydrate, "browser", env, vite), out.errors, "hydrate");
-    out.server = await runServer(await bundle(testCase.server, "node", env, vite), out.errors);
+    const esm = Boolean(testCase.esm);
+    out.client = await runClient(await bundle(testCase.client, "browser", env, vite, esm), out.errors, "client");
+    out.hydrate = await runClient(await bundle(testCase.hydrate, "browser", env, vite, esm), out.errors, "hydrate");
+    out.server = await runServer(await bundle(testCase.server, "node", env, vite, esm), out.errors);
     // A real hydration: the SSR hydratable build renders (it marks `html:` and the markup), and
     // the DOM hydratable build hydrates that markup.
     if (testCase.ssr) {
-      out.ssr = await runServer(await bundle(testCase.ssr, "node", env, vite), out.errors);
+      out.ssr = await runServer(await bundle(testCase.ssr, "node", env, vite, esm), out.errors);
       const html = out.ssr.find((mark) => mark.startsWith("html:"));
       if (html === undefined) out.errors.push("ssr: no html");
       else {
-        const client = await bundle(testCase.rehydrate, "browser", env, vite);
+        const client = await bundle(testCase.rehydrate, "browser", env, vite, esm);
         out.rehydrate = await runClient(client, out.errors, "rehydrate", html.slice(5));
       }
     }

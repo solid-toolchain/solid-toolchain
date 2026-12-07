@@ -89,6 +89,12 @@ struct Footers {
     ssr: &'static str,
     rehydrate: &'static str,
     hydrates: bool,
+    /// Ruling L+: the host attests Vite (`RenderConfig::vite_env`), and each build is bundled
+    /// as an ES module (top-level `await` allowed) run as an `async` function's body.
+    vite: bool,
+    /// Each build bundled as an ES module run as an `async` function's body (a top-level
+    /// `await`), marking `loaded` once the module's body completed.
+    esm: bool,
 }
 
 /// `App` created in a root and its value dropped, as ever.
@@ -98,6 +104,8 @@ const DROP: Footers = Footers {
     ssr: SSR_FOOTER,
     rehydrate: REHYDRATE_FOOTER,
     hydrates: false,
+    vite: false,
+    esm: false,
 };
 
 /// [`DROP`], and a real hydration ([`check_anchored`]).
@@ -3021,6 +3029,12 @@ fn answers(source: &str, fact: Fact) -> Vec<String> {
 /// [`answers`] where the host attests `hydratable` (S2: `Known(false)`, output that never
 /// hydrates).
 fn answers_with(source: &str, fact: Fact, hydratable: Known<bool>) -> Vec<String> {
+    answers_hosted(source, fact, hydratable, false)
+}
+
+/// [`answers_with`], with `vite` the host attesting Vite (`RenderConfig::vite_env`: ruling L+'s
+/// loader, which rethrows a module's failed evaluation).
+fn answers_hosted(source: &str, fact: Fact, hydratable: Known<bool>, vite: bool) -> Vec<String> {
     struct Ask(Fact);
     impl Check for Ask {
         fn rule(&self) -> &'static str {
@@ -3102,6 +3116,11 @@ fn answers_with(source: &str, fact: Fact, hydratable: Known<bool>) -> Vec<String
         // A compile's own options: the marker and built-ins are attested (M4).
         static_marker: Known::Known(AnalysisOptions::default().static_marker.to_owned()),
         built_ins: Known::Known(AnalysisOptions::default().built_ins.to_vec()),
+        vite_env: if vite {
+            Known::Known(true)
+        } else {
+            Known::Unknown
+        },
         ..RenderConfig::UNKNOWN
     };
     let options = AnalysisOptions {
@@ -3179,6 +3198,12 @@ fn run_with(probes: &[(String, String, Vec<String>)], footers: Footers) -> Vec<R
                 "hydrate": compile_with(Mode::DomHydratable, footers.client),
                 "server": compile_with(Mode::Ssr, footers.server),
             });
+            if footers.vite {
+                case["vite"] = true.into();
+            }
+            if footers.esm {
+                case["esm"] = true.into();
+            }
             if rehydrate {
                 case["ssr"] = compile_with(Mode::SsrHydratable, footers.ssr).into();
                 case["rehydrate"] = compile_with(Mode::DomHydratable, footers.rehydrate).into();
@@ -3469,6 +3494,202 @@ fn check_unique_ids() {
 #[ignore = "needs Node and `pnpm install`"]
 fn unique_ids_hold_at_runtime() {
     check_unique_ids();
+}
+
+/// [`FOOTER`], marking `loaded` first: the module's body completed.
+const LOADED_FOOTER: &str = "\nimport { createComponent as __cc, createRoot as __cr, flush as __fl } from \"solid-js\";\ntry { m(\"loaded\"); if (typeof App === \"function\") { __cr(() => __cc(App, {})); __fl(); } } catch (__e) {} finally { globalThis.done = new Promise((resolve) => setTimeout(resolve, 0)).then(() => { @MARKS@ }); }\n";
+
+/// Ruling L+ (name, whether the host attests Vite, body after [`HEADER`] and [`T`], each key's
+/// answer and runtime as [`Anchored`]'s): where nothing can read the module's bindings once its
+/// body fails (Vite attested, Solid's renderer, no import cycle: `CheckCx::sealed`) and D2
+/// proves no certain throw at load, an importer rendering the export implies every top-level
+/// step completed normally: an `await` (fulfilled), a global's read, a conversion, a call the
+/// list does not prove. Where a step does throw, the module never loads and nothing renders the
+/// export: the `Proven` is vacuous (runtime `-`, the module's `loaded` mark absent in every run
+/// of that side), never observed false. The twins: D2's certain throw (W7: the two agree), an
+/// import of a module of the project (a cycle), no Vite attested (webpack hands a later import
+/// a failed module's exports), the module's own code after the `await` (no entry of L+).
+type Loaded = (
+    &'static str,
+    bool,
+    &'static str,
+    &'static [(&'static str, &'static str)],
+);
+
+const LOADED: &[Loaded] = &[
+    (
+        "L+ a top-level await",
+        true,
+        "await Promise.resolve();\nexport function App() { S(a); return <p />; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "L+ a global constructed, read, converted; Solid's calls",
+        true,
+        "const fmt = new Intl.NumberFormat(\"en-US\");\nconst x = 1;\nconst label = String(x) + Error.name;\nconst C = solid.createContext();\nsolid.getOwner();\nawait Promise.resolve(fmt);\nexport function App() { S(a); return <p title={label} />; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "L+ document read at the top level: vacuous on the server (the module never loads)",
+        true,
+        "const el = document.getElementById(\"x\");\nexport function App() { S(a); return <p />; }",
+        &[("a P P", "R -")],
+    ),
+    (
+        "L+ an exported component's reads of bindings declared after the await",
+        true,
+        "await Promise.resolve();\nconst late = { k: 1 };\nexport function App() { const v = late; S(a); return <p />; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "L+ twin: D2's certain throw after the await (W7)",
+        true,
+        "await Promise.resolve();\n// @ts-ignore\nnull.x;\nexport function App() { S(a); return <p />; }",
+        &[("a U U", "- -")],
+    ),
+    // A throw D2 does not prove (a binding's member, not a literal's): vacuous, the module never
+    // loads and nothing renders the export (ruling L+'s premise; never observed false).
+    (
+        "L+ a throw D2 does not see: vacuous",
+        true,
+        "await Promise.resolve();\nconst n: any = null;\nn.x;\nexport function App() { S(a); return <p />; }",
+        &[("a P P", "- -")],
+    ),
+    (
+        "L+ twin: a throw statement",
+        true,
+        "await Promise.resolve();\nthrow new Error(\"load\");\nexport function App() { S(a); return <p />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "L+ twin: a local function that never completes",
+        true,
+        "function boom() { throw new Error(\"load\"); }\nawait Promise.resolve();\nboom();\nexport function App() { S(a); return <p />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "L+ twin: a module of the project imported (an import cycle may run first)",
+        true,
+        "import { rgb } from \"@TESTS@/foreign-stub.ts\";\nawait Promise.resolve();\nexport function App() { S(a); return <p title={rgb(\"x\")} />; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "L+ twin: no Vite attested (webpack 5's default hands on a failed module's exports)",
+        false,
+        "await Promise.resolve();\nexport function App() { S(a); return <p />; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "L+ twin: the module's own code after the await is no exported entry's",
+        true,
+        "await Promise.resolve();\nS(a);\nexport function App() { S(b); return <p />; }",
+        &[("a U U", "R R"), ("b P P", "R R")],
+    ),
+];
+
+/// Runs [`LOADED`]: every declared answer and runtime holds, and every `P` ran in every run of
+/// its side, or the module's body completed in none of them (a vacuous answer).
+fn check_loaded(probes: &[Loaded]) {
+    let tests = concat!(env!("CARGO_MANIFEST_DIR"), "/tests");
+    let mut failures = Vec::new();
+    let mut table = Vec::new();
+    for vite in [false, true] {
+        let group: Vec<&Loaded> = probes.iter().filter(|probe| probe.1 == vite).collect();
+        let prepared: Vec<(String, String, Vec<String>)> = group
+            .iter()
+            .map(|(name, _, body, _)| {
+                let (source, keys) = source(&format!("{T}{body}").replace("@TESTS@", tests));
+                ((*name).to_owned(), source, keys)
+            })
+            .collect();
+        let footers = Footers {
+            client: LOADED_FOOTER,
+            server: LOADED_FOOTER,
+            vite,
+            esm: true,
+            ..DROP
+        };
+        let ran = run_with(&prepared, footers);
+        for (index, ((name, _, _, declared), (_, source, keys))) in
+            group.iter().zip(&prepared).enumerate()
+        {
+            let runs = &ran[index * ENVIRONMENTS.len()..(index + 1) * ENVIRONMENTS.len()];
+            for run in runs {
+                if run
+                    .errors
+                    .iter()
+                    .any(|error| error.starts_with("bundle") || error.contains("compile:"))
+                {
+                    failures.push(format!("{name}: {:?}", run.errors));
+                }
+            }
+            let found = answers_hosted(source, Fact::Executes, Known::Unknown, vite);
+            let facts: Vec<&str> = declared.iter().map(|(fact, _)| *fact).collect();
+            if found != facts {
+                failures.push(format!(
+                    "{name}: the fact says {found:?}, declared {facts:?}"
+                ));
+            }
+            // Each side's runs: the client builds (DOM, DOM hydratable), the server build.
+            let side = |mark: &str, server: bool| {
+                let hits: Vec<bool> = runs
+                    .iter()
+                    .flat_map(|run| {
+                        let lists = if server {
+                            vec![&run.server]
+                        } else {
+                            vec![&run.client, &run.hydrate]
+                        };
+                        lists
+                            .into_iter()
+                            .map(|list| list.iter().any(|m| m == mark))
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
+                if hits.iter().all(|hit| *hit) {
+                    "R"
+                } else if hits.iter().any(|hit| *hit) {
+                    "~"
+                } else {
+                    "-"
+                }
+            };
+            for ((key, answer), (_, runtime)) in keys.iter().zip(&found).zip(declared.iter()) {
+                let mark = format!("s:{key}");
+                let client = side(&mark, false);
+                let server = side(&mark, true);
+                let fields: Vec<&str> = answer.split(' ').collect();
+                for (field, ran, on_server, label) in [
+                    (fields[1], client, false, "client"),
+                    (fields[2], server, true, "server"),
+                ] {
+                    if field == "P" && ran != "R" && side("loaded", on_server) != "-" {
+                        failures.push(format!(
+                            "{name} `{key}`: proven in the {label} build where it did not run everywhere, and the module loaded: {runs:?}"
+                        ));
+                    }
+                }
+                let observed = format!("{client} {server}");
+                if observed != *runtime {
+                    failures.push(format!(
+                        "{name} `{key}`: ran {observed}, declared {runtime}: {runs:?}"
+                    ));
+                }
+                table.push(format!(
+                    "{name} `{key}` | fact client {} server {} | runtime client {client} server {server}",
+                    fields[1], fields[2]
+                ));
+            }
+        }
+    }
+    eprintln!("{}", table.join("\n"));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn loaded_modules_hold_at_runtime() {
+    check_loaded(LOADED);
 }
 
 #[test]
@@ -3985,6 +4206,8 @@ fn component_tags_hold_at_runtime() {
         ssr: TAG_SSR,
         rehydrate: TAG_REHYDRATE,
         hydrates: true,
+        vite: false,
+        esm: false,
     };
     let ran = run_with(&prepared, footers);
     let mut failures = Vec::new();
