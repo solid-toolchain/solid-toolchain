@@ -873,6 +873,49 @@ const CASES: &[(&str, &str, &[&str])] = &[
             "f created U U",
         ],
     ),
+    // #331: TypeScript erases ambient (`declare`) code; nothing in it runs, and no site in it
+    // invokes anything (a direct call, a tag, a compute function).
+    (
+        "#331 a declare const's initializer",
+        "declare const x = (void \"@a\", 1);\ndeclare const k = createMemo(() => { void \"@k\"; return 1; });\nfunction Row() { void \"@c\"; return null; }\nfunction Kid() { void \"@b\"; return null; }\nexport function App() { declare const m = createMemo(() => { void \"@d\"; return 1; }); declare const z = <Row />; return <p />; }\nexport declare const Other = () => { void \"@o\"; return <Kid />; };\nvoid \"@e\";",
+        &[
+            "a U U", "k U U", "c U U", "b U U", "d U U", "o U U", "e P P",
+        ],
+    ),
+    (
+        "#331 declare enum, namespace, module, global",
+        "function f() { void \"@a\"; return 1; }\ndeclare enum E { A = f() }\ndeclare const enum F { A = (void \"@b\", 1) }\ndeclare namespace N { const n = (void \"@c\", f()); namespace M { const m = (void \"@d\", 1); } }\ndeclare module \"m\" { void \"@e\"; f(); }\ndeclare global { void \"@f\"; }\nvoid \"@g\";",
+        &[
+            "a U U", "b U U", "c U U", "d U U", "e U U", "f U U", "g U U",
+        ],
+    ),
+    (
+        "#331 declare classes, functions and fields",
+        "function f() { void \"@a\"; return 1; }\ndeclare class C extends (void \"@b\", Object) { static { void \"@c\"; f(); } [(void \"@d\", \"k\")]: number; }\ndeclare function g(a = (void \"@e\", 1)): void;\nclass D { declare [(void \"@f\", \"k\")]: number; }\nexport declare const h = (void \"@g\", () => { void \"@h\"; })();\nexport function App() { declare const m = (void \"@i\", 1); return <p />; }",
+        &[
+            "a U U", "b U U", "c U U", "d U U", "e U U", "f U U", "g U U", "h U U", "i U U",
+        ],
+    ),
+    (
+        "#331 overloads, abstract members, interfaces and type aliases",
+        "export function App(): any;\nexport function App(a = (void \"@a\", 1)): any;\nexport function App(a = (void \"@b\", 1)) { return <p />; }\nabstract class A { abstract m(a?: number): void; abstract p: number; }\ninterface I { [(void \"@c\", \"k\")]: number }\ntype T = { \"@d\": number };",
+        // `b`: an overloaded export is not a plain binding (no entry), declared or not.
+        &["a U U", "b U U", "c U U", "d U U"],
+    ),
+    // M7's direct calls and IIFEs: one in erased code runs nothing; its twin does.
+    (
+        "#331 a direct call or an IIFE in erased code",
+        "function f() { void \"@a\"; return 1; }\ndeclare const y = f();\ndeclare const i = (() => { void \"@i\"; return 1; })();\nfunction g() { void \"@g\"; return 1; }\nconst z = g();\nconst h = (() => { void \"@h\"; return 1; })();",
+        &["a U U", "i U U", "g P P", "h P P"],
+    ),
+    // The twins: the same code, not declared, runs.
+    (
+        "#331 twins: the same code, not declared",
+        "const x = (void \"@a\", 1);\nconst k = createMemo(() => { void \"@k\"; return 1; });\nfunction Row() { void \"@c\"; return null; }\nfunction Kid() { void \"@b\"; return null; }\nexport function App() { const m = createMemo(() => { void \"@d\"; return 1; }); const z = <Row />; return <p />; }\nexport const Other = () => { void \"@o\"; return <Kid />; };\nvoid \"@e\";",
+        &[
+            "a P P", "k P P", "c P P", "b P P", "d P P", "o P P", "e P P",
+        ],
+    ),
 ];
 
 #[test]
