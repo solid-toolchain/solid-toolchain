@@ -139,9 +139,8 @@ const [state] = createOptimisticStore({ count: 0 });
 setTimeout(() => { state.count = 2; });
 export const App = () => <p />;
 export const result = () => state.count;"#,
-        // Lost with fact F1's filter: `createOptimisticStore` is not in `completes`' list, so the registration (or
-        // the write) may not be reached.
-        reported: false,
+        // Fact F1: its creation completes in the client build (F1-P).
+        reported: true,
         value: "0",
         landed: false,
     },
@@ -152,9 +151,8 @@ const [state] = createStore((draft) => { draft.seen = true; }, { count: 0 });
 setTimeout(() => { state.count = 2; });
 export const App = () => <p />;
 export const result = () => state.count;"#,
-        // Lost with fact F1's filter: a derived `createStore(fn, seed)` is not in `completes`' list, so the registration (or
-        // the write) may not be reached.
-        reported: false,
+        // Fact F1: its creation completes in the client build (F1-P).
+        reported: true,
         value: "0",
         landed: false,
     },
@@ -165,9 +163,8 @@ const state = createProjection((draft) => { draft.seen = true; }, { count: 0 });
 setTimeout(() => { state.count = 2; });
 export const App = () => <p />;
 export const result = () => state.count;"#,
-        // Lost with fact F1's filter: `createProjection` is not in `completes`' list, so the registration (or
-        // the write) may not be reached.
-        reported: false,
+        // Fact F1: its creation completes in the client build (F1-P).
+        reported: true,
         value: "0",
         landed: false,
     },
@@ -178,8 +175,76 @@ const [state] = createStore({ count: 0 }, { shallow: true });
 setTimeout(() => { state.count = 2; });
 export const App = () => <p />;
 export const result = () => state.count;"#,
-        // Lost with fact F1's filter: `createStore` with options is not in `completes`' list, so the registration (or
-        // the write) may not be reached.
+        // Fact F1: its creation completes in the client build (F1-P).
+        reported: true,
+        value: "0",
+        landed: false,
+    },
+    Probe {
+        name: "a store without its setter",
+        source: r#"import { createStore } from "solid-js";
+const [state] = createStore({ count: 0 });
+setTimeout(() => { state.count = 2; });
+export const App = () => <p />;
+export const result = () => state.count;"#,
+        reported: true,
+        value: "0",
+        landed: false,
+    },
+    Probe {
+        name: "after a derived store whose derive throws",
+        source: r#"import { createStore } from "solid-js";
+const [broken] = createStore(() => { throw new Error("derive"); }, { n: 0 });
+const [state] = createStore({ count: 0 });
+setTimeout(() => { state.count = 2; });
+export const App = () => <p />;
+export const result = () => state.count;"#,
+        reported: true,
+        value: "0",
+        landed: false,
+    },
+    Probe {
+        name: "derived optimistic store with options",
+        source: r#"import { createOptimisticStore } from "solid-js";
+const [state] = createOptimisticStore((draft) => { draft.seen = true; }, { count: 0 }, { key: "id" });
+setTimeout(() => { state.count = 2; });
+export const App = () => <p />;
+export const result = () => state.count;"#,
+        reported: true,
+        value: "0",
+        landed: false,
+    },
+    Probe {
+        name: "projection created in the component",
+        source: r#"import { createProjection } from "solid-js";
+let seen;
+export const App = () => { const state = createProjection((draft) => { draft.seen = true; }, { count: 0 }); seen = state; setTimeout(() => { state.count = 2; }); return <p />; };
+export const result = () => seen.count;"#,
+        reported: true,
+        value: "0",
+        landed: false,
+    },
+    Probe {
+        name: "a store's development name option",
+        source: r#"import { createStore } from "solid-js";
+const [state] = createStore({ count: 0 }, { name: "s" });
+setTimeout(() => { state.count = 2; });
+export const App = () => <p />;
+export const result = () => state.count;"#,
+        // Not in F1's list: development may convert the name.
+        reported: false,
+        value: "0",
+        landed: false,
+    },
+    Probe {
+        name: "a tuple where the module may replace the array iterator",
+        source: r#"import { createStore } from "solid-js";
+Array.prototype[Symbol.iterator] = Array.prototype[Symbol.iterator];
+const [state] = createStore({ count: 0 });
+setTimeout(() => { state.count = 2; });
+export const App = () => <p />;
+export const result = () => state.count;"#,
+        // F4: not `intact(ArrayProto)`, so the pattern may run the module's iterator.
         reported: false,
         value: "0",
         landed: false,

@@ -92,6 +92,10 @@ fn questions<T>(
         &imports,
         &solid_semantic::JsxFacts::default(),
         false,
+        &|| {
+            solid_semantic::intrinsics::Intrinsics::find(program, &scoping)
+                .intact(solid_semantic::intrinsics::Builtin::ArrayProto)
+        },
     );
     let context = Context::default();
     let reach = |span| modes.of(span).client;
