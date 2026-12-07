@@ -63,6 +63,9 @@
 //! the DOM output (not universal, not `generate: "dynamic"`), and the client build (the server
 //! build writes strings, in another order). Hydration's markup matching the server's is the
 //! unseen page's, as the lifetime premise is; so are Solid's hooks another module installs.
+//! Solid's own verdict-window read (`verdict !== null` in `@solidjs/signals`' `read`) is a
+//! runtime read hook `Templates::hook` does not see: it is open only around a verdict's
+//! reads, never while a component's render creates a template.
 //!
 //! **Cost.** Each template is recorded once by [`Completion::of`]'s walk, at its root (its
 //! elements, attributes and children visited once more there); a question scans the template's

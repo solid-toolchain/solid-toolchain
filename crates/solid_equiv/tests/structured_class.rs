@@ -1312,8 +1312,8 @@ enum Runs {
     /// Silent, yet the effect re-runs at each write: a part not proven (a recall loss).
     Lost,
     /// Reported, yet a throw outside the template disposes the effect after it is computed
-    /// once: what the check does not judge (the module documentation of
-    /// `solid_check::cx::template_stops`), a false positive kept on record.
+    /// once: what the check does not judge (`solid_check`'s `CheckCx::template` judges the
+    /// template's parts only), a false positive kept on record.
     Outside,
 }
 
