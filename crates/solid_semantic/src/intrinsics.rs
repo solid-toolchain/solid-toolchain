@@ -126,7 +126,19 @@
 //!   anything else, or held other than as a direct callee; the global `location` or `document.location`
 //!   held other than as a member's object or a written member; `setAttribute(NS)` of one of
 //!   those names, `xlink:href` too, given a value the module does not spell, or
-//!   `createAttribute(NS)` of one); a
+//!   `createAttribute(NS)` of one; the same names as an element's JSX attribute (a tag the
+//!   compiler builds, `<My-Link>` too, or one given a `component` attribute; any case,
+//!   `xlink:href`, `attr:` and `prop:` too, not `on:`, `oncapture:`, `use:`, `bool:`, `class:`
+//!   or `style:`) given a value the module does not tell (#308): told is a string, number,
+//!   boolean, `null` or `undefined` it folds to, following a `const` or a `let` never written
+//!   but never a `var` (one declared in a branch that did not run is `undefined`), the branch
+//!   a test so folded takes (either where it does not fold), the right of `&&` (its left is
+//!   returned only when falsy), or a concatenation or template whose leading string has a
+//!   character no scheme has once the URL parser's leading C0 controls and spaces and its tabs
+//!   and newlines are dropped (`` `/user/${id}` ``, `"mailto:" + m`: no scheme or a spelled
+//!   one); `<a href={url()}>` is not; an SVG `<animate>` or `<set>` of `href` (any case,
+//!   `xlink:href`, or an `attributeName` the module does not spell) whose `values`, `to`,
+//!   `from` or `by` is not a value it so folds to); a
 //!   string holding `script:` (a `javascript:` URL), `<script`, or the tag name `script`
 //!   (case, white space and control characters ignored).
 //!
@@ -175,7 +187,7 @@
 //! otherwise, `typeof window.Array` or `window.Array.prototype[k] = …`, still counts).
 //!
 //! **Cost.** Two walks of the module (its declarators first), constant work per node (a JSX
-//! attribute's static evaluation visits at most `FOLD_BUDGET` nodes, a binding's fold is
+//! attribute's static evaluation visits at most `FOLD_BUDGET` nodes, and its URL check as many, a binding's fold is
 //! computed once, and a folded string is a constant-size summary of its names and ends, so a
 //! long one is read once), and one pass over its symbols and their references.
 
@@ -192,7 +204,7 @@ use oxc_syntax::symbol::SymbolId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::entities::decode_jsx_attribute_entities;
-use crate::jsx::is_event_name;
+use crate::jsx::{is_component_tag, is_event_name};
 use crate::shadowing::shadows;
 use crate::static_value::format_number;
 
@@ -526,11 +538,14 @@ impl Intrinsics {
             json_written: false,
             written: FxHashSet::default(),
             folds: RefCell::default(),
+            strict: false,
+            animated: false,
             spelled_targets: FxHashSet::default(),
             specifier: None,
             inert: FxHashSet::default(),
             texts: FxHashMap::default(),
             native: false,
+            element: false,
         };
         for symbol in scoping.symbol_ids() {
             for reference in scoping.get_resolved_references(symbol) {
@@ -620,18 +635,19 @@ impl Intrinsics {
     }
 }
 
-/// The first walk: each binding declared alone by a declarator with an initializer, whether by
-/// a `const`, and the initializer (`None` when several declarators initialize it: a `var`).
+/// The first walk: each binding declared alone by a declarator with an initializer, its
+/// declaration's kind, and the initializer (`None` when several declarators initialize it: a
+/// `var`).
 #[derive(Default)]
 struct Declarators<'a> {
-    found: FxHashMap<SymbolId, (bool, Option<&'a Expression<'a>>)>,
+    found: FxHashMap<SymbolId, (VariableDeclarationKind, Option<&'a Expression<'a>>)>,
 }
 
 impl<'a> Visit<'a> for Declarators<'a> {
     fn enter_node(&mut self, kind: oxc_ast::AstKind<'a>) {
         solid_kernel::work::tick();
         if let oxc_ast::AstKind::VariableDeclaration(declaration) = kind {
-            let constant = declaration.kind == VariableDeclarationKind::Const;
+            let kind = declaration.kind;
             for declarator in &declaration.declarations {
                 if let BindingPattern::BindingIdentifier(binding) = &declarator.id
                     && let Some(symbol) = binding.symbol_id.get()
@@ -640,7 +656,7 @@ impl<'a> Visit<'a> for Declarators<'a> {
                     self.found
                         .entry(symbol)
                         .and_modify(|(_, init)| *init = None)
-                        .or_insert((constant, Some(init)));
+                        .or_insert((kind, Some(init)));
                 }
             }
         }
@@ -719,7 +735,7 @@ struct Scan<'s, 'a> {
     /// an arrow.
     functions: FxHashSet<SymbolId>,
     /// The first walk's declarators ([`Declarators`]).
-    declarators: FxHashMap<SymbolId, (bool, Option<&'a Expression<'a>>)>,
+    declarators: FxHashMap<SymbolId, (VariableDeclarationKind, Option<&'a Expression<'a>>)>,
     /// The first two plain parameters of an arrow passed straight to `new Promise`: the
     /// resolving functions, whatever the executor does.
     resolvers: FxHashSet<SymbolId>,
@@ -739,7 +755,11 @@ struct Scan<'s, 'a> {
     /// The bindings some reference writes (one pass over the references).
     written: FxHashSet<SymbolId>,
     /// Each binding's fold, once ([`Scan::fold_binding`]).
-    folds: RefCell<FxHashMap<SymbolId, Option<Folded>>>,
+    folds: RefCell<FxHashMap<(SymbolId, bool), Option<Folded>>>,
+    /// The fold follows only a `const` or a `let` ([`Scan::url_known`]): a `var` read where its
+    /// declarator never ran (`if (DEV) { var on = true; }`) is `undefined`, not its
+    /// initializer.
+    strict: bool,
     /// The targets (a member's span, or a global's) a direct `=`, `||=`, `&&=` or `??=` gives a
     /// string the module spells: any other write of a navigating name may be a URL.
     spelled_targets: FxHashSet<Span>,
@@ -754,6 +774,25 @@ struct Scan<'s, 'a> {
     texts: FxHashMap<Span, Text>,
     /// The attributes being visited are a native element's ([`inert`]).
     native: bool,
+    /// The attributes being visited may be an element's, written as its attributes or members
+    /// ([`navigating`]): a lowercase tag (a custom element's too), a namespaced tag, or a tag
+    /// given a `component` attribute (`<Dynamic component="a" href={…}>`).
+    element: bool,
+    /// The attributes being visited are an SVG `<animate>`'s or `<set>`'s of `href`
+    /// ([`Scan::attribute_value`]).
+    animated: bool,
+}
+
+/// A JSX attribute that navigates to its value ([`NAVIGATES`], `xlink:href` too, any case), as
+/// `setAttribute` of its name or a write of its member: not a Solid namespace whose value is
+/// not the attribute's (`on:`, `oncapture:`, `use:`, `bool:`, `class:`, `style:`).
+fn navigating(namespace: Option<&str>, name: &str) -> bool {
+    !matches!(
+        namespace,
+        Some("on" | "oncapture" | "use" | "bool" | "class" | "style")
+    ) && NAVIGATES
+        .split_ascii_whitespace()
+        .any(|navigates| name.eq_ignore_ascii_case(navigates))
 }
 
 /// An attribute whose value, on a native element, runs no code and reaches nothing whatever
@@ -766,6 +805,26 @@ fn inert(name: &str) -> bool {
         || name
             .get(..5)
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case("aria-"))
+}
+
+/// The text a concatenation (`+`) or a template with substitutions begins with, as the module
+/// spells it: its leftmost string literal, or its first quasi.
+fn leading_text<'t>(expression: &'t Expression<'_>) -> Option<&'t str> {
+    let mut expression = expression.get_inner_expression();
+    loop {
+        match expression {
+            Expression::BinaryExpression(binary) if binary.operator == BinaryOperator::Addition => {
+                expression = binary.left.get_inner_expression();
+                if let Expression::StringLiteral(literal) = expression {
+                    return literal.value.as_str();
+                }
+            }
+            Expression::TemplateLiteral(template) if !template.expressions.is_empty() => {
+                return template.quasis.first()?.value.cooked?.as_str();
+            }
+            _ => return None,
+        }
+    }
 }
 
 /// The member `expression` is, through parentheses, TypeScript's wrappers and an optional chain
@@ -795,7 +854,9 @@ impl<'a> Scan<'_, 'a> {
         let Expression::Identifier(identifier) = key.get_inner_expression() else {
             return None;
         };
-        let &(true, Some(init)) = self.declarators.get(&self.symbol(identifier)?)? else {
+        let &(VariableDeclarationKind::Const, Some(init)) =
+            self.declarators.get(&self.symbol(identifier)?)?
+        else {
             return None;
         };
         match init.get_inner_expression() {
@@ -832,20 +893,29 @@ impl<'a> Scan<'_, 'a> {
     }
 
     /// A binding's fold, computed once: its initializer's, unless a reference writes it (never
-    /// known) or several declarators initialize it (either).
+    /// known) or several declarators initialize it (either). [`Scan::strict`]: not a `var`'s
+    /// (nor a `using`'s).
     fn fold_binding(&self, symbol: SymbolId, budget: &mut u32) -> Option<Folded> {
-        if let Some(folded) = self.folds.borrow().get(&symbol) {
+        if let Some(folded) = self.folds.borrow().get(&(symbol, self.strict)) {
             return folded.clone();
         }
-        let &(_, init) = self.declarators.get(&symbol)?;
-        if self.written.contains(&symbol) {
+        let &(kind, init) = self.declarators.get(&symbol)?;
+        if self.written.contains(&symbol)
+            || (self.strict
+                && !matches!(
+                    kind,
+                    VariableDeclarationKind::Const | VariableDeclarationKind::Let
+                ))
+        {
             return None;
         }
         let folded = match init {
             Some(init) => self.fold(init, budget),
             None => Some(Folded::Any),
         };
-        self.folds.borrow_mut().insert(symbol, folded.clone());
+        self.folds
+            .borrow_mut()
+            .insert((symbol, self.strict), folded.clone());
         folded
     }
 
@@ -1325,6 +1395,38 @@ impl<'a> Scan<'_, 'a> {
                 Some(_) if handler => self.opaque(),
                 _ => {}
             }
+            // A navigating attribute of an element (`href`, `src`, `action`, `formaction`,
+            // `xlink:href`) written at runtime with a value the module does not tell
+            // (`<a href={url()}>`, a `let` built by `+=`, an array whose string is its items'):
+            // a URL that may run code, as `setAttribute("href", u)` or `a.href = u` (#308).
+            if self.element && navigating(namespace, name) {
+                let mut budget = FOLD_BUDGET;
+                self.strict = true;
+                let known = self.url_known(expression, &mut budget);
+                self.strict = false;
+                if !known {
+                    self.opaque();
+                }
+            }
+            // An SVG `<animate>` or `<set>` of `href` (`attributeName="href"`, `xlink:href`):
+            // its `values`, `to`, `from` and `by` become the URL; `values` is a list, so only a
+            // value it folds to is told.
+            if self.animated
+                && !matches!(namespace, Some(namespace) if namespace != "attr")
+                && ["values", "to", "from", "by"]
+                    .iter()
+                    .any(|animated| name.eq_ignore_ascii_case(animated))
+            {
+                let mut budget = FOLD_BUDGET;
+                self.strict = true;
+                let folded = self.fold(expression, &mut budget);
+                self.strict = false;
+                match folded {
+                    Some(Folded::Text(text)) => self.summary(&text),
+                    Some(Folded::Number(_) | Folded::Flag(_) | Folded::Nullish) => {}
+                    _ => self.opaque(),
+                }
+            }
             if handler && !is_event_name(name) {
                 written = match expression.get_inner_expression() {
                     Expression::NullLiteral(_)
@@ -1344,6 +1446,61 @@ impl<'a> Scan<'_, 'a> {
         }
         if handler && !is_event_name(name) && written {
             self.opaque();
+        }
+    }
+
+    /// Whether every value `expression` may give a navigating attribute is a URL the module
+    /// tells: a string, number, boolean, `null` or `undefined` it folds to (a string's text
+    /// summarized: `javascript:` is code), the branch a conditional's folded test takes (either
+    /// where it does not fold), the right side of
+    /// `&&` (its left is returned only when falsy: no URL), or a concatenation or template
+    /// whose leading string rules out a scheme (`` `/user/${id()}` ``, `"https://x/" + p`: a
+    /// character other than a scheme's, `:` included, once the URL parser's leading C0
+    /// controls and spaces are stripped and its tabs and newlines removed; a `javascript:` it
+    /// spells is a string the module spells, code anyway). Anything else, or past `budget`
+    /// nodes: not known.
+    fn url_known(&mut self, expression: &Expression<'a>, budget: &mut u32) -> bool {
+        solid_kernel::work::tick();
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        let expression = expression.get_inner_expression();
+        match expression {
+            // The branch the test folds to, as the compiler takes it, else either.
+            Expression::ConditionalExpression(conditional) => {
+                return match self
+                    .fold(&conditional.test, budget)
+                    .and_then(|test| test.truthy())
+                {
+                    Some(true) => self.url_known(&conditional.consequent, budget),
+                    Some(false) => self.url_known(&conditional.alternate, budget),
+                    None => {
+                        self.url_known(&conditional.consequent, budget)
+                            && self.url_known(&conditional.alternate, budget)
+                    }
+                };
+            }
+            Expression::LogicalExpression(logical) if logical.operator == LogicalOperator::And => {
+                return self.url_known(&logical.right, budget);
+            }
+            _ => {}
+        }
+        if leading_text(expression).is_some_and(|text| {
+            text.trim_start_matches(|c: char| c <= ' ')
+                .chars()
+                .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+                .any(|c| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
+        }) {
+            return true;
+        }
+        match self.fold(expression, budget) {
+            Some(Folded::Text(text)) => {
+                self.summary(&text);
+                true
+            }
+            Some(Folded::Number(_) | Folded::Flag(_) | Folded::Nullish) => true,
+            Some(Folded::Object | Folded::Any) | None => false,
         }
     }
 
@@ -2025,9 +2182,60 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 self.touch(Builtin::Dom);
             }
         }
+        // An element the compiler builds (its native-tag rule: `<My-Link>` too), or one given a
+        // `component` attribute.
+        let attribute = |wanted: &str| {
+            opening
+                .attributes
+                .iter()
+                .find_map(|attribute| match attribute {
+                    JSXAttributeItem::Attribute(attribute)
+                        if matches!(&attribute.name, JSXAttributeName::Identifier(name)
+                        if name.name == wanted) =>
+                    {
+                        Some(attribute)
+                    }
+                    _ => None,
+                })
+        };
+        let element = !is_component_tag(&opening.name) || attribute("component").is_some();
+        // `<animate>` or `<set>` of `href` (any case, `xlink:href`), or of a name the module
+        // does not spell.
+        let animated = element
+            && tag.is_some_and(|tag| {
+                tag.eq_ignore_ascii_case("animate") || tag.eq_ignore_ascii_case("set")
+            })
+            && attribute("attributeName").is_some_and(|attribute| {
+                let spelled = match &attribute.value {
+                    Some(JSXAttributeValue::StringLiteral(value)) => value.value.as_str(),
+                    Some(JSXAttributeValue::ExpressionContainer(container)) => match container
+                        .expression
+                        .as_expression()
+                        .map(Expression::get_inner_expression)
+                    {
+                        Some(Expression::StringLiteral(value)) => value.value.as_str(),
+                        Some(Expression::TemplateLiteral(template)) => {
+                            template.single_quasi().and_then(|quasi| quasi.as_str())
+                        }
+                        _ => None,
+                    },
+                    _ => Some(""),
+                };
+                spelled.is_none_or(|spelled| {
+                    spelled
+                        .trim()
+                        .rsplit(':')
+                        .next()
+                        .is_some_and(|local| local.eq_ignore_ascii_case("href"))
+                })
+            });
         let outer = std::mem::replace(&mut self.native, native);
+        let outer_element = std::mem::replace(&mut self.element, element);
+        let outer_animated = std::mem::replace(&mut self.animated, animated);
         walk::walk_jsx_opening_element(self, opening);
         self.native = outer;
+        self.element = outer_element;
+        self.animated = outer_animated;
     }
 
     fn visit_jsx_attribute(&mut self, attribute: &JSXAttribute<'a>) {

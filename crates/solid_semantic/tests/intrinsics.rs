@@ -1248,7 +1248,7 @@ fn a_folded_script_url_is_code() {
         ),
         (
             "const s = \"javasc\"; export const A = () => <a href={s + \"ript:go()\"} />;",
-            "const s = \"javasc\"; export const A = (p) => <a href={p.s + \"ript:go()\"} />;",
+            "const s = \"javasc\"; export const A = (p) => <a href={\"/\" + p.s + \"ript:go()\"} />;",
         ),
         (
             "export const A = () => <a href={`javasc${\"ript\"}:go()`} />;",
@@ -2154,4 +2154,123 @@ fn typeof_and_inert_attributes() {
         )],
         find,
     );
+}
+
+/// #308: a navigating attribute of an element (`href`, `src`, `action`, `formaction`,
+/// `xlink:href`; any case, under `attr:` or `prop:` too) given a value the module does not tell
+/// is a URL that may be `javascript:`, as `setAttribute("href", u)` is: opaque. A value it
+/// tells stays intact: a string, number, boolean, `null` or `undefined` it folds to, the branch
+/// a folded test takes or either spelled branch, the right of `&&`, a concatenation or template
+/// whose leading string rules out a scheme; a component's prop, a Solid namespace that is not
+/// the attribute (`on:`), and a non-navigating attribute too.
+#[test]
+fn a_runtime_url_in_a_navigating_attribute_is_code() {
+    let long = long();
+    let rows: Vec<String> = [
+        // The issue's row, and the `setAttribute` it mirrors.
+        "let s = \"javas\"; s += \"cript:alert(1)\"; export const C = () => <a href={s}>x</a>;",
+        "let s = \"javas\"; s += \"cript:alert(1)\"; el.setAttribute(\"href\", s);",
+        "export const C = (p) => <a href={p.url}>x</a>;",
+        "export const C = (p) => <a href={p.s + \"ript:go()\"} />;",
+        "const [url] = createSignal(\"/\"); export const C = () => <a href={url()}>x</a>;",
+        "export const C = (p) => <img src={p.src} />;",
+        "export const C = (p) => <iframe src={p.src} />;",
+        "export const C = (p) => <form action={p.to} />;",
+        "export const C = (p) => <button formaction={p.to} />;",
+        "export const C = (p) => <button formAction={p.to} />;",
+        "export const C = (p) => <a HREF={p.url} />;",
+        "export const C = (p) => <svg><a xlink:href={p.url} /></svg>;",
+        "export const C = (p) => <a attr:href={p.url} />;",
+        "export const C = (p) => <a prop:href={p.url} />;",
+        "export const C = (p) => <x-link href={p.url} />;",
+        "export const C = (p) => <svg:a href={p.url} />;",
+        "export const C = (p) => <Dynamic component=\"a\" href={p.url} />;",
+        // A value only partly told.
+        "export const C = (p) => <iframe src={[p.src]} />;",
+        "export const C = (p) => <a href={p.url ?? \"#\"} />;",
+        "export const C = (p) => <a href={p.url || \"#\"} />;",
+        "export const C = (p) => <a href={p.on() ? p.url : \"/\"} />;",
+        "export const C = (p) => <a href={`${p.url}/x`} />;",
+        "export const C = (p) => <a href={`java${p.rest}`} />;",
+        "export const C = (p) => <a href={\"java\" + p.rest} />;",
+        "export const C = (p) => <a href={\" \\tja\\nva\" + p.rest} />;",
+        "export const C = (p) => <a href={p.a + \"/x\"} />;",
+        "export const C = (p) => <a href={() => p.url} />;",
+        // A `var` read where its declarator may not have run is `undefined`, not its
+        // initializer (review of #308, B1): the fold's unread branch is read.
+        "if (import.meta.env.DEV) { var on = true; }\nexport const C = (p) => <iframe src={on ? \"/\" : p.u} />;",
+        "if (import.meta.env.DEV) { var d = \"/\"; }\nexport const C = (p) => <iframe src={d || p.u} />;",
+        "if (import.meta.env.DEV) { var d = \"/\"; }\nexport const C = (p) => <iframe src={d ?? p.u} />;",
+        "if (import.meta.env.DEV) { var d = \"/\"; }\nconst e = d; export const C = (p) => <iframe src={e || p.u} />;",
+        "var d = \"/\"; export const C = (p) => <a href={d} />;",
+        // The compiler's native-tag rule: `<My-Link>` is an element.
+        "export const C = (p) => <My-Link href={p.url} />;",
+        // An SVG animation of `href` given a value the module does not tell.
+        "export const C = (p) => <svg><a><animate attributeName=\"href\" values={p.v} /></a></svg>;",
+        "export const C = (p) => <svg><a><set attributeName=\"xlink:href\" to={p.v} /></a></svg>;",
+        "export const C = (p) => <svg><a><set attributeName=\"HREF\" from={p.v} /></a></svg>;",
+        "export const C = (p) => <svg><a><animate attributeName=\"href\" by={p.v} /></a></svg>;",
+        "export const C = (p) => <svg><a><set attributeName={p.n} to={p.v} /></a></svg>;",
+        "export const C = (p) => <svg><a><animate attributeName=\"href\" values={\"/a;\" + p.v} /></a></svg>;",
+        "export const C = () => <svg><a><set attributeName=\"href\" to=\"javascript:alert(1)\" /></a></svg>;",
+        // A value read back from the DOM (review of #307, note 2).
+        "let d; export const C = (p) => <><div ref={d} class={p.c} /><a href={d.className} /></>;",
+    ]
+    .iter()
+    .map(|row| (*row).to_owned())
+    .chain([format!("export const C = () => <a href={{{long}}} />;")])
+    .collect();
+    let rows: Vec<(&str, Not)> = rows.iter().map(|row| (row.as_str(), Opaque)).collect();
+    check(&rows, find);
+    for source in [
+        "export const C = () => <a href=\"/home\">x</a>;",
+        "export const C = () => <a href={\"/home\"}>x</a>;",
+        "const home = \"/home\"; export const C = () => <a href={home}>x</a>;",
+        "export const C = (p) => <a href={p.on() ? \"/a\" : \"/b\"} />;",
+        "export const C = (p) => <a href={p.on() ? (p.x() ? \"/a\" : \"/c\") : \"/b\"} />;",
+        "export const C = (p) => <a href={`/user/${p.id}`} />;",
+        "export const C = (p) => <a href={`https://solidjs.com/${p.id}`} />;",
+        "export const C = (p) => <a href={\"#\" + p.id} />;",
+        "export const C = (p) => <a href={\"?q=\" + p.q() + \"&x\"} />;",
+        "export const C = (p) => <a href={\"mailto:\" + p.mail} />;",
+        "export const C = (p) => <a href={\" /\" + p.id} />;",
+        "export const C = (p) => <img src={p.on() && \"/a.png\"} />;",
+        "export const C = () => <a href={undefined} />;",
+        "export const C = () => <a href={null} />;",
+        "export const C = () => <a href={1} />;",
+        "export const C = () => <a href />;",
+        "export const C = (p) => <Link href={p.url} />;",
+        "export const C = (p) => <A href={p.url} />;",
+        "export const C = (p) => <a on:href={p.url} />;",
+        "export const C = (p) => <a data-href={p.url} title={p.t} />;",
+        "export const C = (p) => <img alt={p.alt} />;",
+        // A `const` or a `let` never written is its initializer wherever it is read.
+        "const on = true; export const C = (p) => <iframe src={on ? \"/\" : p.u} />;",
+        "const d = \"/\"; export const C = (p) => <iframe src={d || p.u} />;",
+        "let d = \"/\"; export const C = (p) => <iframe src={d ?? p.u} />;",
+        // An animation of another attribute, or of `href` with values the module tells.
+        "export const C = (p) => <svg><rect><animate attributeName=\"x\" values={p.v} /></rect></svg>;",
+        "export const C = () => <svg><a><set attributeName=\"href\" to={\"/next\"} /></a></svg>;",
+        "export const C = () => <svg><a><animate attributeName=\"href\" values=\"/a;/b\" /></a></svg>;",
+    ] {
+        assert!(all_intact(source), "intact expected:\n{source}");
+    }
+}
+
+/// Review of #307, note 1 (documented residuals): past the fold's budget an inert attribute's
+/// text is not read, so a timer's name or a `javascript:` built there goes unseen, as a string
+/// the module builds at run time outside JSX does. Pinned as the current behaviour: an inert
+/// attribute's value runs nothing.
+#[test]
+fn an_inert_attribute_past_the_budget_is_not_read() {
+    let long = long();
+    let timer = format!("export const C = () => <div class={{\"setTim\" + \"eout\" + {long}}} />;");
+    let script = format!(
+        "export const C = () => <div class={{\"javas\" + \"cript:alert(1)\" + {long}}} />;"
+    );
+    assert!(
+        find(&timer).intact(Timer),
+        "Timer intact expected:\n{timer}"
+    );
+    assert!(!opaque(&script), "not opaque expected:\n{script}");
 }
