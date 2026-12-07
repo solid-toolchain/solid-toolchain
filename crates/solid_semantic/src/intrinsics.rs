@@ -140,10 +140,39 @@
 //!   nothing: a number, a bigint, a boolean, `null`, `undefined`, a `typeof`'s string, an
 //!   arithmetic, bitwise, comparison or unary result, a concatenation of those, a symbol of
 //!   the built-in `Symbol` (`x[Symbol.iterator]`, `Symbol("…")`, `Symbol.for(…)`, where
-//!   [`Builtin::Symbol`] is intact), or a binding only ever holding one (declared alone with an
+//!   [`Builtin::Symbol`] is intact), a `Math` function's result or `Number(…)`'s (R2: a
+//!   number, where [`Builtin::Conversions`] is intact and the module leaves `Math` and its
+//!   members alone, `Scan::math_written`), or a binding only ever holding one (declared alone with an
 //!   initializer, never redeclared, every write `=`, `op=` or `++` given one: a loop's counter,
-//!   `for (let i = 0; i < n; i++) x[i]`). Not told: a parameter (`(k) => o[k]`), a call's
-//!   result, a `for … in` key, an import, a TypeScript assertion (`k as "a" | "b"`). The same
+//!   `for (let i = 0; i < n; i++) x[i]`); or a choice among such keys (R1: `c ? "a" : "b"`,
+//!   `k || "a"`, `k ?? "a"`, `x && "a"`, each operand that may be its value told: `&&`'s left
+//!   is its value only when falsy), which names each candidate, through every route a name
+//!   takes (a call's by its callee's name, `Promise` and `Symbol` on any receiver; W1 takes a
+//!   single name); or (R6) a `for … of` loop's variable, never written nor redeclared, over
+//!   an array literal of strings the module spells (and numbers), in place or a `const` that
+//!   keeps them (never written, redeclared or exported; every reference a loop's right side, a
+//!   spread, an element read or a member of [`KEEPS`]: not `push` nor `map`, whose callback
+//!   gets the array, nor `sort` or `reverse`, which return it, nor a key the module cannot
+//!   tell), where [`Builtin::ArrayProto`]
+//!   is intact (the loop runs the array's iterator): each of those strings. Not told: a
+//!   parameter (`(k) => o[k]`), a call's
+//!   result, a `for … in` key, an import, a TypeScript assertion (`k as "a" | "b"`). But
+//!   (R3) a read whose value is only converted, compared, tested or dropped hands what it
+//!   reads to nothing, whatever its key ([`Scan::quiet`]): an operand of `!`, `typeof`,
+//!   `void`, `-`, `+`, `~`, of a comparison, an arithmetic or bitwise operator, `in`'s left, an
+//!   untagged template's substitution, a test (`if`, a loop's, `?:`'s, a `switch`'s and its
+//!   cases), a dropped value (a statement, a sequence's but the last, a `for`'s init and
+//!   update), an argument of the global `String`, `Number` or `Boolean` (where
+//!   [`Builtin::Conversions`] is intact), a `?:`, `||`, `??` or `&&` so used (each operand
+//!   that may be its value), and (R3b) a callback's result (not an `async` one's, nor a
+//!   generator's) that a real array's `every`, `filter`, `find`, `findIndex`, `findLast`,
+//!   `findLastIndex` or `some` tests (an array literal, `Array.from`/`Array.of`, a real array's
+//!   `map`/`filter`, or a `const` holding one that never escapes: no `sort`, `reverse`,
+//!   `fill` or `copyWithin`, which return it, no callback that may get it but an arrow with
+//!   fewer parameters, [`Scan::handed`]), where
+//!   [`Builtin::ArrayProto`] is intact); never one called, stored, returned, passed, spread,
+//!   thrown, awaited, yielded, iterated, rendered, given to a tag or `instanceof`, or a
+//!   further member's object. The same
 //!   key given `Reflect.get` or `Object.getOwnPropertyDescriptor` (`Reflect.get(document,
 //!   "default" + "View")`; a told one reads its name on the receiver); `Reflect`'s `get`,
 //!   `getOwnPropertyDescriptor`, `apply` or `construct`, or `Object`'s `values`, `entries` or
@@ -182,7 +211,12 @@
 //!   `srcdoc`; `createElement(NS)` of a tag the module does not spell; one of those seven held
 //!   other than as a direct callee (`el.setAttribute.call(…)`, an alias, a destructuring key);
 //!   a member `open` called with a first argument that is not a URL the module tells (as a
-//!   navigation's, below: `document.open(url, "_self", "")` is `window.open`); a
+//!   navigation's, below: `document.open(url, "_self", "")` is `window.open`), but on a
+//!   module `const` object literal that owns it (R5, [`Scan::own_open`]: no spread, no
+//!   computed key, every `open` a method or a function or arrow value; never written,
+//!   exported nor redeclared, every reference a member read, no function of it reading its own
+//!   `this`, no member `open` written on any receiver, no key the module does not spell
+//!   written); a
 //!   `<script>` element; a JSX `on…` attribute (any case) given a string, or any `attr:on…`;
 //!   a JSX attribute's value the compiler folds into the markup (its static evaluation, taken
 //!   wide: a binding never written for its initializer, wherever it is read), under an `on…`
@@ -544,6 +578,20 @@ const REFLECTED: &str = "Object Reflect __proto__ prototype";
 /// The timers that run a string as code.
 const EVALUATORS: &str = "setInterval setTimeout";
 /// The calls whose spelled arguments say whether they make code: called only directly.
+/// `Math`'s functions that return a number (or throw), whatever their arguments (R2).
+const MATH_NUMBERS: &str = "abs acos acosh asin asinh atan atan2 atanh cbrt ceil clz32 cos cosh \
+    exp expm1 floor fround hypot imul log log10 log1p log2 max min pow random round sign sin \
+    sinh sqrt tan tanh trunc";
+
+/// What a key [harmless](harmless) relies on (R2): the global `Math` and `Number` are the
+/// built-ins.
+const MATH_USE: u8 = 1;
+const NUMBER_USE: u8 = 2;
+/// An `&&`'s left taken to name nothing (falsy: `""`, `0`, `NaN`, `null`, `undefined`,
+/// `false`), but `document.all` is falsy too, and its string is its `toString`'s,
+/// `valueOf`'s or `Symbol.toPrimitive`'s: none of them written (`Scan::stringifier_written`).
+const FALSY_USE: u8 = 4;
+
 const SPELLED_CALLS: &str = "createAttribute createAttributeNS createElement createElementNS \
     setAttribute setAttributeNS toggleAttribute";
 
@@ -797,6 +845,27 @@ impl Intrinsics {
             patch_symbol: false,
             members_written: std::mem::take(&mut declarators.written),
             held_objects: FxHashSet::default(),
+            open_receivers: Vec::new(),
+            open_written: false,
+            member_reads: FxHashMap::default(),
+            exported: FxHashSet::default(),
+            key_uses: 0,
+            patch_uses: 0,
+            math_written: false,
+            quiet: FxHashMap::default(),
+            tested_sets: vec![Vec::new()],
+            quiet_uses: 0,
+            tagged: FxHashSet::default(),
+            tested_receivers: Vec::new(),
+            loop_keys: FxHashMap::default(),
+            iterated: FxHashMap::default(),
+            kept_reads: FxHashMap::default(),
+            loop_arrays: Vec::new(),
+            looped: false,
+            handed: FxHashSet::default(),
+            closed: FxHashSet::default(),
+            dropped_statements: FxHashSet::default(),
+            dropped: FxHashSet::default(),
         };
         for symbol in scoping.symbol_ids() {
             for reference in scoping.get_resolved_references(symbol) {
@@ -820,8 +889,10 @@ impl Intrinsics {
             }
         }
         scan.visit_program(program);
+        let mut key_uses = scan.key_uses;
         if !harmless_bindings(
             std::mem::take(&mut scan.keyed),
+            &mut key_uses,
             scoping,
             &scan.declarators,
             &declarators.plain,
@@ -856,14 +927,22 @@ impl Intrinsics {
         }
         // A patch's computed key named nothing only if its bindings hold no string and its
         // symbols are the built-in `Symbol`'s (#333).
+        let mut patch_uses = scan.patch_uses;
         if !harmless_bindings(
             std::mem::take(&mut scan.patch_keyed),
+            &mut patch_uses,
             scoping,
             &scan.declarators,
             &declarators.plain,
         ) || (scan.patch_symbol && scan.found.touched & Builtin::Symbol.bit() != 0)
         {
             scan.patch_any();
+        }
+        // R5: a member `open` called on a literal of the module's that owns it.
+        for symbol in std::mem::take(&mut scan.open_receivers) {
+            if !scan.own_open(symbol) {
+                scan.opaque();
+            }
         }
         // A function a timer is given whose own `this` it reads: the timer calls it with the
         // global object (#341, G1).
@@ -875,6 +954,43 @@ impl Intrinsics {
             if function.is_some_and(|span| scan.uses_this.contains(&span)) {
                 scan.reach();
             }
+        }
+        // R6: a loop's array keeps the strings it was taken for, iterated by the built-in.
+        for symbol in std::mem::take(&mut scan.loop_arrays) {
+            if !scan.kept_array(symbol) {
+                scan.opaque();
+            }
+        }
+        if scan.looped && scan.found.touched & Builtin::ArrayProto.bit() != 0 {
+            scan.opaque();
+        }
+        // R3b: a filter's receiver taken for a real array is one.
+        for symbol in std::mem::take(&mut scan.tested_receivers) {
+            if !scan.real_binding(symbol) {
+                scan.opaque();
+            }
+        }
+        // R3: a quiet read's conversion is the realm's, a callback's test the array's.
+        if (scan.quiet_uses & QUIET_CONVERTED != 0
+            && scan.found.touched & Builtin::Conversions.bit() != 0)
+            || (scan.quiet_uses & QUIET_TESTED != 0
+                && scan.found.touched & Builtin::ArrayProto.bit() != 0)
+        {
+            scan.opaque();
+        }
+        // R2: a key a `Math` or `Number` call gives is a number only where it is the built-in
+        // (checked last: `Scan::all` and `Scan::patch_any` above may write it).
+        // An `&&`'s falsy left names nothing only where `document.all`'s string is its own.
+        let replaced = |scan: &Scan<'_, '_>, uses: u8| {
+            (uses & MATH_USE != 0 && scan.math_written)
+                || (uses & NUMBER_USE != 0 && scan.found.touched & Builtin::Conversions.bit() != 0)
+                || (uses & FALSY_USE != 0 && scan.stringifier_written)
+        };
+        if replaced(&scan, patch_uses) {
+            scan.patch_any();
+        }
+        if replaced(&scan, key_uses) {
+            scan.opaque();
         }
         scan.found.stringifier = scan.stringifier_written || scan.json_written;
         scan.found
@@ -1017,7 +1133,12 @@ impl<'a> Visit<'a> for Declarators<'_, 'a> {
 /// (#328): a number, a bigint, a boolean, `null`, `undefined` or a `typeof` string, or a
 /// concatenation of those. A binding it reads is pushed on `bindings`, each to be proven so
 /// once the walk knows its writes ([`harmless_bindings`]).
-fn harmless(expression: &Expression<'_>, scoping: &Scoping, bindings: &mut Vec<SymbolId>) -> bool {
+fn harmless(
+    expression: &Expression<'_>,
+    scoping: &Scoping,
+    bindings: &mut Vec<SymbolId>,
+    uses: &mut u8,
+) -> bool {
     solid_kernel::work::tick();
     match expression.get_inner_expression() {
         Expression::NumericLiteral(_)
@@ -1033,23 +1154,26 @@ fn harmless(expression: &Expression<'_>, scoping: &Scoping, bindings: &mut Vec<S
         // every other operator gives a number, a bigint or a boolean.
         Expression::BinaryExpression(binary) => {
             binary.operator != BinaryOperator::Addition
-                || (harmless(&binary.left, scoping, bindings)
-                    && harmless(&binary.right, scoping, bindings))
+                || (harmless(&binary.left, scoping, bindings, uses)
+                    && harmless(&binary.right, scoping, bindings, uses))
         }
         Expression::ConditionalExpression(conditional) => {
-            harmless(&conditional.consequent, scoping, bindings)
-                && harmless(&conditional.alternate, scoping, bindings)
+            harmless(&conditional.consequent, scoping, bindings, uses)
+                && harmless(&conditional.alternate, scoping, bindings, uses)
         }
-        // `&&` returns its left side only when falsy: `""`, `0`, `NaN`, `null`, … name nothing.
+        // `&&` returns its left side only when falsy: `""`, `0`, `NaN`, `null`, … name nothing
+        // (`document.all` aside: [`FALSY_USE`]).
         Expression::LogicalExpression(logical) => {
-            (logical.operator == LogicalOperator::And
-                || harmless(&logical.left, scoping, bindings))
-                && harmless(&logical.right, scoping, bindings)
+            (logical.operator == LogicalOperator::And && {
+                *uses |= FALSY_USE;
+                true
+            } || harmless(&logical.left, scoping, bindings, uses))
+                && harmless(&logical.right, scoping, bindings, uses)
         }
         Expression::SequenceExpression(sequence) => sequence
             .expressions
             .last()
-            .is_some_and(|last| harmless(last, scoping, bindings)),
+            .is_some_and(|last| harmless(last, scoping, bindings, uses)),
         Expression::Identifier(identifier) => {
             match identifier
                 .reference_id
@@ -1063,6 +1187,34 @@ fn harmless(expression: &Expression<'_>, scoping: &Scoping, bindings: &mut Vec<S
                 None => matches!(identifier.name.as_str(), "undefined" | "NaN" | "Infinity"),
             }
         }
+        // R2: a number, where the global `Math` or `Number` is the built-in (the caller's
+        // check, by `uses`): `Math.floor(x)`, `Math.random()`, `Number(s)`. An argument's
+        // conversion may run code or throw; no key is read then.
+        Expression::CallExpression(call) => {
+            let unresolved = |expression: &Expression<'_>, name: &str| {
+                matches!(expression.get_inner_expression(), Expression::Identifier(identifier)
+                    if identifier.name == name
+                        && identifier
+                            .reference_id
+                            .get()
+                            .and_then(|reference| scoping.get_reference(reference).symbol_id())
+                            .is_none())
+            };
+            match call.callee.get_inner_expression() {
+                Expression::StaticMemberExpression(member)
+                    if unresolved(&member.object, "Math")
+                        && listed(MATH_NUMBERS, &member.property.name) =>
+                {
+                    *uses |= MATH_USE;
+                    true
+                }
+                callee if unresolved(callee, "Number") => {
+                    *uses |= NUMBER_USE;
+                    true
+                }
+                _ => false,
+            }
+        }
         _ => false,
     }
 }
@@ -1073,6 +1225,7 @@ fn harmless(expression: &Expression<'_>, scoping: &Scoping, bindings: &mut Vec<S
 /// counter (`for (let i = 0; i < n; i++)`) is.
 fn harmless_bindings(
     bindings: Vec<SymbolId>,
+    uses: &mut u8,
     scoping: &Scoping,
     declarators: &FxHashMap<SymbolId, (VariableDeclarationKind, Option<&Expression<'_>>)>,
     plain: &FxHashMap<SymbolId, (usize, Vec<&Expression<'_>>)>,
@@ -1100,10 +1253,10 @@ fn harmless_bindings(
             .get(&symbol)
             .map_or((0, &[][..]), |(count, values)| (*count, values.as_slice()));
         if writes != count
-            || !harmless(init, scoping, &mut pending)
+            || !harmless(init, scoping, &mut pending, uses)
             || !values
                 .iter()
-                .all(|value| harmless(value, scoping, &mut pending))
+                .all(|value| harmless(value, scoping, &mut pending, uses))
         {
             return false;
         }
@@ -1265,6 +1418,134 @@ struct Scan<'s, 'a> {
     members_written: FxHashSet<Span>,
     /// The global objects (`window`, …) read only for such a member, by span: not reached.
     held_objects: FxHashSet<Span>,
+    /// The bindings a member `open` is called on with a URL the module does not tell (R5):
+    /// each must be [its own literal's](Scan::own_open), else opaque.
+    open_receivers: Vec<SymbolId>,
+    /// A member named `open` written on any receiver (`this.open = …` in a literal's method),
+    /// or a key the module does not spell ([`Scan::all`]): no literal's `open` is its own.
+    open_written: bool,
+    /// Each binding's references that are a member's object, read (not in a write position):
+    /// `o.x`, `o["x"]`, `o.x()`.
+    member_reads: FxHashMap<SymbolId, usize>,
+    /// The bindings an `export` declaration declares (`export const o = …`): an importer
+    /// holds them, with no reference here.
+    exported: FxHashSet<SymbolId>,
+    /// The built-ins a read's computed key relies on to name nothing ([`harmless`]'s
+    /// [`MATH_USE`], [`NUMBER_USE`]), its bindings' included once proven.
+    key_uses: u8,
+    /// [`Scan::key_uses`] for a patch's key.
+    patch_uses: u8,
+    /// The global `Math` may not be the built-in, or one of its members may be replaced: it is
+    /// written or deleted, a member named `Math` is written or is a patch's key on any
+    /// receiver (`globalThis.Math = …`, `{ Math }`), a member is written on it (`Math.round =
+    /// …`, `g.Math.round = …`), it is held other than as a member's object (`const M = Math`,
+    /// `Object.assign(Math, …)`, `const { round } = Math`), or a key the module does not spell
+    /// is written ([`Scan::all`]).
+    math_written: bool,
+    /// R3: the expressions whose value is only converted, compared, tested or dropped, by
+    /// span (their inner expression's), each with what that relies on ([`QUIET_CONVERTED`]:
+    /// a conversion's call, [`QUIET_TESTED`]: an array method's callback test): a computed
+    /// read there whose key the module cannot tell hands the value it reads to nothing.
+    /// The second is the index in [`Scan::tested_sets`] of the bindings a tested callback's
+    /// receiver relies on (`0`: none).
+    quiet: FxHashMap<Span, (u8, usize)>,
+    /// The bindings each tested callback's receiver ([`Scan::real_array`]) relies on, by
+    /// index; the first empty.
+    tested_sets: Vec<Vec<SymbolId>>,
+    /// What the quiet reads accepted relied on ([`Scan::quiet`]'s bits).
+    quiet_uses: u8,
+    /// The templates a tag is given (`` tag`${x}` ``): their substitutions are the tag's
+    /// arguments, not converted.
+    tagged: FxHashSet<Span>,
+    /// The bindings R3b takes for real arrays (a filter's receiver): each must be
+    /// [one](Scan::real_binding) once the walk is done.
+    tested_receivers: Vec<SymbolId>,
+    /// The bindings a member read may hand out (R3b): one of [`RETURNS_ARRAY`], one of
+    /// [`CALLBACK_METHODS`] whose callback is not [closed](Scan::closed), or a key the module
+    /// cannot tell. Another module's code may give the array an own `filter`.
+    handed: FxHashSet<SymbolId>,
+    /// The callees (by span) of a [`CALLBACK_METHODS`] call whose callback is
+    /// [closed](Scan::closed).
+    closed: FxHashSet<Span>,
+    /// The expressions (by inner span) an expression statement drops.
+    dropped_statements: FxHashSet<Span>,
+    /// The callees (by span) of a [`RETURNS_ARRAY`] call whose result a statement drops
+    /// (`K.sort();`): the array is not handed out.
+    dropped: FxHashSet<Span>,
+    /// R6: each `for … of` loop's variable over an array of strings the module spells, with
+    /// those strings and the array's binding (`None`: a literal in place).
+    loop_keys: FxHashMap<SymbolId, (Vec<String>, Option<SymbolId>)>,
+    /// R6: each binding's references that are a `for … of`'s right side or spread (`[...K]`,
+    /// `f(...K)`, `{ ...K }`: its elements read, the array not handed out).
+    iterated: FxHashMap<SymbolId, usize>,
+    /// R6: each binding's member reads that write no element and hand the array to no
+    /// callback ([`KEEPS`], or an element).
+    kept_reads: FxHashMap<SymbolId, usize>,
+    /// R6: the arrays whose strings a computed key was taken for: each must
+    /// [keep them](Scan::kept_array) once the walk is done.
+    loop_arrays: Vec<SymbolId>,
+    /// R6: a computed key was taken for a loop's strings: [`Builtin::ArrayProto`] (the
+    /// array's iterator) must be intact.
+    looped: bool,
+}
+
+/// [`Scan::quiet`]: a value converted by the global `String`, `Number` or `Boolean`
+/// ([`Builtin::Conversions`] intact), or returned by a callback a real array's filtering
+/// method tests ([`Builtin::ArrayProto`] intact).
+const QUIET_CONVERTED: u8 = 1;
+const QUIET_TESTED: u8 = 2;
+/// An operand that is plainly quiet: a test, a comparison, an operator's conversion, a
+/// statement's dropped value.
+const QUIET: u8 = 0;
+
+/// The array members that leave its elements as they are and hand the array to no callback
+/// (R6): `pop` and `shift` keep only its own elements. Not `sort` nor `reverse`: each returns
+/// the array itself (`K.sort().push(s)`), as `fill` and `copyWithin` do ([`RETURNS_ARRAY`]).
+const KEEPS: &str = "at concat entries flat includes indexOf join keys lastIndexOf length pop \
+    shift slice toLocaleString toReversed toSorted toSpliced toString values with";
+
+/// The array methods that return the array itself: its holder hands it out (R3b, R6).
+const RETURNS_ARRAY: &str = "copyWithin fill reverse sort";
+
+/// The array methods whose callback gets the array as its third argument (`reduce`'s and
+/// `reduceRight`'s as their fourth): its holder hands it out unless the callback is an arrow
+/// with fewer parameters and no rest (R3b, [`Scan::closed`]).
+const CALLBACK_METHODS: &str = "every filter find findIndex findLast findLastIndex flatMap \
+    forEach map reduce reduceRight some";
+
+/// The array methods that only test their callback's result (R3b).
+const TESTERS: &str = "every filter find findIndex findLast findLastIndex some";
+
+/// Whether a function body reads its own `arguments` (an arrow's in it is its; a nested
+/// function's is not) (R3b).
+struct ReadsArguments {
+    found: bool,
+}
+
+impl<'a> Visit<'a> for ReadsArguments {
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        solid_kernel::work::tick();
+        self.found |= identifier.name == "arguments";
+    }
+    fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
+}
+
+/// The `return` arguments of a function body, not of a function nested in it (R3b).
+/// Each one's inner expression's span.
+struct Returns<'r> {
+    found: &'r mut Vec<Span>,
+}
+
+impl<'a> Visit<'a> for Returns<'_> {
+    fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
+        solid_kernel::work::tick();
+        if let Some(argument) = &statement.argument {
+            self.found.push(argument.get_inner_expression().span());
+        }
+    }
+    fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
+    fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+    fn visit_class(&mut self, _: &Class<'a>) {}
 }
 
 /// A JSX attribute that navigates to its value ([`NAVIGATES`], `xlink:href` too, any case), as
@@ -1420,7 +1701,8 @@ impl<'a> Scan<'_, 'a> {
             || unchained_member(expression).is_some_and(|member| {
                 match member.static_property_name() {
                     Some(static_name) => static_name.as_str() == Some(name),
-                    None => self.told_name(member).as_deref() == Some(name),
+                    // R1: any name a choice of keys may give (`g[c ? "Promise" : "x"]`).
+                    None => self.told_names(member).iter().any(|told| told == name),
                 }
             })
     }
@@ -1433,11 +1715,54 @@ impl<'a> Scan<'_, 'a> {
         })
     }
 
-    /// What a computed key (a member's, a pattern's) may name (#328): `Some(Some(name))` one
+    /// What a computed key (a member's, a pattern's) may name (#328): `Some(names)` the names
     /// the module spells (a string, a `const` holding one, a concatenation or a template it
-    /// folds to one), `Some(None)` none ([harmless](harmless): a number, a boolean, …), `None`
-    /// any (`k`, `["default", "View"].join("")`, a call's result, a parameter).
-    fn computed_key(&mut self, key: &Expression<'a>) -> Option<Option<String>> {
+    /// folds to one), none ([harmless](harmless): a number, a boolean, …), or, R1, a choice
+    /// among keys so told (`c ? "a" : "b"`, `k || "a"` where `k` is told, `a && "b"`: every
+    /// candidate is named); `None` any (`k`, `["default", "View"].join("")`, a call's result,
+    /// a parameter, `k || "a"` where `k` is not told).
+    fn computed_key(&mut self, key: &Expression<'a>) -> Option<Vec<String>> {
+        let mut names = Vec::new();
+        self.key_names(key, &mut names).then_some(names)
+    }
+
+    /// [`Scan::computed_key`], its names pushed on `names`: whether every value is told.
+    fn key_names(&mut self, key: &Expression<'a>, names: &mut Vec<String>) -> bool {
+        solid_kernel::work::tick();
+        // R6: a loop's variable over strings the module spells is each of them.
+        if let Some((strings, array)) = self.loop_strings(key).cloned() {
+            names.extend(strings);
+            self.loop_arrays.extend(array);
+            self.looped = true;
+            return true;
+        }
+        if let Some(name) = self.one_key(key) {
+            names.extend(name);
+            return true;
+        }
+        // R1: a choice among told keys. Each operand that may be the value is told: `?:`'s
+        // branches (its test is no key), `||`'s and `??`'s both sides (the left is the value
+        // when truthy or not nullish), `&&`'s right (its left is the value only when falsy:
+        // `""`, `0`, `NaN`, `null`, … name nothing, as [`harmless`] takes it).
+        match key.get_inner_expression() {
+            Expression::ConditionalExpression(conditional) => {
+                self.key_names(&conditional.consequent, names)
+                    && self.key_names(&conditional.alternate, names)
+            }
+            Expression::LogicalExpression(logical) => {
+                (logical.operator == LogicalOperator::And && {
+                    self.key_uses |= FALSY_USE;
+                    true
+                } || self.key_names(&logical.left, names))
+                    && self.key_names(&logical.right, names)
+            }
+            _ => false,
+        }
+    }
+
+    /// One computed key's value as [`Scan::computed_key`] tells it without a choice:
+    /// `Some(Some(name))`, `Some(None)` no name, `None` not told.
+    fn one_key(&mut self, key: &Expression<'a>) -> Option<Option<String>> {
         if let Some(name) = self.spelled_key(key) {
             return Some(name.as_str().map(str::to_owned));
         }
@@ -1476,11 +1801,50 @@ impl<'a> Scan<'_, 'a> {
             return Some(None);
         }
         let mut bindings = Vec::new();
-        if harmless(key, self.scoping, &mut bindings) {
+        if harmless(key, self.scoping, &mut bindings, &mut self.key_uses) {
             self.keyed.extend(bindings);
             return Some(None);
         }
         None
+    }
+
+    /// The names a member may have where its key is a choice (R1, [`Scan::computed_key`]):
+    /// its static or told name, else each string a `?:`, `||`, `??` or `&&` over its key may
+    /// give that the module spells or folds to. A candidate not told makes the read opaque
+    /// ([`Scan::computed_key`]), so the names here need not be complete for one.
+    fn told_names(&self, member: &MemberExpression<'a>) -> Vec<String> {
+        if let Some(name) = self.told_name(member) {
+            return vec![name];
+        }
+        let mut names = Vec::new();
+        if let MemberExpression::ComputedMemberExpression(computed) = member {
+            self.candidate_names(&computed.expression, &mut names);
+        }
+        names
+    }
+
+    /// [`Scan::told_names`]' strings of a key, pushed on `names`.
+    fn candidate_names(&self, key: &Expression<'a>, names: &mut Vec<String>) {
+        solid_kernel::work::tick();
+        if let Some((strings, _)) = self.loop_strings(key) {
+            names.extend(strings.iter().cloned());
+            return;
+        }
+        if let Some(name) = self.told_key(key) {
+            names.push(name);
+            return;
+        }
+        match key.get_inner_expression() {
+            Expression::ConditionalExpression(conditional) => {
+                self.candidate_names(&conditional.consequent, names);
+                self.candidate_names(&conditional.alternate, names);
+            }
+            Expression::LogicalExpression(logical) => {
+                self.candidate_names(&logical.left, names);
+                self.candidate_names(&logical.right, names);
+            }
+            _ => {}
+        }
     }
 
     /// What a JSX attribute's expression folds to in the markup (`solid_plan`'s `fold`): a
@@ -1662,6 +2026,9 @@ impl<'a> Scan<'_, 'a> {
         // or a function's `toString`.
         self.promise_written = true;
         self.stringifier_written = true;
+        // Or `open` (R5), or `Math` (R2).
+        self.open_written = true;
+        self.math_written = true;
         // A key the module does not spell may be `document`, on the global object.
         self.found.installed = u16::MAX;
     }
@@ -1946,6 +2313,8 @@ impl<'a> Scan<'_, 'a> {
         if self.names(member.object(), "Symbol") {
             self.touch(Builtin::Symbol);
         }
+        // `Math.round = …`, `g.Math.round = …` (R2).
+        self.math_written |= self.names(member.object(), "Math");
         match self.member_name(member).map(JSStr::as_str) {
             Some(Some(name)) => self.write_named(name),
             // A name with a lone surrogate names no built-in.
@@ -1963,11 +2332,7 @@ impl<'a> Scan<'_, 'a> {
                     // A fresh literal written by a key the module cannot tell is a patch
                     // (`const o = {}; o[k] = f`, as `{ [k]: f }` is: #333); a key deleted
                     // puts nothing.
-                    match self.patch_key(&computed.expression) {
-                        Some(Some(name)) => self.patch_name(&name),
-                        Some(None) => {}
-                        None => self.patch_any(),
-                    }
+                    self.patch(Some(&computed.expression));
                 }
             }
         }
@@ -1985,6 +2350,8 @@ impl<'a> Scan<'_, 'a> {
         self.promise_written |= name == "Promise";
         self.stringifier_written |= name == "toString" || name == "valueOf";
         self.json_written |= name == "toJSON";
+        self.open_written |= name == "open";
+        self.math_written |= name == "Math";
         if name == "__proto__" {
             self.all();
         }
@@ -2328,19 +2695,13 @@ impl<'a> Scan<'_, 'a> {
             }
         }
         self.promise_written |= name == "Promise";
+        self.math_written |= name == "Math";
     }
 
     /// A patch's key given as a call's argument (`Reflect.set(o, k, f)` on a fresh `o`): a
     /// spread or a missing one may be any name.
     fn patch_argument(&mut self, key: Option<&Argument<'a>>) {
-        match key
-            .and_then(Argument::as_expression)
-            .map(|key| self.patch_key(key))
-        {
-            Some(Some(Some(name))) => self.patch_name(&name),
-            Some(Some(None)) => {}
-            _ => self.patch_any(),
-        }
+        self.patch(key.and_then(Argument::as_expression));
     }
 
     /// A patch's key the module cannot tell (#333): it may name any of route 4's names.
@@ -2354,6 +2715,7 @@ impl<'a> Scan<'_, 'a> {
             self.touch(group);
         }
         self.promise_written = true;
+        self.math_written = true;
     }
 
     /// What a patch's computed key may name (#333), as [`Scan::computed_key`] tells a read's,
@@ -2387,11 +2749,465 @@ impl<'a> Scan<'_, 'a> {
             return Some(None);
         }
         let mut bindings = Vec::new();
-        if harmless(key, self.scoping, &mut bindings) {
+        if harmless(key, self.scoping, &mut bindings, &mut self.patch_uses) {
             self.patch_keyed.extend(bindings);
             return Some(None);
         }
         None
+    }
+
+    /// A patch's computed key (`None`: none given): each name it may be ([`Scan::patch_key`],
+    /// or R1's choice among such keys: `{ [c ? "a" : "b"]: f }`), or any.
+    fn patch(&mut self, key: Option<&Expression<'a>>) {
+        if !key.is_some_and(|key| self.patch_names(key)) {
+            self.patch_any();
+        }
+    }
+
+    /// [`Scan::patch`]: each name `key` may be is patched; whether every value is told.
+    fn patch_names(&mut self, key: &Expression<'a>) -> bool {
+        solid_kernel::work::tick();
+        // R6: a loop's variable over strings the module spells.
+        if let Some((strings, array)) = self.loop_strings(key).cloned() {
+            for name in &strings {
+                self.patch_name(name);
+            }
+            self.loop_arrays.extend(array);
+            self.looped = true;
+            return true;
+        }
+        match self.patch_key(key) {
+            Some(Some(name)) => {
+                self.patch_name(&name);
+                return true;
+            }
+            Some(None) => return true,
+            None => {}
+        }
+        match key.get_inner_expression() {
+            Expression::ConditionalExpression(conditional) => {
+                self.patch_names(&conditional.consequent)
+                    && self.patch_names(&conditional.alternate)
+            }
+            Expression::LogicalExpression(logical) => {
+                (logical.operator == LogicalOperator::And && {
+                    self.patch_uses |= FALSY_USE;
+                    true
+                } || self.patch_names(&logical.left))
+                    && self.patch_names(&logical.right)
+            }
+            _ => false,
+        }
+    }
+
+    /// R6: `key` is a `for … of` loop's variable, never written nor redeclared, over an array
+    /// of strings the module spells: those strings, and the array's binding.
+    fn loop_strings(&self, key: &Expression<'a>) -> Option<&(Vec<String>, Option<SymbolId>)> {
+        let Expression::Identifier(identifier) = key.get_inner_expression() else {
+            return None;
+        };
+        let symbol = self.symbol(identifier)?;
+        if self.written.contains(&symbol) || !self.scoping.symbol_redeclarations(symbol).is_empty()
+        {
+            return None;
+        }
+        self.loop_keys.get(&symbol)
+    }
+
+    /// R6: the strings of an array literal whose every element is a string the module spells
+    /// (a literal, a template with no substitution) or a number (no name).
+    fn spelled_strings(expression: &Expression<'_>) -> Option<Vec<String>> {
+        let Expression::ArrayExpression(array) = expression.get_inner_expression() else {
+            return None;
+        };
+        let mut strings = Vec::new();
+        for element in &array.elements {
+            solid_kernel::work::tick();
+            match element
+                .as_expression()
+                .map(Expression::get_inner_expression)
+            {
+                Some(Expression::StringLiteral(literal)) => {
+                    strings.push(literal.value.as_str()?.to_owned());
+                }
+                Some(Expression::TemplateLiteral(template)) => {
+                    strings.push(template.single_quasi()?.as_str()?.to_owned());
+                }
+                Some(Expression::NumericLiteral(_)) => {}
+                _ => return None,
+            }
+        }
+        Some(strings)
+    }
+
+    /// R6: `symbol`, a `const` array of [spelled strings](Scan::spelled_strings), still holds
+    /// only them: never written, redeclared or exported, every reference a `for … of`'s right
+    /// side, spread, or a member read that writes no element and hands it to no callback
+    /// ([`KEEPS`]): it never escapes.
+    fn kept_array(&self, symbol: SymbolId) -> bool {
+        let references = self
+            .scoping
+            .get_resolved_references(symbol)
+            .inspect(|_| solid_kernel::work::tick())
+            .count();
+        self.scoping.symbol_redeclarations(symbol).is_empty()
+            && !self.written.contains(&symbol)
+            && !self.exported.contains(&symbol)
+            && self.iterated.get(&symbol).copied().unwrap_or(0)
+                + self.kept_reads.get(&symbol).copied().unwrap_or(0)
+                == references
+    }
+
+    /// R3: `expression`'s value is only converted, compared, tested or dropped there, relying
+    /// on `uses` ([`Scan::quiet`]).
+    fn quiet(&mut self, expression: &Expression<'a>, uses: (u8, usize)) {
+        self.quiet_span(expression.get_inner_expression().span(), uses);
+    }
+
+    /// [`Scan::quiet`] by span: the reliances of every way it is reached (a value both a
+    /// filter's result and converted relies on both).
+    fn quiet_span(&mut self, span: Span, uses: (u8, usize)) {
+        let entry = self.quiet.entry(span).or_insert(uses);
+        entry.0 |= uses.0;
+        if entry.1 != uses.1 && uses.1 != 0 {
+            if entry.1 == 0 {
+                entry.1 = uses.1;
+            } else {
+                let mut joined = self.tested_sets[entry.1].clone();
+                joined.extend_from_slice(&self.tested_sets[uses.1]);
+                self.tested_sets.push(joined);
+                entry.1 = self.tested_sets.len() - 1;
+            }
+        }
+    }
+
+    /// [`Scan::quiet`]'s reliances for the expression at `span`, if it is quiet.
+    fn quiet_of(&self, span: Span) -> Option<(u8, usize)> {
+        self.quiet.get(&span).copied()
+    }
+
+    /// Whether a computed key is told with no premise left to check: a string the module
+    /// spells or folds to, a number, a boolean or a nullish it folds to (not a binding's
+    /// [harmlessness](harmless_bindings), proven later). A quiet read whose key is not so
+    /// told relies on what its quietness does (R3).
+    fn plainly_told(&self, key: &Expression<'a>) -> bool {
+        if self.spelled_key(key).is_some() {
+            return true;
+        }
+        let mut budget = FOLD_BUDGET;
+        match self.fold(key.get_inner_expression(), &mut budget) {
+            Some(Folded::Text(text)) => text.raw.whole,
+            Some(Folded::Number(_) | Folded::Flag(_) | Folded::Nullish) => true,
+            _ => false,
+        }
+    }
+
+    /// R3b: `expression` is an array the module makes, whose filtering methods are
+    /// [`Builtin::ArrayProto`]'s (checked once the walk is done): an array literal,
+    /// `Array.from(…)` or `Array.of(…)` of the global `Array`, a real array's `map(…)` or
+    /// `filter(…)` (`ArraySpeciesCreate` of an array the module makes: `Array[Symbol.species]`
+    /// written is route 5's), or a binding [taken for one](Scan::real_binding), pushed on
+    /// `bindings`.
+    fn real_array(
+        &self,
+        expression: &Expression<'a>,
+        bindings: &mut Vec<SymbolId>,
+        depth: u32,
+    ) -> bool {
+        solid_kernel::work::tick();
+        if depth == 0 {
+            return false;
+        }
+        match expression.get_inner_expression() {
+            Expression::ArrayExpression(_) => true,
+            Expression::CallExpression(call) => {
+                let Expression::StaticMemberExpression(member) = call.callee.get_inner_expression()
+                else {
+                    return false;
+                };
+                match member.property.name.as_str() {
+                    "from" | "of" => self.is_global(&member.object, "Array"),
+                    "map" | "filter" => self.real_array(&member.object, bindings, depth - 1),
+                    _ => false,
+                }
+            }
+            Expression::Identifier(identifier) => {
+                let Some(symbol) = self.symbol(identifier) else {
+                    return false;
+                };
+                let Some(&(VariableDeclarationKind::Const, Some(init))) =
+                    self.declarators.get(&symbol)
+                else {
+                    return false;
+                };
+                bindings.push(symbol);
+                self.real_array(init, bindings, depth - 1)
+            }
+            _ => false,
+        }
+    }
+
+    /// R3b: `symbol`, a `const` whose initializer is a [real array](Scan::real_array), still
+    /// holds it with its own members: never written, redeclared or exported, every reference
+    /// a member read that hands it out to nothing ([`Scan::handed`]: it never escapes, so no
+    /// other code gives it an own `filter`).
+    fn real_binding(&self, symbol: SymbolId) -> bool {
+        let references = self
+            .scoping
+            .get_resolved_references(symbol)
+            .inspect(|_| solid_kernel::work::tick())
+            .count();
+        self.scoping.symbol_redeclarations(symbol).is_empty()
+            && !self.written.contains(&symbol)
+            && !self.exported.contains(&symbol)
+            && !self.handed.contains(&symbol)
+            && self.member_reads.get(&symbol).copied() == Some(references)
+    }
+
+    /// A member `open` called on `receiver` with a URL the module does not tell: opaque
+    /// (`document.open(url, "_self", "")` is `window.open`), unless `receiver` is a binding
+    /// whose `open` is its literal's own ([`Scan::own_open`], decided once the walk is done).
+    fn open_unknown(&mut self, receiver: Option<&Expression<'a>>) {
+        match receiver.map(Expression::get_inner_expression) {
+            Some(Expression::Identifier(identifier)) if self.symbol(identifier).is_some() => {
+                let symbol = self.symbol(identifier).unwrap_or_else(|| unreachable!());
+                self.open_receivers.push(symbol);
+            }
+            _ => self.opaque(),
+        }
+    }
+
+    /// R5: `symbol`'s member `open` is a function the module writes in place: a `const`
+    /// initialized with an object literal (no spread, no computed key) whose every `open` is
+    /// a method or a function or arrow value (not a getter, not another value), never
+    /// written nor redeclared, every reference a member read (it never escapes: no argument,
+    /// return, alias, pattern or written member; no function of the literal reads its own
+    /// `this`), and no member `open` written on any receiver nor a key the module does not
+    /// spell (a method's `this.open = …`).
+    fn own_open(&self, symbol: SymbolId) -> bool {
+        let Some(&(VariableDeclarationKind::Const, Some(init))) = self.declarators.get(&symbol)
+        else {
+            return false;
+        };
+        let Expression::ObjectExpression(object) = init.get_inner_expression() else {
+            return false;
+        };
+        let mut owns = false;
+        for property in &object.properties {
+            let (key, function) = match property {
+                ObjectPropertyKind::ObjectProperty(property) => (
+                    &property.key,
+                    matches!(
+                        property.value.get_inner_expression(),
+                        Expression::FunctionExpression(_) | Expression::ArrowFunctionExpression(_)
+                    ),
+                ),
+                ObjectPropertyKind::MethodProperty(method) => {
+                    (&method.key, method.kind == ObjectMethodKind::Method)
+                }
+                ObjectPropertyKind::SpreadProperty(_) => return false,
+            };
+            // A function of the literal's that reads its own `this` may hand the literal out
+            // (`open(u) { h(this); }`): another module's code may give it an own `open`.
+            let own_function = match property {
+                ObjectPropertyKind::ObjectProperty(property) => {
+                    match property.value.get_inner_expression() {
+                        Expression::FunctionExpression(function) => Some(function.span),
+                        _ => None,
+                    }
+                }
+                ObjectPropertyKind::MethodProperty(method) => Some(method.value.span),
+                ObjectPropertyKind::SpreadProperty(_) => None,
+            };
+            if own_function.is_some_and(|span| self.uses_this.contains(&span)) {
+                return false;
+            }
+            // A computed key the module does not spell may be `open`.
+            let Some(name) = key.static_name() else {
+                return false;
+            };
+            if name == "open" {
+                if !function {
+                    return false;
+                }
+                owns = true;
+            }
+        }
+        let references = self
+            .scoping
+            .get_resolved_references(symbol)
+            .inspect(|_| solid_kernel::work::tick())
+            .count();
+        owns && !self.open_written
+            && self.scoping.symbol_redeclarations(symbol).is_empty()
+            && !self.written.contains(&symbol)
+            && !self.exported.contains(&symbol)
+            && self.member_reads.get(&symbol).copied() == Some(references)
+    }
+
+    /// A member read on `object` (`member` its span): counted for `object`'s binding
+    /// ([`Scan::member_reads`]).
+    fn member_read(&mut self, object: &Expression<'a>, member: Span, name: Option<&str>) {
+        if let Expression::Identifier(identifier) = object
+            && let Some(symbol) = self.symbol(identifier)
+            && !self.members_written.contains(&member)
+        {
+            *self.member_reads.entry(symbol).or_default() += 1;
+            // R6: a read that writes no element and hands the array to no callback (`map`'s
+            // gets it as its third argument): an element (`""`: a key that names nothing), or
+            // a member of [`KEEPS`] (a computed one's key may be `push`).
+            // `sort` and `reverse` keep its elements; their result dropped, they hand it to
+            // nothing.
+            let dropped = self.dropped.contains(&member);
+            if name.is_some_and(|name| {
+                name.is_empty()
+                    || listed(KEEPS, name)
+                    || (dropped && (name == "sort" || name == "reverse"))
+            }) {
+                *self.kept_reads.entry(symbol).or_default() += 1;
+            }
+            // R3b: a read that may hand the array out (its result, a callback's argument).
+            if name.is_none_or(|name| {
+                (listed(RETURNS_ARRAY, name) && !dropped)
+                    || (listed(CALLBACK_METHODS, name) && !self.closed.contains(&member))
+            }) {
+                self.handed.insert(symbol);
+            }
+        }
+    }
+
+    /// A call's routes by its callee's name `name` ([`Visit::visit_call_expression`]), on
+    /// `receiver` when the callee is a member.
+    fn call_named(
+        &mut self,
+        call: &CallExpression<'a>,
+        receiver: Option<&Expression<'a>>,
+        name: &str,
+    ) {
+        let statics = receiver.is_some_and(|receiver| {
+            self.is_global(receiver, "Object") || self.is_global(receiver, "Reflect")
+        });
+        let reflect = receiver.is_some_and(|receiver| self.is_global(receiver, "Reflect"));
+        let object = receiver.is_some_and(|receiver| self.is_global(receiver, "Object"));
+        match Some(name) {
+            // A member read by reflection (#328): `Reflect.get(document, "default" + "View")`,
+            // `Object.getOwnPropertyDescriptor(w, k)`, by the name its key spells, or any.
+            Some(name @ ("get" | "getOwnPropertyDescriptor"))
+                if reflect || (object && name == "getOwnPropertyDescriptor") =>
+            {
+                let target = call.arguments.first().and_then(Argument::as_expression);
+                match (
+                    target,
+                    call.arguments.get(1).and_then(Argument::as_expression),
+                ) {
+                    (Some(target), Some(key)) if call.arguments.len() <= 3 => {
+                        match self.computed_key(key) {
+                            Some(names) => names
+                                .iter()
+                                .for_each(|name| self.named(call.span, target, name)),
+                            None => self.opaque(),
+                        }
+                    }
+                    _ => self.opaque(),
+                }
+            }
+            // An enumerator (#328): its result holds the receiver's own values
+            // (`Object.values(document)[0]` is `location`), any of them: but a literal's,
+            // whose values the module writes.
+            // An accessor looked up by name (`el.__lookupSetter__(k).call(el, s)`): a getter
+            // reads its name, as `Reflect.get`; a setter writes it: opaque unless it names nothing.
+            Some(name @ ("__lookupGetter__" | "__lookupSetter__")) => {
+                let key = call.arguments.first().and_then(Argument::as_expression);
+                match (receiver, key.and_then(|key| self.computed_key(key))) {
+                    (_, Some(names)) if names.is_empty() => {}
+                    (Some(receiver), Some(names)) if name == "__lookupGetter__" => {
+                        names
+                            .iter()
+                            .for_each(|key| self.named(call.span, receiver, key));
+                    }
+                    _ => self.opaque(),
+                }
+            }
+            Some("values" | "entries" | "getOwnPropertyDescriptors") if object => {
+                if !call
+                    .arguments
+                    .first()
+                    .and_then(Argument::as_expression)
+                    .is_some_and(|target| self.literal(target))
+                {
+                    self.opaque();
+                }
+            }
+            Some(name) if statics && listed(KEY_WRITERS, name) => {
+                if !self.fresh(call.arguments.first().and_then(Argument::as_expression)) {
+                    self.all();
+                } else if name == "set" || name == "defineProperty" {
+                    // A fresh literal given a key: a patch, as `o[k] = f` is (#333).
+                    self.patch_argument(call.arguments.get(1));
+                }
+            }
+            Some("__defineGetter__" | "__defineSetter__") => {
+                if !self.fresh(receiver) {
+                    self.all();
+                } else {
+                    self.patch_argument(call.arguments.first());
+                }
+            }
+            Some(
+                name @ ("setAttribute" | "setAttributeNS" | "createAttribute" | "createAttributeNS"
+                | "toggleAttribute"),
+            ) => {
+                let index = usize::from(name.ends_with("NS"));
+                let spelled = Self::spelled(call, index);
+                // A navigating attribute (`href`, `xlink:href`) given a value the module does not
+                // spell (`createAttribute`'s is set later).
+                let navigates = spelled.is_some_and(|attribute| {
+                    let local = attribute.rsplit(':').next().unwrap_or(attribute);
+                    NAVIGATES
+                        .split_ascii_whitespace()
+                        .any(|navigates| local.eq_ignore_ascii_case(navigates))
+                });
+                if spelled.is_none_or(|attribute| {
+                    starts_on(attribute) || attribute.eq_ignore_ascii_case("srcdoc")
+                }) || (navigates && Self::spelled(call, index + 1).is_none())
+                {
+                    self.opaque();
+                }
+            }
+            Some(name @ ("createElement" | "createElementNS")) => {
+                let index = usize::from(name.ends_with("NS"));
+                match Self::spelled(call, index) {
+                    None => self.opaque(),
+                    Some(tag) if tag.contains('-') || call.arguments.len() > index + 1 => {
+                        self.touch(Builtin::Dom);
+                    }
+                    Some(_) => {}
+                }
+            }
+            Some("setTimeout" | "setInterval") => self.callback(call),
+            // `document.open(url, "_self", "")` is `window.open` (#328): a member `open` given
+            // a URL the module does not tell (`xhr.open("GET", u)` is told: its method).
+            Some("open") if receiver.is_some() => {
+                if let Some(first) = call.arguments.first().and_then(Argument::as_expression) {
+                    let mut budget = FOLD_BUDGET;
+                    self.strict = true;
+                    let known = self.url_known(first, &mut budget);
+                    self.strict = false;
+                    if !known {
+                        self.open_unknown(receiver);
+                    }
+                } else if !call.arguments.is_empty() {
+                    self.open_unknown(receiver);
+                }
+            }
+            Some("assign" | "replace")
+                if receiver.is_some_and(|receiver| self.is_location(receiver))
+                    && Self::spelled(call, 0).is_none() =>
+            {
+                self.opaque();
+            }
+            _ => {}
+        }
     }
 
     /// A key of a destructuring pattern, spelled or computed: a computed one the module
@@ -2407,8 +3223,7 @@ impl<'a> Scan<'_, 'a> {
             return;
         };
         match self.computed_key(key) {
-            Some(Some(name)) => self.pattern(&name),
-            Some(None) => {}
+            Some(names) => names.iter().for_each(|name| self.pattern(name)),
             None => self.opaque(),
         }
     }
@@ -2464,6 +3279,11 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         if self.is_global(inner, "location") && !self.places.contains(&span) {
             self.opaque();
         }
+        // `Math` held (`const M = Math`, `Object.assign(Math, …)`, `const { round } = Math`):
+        // its members may be written where the walk does not follow (R2).
+        if self.names(inner, "Math") && !self.places.contains(&span) {
+            self.math_written = true;
+        }
         walk::walk_expression(self, expression);
         // A key built of strings the module spells (`"proto" + "type"`, `` `proto${"type"}` ``),
         // after its parts: each part's text is composed once ([`Scan::concatenated`]).
@@ -2507,6 +3327,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             }
             self.install(name);
             self.promise_written |= name == "Promise";
+            self.math_written |= name == "Math";
             for group in Builtin::ALL {
                 if group.global(name) || (group == Builtin::Listener && handler(name)) {
                     self.touch(group);
@@ -2526,6 +3347,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             self.consumed.insert(object.span());
         }
         self.places.insert(object.span());
+        self.member_read(object, member.span, Some(member.property.name.as_str()));
         let read = self
             .global_object_read(&member.object, member.span, || {
                 Some(member.property.name.to_string())
@@ -2550,6 +3372,29 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 .insert(member.expression.get_inner_expression().span());
         }
         self.places.insert(object.span());
+        let told = match member.static_property_name() {
+            Some(name) => name.as_str().map(str::to_owned),
+            None => {
+                let mut names = Vec::new();
+                self.candidate_names(&member.expression, &mut names);
+                // A key that names nothing (`KEYS[i]`) writes no element; one not told may
+                // be `push`.
+                let mut bindings = Vec::new();
+                let mut uses = 0;
+                if names.is_empty()
+                    && (self.plainly_told(&member.expression)
+                        || harmless(&member.expression, self.scoping, &mut bindings, &mut uses)
+                            && bindings.is_empty())
+                {
+                    Some(String::new())
+                } else if names.len() == 1 && self.told_key(&member.expression).is_some() {
+                    names.pop()
+                } else {
+                    None
+                }
+            }
+        };
+        self.member_read(object, member.span, told.as_deref());
         let read = self
             .global_object_read(&member.object, member.span, || {
                 match member.static_property_name() {
@@ -2567,10 +3412,29 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             // A read (#328): a key the module spells or folds to is its name; one it cannot
             // tell may be `constructor` (the `Function` constructor), `defaultView` (the global
             // object), a canceller, on any receiver (`(() => {})[k]`, `document[k][j]`).
-            match self.computed_key(&member.expression) {
-                Some(Some(name)) => self.named(member.span, object, &name),
-                Some(None) => {}
-                None => self.opaque(),
+            if let Some((uses, tested)) = self.quiet_of(member.span) {
+                // R3: its value only converted, compared, tested or dropped: whatever it is
+                // (the `Function` constructor, the global object, a canceller), nothing
+                // calls, stores, returns or passes it. The names its key tells are still
+                // named; what its quietness relies on is checked once the walk is done,
+                // unless its key is plainly told.
+                if !self.plainly_told(&member.expression) {
+                    self.quiet_uses |= uses;
+                    let bindings = self.tested_sets[tested].clone();
+                    self.tested_receivers.extend(bindings);
+                }
+                let mut names = Vec::new();
+                self.candidate_names(&member.expression, &mut names);
+                for name in &names {
+                    self.named(member.span, object, name);
+                }
+            } else {
+                match self.computed_key(&member.expression) {
+                    Some(names) => names
+                        .iter()
+                        .for_each(|name| self.named(member.span, object, name)),
+                    None => self.opaque(),
+                }
             }
         } else if let Some(name) = self.told_key(&member.expression) {
             // A written member's folded name is its name ([`Scan::write`]): `o["inner" +
@@ -2643,6 +3507,10 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     }
 
     fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
+        // R3: `!`, `typeof`, `void`, `-`, `+`, `~` convert or drop their operand.
+        if unary.operator != UnaryOperator::Delete {
+            self.quiet(&unary.argument, (QUIET, 0));
+        }
         // `typeof G` of a global reads the binding only to name its type (an unresolvable one
         // is `"undefined"`, no throw): it calls nothing and hands out nothing, so `G` is not
         // reached, held or called. The only code it may run is the global object's getter
@@ -2660,6 +3528,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             match unary.argument.get_inner_expression() {
                 Expression::Identifier(identifier) if self.symbol(identifier).is_none() => {
                     self.install(identifier.name.as_str());
+                    self.math_written |= identifier.name == "Math";
                     for group in Builtin::ALL {
                         if group.global(identifier.name.as_str()) {
                             self.touch(group);
@@ -2681,16 +3550,121 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         let callee = call.callee.get_inner_expression();
         self.callees.insert(callee.span());
-        // A member's name folded too (`g["set" + "Timeout"]("…")` runs its string as
-        // `g.setTimeout("…")` does).
-        let told = callee
-            .as_member_expression()
-            .and_then(|member| self.told_name(member));
-        let name = match callee {
-            Expression::Identifier(identifier) if self.symbol(identifier).is_none() => {
-                Some(identifier.name.as_str())
+        // R3: the global `String`, `Number` or `Boolean` converts its argument (its others are
+        // dropped); a real array's filtering method tests its callback's result (R3b).
+        if let Expression::Identifier(identifier) = callee
+            && self.symbol(identifier).is_none()
+            && matches!(identifier.name.as_str(), "String" | "Number" | "Boolean")
+        {
+            for argument in &call.arguments {
+                if let Some(argument) = argument.as_expression() {
+                    self.quiet(argument, (QUIET_CONVERTED, 0));
+                }
             }
-            _ => told.as_deref(),
+        }
+        // R3b: a callback that cannot get the array: an arrow, or a function that reads no
+        // `arguments` of its own, with fewer parameters than the array's position, and no rest.
+        if let Expression::StaticMemberExpression(member) = callee
+            && listed(CALLBACK_METHODS, &member.property.name)
+        {
+            let position = if member.property.name.starts_with("reduce") {
+                3
+            } else {
+                2
+            };
+            let short = |params: &FormalParameters<'a>| {
+                params.rest.is_none() && params.items.len() <= position
+            };
+            let closed = match call
+                .arguments
+                .first()
+                .and_then(Argument::as_expression)
+                .map(Expression::get_inner_expression)
+            {
+                Some(Expression::ArrowFunctionExpression(arrow)) => short(&arrow.params),
+                Some(Expression::FunctionExpression(function)) => {
+                    short(&function.params)
+                        && function.body.as_ref().is_none_or(|body| {
+                            let mut reads = ReadsArguments { found: false };
+                            reads.visit_function_body(body);
+                            !reads.found
+                        })
+                }
+                _ => false,
+            };
+            if closed {
+                self.closed.insert(member.span);
+            }
+        }
+        // `K.sort();`: the array returned is dropped (R3b, R6).
+        if let Expression::StaticMemberExpression(member) = callee
+            && listed(RETURNS_ARRAY, &member.property.name)
+            && self.dropped_statements.contains(&call.span)
+        {
+            self.dropped.insert(member.span);
+        }
+        if let Expression::StaticMemberExpression(member) = callee
+            && listed(TESTERS, &member.property.name)
+            && let Some(callback) = call.arguments.first().and_then(Argument::as_expression)
+        {
+            let mut bindings = Vec::new();
+            if self.real_array(&member.object, &mut bindings, 8) {
+                let mut returned = Vec::new();
+                match callback.get_inner_expression() {
+                    // Not an `async` one: its value resolves a promise, which reads its
+                    // `then`.
+                    Expression::ArrowFunctionExpression(arrow) if !arrow.r#async => {
+                        match &arrow.body {
+                            ArrowFunctionBody::FunctionBody(body) => {
+                                let mut returns = Returns {
+                                    found: &mut returned,
+                                };
+                                for statement in &body.statements {
+                                    returns.visit_statement(statement);
+                                }
+                            }
+                            body => returned.extend(
+                                body.as_expression()
+                                    .map(|body| body.get_inner_expression().span()),
+                            ),
+                        }
+                    }
+                    Expression::FunctionExpression(function)
+                        if !function.r#async && !function.generator =>
+                    {
+                        if let Some(body) = &function.body {
+                            let mut returns = Returns {
+                                found: &mut returned,
+                            };
+                            for statement in &body.statements {
+                                returns.visit_statement(statement);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                let set = if bindings.is_empty() {
+                    0
+                } else {
+                    self.tested_sets.push(bindings);
+                    self.tested_sets.len() - 1
+                };
+                for span in returned {
+                    self.quiet_span(span, (QUIET_TESTED, set));
+                }
+            }
+        }
+        // A member's name folded too (`g["set" + "Timeout"]("…")` runs its string as
+        // `g.setTimeout("…")` does), and each a choice of keys may give (R1:
+        // `g[c ? "setTimeout" : "x"]("…")`).
+        let names = match callee {
+            Expression::Identifier(identifier) if self.symbol(identifier).is_none() => {
+                vec![identifier.name.to_string()]
+            }
+            _ => callee
+                .as_member_expression()
+                .map(|member| self.told_names(member))
+                .unwrap_or_default(),
         };
         let receiver = callee.as_member_expression().map(MemberExpression::object);
         // A prototype's own method called on it (`Array.prototype.push(f)`,
@@ -2698,126 +3672,8 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         if receiver.is_some_and(|receiver| self.is_prototype(receiver)) {
             self.all();
         }
-        let statics = receiver.is_some_and(|receiver| {
-            self.is_global(receiver, "Object") || self.is_global(receiver, "Reflect")
-        });
-        let reflect = receiver.is_some_and(|receiver| self.is_global(receiver, "Reflect"));
-        let object = receiver.is_some_and(|receiver| self.is_global(receiver, "Object"));
-        match name {
-            // A member read by reflection (#328): `Reflect.get(document, "default" + "View")`,
-            // `Object.getOwnPropertyDescriptor(w, k)`, by the name its key spells, or any.
-            Some(name @ ("get" | "getOwnPropertyDescriptor"))
-                if reflect || (object && name == "getOwnPropertyDescriptor") =>
-            {
-                let target = call.arguments.first().and_then(Argument::as_expression);
-                match (
-                    target,
-                    call.arguments.get(1).and_then(Argument::as_expression),
-                ) {
-                    (Some(target), Some(key)) if call.arguments.len() <= 3 => {
-                        match self.computed_key(key) {
-                            Some(Some(name)) => self.named(call.span, target, &name),
-                            Some(None) => {}
-                            None => self.opaque(),
-                        }
-                    }
-                    _ => self.opaque(),
-                }
-            }
-            // An enumerator (#328): its result holds the receiver's own values
-            // (`Object.values(document)[0]` is `location`), any of them: but a literal's,
-            // whose values the module writes.
-            // An accessor looked up by name (`el.__lookupSetter__(k).call(el, s)`): a getter
-            // reads its name, as `Reflect.get`; a setter writes it: opaque unless it names nothing.
-            Some(name @ ("__lookupGetter__" | "__lookupSetter__")) => {
-                let key = call.arguments.first().and_then(Argument::as_expression);
-                match (receiver, key.map(|key| self.computed_key(key))) {
-                    (Some(receiver), Some(Some(Some(key)))) if name == "__lookupGetter__" => {
-                        self.named(call.span, receiver, &key);
-                    }
-                    (_, Some(Some(None))) => {}
-                    _ => self.opaque(),
-                }
-            }
-            Some("values" | "entries" | "getOwnPropertyDescriptors") if object => {
-                if !call
-                    .arguments
-                    .first()
-                    .and_then(Argument::as_expression)
-                    .is_some_and(|target| self.literal(target))
-                {
-                    self.opaque();
-                }
-            }
-            Some(name) if statics && listed(KEY_WRITERS, name) => {
-                if !self.fresh(call.arguments.first().and_then(Argument::as_expression)) {
-                    self.all();
-                } else if name == "set" || name == "defineProperty" {
-                    // A fresh literal given a key: a patch, as `o[k] = f` is (#333).
-                    self.patch_argument(call.arguments.get(1));
-                }
-            }
-            Some("__defineGetter__" | "__defineSetter__") => {
-                if !self.fresh(receiver) {
-                    self.all();
-                } else {
-                    self.patch_argument(call.arguments.first());
-                }
-            }
-            Some(
-                name @ ("setAttribute" | "setAttributeNS" | "createAttribute" | "createAttributeNS"
-                | "toggleAttribute"),
-            ) => {
-                let index = usize::from(name.ends_with("NS"));
-                let spelled = Self::spelled(call, index);
-                // A navigating attribute (`href`, `xlink:href`) given a value the module does not
-                // spell (`createAttribute`'s is set later).
-                let navigates = spelled.is_some_and(|attribute| {
-                    let local = attribute.rsplit(':').next().unwrap_or(attribute);
-                    NAVIGATES
-                        .split_ascii_whitespace()
-                        .any(|navigates| local.eq_ignore_ascii_case(navigates))
-                });
-                if spelled.is_none_or(|attribute| {
-                    starts_on(attribute) || attribute.eq_ignore_ascii_case("srcdoc")
-                }) || (navigates && Self::spelled(call, index + 1).is_none())
-                {
-                    self.opaque();
-                }
-            }
-            Some(name @ ("createElement" | "createElementNS")) => {
-                let index = usize::from(name.ends_with("NS"));
-                match Self::spelled(call, index) {
-                    None => self.opaque(),
-                    Some(tag) if tag.contains('-') || call.arguments.len() > index + 1 => {
-                        self.touch(Builtin::Dom);
-                    }
-                    Some(_) => {}
-                }
-            }
-            Some("setTimeout" | "setInterval") => self.callback(call),
-            // `document.open(url, "_self", "")` is `window.open` (#328): a member `open` given
-            // a URL the module does not tell (`xhr.open("GET", u)` is told: its method).
-            Some("open") if receiver.is_some() => {
-                if let Some(first) = call.arguments.first().and_then(Argument::as_expression) {
-                    let mut budget = FOLD_BUDGET;
-                    self.strict = true;
-                    let known = self.url_known(first, &mut budget);
-                    self.strict = false;
-                    if !known {
-                        self.opaque();
-                    }
-                } else if !call.arguments.is_empty() {
-                    self.opaque();
-                }
-            }
-            Some("assign" | "replace")
-                if receiver.is_some_and(|receiver| self.is_location(receiver))
-                    && Self::spelled(call, 0).is_none() =>
-            {
-                self.opaque();
-            }
-            _ => {}
+        for name in &names {
+            self.call_named(call, receiver, name);
         }
         walk::walk_call_expression(self, call);
     }
@@ -2846,6 +3702,17 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     }
 
     fn visit_binary_expression(&mut self, binary: &BinaryExpression<'a>) {
+        // R3: a comparison, an arithmetic or bitwise operator converts or compares both its
+        // operands; `in` its left (a key). `instanceof` hands its left to the right's
+        // `Symbol.hasInstance`.
+        match binary.operator {
+            BinaryOperator::Instanceof => {}
+            BinaryOperator::In => self.quiet(&binary.left, (QUIET, 0)),
+            _ => {
+                self.quiet(&binary.left, (QUIET, 0));
+                self.quiet(&binary.right, (QUIET, 0));
+            }
+        }
         // A comparison's or a key test's operand is no key (`k === "__proto__"`).
         if binary.operator.is_equality() || binary.operator == BinaryOperator::In {
             self.inert.extend([
@@ -2860,6 +3727,126 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 .insert(binary.right.get_inner_expression().span());
         }
         walk::walk_binary_expression(self, binary);
+    }
+
+    fn visit_expression_statement(&mut self, statement: &ExpressionStatement<'a>) {
+        // R3: a statement's value is dropped.
+        self.quiet(&statement.expression, (QUIET, 0));
+        self.dropped_statements
+            .insert(statement.expression.get_inner_expression().span());
+        walk::walk_expression_statement(self, statement);
+    }
+
+    fn visit_sequence_expression(&mut self, sequence: &SequenceExpression<'a>) {
+        let quiet = self.quiet_of(sequence.span);
+        let last = sequence.expressions.len().saturating_sub(1);
+        for (index, expression) in sequence.expressions.iter().enumerate() {
+            match (index == last, quiet) {
+                (false, _) => self.quiet(expression, (QUIET, 0)),
+                (true, Some(uses)) => self.quiet(expression, uses),
+                (true, None) => {}
+            }
+        }
+        walk::walk_sequence_expression(self, sequence);
+    }
+
+    fn visit_conditional_expression(&mut self, conditional: &ConditionalExpression<'a>) {
+        self.quiet(&conditional.test, (QUIET, 0));
+        if let Some(uses) = self.quiet_of(conditional.span) {
+            self.quiet(&conditional.consequent, uses);
+            self.quiet(&conditional.alternate, uses);
+        }
+        walk::walk_conditional_expression(self, conditional);
+    }
+
+    fn visit_logical_expression(&mut self, logical: &LogicalExpression<'a>) {
+        // Either operand may be the value: quiet only where the whole is.
+        if let Some(uses) = self.quiet_of(logical.span) {
+            self.quiet(&logical.left, uses);
+            self.quiet(&logical.right, uses);
+        }
+        walk::walk_logical_expression(self, logical);
+    }
+
+    fn visit_if_statement(&mut self, statement: &IfStatement<'a>) {
+        self.quiet(&statement.test, (QUIET, 0));
+        walk::walk_if_statement(self, statement);
+    }
+
+    fn visit_while_statement(&mut self, statement: &WhileStatement<'a>) {
+        self.quiet(&statement.test, (QUIET, 0));
+        walk::walk_while_statement(self, statement);
+    }
+
+    fn visit_do_while_statement(&mut self, statement: &DoWhileStatement<'a>) {
+        self.quiet(&statement.test, (QUIET, 0));
+        walk::walk_do_while_statement(self, statement);
+    }
+
+    fn visit_for_statement(&mut self, statement: &ForStatement<'a>) {
+        if let Some(init) = statement
+            .init
+            .as_ref()
+            .and_then(ForStatementInit::as_expression)
+        {
+            self.quiet(init, (QUIET, 0));
+        }
+        if let Some(test) = &statement.test {
+            self.quiet(test, (QUIET, 0));
+        }
+        if let Some(update) = &statement.update {
+            self.quiet(update, (QUIET, 0));
+        }
+        walk::walk_for_statement(self, statement);
+    }
+
+    fn visit_switch_statement(&mut self, statement: &SwitchStatement<'a>) {
+        self.quiet(&statement.discriminant, (QUIET, 0));
+        walk::walk_switch_statement(self, statement);
+    }
+
+    fn visit_for_of_statement(&mut self, statement: &ForOfStatement<'a>) {
+        // R6: `for (const k of ["a", "b"])`, `for (const k of KEYS)`: `k` is each string.
+        if !statement.r#await
+            && let ForStatementLeft::VariableDeclaration(declaration) = &statement.left
+            && let [declarator] = declaration.declarations.as_slice()
+            && let BindingPattern::BindingIdentifier(binding) = &declarator.id
+            && let Some(variable) = binding.symbol_id.get()
+        {
+            let right = statement.right.get_inner_expression();
+            let found = match right {
+                Expression::Identifier(identifier) => self.symbol(identifier).and_then(|array| {
+                    let &(VariableDeclarationKind::Const, Some(init)) =
+                        self.declarators.get(&array)?
+                    else {
+                        return None;
+                    };
+                    Some((Self::spelled_strings(init)?, Some(array)))
+                }),
+                right => Self::spelled_strings(right).map(|strings| (strings, None)),
+            };
+            if let Some((strings, array)) = found {
+                if let Some(array) = array {
+                    *self.iterated.entry(array).or_default() += 1;
+                }
+                self.loop_keys.insert(variable, (strings, array));
+            }
+        }
+        walk::walk_for_of_statement(self, statement);
+    }
+
+    fn visit_spread_element(&mut self, spread: &SpreadElement<'a>) {
+        if let Expression::Identifier(identifier) = spread.argument.get_inner_expression()
+            && let Some(symbol) = self.symbol(identifier)
+        {
+            *self.iterated.entry(symbol).or_default() += 1;
+        }
+        walk::walk_spread_element(self, spread);
+    }
+
+    fn visit_tagged_template_expression(&mut self, tagged: &TaggedTemplateExpression<'a>) {
+        self.tagged.insert(tagged.quasi.span);
+        walk::walk_tagged_template_expression(self, tagged);
     }
 
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
@@ -2928,6 +3915,19 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             }
         }
         walk::walk_variable_declaration(self, declaration);
+    }
+
+    fn visit_export_declaration(&mut self, export: &ExportDeclaration<'a>) {
+        if let Declaration::VariableDeclaration(variables) = &export.declaration {
+            for declarator in &variables.declarations {
+                for binding in declarator.id.get_binding_identifiers() {
+                    if let Some(symbol) = binding.symbol_id.get() {
+                        self.exported.insert(symbol);
+                    }
+                }
+            }
+        }
+        walk::walk_export_declaration(self, export);
     }
 
     fn visit_import_declaration(&mut self, declaration: &ImportDeclaration<'a>) {
@@ -3005,6 +4005,12 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     }
 
     fn visit_template_literal(&mut self, template: &TemplateLiteral<'a>) {
+        // R3: an untagged template converts its substitutions to strings.
+        if !self.tagged.contains(&template.span) {
+            for expression in &template.expressions {
+                self.quiet(expression, (QUIET, 0));
+            }
+        }
         if let Some(text) = template.single_quasi().and_then(|quasi| quasi.as_str()) {
             self.reflected(template.span, text);
             // A compared template is no code ([`Scan::visit_string_literal`]).
@@ -3019,6 +4025,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     fn visit_switch_case(&mut self, case: &SwitchCase<'a>) {
         if let Some(test) = &case.test {
             self.inert.insert(test.get_inner_expression().span());
+            self.quiet(test, (QUIET, 0));
         }
         walk::walk_switch_case(self, case);
     }
@@ -3078,11 +4085,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             // `class { static [k] = f }`, #333).
             None => {
                 if let Some(expression) = key.as_expression() {
-                    match self.patch_key(expression) {
-                        Some(Some(name)) => self.patch_name(&name),
-                        Some(None) => {}
-                        None => self.patch_any(),
-                    }
+                    self.patch(Some(expression));
                 }
             }
         }
@@ -3290,6 +4293,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             }
             self.install(name);
             self.promise_written |= name == "Promise";
+            self.math_written |= name == "Math";
             self.stringifier_written |= name == "toString" || name == "valueOf";
             self.json_written |= name == "toJSON";
             if name == "__proto__" {
