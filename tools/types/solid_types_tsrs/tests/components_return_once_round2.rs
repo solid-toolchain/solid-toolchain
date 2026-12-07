@@ -8,7 +8,8 @@
 //! context, never annotated (B7). Each refused row beside a granting twin.
 //!
 //! Each row shows the report's text and its number of suggestions: `(2)` with the `<Show>`
-//! fix, `(1)` with the fragment alone, `(0)` where the rule withholds every fix.
+//! fix, `(1)` with the fragment alone, `(0)` where the rule withholds every fix. A write is in
+//! a handler of an event only a user fires (#345: any other may run as the render settles).
 
 use std::path::{Path, PathBuf};
 
@@ -27,8 +28,8 @@ struct Row {
     granted: bool,
     /// The rule reports the final `return` at all (without it, nothing to grant).
     reported: bool,
-    /// The rule withholds every fix (#343: a write as the component renders, a `ref`'s, an
-    /// escaping setter's), typed or not.
+    /// The rule withholds every fix (#343: a write as the component renders, a `ref`'s; #345:
+    /// an exported or escaping setter), typed or not.
     withheld: bool,
 }
 
@@ -105,15 +106,13 @@ const STRICT_ROWS: &[Row] = &[
         "a_ref_annot",
         "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean | \"x\">(true);\n  return open() && <input ref={(el: HTMLInputElement & { value: \"x\" }) => setOpen(el.value)} />;\n}\n"
     ),
-    row!(
+    withheld!(
         "a_export_spec_setter",
-        "import { createSignal } from \"solid-js\";\nconst [open, setOpen] = createSignal(true);\nexport { setOpen as s };\nexport function A() {\n  return open() && <dialog />;\n}\n",
-        false
+        "import { createSignal } from \"solid-js\";\nconst [open, setOpen] = createSignal(true);\nexport { setOpen as s };\nexport function A() {\n  return open() && <dialog />;\n}\n"
     ),
-    row!(
+    withheld!(
         "a_export_default_setter",
-        "import { createSignal } from \"solid-js\";\nconst [open, setOpen] = createSignal(true);\nexport default setOpen;\nexport function A() {\n  return open() && <dialog />;\n}\n",
-        false
+        "import { createSignal } from \"solid-js\";\nconst [open, setOpen] = createSignal(true);\nexport default setOpen;\nexport function A() {\n  return open() && <dialog />;\n}\n"
     ),
     withheld!(
         "a_export_tuple",
@@ -203,7 +202,7 @@ const STRICT_ROWS: &[Row] = &[
     ),
     row!(
         "s_handler_plain",
-        "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(true);\n  return open() && <input onInput={(e) => setOpen(e.currentTarget.checked)} />;\n}\n",
+        "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(true);\n  return open() && <input onKeyUp={(e) => setOpen(e.currentTarget.checked)} />;\n}\n",
         true
     ),
 ];
@@ -244,12 +243,12 @@ const LOOSE_ROWS: &[Row] = &[
     ),
     row!(
         "l_handler_plain",
-        "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(true);\n  return open() && <input onInput={(e) => setOpen(e.currentTarget.checked)} />;\n}\n",
+        "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(true);\n  return open() && <input onKeyUp={(e) => setOpen(e.currentTarget.checked)} />;\n}\n",
         true
     ),
     row!(
         "l_updater_plain",
-        "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(true);\n  return open() && <dialog onClose={() => setOpen((v) => v)} />;\n}\n",
+        "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(true);\n  return open() && <dialog onDblClick={() => setOpen((v) => v)} />;\n}\n",
         true
     ),
     row!(
