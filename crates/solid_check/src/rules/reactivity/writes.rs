@@ -116,6 +116,9 @@ pub(super) fn writes(cx: &mut CheckCx<'_, '_>, component: ComponentFn<'_, '_>) {
         let mut found = walk.found;
         // Then the dead-code fact's other proofs (ruling M, #259): a write neither build runs.
         found.retain(|span| cx.reach(*span) != Reach::NEVER && !super::never_runs(cx, *span));
+        // A write in a handler whose event is never delivered (fact M2, #259 S4): `<button
+        // disabled onClick={() => { props.x = 1; }}>`.
+        found.retain(|span| !cx.in_undelivered_handler(*span));
         found
     };
     for span in found {

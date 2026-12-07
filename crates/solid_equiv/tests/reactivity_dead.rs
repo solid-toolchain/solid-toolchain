@@ -33,8 +33,8 @@ use dead_forms::{ALWAYS, DEAD_FORMS, Form, NEVER, Runs, STILL_REPORTED, probe};
 const RULE: &str = "solid/reactivity";
 
 /// The rule on `source`, a TSX module compiled for the DOM, with no type layer; `vite`: the
-/// host attests Vite.
-fn rule(source: &str, vite: bool) -> Vec<Diagnostic> {
+/// host attests Vite; `fresh`: the host says the client does not hydrate.
+fn rule(source: &str, vite: bool, fresh: bool) -> Vec<Diagnostic> {
     let allocator = Allocator::default();
     let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx()).unwrap();
     // A compile's own options: the marker and built-ins the analysis reads are attested (M4).
@@ -45,6 +45,11 @@ fn rule(source: &str, vite: bool) -> Vec<Diagnostic> {
         built_ins: Known::Known(defaults.built_ins.to_vec()),
         vite_env: if vite {
             Known::Known(true)
+        } else {
+            Known::Unknown
+        },
+        hydratable: if fresh {
+            Known::Known(false)
         } else {
             Known::Unknown
         },
@@ -85,6 +90,9 @@ fn dead_forms_never_run() {
     // (kind, form, reported, the site's runs per scenario: client, SSR, hydratable SSR,
     // hydration).
     let mut probes: Vec<(char, Form, bool, Runs)> = Vec::new();
+    // The forms checked under a host that says the client does not hydrate (fact M2 answers
+    // no hydrating client), by their index in `probes`.
+    let mut fresh = Vec::new();
     for (dead, twin) in DEAD_FORMS {
         for kind in dead.kinds.chars() {
             probes.push((kind, *dead, false, NEVER));
@@ -96,11 +104,18 @@ fn dead_forms_never_run() {
             probes.push((kind, *form, true, *runs));
         }
     }
+    for (dead, twin) in dead_forms::UNDELIVERED_FORMS {
+        for kind in dead.kinds.chars() {
+            fresh.extend([probes.len(), probes.len() + 1]);
+            probes.push((kind, *dead, false, NEVER));
+            probes.push((kind, *twin, true, dead_forms::CLIENT));
+        }
+    }
 
     let mut failures = Vec::new();
-    for &(kind, form, reported, _) in &probes {
+    for (at, &(kind, form, reported, _)) in probes.iter().enumerate() {
         let plain = probe(kind, form, false);
-        let found: Vec<&str> = rule(&plain, form.vite)
+        let found: Vec<&str> = rule(&plain, form.vite, fresh.contains(&at))
             .iter()
             .map(|found| &plain[found.span.start as usize..found.span.end as usize])
             .collect();

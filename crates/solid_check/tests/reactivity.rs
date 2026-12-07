@@ -3160,6 +3160,38 @@ fn code_that_never_runs_is_not_reported() {
         };
         reports(kind, form, &[reported(kind)]);
     }
+    // A handler whose event is never delivered (fact M2), under a host that says the client
+    // does not hydrate (M2 answers no hydrating client: its markup is the server's); where the
+    // host does not say, still reported.
+    use solid_semantic::host::{Known, RenderConfig};
+    let fresh = RenderConfig {
+        hydratable: Known::Known(false),
+        ..dom_render()
+    };
+    for (dead, twin) in dead_forms::UNDELIVERED_FORMS {
+        for kind in dead.kinds.chars() {
+            for (form, expected, render) in [
+                (dead, &[][..], &fresh),
+                (twin, &[reported(kind)][..], &fresh),
+                (dead, &[reported(kind)][..], &dom_render()),
+            ] {
+                let source = probe(kind, *form, false);
+                let found = check_under(
+                    RULE,
+                    &source,
+                    false,
+                    solid_kernel::SourceType::tsx(),
+                    render,
+                );
+                if spans(&source, &found) != expected {
+                    failures.push(format!(
+                        "{kind}: {:?}, expected {expected:?}\n{source}",
+                        spans(&source, &found)
+                    ));
+                }
+            }
+        }
+    }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
@@ -3182,4 +3214,145 @@ fn a_component_behind_an_import_equals_alias_is_reported() {
     }
     let source = format!("{C}export const App = () => <p />;\n");
     assert_none(RULE, &source);
+}
+
+/// #259 S4: a write in a handler whose event is never delivered (fact M2,
+/// `CheckCx::in_undelivered_handler`) never runs: silent, under a host that says the client does
+/// not hydrate. Only a function literal written as the handler's whole value, at any depth in it;
+/// a named handler, a bound `[handler, data]`, an event M2 does not claim on a disabled control,
+/// a control a `label for` may click (an `id`), a module whose code may reach the element:
+/// reported.
+/// `solid_equiv/tests/reactivity_dead.rs` runs the forms in `support/reactivity_dead.rs`.
+#[test]
+fn a_write_in_a_handler_never_delivered_is_not_reported() {
+    use solid_semantic::host::{Known, RenderConfig};
+    let fresh = RenderConfig {
+        hydratable: Known::Known(false),
+        ..dom_render()
+    };
+    let module = |pre: &str, jsx: &str| {
+        format!(
+            "// @ts-nocheck\nconst C = (props) => {{ {pre} return <div>{jsx}</div>; }};\nexport const App = () => <C label=\"a\" />;\n"
+        )
+    };
+    const WRITE: &str = "props.label = \"b\";";
+    let cases: &[(&str, String, bool)] = &[
+        (
+            "",
+            format!("<button disabled onClick={{() => {{ {WRITE} }}}}>x</button>"),
+            false,
+        ),
+        (
+            "",
+            format!(
+                "<button disabled onClick={{(e) => {{ const f = () => {{ {WRITE} }}; f(); }}}}>x</button>"
+            ),
+            false,
+        ),
+        (
+            "",
+            format!("<button onClick={{() => {{ {WRITE} }}}}>x</button>"),
+            true,
+        ),
+        (
+            &format!("const h = () => {{ {WRITE} }};"),
+            "<button disabled onClick={h}>x</button>".into(),
+            true,
+        ),
+        (
+            "",
+            format!("<button disabled onClick={{[() => {{ {WRITE} }}, 1]}}>x</button>"),
+            true,
+        ),
+        (
+            "",
+            format!("<button disabled onMouseDown={{() => {{ {WRITE} }}}}>x</button>"),
+            true,
+        ),
+        (
+            "let r;",
+            format!("<button ref={{r}} disabled onClick={{() => {{ {WRITE} }}}}>x</button>"),
+            true,
+        ),
+        (
+            "",
+            format!(
+                "<button disabled onClick={{() => {{ {WRITE} }}}}>x</button>{{document.title}}"
+            ),
+            true,
+        ),
+        (
+            "",
+            format!("<button disabled id=\"b\" onClick={{() => {{ {WRITE} }}}}>x</button>"),
+            true,
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (pre, jsx, reported) in cases {
+        let source = module(pre, jsx);
+        let found = check_under(
+            RULE,
+            &source,
+            false,
+            solid_kernel::SourceType::tsx(),
+            &fresh,
+        );
+        let expected: &[&str] = if *reported { &["props.label"] } else { &[] };
+        if spans(&source, &found) != expected {
+            failures.push(format!(
+                "{:?}, expected {expected:?}\n{source}",
+                spans(&source, &found)
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// #323: a static marker on a `class` object's property value, where the compiler splits the
+/// object and writes that property once (the render facts, in every client build): silent, as
+/// `title={/*@static*/ v}` is. Where the compiler keeps the object whole and writes it in an
+/// effect (a spread or a computed key in it, a key it cannot split, a component's prop, a
+/// universal renderer), or the comment is not the marker: reported. A `style` object too: it
+/// splits only under `inlineStyles` (Babel's default), which no host attests (`inlineStyles:
+/// false` writes the whole object in an effect, marker or not).
+#[test]
+fn a_marker_on_a_split_class_value_is_not_reported() {
+    let probe = |jsx: &str| {
+        format!(
+            "export function F(props) {{ const v = props.x; return {jsx}; }}\nexport const App = () => <F x={{1}} />;\n"
+        )
+    };
+    for jsx in [
+        "<div class={{ on: /*@static*/ v }} />",
+        "<div class={({ on: /*@static*/ v, off: props.w })} />",
+        "<div class={{ a: /*@static*/ (v), b: props.b }} />",
+    ] {
+        let source = probe(jsx);
+        assert_eq!(
+            spans(&source, &check(RULE, &source)),
+            Vec::<&str>::new(),
+            "{source}"
+        );
+    }
+    for jsx in [
+        "<div class={{ on: /*@static*/ v, ...props.r }} />",
+        "<div class={{ [props.k]: /*@static*/ v }} />",
+        "<div class={{ on: /*@static*/ v, [props.k]: true }} />",
+        "<div class={{ on: /* note */ v }} />",
+        "<div prop:className={{ on: /*@static*/ v }} />",
+        "<Comp class={{ on: /*@static*/ v }} />",
+        "<div class={{ on: /*@static*/ v, off: v }} />",
+        "<div class={{ \"a b\": /*@static*/ v }} />",
+        "<div style={{ color: /*@static*/ v }} />",
+    ] {
+        let source = probe(jsx);
+        assert_eq!(spans(&source, &check(RULE, &source)), ["v"], "{source}");
+    }
+    // A universal renderer takes the whole object in an effect.
+    let source = probe("<div class={{ on: /*@static*/ v }} />");
+    assert_eq!(
+        spans(&source, &check_with(RULE, &source, true)),
+        ["v"],
+        "{source}"
+    );
 }

@@ -29,7 +29,11 @@
 //! - **Where it is stale** ([`CheckCx::placements`], [`CheckCx::settled`],
 //!   [`CheckCx::timing`]): a use as a whole value or a shorthand property (not read through:
 //!   `node.kind`, `ctx.format()`; not a JSX tag), not inside a JSX expression marked
-//!   `/*@static*/` (at any depth: the author said the compiler must not track it),
+//!   `/*@static*/` (at any depth: the author said the compiler must not track it), nor in a
+//!   `class` object's property value so marked where the compiler splits the object and writes
+//!   it once in every client build (#323, [`CheckCx::written_once_marked`]: not a spread or a
+//!   computed key in it, not a universal renderer; a `style` object's only where its split is
+//!   known, which needs `inlineStyles` attested: still reported),
 //!   - in a tracked position of the component's JSX (an attribute that is not an event handler
 //!     or a `ref`, a child; not inside a function written there): the compiler inserts the
 //!     identifier once and never again;
@@ -168,9 +172,18 @@
 //! catch it), one build's branch (`isServer`, a throw only the client makes), a throw only
 //! development makes (`import.meta.env.DEV`), a value bound before it is handed to a wrapper
 //! that drops it (evaluated where bound), a wrapper reading its children through a spread,
-//! `children()`, `omit` or `merge`; and the bank audit's S4 (a `disabled` button's handler),
-//! S8 (a function replaced before its call) and S9 (a built-in the module replaces), which no
-//! fact proves yet.
+//! `children()`, `omit` or `merge`; and the bank audit's S8 (a function replaced before its
+//! call) and S9 (a built-in the module replaces), which no fact proves yet.
+//!
+//! The writes kind is also silent on a write in a handler whose event is never delivered
+//! (S4, fact M2: [`CheckCx::in_undelivered_handler`]): a function literal written as the whole
+//! value of the handler attribute of a native element, at any depth in it, where M2 proves the
+//! user agent never delivers that event in every client build the host makes (`<button
+//! disabled onClick={() => { props.label = "b"; }}>`: a disabled control's `click`, an inert
+//! subtree's user events, JSX nothing mounts), and no code of the module reaches the element. A
+//! server build attaches no handler. M2 answers no hydrating client (its markup is the
+//! server's): where the host does not say the client does not hydrate, still reported, as are
+//! a named handler, a bound `[handler, data]` and a component's handler prop.
 //!
 //! # Expected function
 //!
@@ -422,6 +435,13 @@ fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Vec<Group> {
             };
             // Marked static: the author's decision, in JSX and in every function written there.
             if placement.marked {
+                continue;
+            }
+            // Marked static on a `style` or `class` object's property value, where the
+            // compiler writes it once (#323: the render facts, per client build).
+            if let Some((element, value)) = placement.part
+                && cx.written_once_marked(element, value)
+            {
                 continue;
             }
             let shorthand = match placement.read {

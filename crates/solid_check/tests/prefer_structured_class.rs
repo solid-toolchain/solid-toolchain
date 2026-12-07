@@ -347,6 +347,10 @@ export const El = () => <div class={`base ${active() ? "on" : ""}`} />;"#;
     let handler = r#"export const El = () => <div class={`base ${active() ? "on" : ""}`} onClick={() => { /* @once */ setActive(true); }} />;"#;
     let unbound = r#"export const El = () => <div class={`base ${active() ? "on" : ""}`} />;
 export const Other = () => <Show when={read()}><i /></Show>;"#;
+    // A comment before a property's value: the marker read only in an object written as an
+    // attribute's whole value (#323), not in one a handler builds.
+    let part = r#"export const El = () => <div class={`base ${active() ? "on" : ""}`}><p class={{ on: /* @once */ active() }} /></div>;"#;
+    let object = r#"export const El = () => <div class={`base ${active() ? "on" : ""}`} onClick={() => setActive({ on: /* @once */ true })} />;"#;
     // Attested: `@once` is not the marker (the analysis's `@static` is), so it re-runs.
     for body in [plain, marked, before, outside, note, handler, unbound] {
         assert!(reported_under(body, &unattested(true, true)), "{body}");
@@ -360,6 +364,8 @@ export const Other = () => <Show when={read()}><i /></Show>;"#;
         (outside, true),
         (note, true),
         (handler, true),
+        (part, false),
+        (object, true),
         (unbound, true),
     ] {
         assert_eq!(

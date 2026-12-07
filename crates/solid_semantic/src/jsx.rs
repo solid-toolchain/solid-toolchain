@@ -119,7 +119,8 @@ impl JsxFacts {
     /// Whether a comment, whatever its text, sits where the analysis reads a static marker
     /// (`Module::comment_before`, `Module::opens_with_comment`): right before a JSX expression
     /// container's expression, right before a JSX element or fragment (a lowered `<Show>`'s
-    /// ternary, and its callback's body), or opening a spread (`{/*@static*/ ...value}`). Under
+    /// ternary, and its callback's body), before a property's value in an object written as an
+    /// attribute's whole value (a `style` or `class` object's, #323), or opening a spread (`{/*@static*/ ...value}`). Under
     /// some `staticMarker` that comment is the marker; where it is `false`, the module means
     /// the same under every marker. A superset of the analysis's own marker tests (W4).
     pub fn may_be_marked(&self) -> bool {
@@ -286,6 +287,26 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
                     .is_some_and(|expression| self.module.comment_before(expression.span().start)),
                 AstKind::JSXElement(element) => self.module.comment_before(element.span.start),
                 AstKind::JSXFragment(fragment) => self.module.comment_before(fragment.span.start),
+                // A property's value in an object written (through parentheses) as an
+                // attribute's whole value (`style={{ color: /*m*/ v }}`, #323: the compiler reads
+                // the marker on a split `style` or `class` object's values, and the analysis
+                // there only, `Placement::part`). Not any object inside JSX: a comment in a
+                // handler's `setState({ a: /* note */ 1 })` is no marker anywhere.
+                AstKind::JSXAttribute(attribute) => match &attribute.value {
+                    Some(JSXAttributeValue::ExpressionContainer(container)) => container
+                        .expression
+                        .as_expression()
+                        .is_some_and(|expression| match expression.without_parentheses() {
+                            Expression::ObjectExpression(object) => {
+                                object.properties.iter().any(|property| {
+                                    matches!(property, ObjectPropertyKind::ObjectProperty(property)
+                                        if self.module.comment_before(property.value.span().start))
+                                })
+                            }
+                            _ => false,
+                        }),
+                    _ => false,
+                },
                 // `{/*m*/ ...value}`, and `{.../*m*/ value}` (the argument's leading comment).
                 AstKind::JSXSpreadAttribute(spread) => {
                     self.module
