@@ -573,8 +573,18 @@ every one tested reported and not reported, every fix applied and re-checked):
   a listener the module may dispatch to (`click()`, `dispatchEvent`, a synthetic event,
   `requestSubmit`, `execCommand`, a computed call) or for an event the browser may fire on
   its own (any but a pointer's, a key's, a touch's, a drag's, a wheel's, the clipboard's or a
-  `submit`: `load`, `error`, `focus`, `toggle`, `input`, `change`, `scroll`…; #345); not a
-  user's listener, an `onCleanup` callback, nor a signal proven never to change): the write
+  `submit`: `load`, `error`, `focus`, `toggle`, `input`, `change`, `scroll`…; #345), a
+  listener code the module does not see may dispatch to (#346, `CheckCx::exposure`: on an
+  element whose subtree holds a component's tag, a custom element, `{props.children}` or any
+  child that may be an element made elsewhere, or that a component or a custom element holds
+  in its children or props (an element inserted into one it holds too), on a custom element,
+  or inside a `<label>` such code may click (its activation clicks its control); every
+  listener where the module may hand an element on: a `ref` other than a `let` or a
+  one-parameter arrow, a spread on a native element, an element-valued binding or a JSX value
+  passed (a tagged template's substitution too), stored, exported (`export let`, an exported
+  function returning such a binding) or returned to code the module does not follow, a
+  `for`/`form` attribute naming an element elsewhere on an element such code may click; code
+  that finds an element in the document on its own is the lifetime premise's); not a user's listener, an `onCleanup` callback, nor a signal proven never to change): the write
   commits at the first flush, after
   the run read the value, and the fix would change what the render settles to. A test made of
   plain signals' reads (through derived accessors, `!`, `===`, logicals) asks only their
@@ -598,7 +608,11 @@ every one tested reported and not reported, every fix applied and re-checked):
   A test every leaf of which is invariant or a read of a plain signal no write of which can change it (fact M1, `CheckCx::unchanging`: every use of its setter may not run, is dead in both builds, `CheckCx::dead`, a branch the constants never take, after a certain throw, a literal `<Show when={false}>`'s children, a slot a local component never reads, an empty array's callback, or writes the value held, the initial literal, `set(s())`, `set((p) => p)`; a setter passed on, exported or aliased is a premise: whoever receives it may write another value) is no change,
   as one only a setterless signal reads. A write before the read in the same run is no
   exception (`if ((setS(1), s())) return …`, #240): Solid 2.0.4 stages it, the read returns the
-  committed value, and the flush then changes it.
+  committed value, and the flush then changes it. Of a sequence only the last expression is the
+  value, so a test whose signal no write changes is narrowed whatever the discarded parts
+  write: `(setS((p) => p), s())`, or a run of literal writes netting to the value held,
+  `(setS(1), setS(0), s())` (no code runs between two parts, as between two statements); a
+  run ending at another value, or a `flush()` before the read, stays reported (#240).
   A derived accessor's call in an `if`'s test (`const on = () => open(); if (on()) return …`,
   fact C7's `Slots::derived`) is evidence only through fact F2 (`CheckCx::flips_choice`): the
   plain signal it reads is created by the exported component with a literal (a component
