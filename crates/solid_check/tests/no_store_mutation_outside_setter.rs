@@ -463,9 +463,7 @@ fn exported_functions_ruling_e() {
         "export function start() { const s = createStore({ n: 0 }); setTimeout(() => { state.count = 2; }); }",
         // A local component it renders is not followed into either.
         "function Child() { setTimeout(() => { state.count = 2; }); return null; }\nexport function start() { return <Child />; }",
-        // The module may not load: nothing calls its exports. A call of a local function at
-        // its top level is a step the facts do not prove completes (as for a component).
-        "export function start() { setTimeout(() => { state.count = 2; }); }\nstart();",
+        // The module may not load: nothing calls its exports.
         "null.x;\nexport function start() { setTimeout(() => { state.count = 2; }); }",
         "throw new Error(\"no\");\nexport function start() { setTimeout(() => { state.count = 2; }); }",
         // The module reads `later` in its temporal dead zone: it never loads.
@@ -473,6 +471,30 @@ fn exported_functions_ruling_e() {
     ] {
         silent(&format!("{STORE}{code}\n"));
     }
+    // F1-D: the module's own direct call runs the registration (a module chain, not ruling
+    // E's); a call under a data condition does not.
+    assert_eq!(
+        reported(&format!(
+            "{STORE}export function start() {{ setTimeout(() => {{ state.count = 2; }}); }}\nstart();\n"
+        )),
+        ["state.count"]
+    );
+    silent(&format!(
+        "{STORE}export function start() {{ setTimeout(() => {{ state.count = 2; }}); }}\nif (globalThis.go) start();\n"
+    ));
+    // From a component's body, transitively; not after a helper that throws first.
+    assert_eq!(
+        reported(&format!(
+            "{STORE}function start() {{ setTimeout(() => {{ state.count = 3; }}); }}\nfunction init() {{ start(); }}\nexport function App() {{ init(); return <p />; }}\n"
+        )),
+        ["state.count"]
+    );
+    silent(&format!(
+        "{STORE}function bad() {{ throw new Error(\"x\"); }}\nfunction start() {{ setTimeout(() => {{ state.count = 3; }}); }}\nexport function App() {{ bad(); start(); return <p />; }}\n"
+    ));
+    silent(&format!(
+        "{STORE}function start() {{ setTimeout(() => {{ state.count = 3; }}); }}\nexport function App() {{ start?.(); return <p />; }}\n"
+    ));
     // A server-function module: its exports are the server's, never the client's.
     silent(&format!(
         "\"use server\";\n{STORE}export function start() {{ setTimeout(() => {{ state.count = 2; }}); }}\n"
