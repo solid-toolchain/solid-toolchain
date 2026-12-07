@@ -1841,6 +1841,76 @@ fn a_changing_choice_in_a_branch_always_taken_is_reported() {
     }
 }
 
+/// #332: a test that reads a source that changes but decides the same way on every run (its
+/// truthiness never flips: `w` written `1` then `2` by a timer) runs its branch as plain code,
+/// as a test that reads no source that changes does (`a`, a signal with no setter): a return
+/// there is reported where its own reach or choice changes, never because the branch holds a
+/// changing choice somewhere. Each `w` row beside its setterless twin: the same reports.
+#[test]
+fn a_branch_whose_test_never_flips_reports_only_what_changes_in_it() {
+    const CHOICE: &str = "return b() ? <s/> : <u/>;";
+    for declaration in [
+        "const [w, setW] = createSignal(1);\nsetTimeout(() => setW(2));",
+        "const [w] = createSignal(1);",
+    ] {
+        for (body, expected) in [
+            // The issue's: the plain return under an unknown test is no report; the choice,
+            // reached as surely as the final return, is (#327).
+            (
+                "if (w()) { if (unknown()) return <x/>; CHOICE }\n  return <p/>;",
+                &[CHOICE][..],
+            ),
+            // Reached only under an unknown test: as for the setterless twin, silent.
+            ("if (w()) { if (unknown()) CHOICE }\n  return <p/>;", &[]),
+            // A choice whose own test never flips: nothing changes.
+            (
+                "if (w()) { return w() ? <s/> : <u/>; }\n  return <p/>;",
+                &[],
+            ),
+            // A return whose reach changes: reported.
+            (
+                "if (w()) { if (b()) return <x/>; }\n  return <p/>;",
+                &["return <x/>;"],
+            ),
+            // A plain branch: silent.
+            ("if (w()) { return <x/>; }\n  return <p/>;", &[]),
+        ] {
+            let body = body.replace("CHOICE", CHOICE);
+            let source = format!(
+                "import {{ createSignal }} from 'solid-js';\nconst [b, setB] = createSignal(false);\nexport const flip = () => setB(true);\ndeclare function unknown(): boolean;\n{declaration}\nexport function App() {{\n  {body}\n}}"
+            );
+            assert_eq!(spans(&source, &check(RULE, &source)), expected, "{source}");
+        }
+    }
+}
+
+/// #332 (review of #327, note 1): whether a statement always leaves is followed 32 statements
+/// deep; past that it is not known, and what follows it is never walked: silent. A leaving
+/// branch nested past the limit before a proven-taken changing choice or a final conditional
+/// reports nothing; the same nesting shorter is still followed (the code after it is dead:
+/// silent too), and with no `return` in the nesting the code after it is reported there.
+#[test]
+fn past_the_depth_limit_what_follows_is_not_walked() {
+    let nest =
+        |depth: usize, inner: &str| format!("{}{inner}{}", "{ ".repeat(depth), " }".repeat(depth));
+    for depth in [10, 31, 40] {
+        for tail in [
+            "if (a()) return b() ? <s/> : <u/>;\n  return <p/>;",
+            "return b() ? <s/> : <u/>;",
+        ] {
+            let body = format!("if (a()) {}\n  {tail}", nest(depth, "return <x/>;"));
+            let source = format!(
+                "import {{ createSignal }} from 'solid-js';\nconst [a] = createSignal(true);\nconst [b, setB] = createSignal(false);\nexport const flip = () => setB(true);\nexport function App() {{\n  {body}\n}}"
+            );
+            assert_none(RULE, &source);
+            // No leaving statement in the nesting: the code after it runs, and is reported
+            // where the nesting is followed; past the limit, silent all the same.
+            let live = source.replace("return <x/>;", "void 0;");
+            assert_eq!(check(RULE, &live).len(), usize::from(depth < 31), "{live}");
+        }
+    }
+}
+
 /// Research 2.2: the narrowed `if` runs its branch as plain code only on a proof that its lone
 /// read never changes (`Calls::never`: `Never::Inert` or `Never::Setterless`). A source not
 /// shown to change (`Changes::NotShown`: an optimistic signal or a derived one with no setter

@@ -44,7 +44,11 @@
   first such statement at the top of the body, or in a block or a `case`; an `if` whose test
   is proven to take a branch that always does is one, #326). A return in a branch an `if`'s
   test is proven to take, reached through such branches alone, runs as the final return does:
-  a choice it returns whose first test changes is reported (#327). Fixed with `<Show>` (`<Show
+  a choice it returns whose first test changes is reported (#327). A test that reads a source
+  that changes but decides the same way on every run (narrowed, or its truthiness never flips)
+  runs its branch as plain code: a return there is reported only where its own reach or choice
+  changes (#332), and whether a statement always leaves is followed 32 statements deep (past
+  that, what follows it is not walked). Fixed with `<Show>` (`<Show
   when={!(t)}>` for an empty
   consequent; for `a && b` only where `a` renders nothing whenever it is falsy: a boolean,
   `!`, a comparison, `Boolean(x)`, or a source none of whose literals is `0` or `""`,
