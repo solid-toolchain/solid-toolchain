@@ -449,6 +449,100 @@ const PROBES: &[(&str, &str)] = &[
         "E twin render effect holding, in an effect callback",
         "import { createStore, createMemo, createEffect, createRenderEffect } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nexport function start() { createRenderEffect(() => { setTimeout(() => { state.count = 1; }); }, () => {}); }\nexport const App = () => <p />;\nexport const result = () => state.count;\nexport { setState };",
     ),
+    // #274: a module whose code may cancel the timer from a string (F4), or by a route F4
+    // leaves to the premise (the rule's kept scan), and each one's reported twin.
+    (
+        "274 timer given a string, cancelling",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nsetTimeout(\"for (let i = 0; i < 1000; i++) clear\" + \"Timeout(i)\");\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 twin timer given a function",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nsetTimeout(() => \"for (let i = 0; i < 1000; i++) clear\" + \"Timeout(i)\");\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 interval given a string, cancelling",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nsetInterval(\"for (let i = 0; i < 1000; i++) clear\" + \"Timeout(i)\", 5);\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 twin interval given a function",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nsetInterval(() => \"for (let i = 0; i < 1000; i++) clear\" + \"Timeout(i)\", 5);\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 javascript: href clicked",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nexport const App = () => <a data-probe href={\"javasc\" + \"ript:for(let i=0;i<1000;i++)clear\" + \"Timeout(i)\"}>x</a>;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 twin hash href clicked",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nexport const App = () => <a data-probe href={\"#\" + \"x\"}>x</a>;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 inline handler attribute clicked",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst b = document.createElement(\"button\");\nb.setAttribute(\"onclick\", [\"for(let i=0;i<1000;i++)clear\", \"Timeout(i)\"].join(\"\"));\ndocument.body.append(b);\nb.click();\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 twin title attribute clicked",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst b = document.createElement(\"button\");\nb.setAttribute(\"title\", [\"for(let i=0;i<1000;i++)clear\", \"Timeout(i)\"].join(\"\"));\ndocument.body.append(b);\nb.click();\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 kept computed read reaches a canceller",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst w = document[\"default\" + \"View\"];\nfor (let i = 0; i < 1000; i++) w[\"clear\" + \"Timeout\"](i);\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 twin spelled computed read",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst b = document[\"body\"];\nfor (let i = 0; i < 1000; i++) b.id = \"x\" + i;\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 kept Reflect reaches a canceller",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst w = Reflect.get(document, \"default\" + \"View\");\nconst c = Reflect.get(w, \"clear\" + \"Timeout\");\nfor (let i = 0; i < 1000; i++) Reflect.apply(c, w, [i]);\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 kept computed destructuring reaches a canceller",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst { [[\"default\", \"View\"].join(\"\")]: w } = document;\nconst { [[\"clear\", \"Timeout\"].join(\"\")]: c } = w;\nfor (let i = 0; i < 1000; i++) c.call(w, i);\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 twin spelled destructuring",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst { body } = document;\nfor (let i = 0; i < 1000; i++) body.id = \"x\" + i;\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 kept Object.values reaches location",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nObject.values(document)[0].assign(\"javasc\" + \"ript:for(let i=0;i<1000;i++)clear\" + \"Timeout(i)\");\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 twin Object.keys",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst keys = Object.keys(document);\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 twin counted loop after",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nlet total = 0;\nfor (let i = 0; i < 1000; i++) total += i;\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 twin for-in after",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nfor (const k in { a: 1, b: 2 }) {}\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 twin for-of a literal after",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nfor (const x of [1, 2]) {}\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 twin microtask, once",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst f = () => queueMicrotask(() => {});\nf();\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 twin effect reading, not writing",
+        "import { createStore, createSignal, createEffect } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nconst [n, setN] = createSignal(0);\nsetTimeout(() => { state.count = 1; }, 20);\nconst seen = [];\ncreateEffect(() => n(), (v) => { seen.push(v); });\nsetN(1);\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 twin listener, no dispatch",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst el = document.createElement(\"i\");\nel.addEventListener(\"x\", () => queueMicrotask(() => {}));\nel.dispatchEvent(new Event(\"x\"));\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 twin setter in a handler",
+        "import { createStore, createSignal, createEffect } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nconst [n, setN] = createSignal(0);\nsetTimeout(() => { state.count = 1; }, 20);\nexport const App = () => <button data-probe onClick={() => setN(n() + 1)}>{n()}</button>;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 twin observer-free append",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst el = document.createElement(\"i\");\nel.append(\"x\");\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
 ];
 
 /// The probes the rule must report (live controls: the whitelisted registrations).
@@ -472,6 +566,103 @@ const REPORTED: &[&str] = &[
     "CT local component given children, by name",
     "CT local component given children, literal",
     "CT self-closing twin",
+    "274 twin timer given a function",
+    "274 twin interval given a function",
+    "274 twin hash href clicked",
+    "274 twin title attribute clicked",
+    "274 twin spelled computed read",
+    "274 twin spelled destructuring",
+    "274 twin Object.keys",
+    "274 twin counted loop after",
+    "274 twin for-in after",
+    "274 twin for-of a literal after",
+    "274 twin microtask, once",
+    "274 twin effect reading, not writing",
+    "274 twin listener, no dispatch",
+    "274 twin setter in a handler",
+    "274 twin observer-free append",
+];
+
+/// The #274 probes the rule must leave silent whose write never ran (the timer cancelled first),
+/// in both builds: the runtime proof of each silence.
+const NEVER_RAN: &[&str] = &[
+    "274 timer given a string, cancelling",
+    "274 interval given a string, cancelling",
+    "274 javascript: href clicked",
+    "274 inline handler attribute clicked",
+    "274 kept computed read reaches a canceller",
+    "274 kept Reflect reaches a canceller",
+    "274 kept computed destructuring reaches a canceller",
+    "274 kept Object.values reaches location",
+];
+
+/// The probes whose document runs code from strings, as a browser does (`scripts` in
+/// `runner/store_writes.cjs`: a timer given a string, an inline handler, a `javascript:` URL).
+const SCRIPTS: &[&str] = &[
+    "274 timer given a string, cancelling",
+    "274 twin timer given a function",
+    "274 interval given a string, cancelling",
+    "274 twin interval given a function",
+    "274 javascript: href clicked",
+    "274 twin hash href clicked",
+    "274 inline handler attribute clicked",
+    "274 twin title attribute clicked",
+    "274 kept Object.values reaches location",
+    "274 twin Object.keys",
+];
+
+/// #274's starvation: the module's code never lets the event loop run the timer (an endless
+/// loop, a microtask chain, production's flush re-run by a write its effect or JSX makes). Each
+/// runs in a process of its own ([`run_alone`]), killed past [`DEADLINE`].
+const STARVED: &[(&str, &str)] = &[
+    (
+        "274 while (true) after",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nwhile (true) {}\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 for (;;) after",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nfor (;;) {}\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 do while (1) after",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\ndo {} while (1);\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 while (Date.now() > 0) after",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nwhile (Date.now() > 0) {}\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 spin() called after",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nfunction spin() { while (true) {} }\nsetTimeout(() => { state.count = 1; }, 20);\nspin();\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 microtask recursion",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst f = () => queueMicrotask(f);\nf();\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 promise recursion",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst f = () => Promise.resolve().then(() => f());\nf();\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 thenable resolving itself",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst t = { then(resolve) { resolve(this); } };\nPromise.resolve(t);\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 self-feeding effect",
+        "import { createStore, createSignal, createEffect } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nconst [n, setN] = createSignal(0);\nsetTimeout(() => { state.count = 1; }, 20);\ncreateEffect(() => n(), (v) => { setN(v + 1); });\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 JSX queueing its own write",
+        "import { createStore, createSignal, createEffect } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nconst [n, setN] = createSignal(0);\nsetTimeout(() => { state.count = 1; }, 20);\nexport const App = () => <p>{(queueMicrotask(() => setN(n() + 1)), n())}</p>;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 re-dispatching listener",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst el = document.createElement(\"i\");\nel.addEventListener(\"x\", () => queueMicrotask(() => el.dispatchEvent(new Event(\"x\"))));\nel.dispatchEvent(new Event(\"x\"));\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "274 mutation observer feeding itself",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst el = document.createElement(\"i\");\nnew MutationObserver(() => { el.append(\"x\"); }).observe(el, { childList: true });\nel.append(\"x\");\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
 ];
 
 /// The exports an importer calls once the module loaded (ruling E), by probe: `name`, or
@@ -568,7 +759,7 @@ fn run(dev: bool) -> Vec<Ran> {
             let compiled = backend
                 .compile(name, "probe.jsx", source, Mode::Dom)
                 .unwrap_or_else(|error| panic!("{name}: {error}"));
-            serde_json::json!({ "key": name, "probe": compiled, "dev": dev, "calls": calls(name) })
+            serde_json::json!({ "key": name, "probe": compiled, "dev": dev, "calls": calls(name), "scripts": SCRIPTS.contains(name) })
         })
         .collect();
     let mut child = std::process::Command::new("node")
@@ -654,10 +845,128 @@ fn timer_reports_are_writes_the_runtime_ignored() {
                 "{name}: reports {reports:?}, and the write {verdict}"
             ));
         }
+        if NEVER_RAN.contains(name) && (verdict != "never ran" || !reports.is_empty()) {
+            failures.push(format!(
+                "{name}: reports {reports:?}, and the write {verdict} (never ran expected)"
+            ));
+        }
         if REPORTED.contains(name) != !reports.is_empty() {
             failures.push(format!(
                 "{name}: reports {reports:?}, declared {}",
                 REPORTED.contains(name)
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// How long a starved probe's process may run: a finished case takes well under a second
+/// (bundling, 45 ms of timers); one whose code never ends is killed here.
+const DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// What one [`STARVED`] probe did in one build, run alone (`STORE_WRITES_STREAM`).
+#[derive(Debug, PartialEq)]
+enum Alone {
+    /// Killed at the deadline, the write's warning not printed (development warns at the
+    /// write, so it never ran there; production prints nothing either way).
+    Hung,
+    /// Killed at the deadline after the write warned.
+    HungAfterWrite,
+    /// The case ended.
+    Done { warned: bool },
+}
+
+/// Starts `source` alone in one build; [`settle`] reads what it did.
+fn run_alone(name: &str, source: &str, dev: bool) -> std::process::Child {
+    let backend = Backend::parse(if dev { "ours+dev=true" } else { "ours" }).unwrap();
+    let compiled = backend
+        .compile(name, "probe.jsx", source, Mode::Dom)
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+    let input = serde_json::json!([{ "key": name, "probe": compiled, "dev": dev, "calls": [] }]);
+    let mut child = std::process::Command::new("node")
+        .arg(runner_dir().join("store_writes.cjs"))
+        .env("STORE_WRITES_STREAM", "1")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("node");
+    {
+        use std::io::Write as _;
+        let mut stdin = child.stdin.take().unwrap();
+        stdin
+            .write_all(serde_json::to_string(&input).unwrap().as_bytes())
+            .unwrap();
+    }
+    child
+}
+
+/// Waits for `child` until `deadline`, kills it past it, and reads its stream.
+fn settle(mut child: std::process::Child, deadline: std::time::Instant) -> Alone {
+    let finished = loop {
+        if child.try_wait().unwrap().is_some() {
+            break true;
+        }
+        if std::time::Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            break false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let mut stream = String::new();
+    {
+        use std::io::Read as _;
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stream)
+            .unwrap();
+    }
+    let warned = stream.lines().any(|line| line.starts_with("WARN "));
+    let done = stream.lines().any(|line| line.starts_with("DONE "));
+    match (finished && done, warned) {
+        (true, warned) => Alone::Done { warned },
+        (false, false) => Alone::Hung,
+        (false, true) => Alone::HungAfterWrite,
+    }
+}
+
+/// #274: each starved probe's write never runs in production (its process never ends, nothing
+/// warned); in development it never runs either (where Solid's development build throws
+/// "Potential Infinite Loop" out of a feedback, the effect's or the JSX's, the loop may end and
+/// the ignored write warn: accepted there). The rule reports none of them; their finite
+/// twins (`274 twin …` in [`PROBES`]) are reported and ignored.
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn starved_timers_never_run() {
+    let started: Vec<_> = STARVED
+        .iter()
+        .map(|(name, source)| {
+            (
+                *name,
+                *source,
+                run_alone(name, source, false),
+                run_alone(name, source, true),
+            )
+        })
+        .collect();
+    let deadline = std::time::Instant::now() + DEADLINE;
+    let mut failures = Vec::new();
+    for (name, source, production, development) in started {
+        let production = settle(production, deadline);
+        let development = settle(development, deadline);
+        let reports = reported(source);
+        println!(
+            "STARVED | {name} | reports {reports:?} | prod {production:?} | dev {development:?}"
+        );
+        let feedback = name.contains("effect") || name.contains("JSX");
+        let development_ok =
+            development == Alone::Hung || (feedback && development == Alone::Done { warned: true });
+        if !reports.is_empty() || production != Alone::Hung || !development_ok {
+            failures.push(format!(
+                "{name}: reports {reports:?}, production {production:?}, development {development:?}"
             ));
         }
     }

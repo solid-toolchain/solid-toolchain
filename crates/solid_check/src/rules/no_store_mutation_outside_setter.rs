@@ -54,12 +54,42 @@
 //!   own code of a timer's callback, which the event loop runs. Import-cycle gap: a cycle
 //!   calling a hoisted `export function` before the module's bindings are initialized throws
 //!   in their temporal dead zone, before the registration: vacuous, the write never runs.
-//!   In a module that may replace or cancel a timer, or reach the
-//!   global object or code in a string, the rule is silent (`Writes::decline`'s callers: a
-//!   member, key or string naming a timer or a canceller, a computed key but on a store's
-//!   proxy, a route to the global object, `Object.assign` and its kin, markup and script sinks). The premise
-//!   left is main's, named by the owner: the host's timers are native, and run their callbacks,
-//!   where the module does not replace or cancel them (another module may).
+//!   **The timer runs its callback** (#274). Fact F4 (`CheckCx::intrinsics`) answers whether
+//!   the module may replace or cancel a timer, or reach the global object or code in a string
+//!   (`Intrinsics::intact(Builtin::Timer)`, which an opaque module never is): a timer given
+//!   a string (`setTimeout("…clear" + "Timeout(i)")`), a `javascript:` URL, an inline handler,
+//!   a canceller named anywhere. The rule's callback needs nothing else of the built-ins: the
+//!   registration is a global call and the host invokes the callback (F1 judges the steps
+//!   before the write, with its own premises). Kept from the rule's own scan, where F4 leaves
+//!   the value to the premise but the route reaches a canceller, the global object or code
+//!   ([`Writes::decline`]): a computed member read whose key the module does not spell
+//!   (`document["default" + "View"]["clear" + "Timeout"](i)`, `f["constr" + "uctor"]`), on
+//!   anything but a store's proxy; a computed key of an object or a pattern (`const { [k]: w }
+//!   = document`); `Reflect` (`Reflect.get(document, k)`); the enumerators `values`, `entries`,
+//!   `getOwnPropertyDescriptor(s)` (`Object.values(document)[0]` is `location`).
+//!
+//!   **The event loop gets to it** (#274): a callback runs only once the current task and its
+//!   microtasks end. A module whose code may not end is silent ([`Spin`]): any loop but a
+//!   counted `for` (a `let`/`var` counter from a number literal, `<`/`<=` a literal up to
+//!   2^32, `++` or `+= 1`, written nowhere else), a `for … in`, or a `for … of` over an array
+//!   literal with no spread; a cycle in the module's function graph (a function's code holds
+//!   another's: written in it, its binding read, a member or key of its name read, a getter of
+//!   the computation it is the callback of read, a listener where the code dispatches an event)
+//!   — recursion, a microtask chain, a memo reading itself, a listener re-dispatching; a
+//!   setter (a signal's, a store's, a tuple held whole, `refresh`) read as a value, inside JSX,
+//!   or in a function reachable from code Solid may re-run (a computation, an effect, a
+//!   cleanup, a function whose run Calls does not decide): production's `flush` spins while
+//!   the write keeps scheduling (development throws "Potential Infinite Loop"); a tuple
+//!   primitive whose setter the module may hold unseen; an iterator's `next` or a `then`
+//!   defined; a getter, a setter, `toString`, `valueOf`, `toJSON`, `toLocaleString` or
+//!   `handleEvent` that reaches a call, `await`, `yield` or `try` (an implicit call, which the
+//!   graph does not see, may re-enter it); `MutationObserver` named; `callee` read; `Proxy`
+//!   named. Left to the premise: another module's code, and a function the module hands to
+//!   unseen code that calls it back through a parameter (`const f = (g) =>
+//!   queueMicrotask(() => g(g)); f(f)`), as F1 leaves a callee it does not see.
+//!
+//!   The premise left is main's, named by the owner: the host's timers are native, and run
+//!   their callbacks, where the module does not replace or cancel them (another module may).
 //!   A native event handler is never one: code may dispatch synchronously
 //!   (`form.requestSubmit()`, `el.click()`) inside a setter's callback, where the handler's
 //!   write lands, and the call facts do not know every such call.
@@ -78,23 +108,27 @@
 //! choice.
 //!
 //! Cost: the module's imports and the host first; then the call graph (once per module) and
-//! its stores; only a module holding one is walked, once, recording each store call's root,
-//! each depth-one write to a bare identifier, the registrations and the declines (constant
-//! comparisons per name, a scan per string literal); executes with the registrations
-//! vouched, once (`Executes::find_vouched`); each candidate costs a binary search (`Calls::enclosing`)
-//! and constant-time lookups.
+//! its stores; F4 (one walk, shared); only a module holding a store is walked, once,
+//! recording each store call's root, each depth-one write to a bare identifier, the
+//! registrations, the declines (constant comparisons per name) and the function graph's edges
+//! (a binary search per reference, `Calls::enclosing`); the graph's cycle test and its reach
+//! from the re-run roots are linear in its edges; executes with the registrations vouched,
+//! once (`Executes::find_vouched`); each candidate costs a binary search and constant-time
+//! lookups.
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::SymbolId;
 use oxc_span::GetSpan;
 use oxc_syntax::node::NodeId;
+use oxc_syntax::scope::ScopeFlags;
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_kernel::Span;
 use solid_semantic::Needs;
-use solid_semantic::calls::{FnId, Scheduled, SolidPrimitive, Tracked, When};
+use solid_semantic::calls::{FnId, FunctionKind, Scheduled, SolidPrimitive, Tracked, When};
 use solid_semantic::executes::Entries;
 use solid_semantic::host::Build;
+use solid_semantic::intrinsics::Builtin;
 
 use crate::{Check, CheckCx};
 
@@ -154,6 +188,11 @@ impl Check for NoStoreMutationOutsideSetter {
         if stores.is_empty() {
             return;
         }
+        // F4: the module neither replaces nor cancels a timer, nor reaches the global object
+        // or code in a string (never intact where it is opaque).
+        if !cx.intrinsics().intact(Builtin::Timer) {
+            return;
+        }
         let symbols: FxHashSet<SymbolId> = stores.values().map(|(_, symbol)| *symbol).collect();
         let mut walk = Writes {
             cx,
@@ -164,6 +203,7 @@ impl Check for NoStoreMutationOutsideSetter {
             statements: FxHashSet::default(),
             registered: Vec::new(),
             replaceable: false,
+            spin: Spin::new(cx),
         };
         walk.visit_program(&cx.module.program);
         let Writes {
@@ -171,9 +211,10 @@ impl Check for NoStoreMutationOutsideSetter {
             found,
             registered,
             replaceable,
+            spin,
             ..
         } = walk;
-        if replaceable {
+        if replaceable || spin.may_not_end(cx) {
             return;
         }
         // The registrations whose callback is the timer's alone (`Calls::when`: written in
@@ -213,91 +254,44 @@ impl Check for NoStoreMutationOutsideSetter {
 /// lacks: a read of either may throw, and the callback never runs).
 const REGISTERS: [&str; 2] = ["setTimeout", "setInterval"];
 
-/// The names of what schedules a callback: a member, key or string naming one, or a write to
-/// the global, may replace it (`e.view.setTimeout = fn => fn()`, `delete w.setTimeout`).
-const SCHEDULERS: [&str; 6] = [
-    "setTimeout",
-    "setInterval",
-    "requestAnimationFrame",
-    "requestIdleCallback",
-    "queueMicrotask",
-    "setImmediate",
-];
-
-/// What cancels a registration: any mention may cancel one, the handle being guessable
-/// (`for (let i = 0; i < 99; i++) clearTimeout(i)`).
-const CANCELS: [&str; 5] = [
-    "clearTimeout",
-    "clearInterval",
-    "cancelAnimationFrame",
-    "cancelIdleCallback",
-    "clearImmediate",
-];
-
-/// Ways to the global object or to code built from a string, by a global's name or a member's.
-const GLOBAL_ROUTES: [&str; 12] = [
-    "globalThis",
-    "window",
-    "self",
-    "global",
-    "frames",
-    "top",
-    "parent",
-    "opener",
-    "defaultView",
-    "Function",
-    "eval",
-    "Reflect",
-];
-
-/// Members that write keys they are given, enumerate an object's values, build a function
-/// from a string, or run code from a string (markup with inline code, a script's text, an
-/// attribute holding a handler).
-const REFLECTIVE: [&str; 25] = [
-    "assign",
-    "defineProperty",
-    "defineProperties",
-    "setPrototypeOf",
-    "__defineGetter__",
-    "__defineSetter__",
-    "getOwnPropertyDescriptor",
-    "getOwnPropertyDescriptors",
+/// Members that hand out an object's values or descriptors, where F4 leaves what they yield
+/// to the premise: `Object.values(document)[0]` is `location` (its `assign` may navigate to a
+/// `javascript:` URL), a descriptor's getter the global object.
+const ENUMERATORS: [&str; 4] = [
     "values",
     "entries",
-    "constructor",
-    "innerHTML",
-    "outerHTML",
-    "insertAdjacentHTML",
-    "srcdoc",
-    "createContextualFragment",
-    "setHTMLUnsafe",
-    "write",
-    "writeln",
-    "setAttribute",
-    "setAttributeNS",
-    "textContent",
-    "innerText",
-    "text",
-    "createElement",
+    "getOwnPropertyDescriptor",
+    "getOwnPropertyDescriptors",
 ];
 
-/// A name that schedules or cancels a callback.
-fn timer_name(name: &str) -> bool {
-    SCHEDULERS.contains(&name) || CANCELS.contains(&name)
-}
+/// Names whose function the host calls on its own (coercion, serialization, an event
+/// listener object, a thenable's resolution): an implicit call the function graph does not
+/// see, so such a function that may call again ([`Spin::active`]) may re-enter itself.
+const IMPLICIT: [&str; 6] = [
+    "toString",
+    "valueOf",
+    "toJSON",
+    "toLocaleString",
+    "handleEvent",
+    "then",
+];
 
-/// Whether a string may be or make code that schedules or cancels a callback: it names one, or
-/// a script (`createElement("script")`, a `javascript:` URL, `text/javascript`).
-fn runs_code(value: &str) -> bool {
-    SCHEDULERS
-        .iter()
-        .chain(CANCELS.iter())
-        .any(|name| value.contains(name))
-        || value
-            .as_bytes()
-            .windows(6)
-            .any(|window| window.eq_ignore_ascii_case(b"script"))
-}
+/// Members that dispatch an event synchronously, running the module's listeners inside the
+/// caller (a listener that dispatches again, or queues a microtask that does, never ends).
+const DISPATCHES: [&str; 9] = [
+    "dispatchEvent",
+    "click",
+    "focus",
+    "blur",
+    "requestSubmit",
+    "reset",
+    "showPopover",
+    "hidePopover",
+    "togglePopover",
+];
+
+/// A counted loop's largest bound: past it a float counter may stop growing (`2 ** 53 + 1`).
+const COUNTED_BOUND: f64 = 4_294_967_296.0;
 
 /// The store's root expression in the call creating it: `createStore(value)`,
 /// `createStore(fn, seed)`, `createProjection(fn, seed)`, `createOptimisticStore(value)` or
@@ -350,6 +344,350 @@ fn outside_every_setter(cx: &CheckCx<'_, '_>, timers: &FxHashSet<FnId>, target: 
     !calls.get(function).deferred && timers.contains(&function)
 }
 
+/// The name a computed key spells: a string literal or a template with no substitution
+/// (`Some(None)` for a number literal, or a string with a lone surrogate); `None` when the
+/// module does not spell it.
+fn spelled<'a>(key: &Expression<'a>) -> Option<Option<&'a str>> {
+    match key.without_parentheses() {
+        Expression::StringLiteral(key) => Some(key.value.as_str()),
+        Expression::TemplateLiteral(key) if key.expressions.is_empty() => Some(
+            key.quasis
+                .first()
+                .and_then(|quasi| quasi.value.cooked.as_ref())
+                .and_then(|cooked| cooked.as_str()),
+        ),
+        Expression::NumericLiteral(_) => Some(None),
+        _ => None,
+    }
+}
+
+/// A name that runs the browser's observer of the DOM's mutations, whose callback a
+/// microtask runs: one that mutates what it observes never lets a task run.
+fn observer(name: &str) -> bool {
+    name.contains("MutationObserver")
+}
+
+/// Whether the module's code may not end, starving the timer ([module documentation](self),
+/// "The event loop gets to it"): the function graph and what the walk saw.
+///
+/// The graph's nodes: each of the module's functions ([`FnId::index`]), then
+/// [`Spin::LISTENERS`] (every function an event dispatch may run), [`Spin::RENDERED`] (the
+/// code JSX holds, which Solid's render effects re-run), [`Spin::ANY_NAME`] (every name node),
+/// and one node per member name (every function defined under that name: a method, an
+/// accessor, a key's or a prop's function).
+struct Spin {
+    /// The module's functions.
+    functions: usize,
+    edges: Vec<(u32, u32)>,
+    names: FxHashMap<String, u32>,
+    /// A loop that may not end, or another certain decline (`next`, `callee`, `Proxy`, a
+    /// mutation observer, a setter held as a value).
+    spins: bool,
+    /// Per function: its own code holds a call, `new`, `await`, `yield`, a tagged template,
+    /// `import()` or `try`.
+    active: Vec<bool>,
+    /// The functions the host may call implicitly: accessors and the [`IMPLICIT`] names.
+    implicit: Vec<FnId>,
+    /// The listeners: functions given to `addEventListener` or to an `on…` attribute or member.
+    listeners: Vec<FnId>,
+    /// The setters (a tuple primitive's setter or a tuple held whole).
+    writers: FxHashSet<SymbolId>,
+    /// Each setter read as a callee or exported: its function, and whether JSX holds it.
+    writes: Vec<(FnId, bool)>,
+    /// A tuple primitive's call whose setter the facts do not bind ([`Writes::declarator`]
+    /// clears those whose pattern leaves it out).
+    unbound: FxHashSet<NodeId>,
+    /// A primitive's getter or result, with the functions it was given (its computations).
+    computes: FxHashMap<SymbolId, Vec<FnId>>,
+    /// Each read of a primitive's getter or result: from where, and whether JSX holds it.
+    computed: Vec<(FnId, bool, SymbolId)>,
+    /// Each primitive call's getter and result, by the call's node.
+    primitives: FxHashMap<NodeId, [Option<SymbolId>; 2]>,
+    /// Where an identifier is a call's callee, or an export's local name (by its start).
+    callees: FxHashSet<u32>,
+    /// A named function or class expression's own name, and any declaration's.
+    named: FxHashMap<SymbolId, FnId>,
+    /// The JSX depth of each function being walked (innermost last).
+    jsx: Vec<u32>,
+}
+
+impl Spin {
+    fn new(cx: &CheckCx<'_, '_>) -> Spin {
+        let calls = cx.calls();
+        let mut writers = FxHashSet::default();
+        let mut unbound = FxHashSet::default();
+        let mut computes: FxHashMap<SymbolId, Vec<FnId>> = FxHashMap::default();
+        let mut primitives = FxHashMap::default();
+        for (node, call) in calls.primitive_calls() {
+            primitives.insert(node, [call.getter, call.result]);
+            for symbol in [call.getter, call.result].into_iter().flatten() {
+                computes
+                    .entry(symbol)
+                    .or_default()
+                    .extend(call.literals.iter().map(|(_, function)| *function));
+            }
+            if call.primitive.returns_tuple() {
+                writers.extend(call.setter);
+                writers.extend(call.result);
+                if call.setter.is_none() && call.result.is_none() {
+                    unbound.insert(node);
+                }
+            }
+        }
+        let functions = calls.functions().len();
+        Spin {
+            functions,
+            edges: Vec::new(),
+            names: FxHashMap::default(),
+            spins: false,
+            active: vec![false; functions],
+            implicit: Vec::new(),
+            listeners: Vec::new(),
+            writers,
+            writes: Vec::new(),
+            unbound,
+            computes,
+            computed: Vec::new(),
+            primitives,
+            callees: FxHashSet::default(),
+            named: FxHashMap::default(),
+            jsx: Vec::new(),
+        }
+    }
+
+    const LISTENERS: usize = 0;
+    const RENDERED: usize = 1;
+    /// Every name node: a store's proxy read with a key the module does not spell reaches
+    /// any method of its seed.
+    const ANY_NAME: usize = 2;
+    const SPECIAL: usize = 3;
+
+    fn node(&self, function: FnId) -> u32 {
+        function.index() as u32
+    }
+
+    fn special(&self, which: usize) -> u32 {
+        (self.functions + which) as u32
+    }
+
+    fn name(&mut self, name: &str) -> u32 {
+        let next = (self.functions + Self::SPECIAL + self.names.len()) as u32;
+        *self.names.entry(name.to_owned()).or_insert(next)
+    }
+
+    fn in_jsx(&self) -> bool {
+        self.jsx.last().is_some_and(|depth| *depth > 0)
+    }
+
+    /// An edge from `from`'s code to `to`, and from the re-run JSX code where JSX holds it.
+    fn edge(&mut self, from: FnId, to: u32) {
+        self.edges.push((self.node(from), to));
+        if self.in_jsx() {
+            self.edges.push((self.special(Self::RENDERED), to));
+        }
+    }
+
+    fn define(&mut self, name: &str, function: FnId) {
+        let node = self.name(name);
+        self.edges.push((node, self.node(function)));
+    }
+
+    /// The answer, once the walk is done.
+    fn may_not_end(mut self, cx: &CheckCx<'_, '_>) -> bool {
+        if self.spins || !self.unbound.is_empty() {
+            return true;
+        }
+        let calls = cx.calls();
+        for (id, function) in calls.ids().zip(calls.functions()) {
+            // A function written in another may run once it does (a microtask's callback
+            // before any timer), but a timer's callback runs in a later task (a chain of
+            // timers lets the reported one run) and a native handler at a dispatch (reached
+            // from code that dispatches, through `LISTENERS`, or reads its binding).
+            let when = calls.when(id);
+            if let Some(parent) = function.parent
+                && !matches!(when, When::Scheduled(Scheduled::Timer | Scheduled::Handler))
+            {
+                self.edges.push((self.node(parent), self.node(id)));
+            }
+            if when == When::Scheduled(Scheduled::Handler) {
+                self.listeners.push(id);
+            }
+        }
+        let listeners = self.special(Self::LISTENERS);
+        for listener in std::mem::take(&mut self.listeners) {
+            self.edges.push((listeners, self.node(listener)));
+        }
+        let computes = std::mem::take(&mut self.computes);
+        for (from, jsx, symbol) in std::mem::take(&mut self.computed) {
+            for &compute in computes.get(&symbol).map_or(&[][..], Vec::as_slice) {
+                self.edges.push((self.node(from), self.node(compute)));
+                if jsx {
+                    self.edges
+                        .push((self.special(Self::RENDERED), self.node(compute)));
+                }
+            }
+        }
+        let any_name = self.special(Self::ANY_NAME);
+        let names: Vec<u32> = self.names.values().copied().collect();
+        self.edges
+            .extend(names.into_iter().map(|name| (any_name, name)));
+        let nodes = self.functions + Self::SPECIAL + self.names.len();
+        let mut next: Vec<Vec<u32>> = vec![Vec::new(); nodes];
+        for &(from, to) in &self.edges {
+            next[from as usize].push(to);
+        }
+        // A cycle: recursion, a microtask chain, a memo reading itself, a re-dispatch.
+        if cyclic(&next) {
+            return true;
+        }
+        // A setter reached from code Solid may re-run: every function but the module, those
+        // that run only while their holder does, and the event loop's (timers, microtasks,
+        // handlers: reached from the others' code only through an edge).
+        let mut roots: Vec<u32> = vec![self.special(Self::RENDERED)];
+        for (id, function) in calls.ids().zip(calls.functions()) {
+            let rerun = match calls.when(id) {
+                When::Now => false,
+                When::Scheduled(Scheduled::Timer | Scheduled::Microtask | Scheduled::Handler) => {
+                    false
+                }
+                When::Scheduled(_) | When::Unknown(_) => true,
+            };
+            if rerun && function.kind != FunctionKind::Module {
+                roots.push(self.node(id));
+            }
+        }
+        let rerun = reach(&next, roots);
+        if self
+            .writes
+            .iter()
+            .any(|(from, jsx)| *jsx || rerun[self.node(*from) as usize])
+        {
+            return true;
+        }
+        // An implicit call re-entering a function that may call again: one search back from
+        // the functions that may call.
+        let mut back: Vec<Vec<u32>> = vec![Vec::new(); nodes];
+        for &(from, to) in &self.edges {
+            back[to as usize].push(from);
+        }
+        let active: Vec<u32> = (0..self.functions)
+            .filter(|&index| self.active[index])
+            .map(|index| index as u32)
+            .collect();
+        let calling = reach(&back, active);
+        self.implicit
+            .iter()
+            .any(|function| calling[self.node(*function) as usize])
+    }
+}
+
+/// Whether the graph `next` (adjacency lists) has a cycle (a self-loop included): Kahn's
+/// algorithm leaves a node unremoved.
+fn cyclic(next: &[Vec<u32>]) -> bool {
+    let mut incoming = vec![0u32; next.len()];
+    for targets in next {
+        for &to in targets {
+            incoming[to as usize] += 1;
+        }
+    }
+    let mut ready: Vec<usize> = (0..next.len()).filter(|&n| incoming[n] == 0).collect();
+    let mut removed = 0;
+    while let Some(node) = ready.pop() {
+        removed += 1;
+        for &to in &next[node] {
+            incoming[to as usize] -= 1;
+            if incoming[to as usize] == 0 {
+                ready.push(to as usize);
+            }
+        }
+    }
+    removed < next.len()
+}
+
+/// The nodes `next` reaches from `roots` (the roots included).
+fn reach(next: &[Vec<u32>], roots: Vec<u32>) -> Vec<bool> {
+    let mut seen = vec![false; next.len()];
+    let mut stack = roots;
+    while let Some(node) = stack.pop() {
+        if std::mem::replace(&mut seen[node as usize], true) {
+            continue;
+        }
+        stack.extend(next[node as usize].iter().copied());
+    }
+    seen
+}
+
+/// Whether `for` is a counted loop: `for (let i = a; i < b; i++)` (`var`, `<=`, `++i`,
+/// `i += 1`), `a` and `b` number literals, `b` at most [`COUNTED_BOUND`], and `i` written
+/// nowhere but the update.
+fn counted(cx: &CheckCx<'_, '_>, statement: &ForStatement<'_>) -> bool {
+    let Some(ForStatementInit::VariableDeclaration(init)) = &statement.init else {
+        return false;
+    };
+    if init.kind == VariableDeclarationKind::Const || init.declarations.len() != 1 {
+        return false;
+    }
+    let declarator = &init.declarations[0];
+    let BindingPattern::BindingIdentifier(counter) = &declarator.id else {
+        return false;
+    };
+    let Some(symbol) = counter.symbol_id.get() else {
+        return false;
+    };
+    if !matches!(
+        declarator.init.as_ref().map(Expression::without_parentheses),
+        Some(Expression::NumericLiteral(start)) if start.value.is_finite()
+    ) {
+        return false;
+    }
+    let is_counter = |expression: &Expression<'_>| {
+        matches!(expression.without_parentheses(), Expression::Identifier(identifier)
+            if identifier.reference_id.get().and_then(|reference| {
+                cx.facts.scoping.get_reference(reference).symbol_id()
+            }) == Some(symbol))
+    };
+    let bounded = matches!(
+        statement.test.as_ref().map(Expression::without_parentheses),
+        Some(Expression::BinaryExpression(test))
+            if matches!(test.operator, BinaryOperator::LessThan | BinaryOperator::LessEqualThan)
+                && is_counter(&test.left)
+                && matches!(test.right.without_parentheses(),
+                    Expression::NumericLiteral(bound) if bound.value <= COUNTED_BOUND)
+    );
+    let steps = match statement
+        .update
+        .as_ref()
+        .map(Expression::without_parentheses)
+    {
+        Some(Expression::UpdateExpression(update)) => {
+            update.operator == UpdateOperator::Increment
+                && matches!(&update.argument, SimpleAssignmentTarget::AssignmentTargetIdentifier(identifier)
+                    if identifier.reference_id.get().and_then(|reference| {
+                        cx.facts.scoping.get_reference(reference).symbol_id()
+                    }) == Some(symbol))
+        }
+        Some(Expression::AssignmentExpression(update)) => {
+            update.operator == AssignmentOperator::Addition
+                && matches!(&update.left, AssignmentTarget::AssignmentTargetIdentifier(identifier)
+                    if identifier.reference_id.get().and_then(|reference| {
+                        cx.facts.scoping.get_reference(reference).symbol_id()
+                    }) == Some(symbol))
+                && matches!(update.right.without_parentheses(),
+                    Expression::NumericLiteral(step) if step.value == 1.0)
+        }
+        _ => false,
+    };
+    let scoping = &cx.facts.scoping;
+    bounded
+        && steps
+        && scoping
+            .get_resolved_reference_ids(symbol)
+            .iter()
+            .filter(|reference| scoping.get_reference(**reference).is_write())
+            .count()
+            == 1
+}
+
 /// The depth-one writes to a store binding: their targets' spans, in source order.
 struct Writes<'s, 'c, 'x, 'a> {
     cx: &'x CheckCx<'c, 'a>,
@@ -365,9 +703,11 @@ struct Writes<'s, 'c, 'x, 'a> {
     /// The timer registrations the rule reads ([`Writes::registration`]): the callback and the
     /// call, in source order.
     registered: Vec<(FnId, Span)>,
-    /// The module may replace or cancel a timer, or reach the global object
-    /// ([`Writes::decline`]).
+    /// The module may reach a canceller, the global object or code where F4 leaves the
+    /// value to the premise ([`Writes::decline`]).
     replaceable: bool,
+    /// Whether the module's code may not end ([`Spin`]).
+    spin: Spin,
 }
 
 impl Writes<'_, '_, '_, '_> {
@@ -382,18 +722,22 @@ impl Writes<'_, '_, '_, '_> {
             MemberExpression::ComputedMemberExpression(member) => &member.object,
             MemberExpression::PrivateFieldExpression(_) => return,
         };
-        let Expression::Identifier(identifier) = object else {
-            return;
-        };
-        let symbol = identifier
-            .reference_id
-            .get()
-            .and_then(|reference| self.cx.facts.scoping.get_reference(reference).symbol_id());
-        if let Some(symbol) = symbol
+        if let Some(symbol) = self.symbol(object)
             && self.symbols.contains(&symbol)
         {
             self.found.push((member.span(), symbol));
         }
+    }
+
+    /// The binding a bare identifier reads.
+    fn symbol(&self, expression: &Expression<'_>) -> Option<SymbolId> {
+        let Expression::Identifier(identifier) = expression else {
+            return None;
+        };
+        identifier
+            .reference_id
+            .get()
+            .and_then(|reference| self.cx.facts.scoping.get_reference(reference).symbol_id())
     }
 
     fn simple(&mut self, target: &SimpleAssignmentTarget<'_>) {
@@ -469,26 +813,135 @@ impl Writes<'_, '_, '_, '_> {
         }
     }
 
-    /// Whether `name`, read as a global or a member, may replace or cancel a timer or reach the
-    /// global object.
-    fn declines_member(name: &str) -> bool {
-        timer_name(name) || GLOBAL_ROUTES.contains(&name) || REFLECTIVE.contains(&name)
-    }
-
     fn decline(&mut self) {
         self.replaceable = true;
+    }
+
+    /// The function whose own code holds `offset`.
+    fn here(&self, offset: u32) -> FnId {
+        self.cx.calls().enclosing(offset)
+    }
+
+    /// The function `expression` is: a function literal written in place, or a binding of one.
+    fn function_of(&self, expression: &Expression<'_>) -> Option<FnId> {
+        let calls = self.cx.calls();
+        match expression.get_inner_expression() {
+            Expression::ArrowFunctionExpression(arrow) => calls.function(arrow.node_id()),
+            Expression::FunctionExpression(function) => calls.function(function.node_id()),
+            Expression::ClassExpression(class) => calls.function(class.node_id()),
+            expression => self
+                .symbol(expression)
+                .and_then(|symbol| self.bound(symbol)),
+        }
+    }
+
+    fn bound(&self, symbol: SymbolId) -> Option<FnId> {
+        self.cx
+            .calls()
+            .bound(symbol)
+            .or_else(|| self.spin.named.get(&symbol).copied())
+    }
+
+    /// A function defined under the name `name` (a key, a method, a prop): reached by any
+    /// read of a member so named; an iterator's `next` never lets a loop over it end, and the
+    /// host may call an [`IMPLICIT`] one, or an accessor, on its own.
+    fn define(&mut self, name: Option<&str>, function: Option<FnId>, accessor: bool) {
+        let (Some(name), Some(function)) = (name, function) else {
+            return;
+        };
+        if name == "next" {
+            self.spin.spins = true;
+        }
+        if accessor || IMPLICIT.contains(&name) {
+            self.spin.implicit.push(function);
+        }
+        self.spin.define(name, function);
+    }
+
+    /// A read of a member named `name` (a property, a destructuring key): it may run the
+    /// functions defined so.
+    fn read_name(&mut self, offset: u32, name: &str) {
+        let from = self.here(offset);
+        let node = self.spin.name(name);
+        self.spin.edge(from, node);
+    }
+
+    /// A tuple primitive's call as the declarator's initializer whose pattern binds no
+    /// setter (`const [count] = createSignal(0)`).
+    fn declarator(&mut self, declarator: &VariableDeclarator<'_>) {
+        let Some(Expression::CallExpression(call)) = declarator
+            .init
+            .as_ref()
+            .map(Expression::get_inner_expression)
+        else {
+            return;
+        };
+        if let BindingPattern::ArrayPattern(pattern) = &declarator.id
+            && pattern.elements.len() <= 1
+            && pattern.rest.is_none()
+        {
+            self.spin.unbound.remove(&call.node_id());
+        }
     }
 }
 
 impl<'a> Visit<'a> for Writes<'_, '_, '_, '_> {
     fn visit_program(&mut self, program: &Program<'a>) {
         self.statements(&program.body);
+        self.spin.jsx.push(0);
         walk::walk_program(self, program);
+        self.spin.jsx.pop();
     }
 
     fn visit_function_body(&mut self, body: &FunctionBody<'a>) {
         self.statements(&body.statements);
         walk::walk_function_body(self, body);
+    }
+
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        if let (Some(id), Some(own)) = (&function.id, self.cx.calls().function(function.node_id()))
+            && let Some(symbol) = id.symbol_id.get()
+        {
+            self.spin.named.insert(symbol, own);
+        }
+        self.spin.jsx.push(0);
+        walk::walk_function(self, function, flags);
+        self.spin.jsx.pop();
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        self.spin.jsx.push(0);
+        walk::walk_arrow_function_expression(self, arrow);
+        self.spin.jsx.pop();
+    }
+
+    fn visit_class(&mut self, class: &Class<'a>) {
+        if let (Some(id), Some(own)) = (&class.id, self.cx.calls().function(class.node_id()))
+            && let Some(symbol) = id.symbol_id.get()
+        {
+            self.spin.named.insert(symbol, own);
+        }
+        walk::walk_class(self, class);
+    }
+
+    fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
+        if let Some(depth) = self.spin.jsx.last_mut() {
+            *depth += 1;
+        }
+        walk::walk_jsx_element(self, element);
+        if let Some(depth) = self.spin.jsx.last_mut() {
+            *depth -= 1;
+        }
+    }
+
+    fn visit_jsx_fragment(&mut self, fragment: &JSXFragment<'a>) {
+        if let Some(depth) = self.spin.jsx.last_mut() {
+            *depth += 1;
+        }
+        walk::walk_jsx_fragment(self, fragment);
+        if let Some(depth) = self.spin.jsx.last_mut() {
+            *depth -= 1;
+        }
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
@@ -498,137 +951,346 @@ impl<'a> Visit<'a> for Writes<'_, '_, '_, '_> {
             self.wrapped.insert(symbol);
         }
         self.registration(call);
+        let from = self.here(call.span.start);
+        self.spin.active[from.index()] = true;
+        match call.callee.without_parentheses() {
+            Expression::Identifier(callee) => {
+                self.spin.callees.insert(callee.span.start);
+            }
+            Expression::StaticMemberExpression(member) => {
+                let name = member.property.name.as_str();
+                if name == "refresh" {
+                    self.spin.callees.insert(member.span.start);
+                }
+                if DISPATCHES.contains(&name) {
+                    let listeners = self.spin.special(Spin::LISTENERS);
+                    self.spin.edge(from, listeners);
+                }
+                if name == "addEventListener"
+                    && let Some(listener) = call
+                        .arguments
+                        .get(1)
+                        .and_then(Argument::as_expression)
+                        .and_then(|listener| self.function_of(listener))
+                {
+                    self.spin.listeners.push(listener);
+                }
+            }
+            _ => {}
+        }
+        // A computation given by name (`createMemo(compute)`): reading its getter may run it.
+        if let Some(&bound) = self.spin.primitives.get(&call.node_id()) {
+            let given: Vec<FnId> = call
+                .arguments
+                .iter()
+                .filter_map(Argument::as_expression)
+                .filter_map(|argument| self.function_of(argument))
+                .collect();
+            for symbol in bound.into_iter().flatten() {
+                self.spin
+                    .computes
+                    .entry(symbol)
+                    .or_default()
+                    .extend(given.iter().copied());
+            }
+        }
         walk::walk_call_expression(self, call);
     }
 
-    // The declines (the module documentation's "No setter can be open"): a module that may
-    // replace or cancel a timer, or reach the global object or code in a string, is silent.
+    fn visit_new_expression(&mut self, expression: &NewExpression<'a>) {
+        let from = self.here(expression.span.start);
+        self.spin.active[from.index()] = true;
+        walk::walk_new_expression(self, expression);
+    }
+
+    fn visit_await_expression(&mut self, expression: &AwaitExpression<'a>) {
+        let from = self.here(expression.span.start);
+        self.spin.active[from.index()] = true;
+        walk::walk_await_expression(self, expression);
+    }
+
+    fn visit_yield_expression(&mut self, expression: &YieldExpression<'a>) {
+        let from = self.here(expression.span.start);
+        self.spin.active[from.index()] = true;
+        walk::walk_yield_expression(self, expression);
+    }
+
+    fn visit_tagged_template_expression(&mut self, expression: &TaggedTemplateExpression<'a>) {
+        let from = self.here(expression.span.start);
+        self.spin.active[from.index()] = true;
+        walk::walk_tagged_template_expression(self, expression);
+    }
+
+    fn visit_try_statement(&mut self, statement: &TryStatement<'a>) {
+        let from = self.here(statement.span.start);
+        self.spin.active[from.index()] = true;
+        walk::walk_try_statement(self, statement);
+    }
+
+    fn visit_import_expression(&mut self, expression: &ImportExpression<'a>) {
+        let from = self.here(expression.span.start);
+        self.spin.active[from.index()] = true;
+        walk::walk_import_expression(self, expression);
+    }
+
+    // Loops: only a counted `for`, a `for … in` and a `for … of` over an array literal with no
+    // spread provably end.
+    fn visit_while_statement(&mut self, statement: &WhileStatement<'a>) {
+        self.spin.spins = true;
+        walk::walk_while_statement(self, statement);
+    }
+
+    fn visit_do_while_statement(&mut self, statement: &DoWhileStatement<'a>) {
+        self.spin.spins = true;
+        walk::walk_do_while_statement(self, statement);
+    }
+
+    fn visit_for_statement(&mut self, statement: &ForStatement<'a>) {
+        if !counted(self.cx, statement) {
+            self.spin.spins = true;
+        }
+        walk::walk_for_statement(self, statement);
+    }
+
+    fn visit_for_of_statement(&mut self, statement: &ForOfStatement<'a>) {
+        let literal = matches!(
+            statement.right.get_inner_expression(),
+            Expression::ArrayExpression(array)
+                if array.elements.iter().all(|element| !matches!(element, ArrayExpressionElement::SpreadElement(_)))
+        );
+        if statement.r#await || !literal {
+            self.spin.spins = true;
+        }
+        walk::walk_for_of_statement(self, statement);
+    }
+
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        self.declarator(declarator);
+        walk::walk_variable_declarator(self, declarator);
+    }
+
+    fn visit_export_named_declaration(&mut self, export: &ExportNamedDeclaration<'a>) {
+        for specifier in &export.specifiers {
+            if let ModuleExportName::IdentifierReference(local) = &specifier.local {
+                self.spin.callees.insert(local.span.start);
+            }
+        }
+        walk::walk_export_named_declaration(self, export);
+    }
+
+    fn visit_export_default_declaration(&mut self, export: &ExportDefaultDeclaration<'a>) {
+        if let ExportDefaultDeclarationKind::Identifier(local) = &export.declaration {
+            self.spin.callees.insert(local.span.start);
+        }
+        walk::walk_export_default_declaration(self, export);
+    }
+
     fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
         let name = identifier.name.as_str();
-        if timer_name(name) || GLOBAL_ROUTES.contains(&name) {
-            let reference = identifier
-                .reference_id
-                .get()
-                .map(|reference| self.cx.facts.scoping.get_reference(reference));
-            let global = reference.is_none_or(|reference| reference.symbol_id().is_none());
-            let write = reference.is_none_or(|reference| reference.is_write());
-            // A read of a scheduler is its call; a canceller's, a write or a route is not.
-            if CANCELS.contains(&name)
-                || (SCHEDULERS.contains(&name) && write)
-                || (GLOBAL_ROUTES.contains(&name) && global)
-            {
+        let symbol = identifier
+            .reference_id
+            .get()
+            .and_then(|reference| self.cx.facts.scoping.get_reference(reference).symbol_id());
+        if symbol.is_none() {
+            // `Reflect.get(document, k)`: a computed read F4 leaves to the premise.
+            if name == "Reflect" {
                 self.decline();
+            }
+            // A proxy's traps and a mutation observer's callback: calls the graph misses.
+            if name == "Proxy" || observer(name) {
+                self.spin.spins = true;
+            }
+        }
+        let Some(symbol) = symbol else {
+            return;
+        };
+        let from = self.here(identifier.span.start);
+        if let Some(target) = self.bound(symbol) {
+            let node = self.spin.node(target);
+            self.spin.edge(from, node);
+        }
+        if self.spin.computes.contains_key(&symbol) || self.cx.calls().tracked(symbol).is_some() {
+            let jsx = self.spin.in_jsx();
+            self.spin.computed.push((from, jsx, symbol));
+        }
+        if self.spin.writers.contains(&symbol) || self.cx.imports().is_solid(symbol, "refresh") {
+            if self.spin.callees.contains(&identifier.span.start) {
+                let jsx = self.spin.in_jsx();
+                self.spin.writes.push((from, jsx));
+            } else {
+                // Held as a value: anything may call it, a computation included.
+                self.spin.spins = true;
             }
         }
     }
 
     fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
-        if Self::declines_member(member.property.name.as_str()) {
+        let name = member.property.name.as_str();
+        if ENUMERATORS.contains(&name) {
             self.decline();
         }
+        if name == "callee" || observer(name) {
+            self.spin.spins = true;
+        }
+        if name == "refresh" {
+            if self.spin.callees.contains(&member.span.start) {
+                let from = self.here(member.span.start);
+                let jsx = self.spin.in_jsx();
+                self.spin.writes.push((from, jsx));
+            } else {
+                self.spin.spins = true;
+            }
+        }
+        self.read_name(member.span.start, name);
         walk::walk_static_member_expression(self, member);
     }
 
     fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
-        let key = match member.expression.without_parentheses() {
-            // A string with a lone surrogate names no timer.
-            Expression::StringLiteral(key) => Some(key.value.as_str()),
-            Expression::TemplateLiteral(key) if key.expressions.is_empty() => Some(
-                key.quasis
-                    .first()
-                    .and_then(|quasi| quasi.value.cooked.as_ref())
-                    .and_then(|cooked| cooked.as_str()),
-            ),
-            Expression::NumericLiteral(_) => Some(None),
-            _ => None,
-        };
-        let store = match &member.object {
-            Expression::Identifier(identifier) => identifier
-                .reference_id
-                .get()
-                .and_then(|reference| self.cx.facts.scoping.get_reference(reference).symbol_id())
-                .is_some_and(|symbol| self.symbols.contains(&symbol)),
-            _ => false,
-        };
-        match key {
-            Some(Some(name)) if Self::declines_member(name) => self.decline(),
-            Some(_) => {}
-            // A key the module computes may name anything, but on a store's proxy (never the
-            // global object).
-            None if !store => self.decline(),
-            None => {}
+        let store = self
+            .symbol(&member.object)
+            .is_some_and(|symbol| self.symbols.contains(&symbol));
+        match spelled(&member.expression) {
+            Some(Some(name)) => self.read_name(member.span.start, name),
+            Some(None) => {}
+            // A key the module computes may name anything: on a store's proxy, any method of
+            // its seed; elsewhere a canceller, the global object or `constructor`.
+            None if store => {
+                let from = self.here(member.span.start);
+                let any_name = self.spin.special(Spin::ANY_NAME);
+                self.spin.edge(from, any_name);
+            }
+            None => self.decline(),
         }
         walk::walk_computed_member_expression(self, member);
     }
 
-    // A key named after a timer (`{ setTimeout: … }`, a patch for `Object.assign`), or computed
-    // (`const { [k]: cancel } = w`).
+    // A key the module computes (`const { [k]: w } = document`, `{ [Symbol.iterator]() {} }`).
     fn visit_property_key(&mut self, key: &PropertyKey<'a>) {
-        let declines = match key {
+        let spelled = match key {
             PropertyKey::StaticIdentifier(_)
             | PropertyKey::StaticStringLiteral(_)
-            | PropertyKey::StringLiteral(_) => super::static_key(key).is_some_and(timer_name),
-            PropertyKey::PrivateIdentifier(_) | PropertyKey::NumericLiteral(_) => false,
-            PropertyKey::TemplateLiteral(template) if template.expressions.is_empty() => template
-                .quasis
-                .first()
-                .and_then(|quasi| quasi.value.cooked.as_ref())
-                .and_then(|cooked| cooked.as_str())
-                .is_some_and(timer_name),
-            _ => true,
+            | PropertyKey::StringLiteral(_)
+            | PropertyKey::PrivateIdentifier(_)
+            | PropertyKey::NumericLiteral(_) => true,
+            PropertyKey::TemplateLiteral(template) => template.expressions.is_empty(),
+            _ => false,
         };
-        if declines {
+        if !spelled {
             self.decline();
         }
         walk::walk_property_key(self, key);
     }
 
-    fn visit_string_literal(&mut self, literal: &StringLiteral<'a>) {
-        if let Some(value) = literal.value.as_str()
-            && runs_code(value)
-        {
-            self.decline();
-        }
+    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+        let function = self.function_of(&property.value);
+        self.define(super::static_key(&property.key), function, false);
+        walk::walk_object_property(self, property);
     }
 
-    fn visit_template_element(&mut self, element: &TemplateElement<'a>) {
-        let value = element
+    fn visit_object_method_property(&mut self, method: &ObjectMethodProperty<'a>) {
+        let function = self.cx.calls().function(method.value.node_id());
+        let accessor = method.kind != ObjectMethodKind::Method;
+        self.define(super::static_key(&method.key), function, accessor);
+        walk::walk_object_method_property(self, method);
+    }
+
+    fn visit_method_definition(&mut self, method: &MethodDefinition<'a>) {
+        let function = self.cx.calls().function(method.value.node_id());
+        let accessor = matches!(
+            method.kind,
+            MethodDefinitionKind::Get | MethodDefinitionKind::Set
+        );
+        self.define(super::static_key(&method.key), function, accessor);
+        walk::walk_method_definition(self, method);
+    }
+
+    fn visit_property_definition(&mut self, property: &PropertyDefinition<'a>) {
+        let function = property
             .value
-            .cooked
             .as_ref()
-            .and_then(|cooked| cooked.as_str())
-            .unwrap_or(element.value.raw.as_str());
-        if runs_code(value) {
-            self.decline();
+            .and_then(|value| self.function_of(value));
+        self.define(super::static_key(&property.key), function, false);
+        walk::walk_property_definition(self, property);
+    }
+
+    // Destructuring keys read their members.
+    fn visit_binding_property(&mut self, property: &BindingProperty<'a>) {
+        if let Some(name) = super::static_key(&property.key) {
+            self.read_name(property.span.start, name);
         }
+        walk::walk_binding_property(self, property);
     }
 
-    // `import(…)` may load code from a string (`data:`, `blob:`).
-    fn visit_import_expression(&mut self, expression: &ImportExpression<'a>) {
-        self.decline();
-        walk::walk_import_expression(self, expression);
+    fn visit_assignment_target_property_identifier(
+        &mut self,
+        property: &AssignmentTargetPropertyIdentifier<'a>,
+    ) {
+        self.read_name(property.span.start, property.binding.name.as_str());
+        walk::walk_assignment_target_property_identifier(self, property);
     }
 
-    // `innerHTML`, `textContent` and the like as props; an inline handler as a string
-    // (`<img onerror="…">`, code the browser runs).
+    fn visit_assignment_target_property_property(
+        &mut self,
+        property: &AssignmentTargetPropertyProperty<'a>,
+    ) {
+        if let Some(name) = super::static_key(&property.name) {
+            self.read_name(property.span.start, name);
+        }
+        walk::walk_assignment_target_property_property(self, property);
+    }
+
+    // A function given to a JSX attribute: a prop the component reads by name, or a
+    // listener (`on…`, any case).
     fn visit_jsx_attribute(&mut self, attribute: &JSXAttribute<'a>) {
         let name = match &attribute.name {
             JSXAttributeName::Identifier(name) => name.name.as_str(),
             JSXAttributeName::NamespacedName(name) => name.name.name.as_str(),
         };
-        if REFLECTIVE.contains(&name)
-            || (name.len() > 2
-                && name[..2].eq_ignore_ascii_case("on")
-                && matches!(attribute.value, Some(JSXAttributeValue::StringLiteral(_))))
+        if let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value
+            && let Some(value) = container.expression.as_expression()
+            && let Some(function) = self.function_of(value)
         {
-            self.decline();
+            self.define(Some(name), Some(function), false);
+            if name.len() > 2 && name[..2].eq_ignore_ascii_case("on") {
+                self.spin.listeners.push(function);
+            }
         }
         walk::walk_jsx_attribute(self, attribute);
     }
 
+    // A function child: the component reads it as `children`.
+    fn visit_jsx_expression_container(&mut self, container: &JSXExpressionContainer<'a>) {
+        if let Some(value) = container.expression.as_expression()
+            && let Some(function) = self.function_of(value)
+        {
+            self.define(Some("children"), Some(function), false);
+        }
+        walk::walk_jsx_expression_container(self, container);
+    }
+
+    fn visit_jsx_member_expression(&mut self, member: &JSXMemberExpression<'a>) {
+        self.read_name(member.span.start, member.property.name.as_str());
+        walk::walk_jsx_member_expression(self, member);
+    }
+
+    // A mutation observer named in a string (`window["Mutation" + "Observer"]` is F4's).
+    fn visit_string_literal(&mut self, literal: &StringLiteral<'a>) {
+        if literal.value.as_str().is_some_and(observer) {
+            self.spin.spins = true;
+        }
+    }
+
+    // A listener assigned to an `on…` member (`el.onclick = …`, F4's when global).
     fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
         if let Some(target) = assignment.left.as_simple_assignment_target() {
             self.simple(target);
+        }
+        if let AssignmentTarget::StaticMemberExpression(member) = &assignment.left
+            && member.property.name.len() > 2
+            && member.property.name[..2].eq_ignore_ascii_case("on")
+            && let Some(listener) = self.function_of(&assignment.right)
+        {
+            self.spin.listeners.push(listener);
         }
         walk::walk_assignment_expression(self, assignment);
     }

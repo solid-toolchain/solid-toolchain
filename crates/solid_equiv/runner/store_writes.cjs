@@ -3,14 +3,19 @@
 // browser entries (`solid-js`, `@solidjs/web`, `@solidjs/signals`), in development (the
 // `development` condition) or production, and reads back whether its write took effect.
 //
-// Input (stdin): a JSON array of cases `{ key, probe, dev, calls? }`, `probe` the compiled module
+// Input (stdin): a JSON array of cases `{ key, probe, dev, calls?, scripts? }`, `probe` the compiled module
 // (DOM), which exports `App` and `result()` (the probed value, read after the run); `calls`: the
 // exports an importer calls once the module loaded (`name`, `name@setter` inside the probe's
-// exported `setState`, or `name@effect` inside an effect's callback). Output (stdout): a
+// exported `setState`, or `name@effect` inside an effect's callback); `scripts`: the document
+// runs code from strings as a browser does (a timer given a string, an inline handler, a
+// `javascript:` URL: jsdom's `runScripts: "dangerously"`). Output (stdout): a
 // JSON array of `{ key, value, warnings, errors }`:
 //   value     `JSON.stringify(result())` at the end of the run,
 //   warnings  the diagnostics Solid reported with `STORE_WRITE_OUTSIDE_SETTER`,
 //   errors    what threw or was logged as an error.
+// With `STORE_WRITES_STREAM` set, each warning and each case's end are also written to stderr
+// as they happen (`WARN <key>`, `DONE <key>`): a case whose code never ends (an endless loop,
+// a microtask chain) never writes stdout, and the harness reads what ran before it killed it.
 //
 // Each case: `App` is rendered under `createRoot` into the document and flushed (phase
 // `render`), and the importer's `calls` run and are flushed; then every element with `data-probe` is clicked from the runner's own stack, as a
@@ -96,14 +101,21 @@ async function run(testCase) {
     out.errors.push("bundle: " + (error && error.message || String(error)));
     return out;
   }
-  const dom = new JSDOM("<!doctype html><html><body></body></html>", { runScripts: "outside-only", pretendToBeVisual: true });
+  const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+    runScripts: testCase.scripts ? "dangerously" : "outside-only",
+    pretendToBeVisual: true
+  });
+  const stream = process.env.STORE_WRITES_STREAM ? (line) => process.stderr.write(line + " " + testCase.key + "\n") : () => {};
   const { window } = dom;
   window.__log = out;
   window.__calls = testCase.calls || [];
   const text = (args) => args.map((arg) => (arg && arg.message) || String(arg)).join(" ");
   window.console.warn = (...args) => {
     const message = text(args);
-    if (message.includes("STORE_WRITE_OUTSIDE_SETTER")) out.warnings.push(message);
+    if (message.includes("STORE_WRITE_OUTSIDE_SETTER")) {
+      out.warnings.push(message);
+      stream("WARN");
+    }
   };
   window.console.error = (...args) => out.errors.push("console.error: " + text(args));
   window.addEventListener("error", (event) => out.errors.push("uncaught: " + (event.message || event.error)));
@@ -119,6 +131,7 @@ async function run(testCase) {
   await new Promise((resolve) => setTimeout(resolve, 40));
   if (window.__done) window.__done();
   window.close();
+  stream("DONE");
   return out;
 }
 
