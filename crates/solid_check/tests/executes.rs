@@ -1268,3 +1268,92 @@ fn merge_and_omit_complete() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// M14 W-a: a local component that reads its props' `children` (`props.children` of a plain
+/// first parameter never written, or a pattern destructuring `children` first) runs, at that
+/// read, the children its tag's getter evaluates directly: one element, fragment or dynamic
+/// expression that is not a condition, or the elements and fragments among several; only a
+/// tag with no spread and no `children` attribute, a component every site of which is a tag
+/// (no direct call), judged on the chain through that tag. `solid_equiv`'s `executes` runs the
+/// same shapes.
+const WAKES: &[(&str, &str, &[&str])] = &[
+    (
+        "a wrapper returning props.children runs its child component",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction KidD() { void \"@d\"; return null; }\nfunction Wrap(props) { return props.children; }\nexport function App() { return <div><Wrap><Kid /></Wrap></div>; }",
+        &["a P P", "b U U", "c U U", "d U U"],
+    ),
+    (
+        "twin: the wrapper never reads its children",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction KidD() { void \"@d\"; return null; }\nfunction Wrap(props) { return null; }\nexport function App() { return <div><Wrap><Kid /></Wrap></div>; }",
+        &["a U U", "b U U", "c U U", "d U U"],
+    ),
+    (
+        "twin: read under a condition the facts do not decide, in a function never called, in its own JSX, in a loop",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction KidD() { void \"@d\"; return null; }\nfunction A(props) { return props.on && props.children; }\nfunction B(props) { const f = () => props.children; return null; }\nfunction C(props) { return <i>{props.children}</i>; }\nfunction D(props) { for (const x of [1]) props.children; return null; }\nexport function P() { return <A on={true}><Kid /></A>; }\nexport function Q() { return <B><KidB /></B>; }\nexport function R() { return <C><KidC /></C>; }\nexport function S() { return <D><KidD /></D>; }",
+        &["a U U", "b U U", "c U U", "d U U"],
+    ),
+    (
+        "a pattern destructuring children first, in the parameters or the body",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction KidD() { void \"@d\"; return null; }\nfunction A({ children }) { return null; }\nfunction B(props) { const { children, x } = props; return null; }\nexport function P() { return <A><Kid /></A>; }\nexport function Q() { return <B><KidB /></B>; }",
+        &["a P P", "b P P", "c U U", "d U U"],
+    ),
+    (
+        "twin: another key destructured first, a default, rest only",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction KidD() { void \"@d\"; return null; }\nfunction A({ x, children }) { return null; }\nfunction B({ children } = {}) { return null; }\nfunction C({ ...rest }) { return null; }\nexport function P() { return <A x={1}><Kid /></A>; }\nexport function Q() { return <B><KidB /></B>; }\nexport function R() { return <C><KidC /></C>; }",
+        &["a U U", "b U U", "c U U", "d U U"],
+    ),
+    (
+        "twin: through merge, a member read before it, delete",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction KidD() { void \"@d\"; return null; }\nimport { merge } from 'solid-js';\nfunction A(props) { const p = merge({}, props); return p.children; }\nfunction B(props) { props.x; return props.children; }\nfunction C(props) { delete props.children; return null; }\nexport function P() { return <A><Kid /></A>; }\nexport function Q() { return <B x={1}><KidB /></B>; }\nexport function R() { return <C><KidC /></C>; }",
+        &["a U U", "b U U", "c U U", "d U U"],
+    ),
+    (
+        "twin: also called directly, rendered with a spread, given a children attribute too",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction KidD() { void \"@d\"; return null; }\nfunction A(props) { return props.children; }\nfunction B(props) { return props.children; }\nfunction C(props) { return props.children; }\nconst p = {};\nexport function P() { A({ children: 5 }); return <A><Kid /></A>; }\nexport function Q() { return <B {...p}><KidB /></B>; }\nexport function R() { return <C children={1}><KidC /></C>; }",
+        &["a U U", "b U U", "c U U", "d U U"],
+    ),
+    (
+        "function children: reading them returns the function, never calls it",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction KidD() { void \"@d\"; return null; }\nfunction Wrap(props) { return props.children; }\nexport function App() { return <div><Wrap>{(v) => <Kid />}</Wrap></div>; }",
+        &["a U U", "b U U", "c U U", "d U U"],
+    ),
+    (
+        "a dynamic expression child runs; a condition or a static marker does not",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction KidD() { void \"@d\"; return null; }\nfunction mark(x) { return x; }\nfunction Wrap(props) { return props.children; }\nexport function P() { return <Wrap>{mark(\"@e\")}</Wrap>; }\nexport function Q() { return <Wrap>{mark(1) ? mark(\"@f\") : 0}</Wrap>; }\nexport function R() { return <Wrap>{/*@once*/ mark(\"@g\")}</Wrap>; }",
+        &[
+            "a U U", "b U U", "c U U", "d U U", "e P P", "f U U", "g U U",
+        ],
+    ),
+    (
+        "several children: the elements run in order; a dynamic expression among them is a memo",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction KidD() { void \"@d\"; return null; }\nfunction mark(x) { return x; }\nfunction Wrap(props) { return props.children; }\nexport function P() { return <Wrap>text<Kid /></Wrap>; }\nexport function Q() { return <Wrap><KidC /><KidB /></Wrap>; }\nexport function R() { return <Wrap>x{mark(\"@e\")}</Wrap>; }",
+        &["a P P", "b U U", "c P P", "d U U", "e U U"],
+    ),
+    (
+        "nested wrappers wake in turn",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction KidD() { void \"@d\"; return null; }\nfunction Wrap(props) { return props.children; }\nfunction Wrap2(props) { const c = props.children; return c; }\nexport function App() { return <div><Wrap><Wrap2><Kid /></Wrap2></Wrap></div>; }",
+        &["a P P", "b U U", "c U U", "d U U"],
+    ),
+    (
+        "twin: a module-level tag whose wrapper reads a binding in its temporal dead zone (the module never loads)",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction KidD() { void \"@d\"; return null; }\nfunction Wrap(props) { late; return props.children; }\nconst early = <Wrap><KidB /></Wrap>;\nconst late = 1;\nexport function App() { return <div><Wrap><Kid /></Wrap></div>; }",
+        &["a U U", "b U U", "c U U", "d U U"],
+    ),
+    (
+        "twin: an exported wrapper (an importer may render it with anything)",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction KidD() { void \"@d\"; return null; }\nexport function Wrap(props) { return props.children; }\nexport function App() { return <div><Wrap><Kid /></Wrap></div>; }",
+        &["a U U", "b U U", "c U U", "d U U"],
+    ),
+];
+
+#[test]
+fn children_reads_wake_their_tags() {
+    let mut failures = Vec::new();
+    for (name, body, expected) in WAKES {
+        let found = answers(body);
+        if found != *expected {
+            failures.push(format!("{name}: {found:?}, expected {expected:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

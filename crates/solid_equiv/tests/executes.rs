@@ -1216,6 +1216,133 @@ const VIEWS: &[Anchored] = &[
     ),
 ];
 
+/// M14 W-a: a local component reading its props' `children` runs, at that read, the children its
+/// tag's getter evaluates directly (each twin a token or two apart, its runtime declared, real
+/// hydration too). A calibration row is a missed answer: the code runs, the fact does not claim
+/// it. Each guard has a twin it is not vacuous on.
+const WAKES: &[Anchored] = &[
+    (
+        "W-a a wrapper returning props.children runs its child",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { return props.children; }\nexport function App() { return <div><Wrap><Kid /></Wrap></div>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "W-a twin: the wrapper never reads its children",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { return null; }\nexport function App() { return <div><Wrap><Kid /></Wrap></div>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "W-a twin: read under a condition, false",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { return props.on && props.children; }\nexport function App() { return <div><Wrap on={false}><Kid /></Wrap></div>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "W-a calibration: read under a condition, true (not decided by the facts)",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { return props.on && props.children; }\nexport function App() { return <div><Wrap on={true}><Kid /></Wrap></div>; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "W-a twin: read in a function never called",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { const f = () => props.children; return null; }\nexport function App() { return <div><Wrap><Kid /></Wrap></div>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "W-a destructured children in the parameters",
+        "function Kid() { S(a); return null; }\nfunction Wrap({ children }) { return null; }\nexport function App() { return <div><Wrap><Kid /></Wrap></div>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "W-a destructured children in the body",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { const { children } = props; return null; }\nexport function App() { return <div><Wrap><Kid /></Wrap></div>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "W-a twin: another key destructured first, its getter throwing",
+        "function Kid() { S(a); return null; }\nfunction Wrap({ x, children }) { return null; }\nexport function App() { return <div><Wrap x={t()}><Kid /></Wrap></div>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "W-a twin: a step before the read throws",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { t(); return props.children; }\nexport function App() { return <div><Wrap><Kid /></Wrap></div>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "W-a twin: delete runs no getter",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { delete props.children; return null; }\nexport function App() { return <div><Wrap><Kid /></Wrap></div>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "W-a twin: the props parameter written first",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { props = { children: 1 }; return props.children; }\nexport function App() { return <div><Wrap><Kid /></Wrap></div>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "W-a calibration: through merge (the getter is forwarded; not claimed)",
+        "function Kid() { S(a); return null; }\nimport { merge } from \"solid-js\";\nfunction Wrap(props) { const p = merge({}, props); return p.children; }\nexport function App() { return <div><Wrap><Kid /></Wrap></div>; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "W-a calibration: also called directly (not claimed)",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { return props.children; }\nexport function App() { Wrap({ children: 5 }); return <div><Wrap><Kid /></Wrap></div>; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "W-a twin: a spread whose proxy throws",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { return props.children; }\nconst p = new Proxy({}, { has() { throw new Error(\"h\"); }, get() { throw new Error(\"g\"); }, ownKeys() { throw new Error(\"o\"); }, getOwnPropertyDescriptor() { throw new Error(\"d\"); } });\nexport function App() { return <div><Wrap {...p}><Kid /></Wrap></div>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "W-a calibration: a children attribute beside the JSX children",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { return props.children; }\nexport function App() { return <div><Wrap children={1}><Kid /></Wrap></div>; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "W-a calibration: function children returned (the renderer calls them; not claimed)",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { return props.children; }\nexport function App() { return <div><Wrap>{(v) => <Kid />}</Wrap></div>; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "W-a twin: function children read, never called",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { props.children; return null; }\nexport function App() { return <div><Wrap>{(v) => <Kid />}</Wrap></div>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "W-a a dynamic expression child runs at the read",
+        "function mark() { S(b); return 1; }\nfunction Wrap(props) { return props.children; }\nexport function App() { return <div><Wrap>{mark()}</Wrap></div>; }",
+        &[("b P P", "R R")],
+    ),
+    (
+        "W-a calibration: a condition child is a memo (not claimed)",
+        "function mark() { S(b); return 1; }\nfunction Wrap(props) { return props.children; }\nexport function App() { return <div><Wrap>{mark() ? 1 : 2}</Wrap></div>; }",
+        &[("b U U", "R R")],
+    ),
+    (
+        "W-a several children: an element after text runs",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { return props.children; }\nexport function App() { return <div><Wrap>text<Kid /></Wrap></div>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "W-a nested wrappers wake in turn",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { return props.children; }\nfunction Wrap2(props) { const c = props.children; return c; }\nexport function App() { return <div><Wrap><Wrap2><Kid /></Wrap2></Wrap></div>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "W-a twin: nested, the inner wrapper never reads",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { return props.children; }\nfunction Wrap2(props) { return null; }\nexport function App() { return <div><Wrap><Wrap2><Kid /></Wrap2></Wrap></div>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "W-a hoisted props: a capture in its temporal dead zone throws at the server's tag",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { return props.children; }\nexport function App() { const v = <Inner />; let late = 1; function Inner() { return <Wrap><Kid f={() => late} /></Wrap>; } return <div>{v}</div>; }",
+        &[("a P U", "R -")],
+    ),
+    (
+        "W-a hoisted props control: the capture initialized first",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { return props.children; }\nexport function App() { let late = 1; const v = <Inner />; function Inner() { return <Wrap><Kid f={() => late} /></Wrap>; } return <div>{v}</div>; }",
+        &[("a P P", "R R")],
+    ),
+];
+
 /// Runs [`ANCHORS`]: every declared answer and runtime holds, and every `P` ran in every run of
 /// its side.
 fn check_anchors() {
@@ -1611,4 +1738,10 @@ fn anchors_hold_at_runtime() {
 #[ignore = "needs Node and `pnpm install`"]
 fn merge_and_omit_hold_at_runtime() {
     check_anchored(VIEWS);
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn children_reads_hold_at_runtime() {
+    check_anchored(WAKES);
 }

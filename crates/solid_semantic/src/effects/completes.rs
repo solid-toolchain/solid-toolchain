@@ -430,6 +430,25 @@ pub struct Completion {
     /// ([`Completion::props_given`]). Only a function every site of which is such a tag's;
     /// none with a call site (F1-D: `C(5)` hands it anything).
     props: FxHashMap<FnId, FxHashSet<(FnId, u32)>>,
+    /// Every place the renderer defers ([`Completion::deferred`]'s, the nested ones kept), in
+    /// source order (outer first among those starting together), each with the start of the
+    /// component tag's name whose props and children it is (`None`: a native element's or a
+    /// fragment's expression container), and the index of the innermost one holding it: the
+    /// places are nested in the syntax tree, never overlapping ([`Completion::deferred_unless`]).
+    nested: Vec<(Span, Option<u32>, Option<usize>)>,
+    /// W-a: by the start of a local component tag's name (its render site's), the children its
+    /// `children` getter evaluates as soon as the component reads it
+    /// ([`Completion::wakes`]); only a tag with no spread attribute and no `children`
+    /// attribute.
+    wakes: FxHashMap<u32, Vec<Span>>,
+    /// W-a: by the start of a local component tag's name, the getters the compiler wraps its
+    /// props and children in, in source order ([`Completion::tag_getters`]).
+    tag_getters: FxHashMap<u32, Vec<Span>>,
+    /// W-a: each function's own reads of its props' `children` ([`Completion::children_reads`]):
+    /// `p.children` of its first parameter `p` (a plain identifier with no default, never
+    /// written), not `delete`'s operand; or a pattern whose first property is `children`,
+    /// the first parameter's (no default) or a declarator's whose initializer is `p`.
+    children_reads: FxHashMap<FnId, Vec<Span>>,
 }
 
 impl Completion {
@@ -481,6 +500,10 @@ impl Completion {
                 unpremised: FxHashSet::default(),
                 renders: std::cell::OnceCell::new(),
                 props: FxHashMap::default(),
+                nested: Vec::new(),
+                wakes: FxHashMap::default(),
+                tag_getters: FxHashMap::default(),
+                children_reads: FxHashMap::default(),
             },
             params: FxHashSet::default(),
             stack: vec![Some(FnId::MODULE)],
@@ -501,6 +524,7 @@ impl Completion {
             closed: FxHashMap::default(),
             views: Vec::new(),
             spread_tags: FxHashSet::default(),
+            deleted: FxHashSet::default(),
         };
         items.record.walked[FnId::MODULE.index()] = true;
         items.visit_program(program);
@@ -509,6 +533,7 @@ impl Completion {
         record.deferred = outermost(std::mem::take(&mut record.deferred));
         record.reordered = outermost(std::mem::take(&mut record.reordered));
         record.getters = outermost(std::mem::take(&mut record.getters));
+        record.nest();
         for items in &mut record.items {
             // Among steps ending together, the inner one (it starts later) first: it runs first,
             // and a node's [`before`] reads only the first abrupt step.
@@ -558,6 +583,93 @@ impl Completion {
     /// expression containers (attributes and children an effect applies). Its tag is not.
     pub fn deferred(&self, span: Span) -> bool {
         within(&self.deferred, span.start)
+    }
+
+    /// [`Completion::deferred`], but where each place holding `span` is a component tag's
+    /// props and children whose tag `woken` admits (W-a: a tag of [`Completion::wakes`] whose
+    /// component is proven to read its `children` there), with `span` in one of the children
+    /// its getter evaluates as soon as it is read: those run then, and the places nested in them
+    /// (another tag's, a native element's containers) are judged on their own.
+    pub fn deferred_unless(&self, span: Span, woken: &dyn Fn(u32) -> bool) -> bool {
+        if !self.deferred(span) {
+            return false;
+        }
+        let offset = span.start;
+        // The last place starting at or before `offset`; the innermost holding it is that place
+        // or one holding it (the places nest).
+        let mut at = self
+            .nested
+            .partition_point(|(region, _, _)| region.start <= offset)
+            .checked_sub(1);
+        while let Some(index) = at {
+            solid_kernel::work::tick();
+            let (region, tag, parent) = self.nested[index];
+            if region.start <= offset && offset < region.end {
+                let excused = tag.is_some_and(|tag| {
+                    woken(tag)
+                        && self.wakes.get(&tag).is_some_and(|children| {
+                            children
+                                .iter()
+                                .any(|child| child.start <= offset && span.end <= child.end)
+                        })
+                });
+                if !excused {
+                    return true;
+                }
+            }
+            at = parent;
+        }
+        false
+    }
+
+    /// W-a: the local component tags (the starts of their names: their render sites') whose
+    /// children getter evaluates some children directly as soon as the component reads it,
+    /// with no spread attribute and no `children` attribute (Solid's compilers write the props
+    /// as one object literal, the children last; `createComponent` passes it on as is, in
+    /// every build of Solid 2.0.4): one element or fragment, or one dynamic expression that is
+    /// not a condition (a condition, and each dynamic expression among several children, is
+    /// wrapped in `memo`, which may not evaluate it); among several, the elements and
+    /// fragments.
+    pub fn wakes(&self) -> impl Iterator<Item = u32> + '_ {
+        self.wakes.keys().copied()
+    }
+
+    /// W-a: the getters the compiler wraps the props and children of the local component tag
+    /// whose name starts at `tag` in ([`Completion::getter`]), in source order: their steps run
+    /// when the component reads them, not while the tag is evaluated.
+    pub fn tag_getters(&self, tag: u32) -> &[Span] {
+        self.tag_getters.get(&tag).map_or(&[], Vec::as_slice)
+    }
+
+    /// W-a: `function`'s own reads of its props' `children` (each running the getter of the
+    /// props object a tag hands it): `p.children` of its first parameter `p` (a plain
+    /// identifier with no default, never written), not `delete`'s operand; or an object
+    /// pattern whose first property is `children` (non-computed), its first parameter's with no
+    /// default, or a declarator's whose initializer is `p` (asked at its
+    /// [`Completion::anchor`]).
+    pub fn children_reads(&self, function: FnId) -> &[Span] {
+        self.children_reads
+            .get(&function)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Sorts [`Completion::nested`] and links each place to the innermost one holding it.
+    fn nest(&mut self) {
+        self.nested
+            .sort_by_key(|(region, _, _)| (region.start, std::cmp::Reverse(region.end)));
+        let mut open: Vec<usize> = Vec::new();
+        for index in 0..self.nested.len() {
+            solid_kernel::work::tick();
+            let region = self.nested[index].0;
+            while open
+                .last()
+                .is_some_and(|&last| self.nested[last].0.end <= region.start)
+            {
+                open.pop();
+            }
+            self.nested[index].2 = open.last().copied();
+            open.push(index);
+        }
     }
 
     /// Whether `span` sits in a destructuring pattern: it runs after the value destructured,
@@ -771,6 +883,44 @@ impl Oracle<'_> {
                     | Hazard::Hoisted(_)
                     | Hazard::Always(Kind::Uninitialized)
             )
+    }
+
+    /// W-a: the first step of `function`'s own code before the node at `point` (a tag's
+    /// evaluation, inside a getter it runs in) that may complete abruptly on the chain `via`,
+    /// leaving out the steps inside `skip` (that tag's own getters: they run when its component
+    /// reads them, [`Completion::tag_getters`]) but for the reads a server build's hoisted props
+    /// make at the tag ([`Oracle::hoisted`]). Every other step before it is judged, those of
+    /// the getter holding the tag included.
+    pub fn first_abrupt_before(
+        &self,
+        completion: &Completion,
+        function: FnId,
+        via: Via<'_>,
+        ask: Ask,
+        point: Span,
+        skip: &[Span],
+    ) -> Option<Runs> {
+        if !completion.walked[function.index()] {
+            return Some(Runs {
+                span: Span::empty(0),
+                kind: Kind::Unlisted,
+            });
+        }
+        let mut proving = Vec::new();
+        completion.items[function.index()]
+            .iter()
+            .find(|item| {
+                solid_kernel::work::tick();
+                before(item.span, point)
+                    && !(skipped(skip, item.span) && !Self::hoisted(item, ask))
+                    && self
+                        .abrupt(completion, function, item, Some(via), ask, &mut proving)
+                        .unwrap_or(true)
+            })
+            .map(|item| Runs {
+                span: item.span,
+                kind: item.kind(),
+            })
     }
 
     fn first_among(
@@ -1187,6 +1337,9 @@ struct Items<'w> {
     /// The starts of the names of component tags with a spread attribute: what such a tag
     /// hands the component is not an object literal of its props ([`Completion::props`]).
     spread_tags: FxHashSet<u32>,
+    /// The starts of the static members `delete` removes: no getter runs (W-a,
+    /// [`Completion::children_reads`]).
+    deleted: FxHashSet<u32>,
 }
 
 /// What a `merge` or `omit` source holds (M14-P2, [`Items::view`]).
@@ -1490,6 +1643,18 @@ impl Items<'_> {
             {
                 let symbol = self.symbol(object).expect("resolved above");
                 self.push(member.span, Hazard::Read(Read::Member(symbol)));
+                // W-a: a read of the props' `children`, which runs its getter.
+                if member.property.name == "children"
+                    && !self.deleted.contains(&member.span.start)
+                    && let Some(Some(function)) = self.stack.last()
+                    && self.first.get(function) == Some(&symbol)
+                {
+                    self.record
+                        .children_reads
+                        .entry(*function)
+                        .or_default()
+                        .push(member.span);
+                }
             }
             _ => {
                 let root = self.root(&member.object);
@@ -1842,9 +2007,10 @@ impl Items<'_> {
         // What the renderer defers: a component's props and children (getters), a native
         // element's expression containers (an effect applies them).
         if component {
-            self.record
-                .deferred
-                .push(Span::new(opening.name.span().end, element.span.end));
+            self.defer(
+                Span::new(opening.name.span().end, element.span.end),
+                Some(opening.name.span().start),
+            );
             let local = matches!(&opening.name, JSXElementName::IdentifierReference(name)
                 if self
                     .symbol(name)
@@ -1856,7 +2022,7 @@ impl Items<'_> {
                     && let Some(JSXAttributeValue::ExpressionContainer(container)) =
                         &attribute.value
                 {
-                    self.record.deferred.push(container.span);
+                    self.defer(container.span, None);
                 }
             }
             self.defer_children(&element.children);
@@ -1995,6 +2161,7 @@ impl Items<'_> {
     /// props and children that may be getters (an element or fragment value too), whatever a
     /// comment before them says, are [`Items::hoists`].
     fn getters(&mut self, element: &JSXElement<'_>, local: bool) {
+        let recorded = self.record.getters.len();
         for attribute in &element.opening_element.attributes {
             // An element or fragment value is a getter too (`label=<b />`).
             if let JSXAttributeItem::Attribute(attribute) = attribute
@@ -2053,6 +2220,68 @@ impl Items<'_> {
                     }
                 }
             }
+        }
+        if local {
+            let mut own = self.record.getters[recorded..].to_vec();
+            if !own.is_empty() {
+                own.sort_by_key(|span| span.start);
+                self.record
+                    .tag_getters
+                    .insert(element.opening_element.name.span().start, own);
+            }
+            self.wake(element);
+        }
+    }
+
+    /// W-a: records the children the `children` getter of a local component's `element`
+    /// evaluates as soon as the component reads it ([`Completion::wakes`]).
+    fn wake(&mut self, element: &JSXElement<'_>) {
+        let opening = &element.opening_element;
+        // A spread merges the props (its own `children` may win, a proxy's trap runs); a
+        // `children` attribute is a second source of the key.
+        let plain = opening.attributes.iter().all(|attribute| match attribute {
+            JSXAttributeItem::Attribute(attribute) => {
+                !matches!(&attribute.name, JSXAttributeName::Identifier(name) if name.name == "children")
+            }
+            JSXAttributeItem::SpreadAttribute(_) => false,
+        });
+        if !plain {
+            return;
+        }
+        let kept: Vec<&JSXChild<'_>> = element
+            .children
+            .iter()
+            .filter(|child| component_child_kept(child))
+            .collect();
+        let direct: Vec<Span> = match kept.as_slice() {
+            [] => Vec::new(),
+            [child] => match child {
+                JSXChild::Element(_) | JSXChild::Fragment(_) => vec![child.span()],
+                // Evaluated in the getter, unless the compiler wraps it in `memo` (a condition:
+                // `wrap_conditionals`, on by default).
+                JSXChild::ExpressionContainer(container)
+                    if self.dynamic(container)
+                        && container
+                            .expression
+                            .as_expression()
+                            .is_some_and(|expression| {
+                                !condition_shaped(expression)
+                                    && !condition_shaped(expression.get_inner_expression())
+                            }) =>
+                {
+                    vec![container.span]
+                }
+                _ => Vec::new(),
+            },
+            // An array of the children: each dynamic expression behind `memo`.
+            several => several
+                .iter()
+                .filter(|child| matches!(child, JSXChild::Element(_) | JSXChild::Fragment(_)))
+                .map(|child| child.span())
+                .collect(),
+        };
+        if !direct.is_empty() {
+            self.record.wakes.insert(opening.name.span().start, direct);
         }
     }
 
@@ -2165,14 +2394,19 @@ impl Items<'_> {
         }
     }
 
+    /// A place the renderer defers ([`Completion::deferred`]); `tag`: the start of the name of
+    /// the component tag whose props and children it is ([`Completion::nested`]).
+    fn defer(&mut self, span: Span, tag: Option<u32>) {
+        self.record.deferred.push(span);
+        self.record.nested.push((span, tag, None));
+    }
+
     /// The expression containers and spreads among `children`: the renderer defers them.
     fn defer_children(&mut self, children: &[JSXChild<'_>]) {
         for child in children {
             match child {
-                JSXChild::ExpressionContainer(container) => {
-                    self.record.deferred.push(container.span);
-                }
-                JSXChild::Spread(spread) => self.record.deferred.push(spread.span),
+                JSXChild::ExpressionContainer(container) => self.defer(container.span, None),
+                JSXChild::Spread(spread) => self.defer(spread.span, None),
                 JSXChild::Text(_) | JSXChild::Element(_) | JSXChild::Fragment(_) => {}
             }
         }
@@ -2291,6 +2525,12 @@ impl Items<'_> {
                 }
             }
             Expression::UnaryExpression(unary) => {
+                if unary.operator == UnaryOperator::Delete
+                    && let Expression::StaticMemberExpression(member) =
+                        unary.argument.get_inner_expression()
+                {
+                    self.deleted.insert(member.span.start);
+                }
                 if !matches!(
                     unary.operator,
                     UnaryOperator::LogicalNot | UnaryOperator::Typeof | UnaryOperator::Void
@@ -2443,6 +2683,18 @@ impl<'a> Visit<'a> for Items<'_> {
         {
             self.first.insert(*function, symbol);
         }
+        // W-a: a first parameter destructuring `children` first, with no default.
+        if let Some(Some(function)) = self.stack.last()
+            && let Some(first) = parameters.items.first()
+            && first.initializer.is_none()
+            && let Some(span) = children_first(&first.pattern)
+        {
+            self.record
+                .children_reads
+                .entry(*function)
+                .or_default()
+                .push(span);
+        }
         let outer = std::mem::replace(&mut self.parameters, self.scopes.last().copied().flatten());
         walk::walk_formal_parameters(self, parameters);
         self.parameters = outer;
@@ -2512,6 +2764,22 @@ impl<'a> Visit<'a> for Items<'_> {
                 .map(Expression::get_inner_expression)
         {
             self.tuple = Some((pattern.node_id(), call.node_id()));
+        }
+        // W-a: `const { children } = p`, `p` the props parameter of the function holding it.
+        if let Some(span) = children_first(&declarator.id)
+            && let Some(Expression::Identifier(init)) = declarator
+                .init
+                .as_ref()
+                .map(Expression::get_inner_expression)
+            && let Some(Some(function)) = self.stack.last().copied()
+            && let Some(symbol) = self.symbol(init)
+            && self.first.get(&function) == Some(&symbol)
+        {
+            self.record
+                .children_reads
+                .entry(function)
+                .or_default()
+                .push(span);
         }
         // The pattern's own step runs once the initializer is evaluated.
         let outer = self.anchor.take();
@@ -2741,6 +3009,26 @@ impl<'a> Visit<'a> for Items<'_> {
 }
 
 /// The pattern `pattern` is, with the end of what binds it, when it destructures.
+/// A conditional or logical expression: what the compilers wrap in `memo` as a dynamic child
+/// (`solid_plan`'s `is_condition_shape`, under `wrap_conditionals`).
+fn condition_shaped(expression: &Expression<'_>) -> bool {
+    matches!(
+        expression,
+        Expression::ConditionalExpression(_) | Expression::LogicalExpression(_)
+    )
+}
+
+/// Whether `pattern` is an object pattern whose first property is a non-computed `children`
+/// (W-a, [`Completion::children_reads`]): its first read runs the props' `children` getter.
+fn children_first(pattern: &BindingPattern<'_>) -> Option<Span> {
+    let BindingPattern::ObjectPattern(object) = pattern else {
+        return None;
+    };
+    let first = object.properties.first()?;
+    matches!(&first.key, PropertyKey::StaticIdentifier(key) if key.name == "children")
+        .then_some(object.span)
+}
+
 fn anchored(pattern: &BindingPattern<'_>, end: u32) -> Option<(NodeId, u32)> {
     match pattern {
         BindingPattern::ObjectPattern(object) => Some((object.node_id(), end)),
