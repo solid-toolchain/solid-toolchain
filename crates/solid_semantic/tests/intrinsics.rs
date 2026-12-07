@@ -3010,6 +3010,24 @@ fn a_patch_key_the_module_cannot_tell() {
                 "const cache = {}; export const put = (k, v) => { cache[k] = v; };",
                 Intact(Timer),
             ),
+            // The same write through a key writer or a definer on a fresh literal (review).
+            (
+                "const o = {}; Reflect.set(o, k, f); patch(o);",
+                Intact(Timer),
+            ),
+            (
+                "const o = {}; Object.defineProperty(o, k, { value: f });",
+                Intact(Listener),
+            ),
+            (
+                "const o = {}; Reflect.defineProperty(o, k, d);",
+                Intact(Timer),
+            ),
+            ("const o = {}; o.__defineGetter__(k, f);", Intact(Timer)),
+            (
+                "const o = {}; Reflect.set(o, \"stringify\", f);",
+                Intact(Builtin::Conversions),
+            ),
             ("const o = {}; o[k] += 1;", Intact(Timer)),
             ("const o = {}; o[k]++;", Intact(Timer)),
             ("const o = {}; [o[k]] = f;", Intact(Timer)),
@@ -3034,6 +3052,8 @@ fn a_patch_key_the_module_cannot_tell() {
         "const o = { [\"a\" + \"b\"]: f, [`x-${k}`]: g };",
         "const o = { [typeof k]: f, [k === 1 ? 0 : 1]: g };",
         "const { [0]: first } = xs;",
+        "const o = {}; Reflect.set(o, `data-${k}`, f); Object.defineProperty(o, 0, d);",
+        "const o = {}; Reflect.deleteProperty(o, k); o.__defineGetter__(\"x\", f);",
     ]);
 }
 
@@ -3137,6 +3157,19 @@ fn a_global_object_read_is_the_bare_global() {
             ("window.__lookupGetter__(\"self\")();", Opaque),
             ("window.__lookupSetter__(\"x\");", Opaque),
             ("window.__defineGetter__(\"x\", f);", Opaque),
+            // The Observable API's listener (Chrome 135): its events' `currentTarget`.
+            (
+                "window.when(\"resize\").subscribe((e) => g(e.currentTarget));",
+                Opaque,
+            ),
+            ("const w = self.when;", Opaque),
+            ("when(\"message\");", Opaque),
+            // Another window's member read is no global-object read (review: `top` is not one
+            // of W1's objects).
+            ("top.innerWidth;", Opaque),
+            ("parent.Promise;", Opaque),
+            ("frames.x;", Opaque),
+            ("opener.x;", Opaque),
             // Not an identifier: a child window by index or by a frame's name.
             ("window[\"0\"].parent;", Opaque),
             ("window[0];", Opaque),

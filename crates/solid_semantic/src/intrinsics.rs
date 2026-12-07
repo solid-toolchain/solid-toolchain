@@ -499,9 +499,10 @@ const GLOBAL_OBJECTS: &str = "global globalThis self window";
 /// and the listeners ([`Scan::global_read`]): `valueOf` returns the global object;
 /// `__lookupGetter__`/`__lookupSetter__` look up the global object's own accessors (`self`'s
 /// getter, called, returns it: WebIDL takes an `undefined` receiver for the global object) and
-/// the definers write it.
+/// the definers write it; `when` (the Observable API's `EventTarget.prototype.when`, Chrome
+/// 135) listens as `addEventListener` does: its events' `currentTarget` is the global object.
 const GLOBAL_DENIED: &str =
-    "__defineGetter__ __defineSetter__ __lookupGetter__ __lookupSetter__ valueOf";
+    "__defineGetter__ __defineSetter__ __lookupGetter__ __lookupSetter__ valueOf when";
 /// The routes of [`GLOBAL_ROUTES`] and [`MEMBER_ROUTES`] that run code from a string (the others
 /// only reach the global object).
 const CODE_ROUTES: &str = "Function constructor eval getFunction";
@@ -2329,6 +2330,19 @@ impl<'a> Scan<'_, 'a> {
         self.promise_written |= name == "Promise";
     }
 
+    /// A patch's key given as a call's argument (`Reflect.set(o, k, f)` on a fresh `o`): a
+    /// spread or a missing one may be any name.
+    fn patch_argument(&mut self, key: Option<&Argument<'a>>) {
+        match key
+            .and_then(Argument::as_expression)
+            .map(|key| self.patch_key(key))
+        {
+            Some(Some(Some(name))) => self.patch_name(&name),
+            Some(Some(None)) => {}
+            _ => self.patch_any(),
+        }
+    }
+
     /// A patch's key the module cannot tell (#333): it may name any of route 4's names.
     fn patch_any(&mut self) {
         for group in [
@@ -2481,6 +2495,8 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             self.opaque();
         } else if (listed(GLOBAL_ROUTES, name) && !self.held_objects.contains(&identifier.span))
             || listed(LISTENERS, name)
+            // The global object's `when` (Observable API): a listener, as `addEventListener`.
+            || name == "when"
         {
             self.reach();
         }
@@ -2736,11 +2752,16 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             Some(name) if statics && listed(KEY_WRITERS, name) => {
                 if !self.fresh(call.arguments.first().and_then(Argument::as_expression)) {
                     self.all();
+                } else if name == "set" || name == "defineProperty" {
+                    // A fresh literal given a key: a patch, as `o[k] = f` is (#333).
+                    self.patch_argument(call.arguments.get(1));
                 }
             }
             Some("__defineGetter__" | "__defineSetter__") => {
                 if !self.fresh(receiver) {
                     self.all();
+                } else {
+                    self.patch_argument(call.arguments.first());
                 }
             }
             Some(
