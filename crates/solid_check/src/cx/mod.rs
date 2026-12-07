@@ -31,6 +31,7 @@ mod server;
 mod server_dom;
 mod show;
 mod snapshots;
+mod starvation;
 mod styles;
 mod templates;
 mod types;
@@ -75,6 +76,7 @@ pub struct Shared {
     rerendered: components::Cells,
     calls: calls::Cells,
     intrinsics: intrinsics::Cells,
+    starvation: starvation::Cells,
     types: types::Cells,
     values: values::Cells,
     depth: depth::Cells,

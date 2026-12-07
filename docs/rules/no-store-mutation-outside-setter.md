@@ -87,9 +87,21 @@ global timer is not in executes' list of steps that complete, so what follows it
     `createContextualFragment`, `setHTMLUnsafe`, `write`, `writeln`, `setAttribute`,
     `textContent`, `innerText`, `text`, `createElement`, a string mentioning `script`, a JSX
     `on…` attribute given a string, `import()`).
+  - **The event loop gets to the callback** (#274, fact Starvation): the timer's task runs only
+    once the module's code and its microtasks end. Silent wherever the module may not end: a
+    loop it does not prove ends (only a counted `for`, a `for … in`, a `for … of` over an array
+    literal do), a `Set`'s or `Map`'s `forEach` (or `Array.from(s, f)`, an iterator's helpers)
+    where the module may `add`/`set`, recursion or a microtask chain (through bindings, member
+    names, or a function stored in an array, a container, a later assignment or an argument:
+    `const f = (g) => queueMicrotask(() => g(g)); f(f)`), a setter production's flush may
+    re-run, an implicit call (`then`, `next`, an accessor), `MutationObserver`, `Proxy`, a
+    stream, `Atomics`.
   - **The premise** left is main's, named by the owner: a timer the module does not replace is
-    the host's own, and runs its callback (another module may replace or cancel it; nothing
-    here can tell).
+    the host's own, and runs its callback (another module may replace or cancel it, or never
+    end; nothing here can tell), and **the page stays loaded** until it fires: a navigation the
+    module spells (`location.href = "/x"`, `location.reload()`, `history.go(0)`) may or may
+    not unload the page first, depending on the network, so it is not provable and the write
+    is reported; likewise a modal dialog (`alert`) the user answers.
 
   A setter's callback, a projection's function, a draft parameter, and every helper a callback
   may call are never these: **the draft write stays silent**.

@@ -3,14 +3,21 @@
 // browser entries (`solid-js`, `@solidjs/web`, `@solidjs/signals`), in development (the
 // `development` condition) or production, and reads back whether its write took effect.
 //
-// Input (stdin): a JSON array of cases `{ key, probe, dev, calls? }`, `probe` the compiled module
+// Input (stdin): a JSON array of cases `{ key, probe, dev, calls?, scripts? }`, `probe` the compiled module
 // (DOM), which exports `App` and `result()` (the probed value, read after the run); `calls`: the
 // exports an importer calls once the module loaded (`name`, `name@setter` inside the probe's
-// exported `setState`, or `name@effect` inside an effect's callback). Output (stdout): a
+// exported `setState`, or `name@effect` inside an effect's callback); `scripts`: the document
+// runs code from strings as a browser does (a timer given a string, an inline handler, a
+// `javascript:` URL: jsdom's `runScripts: "dangerously"`). Output (stdout): a
 // JSON array of `{ key, value, warnings, errors }`:
 //   value     `JSON.stringify(result())` at the end of the run,
 //   warnings  the diagnostics Solid reported with `STORE_WRITE_OUTSIDE_SETTER`,
 //   errors    what threw or was logged as an error.
+// With `STORE_WRITES_STREAM` set, the start of each case's code (once bundled), each warning
+// and each case's end are also written to stderr as they happen (`STARTED <key>`, `WARN <key>`,
+// `DONE <key>`): a case whose code never ends (an endless loop, a microtask chain) never writes
+// stdout, and the harness reads what ran before it killed it (a hang counts only once the
+// case's code started, so a slow bundle under load proves nothing).
 //
 // Each case: `App` is rendered under `createRoot` into the document and flushed (phase
 // `render`), and the importer's `calls` run and are flushed; then every element with `data-probe` is clicked from the runner's own stack, as a
@@ -96,17 +103,34 @@ async function run(testCase) {
     out.errors.push("bundle: " + (error && error.message || String(error)));
     return out;
   }
-  const dom = new JSDOM("<!doctype html><html><body></body></html>", { runScripts: "outside-only", pretendToBeVisual: true });
+  const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+    runScripts: testCase.scripts ? "dangerously" : "outside-only",
+    pretendToBeVisual: true
+  });
+  const stream = process.env.STORE_WRITES_STREAM ? (line) => process.stderr.write(line + " " + testCase.key + "\n") : () => {};
   const { window } = dom;
   window.__log = out;
   window.__calls = testCase.calls || [];
   const text = (args) => args.map((arg) => (arg && arg.message) || String(arg)).join(" ");
   window.console.warn = (...args) => {
     const message = text(args);
-    if (message.includes("STORE_WRITE_OUTSIDE_SETTER")) out.warnings.push(message);
+    if (message.includes("STORE_WRITE_OUTSIDE_SETTER")) {
+      out.warnings.push(message);
+      stream("WARN");
+    }
   };
   window.console.error = (...args) => out.errors.push("console.error: " + text(args));
   window.addEventListener("error", (event) => out.errors.push("uncaught: " + (event.message || event.error)));
+  // Whether the probe's code reached `clearTimeout` (from a string, a `javascript:` URL, a
+  // handler attribute or a computed read alike): a write that never ran is the canceller's doing
+  // only when the canceller ran.
+  out.cancelled = false;
+  const clear = window.clearTimeout;
+  window.clearTimeout = function clearTimeout(...args) {
+    out.cancelled = true;
+    return clear.apply(this, args);
+  };
+  stream("STARTED");
   try {
     window.eval(code);
   } catch (error) {
@@ -115,10 +139,21 @@ async function run(testCase) {
   // The clicks run as a browser's dispatch does: from the event loop, on an empty stack.
   await new Promise((resolve) => setTimeout(resolve, 5));
   if (window.__click) window.__click();
-  // The probe's timers, microtasks and animation frames.
+  // The probe's timers, microtasks and animation frames. A document that runs code from strings
+  // waits for its canceller: jsdom runs a clicked or assigned `javascript:` URL in two timers of
+  // its own, and on a loaded runner those can come after a short timer (CI's arm64 runner, dev
+  // build: the timer registered at 60 ms, the render done at 124 ms, the click at 143 ms, the
+  // canceller at 153 ms; an 80 ms timer fired first). Those probes give their store write a
+  // 500 ms timer; the wait ends 40 ms after the canceller ran, or at 600 ms (a twin, which has
+  // none, lets its write land).
+  if (testCase.scripts) {
+    const start = Date.now();
+    while (!out.cancelled && Date.now() - start < 600) await new Promise((resolve) => setTimeout(resolve, 5));
+  }
   await new Promise((resolve) => setTimeout(resolve, 40));
   if (window.__done) window.__done();
   window.close();
+  stream("DONE");
   return out;
 }
 
