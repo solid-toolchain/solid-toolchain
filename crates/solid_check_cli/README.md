@@ -114,6 +114,21 @@ cargo run --release --manifest-path tools/types/Cargo.toml --bin solid-check -- 
   workspace's marker, an ignore file or code naming Vite in the project changes, or a
   directory is moved, and checks again only when what it gives changed; not when a directory
   above the root, or the installed plugin, changes.
+  In a workspace (pnpm, yarn or npm `workspaces`, turbo, nx, lerna, rush), where no root config
+  is read, an app package's own Vite config (one per package, by Vite's default names, read as
+  above, the plugin 3.0.x where Node resolves it from that package: its `node_modules`, then
+  each one above, through pnpm's links) says the same of that package's own modules, the
+  nearest `package.json` above a module naming its package. Only where every config of Vite's
+  in the repository is read so and agrees: a field two configs say otherwise is unknown
+  everywhere (any config may compile any package's modules), and `null.x` stops being a certain
+  throw everywhere when one config names an optimizer flag. A config whose one key is `test`,
+  and Vitest's own files, compile no app; a test runner's file keeps nothing. Nothing is
+  proven anywhere in the repository when a config is not read, two config files sit in one
+  directory, a script of any package runs `vite` with `--config`, `--mode` or another root, a
+  Babel configuration sits in it, or code names Vite or another Solid compiler
+  (`unplugin-solid`, `babel-preset-solid`, SolidStart 1's Vinxi, …). A library package (no
+  config of its own) and the workspace's root package stay unknown. The plugin's version is
+  read from what is installed, never from a lockfile.
   `--render '<json>'` (a `render` object) and `--server-directive <directive>|false` win over the
   file and the Vite config, field by field (`--render` is repeatable). With `"serverRender": false` the build every module runs in is the one the
   resolver's platform and listed conditions pick for `solid-js` (`--platform browser`: the

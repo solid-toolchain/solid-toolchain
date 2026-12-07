@@ -72,11 +72,39 @@ pub struct Checks {
     /// language server's second workspace folder, or a file opened outside the root, is not
     /// that app's. `None`: they hold everywhere.
     pub outside: Option<(String, RenderConfig)>,
+    /// Where the Vite configs of a workspace proved Solid's compiles package by package
+    /// (`crate::builds::compile::workspace_compiles`): a module of an app's package is checked
+    /// under that app's ([`WorkspaceApps`]); every other module under `render`. `None`: no
+    /// workspace's reading.
+    pub workspace: Option<WorkspaceApps>,
     /// The single-file rules (D6): they read the file alone, so a dependency's edit never
     /// reruns them.
     pub rules: Vec<RuleSetting>,
     /// The cross-module rules: rerun (without a parse) when a dependency's summary changes.
     pub project_rules: Vec<ProjectRuleSetting>,
+}
+
+/// The apps of a workspace whose own Vite config proved Solid's compiles
+/// ([`Checks::workspace`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceApps {
+    /// Every package's directory in the repository, sorted: a module belongs to the nearest one
+    /// above it (`crate::builds::compile::owning_package`).
+    pub packages: Vec<String>,
+    /// The apps, by directory.
+    pub apps: Vec<WorkspaceApp>,
+}
+
+/// One app of [`WorkspaceApps`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceApp {
+    /// The app's package directory.
+    pub directory: String,
+    /// What its modules are checked under.
+    pub render: RenderConfig,
+    /// What a module of its server-function pass's default filter is checked under
+    /// (`crate::builds::compile::server_functions_hold`), `None` when the pass is not proven.
+    pub server_functions: Option<RenderConfig>,
 }
 
 impl Default for Checks {
@@ -89,6 +117,7 @@ impl Default for Checks {
             runner_render: None,
             server_functions: None,
             outside: None,
+            workspace: None,
             rules: solid_compile::check::recommended(),
             project_rules: crate::rules::ProjectRule::ALL
                 .into_iter()
@@ -160,6 +189,15 @@ impl Checks {
         self.outside = self
             .outside
             .map(|(directory, render)| (directory, render.resolved_with(platform, conditions)));
+        if let Some(workspace) = &mut self.workspace {
+            for app in &mut workspace.apps {
+                app.render = app.render.clone().resolved_with(platform, conditions);
+                app.server_functions = app
+                    .server_functions
+                    .take()
+                    .map(|render| render.resolved_with(platform, conditions));
+            }
+        }
         self
     }
 
@@ -168,6 +206,26 @@ impl Checks {
     /// ([`Checks::runner_render`]), or the server-function pass's
     /// ([`Checks::server_functions`]).
     pub fn render_of(&self, path: &str) -> &RenderConfig {
+        if let Some(workspace) = &self.workspace {
+            // A test runner's module: nothing of a workspace's runner is proven.
+            if solid_semantic::host::test_module(path) {
+                return &self.render;
+            }
+            let owner = crate::builds::compile::owning_package(&workspace.packages, path);
+            return match owner
+                .and_then(|owner| workspace.apps.iter().find(|app| app.directory == owner))
+            {
+                Some(app) => match &app.server_functions {
+                    Some(render)
+                        if crate::builds::compile::server_functions_hold(&app.directory, path) =>
+                    {
+                        render
+                    }
+                    _ => &app.render,
+                },
+                None => &self.render,
+            };
+        }
         if let Some((directory, render)) = &self.outside
             && !path
                 .strip_prefix(directory.trim_end_matches('/'))
