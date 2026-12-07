@@ -75,8 +75,13 @@
   (`CheckCx::settle_writes`, #318, #343: a timer, a microtask, either half of an effect, a
   render effect, a memo, `onSettled`, a ref, an inserted child, a component's setup, the
   component's own run, the module body, a callback given to a component's props, a setter
-  passed on; not a listener, an `onCleanup` callback, nor an exported writer the module never
-  calls; not a signal proven never to change): the write commits at the first flush, after
+  passed on or exported, a writer exported (an importer may call it before `render()`, #345),
+  a listener the module may dispatch to (`click()`, `dispatchEvent`, a synthetic event,
+  `requestSubmit`, `execCommand`, a computed call) or for an event the browser may fire on
+  its own (any but a pointer's, a key's, a touch's, a drag's, a wheel's, the clipboard's or a
+  `submit`: `load`, `error`, `focus`, `toggle`, `input`, `change`, `scroll`…; #345); not a
+  user's listener, an `onCleanup` callback, nor a signal proven never to change): the write
+  commits at the first flush, after
   the run read the value, and the fix would change what the render settles to. A test made of
   plain signals' reads (through derived accessors, `!`, `===`, logicals) asks only their
   setters; any other asks every setter of the module.

@@ -1564,13 +1564,13 @@ fn a_branch_the_test_never_takes_is_not_reported() {
 /// after it is the only one, and its fix leaves the dead `if` as it was (it still never runs).
 #[test]
 fn a_return_never_taken_leaves_the_guard_fix() {
-    let source = "import { createSignal } from 'solid-js';\nconst [a, setA] = createSignal(false);\nfunction never() { setA(true); }\nconst [b, setB] = createSignal(false);\nexport const flip = () => setB(true);\nexport function App() {\n  if (a()) return <s>dead</s>;\n  if (b()) return <i>x</i>;\n  return <b>no</b>;\n}";
+    let source = "import { createSignal } from 'solid-js';\nconst [a, setA] = createSignal(false);\nfunction never() { setA(true); }\nconst [b, setB] = createSignal(false);\nexport const Flip = () => <button onClick={() => setB(true)} />;\nexport function App() {\n  if (a()) return <s>dead</s>;\n  if (b()) return <i>x</i>;\n  return <b>no</b>;\n}";
     let diagnostics = check(RULE, source);
     assert_eq!(spans(source, &diagnostics), ["return <i>x</i>;"]);
     assert_eq!(diagnostics[0].suggestions.len(), 2);
     assert_eq!(
         fixed_by(RULE, source, &diagnostics[0], 1),
-        "import { createSignal } from 'solid-js';\nconst [a, setA] = createSignal(false);\nfunction never() { setA(true); }\nconst [b, setB] = createSignal(false);\nexport const flip = () => setB(true);\nexport function App() {\n  if (a()) return <s>dead</s>;\n  return <>{b() ? <i>x</i> : <b>no</b>}</>;\n}"
+        "import { createSignal } from 'solid-js';\nconst [a, setA] = createSignal(false);\nfunction never() { setA(true); }\nconst [b, setB] = createSignal(false);\nexport const Flip = () => <button onClick={() => setB(true)} />;\nexport function App() {\n  if (a()) return <s>dead</s>;\n  return <>{b() ? <i>x</i> : <b>no</b>}</>;\n}"
     );
 }
 
@@ -1958,8 +1958,9 @@ fn a_read_whose_value_a_sequence_discards_is_no_evidence() {
 /// stands, with no fix: the guard and the final conditional alike, whether the timer is the
 /// component's, the module's, under a flag, or reaches the setter through functions it calls.
 /// A test made of plain signals' reads asks only their setters (#343): a timer writing another
-/// signal keeps both fixes there. A write only an export, a listener or nothing runs keeps both
-/// fixes, and so does a timer writing the literal a signal holds.
+/// signal keeps both fixes there. A write only a listener or nothing runs keeps both fixes, and
+/// so does a timer writing the literal a signal holds; an exported writer or setter withholds
+/// them (#345: an importer may call it before `render()`).
 #[test]
 fn a_timer_write_withholds_the_fixes() {
     let guard = "  if (s()) return <i>yes</i>;\n  return <b>no</b>;";
@@ -2003,25 +2004,36 @@ fn a_timer_write_withholds_the_fixes() {
         ),
         // Another signal's timer write: the test reads `s` alone (#343).
         (
-            "const [s, setS] = createSignal(false);\nexport const flip = () => setS(true);\nconst [o, setO] = createSignal(0);\nsetTimeout(() => setO(1));",
+            "const [s, setS] = createSignal(false);\nexport const Flip = () => <button onClick={() => setS(true)} />;\nconst [o, setO] = createSignal(0);\nsetTimeout(() => setO(1));",
             "",
             2,
         ),
         // Twins: no write the first render settles with.
         (
-            "const [s, setS] = createSignal(false);\nexport const flip = () => setS(true);",
+            "const [s, setS] = createSignal(false);\nexport const Flip = () => <button onClick={() => setS(true)} />;",
             "",
             2,
         ),
         (
-            "const [s, setS] = createSignal(false);\nexport const flip = () => setS(true);\nconst [o, setO] = createSignal(0);\nsetTimeout(() => setO(0));",
+            "const [s, setS] = createSignal(false);\nexport const Flip = () => <button onClick={() => setS(true)} />;\nconst [o, setO] = createSignal(0);\nsetTimeout(() => setO(0));",
             "",
             2,
+        ),
+        // An exported writer or setter (#345): an importer may call it before `render()`.
+        (
+            "const [s, setS] = createSignal(false);\nexport const flip = () => setS(true);",
+            "",
+            0,
+        ),
+        (
+            "const [s, setS] = createSignal(false);\nexport { setS };",
+            "",
+            0,
         ),
         // A timer only a function nothing calls registers: the write never runs
         // (`CheckCx::dead`, #343).
         (
-            "const [s, setS] = createSignal(false);\nexport const flip = () => setS(true);\nfunction never() { setTimeout(() => setS(true)); }",
+            "const [s, setS] = createSignal(false);\nexport const Flip = () => <button onClick={() => setS(true)} />;\nfunction never() { setTimeout(() => setS(true)); }",
             "",
             2,
         ),
@@ -2044,9 +2056,10 @@ fn a_timer_write_withholds_the_fixes() {
 /// fixes: either half of an effect, a render effect's apply half, a memo's compute function,
 /// `onSettled`, the component's own run, the module body, an exported writer the module
 /// calls, a root's effect, a ref, an inserted child, a component's setup, a callback or a
-/// setter given to a component's props. An `onCleanup` callback, a listener, a function
-/// nothing runs and code the constants never run keep them, and so does an exported writer nothing in the module calls (what an
-/// importer does is not followed). A test of plain signals asks only their setters
+/// setter given to a component's props, and (#345) an exported writer or setter in any form:
+/// an importer may call it before `render()`. An `onCleanup` callback, a user's listener no
+/// code dispatches to, a function nothing runs and code the constants never run keep them. A
+/// test of plain signals asks only their setters
 /// (`confined-write.tsx`); one read through a memo asks every setter of the module.
 #[test]
 fn a_write_before_the_render_settles_withholds_the_fixes() {
@@ -2086,15 +2099,29 @@ fn a_write_before_the_render_settles_withholds_the_fixes() {
         ),
         // Twins.
         ("", "onCleanup(() => setS(true));", 2),
-        ("export function flip() { setS(true); }", "", 2),
+        (
+            "export const Flip = () => <button onClick={() => setS(true)} />;",
+            "",
+            2,
+        ),
+        // An exported writer, whatever the module does with it (#345): an importer may call it
+        // before `render()`.
+        ("export function flip() { setS(true); }", "", 0),
+        (
+            "function write() { setS(true); }\nexport const flip = () => write();",
+            "",
+            0,
+        ),
+        ("export default function () { setS(true); }", "", 0),
+        ("export const [t, setT] = [s, setS];", "", 0),
         // A write the constants never run (`CheckCx::dead`), and its live twin.
         (
-            "export function flip() { setS(true); }\nif (false) setS(true);",
+            "export const Flip = () => <button onClick={() => setS(true)} />;\nif (false) setS(true);",
             "",
             2,
         ),
         (
-            "export function flip() { setS(true); }\nif (true) setS(true);",
+            "export const Flip = () => <button onClick={() => setS(true)} />;\nif (true) setS(true);",
             "",
             0,
         ),
@@ -2113,10 +2140,25 @@ fn a_write_before_the_render_settles_withholds_the_fixes() {
             assert_eq!(diagnostics[0].suggestions.len(), shown, "{source}");
         }
     }
-    // An exported setter: what an importer does is not followed either (the final logical's
-    // second fix needs the values a setter writes, which an export does not show).
-    let source = "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nexport { setS };\nexport function App() {\n  if (s()) return <i>yes</i>;\n  return <b>no</b>;\n}";
-    assert_eq!(check(RULE, source)[0].suggestions.len(), 2);
+    // An exported setter, in every export form (#345): an importer may call it before
+    // `render()`. Reported, with no fix.
+    for export in [
+        "export { setS };",
+        "export { setS as set };",
+        "export default setS;",
+        "export const api = { setS };",
+    ] {
+        let source = format!(
+            "import {{ createSignal }} from 'solid-js';\nconst [s, setS] = createSignal(false);\n{export}\nexport function App() {{\n  if (s()) return <i>yes</i>;\n  return <b>no</b>;\n}}"
+        );
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert_eq!(diagnostics[0].suggestions.len(), 0, "{source}");
+    }
+    let source = "import { createSignal } from 'solid-js';\nexport const [s, setS] = createSignal(false);\nexport function App() {\n  if (s()) return <i>yes</i>;\n  return <b>no</b>;\n}";
+    let diagnostics = check(RULE, source);
+    assert_eq!(diagnostics.len(), 1, "{source}");
+    assert_eq!(diagnostics[0].suggestions.len(), 0, "{source}");
     // In the returned JSX, or a component's: a ref, an inserted child, a component's setup, a
     // callback or the setter given to a component's props; a listener keeps both fixes.
     let child = "function Child() { setS(true); return null; }\nfunction Ready(props: any) { props.onReady(true); return null; }";
@@ -2137,7 +2179,7 @@ fn a_write_before_the_render_settles_withholds_the_fixes() {
     }
     // Narrowed to the plain signals the test reads: through a derived accessor, `!`, `===` and
     // a logical; a memo, a call with an argument or a prop reads more: every setter is asked.
-    let module = "import { createMemo, createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nexport const flip = () => setS(true);\nconst [o, setO] = createSignal(0);\nsetTimeout(() => setO(1));\nconst m = createMemo(() => o() > 0);\nexport const is = (v: number) => v;";
+    let module = "import { createMemo, createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nexport const Flip = () => <button onClick={() => setS(true)} />;\nconst [o, setO] = createSignal(0);\nsetTimeout(() => setO(1));\nconst m = createMemo(() => o() > 0);\nexport const is = (v: number) => v;";
     for (test, fixes) in [
         ("s()", 2),
         ("!s()", 2),
@@ -3593,5 +3635,142 @@ fn an_import_equals_alias_runs_the_component() {
             ["return <b>early</b>;"],
             "{source}"
         );
+    }
+}
+
+/// #345: a listener counts as running only after the first render settles where only a user's
+/// input fires its event and no code of the module may dispatch one (`CheckCx::listener_settles`).
+/// The module's own dispatch (a ref's or a microtask's `click()`, `dispatchEvent`, a synthetic
+/// event, `requestSubmit`, `execCommand`, a computed call) and an event the browser fires on its
+/// own (`load`, `error`, `focus` with `autofocus`, `toggle`, `input`/`change` from autofill,
+/// scroll, animation, transition, pointer boundary events) may run it as the render settles:
+/// reported, with no fix (the fix check: `solid_fuzz/fixes/components-return-once-{dispatch,
+/// browser-event}.tsx`). Twins a token apart keep both fixes: a user's event, a `focus()` call,
+/// a dispatch the constants never run, a TypeScript type named `…Event`, a browser-fired
+/// listener that writes nothing.
+#[test]
+fn a_listener_the_render_may_dispatch_to_withholds_the_fixes() {
+    let page = |module: &str, jsx: &str| {
+        format!(
+            "import {{ createSignal }} from 'solid-js';\nconst [s, setS] = createSignal(false);\nconst h = () => setS(true);\nconst g = h;\nfunction write() {{ setS(true); }}\n{module}\nexport function App() {{\n  if (s()) return <i>yes</i>;\n  return {jsx};\n}}"
+        )
+    };
+    let click = "<b onClick={() => setS(true)}>no</b>";
+    for (module, jsx, fixes) in [
+        // The module dispatches.
+        (
+            "",
+            "<b ref={(el) => el.click()} onClick={() => setS(true)}>no</b>",
+            0,
+        ),
+        (
+            "let el!: HTMLElement;\nqueueMicrotask(() => el.click());",
+            click,
+            0,
+        ),
+        (
+            "let el!: HTMLElement;\nqueueMicrotask(() => el?.click());",
+            click,
+            0,
+        ),
+        (
+            "let el!: HTMLElement;\nqueueMicrotask(() => el['click']());",
+            click,
+            0,
+        ),
+        (
+            "let el!: HTMLElement;\nconst k = 'click' as const;\nqueueMicrotask(() => el[k]());",
+            click,
+            0,
+        ),
+        (
+            "let el!: HTMLElement;\nqueueMicrotask(() => { const { click } = el; click.call(el); });",
+            click,
+            0,
+        ),
+        (
+            "let el!: HTMLElement;\nqueueMicrotask(() => HTMLElement.prototype.click.call(el));",
+            click,
+            0,
+        ),
+        (
+            "let el!: HTMLElement;\nqueueMicrotask(() => el.dispatchEvent(new MouseEvent('click', { bubbles: true })));",
+            click,
+            0,
+        ),
+        (
+            "declare function fire(el: Element, e: Event): void;\nlet el!: HTMLElement;\nconst E = MouseEvent;\nqueueMicrotask(() => fire(el, new E('click')));",
+            click,
+            0,
+        ),
+        (
+            "let form!: HTMLFormElement;\nqueueMicrotask(() => form.requestSubmit());",
+            "<form onSubmit={() => setS(true)}>no</form>",
+            0,
+        ),
+        (
+            "queueMicrotask(() => document.execCommand('paste'));",
+            "<b onPaste={() => setS(true)}>no</b>",
+            0,
+        ),
+        // Twins: no dispatch the module may run.
+        ("", click, 2),
+        (
+            "",
+            "<input ref={(el) => el.focus()} onClick={() => setS(true)} />",
+            2,
+        ),
+        ("let el!: HTMLElement;\nif (false) el.click();", click, 2),
+        (
+            "",
+            "<b onClick={(e: MouseEvent) => e.button === 0 && setS(true)}>no</b>",
+            2,
+        ),
+        (
+            "let el!: { clicked: boolean };\nel.clicked = true;",
+            click,
+            2,
+        ),
+        // Events the browser fires on its own, by any name or alias.
+        ("", "<iframe onLoad={() => setS(true)} />", 0),
+        ("", "<img src='data:,' onError={() => setS(true)} />", 0),
+        ("", "<input autofocus onFocus={() => setS(true)} />", 0),
+        ("", "<input onFocusIn={() => setS(true)} />", 0),
+        (
+            "",
+            "<details open onToggle={() => setS(true)}>no</details>",
+            0,
+        ),
+        ("", "<input onInput={() => setS(true)} />", 0),
+        ("", "<input onChange={() => setS(true)} />", 0),
+        ("", "<div onScroll={() => setS(true)}>no</div>", 0),
+        ("", "<div onTransitionEnd={() => setS(true)}>no</div>", 0),
+        ("", "<div onAnimationStart={() => setS(true)}>no</div>", 0),
+        ("", "<div onMouseOver={() => setS(true)}>no</div>", 0),
+        ("", "<div onPointerMove={() => setS(true)}>no</div>", 0),
+        ("", "<video onLoadedData={() => setS(true)} />", 0),
+        ("", "<img on:load={() => setS(true)} />", 0),
+        ("", "<input oncapture:focus={() => setS(true)} />", 0),
+        ("", "<img onLoad={h} />", 0),
+        ("", "<img onLoad={g} />", 0),
+        ("", "<img onLoad={() => write()} />", 0),
+        ("", "<img onLoad={[h, 1]} />", 0),
+        // Twins: a user's event.
+        ("", "<b onKeyDown={() => setS(true)}>no</b>", 2),
+        ("", "<form onSubmit={() => setS(true)}>no</form>", 2),
+        ("", "<b on:click={() => setS(true)}>no</b>", 2),
+        ("", "<b onClick={h}>no</b>", 2),
+        ("", "<b onClick={g}>no</b>", 2),
+        ("", "<b onClick={() => write()}>no</b>", 2),
+        (
+            "",
+            "<b onClick={() => setS(true)}><img onLoad={() => console.log(1)} />no</b>",
+            2,
+        ),
+    ] {
+        let source = page(module, jsx);
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert_eq!(diagnostics[0].suggestions.len(), fixes, "{source}");
     }
 }

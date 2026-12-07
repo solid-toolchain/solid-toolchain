@@ -31,11 +31,10 @@ use std::cell::{OnceCell, RefCell};
 
 use rustc_hash::FxHashMap;
 
-use oxc_syntax::node::NodeId;
 use oxc_syntax::symbol::SymbolId;
 use solid_kernel::Span;
 use solid_semantic::called::Called;
-use solid_semantic::calls::{Calls, Escape, FnId, FunctionKind, Scheduled, Unrun, UseKind, When};
+use solid_semantic::calls::{Calls, FnId, FunctionKind, Scheduled, Unrun, UseKind, When};
 use solid_semantic::components::ComponentShapes;
 use solid_semantic::effects::{Ask, Builds, Completion, Context, Oracle};
 use solid_semantic::executes::{Exec, Executes, Why};
@@ -83,19 +82,18 @@ impl CheckCx<'_, '_> {
     ///
     /// A setter ([`Calls::setter`], through its plain aliases), not of a signal proven never to
     /// change ([`Calls::never`]), that is:
-    /// - called ([`UseKind::Call`]) in code that may run then ([`settles`]: anything but a
-    ///   native element's event handler, an `onCleanup` callback or a function nothing runs),
-    ///   or in a component's props (the receiving component may run that getter anywhere);
-    ///   called in an exported function that is not component-shaped: when the module's own
-    ///   uses of its bindings do the same;
-    /// - or passed on in any way but an export, a read of a property or `typeof` (an argument,
-    ///   a JSX value, a member call such as `setS.bind`, stored): whoever receives it may call it
-    ///   then.
+    /// - called ([`UseKind::Call`]) in code that may run then ([`settles`]: anything but an
+    ///   `onCleanup` callback, a function nothing runs, and a native element's event handler
+    ///   no event before the render settles may reach, [`CheckCx::listener_settles`]), or in a
+    ///   component's props (the receiving component may run that getter anywhere); an exported
+    ///   function (component-shaped or not) included: an importer may call it before `render()`
+    ///   (the unseen-caller premise, #345);
+    /// - or passed on in any way but a read of a property or `typeof` (an argument, a JSX
+    ///   value, a member call such as `setS.bind`, stored, exported): whoever receives it may
+    ///   call it then.
     ///
-    /// A use in code proven never to run in either build (`CheckCx::dead`) is none.
-    ///
-    /// What an importer does with an exported setter or writer is not followed (#343's
-    /// follow-up). Once per module.
+    /// A use in code proven never to run in either build (`CheckCx::dead`) is none. Once per
+    /// module.
     pub fn settle_writes(&self) -> bool {
         *self.shared.modes.settle_writes.get_or_init(|| {
             let calls = self.calls();
@@ -116,15 +114,7 @@ impl CheckCx<'_, '_> {
             return known;
         }
         let calls = self.calls();
-        // The component shapes, only where an exported function may be one.
-        let shapes = std::cell::OnceCell::new();
-        let component = |node| {
-            shapes
-                .get_or_init(|| ComponentShapes::find_used(&self.module.program, calls))
-                .contains(node)
-        };
         let mut seen = rustc_hash::FxHashSet::default();
-        let mut exported = rustc_hash::FxHashSet::default();
         let mut work = vec![setter];
         let found = 'walk: {
             while let Some(binding) = work.pop() {
@@ -141,20 +131,18 @@ impl CheckCx<'_, '_> {
                         _ if self.dead(used.span, Build::Client)
                             && self.dead(used.span, Build::Server) => {}
                         UseKind::Call { .. } if used.props => break 'walk true,
-                        UseKind::Call { .. } => match settles(calls, used.from, &component) {
+                        UseKind::Call { .. } => match settles(calls, used.from) {
                             Settles::Yes => break 'walk true,
                             Settles::No => {}
-                            Settles::Exported(function) => {
-                                if exported.insert(function) {
-                                    for symbol in self.bindings_of(function) {
-                                        if seen.insert(symbol) {
-                                            work.push(symbol);
-                                        }
-                                    }
+                            Settles::Listener(function) => {
+                                if self.listener_settles(function) {
+                                    break 'walk true;
                                 }
                             }
                         },
-                        UseKind::Typeof | UseKind::Member { .. } | UseKind::Export => {}
+                        UseKind::Typeof | UseKind::Member { .. } => {}
+                        // An export (#345): an importer may call the setter before `render()`
+                        // (the unseen-caller premise).
                         _ => break 'walk true,
                     }
                 }
@@ -171,7 +159,7 @@ impl CheckCx<'_, '_> {
 
     /// The plain bindings that hold `function` (`Calls::bound_pairs`), by a map built on first
     /// use.
-    fn bindings_of(&self, function: FnId) -> Vec<SymbolId> {
+    pub(super) fn bindings_of(&self, function: FnId) -> Vec<SymbolId> {
         let calls = self.calls();
         self.shared
             .modes
@@ -567,33 +555,30 @@ impl CheckCx<'_, '_> {
 enum Settles {
     Yes,
     No,
-    /// Only where the module's own uses of this exported function, which is not
-    /// component-shaped, run it: what an importer does is not followed.
-    Exported(FnId),
+    /// A native element's event handler: only where it may be dispatched before the render
+    /// settles ([`CheckCx::listener_settles`], #345).
+    Listener(FnId),
 }
 
 /// Whether the code of `function` may run before the first render settles
-/// ([`CheckCx::settle_writes`]), followed at most 32 steps (past them: so). Only three answers
-/// are no: a native element's event handler (`Scheduled::Handler`: at a dispatch), an
-/// `onCleanup` callback (`Scheduled::Cleanup`: when its owner is disposed or re-runs) and a
-/// function no site of the module runs, nor exports (`Unrun::Unused`). Code that runs while its
+/// ([`CheckCx::settle_writes`]), followed at most 32 steps (past them: so). Two answers are no:
+/// an `onCleanup` callback (`Scheduled::Cleanup`: when its owner is disposed or re-runs) and a
+/// function no site of the module runs, nor exports (`Unrun::Unused`); a native element's
+/// event handler (`Scheduled::Handler`: at a dispatch) is the caller's to decide
+/// ([`Settles::Listener`]). Code that runs while its
 /// holder does (`When::Now`, `Unrun::Caller`) is its holder's: the module body runs at load.
 /// Every other role runs as the render settles or may (a computation, either half of an
 /// effect, a component's setup, an inserted child, a ref, a timer, a microtask, an observer,
 /// `onSettled`), and so may whatever receives a function (a foreign component's props, a call
-/// the module does not verify), an exported component (`component`: an importer renders it)
+/// the module does not verify), an exported function (an importer may call it, or render it)
 /// included.
-fn settles(calls: &Calls, mut function: FnId, component: &dyn Fn(NodeId) -> bool) -> Settles {
+fn settles(calls: &Calls, mut function: FnId) -> Settles {
     for _ in 0..32 {
         solid_kernel::work::tick();
         match calls.runs(function).when {
-            When::Scheduled(Scheduled::Handler | Scheduled::Cleanup)
-            | When::Unknown(Unrun::Unused) => return Settles::No,
-            When::Unknown(Unrun::Escapes(Escape::Exported)) => {
-                return match calls.get(function).node {
-                    Some(node) if !component(node) => Settles::Exported(function),
-                    _ => Settles::Yes,
-                };
+            When::Scheduled(Scheduled::Handler) => return Settles::Listener(function),
+            When::Scheduled(Scheduled::Cleanup) | When::Unknown(Unrun::Unused) => {
+                return Settles::No;
             }
             When::Now => match calls.get(function).parent {
                 Some(parent) => function = parent,
