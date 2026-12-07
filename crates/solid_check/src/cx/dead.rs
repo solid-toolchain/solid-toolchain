@@ -28,7 +28,9 @@
 //!   `catch` that completes stands between. A binding named like a component at the module's
 //!   top level is not read (solid-refresh may register it: its proxy runs a rendered component
 //!   in a memo, which catches). A module whose body never completes in a build makes the
-//!   functions it only exports never run there (`Modes::load`, the converse of ruling L).
+//!   functions it only exports never run there (`Modes::load`, the converse of ruling L),
+//!   where nothing can read its bindings once its body fails (`CheckCx::sealed`: Vite
+//!   attested, Solid's own renderer, and no import cycle, `solid_semantic::imports::acyclic`).
 //! - **Slots a local component never reads** (D3, `Dead::unread`, [`CheckCx::prop_unread`]):
 //!   at a render site of a component whose code names every key of its props object it may
 //!   read (no parameter, an object pattern with static keys, or a parameter whose every use is
@@ -59,7 +61,7 @@ use std::cell::OnceCell;
 
 use solid_kernel::Span;
 use solid_semantic::called::Called;
-use solid_semantic::host::Build;
+use solid_semantic::host::{Build, Known, OutputMode};
 use solid_semantic::intrinsics::Builtin;
 use solid_semantic::modes::{Dead, LiteralControl, Mode, Modes, Reach, Run};
 
@@ -173,8 +175,49 @@ impl CheckCx<'_, '_> {
                     modes,
                     self.calls(),
                     self.server_directive(),
+                    // Read only where the module's body never completes in a build.
+                    [modes.load().client, modes.load().server].contains(&Run::Never)
+                        && self.sealed(),
                 )
             })
             .as_ref()
+    }
+
+    /// Whether no module can read the module's bindings once its body fails (research D2), so
+    /// that an export of a module whose body never completes is no way to run:
+    ///
+    /// - the host attests that Vite compiles it (`RenderConfig::vite_env`, never a test
+    ///   runner's module). Vite's loaders rethrow a module's failed evaluation to every later
+    ///   import: native ES modules (the browser in development, Node for a server build) by
+    ///   the specification (a module's evaluation error is kept on its record), Vite's module
+    ///   runner on the development server (the failed evaluation's promise kept on the
+    ///   module), Rolldown's output (`__esmMin` keeps the error and rethrows it; Rollup's
+    ///   chunks are native modules). Webpack under its defaults
+    ///   (`output.strictModuleErrorHandling: false`) hands a later import the exports of a
+    ///   module that threw. The reading behind the attestation admits no plugin but known ones
+    ///   (no auto-import plugin turning a free name into an import) and no `moduleName`;
+    /// - for Solid's own renderer (`generate` the DOM's, the server's or both): the compiler
+    ///   adds an import of its runtime module to a module with JSX, a project's renderer
+    ///   under `universal` or `dynamic`;
+    /// - in no import cycle (`solid_semantic::imports::acyclic`): it imports only Solid's own
+    ///   packages, where the host proves their identity ([`CheckCx::solid_host`]). A stylesheet
+    ///   or an asset counts as a module of the project: Vite resolves `./theme.css` to
+    ///   `./theme.css.ts` where no `theme.css` exists, and an alias may send `./logo.svg` to a
+    ///   script, either of which may import this module back.
+    fn sealed(&self) -> bool {
+        let render = self.render_config();
+        if render.vite_env != Known::Known(true) || self.options.host.test_module {
+            return false;
+        }
+        if !matches!(
+            render.generate,
+            Known::Known(OutputMode::Dom | OutputMode::Ssr | OutputMode::Web)
+        ) {
+            return false;
+        }
+        let solid = self.solid_host().unproven.is_none();
+        solid_semantic::imports::acyclic(&self.module.program, |source| {
+            solid && solid_semantic::is_solid_module(source)
+        })
     }
 }

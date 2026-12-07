@@ -1,4 +1,6 @@
 mod support;
+use solid_kernel::SourceType;
+use solid_semantic::host::RenderConfig;
 use support::*;
 
 const RULE: &str = "solid/no-destructure";
@@ -1639,11 +1641,6 @@ const DEAD_FORMS: &[(&str, [&str; 4], [&str; 4])] = &[
         ],
     ),
     ("P", ["", "", "APP_NULL", ""], ["", "", "APP_VOID", ""]),
-    (
-        "P",
-        ["", "", "TAG", "null.x;"],
-        ["", "", "TAG", "void null;"],
-    ),
     // S3, never rendered: by no one, under a wrapper that drops its children, an empty
     // `<For>`, a function never called.
     ("PBM", ["", "", "", ""], ["", "", "TAG", ""]),
@@ -1762,5 +1759,64 @@ fn code_that_never_runs_is_not_reported() {
             "{ label }"
         };
         assert_eq!(spans(&source, &check(RULE, &source)), [pattern], "{source}");
+    }
+}
+
+/// A module whose body throws at load (`null.x;` at its end): its exports are dead only where
+/// the host attests Vite (whose loaders rethrow a module that threw; webpack under its defaults
+/// hands a later import its exports) and it is in no import cycle (in one, another module runs
+/// first and may render a hoisted exported component before the throw, or later). Otherwise
+/// still reported.
+#[test]
+fn a_module_that_throws_at_load() {
+    let vite = vite_render();
+    let under = |render: &RenderConfig, source: &str| -> Vec<String> {
+        let found = check_under(RULE, source, false, SourceType::tsx(), render);
+        spans(source, &found)
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    };
+    let local = dead_form_probe('P', ["", "", "TAG", "null.x;"]);
+    let twin = dead_form_probe('P', ["", "", "TAG", "void null;"]);
+    let hoisted = "// @ts-nocheck\nimport { createSignal } from \"solid-js\";\nconst [n, setN] = createSignal(\"a\");\nexport function C({ label }) {\n  return <div>{label}</div>;\n}\nexport function App() {\n  return <main><C label={n()} /></main>;\n}\nnull.x;\n";
+    let cycle = |source: &str| source.replacen("const [n", "import \"./b\";\nconst [n", 1);
+    // Vite attested, no cycle: dead.
+    assert!(under(&vite, &local).is_empty(), "{local}");
+    assert!(under(&vite, hoisted).is_empty(), "{hoisted}");
+    // A stylesheet or an asset may be a script that imports the module back (round 2 of the
+    // review, run under Vite 8.4.1: `theme.css.ts`, an alias of `./logo.svg`), even where the
+    // host knows the bundler's aliases.
+    let bundled = RenderConfig {
+        aliases: solid_semantic::host::Known::Known(Vec::new()),
+        ..vite.clone()
+    };
+    let lone = |import: &str| {
+        format!(
+            "// @ts-nocheck\n{import}\nexport function C({{ label }}) {{ return <div>{{label}}</div>; }}\nnull.x;\n"
+        )
+    };
+    assert!(under(&bundled, &lone("")).is_empty(), "{}", lone(""));
+    for import in [
+        "import \"./theme.css\";",
+        "import logo from \"./logo.svg\";",
+        "import \"./theme\";",
+    ] {
+        assert_eq!(
+            under(&bundled, &lone(import)),
+            ["{ label }"],
+            "{}",
+            lone(import)
+        );
+    }
+    // The twins: the module loads, or may be in a cycle, or no bundler is attested.
+    for (render, source) in [
+        (&vite, twin.clone()),
+        (&vite, cycle(&local)),
+        (&vite, cycle(hoisted)),
+        (&dom_render(), local.clone()),
+        (&dom_render(), hoisted.to_owned()),
+    ] {
+        assert_eq!(under(render, &source), ["{ label }"], "{source}");
     }
 }

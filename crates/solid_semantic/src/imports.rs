@@ -26,7 +26,11 @@ use rustc_hash::FxHashMap;
 /// What a declaration's specifier names, by the bundler conventions every Solid host's bundler
 /// (Vite, Rsbuild, webpack's `css-loader`) applies. A premise about the bundler, never about the
 /// module's text alone: a reader that relies on it states so (`Calls::data`'s stylesheet
-/// premise is gated on the host knowing its bundler).
+/// premise is gated on the host knowing its bundler). By the specifier's extension only: Vite
+/// resolves `./theme.css` to `./theme.css.ts` where no `theme.css` exists (a module exporting
+/// a shadow root's styles is often so named), a directory named `x.css` to its `index.ts`, and
+/// an alias may send `./logo.svg` anywhere: no reader takes it to say what the import loads
+/// (the dead-code fact counts such an import as a module of the project).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ImportKind {
     /// A JavaScript or TypeScript module (or anything not classified below).
@@ -202,6 +206,59 @@ pub fn is_solid_module(source: &str) -> bool {
         source,
         "solid-js" | "solid-js/web" | "solid-js/store" | "@solidjs/web" | "@solidjs/signals"
     )
+}
+
+/// Whether the module is in no import cycle, so that no module evaluates before its body with
+/// access to its bindings: every module it depends on statically (an import declaration,
+/// `export … from`, `import x = require(…)`, none erased as a type) is one `never_imports`
+/// proves never imports a module of the project, and its text holds none of
+/// `import.meta.glob` (Vite turns it into static imports), `require` (webpack and Rspack load
+/// a `require(…)` of an ES module at once, and `require.context`; Rollup's
+/// `transformMixedEsModules` turns it into an import) and `webpackContext`. A dynamic
+/// `import()` is no dependency: the module it loads waits on this one's body. In a cycle,
+/// another module of it evaluates first and may call a hoisted function before the body
+/// throws, or defer a call (a timer, a listener) past a declaration the body evaluates before
+/// it. Only the module's own text is read: what a compiler or a plugin adds (Solid's runtime
+/// import under a custom `moduleName`, an auto-import), and whether a loader hands a later
+/// import the exports of a module that threw, are the caller's premises (research D2,
+/// `crate::called`).
+pub fn acyclic(program: &Program<'_>, never_imports: impl Fn(&str) -> bool) -> bool {
+    use oxc_ast::ast::TSModuleReference;
+    let text = program.source_text;
+    if ["import.meta.glob", "require", "webpackContext"]
+        .iter()
+        .any(|word| text.contains(word))
+    {
+        return false;
+    }
+    program.body.iter().all(|statement| {
+        solid_kernel::work::tick();
+        let (source, type_only) = match statement {
+            Statement::ImportDeclaration(declaration) => {
+                (Some(&declaration.source), declaration.import_kind.is_type())
+            }
+            Statement::ExportAllDeclaration(export) => {
+                (Some(&export.source), export.export_kind.is_type())
+            }
+            Statement::ExportFromDeclaration(export) => {
+                (Some(&export.source), export.export_kind.is_type())
+            }
+            Statement::TSImportEqualsDeclaration(declaration) => {
+                match &declaration.module_reference {
+                    TSModuleReference::ExternalModuleReference(reference) => (
+                        Some(&reference.expression),
+                        declaration.import_kind.is_type(),
+                    ),
+                    _ => (None, true),
+                }
+            }
+            _ => (None, true),
+        };
+        match source {
+            Some(source) => type_only || never_imports(&source.value.display().to_string()),
+            None => true,
+        }
+    })
 }
 
 /// One import declaration ([`Declarations`]).
