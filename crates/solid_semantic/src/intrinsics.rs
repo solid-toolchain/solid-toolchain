@@ -342,6 +342,26 @@
 //! attribute's static evaluation visits at most `FOLD_BUDGET` nodes, and its URL check as many, a binding's fold is
 //! computed once, and a folded string is a constant-size summary of its names and ends, so a
 //! long one is read once), and one pass over its symbols and their references.
+//!
+//! **Keys TypeScript tells (R4b, RW1).** A key the walk cannot tell (`xs[i]`, `m[seg.type]`,
+//! `xs[t.index()]`) is told by its type where every value it admits names nothing a route
+//! reads ([`Intrinsics::find_keys`], [`inert_key_name`]): a number, a bigint, a boolean,
+//! `null`, `undefined`, or a string literal F4 reads as nothing. The keys are found by one more
+//! walk; [`Intrinsics::find_told`] is the verdict where each is told, a third. A told read
+//! names nothing; a told write (`o[i] = v`, `delete o[i]`) touches the prototypes of arrays and
+//! objects and the DOM's (a number may index an array, a literal an element's own member) on
+//! anything but a fresh literal, whose patch names nothing. Only keys whose type is the type of
+//! every value they hold: a binding asked at its declaration (a parameter with no default, an
+//! unannotated `const` whose initializer asserts nothing; never written nor redeclared), a
+//! member or a method's return at its name, where no call is handed the chain's root and none
+//! calls another of its methods (a user type guard narrows, `asserts x is T` too). The type
+//! layer answers each where the file is checked, reports nothing, and declares the member in
+//! checked code (`solid_check`'s `Ask::KeyNames`); the rules see the told verdict only then.
+//!
+//! The residual, every type fact's premise: a caller in JavaScript or through `as any`, a
+//! declaration file that does not describe its package, a property written through a cast or
+//! through a wider alias of its object (TypeScript's property covariance:
+//! `const b: { i: number | string } = a; b.i = "constructor"`).
 
 use std::cell::RefCell;
 
@@ -841,6 +861,88 @@ impl Text {
     }
 }
 
+/// R4b: what calls do with a binding a user type guard may narrow ([`Scan::guarded`]).
+enum Guarded {
+    /// Every call on it calls this one method of it (a key's own: `t.index()`).
+    Method(String),
+    /// A call takes it, calls a computed member of it, or two methods of it.
+    Other,
+}
+
+/// A key the module cannot tell that TypeScript may (R4b, [`Intrinsics::find_keys`]): a
+/// computed member's key (read or written), a destructuring pattern's or a patch's, where the
+/// type layer is asked whether its value is a number, a bigint, a boolean, `null`,
+/// `undefined` or a string [`inert_key_name`] accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TypedKey {
+    /// The key (its inner expression, under parentheses and TypeScript's wrappers: `k as
+    /// "a"`, `k!` are asked at `k`): what [`Intrinsics::find_told`] takes as told.
+    pub site: Span,
+    /// Where to ask: a binding's declaration (a parameter's or a `const`'s name, whose type no
+    /// control flow narrows), a static member's name, or a called identifier's or member's
+    /// name.
+    pub token: Span,
+    /// The value is what a call of the token's value returns (each call signature's).
+    pub called: bool,
+    /// The token names a member or a callee: its declaration's own file must be one
+    /// TypeScript checks (not a package's declaration file).
+    pub declared: bool,
+}
+
+/// A key the walk could not tell ([`TypedKey`]), and what keeps the type at its token honest,
+/// checked once the walk is done.
+struct Candidate {
+    site: Span,
+    key: TypedKey,
+    shape: Shape,
+}
+
+enum Shape {
+    /// An identifier key: its binding must be a parameter with no default or a `const` with
+    /// no annotation, and no assertion may produce its value.
+    Binding(SymbolId),
+    /// A member or call key: no call may take the chain's root as an argument or call a
+    /// method on it (a user type guard), but the key's own method (`method`).
+    Member {
+        root: Option<SymbolId>,
+        method: Option<String>,
+    },
+}
+
+/// The binding at the root of a static member chain (`a` in `a.b.c`, `a?.b`), or `None`.
+fn chain_root(expression: &Expression<'_>, scoping: &Scoping) -> Option<SymbolId> {
+    match expression.get_inner_expression() {
+        Expression::Identifier(identifier) => resolved(scoping, identifier),
+        Expression::StaticMemberExpression(member) => chain_root(&member.object, scoping),
+        Expression::ChainExpression(chain) => match &chain.expression {
+            ChainElement::StaticMemberExpression(member) => chain_root(&member.object, scoping),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether `expression` holds a TypeScript assertion other than `as const` (`x as T`,
+/// `<T>x`): a value TypeScript did not check against the type it then carries.
+fn asserts(expression: &Expression<'_>) -> bool {
+    struct Finds(bool);
+    impl<'a> Visit<'a> for Finds {
+        fn visit_ts_as_expression(&mut self, expression: &TSAsExpression<'a>) {
+            let constant = matches!(&expression.type_annotation, TSType::TSTypeReference(reference)
+                if matches!(&reference.type_name, TSTypeName::IdentifierReference(name) if name.name == "const"));
+            self.0 |= !constant;
+            walk::walk_ts_as_expression(self, expression);
+        }
+        fn visit_ts_type_assertion(&mut self, expression: &TSTypeAssertion<'a>) {
+            self.0 = true;
+            walk::walk_ts_type_assertion(self, expression);
+        }
+    }
+    let mut finds = Finds(false);
+    finds.visit_expression(expression);
+    finds.0
+}
+
 /// What the module may replace or reach ([module documentation](self)), computed once.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Intrinsics {
@@ -857,14 +959,54 @@ pub struct Intrinsics {
 impl Intrinsics {
     /// Two walks of `program` (its declarators, then the routes) and one pass over its symbols.
     pub fn find<'a>(program: &Program<'a>, scoping: &Scoping) -> Intrinsics {
+        Self::scan(program, scoping, &FxHashSet::default(), None)
+    }
+
+    /// [`Intrinsics::find`], with the keys it could not tell that the type layer may (R4b,
+    /// [`TypedKey`]): [`Intrinsics::find_told`] given their sites is the verdict where each
+    /// is told.
+    pub fn find_keys<'a>(program: &Program<'a>, scoping: &Scoping) -> (Intrinsics, Vec<TypedKey>) {
+        let mut keys = Vec::new();
+        let found = Self::scan(program, scoping, &FxHashSet::default(), Some(&mut keys));
+        (found, keys)
+    }
+
+    /// [`Intrinsics::find`] where each key at `told` (a [`TypedKey::site`]) is one the type
+    /// layer tells (R4b): its value is a number, a bigint, a boolean, `null`, `undefined` or
+    /// a string [`inert_key_name`] accepts. Read, it names nothing (as `xs[0]`); written on
+    /// anything but a fresh literal (RW1), it touches [`Builtin::ArrayProto`],
+    /// [`Builtin::ObjectProto`] and [`Builtin::Dom`] only (an array's hole, `({})[0]`, a DOM
+    /// collection's index) instead of every group; a fresh literal's patch through it names
+    /// nothing.
+    pub fn find_told<'a>(
+        program: &Program<'a>,
+        scoping: &Scoping,
+        told: &FxHashSet<Span>,
+    ) -> Intrinsics {
+        Self::scan(program, scoping, told, None)
+    }
+
+    fn scan<'a>(
+        program: &Program<'a>,
+        scoping: &Scoping,
+        told: &FxHashSet<Span>,
+        keys: Option<&mut Vec<TypedKey>>,
+    ) -> Intrinsics {
         let mut declarators = Declarators {
             scoping,
             found: FxHashMap::default(),
             plain: FxHashMap::default(),
             written: FxHashSet::default(),
+            key_bindings: FxHashSet::default(),
+            asserted: FxHashSet::default(),
         };
         declarators.visit_program(program);
         let mut scan = Scan {
+            told,
+            asking: keys.is_some(),
+            candidates: Vec::new(),
+            guarded: FxHashMap::default(),
+            told_receivers: Vec::new(),
             scoping,
             script: crate::script::is_script(program),
             found: Intrinsics::default(),
@@ -1002,6 +1144,14 @@ impl Intrinsics {
                 None => scan.all(),
             }
         }
+        // RW1: a binding written through a key the type layer tells.
+        for symbol in std::mem::take(&mut scan.told_receivers) {
+            match scan.fresh.get(&symbol) {
+                Some(true) => scan.touch(Builtin::ArrayProto),
+                Some(false) => {}
+                None => scan.told_write(),
+            }
+        }
         let clean = |symbol: &SymbolId| {
             scoping.symbol_redeclarations(*symbol).is_empty() && !scan.written.contains(symbol)
         };
@@ -1119,6 +1269,39 @@ impl Intrinsics {
             scan.opaque();
         }
         scan.found.stringifier = scan.stringifier_written || scan.json_written;
+        if let Some(keys) = keys {
+            let mut seen = FxHashSet::default();
+            for candidate in std::mem::take(&mut scan.candidates) {
+                solid_kernel::work::tick();
+                if seen.contains(&candidate.site) {
+                    continue;
+                }
+                let asked = match candidate.shape {
+                    // Asked at its declaration (the declared type, which no guard narrows):
+                    // a parameter with no default, or a `const` with no annotation whose
+                    // initializer holds no assertion (its inferred type is the initializer's).
+                    Shape::Binding(symbol) => {
+                        declarators.key_bindings.contains(&symbol)
+                            && !declarators.asserted.contains(&symbol)
+                            && !scan.written.contains(&symbol)
+                            && scoping.symbol_redeclarations(symbol).is_empty()
+                    }
+                    // A user type guard (`x is T`, `asserts x is T`, `this is T`) narrows what
+                    // a call takes or is called on: none may, but the key's own method.
+                    Shape::Member { root, ref method } => {
+                        root.is_some_and(|root| match scan.guarded.get(&root) {
+                            None => true,
+                            Some(Guarded::Method(called)) => method.as_ref() == Some(called),
+                            Some(Guarded::Other) => false,
+                        })
+                    }
+                };
+                if asked {
+                    seen.insert(candidate.site);
+                    keys.push(candidate.key);
+                }
+            }
+        }
         scan.found
     }
 
@@ -1175,6 +1358,13 @@ struct Declarators<'s, 'a> {
     /// target (any operator, logical ones too; in a pattern, a `for … in/of` head), an update's,
     /// a `delete`'s operand (through an optional chain): no global-object read (W1).
     written: FxHashSet<Span>,
+    /// R4b: the bindings whose declared type is the type of every value they hold: a
+    /// parameter with no default, a `const` with no annotation (its type is its
+    /// initializer's).
+    key_bindings: FxHashSet<SymbolId>,
+    /// R4b: the bindings a TypeScript assertion may produce: a `const`'s initializer holds
+    /// one ([`asserts`]). (A written binding is never asked.)
+    asserted: FxHashSet<SymbolId>,
 }
 
 impl<'a> Declarators<'_, 'a> {
@@ -1216,9 +1406,30 @@ impl<'a> Visit<'a> for Declarators<'_, 'a> {
     fn enter_node(&mut self, kind: oxc_ast::AstKind<'a>) {
         solid_kernel::work::tick();
         match kind {
+            oxc_ast::AstKind::FormalParameter(parameter) => {
+                if let BindingPattern::BindingIdentifier(binding) = &parameter.pattern
+                    && parameter.initializer.is_none()
+                    && let Some(symbol) = binding.symbol_id.get()
+                {
+                    self.key_bindings.insert(symbol);
+                }
+            }
             oxc_ast::AstKind::VariableDeclaration(declaration) => {
                 let kind = declaration.kind;
                 for declarator in &declaration.declarations {
+                    if let BindingPattern::BindingIdentifier(binding) = &declarator.id
+                        && let Some(symbol) = binding.symbol_id.get()
+                        && let Some(init) = &declarator.init
+                    {
+                        if kind == VariableDeclarationKind::Const
+                            && declarator.type_annotation.is_none()
+                        {
+                            self.key_bindings.insert(symbol);
+                        }
+                        if asserts(init) {
+                            self.asserted.insert(symbol);
+                        }
+                    }
                     if let BindingPattern::BindingIdentifier(binding) = &declarator.id
                         && let Some(symbol) = binding.symbol_id.get()
                         && let Some(init) = &declarator.init
@@ -1439,6 +1650,18 @@ impl Folded {
 const FOLD_BUDGET: u32 = 64;
 
 struct Scan<'s, 'a> {
+    /// R4b: the keys (by [`TypedKey::site`]) the type layer tells.
+    told: &'s FxHashSet<Span>,
+    /// R4b: the walk collects the keys it cannot tell ([`Intrinsics::find_keys`]).
+    asking: bool,
+    candidates: Vec<Candidate>,
+    /// R4b: each binding a call takes as an argument or calls a method on (directly or as a
+    /// static member chain's root), where a user type guard may narrow it: one method's name,
+    /// or anything else ([`Guarded`], constant size however many calls).
+    guarded: FxHashMap<SymbolId, Guarded>,
+    /// RW1: the bindings written through by a told key: each a fresh literal, else
+    /// [`Scan::told_write`].
+    told_receivers: Vec<SymbolId>,
     scoping: &'s Scoping,
     /// The file may be a classic script, whose `this` may be the global object.
     script: bool,
@@ -1931,6 +2154,10 @@ impl<'a> Scan<'_, 'a> {
             Some(Folded::Number(_) | Folded::Flag(_) | Folded::Nullish) => return Some(None),
             _ => {}
         }
+        // R4b: a key the type layer tells names nothing a route reads.
+        if self.typed(key) {
+            return Some(None);
+        }
         // A symbol names no string key: `Symbol.iterator` (the well-known ones are not
         // writable), `Symbol("x")`, `Symbol.for("x")`, where `Symbol` is the built-in.
         let symbol = match key.get_inner_expression() {
@@ -1961,9 +2188,14 @@ impl<'a> Scan<'_, 'a> {
         }
         let mut bindings = Vec::new();
         if harmless(key, self.scoping, &mut bindings, &mut self.key_uses) {
+            // A binding not proven harmless makes the module opaque once the walk is done.
+            if !bindings.is_empty() {
+                self.candidate(key);
+            }
             self.keyed.extend(bindings);
             return Some(None);
         }
+        self.candidate(key);
         None
     }
 
@@ -2177,6 +2409,83 @@ impl<'a> Scan<'_, 'a> {
 
     fn touch(&mut self, group: Builtin) {
         self.found.touched |= group.bit();
+    }
+
+    /// RW1: a member written through a key the type layer tells, on anything but a fresh
+    /// literal. A number, a boolean, `null` or `undefined` written as a key is seen only by
+    /// what reads that key: an array's hole (`Array.prototype[0]`), `({})[0]`
+    /// (`Object.prototype`), a DOM collection's index past its end; an inert name
+    /// ([`inert_key_name`]) touches nothing, as `o.name = v` does.
+    fn told_write(&mut self) {
+        self.touch(Builtin::ArrayProto);
+        self.touch(Builtin::ObjectProto);
+        self.touch(Builtin::Dom);
+    }
+
+    /// R4b: `key` is told by the type layer ([`Scan::told`]).
+    fn typed(&self, key: &Expression<'_>) -> bool {
+        !self.told.is_empty() && self.told.contains(&key.get_inner_expression().span())
+    }
+
+    /// R4b: records `key`, a key the walk cannot tell, where the type layer may tell it: an
+    /// identifier (asked at its binding's declaration), a static member (at its name), a call
+    /// of an identifier or a static member (at the callee's name, of what it returns).
+    fn candidate(&mut self, key: &Expression<'a>) {
+        if !self.asking {
+            return;
+        }
+        let inner = key.get_inner_expression();
+        let site = inner.span();
+        let member = |member: &StaticMemberExpression<'_>, scoping: &Scoping| {
+            (member.property.span, chain_root(&member.object, scoping))
+        };
+        let (token, called, shape) = match inner {
+            Expression::Identifier(identifier) => {
+                let Some(symbol) = self.symbol(identifier) else {
+                    return;
+                };
+                (
+                    self.scoping.symbol_span(symbol),
+                    false,
+                    Shape::Binding(symbol),
+                )
+            }
+            Expression::StaticMemberExpression(static_member) => {
+                let (token, root) = member(static_member, self.scoping);
+                (token, false, Shape::Member { root, method: None })
+            }
+            Expression::ChainExpression(chain) => match &chain.expression {
+                ChainElement::StaticMemberExpression(static_member) => {
+                    let (token, root) = member(static_member, self.scoping);
+                    (token, false, Shape::Member { root, method: None })
+                }
+                _ => return,
+            },
+            Expression::CallExpression(call) => match call.callee.get_inner_expression() {
+                Expression::Identifier(identifier) => {
+                    let root = self.symbol(identifier);
+                    (identifier.span, true, Shape::Member { root, method: None })
+                }
+                Expression::StaticMemberExpression(static_member) => {
+                    let (token, root) = member(static_member, self.scoping);
+                    let method = Some(static_member.property.name.to_string());
+                    (token, true, Shape::Member { root, method })
+                }
+                _ => return,
+            },
+            _ => return,
+        };
+        let declared = matches!(shape, Shape::Member { .. });
+        self.candidates.push(Candidate {
+            site,
+            key: TypedKey {
+                site,
+                token,
+                called,
+                declared,
+            },
+            shape,
+        });
     }
 
     fn all(&mut self) {
@@ -2571,7 +2880,22 @@ impl<'a> Scan<'_, 'a> {
                 // A key the module folds to is its name (`o["set" + "Timeout"] = f`).
                 if let Some(name) = self.told_key(&computed.expression) {
                     self.write_named(&name);
-                } else if !self.fresh(Some(member.object())) {
+                } else if self.typed(&computed.expression) {
+                    // RW1: a key the type layer tells. A fresh literal's patch through it names
+                    // nothing ([`Scan::patch_key`]).
+                    match member.object().get_inner_expression() {
+                        Expression::ObjectExpression(_) => {}
+                        Expression::ArrayExpression(_) => self.touch(Builtin::ArrayProto),
+                        Expression::Identifier(identifier) => match self.symbol(identifier) {
+                            Some(symbol) => self.told_receivers.push(symbol),
+                            None => self.told_write(),
+                        },
+                        _ => self.told_write(),
+                    }
+                } else if !{
+                    self.candidate(&computed.expression);
+                    self.fresh(Some(member.object()))
+                } {
                     self.all();
                 } else if !delete {
                     // A fresh literal written by a key the module cannot tell is a patch
@@ -2994,6 +3318,10 @@ impl<'a> Scan<'_, 'a> {
         if let Some(name) = self.told_key(key) {
             return Some(Some(name));
         }
+        // R4b: a key the type layer tells patches no route's name.
+        if self.typed(key) {
+            return Some(None);
+        }
         let mut budget = FOLD_BUDGET;
         if let Some(Folded::Number(_) | Folded::Flag(_) | Folded::Nullish) =
             self.fold(key.get_inner_expression(), &mut budget)
@@ -3017,9 +3345,13 @@ impl<'a> Scan<'_, 'a> {
         }
         let mut bindings = Vec::new();
         if harmless(key, self.scoping, &mut bindings, &mut self.patch_uses) {
+            if !bindings.is_empty() {
+                self.candidate(key);
+            }
             self.patch_keyed.extend(bindings);
             return Some(None);
         }
+        self.candidate(key);
         None
     }
 
@@ -3870,6 +4202,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 let mut uses = 0;
                 if names.is_empty()
                     && (self.plainly_told(&member.expression)
+                        || self.typed(&member.expression)
                         || harmless(&member.expression, self.scoping, &mut bindings, &mut uses)
                             && bindings.is_empty())
                 {
@@ -4056,6 +4389,36 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         let callee = call.callee.get_inner_expression();
         self.callees.insert(callee.span());
+        // R4b: what a user type guard may narrow (`isKey(k)`, `asserts x is T`, `o.is()`).
+        if self.asking {
+            for argument in &call.arguments {
+                let root = match argument {
+                    Argument::SpreadElement(spread) => chain_root(&spread.argument, self.scoping),
+                    argument => argument
+                        .as_expression()
+                        .and_then(|argument| chain_root(argument, self.scoping)),
+                };
+                if let Some(root) = root {
+                    self.guarded.insert(root, Guarded::Other);
+                }
+            }
+            if let Some(member) = callee.as_member_expression()
+                && let Some(root) = chain_root(member.object(), self.scoping)
+            {
+                let name = member
+                    .static_property_name()
+                    .and_then(|name| name.as_str().map(str::to_owned));
+                match (self.guarded.get(&root), name) {
+                    (None, Some(name)) => {
+                        self.guarded.insert(root, Guarded::Method(name));
+                    }
+                    (Some(Guarded::Method(other)), Some(name)) if *other == name => {}
+                    _ => {
+                        self.guarded.insert(root, Guarded::Other);
+                    }
+                }
+            }
+        }
         // `el.removeEventListener.bind(el, …)`, `.call(el, …)`: the method given its own
         // object as the receiver (#342).
         if let Some(member) = callee.as_member_expression()
@@ -4945,5 +5308,180 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             self.touch(Builtin::Dom);
         }
         walk::walk_jsx_attribute(self, attribute);
+    }
+}
+
+/// The module [`inert_key_name`] judges: `NAME` spelled in every position a told key's name
+/// may take (a member read, written, deleted, updated, called, held, passed, returned; on any
+/// receiver, on `Object`, `Reflect`, `document`, `location`, `Promise`, `Symbol`, `Math`, the
+/// global object read for one member; a destructuring key, an object's and a class's key, a
+/// subclass's method, a `const` key, a fresh literal's patch, a string), beside the uses
+/// whose answer rests on a flag a name may set once the walk is done (`Math`'s and `Number`'s
+/// keys, `Promise`'s resolvers, a function's string, an `&&` key, a literal's own `open`, a
+/// loop's strings, an `EventTarget` method's member).
+const INERT_TEMPLATE: &str = r#"export function f(o, v, g, el) {
+  o.NAME; o.NAME = v; o.NAME(); g(o.NAME); delete o.NAME; o.NAME ||= v; o.NAME++;
+  const { NAME: a } = o; ({ NAME: o.x } = v); g(a);
+  Object.NAME; g(Object.NAME); Reflect.NAME; g(Reflect.NAME);
+  document.NAME; document.NAME = v; g(document.NAME);
+  location.NAME; g(location.NAME);
+  g(window.NAME); window.NAME(v); g(globalThis.NAME);
+  Promise.NAME; g(Symbol.NAME); g(Math.NAME); g(Array.NAME);
+  o.x.NAME = v; g(o.x.NAME);
+  const p = { NAME: v }; const q = { NAME() {} }; g(p, q);
+  class C extends o { NAME() {} static NAME = 1; } g(C);
+  const k = "NAME"; o[k] = v; g(o[k]); const r = {}; r[k] = g; g(r);
+  g("NAME");
+  g(o[Math.floor(v)], o[Number(v)], o[v && 1]);
+  new Promise((resolve) => setTimeout(resolve, 1));
+  function h() {} g(<img onerror={h} />);
+  const W = { open() {} }; W.open(v);
+  for (const n of ["x"]) g(o[n]);
+  g(el.addEventListener.length);
+  return o.NAME;
+}
+"#;
+
+/// Whether a key named `name` names nothing any route reads (R4b, [`TypedKey`]): F4's verdict
+/// of [`INERT_TEMPLATE`] with `NAME` spelled `name` is its verdict with a name no table holds,
+/// which is every group intact. So each name a type tells is checked exactly as a spelled key
+/// is, on every receiver and in every position. A name that is not an ASCII identifier
+/// (`"aria-label"`, `""`, `"0"`) is not inert. Each name's verdict is computed once per
+/// process.
+pub fn inert_key_name(name: &str) -> bool {
+    use std::sync::{Mutex, OnceLock};
+    static SEEN: OnceLock<Mutex<FxHashMap<String, bool>>> = OnceLock::new();
+    let identifier = name
+        .bytes()
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == b'_' || first == b'$')
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$')
+        && name.len() <= 64;
+    // An `on…` name in any case: a handler's, an attribute's or a spread prop's (`{ onClick }`
+    // given to an element), taken for one whatever the receiver.
+    let handler_like = name.len() >= 2 && name[..2].eq_ignore_ascii_case("on");
+    if !identifier || handler_like {
+        return false;
+    }
+    let seen = SEEN.get_or_init(Mutex::default);
+    if let Some(&inert) = seen.lock().ok().as_ref().and_then(|seen| seen.get(name)) {
+        return inert;
+    }
+    let inert = template_verdict(name).is_some_and(|found| found == Intrinsics::default());
+    if let Ok(mut seen) = seen.lock() {
+        if seen.len() > 4096 {
+            seen.clear();
+        }
+        seen.insert(name.to_owned(), inert);
+    }
+    inert
+}
+
+/// F4's verdict of [`INERT_TEMPLATE`] with `NAME` spelled `name` (`None`: it does not parse).
+fn template_verdict(name: &str) -> Option<Intrinsics> {
+    let source = INERT_TEMPLATE.replace("NAME", name);
+    let allocator = oxc_allocator::Allocator::default();
+    let document = solid_kernel::Document::new(&source, "inert.tsx");
+    let module = solid_syntax::parse(&allocator, &document).ok()?;
+    let scoping = crate::build_scoping(&module);
+    Some(Intrinsics::find(&module.program, &scoping))
+}
+
+#[cfg(test)]
+mod inert_names {
+    use super::*;
+
+    /// The template's verdict for a name no table holds is every group intact: else a name
+    /// touching only what the template already touches would pass.
+    #[test]
+    fn the_template_alone_touches_nothing() {
+        for name in [
+            "zzq",
+            "day",
+            "hour",
+            "literal",
+            "saturation",
+            "x1",
+            "$a",
+            "_b",
+        ] {
+            assert_eq!(
+                template_verdict(name),
+                Some(Intrinsics::default()),
+                "{name}"
+            );
+            assert!(inert_key_name(name), "{name}");
+        }
+    }
+
+    /// Every name a table of this module holds, and the names a route reads by its spelling,
+    /// is not inert.
+    #[test]
+    fn every_listed_name_is_not_inert() {
+        let tables = [
+            CONVERSIONS,
+            ERRORS,
+            OBJECT_PROTO_MEMBERS,
+            CANCELLERS,
+            TIMERS,
+            LISTENERS,
+            ARRAY_MEMBERS,
+            OBJECT_MEMBERS,
+            DOM_GLOBALS,
+            DOM_MEMBERS,
+            GLOBAL_ROUTES,
+            MEMBER_ROUTES,
+            GLOBAL_OBJECTS,
+            WINDOW_HANDLERS,
+            TARGET_METHODS,
+            CODE_ROUTES,
+            CODE_MEMBERS,
+            CODE_WRITES,
+            NAVIGATES,
+            KEY_WRITERS,
+            DEFINERS,
+            PROTO_READERS,
+            REFLECTED,
+            EVALUATORS,
+            SPELLED_CALLS,
+            "Promise Symbol Math Object Reflect Proxy Number String Array Function then catch \
+             finally toString valueOf toJSON open assign replace location importScripts \
+             __proto__ prototype constructor call apply bind onclick onClick ONLOAD onfoo \
+             MutationObserver ResizeObserver customElements stringify captureStackTrace \
+             stackTraceLimit handleEvent postTask document window self top parent frames",
+        ];
+        let mut missed = Vec::new();
+        for table in tables {
+            for name in table.split_whitespace() {
+                if inert_key_name(name) {
+                    missed.push(name);
+                }
+            }
+        }
+        for name in INSTALLABLE {
+            if inert_key_name(name) {
+                missed.push(name);
+            }
+        }
+        assert!(missed.is_empty(), "taken for inert: {missed:?}");
+    }
+
+    #[test]
+    fn a_name_no_identifier_spells_is_not_inert() {
+        for name in [
+            "",
+            "0",
+            "1e3",
+            "aria-label",
+            "a b",
+            "a\"b",
+            "é",
+            "a.b",
+            &"x".repeat(65),
+        ] {
+            assert!(!inert_key_name(name), "{name:?}");
+        }
     }
 }

@@ -78,6 +78,11 @@ impl Cells {
             by_mode: Default::default(),
         }
     }
+
+    /// The host's layout, for another set of slots of the same module.
+    pub(crate) fn layout(&self) -> Option<Layout> {
+        self.layout
+    }
 }
 
 impl<'c> CheckCx<'c, '_> {

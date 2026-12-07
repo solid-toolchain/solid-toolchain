@@ -240,9 +240,11 @@ pub fn configure(roots: &[String], settings: &Settings) -> (Checks, ResolveOptio
         lazy: true,
         ..ResolveOptions::from_config(&resolve)
     };
-    let checks = config
+    let mut checks = config
         .checks()
         .resolved_with(resolve.platform, resolve.conditions.as_deref());
+    // The type layer answers the type questions: the grants only it can make are asked.
+    checks.answers_types = settings.types && solid_types::linked().is_some();
     (checks, resolve, problems)
 }
 
