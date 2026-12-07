@@ -78,6 +78,20 @@ do not.
   ending the span (none: no). Read in the file's default project only (another program that
   resolves the type differently is not consulted: a follow-up). `Ask::Unreported`: `Ask::Reported`
   negated, from the same diagnostics. Read only as fix gates.
+- `Ask::KeyNames` (R4b, F4's computed keys): yes when every member of the type at the token
+  (a union's, `getTypesOfType`) is `undefined`, `null`, `number`, `bigint`, `boolean`, a
+  number, bigint or boolean literal, an enum's number or string literal, or a string literal
+  whose value `inert_key_name` accepts (F4 run on a template with the name reads it as
+  nothing); no otherwise (`any`, `unknown`, `string`, a template literal, `symbol`, an
+  intersection, a type parameter, `"constructor"`, `"__proto__"`, an `on…` name).
+  `Ask::KeyNamesCalled`: each call signature's return type (none: no). `Ask::KeyNamesMember`:
+  the member's declared type (its symbol's, `getTypeOfSymbol`: never the type an `===` narrows
+  it to at the read; a callee's too). Gates; each folds in `Ask::Checked`, `Ask::Unreported` over
+  the whole file and, for a member or call, `Ask::Declared` at the token (yes only where all
+  are). The residual: a JavaScript or `as any` caller, a lying declaration file, a property
+  written through a cast or a wider alias of its object (property covariance), a method's
+  parameter narrower than the method type it implements (method bivariance), a cast in another
+  function, a discriminant narrowed before a callback changes it.
 - A file no program can type answers unknown throughout; one no project holds at all (a
   `.tsrx` file no `tsconfig` maps: tsrs refuses the whole snapshot for it) is left out of the
   snapshot, and the rest is opened. An error (a failed request, a session that cannot be

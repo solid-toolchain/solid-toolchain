@@ -82,6 +82,9 @@ pub struct Checks {
     pub rules: Vec<RuleSetting>,
     /// The cross-module rules: rerun (without a parse) when a dependency's summary changes.
     pub project_rules: Vec<ProjectRuleSetting>,
+    /// The host answers the type questions (a type layer is linked and on):
+    /// `solid_semantic::host::Host::answers_types`. `false` by default.
+    pub answers_types: bool,
 }
 
 /// The apps of a workspace whose own Vite config proved Solid's compiles
@@ -126,6 +129,7 @@ impl Default for Checks {
                     severity: solid_kernel::Severity::Warning,
                 })
                 .collect(),
+            answers_types: false,
         }
     }
 }
@@ -266,6 +270,7 @@ impl Checks {
                 render: self.render_of(path),
                 // A test runner's module: its build is the runner's, not the project's.
                 test_module: solid_semantic::host::test_module(path),
+                answers_types: self.answers_types,
                 ..Host::default()
             },
             ..analysis_options(path, &self.built_ins)

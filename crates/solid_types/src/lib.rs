@@ -117,6 +117,18 @@
 //!   (none: no), as [`Ask::NeverBlank`]. The intrinsic types are asked once per snapshot and
 //!   project.
 //!
+//! - [`Ask::KeyNames`] (R4b): the type at the token admits only keys that name nothing F4
+//!   reads: each member (itself, a union's, `getTypesOfType`) is `undefined`, `null`, `number`,
+//!   `bigint`, `boolean`, a number, bigint or boolean literal, an enum's number or string
+//!   literal, or a string literal whose `value` `solid_check::types::inert_key_name` accepts:
+//!   yes; anything else (`any`, `unknown`, `string`, a template literal, `symbol`, an
+//!   intersection, an enum no union of literals, a type parameter or other instantiable type,
+//!   an object) no. [`Ask::KeyNamesCalled`]: the same of each call signature's return type
+//!   (none: no). [`Ask::KeyNamesMember`]: the member's declared type (its symbol's, not narrowed at the read; the callee's too). Each is a gate whose
+//!   answer folds in the file's own: the batch asks [`Ask::Checked`], [`Ask::Unreported`] over
+//!   the whole text and, for a member or a call, [`Ask::Declared`] at the token, and the key's
+//!   answer is yes only where all are yes, no where one is no (`fold_key_names`).
+//!
 //! - [`Ask::Unreported`]: [`Ask::Reported`] negated (unknown stays unknown).
 //!
 //! - [`Ask::Any`]: the type at the token (a spread's identifier, or a member's name) has the
@@ -865,6 +877,9 @@ impl TsrsOracle {
             Ask::NeverBlank,
             Ask::NeverBlankCalled,
             Ask::NeverBlankMember,
+            Ask::KeyNames,
+            Ask::KeyNamesMember,
+            Ask::KeyNamesCalled,
         ] {
             solid_kernel::work::tick();
             let indices: Vec<usize> = (0..questions.len())
@@ -878,7 +893,11 @@ impl TsrsOracle {
                 .filter_map(|&index| positions[index])
                 .collect();
             let method = match ask {
-                Ask::ArrayMap | Ask::AcceptsFunction | Ask::Declared => "getSymbolsAtPositions",
+                Ask::ArrayMap
+                | Ask::AcceptsFunction
+                | Ask::Declared
+                | Ask::KeyNamesMember
+                | Ask::KeyNamesCalled => "getSymbolsAtPositions",
                 _ => "getTypesAtPositions",
             };
             let Ok(Value::Array(found)) = self.call(
@@ -903,6 +922,21 @@ impl TsrsOracle {
                     },
                     Ask::NeverBlank => self.never_blank(snapshot, &project, found, false),
                     Ask::NeverBlankCalled => self.never_blank(snapshot, &project, found, true),
+                    Ask::KeyNames => self.key_names(snapshot, &project, found, false),
+                    // The member's or callee's declared type (its symbol's), not the type at
+                    // the read, which an `===` or a discriminant narrows (and a callback or a
+                    // getter may change between the test and the read).
+                    Ask::KeyNamesMember | Ask::KeyNamesCalled => {
+                        match self.declared_type(snapshot, &project, found) {
+                            Some(declared) => self.key_names(
+                                snapshot,
+                                &project,
+                                &declared,
+                                ask == Ask::KeyNamesCalled,
+                            ),
+                            None => Answer::Unknown,
+                        }
+                    }
                     Ask::NeverBlankMember => {
                         let span = questions[index].span;
                         match member_name(text, span.end as usize) {
@@ -1630,6 +1664,128 @@ impl TsrsOracle {
         Some(found)
     }
 
+    /// The type of the symbol response `symbol` as declared (`getTypeOfSymbol`: a property's
+    /// declared type, never the type a read of it is narrowed to). `None`: no symbol there
+    /// (a member an index signature gives) or a request failed.
+    fn declared_type(&mut self, snapshot: u64, project: &Value, symbol: &Value) -> Option<Value> {
+        let reference = symbol.get("reference")?;
+        self.call(
+            "getTypeOfSymbol",
+            json!({ "snapshot": snapshot, "project": project, "symbol": reference }),
+        )
+        .ok()
+        .filter(|ty| ty.get("id").is_some())
+    }
+
+    /// [`Ask::KeyNames`] of a type response (`called`: [`Ask::KeyNamesCalled`], the return type
+    /// of each of its call signatures).
+    fn key_names(&mut self, snapshot: u64, project: &Value, ty: &Value, called: bool) -> Answer {
+        let Some(id) = ty.get("id").and_then(Value::as_u64) else {
+            return Answer::Unknown;
+        };
+        if !called {
+            return self.key_names_type(snapshot, project, ty);
+        }
+        let Ok(Value::Array(signatures)) = self.call(
+            "getSignaturesOfType",
+            json!({ "snapshot": snapshot, "project": project, "type": id, "kind": 0 }),
+        ) else {
+            return Answer::Unknown;
+        };
+        if signatures.is_empty() {
+            return Answer::No;
+        }
+        let mut answer = Answer::Yes;
+        for signature in &signatures {
+            solid_kernel::work::tick();
+            let Some(signature) = signature.get("id").and_then(Value::as_u64) else {
+                return Answer::Unknown;
+            };
+            let Ok(returned) = self.call(
+                "getReturnTypeOfSignature",
+                json!({ "snapshot": snapshot, "project": project, "objectId": signature }),
+            ) else {
+                return Answer::Unknown;
+            };
+            match self.key_names_type(snapshot, project, &returned) {
+                Answer::No => return Answer::No,
+                Answer::Unknown => answer = Answer::Unknown,
+                Answer::Yes => {}
+            }
+        }
+        answer
+    }
+
+    /// Whether the type response `ty` admits only keys that name no route F4 reads
+    /// ([`Ask::KeyNames`]): not `any` or `unknown`, and each member of it (itself, or a
+    /// union's) is `undefined`, `null`, `number`, `bigint`, `boolean`, a number, bigint or
+    /// boolean literal (an enum's too), or a string literal (an enum's too) whose value
+    /// `inert_key_name` accepts. Anything else is no: `string`, a template literal, a string
+    /// mapping, `symbol`, `void`, `never`, an object, an intersection (a branded number), an
+    /// enum type that is no union of literals, and an instantiable type whatever its constraint
+    /// (a type parameter, `keyof T`, an indexed access, a conditional).
+    fn key_names_type(&mut self, snapshot: u64, project: &Value, ty: &Value) -> Answer {
+        // Undefined, Null, Number, BigInt, Boolean, NumberLiteral, BigIntLiteral,
+        // BooleanLiteral.
+        const NAMES_NOTHING: u64 = (1 << 2)
+            | (1 << 3)
+            | (1 << 6)
+            | (1 << 7)
+            | (1 << 8)
+            | (1 << 11)
+            | (1 << 12)
+            | (1 << 13);
+        const STRING_LITERAL: u64 = 1 << 10;
+        const LITERALS: u64 = (1 << 10) | (1 << 11);
+        const ENUM_LITERAL: u64 = 1 << 15;
+        const UNION: u64 = 1 << 27;
+        let Some(id) = ty.get("id").and_then(Value::as_u64) else {
+            return Answer::Unknown;
+        };
+        let flags = ty.get("flags").and_then(Value::as_u64).unwrap_or(0);
+        let members = if flags & UNION != 0 {
+            let Ok(Value::Array(members)) = self.call(
+                "getTypesOfType",
+                json!({ "snapshot": snapshot, "project": project, "objectId": id }),
+            ) else {
+                return Answer::Unknown;
+            };
+            members
+        } else {
+            vec![ty.clone()]
+        };
+        if members.is_empty() {
+            return Answer::No;
+        }
+        for member in &members {
+            solid_kernel::work::tick();
+            // Every type has a kind flag: a response without one is no answer.
+            let Some(flags) = member
+                .get("flags")
+                .and_then(Value::as_u64)
+                .filter(|&flags| flags != 0)
+            else {
+                return Answer::Unknown;
+            };
+            // An enum's member is a literal, a number's or a string's: read as that literal.
+            let flags = if flags & LITERALS != 0 {
+                flags & !ENUM_LITERAL
+            } else {
+                flags
+            };
+            if flags == STRING_LITERAL {
+                match member.get("value").and_then(Value::as_str) {
+                    Some(name) if solid_check::types::inert_key_name(name) => {}
+                    Some(_) => return Answer::No,
+                    None => return Answer::Unknown,
+                }
+            } else if flags & !NAMES_NOTHING != 0 {
+                return Answer::No;
+            }
+        }
+        Answer::Yes
+    }
+
     /// [`Ask::NeverBlank`] of a type response (`called`: [`Ask::NeverBlankCalled`], the return
     /// type of each of its call signatures).
     fn never_blank(&mut self, snapshot: u64, project: &Value, ty: &Value, called: bool) -> Answer {
@@ -2263,7 +2419,17 @@ impl TypeOracle for TsrsOracle {
         }
         let started = Instant::now();
         self.stats.batches += 1;
-        let result = self.run(batch);
+        // F4's told keys (`Ask::KeyNames` and its forms) also ask the file's coverage and
+        // diagnostics and the declaration's: each request asks those too, and the key's answer
+        // is the conjunction.
+        let expanded = expand_key_names(batch);
+        let result = match &expanded {
+            Some((expanded, plans)) => self.run(expanded).map(|mut reply| {
+                fold_key_names(&mut reply, plans);
+                reply
+            }),
+            None => self.run(batch),
+        };
         self.stats.busy += started.elapsed();
         if let Err(error) = &result {
             // Give up for the process: the next batches answer unknown at once.
@@ -2271,6 +2437,91 @@ impl TypeOracle for TsrsOracle {
             self.client = None;
         }
         result
+    }
+}
+
+/// For one request of a batch [`expand_key_names`] grew: how many questions it had, and for
+/// each told key's question (by index) the indices of the questions its answer also needs.
+struct KeyPlan {
+    asked: usize,
+    keys: Vec<(usize, Vec<usize>)>,
+}
+
+/// `batch` with each request asking a told key ([`Ask::is_key_names`]) also asking
+/// [`Ask::Checked`], [`Ask::Unreported`] over the whole file and, for a member's or a
+/// callee's, [`Ask::Declared`] at its token (each once, the request's own when it asks it
+/// already); `None` when no request asks one.
+fn expand_key_names(batch: &TypeBatch) -> Option<(TypeBatch, Vec<KeyPlan>)> {
+    if !batch.requests.iter().any(|request| {
+        request
+            .questions
+            .iter()
+            .any(|question| question.ask.is_key_names())
+    }) {
+        return None;
+    }
+    let mut expanded = batch.clone();
+    let mut plans = Vec::with_capacity(expanded.requests.len());
+    for request in &mut expanded.requests {
+        let asked = request.questions.len();
+        let mut keys = Vec::new();
+        let index_of = |questions: &mut Vec<Question>, question: Question| match questions
+            .iter()
+            .position(|asked| *asked == question)
+        {
+            Some(index) => index,
+            None => {
+                questions.push(question);
+                questions.len() - 1
+            }
+        };
+        for index in 0..asked {
+            solid_kernel::work::tick();
+            let question = request.questions[index];
+            if !question.ask.is_key_names() {
+                continue;
+            }
+            let whole = solid_kernel::Span::new(0, request.text.len() as u32);
+            let mut needs = vec![
+                index_of(&mut request.questions, Question::checked()),
+                index_of(
+                    &mut request.questions,
+                    Question::new(Ask::Unreported, whole),
+                ),
+            ];
+            if question.ask != Ask::KeyNames {
+                needs.push(index_of(
+                    &mut request.questions,
+                    Question::new(Ask::Declared, question.span),
+                ));
+            }
+            keys.push((index, needs));
+        }
+        plans.push(KeyPlan { asked, keys });
+    }
+    Some((expanded, plans))
+}
+
+/// The answers of a batch [`expand_key_names`] grew, back to its own questions: each told
+/// key's answer is yes only where it and each question it needs answer yes, no where one
+/// answers no, unknown otherwise.
+fn fold_key_names(reply: &mut TypeReply, plans: &[KeyPlan]) {
+    for (answers, plan) in reply.answers.iter_mut().zip(plans) {
+        let Some(answers) = answers else {
+            continue;
+        };
+        for (index, needs) in &plan.keys {
+            let mut folded = answers[*index];
+            for &need in needs {
+                folded = match (folded, answers[need]) {
+                    (Answer::No, _) | (_, Answer::No) => Answer::No,
+                    (Answer::Yes, Answer::Yes) => Answer::Yes,
+                    _ => Answer::Unknown,
+                };
+            }
+            answers[*index] = folded;
+        }
+        answers.truncate(plan.asked);
     }
 }
 
