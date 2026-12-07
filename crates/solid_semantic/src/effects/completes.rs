@@ -195,7 +195,8 @@
 //! **Templates** (fact M6, piece P1: `Oracle::template`, in `template.rs`): the walk also
 //! records each native template of the client build, its parts and what their values may be;
 //! a question about one judges its parts' own steps by this list, vouching besides for a plain
-//! signal's read and a conversion of primitives. No other question reads them. Piece P2
+//! signal's read and a conversion of primitives. Piece P4 (`Oracle::insert_limit`) asks
+//! which of a template's insert containers run once its code reaches them. Piece P2
 //! (`Oracle::after`, in `survival.rs`) asks what a function's steps after a point do, a
 //! `return` being how it completes, and what its `return`s hand the caller.
 //!
@@ -505,8 +506,12 @@ pub struct Attests {
     pub components: bool,
     /// The DOM's output (`generate` `dom` or the web's: not the server's, a universal or a
     /// dynamic renderer's), where the client build's templates are the ones fact M6 records
-    /// ([`Completion::dom`]: M14 W-b).
+    /// ([`Completion::dom`]: M14 W-b), and where an insert container runs at its place in
+    /// its template's code (fact M6's piece P4, [`Completion::insert`]).
     pub dom: bool,
+    /// The compiler binds dynamic attributes in an effect (`effectWrapper` attested on): they
+    /// are computed after every insert of their template (fact M6's piece P4).
+    pub effect_wrapper: bool,
 }
 
 /// What `createComponent` relies on to call a component at once ([`Completion::renders`]) (Solid 2.0.4's client build:
@@ -815,6 +820,20 @@ pub struct AbruptSteps {
 }
 
 impl AbruptSteps {
+    /// Fact M6, piece P4: whether a step inside `region` (an insert container), before the node
+    /// at `node` inside it, may complete abruptly: the first step ending inside the region, in
+    /// the order steps end (a step ending there starts there, or holds it whole and ends after
+    /// `node`). One binary search per list.
+    pub fn inside(&self, region: Span, node: Span) -> bool {
+        if self.unlisted {
+            return true;
+        }
+        [&self.hoisted, &self.plain].into_iter().any(|steps| {
+            let at = steps.partition_point(|step| step.end <= region.start);
+            steps.get(at).is_some_and(|&step| before(step, node))
+        })
+    }
+
     /// Whether a step before the node at `point` (a tag's evaluation, inside a getter it runs
     /// in) may complete abruptly, leaving out the steps inside `skip` (that tag's own getters,
     /// disjoint, in source order: they run when its component reads them,
@@ -959,6 +978,7 @@ impl Completion {
             meta_env,
             components,
             dom,
+            effect_wrapper,
         } = attests;
         let count = calls.functions().len();
         let mut items = Items {
@@ -1092,6 +1112,8 @@ impl Completion {
             items.record.object_proto = items.intact(&[Builtin::ObjectProto]);
         }
         let mut record = items.record;
+        record.templates.dom = dom;
+        record.templates.effect_wrapper = effect_wrapper;
         record.templates.hook(program, scoping, dynamic);
         record.deferred = outermost(std::mem::take(&mut record.deferred));
         record.reordered = outermost(std::mem::take(&mut record.reordered));

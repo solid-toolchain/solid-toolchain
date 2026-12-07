@@ -1723,3 +1723,36 @@ fn each_registration_on_its_own_window_f1q_329() {
         ),
     ]);
 }
+
+/// Fact M6, piece P4: a component an insert container of the client build's template renders
+/// runs there (the client half of `!isServer ? <C /> : null`), once what the template runs
+/// before the insert completes, so a timer it registers runs its callback. Runtime twins:
+/// `solid_equiv`'s `inserts`.
+#[test]
+fn timers_registered_in_an_insert_container() {
+    let run = Run {
+        dialect: SourceType::tsx(),
+        render: RenderConfig {
+            build: Ok(Build::Client),
+            ..support::dom_render()
+        },
+        ..Run::default()
+    };
+    let module = |jsx: &str| {
+        format!(
+            "// @ts-nocheck\nimport {{ createStore }} from \"solid-js\";\nimport {{ isServer }} from \"@solidjs/web\";\nconst [state] = createStore({{ count: 0 }});\nfunction C() {{ setTimeout(() => {{ state.count = 2; }}); return null; }}\nexport function App() {{ return {jsx}; }}\n"
+        )
+    };
+    assert_eq!(
+        run.go(&module(
+            "<div title={null.x}>{!isServer ? <C /> : null}</div>"
+        )),
+        ["state.count"]
+    );
+    for jsx in [
+        "<div>{null.x}{!isServer ? <C /> : null}</div>",
+        "<div>{isServer ? <C /> : null}</div>",
+    ] {
+        assert_eq!(run.go(&module(jsx)), Vec::<String>::new(), "{jsx}");
+    }
+}

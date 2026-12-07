@@ -436,9 +436,10 @@ fn scopes_created_on_one_side() {
             "import { isServer } from \"@solidjs/web\";\nconst [d, setD] = createSignal(0);\nfunction ServerRow() { setD(1); return <i />; }\nfunction ClientRow() { setD(2); return <b />; }\nfunction serverMemo() { return createMemo(() => { setD(3); return 1; }); }\nfunction clientMemo() { return createMemo(() => { setD(4); return 1; }); }\nfunction DataRow() { setD(5); return <i />; }\nfunction EnvRow() { setD(6); return <i />; }\nif (isServer) serverMemo(); else clientMemo();\nconst root = <div>{isServer ? <ServerRow /> : <ClientRow />}{d() ? <DataRow /> : null}{import.meta.env.SSR ? null : <EnvRow />}</div>;"
         ),
         // `clientMemo()` is a direct call the client build runs (F1-D): its memo computes at
-        // creation. Silent: `<ClientRow />` is a render site in a native element's expression
-        // container, which `executes` defers (a recall loss of fact F1).
-        ["setD(4)"]
+        // creation. `<ClientRow />` is a render site in the first insert container of the
+        // client build's template, which runs it (fact M6, P4). `<DataRow />` and `<EnvRow />`
+        // are in dynamic containers (a call, a member read): not proven.
+        ["setD(2)", "setD(4)"]
     );
     // A helper a server-only helper calls, through a chain.
     none(
@@ -1223,4 +1224,25 @@ fn a_scope_in_a_timer_callback_stays_silent_f1q() {
     none(
         "const [n, setN] = createSignal(0);\nconst Bye = () => { setN(1); return null; };\nconst App = () => <div><Bye /></div>;\nsetTimeout(() => { const v = <App />; });",
     );
+}
+
+/// Fact M6, piece P4: a component an insert container of the client build's template renders
+/// is set up there (the client half of `!isServer ? <C /> : null`), once what the template
+/// runs before the insert completes. Runtime twins: `solid_equiv`'s `inserts`. (The module
+/// renders it: an exported component is silent, `component_setup`.)
+#[test]
+fn set_up_in_an_insert_container() {
+    let c = "import { isServer } from '@solidjs/web';\nfunction C() { const [n, setN] = createSignal(0); setN(1); return null; }\n";
+    assert_eq!(
+        found(&format!(
+            "{c}const root = <div title={{null.x}}>{{!isServer ? <C /> : null}}</div>;"
+        )),
+        ["setN(1)"]
+    );
+    none(&format!(
+        "{c}const root = <div>{{null.x}}{{!isServer ? <C /> : null}}</div>;"
+    ));
+    none(&format!(
+        "{c}const root = <div>{{isServer ? <C /> : null}}</div>;"
+    ));
 }

@@ -1,4 +1,4 @@
 # The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
 # workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
 # Written by `solid-scaling work --record`; review its diff.
-siblings/prop-reads-grid@module	-5655 3162404 -22 4974	-5639 3492343 -22 7043	-5655 3259568 -22 4979	-5647 3002241 -21 3395	-5653 3065167 -22 4438	-5650 2969760 -18 3393	-2296 3705179 -61 2738
+siblings/prop-reads-grid@module	-5655 3162404 -22 4974	-5639 3492343 -22 7043	-5655 3259568 -22 4979	-5647 3002241 -21 3395	-5653 3065167 -22 4438	-5650 2969760 -18 3393	-1907 3879528 -61 2738
