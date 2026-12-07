@@ -1672,6 +1672,36 @@ fn code_that_never_runs_is_not_reported() {
         // one's alike.
         ("export const App = () => { let v = \"none\"; [].forEach(() => { v = SINK; }); return <main>{v}</main>; };".into(), false),
         ("export const App = () => { let v = \"none\"; [1].forEach(() => { v = SINK; }); return <main>{v}</main>; };".into(), false),
+        // #261 S9: an own `forEach` replacing the built-in (and the built-in's twin above).
+        ("export const App = () => { let v = \"none\"; const xs = [0]; xs.forEach = () => {}; xs.forEach(() => { v = SINK; }); return <main>{v}</main>; };".into(), false),
+        // An insert of the same template that certainly throws (`CheckCx::unmounted`): the
+        // template is in no output, before or after the insert, at any depth of it; a
+        // component child whose function never returns too.
+        ("const boom = () => { throw 0; };\nexport const App = () => <main>SINK{boom()}</main>;".into(), false),
+        ("const boom = () => { throw 0; };\nexport const App = () => <main>{boom()}SINK</main>;".into(), false),
+        ("function boom(n) { throw n; }\nexport const App = () => <main><p>{(boom(1))}</p><section>SINK</section></main>;".into(), false),
+        ("export const App = () => <main>SINK{(() => { throw 0; })()}</main>;".into(), false),
+        ("export const App = () => <main>SINK{null.x}</main>;".into(), false),
+        ("export const App = () => { const B = () => { throw 0; }; return <main>SINK<B /></main>; };".into(), false),
+        // Twins: an insert that may return, not called, optional, a component's children, an
+        // insert of another template, a top-level component solid-refresh may wrap.
+        ("const fine = () => 0;\nexport const App = () => <main>SINK{fine()}</main>;".into(), true),
+        ("const boom = () => { throw 0; };\nexport const App = () => <main>SINK{boom}</main>;".into(), true),
+        ("const boom = () => { throw 0; };\nexport const App = () => <main>SINK{boom?.()}</main>;".into(), true),
+        ("const boom = () => { throw 0; };\nexport const App = () => <main>SINK<Show when={false}>{boom()}</Show></main>;".into(), true),
+        ("const boom = () => { throw 0; };\nexport const App = () => <main>SINK{<p>{boom()}</p>}</main>;".into(), true),
+        ("const B = () => { throw 0; };\nexport const App = () => <main>SINK<B /></main>;".into(), true),
+        ("let boom = () => { throw 0; };\nexport const reset = () => { boom = () => 0; };\nexport const App = () => <main>SINK{boom()}</main>;".into(), true),
+        // An element that may hand the template's nodes to code, or run code while it is
+        // detached: reported.
+        ("const boom = () => { throw 0; };\nlet keep;\nexport const App = () => <main><p ref={(el) => (keep = el)} />SINK{boom()}</main>;".into(), true),
+        ("const boom = () => { throw 0; };\nexport const App = (p) => <main><p {...p} />SINK{boom()}</main>;".into(), true),
+        ("const boom = () => { throw 0; };\nexport const App = (p) => <main><img src=\"x\" onError={p.h} />SINK{boom()}</main>;".into(), true),
+        ("const boom = () => { throw 0; };\nexport const App = (p) => <main><img src=\"x\" on:error={p.h} />SINK{boom()}</main>;".into(), true),
+        ("const boom = () => { throw 0; };\nexport const App = () => <main><my-el />SINK{boom()}</main>;".into(), true),
+        ("const boom = () => { throw 0; };\nexport const App = () => <main><p is=\"my-p\" />SINK{boom()}</main>;".into(), true),
+        ("const boom = () => { throw 0; };\nexport const App = (p) => <main><p innerHTML={p.h} />SINK{boom()}</main>;".into(), true),
+        ("const boom = () => { throw 0; };\nexport const App = (p) => <main><p use:x={p.h} />SINK{boom()}</main>;".into(), true),
     ];
     let mut failures = Vec::new();
     for (shape, live) in &shapes {
@@ -1719,13 +1749,24 @@ fn code_that_never_runs_is_not_reported() {
         server_render: Known::Known(false),
         ..dom_render()
     };
-    for (test, reported, without_server) in [
-        ("if (!isServer) null.x;", 1, 0),
-        ("if (isServer) null.x;", 1, 1),
+    for (shape, reported, without_server) in [
+        (tries("if (!isServer) null.x;"), 1, 0),
+        (tries("if (isServer) null.x;"), 1, 1),
+        // An insert that throws in one build: the other's output holds the template.
+        (
+            "const boom = () => { if (!isServer) throw 0; };\nexport const App = () => <main>SINK{boom()}</main>;".into(),
+            1,
+            0,
+        ),
+        (
+            "const boom = () => { if (isServer) throw 0; };\nexport const App = () => <main>SINK{boom()}</main>;".into(),
+            1,
+            1,
+        ),
     ] {
         let source = format!(
             "import {{ isServer }} from \"@solidjs/web\";\n{}\n",
-            tries(test).replace("SINK", SINK)
+            shape.replace("SINK", SINK)
         );
         let found = (
             run(&JSX, &source).len(),
@@ -1870,4 +1911,17 @@ fn a_void_elements_children_build_nothing() {
             assert_reports(setup, source, &[]);
         }
     }
+}
+
+/// #254: a guard over a constant string the element never renders under. The guard is a
+/// condition `lands` leaves undecided (#230): silent in every setup, with a type layer too; the
+/// element outside any guard is reported. `solid_equiv/tests/jsx_no_script_url.rs` runs both.
+#[test]
+fn a_constant_guard_is_not_reported() {
+    const GUARDED: &str = "const U = \"javascript:x\";\nexport const v = () => U.startsWith(\"javascript:\") ? null : <a href={U}>x</a>;\n";
+    const PLAIN: &str = "const U = \"javascript:x\";\nexport const v = () => <a href={U}>x</a>;\n";
+    for setup in [&JSX, &TSX, &TYPED] {
+        assert_reports(setup, GUARDED, &[]);
+    }
+    assert_reports(&JSX, PLAIN, &["href={U}"]);
 }

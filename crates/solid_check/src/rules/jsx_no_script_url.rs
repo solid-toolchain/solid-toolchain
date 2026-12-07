@@ -79,7 +79,11 @@
 //! that throws at load where nothing can read its exports. Since #230 also wherever it is not
 //! proven to land ([`CheckCx::lands`], above): an array's callback, a guard over a constant
 //! string (`U.startsWith("javascript:") ? null : <a href={U} />`, #254), a component's
-//! children, an imported one that ignores them among them. Not "proven to run" in F1's sense
+//! children, an imported one that ignores them among them. Nor in a template one of whose
+//! inserts certainly throws ([`CheckCx::unmounted`]: `<main><a href="javascript:x" />{boom()}
+//! </main>` with `boom` a local function that never returns), where no element of the template
+//! may hand out its nodes (a `ref`, a spread, an event handler, a custom element: reported).
+//! Not "proven to run" in F1's sense
 //! ([`CheckCx::executes`] cannot vouch for the built-ins in a module that spells a
 //! `javascript:` URL): an exported component is an entry, whoever renders it. A forwarded site
 //! is the same, asked at the site. Missed (#230's price): the children of `<Show when={true}>`,
@@ -439,8 +443,17 @@ fn check(
         &sink,
         // #230: only where the element lands in that build: no condition the build leaves
         // undecided between it and an entry ([`CheckCx::lands`]); ruling M's dead code among
-        // them.
-        |build| cx.lands(element.span, build),
+        // them. Nor in a template an insert of which certainly throws ([`CheckCx::unmounted`]).
+        |build| {
+            cx.lands(element.span, build)
+                && !cx.unmounted(
+                    element.span,
+                    match build {
+                        modes::Mode::Client => solid_semantic::host::Build::Client,
+                        modes::Mode::Server => solid_semantic::host::Build::Server,
+                    },
+                )
+        },
         unchecked,
         &|sink, mode| dynamic_script_url(cx, attribute, sink, mode),
         // A value whose own text leaves the scheme open in a mode is not judged there (#244).

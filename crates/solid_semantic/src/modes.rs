@@ -211,6 +211,30 @@
 //! no import cycle, [`crate::imports::acyclic`], and a loader that rethrows a failed module to
 //! every later import). In a classic script nothing is read.
 //!
+//! **Unmounted templates** ([`Modes::find_dead`] under Solid's transform only,
+//! [`Modes::unmounted`]). A template is a native element and the native elements written
+//! directly among its children, down through each (not a component's children, not an element
+//! in an expression container: each its own template). The transform evaluates every insert of
+//! a template where it builds the template, before it returns its root: DOM `insert(el, boom)`
+//! creates a render effect whose first run is synchronous, SSR `ssr(tmpl, escape(boom()))`
+//! calls it as an argument. Where an insert certainly throws in a build (an expression child
+//! whose own step is a certain throw above, `{boom()}`, or a component child whose tag names a
+//! function that never returns), the template is in no output there (Solid 2.0.4, held by
+//! `solid_equiv/tests/jsx_no_script_url.rs`):
+//!
+//! - the client: with no error boundary above, the render effect's throw halts the system and
+//!   propagates out of the template's code; with one, the throw is routed to it at once and it
+//!   shows its fallback in place of everything under it, the template included;
+//! - the server: the call throws out of the `ssr` call, so the markup is the boundary's
+//!   fallback, or none.
+//!
+//! Its nodes are then never in the document, unless code obtains them: each native element of
+//! the template is unmounted only where none may hand out its nodes or run code while it is
+//! detached (a `ref`, a spread, a `use:` directive, an event handler of any spelling, a custom
+//! element or `is`, `innerHTML`). A premise: under a boundary the client returns the template
+//! as usual, and only Solid's render mounts what a function returns (code that appends a
+//! component's returned nodes itself, `document.body.append(App())`, would mount it).
+//!
 //! A read of a `let`, `const` or class binding before its declaration (a TDZ error) is not a
 //! step: Vite's default production build (Rolldown) deletes such a read as an unused
 //! identifier, and a minifier a call of one, so the code after it runs in the built output.
@@ -566,6 +590,9 @@ pub struct Modes {
     load: Reach,
     /// Whether the module is entangled ([`Modes::entangled`]).
     entangled: bool,
+    /// The native elements of a template one of whose inserts certainly throws, sorted by
+    /// start: (start, end, the builds) ([`Modes::unmounted`]).
+    unmounted: Vec<(u32, u32, [bool; 2])>,
 }
 
 impl Modes {
@@ -793,6 +820,8 @@ impl Modes {
             source: program.source_text,
             comments: &program.comments,
             throws,
+            unmounted: Vec::new(),
+            scanned: FxHashSet::default(),
             exporting: false,
             reach: Reach::RUNS,
             scope: Reach::RUNS,
@@ -850,6 +879,9 @@ impl Modes {
         modes.heads = heads;
         modes.load = walk.reach;
         modes.entangled = entangled;
+        let mut unmounted = std::mem::take(&mut walk.unmounted);
+        unmounted.sort_unstable_by_key(|&(start, end, _)| (start, end));
+        modes.unmounted = unmounted;
         if entangled {
             for answer in &mut modes.answers {
                 answer.client = entangle(answer.client);
@@ -867,6 +899,7 @@ impl Modes {
             heads: Vec::new(),
             load: Reach::TOO_DEEP,
             entangled: false,
+            unmounted: Vec::new(),
         }
     }
 
@@ -914,6 +947,20 @@ impl Modes {
         self.load
     }
 
+    /// The builds in which the native element at `span` is built in a template that is in no
+    /// output, and that no code obtains (see the module documentation, "Certain throws": a
+    /// template one of whose inserts certainly throws). Read only from [`Modes::find_dead`]'s
+    /// answers; `[false; 2]` for any other node.
+    pub fn unmounted(&self, span: Span) -> [bool; 2] {
+        let index = self
+            .unmounted
+            .partition_point(|&(start, end, _)| (start, end) < (span.start, span.end));
+        match self.unmounted.get(index) {
+            Some(&(start, end, builds)) if start == span.start && end == span.end => builds,
+            _ => [false; 2],
+        }
+    }
+
     /// How many ranges the answers are kept in.
     pub fn ranges(&self) -> usize {
         self.starts.len()
@@ -942,6 +989,7 @@ fn flatten(mut intervals: Vec<(u32, u32, u32, Reach)>) -> Modes {
         heads: Vec::new(),
         load: Reach::RUNS,
         entangled: false,
+        unmounted: Vec::new(),
     };
     let push = |modes: &mut Modes, at: u32, reach: Reach| {
         if *modes.starts.last().expect("one range") == at {
@@ -1701,6 +1749,11 @@ struct Walk<'s> {
     comments: &'s [oxc_ast::Comment],
     /// Certain throws ([`Modes::find_dead`]); `None`: not read.
     throws: Option<Throws<'s>>,
+    /// With `throws` and `control`: the native elements of a template one of whose inserts
+    /// certainly throws ([`Modes::unmounted`]), and the start of every native element a
+    /// template's scan has met (each template is scanned once, from its root).
+    unmounted: Vec<(u32, u32, [bool; 2])>,
+    scanned: FxHashSet<u32>,
     /// The function the walk meets next is an exported declaration.
     exporting: bool,
     /// The reach where the walk is.
@@ -2392,6 +2445,46 @@ fn crossing(body: Option<&FunctionBody<'_>>) -> bool {
     })
 }
 
+/// Whether a native element of a template may hand its nodes to code before the template is
+/// dropped, or run code while it is detached ("Unmounted templates"): a custom element (its
+/// constructor runs at the clone) or an `is` attribute, a spread, a `ref`, a `use:` directive,
+/// an event handler of any spelling (a detached image still loads and fires `error`), and
+/// markup written as HTML (`innerHTML`, which may hold an inline handler).
+fn hands_out(element: &JSXElement<'_>) -> bool {
+    let custom = match &element.opening_element.name {
+        JSXElementName::Identifier(name) => name.name.contains('-'),
+        JSXElementName::NamespacedName(_) => false,
+        _ => true,
+    };
+    custom
+        || element
+            .opening_element
+            .attributes
+            .iter()
+            .any(|attribute| match attribute {
+                JSXAttributeItem::SpreadAttribute(_) => true,
+                JSXAttributeItem::Attribute(attribute) => {
+                    let (namespace, name) = match &attribute.name {
+                        JSXAttributeName::Identifier(name) => ("", name.name.as_str()),
+                        JSXAttributeName::NamespacedName(name) => {
+                            (name.namespace.name.as_str(), name.name.name.as_str())
+                        }
+                    };
+                    let lower = |text: &str, prefix: &str| {
+                        text.get(..prefix.len())
+                            .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+                    };
+                    namespace == "use"
+                        || lower(namespace, "on")
+                        || lower(name, "on")
+                        || name == "ref"
+                        || name.eq_ignore_ascii_case("is")
+                        || name.eq_ignore_ascii_case("innerHTML")
+                        || name.eq_ignore_ascii_case("outerHTML")
+                }
+            })
+}
+
 /// Whether no throw is read in `kind` ([`Throws::nested`]): JSX (the transform moves its parts
 /// into getters and effects), and a destructuring pattern (evaluated after the value it
 /// destructures, though written first).
@@ -2448,6 +2541,7 @@ impl<'a> Visit<'a> for Walk<'_> {
         if self.control.is_some() {
             match kind {
                 AstKind::JSXElement(element) => {
+                    self.scan_template(element);
                     let held = std::mem::take(&mut self.held);
                     let control = self.control_of(element, held);
                     self.parts.push(control);
@@ -3304,6 +3398,59 @@ impl Walk<'_> {
             Expression::JSXElement(element) => self.tag_throws(element),
             _ => [false; 2],
         }
+    }
+
+    /// At the root of a template (a native element no scan has met), under Solid's transform
+    /// with certain throws read: whether one of the template's inserts certainly throws in a
+    /// build, and if so, its native elements as [`Modes::unmounted`] there, unless an element
+    /// may hand its nodes to code (see the module documentation, "Unmounted templates").
+    fn scan_template(&mut self, root: &JSXElement<'_>) {
+        let Some(throws) = &self.throws else {
+            return;
+        };
+        if throws.first
+            || self.control.is_none()
+            || is_component_tag(&root.opening_element.name)
+            || self.scanned.contains(&root.span.start)
+        {
+            return;
+        }
+        let mut members = Vec::new();
+        let mut pending = vec![root];
+        let mut thrown = [false; 2];
+        let mut escapes = false;
+        while let Some(element) = pending.pop() {
+            solid_kernel::work::tick();
+            self.scanned.insert(element.span.start);
+            members.push(element.span);
+            escapes = escapes || hands_out(element);
+            for child in &element.children {
+                solid_kernel::work::tick();
+                let builds = match child {
+                    JSXChild::Element(child) if !is_component_tag(&child.opening_element.name) => {
+                        pending.push(child);
+                        continue;
+                    }
+                    JSXChild::Element(child) => self.tag_throws(child),
+                    JSXChild::ExpressionContainer(container) => {
+                        match container.expression.as_expression() {
+                            Some(expression) => self.throws_at(expression.get_inner_expression()),
+                            None => continue,
+                        }
+                    }
+                    _ => continue,
+                };
+                thrown = [thrown[0] || builds[0], thrown[1] || builds[1]];
+            }
+        }
+        if escapes || !thrown.contains(&true) {
+            return;
+        }
+        self.unmounted.extend(
+            members
+                .into_iter()
+                .map(|span| (span.start, span.end, thrown)),
+        );
     }
 
     /// The builds in which building `element` certainly throws: a component tag (under Solid's
