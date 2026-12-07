@@ -1454,6 +1454,18 @@ fn a_branch_the_test_never_takes_is_not_reported() {
             "",
             "a()",
         ),
+        // A writer only a TypeScript `import D = C` alias names (oxc leaves `C` unresolved):
+        // the call graph counts it used, so the write may run (c163be366).
+        (
+            "const [a, setA] = createSignal(false);\nfunction write() { setA(true); }\nexport import run = write;",
+            "",
+            "a()",
+        ),
+        (
+            "const [a, setA] = createSignal(false);\nfunction write() { setA(true); }\nimport run = write;\nsetTimeout(run);",
+            "",
+            "a()",
+        ),
     ];
     const X: &str = "return <i>x</i>;";
     const NO: &str = "return <u>no</u>;";
