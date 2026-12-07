@@ -95,6 +95,11 @@
 //!     `null` (a symbol or an object would be converted: a throw, a `toString`), where F4
 //!     answers that the module leaves `Symbol` intact ([`CONTEXT`]). A module defining a
 //!     context at its top level is then loaded (ruling L), so its exports are entries;
+//!   - `useContext(C)` imported from `solid-js` (M14 P1, [`Primitive::Owned`]), `C` a closed
+//!     context with a default ([`Items::use_context`]), only on a chain that gives the call an
+//!     owner ([`Completion::owned`]): Solid 2.0.4's `getContext` reads the owner's value, else
+//!     `C.defaultValue`, and throws only where both are `undefined` (`ContextNotFoundError`)
+//!     or, in development and on the server, where there is no owner (`NoOwnerError`);
 //!   - (M14-P2, [`Items::view`]; not a primitive of the call graph's: a value import of that
 //!     name from `solid-js`, proven Solid 2.0.4's by the host, no spread, not optional; F4:
 //!     `Array`, `Object.prototype`, `Proxy`) `merge(…)` of sources each a falsy literal, an
@@ -229,6 +234,7 @@ use oxc_str::CompactStr;
 use oxc_syntax::{
     node::NodeId,
     operator::{AssignmentOperator, BinaryOperator, UnaryOperator},
+    reference::ReferenceId,
     scope::{ScopeFlags, ScopeId},
     symbol::{SymbolFlags, SymbolId},
 };
@@ -402,6 +408,10 @@ enum Primitive {
     /// `createMemo(…)` with no options (completes: Solid catches what its compute throws), and
     /// the compute function written in place.
     Memo(bool, Option<FnId>),
+    /// `useContext(C)` of a closed context with a default (M14 P1, [`Items::use_context`]):
+    /// completes normally (the claim holds) only on a chain that gives the call an owner
+    /// ([`Completion::owned`]).
+    Owned(bool),
     /// `onSettled(fn)`, its only argument a function literal in place (M14 P3): completes in
     /// every build. The client build's registers `fn` (an owner's tracked effect, or a queued
     /// job); the server build's only takes a child id (`getNextChildId`) and never calls `fn`.
@@ -468,6 +478,16 @@ const RENDERS: &[Builtin] = &[Builtin::FunctionProto, Builtin::ObjectStatics];
 /// called (a prototype written, which its two writes on a fresh function could meet, touches
 /// every group).
 const CONTEXT: &[Builtin] = &[Builtin::Symbol];
+
+/// What `useContext(C)` relies on (M14 P1, [`Items::use_context`]): `C`'s `id` and
+/// `defaultValue` the own properties `createContext` wrote (a prototype written, which
+/// could hold a setter for either key, touches every group), the owner's context a plain
+/// object.
+const USES: &[Builtin] = &[
+    Builtin::Symbol,
+    Builtin::FunctionProto,
+    Builtin::ObjectProto,
+];
 
 /// What `const [a, b] = call(…)` relies on to destructure the fresh array a primitive returns:
 /// the built-in array iterator ([`Hazard::Tuple`]).
@@ -570,6 +590,13 @@ pub struct Completion {
     /// ([`Completion::props_given`]). Only a function every site of which is such a tag's;
     /// none with a call site (F1-D: `C(5)` hands it anything).
     props: FxHashMap<FnId, FxHashSet<(FnId, u32)>>,
+    /// The sites a chain may reach a function by keeping an owner (M14 P1,
+    /// [`Completion::owned`]), by the function holding the site, the site's start and the
+    /// function reached: `true` where the site makes one (a computation's compute function),
+    /// `false` where the reached function runs under its caller's (a direct call, a tag's
+    /// render outside another component's props). Filled only in a module with a
+    /// [`Primitive::Owned`] claim.
+    owner_hops: FxHashMap<(FnId, u32, FnId), bool>,
     /// What each function's completions may yield ([`Yields`] bits): its `return`s' arguments
     /// and an arrow's expression body ([`Completion::settles`], [`Completion::cleans`]).
     yields: Vec<u8>,
@@ -919,6 +946,7 @@ impl Completion {
                 templates: template::Templates::default(),
                 outputs: survival::Outputs::default(),
                 props: FxHashMap::default(),
+                owner_hops: FxHashMap::default(),
                 yields: vec![0; count],
                 runs_code: FxHashSet::default(),
                 settled: Vec::new(),
@@ -966,11 +994,15 @@ impl Completion {
             tag_names: FxHashSet::default(),
             dynamics: Vec::new(),
             tag_uses: FxHashMap::default(),
+            contexts: FxHashSet::default(),
+            context_reads: FxHashSet::default(),
+            owned: Vec::new(),
         };
         items.record.walked[FnId::MODULE.index()] = true;
         items.visit_program(program);
         items.close_views();
         items.close_dynamics();
+        items.close_contexts(calls);
         items.signals();
         items.bindings();
         let dynamic = items.walk.imports;
@@ -1317,6 +1349,36 @@ impl Completion {
             Some(site) => sites.contains(&site),
             None => false,
         }
+    }
+
+    /// Whether the chain that reached `function` (`via`, as [`Chains`](crate::executes)
+    /// records it) gives its own code an owner (M14 P1, [`Primitive::Owned`]): walking back
+    /// from `function`, a site that makes one is met (a computation's compute function: Solid
+    /// 2.0.4 runs it under the computation in every build, the server's `createMemo` and
+    /// `serverEffect` under a fresh owner) before the module's own code, through sites that
+    /// keep their caller's (a direct call; a tag of this module rendering a local component
+    /// outside another component's props: `createComponent` calls it at once under the current
+    /// owner, the development build's under a root of it), or the walk reaches an importer's
+    /// render (`via` the module past its end: an exported component under the owner's
+    /// lifetime premise, rendered under the importer's owner; ruling E's and the effect
+    /// callbacks' chains never ask, `Oracle::contextual`). The module's own code has none:
+    /// the server and development builds throw `NoOwnerError` there. Any other hop (a vouched
+    /// callback's registration, a getter's) has no owner proven.
+    pub fn owned(&self, function: FnId, via: Via<'_>) -> bool {
+        let mut current = function;
+        for _ in 0..1024 {
+            solid_kernel::work::tick();
+            match via(current) {
+                Some((FnId::MODULE, u32::MAX)) => return true,
+                Some((from, at)) => match self.owner_hops.get(&(from, at, current)) {
+                    Some(true) => return true,
+                    Some(false) if from != FnId::MODULE => current = from,
+                    _ => return false,
+                },
+                None => return false,
+            }
+        }
+        false
     }
 
     /// Whether F4 vouches for the built-ins `createComponent` relies on to call a component
@@ -1730,6 +1792,11 @@ impl Oracle<'_> {
             Hazard::Call(Callee::Primitive(Primitive::Props(completes))) => {
                 !(*completes
                     && via.is_some_and(|via| completion.props_given(function, via(function))))
+            }
+            // M14 P1: only on a chain that gives the call an owner; never in a proof that a
+            // called function returns (`via` is `None` there: any caller).
+            Hazard::Call(Callee::Primitive(Primitive::Owned(completes))) => {
+                !(*completes && via.is_some_and(|via| completion.owned(function, via)))
             }
             Hazard::Call(Callee::Primitive(Primitive::Client(completes))) => {
                 !(*completes && ask.builds == Builds::Client)
@@ -2415,6 +2482,16 @@ struct Items<'w> {
     dynamics: Vec<(Span, SymbolId, FnId)>,
     /// K-Dynamic: by binding, how many of its references [`Items::tag_names`] holds.
     tag_uses: FxHashMap<SymbolId, usize>,
+    /// The module `const`s (not exported) initialized with `createContext(d[, o])` of
+    /// `solid-js`, `d` a literal never `undefined` (M14 P1, [`Items::use_context`]).
+    contexts: FxHashSet<SymbolId>,
+    /// The references that are a `useContext` argument or a component tag's name
+    /// ([`Items::use_context`]): a context every reference of which is one is closed.
+    context_reads: FxHashSet<ReferenceId>,
+    /// The items a `useContext` recorded ([`Primitive::Owned`]): each function's, by index,
+    /// with the context read ([`Items::close_contexts`] withdraws the claim where it is not a
+    /// closed context with a default).
+    owned: Vec<(FnId, usize, SymbolId)>,
 }
 
 /// What a `merge` or `omit` source holds (M14-P2, [`Items::view`]).
@@ -2470,9 +2547,10 @@ impl Items<'_> {
         claim: Primitive,
     ) -> Primitive {
         let holds = match claim {
-            Primitive::Completes(holds) | Primitive::Client(holds) | Primitive::Props(holds) => {
-                holds
-            }
+            Primitive::Completes(holds)
+            | Primitive::Client(holds)
+            | Primitive::Props(holds)
+            | Primitive::Owned(holds) => holds,
             Primitive::UniqueId => true,
             Primitive::Effect(compute, effect) | Primitive::RenderEffect(compute, effect) => {
                 compute.is_some() || effect.is_some()
@@ -2923,12 +3001,15 @@ impl Items<'_> {
         let context = self.context(call);
         // M14-P2: `merge` and `omit` of `solid-js`, no primitive of the call graph's.
         let view = self.view(call);
+        // M14 P1: `useContext` of `solid-js`.
+        let used = self.use_context(call);
         let callee = match self.calls.primitive(call.node_id()) {
             _ if view.is_some() => Callee::Primitive(
                 view.as_ref()
                     .map_or(Primitive::Completes(false), |(claim, _)| *claim),
             ),
             None if let Some(claim) = context => Callee::Primitive(claim),
+            None if let Some((claim, _)) = used => Callee::Primitive(claim),
             Some(primitive) => Callee::Primitive(self.premised(
                 call.node_id(),
                 primitive.primitive,
@@ -3100,6 +3181,12 @@ impl Items<'_> {
         {
             let index = self.record.items[function.index()].len() - 1;
             self.views.push((*function, index, consts));
+        }
+        if let Some((_, Some(context))) = used
+            && let Some(Some(function)) = self.stack.last()
+        {
+            let index = self.record.items[function.index()].len() - 1;
+            self.owned.push((*function, index, context));
         }
         for argument in &call.arguments {
             if let Some(expression) = argument.as_expression()
@@ -3427,6 +3514,146 @@ impl Items<'_> {
                         ))
             }),
             _ => false,
+        }
+    }
+
+    /// M14 P1: a call of `useContext` imported from `solid-js` (the import binding itself,
+    /// under the host's proof of Solid's identity), whose claim is [`Primitive::Owned`], with
+    /// the context it reads. Solid 2.0.4's `getContext` (client, server, development alike,
+    /// development's `checkForeignCopy` only without an owner) reads `C.id` and the owner's
+    /// value under it, else `C.defaultValue`: it throws `ContextNotFoundError` where both are
+    /// `undefined`, `NoOwnerError` without an owner (development, server), and nothing else.
+    /// Proven for one argument, a read of a module `const` (not exported) initialized with
+    /// `createContext(d[, o])` of `solid-js`, `d` a literal never `undefined` (a provider given
+    /// `undefined` stores the default), every reference of which is such an argument or a
+    /// component tag's name (a provider: Solid reads `props.value` and writes the owner's
+    /// context, never `C`), so no code reaches `C` to write `defaultValue` or define a getter
+    /// for it ([`Items::close_contexts`]); where F4 leaves [`USES`] intact. `None` for any
+    /// other call.
+    fn use_context(&mut self, call: &CallExpression<'_>) -> Option<(Primitive, Option<SymbolId>)> {
+        let Expression::Identifier(callee) = call.callee.get_inner_expression() else {
+            return None;
+        };
+        let import = self.imports.get(self.symbol(callee)?)?;
+        if import.is_namespace()
+            || import.imported != "useContext"
+            || &*import.source != SolidPackage::SolidJs.specifier()
+        {
+            return None;
+        }
+        let refused = Some((Primitive::Owned(false), None));
+        let context = match call.arguments.as_slice() {
+            [Argument::Identifier(read)] if !call.optional => {
+                if let Some(reference) = read.reference_id.get() {
+                    self.context_reads.insert(reference);
+                }
+                self.symbol(read)
+            }
+            _ => None,
+        };
+        let Some(context) = context else {
+            return refused;
+        };
+        if !self.calls.solid_js() || !self.intact(USES) {
+            return refused;
+        }
+        Some((Primitive::Owned(true), Some(context)))
+    }
+
+    /// Whether `init` is `createContext(d[, o])` of `solid-js` (the import binding itself), no
+    /// spread, `d` a literal whose value is never `undefined` (`null`, a boolean, a number, a
+    /// string, a bigint, a regular expression, a template, an object or array literal, a
+    /// function or class), parentheses and type assertions aside (M14 P1).
+    fn defaulted_context(&self, init: &Expression<'_>) -> bool {
+        let Expression::CallExpression(call) = init.get_inner_expression() else {
+            return false;
+        };
+        let Expression::Identifier(callee) = call.callee.get_inner_expression() else {
+            return false;
+        };
+        let Some(import) = self
+            .symbol(callee)
+            .and_then(|symbol| self.imports.get(symbol))
+        else {
+            return false;
+        };
+        if import.is_namespace()
+            || import.imported != "createContext"
+            || &*import.source != SolidPackage::SolidJs.specifier()
+            || call.optional
+            || call.arguments.len() > 2
+            || call.arguments.iter().any(Argument::is_spread)
+        {
+            return false;
+        }
+        call.arguments
+            .first()
+            .and_then(Argument::as_expression)
+            .is_some_and(|default| {
+                matches!(
+                    default.get_inner_expression(),
+                    Expression::NullLiteral(_)
+                        | Expression::BooleanLiteral(_)
+                        | Expression::NumericLiteral(_)
+                        | Expression::StringLiteral(_)
+                        | Expression::BigIntLiteral(_)
+                        | Expression::RegExpLiteral(_)
+                        | Expression::TemplateLiteral(_)
+                        | Expression::ObjectExpression(_)
+                        | Expression::ArrayExpression(_)
+                        | Expression::ArrowFunctionExpression(_)
+                        | Expression::FunctionExpression(_)
+                        | Expression::ClassExpression(_)
+                )
+            })
+    }
+
+    /// Withdraws [`Items::use_context`]'s claim where the context read is not a closed
+    /// context with a default ([`Items::contexts`], every reference counted in
+    /// [`Items::context_reads`]); then, where a claim stands, records the sites a chain keeps
+    /// an owner through ([`Completion::owner_hops`]). Once, after the walk.
+    fn close_contexts(&mut self, calls: &Calls) {
+        for (function, index, context) in std::mem::take(&mut self.owned) {
+            solid_kernel::work::tick();
+            // An unresolved reference spelling its name may read it (TypeScript's `import D =
+            // C` compiles to `var D = C`, its `C` left unresolved).
+            let closed = self.contexts.contains(&context)
+                && !self
+                    .scoping
+                    .root_unresolved_references()
+                    .contains_key(self.scoping.symbol_name(context))
+                && self
+                    .scoping
+                    .get_resolved_reference_ids(context)
+                    .iter()
+                    .all(|reference| self.context_reads.contains(reference));
+            if !closed {
+                self.record.items[function.index()][index].hazard =
+                    Hazard::Call(Callee::Primitive(Primitive::Owned(false)));
+            }
+        }
+        let claimed = self.record.items.iter().flatten().any(|item| {
+            matches!(
+                item.hazard,
+                Hazard::Call(Callee::Primitive(Primitive::Owned(true)))
+            )
+        });
+        if !claimed {
+            return;
+        }
+        for function in calls.ids() {
+            for site in calls.sites_from(function) {
+                solid_kernel::work::tick();
+                let makes = match site.kind {
+                    SiteKind::Callback(Role::Compute) => true,
+                    SiteKind::Callback(Role::Render) if !site.props => false,
+                    SiteKind::Call => false,
+                    _ => continue,
+                };
+                self.record
+                    .owner_hops
+                    .insert((site.from, site.span.start, site.to), makes);
+            }
         }
     }
 
@@ -4334,6 +4561,18 @@ impl<'a> Visit<'a> for Items<'_> {
     }
 
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
+        // M14 P1: a tag's name reads a context closed ([`Items::use_context`]).
+        let closing = element
+            .closing_element
+            .as_ref()
+            .map(|closing| &closing.name);
+        for name in std::iter::once(&element.opening_element.name).chain(closing) {
+            if let JSXElementName::IdentifierReference(name) = name
+                && let Some(reference) = name.reference_id.get()
+            {
+                self.context_reads.insert(reference);
+            }
+        }
         self.record.outputs.jsx.push(element.span);
         self.element(element);
         let raw = self.entered(element);
@@ -4609,6 +4848,13 @@ impl<'a> Visit<'a> for Items<'_> {
                 && !self.exporting
             {
                 self.sources.insert(symbol, held);
+            }
+            // M14 P1: a module context with a default, not exported.
+            if !self.exporting
+                && self.scoping.symbol_scope_id(symbol) == self.scoping.root_scope_id()
+                && self.defaulted_context(init)
+            {
+                self.contexts.insert(symbol);
             }
         }
         self.declared(declarator);
