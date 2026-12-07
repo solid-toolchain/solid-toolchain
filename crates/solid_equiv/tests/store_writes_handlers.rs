@@ -245,14 +245,15 @@ const PROBES: &[(&str, &str)] = &[
         "import { user } from \"./helper.js\";\nexport const go = () => setState((s) => { s.other = user + 1; });\nexport const App = () => <button onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
     ),
     // The delta gate's gained rows (`rule-tests/`, the store rule's former `handlers_are_silent`
-    // literal and `BUTTON`), whole modules: `data-probe` and `result` added.
+    // literal and `BUTTON`, over the tests' store seed, its key `items`), whole modules:
+    // `data-probe` and `result` added.
     (
-        "D rule-tests 3d460dba",
-        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0, list: [1], user: { name: \"a\" }, flag: true });\nexport const App = () => <button data-probe onClick={() => { state.count++; delete state.flag; }} />;\nexport const result = () => +state.count;",
+        "D rule-tests 133ef666",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0, items: [1], user: { name: \"a\" }, flag: true });\nexport const App = () => <button data-probe onClick={() => { state.count++; delete state.flag; }} />;\nexport const result = () => +state.count;",
     ),
     (
-        "D rule-tests c2a9de95",
-        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0, list: [1], user: { name: \"a\" }, flag: true });\nexport const App = () => <button data-probe onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
+        "D rule-tests d1463089",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0, items: [1], user: { name: \"a\" }, flag: true });\nexport const App = () => <button data-probe onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
     ),
     (
         "X child proxy nested into another store",
@@ -383,6 +384,8 @@ const REPORTED: &[&str] = &[
     "G handler by function declaration",
     "G local component",
     "G module-level element inserted",
+    "D rule-tests 133ef666",
+    "D rule-tests d1463089",
 ];
 
 /// The exports an importer calls once the module loaded (ruling E): `go` where the module
