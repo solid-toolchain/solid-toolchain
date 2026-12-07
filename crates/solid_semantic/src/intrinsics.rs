@@ -149,7 +149,21 @@
 //!   is its value only when falsy), which names each candidate, through every route a name
 //!   takes (a call's by its callee's name, `Promise` and `Symbol` on any receiver; W1 takes a
 //!   single name). Not told: a parameter (`(k) => o[k]`), a call's
-//!   result, a `for … in` key, an import, a TypeScript assertion (`k as "a" | "b"`). The same
+//!   result, a `for … in` key, an import, a TypeScript assertion (`k as "a" | "b"`). But
+//!   (R3) a read whose value is only converted, compared, tested or dropped hands what it
+//!   reads to nothing, whatever its key ([`Scan::quiet`]): an operand of `!`, `typeof`,
+//!   `void`, `-`, `+`, `~`, of a comparison, an arithmetic or bitwise operator, `in`'s left, an
+//!   untagged template's substitution, a test (`if`, a loop's, `?:`'s, a `switch`'s and its
+//!   cases), a dropped value (a statement, a sequence's but the last, a `for`'s init and
+//!   update), an argument of the global `String`, `Number` or `Boolean` (where
+//!   [`Builtin::Conversions`] is intact), a `?:`, `||`, `??` or `&&` so used (each operand
+//!   that may be its value), and (R3b) a callback's result (not an `async` one's, nor a
+//!   generator's) that a real array's `every`, `filter`, `find`, `findIndex`, `findLast`,
+//!   `findLastIndex` or `some` tests (an array literal, `Array.from`/`Array.of`, a real array's
+//!   `map`/`filter`, or a `const` holding one that never escapes, where
+//!   [`Builtin::ArrayProto`] is intact); never one called, stored, returned, passed, spread,
+//!   thrown, awaited, yielded, iterated, rendered, given to a tag or `instanceof`, or a
+//!   further member's object. The same
 //!   key given `Reflect.get` or `Object.getOwnPropertyDescriptor` (`Reflect.get(document,
 //!   "default" + "View")`; a told one reads its name on the receiver); `Reflect`'s `get`,
 //!   `getOwnPropertyDescriptor`, `apply` or `construct`, or `Object`'s `values`, `entries` or
@@ -824,6 +838,11 @@ impl Intrinsics {
             key_uses: 0,
             patch_uses: 0,
             math_written: false,
+            quiet: FxHashMap::default(),
+            tested_sets: vec![Vec::new()],
+            quiet_uses: 0,
+            tagged: FxHashSet::default(),
+            tested_receivers: Vec::new(),
         };
         for symbol in scoping.symbol_ids() {
             for reference in scoping.get_resolved_references(symbol) {
@@ -912,6 +931,20 @@ impl Intrinsics {
             if function.is_some_and(|span| scan.uses_this.contains(&span)) {
                 scan.reach();
             }
+        }
+        // R3b: a filter's receiver taken for a real array is one.
+        for symbol in std::mem::take(&mut scan.tested_receivers) {
+            if !scan.real_binding(symbol) {
+                scan.opaque();
+            }
+        }
+        // R3: a quiet read's conversion is the realm's, a callback's test the array's.
+        if (scan.quiet_uses & QUIET_CONVERTED != 0
+            && scan.found.touched & Builtin::Conversions.bit() != 0)
+            || (scan.quiet_uses & QUIET_TESTED != 0
+                && scan.found.touched & Builtin::ArrayProto.bit() != 0)
+        {
+            scan.opaque();
         }
         // R2: a key a `Math` or `Number` call gives is a number only where it is the built-in
         // (checked last: `Scan::all` and `Scan::patch_any` above may write it).
@@ -1372,6 +1405,54 @@ struct Scan<'s, 'a> {
     /// `Object.assign(Math, …)`, `const { round } = Math`), or a key the module does not spell
     /// is written ([`Scan::all`]).
     math_written: bool,
+    /// R3: the expressions whose value is only converted, compared, tested or dropped, by
+    /// span (their inner expression's), each with what that relies on ([`QUIET_CONVERTED`]:
+    /// a conversion's call, [`QUIET_TESTED`]: an array method's callback test): a computed
+    /// read there whose key the module cannot tell hands the value it reads to nothing.
+    /// The second is the index in [`Scan::tested_sets`] of the bindings a tested callback's
+    /// receiver relies on (`0`: none).
+    quiet: FxHashMap<Span, (u8, usize)>,
+    /// The bindings each tested callback's receiver ([`Scan::real_array`]) relies on, by
+    /// index; the first empty.
+    tested_sets: Vec<Vec<SymbolId>>,
+    /// What the quiet reads accepted relied on ([`Scan::quiet`]'s bits).
+    quiet_uses: u8,
+    /// The templates a tag is given (`` tag`${x}` ``): their substitutions are the tag's
+    /// arguments, not converted.
+    tagged: FxHashSet<Span>,
+    /// The bindings R3b takes for real arrays (a filter's receiver): each must be
+    /// [one](Scan::real_binding) once the walk is done.
+    tested_receivers: Vec<SymbolId>,
+}
+
+/// [`Scan::quiet`]: a value converted by the global `String`, `Number` or `Boolean`
+/// ([`Builtin::Conversions`] intact), or returned by a callback a real array's filtering
+/// method tests ([`Builtin::ArrayProto`] intact).
+const QUIET_CONVERTED: u8 = 1;
+const QUIET_TESTED: u8 = 2;
+/// An operand that is plainly quiet: a test, a comparison, an operator's conversion, a
+/// statement's dropped value.
+const QUIET: u8 = 0;
+
+/// The array methods that only test their callback's result (R3b).
+const TESTERS: &str = "every filter find findIndex findLast findLastIndex some";
+
+/// The `return` arguments of a function body, not of a function nested in it (R3b).
+/// Each one's inner expression's span.
+struct Returns<'r> {
+    found: &'r mut Vec<Span>,
+}
+
+impl<'a> Visit<'a> for Returns<'_> {
+    fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
+        solid_kernel::work::tick();
+        if let Some(argument) = &statement.argument {
+            self.found.push(argument.get_inner_expression().span());
+        }
+    }
+    fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
+    fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+    fn visit_class(&mut self, _: &Class<'a>) {}
 }
 
 /// A JSX attribute that navigates to its value ([`NAVIGATES`], `xlink:href` too, any case), as
@@ -2600,6 +2681,110 @@ impl<'a> Scan<'_, 'a> {
         }
     }
 
+    /// R3: `expression`'s value is only converted, compared, tested or dropped there, relying
+    /// on `uses` ([`Scan::quiet`]).
+    fn quiet(&mut self, expression: &Expression<'a>, uses: (u8, usize)) {
+        self.quiet_span(expression.get_inner_expression().span(), uses);
+    }
+
+    /// [`Scan::quiet`] by span: the reliances of every way it is reached (a value both a
+    /// filter's result and converted relies on both).
+    fn quiet_span(&mut self, span: Span, uses: (u8, usize)) {
+        let entry = self.quiet.entry(span).or_insert(uses);
+        entry.0 |= uses.0;
+        if entry.1 != uses.1 && uses.1 != 0 {
+            if entry.1 == 0 {
+                entry.1 = uses.1;
+            } else {
+                let mut joined = self.tested_sets[entry.1].clone();
+                joined.extend_from_slice(&self.tested_sets[uses.1]);
+                self.tested_sets.push(joined);
+                entry.1 = self.tested_sets.len() - 1;
+            }
+        }
+    }
+
+    /// [`Scan::quiet`]'s reliances for the expression at `span`, if it is quiet.
+    fn quiet_of(&self, span: Span) -> Option<(u8, usize)> {
+        self.quiet.get(&span).copied()
+    }
+
+    /// Whether a computed key is told with no premise left to check: a string the module
+    /// spells or folds to, a number, a boolean or a nullish it folds to (not a binding's
+    /// [harmlessness](harmless_bindings), proven later). A quiet read whose key is not so
+    /// told relies on what its quietness does (R3).
+    fn plainly_told(&self, key: &Expression<'a>) -> bool {
+        if self.spelled_key(key).is_some() {
+            return true;
+        }
+        let mut budget = FOLD_BUDGET;
+        match self.fold(key.get_inner_expression(), &mut budget) {
+            Some(Folded::Text(text)) => text.raw.whole,
+            Some(Folded::Number(_) | Folded::Flag(_) | Folded::Nullish) => true,
+            _ => false,
+        }
+    }
+
+    /// R3b: `expression` is an array the module makes, whose filtering methods are
+    /// [`Builtin::ArrayProto`]'s (checked once the walk is done): an array literal,
+    /// `Array.from(…)` or `Array.of(…)` of the global `Array`, a real array's `map(…)` or
+    /// `filter(…)` (`ArraySpeciesCreate` of an array the module makes: `Array[Symbol.species]`
+    /// written is route 5's), or a binding [taken for one](Scan::real_binding), pushed on
+    /// `bindings`.
+    fn real_array(
+        &self,
+        expression: &Expression<'a>,
+        bindings: &mut Vec<SymbolId>,
+        depth: u32,
+    ) -> bool {
+        solid_kernel::work::tick();
+        if depth == 0 {
+            return false;
+        }
+        match expression.get_inner_expression() {
+            Expression::ArrayExpression(_) => true,
+            Expression::CallExpression(call) => {
+                let Expression::StaticMemberExpression(member) = call.callee.get_inner_expression()
+                else {
+                    return false;
+                };
+                match member.property.name.as_str() {
+                    "from" | "of" => self.is_global(&member.object, "Array"),
+                    "map" | "filter" => self.real_array(&member.object, bindings, depth - 1),
+                    _ => false,
+                }
+            }
+            Expression::Identifier(identifier) => {
+                let Some(symbol) = self.symbol(identifier) else {
+                    return false;
+                };
+                let Some(&(VariableDeclarationKind::Const, Some(init))) =
+                    self.declarators.get(&symbol)
+                else {
+                    return false;
+                };
+                bindings.push(symbol);
+                self.real_array(init, bindings, depth - 1)
+            }
+            _ => false,
+        }
+    }
+
+    /// R3b: `symbol`, a `const` whose initializer is a [real array](Scan::real_array), still
+    /// holds it with its own members: never written, redeclared or exported, every reference
+    /// a member read (it never escapes, so no other code gives it an own `filter`).
+    fn real_binding(&self, symbol: SymbolId) -> bool {
+        let references = self
+            .scoping
+            .get_resolved_references(symbol)
+            .inspect(|_| solid_kernel::work::tick())
+            .count();
+        self.scoping.symbol_redeclarations(symbol).is_empty()
+            && !self.written.contains(&symbol)
+            && !self.exported.contains(&symbol)
+            && self.member_reads.get(&symbol).copied() == Some(references)
+    }
+
     /// A member `open` called on `receiver` with a URL the module does not tell: opaque
     /// (`document.open(url, "_self", "")` is `window.open`), unless `receiver` is a binding
     /// whose `open` is its literal's own ([`Scan::own_open`], decided once the walk is done).
@@ -2990,11 +3175,29 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             // A read (#328): a key the module spells or folds to is its name; one it cannot
             // tell may be `constructor` (the `Function` constructor), `defaultView` (the global
             // object), a canceller, on any receiver (`(() => {})[k]`, `document[k][j]`).
-            match self.computed_key(&member.expression) {
-                Some(names) => names
-                    .iter()
-                    .for_each(|name| self.named(member.span, object, name)),
-                None => self.opaque(),
+            if let Some((uses, tested)) = self.quiet_of(member.span) {
+                // R3: its value only converted, compared, tested or dropped: whatever it is
+                // (the `Function` constructor, the global object, a canceller), nothing
+                // calls, stores, returns or passes it. The names its key tells are still
+                // named; what its quietness relies on is checked once the walk is done,
+                // unless its key is plainly told.
+                if !self.plainly_told(&member.expression) {
+                    self.quiet_uses |= uses;
+                    let bindings = self.tested_sets[tested].clone();
+                    self.tested_receivers.extend(bindings);
+                }
+                let mut names = Vec::new();
+                self.candidate_names(&member.expression, &mut names);
+                for name in &names {
+                    self.named(member.span, object, name);
+                }
+            } else {
+                match self.computed_key(&member.expression) {
+                    Some(names) => names
+                        .iter()
+                        .for_each(|name| self.named(member.span, object, name)),
+                    None => self.opaque(),
+                }
             }
         } else if let Some(name) = self.told_key(&member.expression) {
             // A written member's folded name is its name ([`Scan::write`]): `o["inner" +
@@ -3067,6 +3270,10 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     }
 
     fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
+        // R3: `!`, `typeof`, `void`, `-`, `+`, `~` convert or drop their operand.
+        if unary.operator != UnaryOperator::Delete {
+            self.quiet(&unary.argument, (QUIET, 0));
+        }
         // `typeof G` of a global reads the binding only to name its type (an unresolvable one
         // is `"undefined"`, no throw): it calls nothing and hands out nothing, so `G` is not
         // reached, held or called. The only code it may run is the global object's getter
@@ -3106,6 +3313,69 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         let callee = call.callee.get_inner_expression();
         self.callees.insert(callee.span());
+        // R3: the global `String`, `Number` or `Boolean` converts its argument (its others are
+        // dropped); a real array's filtering method tests its callback's result (R3b).
+        if let Expression::Identifier(identifier) = callee
+            && self.symbol(identifier).is_none()
+            && matches!(identifier.name.as_str(), "String" | "Number" | "Boolean")
+        {
+            for argument in &call.arguments {
+                if let Some(argument) = argument.as_expression() {
+                    self.quiet(argument, (QUIET_CONVERTED, 0));
+                }
+            }
+        }
+        if let Expression::StaticMemberExpression(member) = callee
+            && listed(TESTERS, &member.property.name)
+            && let Some(callback) = call.arguments.first().and_then(Argument::as_expression)
+        {
+            let mut bindings = Vec::new();
+            if self.real_array(&member.object, &mut bindings, 8) {
+                let mut returned = Vec::new();
+                match callback.get_inner_expression() {
+                    // Not an `async` one: its value resolves a promise, which reads its
+                    // `then`.
+                    Expression::ArrowFunctionExpression(arrow) if !arrow.r#async => {
+                        match &arrow.body {
+                            ArrowFunctionBody::FunctionBody(body) => {
+                                let mut returns = Returns {
+                                    found: &mut returned,
+                                };
+                                for statement in &body.statements {
+                                    returns.visit_statement(statement);
+                                }
+                            }
+                            body => returned.extend(
+                                body.as_expression()
+                                    .map(|body| body.get_inner_expression().span()),
+                            ),
+                        }
+                    }
+                    Expression::FunctionExpression(function)
+                        if !function.r#async && !function.generator =>
+                    {
+                        if let Some(body) = &function.body {
+                            let mut returns = Returns {
+                                found: &mut returned,
+                            };
+                            for statement in &body.statements {
+                                returns.visit_statement(statement);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                let set = if bindings.is_empty() {
+                    0
+                } else {
+                    self.tested_sets.push(bindings);
+                    self.tested_sets.len() - 1
+                };
+                for span in returned {
+                    self.quiet_span(span, (QUIET_TESTED, set));
+                }
+            }
+        }
         // A member's name folded too (`g["set" + "Timeout"]("…")` runs its string as
         // `g.setTimeout("…")` does), and each a choice of keys may give (R1:
         // `g[c ? "setTimeout" : "x"]("…")`).
@@ -3154,6 +3424,17 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     }
 
     fn visit_binary_expression(&mut self, binary: &BinaryExpression<'a>) {
+        // R3: a comparison, an arithmetic or bitwise operator converts or compares both its
+        // operands; `in` its left (a key). `instanceof` hands its left to the right's
+        // `Symbol.hasInstance`.
+        match binary.operator {
+            BinaryOperator::Instanceof => {}
+            BinaryOperator::In => self.quiet(&binary.left, (QUIET, 0)),
+            _ => {
+                self.quiet(&binary.left, (QUIET, 0));
+                self.quiet(&binary.right, (QUIET, 0));
+            }
+        }
         // A comparison's or a key test's operand is no key (`k === "__proto__"`).
         if binary.operator.is_equality() || binary.operator == BinaryOperator::In {
             self.inert.extend([
@@ -3168,6 +3449,85 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 .insert(binary.right.get_inner_expression().span());
         }
         walk::walk_binary_expression(self, binary);
+    }
+
+    fn visit_expression_statement(&mut self, statement: &ExpressionStatement<'a>) {
+        // R3: a statement's value is dropped.
+        self.quiet(&statement.expression, (QUIET, 0));
+        walk::walk_expression_statement(self, statement);
+    }
+
+    fn visit_sequence_expression(&mut self, sequence: &SequenceExpression<'a>) {
+        let quiet = self.quiet_of(sequence.span);
+        let last = sequence.expressions.len().saturating_sub(1);
+        for (index, expression) in sequence.expressions.iter().enumerate() {
+            match (index == last, quiet) {
+                (false, _) => self.quiet(expression, (QUIET, 0)),
+                (true, Some(uses)) => self.quiet(expression, uses),
+                (true, None) => {}
+            }
+        }
+        walk::walk_sequence_expression(self, sequence);
+    }
+
+    fn visit_conditional_expression(&mut self, conditional: &ConditionalExpression<'a>) {
+        self.quiet(&conditional.test, (QUIET, 0));
+        if let Some(uses) = self.quiet_of(conditional.span) {
+            self.quiet(&conditional.consequent, uses);
+            self.quiet(&conditional.alternate, uses);
+        }
+        walk::walk_conditional_expression(self, conditional);
+    }
+
+    fn visit_logical_expression(&mut self, logical: &LogicalExpression<'a>) {
+        // Either operand may be the value: quiet only where the whole is.
+        if let Some(uses) = self.quiet_of(logical.span) {
+            self.quiet(&logical.left, uses);
+            self.quiet(&logical.right, uses);
+        }
+        walk::walk_logical_expression(self, logical);
+    }
+
+    fn visit_if_statement(&mut self, statement: &IfStatement<'a>) {
+        self.quiet(&statement.test, (QUIET, 0));
+        walk::walk_if_statement(self, statement);
+    }
+
+    fn visit_while_statement(&mut self, statement: &WhileStatement<'a>) {
+        self.quiet(&statement.test, (QUIET, 0));
+        walk::walk_while_statement(self, statement);
+    }
+
+    fn visit_do_while_statement(&mut self, statement: &DoWhileStatement<'a>) {
+        self.quiet(&statement.test, (QUIET, 0));
+        walk::walk_do_while_statement(self, statement);
+    }
+
+    fn visit_for_statement(&mut self, statement: &ForStatement<'a>) {
+        if let Some(init) = statement
+            .init
+            .as_ref()
+            .and_then(ForStatementInit::as_expression)
+        {
+            self.quiet(init, (QUIET, 0));
+        }
+        if let Some(test) = &statement.test {
+            self.quiet(test, (QUIET, 0));
+        }
+        if let Some(update) = &statement.update {
+            self.quiet(update, (QUIET, 0));
+        }
+        walk::walk_for_statement(self, statement);
+    }
+
+    fn visit_switch_statement(&mut self, statement: &SwitchStatement<'a>) {
+        self.quiet(&statement.discriminant, (QUIET, 0));
+        walk::walk_switch_statement(self, statement);
+    }
+
+    fn visit_tagged_template_expression(&mut self, tagged: &TaggedTemplateExpression<'a>) {
+        self.tagged.insert(tagged.quasi.span);
+        walk::walk_tagged_template_expression(self, tagged);
     }
 
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
@@ -3326,6 +3686,12 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     }
 
     fn visit_template_literal(&mut self, template: &TemplateLiteral<'a>) {
+        // R3: an untagged template converts its substitutions to strings.
+        if !self.tagged.contains(&template.span) {
+            for expression in &template.expressions {
+                self.quiet(expression, (QUIET, 0));
+            }
+        }
         if let Some(text) = template.single_quasi().and_then(|quasi| quasi.as_str()) {
             self.reflected(template.span, text);
             // A compared template is no code ([`Scan::visit_string_literal`]).
@@ -3340,6 +3706,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     fn visit_switch_case(&mut self, case: &SwitchCase<'a>) {
         if let Some(test) = &case.test {
             self.inert.insert(test.get_inner_expression().span());
+            self.quiet(test, (QUIET, 0));
         }
         walk::walk_switch_case(self, case);
     }

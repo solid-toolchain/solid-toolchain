@@ -2686,25 +2686,25 @@ fn keys_the_module_cannot_tell() {
             ("const f = (w as any)[k as \"a\" | \"b\"];", Opaque),
             ("export const get = (o, k) => o[k];", Opaque),
             ("const f = w[k()];", Opaque),
-            ("for (const k in w) w[k];", Opaque),
+            ("for (const k in w) g(w[k]);", Opaque),
             ("const v = (document[k] ||= 0);", Opaque),
             ("const v = (document[k] ??= 0);", Opaque),
             ("const v = w[`${k}`];", Opaque),
             ("const v = w[\"a\" + k];", Opaque),
             ("const v = w[c ? \"a\" : k];", Opaque),
             // Not a binding only ever holding a number.
-            ("let i = 0; i = s; w[i];", Opaque),
-            ("let i = 0; i += s; w[i];", Opaque),
-            ("let i = 0; i ||= s; w[i];", Opaque),
-            ("let i = 0; [i] = s; w[i];", Opaque),
-            ("let i = 0; ({ i } = s); w[i];", Opaque),
-            ("let i = 0; for (i of s) w[i];", Opaque),
-            ("let i = 0; (i as any) = s; w[i];", Opaque),
-            ("var i = 0; var i = s; w[i];", Opaque),
-            ("let i; i = 1; w[i];", Opaque),
-            ("const j = s; const i = j; w[i];", Opaque),
-            ("import { k } from \"./k\"; w[k];", Opaque),
-            ("const i = 0; function i2() {} w[i2];", Opaque),
+            ("let i = 0; i = s; g(w[i]);", Opaque),
+            ("let i = 0; i += s; g(w[i]);", Opaque),
+            ("let i = 0; i ||= s; g(w[i]);", Opaque),
+            ("let i = 0; [i] = s; g(w[i]);", Opaque),
+            ("let i = 0; ({ i } = s); g(w[i]);", Opaque),
+            ("let i = 0; for (i of s) g(w[i]);", Opaque),
+            ("let i = 0; (i as any) = s; g(w[i]);", Opaque),
+            ("var i = 0; var i = s; g(w[i]);", Opaque),
+            ("let i; i = 1; g(w[i]);", Opaque),
+            ("const j = s; const i = j; g(w[i]);", Opaque),
+            ("import { k } from \"./k\"; g(w[k]);", Opaque),
+            ("const i = 0; function i2() {} g(w[i2]);", Opaque),
             // A pattern's computed key.
             ("const { [k]: f } = w;", Opaque),
             ("let f; ({ [k]: f } = w);", Opaque),
@@ -2737,10 +2737,10 @@ fn keys_the_module_cannot_tell() {
             ("const o = { a: 1 }; Object.values(o);", Opaque),
             // A symbol key where `Symbol` may not be the built-in.
             (
-                "Symbol.for = () => \"constructor\"; w[Symbol.for(\"a\")];",
+                "Symbol.for = () => \"constructor\"; g(w[Symbol.for(\"a\")]);",
                 Opaque,
             ),
-            ("const S = Symbol; w[Symbol.iterator];", Opaque),
+            ("const S = Symbol; g(w[Symbol.iterator]);", Opaque),
             // Not a well-known symbol: a function, whose `toString` the module may write.
             (
                 "Symbol.for.toString = () => \"constructor\"; (() => {})[Symbol.for](\"x\")();",
@@ -2752,11 +2752,11 @@ fn keys_the_module_cannot_tell() {
             ("el.__lookupSetter__(\"innerHTML\").call(el, s);", Opaque),
             ("el.__lookupGetter__(\"inner\" + \"HTML\");", Opaque),
             (
-                "const Symbol = { iterator: \"constructor\" }; w[Symbol.iterator];",
+                "const Symbol = { iterator: \"constructor\" }; g(w[Symbol.iterator]);",
                 Opaque,
             ),
             ("globalThis.Symbol = 0;", Opaque),
-            ("o.Symbol = 0; w[Symbol.iterator];", Opaque),
+            ("o.Symbol = 0; g(w[Symbol.iterator]);", Opaque),
             // An `Attr` reached, `toggleAttribute`, `nodeValue`, a member `open` (#274's review).
             (
                 "b.toggleAttribute(\"onclick\"); b.getAttributeNode(\"onclick\").value = s; b.click();",
@@ -3539,6 +3539,197 @@ fn a_math_or_number_key() {
             (
                 "Math.floor = f; const o = {}; o[Math.floor(x)] = g;",
                 Intact(Timer),
+            ),
+        ],
+        find,
+    );
+}
+
+/// R3: a computed read whose key the module cannot tell, whose value is only converted,
+/// compared, tested or dropped, hands what it reads (the `Function` constructor, the global
+/// object, a canceller) to nothing. R3b: a callback's result a real array's filtering method
+/// tests is so used, where `Array.prototype` is intact. Every other use stays opaque.
+#[test]
+fn a_read_whose_value_is_only_tested() {
+    for source in [
+        "export const has = (o, k) => !!o[k];",
+        "export const is = (o, k, v) => o[k] === v || o[k] == null;",
+        "export function f(o, k) { if (o[k]) return 1; while (o[k] > 0) {} do {} while (o[k]); return 0; }",
+        "export function f(o, k) { for (let i = 0; o[k] < i; o[k]) {} }",
+        "export const t = (o, k) => typeof o[k] === \"function\";",
+        "export const s = (o, k) => `${o[k]}`;",
+        "export const n = (o, k) => o[k] + 1 - o[k] * 2;",
+        "export const c = (o, k) => (o[k] ? \"a\" : \"b\");",
+        "export function d(o, k) { o[k]; void o[k]; (0, o[k]); }",
+        "export function w(o, k) { switch (o[k]) { case o[k]: break; } }",
+        "export const h = (o, k) => (o[k] && o[j] ? 1 : 0);",
+        "export const i = (o, k, x) => o[k] in x;",
+        "export const v = (o, k) => String(o[k]) + Number(o[k]) + Boolean(o[k]);",
+        "export const v = (o, k) => String(o[k] || \"\");",
+        // R3b: a real array's filtering method tests its callback's result.
+        "export const f = (o) => [\"a\", \"b\"].filter((k) => o[k]);",
+        "export const f = (o, ks) => Array.from(ks).some((k) => o[k]);",
+        "const ks = [\"a\", \"b\"]; export const f = (o) => ks.every((k) => o[k] && o[k] !== 0);",
+        "export const f = (o, xs) => [...xs].map(String).filter((k) => o[k]);",
+        "const ks = Array.of(1, 2); export const f = (o) => ks.find(function (k) { return o[k]; });",
+        "export const f = (o, xs) => [...xs].findIndex((k) => { if (k) { return o[k]; } return false; });",
+    ] {
+        assert!(all_intact(source), "intact expected:\n{source}");
+    }
+    // A told key's read relies on nothing its quietness would: not opaque.
+    for source in [
+        "Array.prototype.filter = g; export const f = (o) => [1].filter((x) => x[0]);",
+        "String = g; export const f = (o) => String(o[0]) + String(o[\"a\"]);",
+    ] {
+        assert!(!opaque(source), "not opaque expected:\n{source}");
+    }
+    check(
+        &[
+            // Called, stored, returned, passed, spread, a further member's receiver.
+            ("export const f = (o, k) => o[k]();", Opaque),
+            ("export const f = (o, k) => o[k](\"code\")();", Opaque),
+            ("export const f = (o, k) => o[k].call(o);", Opaque),
+            ("export const f = (o, k) => o[k];", Opaque),
+            ("export function f(o, k) { return o[k]; }", Opaque),
+            ("export function f(o, k) { const v = o[k]; }", Opaque),
+            ("export function f(o, k) { let v; v = o[k]; }", Opaque),
+            ("export function f(o, k) { g(o[k]); }", Opaque),
+            ("export function f(o, k) { new g(o[k]); }", Opaque),
+            ("export function f(o, k) { g(...o[k]); }", Opaque),
+            ("export function f(o, k) { return [...o[k]]; }", Opaque),
+            ("export function f(o, k) { return { ...o[k] }; }", Opaque),
+            ("export function f(o, k) { return o[k].x; }", Opaque),
+            ("export function f(o, k) { o[k][j]; }", Opaque),
+            ("export function f(o, k) { o[k].x; }", Opaque),
+            (
+                "export function f(o, k) { for (const x of o[k]) {} }",
+                Opaque,
+            ),
+            (
+                "export function f(o, k) { for (const x in o[k]) {} }",
+                Opaque,
+            ),
+            ("export function f(o, k) { throw o[k]; }", Opaque),
+            ("export async function f(o, k) { await o[k]; }", Opaque),
+            ("export function* f(o, k) { yield o[k]; }", Opaque),
+            ("export function f(o, k) { with (o[k]) {} }", Opaque),
+            // A value that is the result: `||`, `??`, `&&`, `?:` not themselves tested.
+            ("export const f = (o, k) => o[k] || d;", Opaque),
+            ("export const f = (o, k) => o[k] ?? d;", Opaque),
+            ("export const f = (o, k) => c && o[k];", Opaque),
+            ("export const f = (o, k) => (c ? o[k] : d);", Opaque),
+            ("export const f = (o, k) => (0, o[k]);", Opaque),
+            ("export function f(o, k) { return o[k] || d; }", Opaque),
+            ("export function f(o, k) { (o[k] || d)(); }", Opaque),
+            // Handed on: `instanceof`'s right side, a tag, JSX, an assignment's value.
+            ("export const f = (o, k, x) => x instanceof o[k];", Opaque),
+            ("export const f = (o, k, x) => o[k] instanceof x;", Opaque),
+            ("export const f = (o, k) => tag`${o[k]}`;", Opaque),
+            ("export const f = (o, k) => <p>{o[k]}</p>;", Opaque),
+            ("export const f = (o, k) => <p x={o[k]} />;", Opaque),
+            ("export function f(o, k, x) { x.y = o[k]; }", Opaque),
+            ("export function f(o, k, x) { x ||= o[k]; }", Opaque),
+            ("export const f = (o, k, x) => x in o[k];", Opaque),
+            // A conversion that is not the realm's.
+            (
+                "const String = (f) => f(\"code\"); export const v = (o, k) => String(o[k]);",
+                Opaque,
+            ),
+            (
+                "String = g; export const v = (o, k) => String(o[k]);",
+                Opaque,
+            ),
+            ("export const v = (o, k) => S(o[k]);", Opaque),
+            // R3b on an unseen receiver, or a callback not tested.
+            (
+                "export const f = (o, xs) => xs.filter((k) => o[k]);",
+                Opaque,
+            ),
+            ("export const f = (o, xs) => xs.some((k) => o[k]);", Opaque),
+            (
+                "export const f = (o, xs) => g(xs).filter((k) => o[k]);",
+                Opaque,
+            ),
+            ("export const f = (o) => [\"a\"].map((k) => o[k]);", Opaque),
+            (
+                "export const f = (o) => [\"a\"].forEach((k) => o[k]());",
+                Opaque,
+            ),
+            (
+                "export const f = (o) => [\"a\"].reduce((a, k) => o[k], 0);",
+                Opaque,
+            ),
+            (
+                "export const f = (o) => [\"a\"].filter((k) => o[k].x);",
+                Opaque,
+            ),
+            (
+                "export const f = (o) => [\"a\"].filter((k) => { g(o[k]); return true; });",
+                Opaque,
+            ),
+            (
+                "export const f = (o) => [\"a\"].filter((k) => () => o[k]);",
+                Opaque,
+            ),
+            (
+                "export const f = (o) => [\"a\"].filter(async (k) => o[k]);",
+                Opaque,
+            ),
+            (
+                "export const f = (o) => { const cb = (k) => o[k]; return [\"a\"].filter(cb); };",
+                Opaque,
+            ),
+            (
+                "export const f = (o) => [\"a\"].filter(async function (k) { return o[k]; });",
+                Opaque,
+            ),
+            (
+                "export const f = (o) => [\"a\"].filter(function* (k) { yield o[k]; });",
+                Opaque,
+            ),
+            // R3b's receiver: a binding not the array the module made.
+            (
+                "let ks = [\"a\"]; ks = g(); export const f = (o) => ks.filter((k) => o[k]);",
+                Opaque,
+            ),
+            (
+                "const ks = [\"a\"]; g(ks); export const f = (o) => ks.filter((k) => o[k]);",
+                Opaque,
+            ),
+            (
+                "export const ks = [\"a\"]; export const f = (o) => ks.filter((k) => o[k]);",
+                Opaque,
+            ),
+            (
+                "const ks = [\"a\"]; ks.filter = g; export const f = (o) => ks.filter((k) => o[k]);",
+                Every,
+            ),
+            (
+                "const ks = g(); export const f = (o) => ks.filter((k) => o[k]);",
+                Opaque,
+            ),
+            (
+                "const A = { from: g }; export const f = (o, x) => A.from(x).filter((k) => o[k]);",
+                Opaque,
+            ),
+            // `Array.prototype` not intact.
+            // A told key's read relies on nothing: `Array.prototype` or `String` written is its
+            // own route.
+            (
+                "Array.prototype.filter = g; export const f = (o) => [1].filter((x) => x[0]);",
+                Every,
+            ),
+            (
+                "String = g; export const f = (o) => String(o[0]) + String(o[\"a\"]);",
+                Intact(Builtin::Conversions),
+            ),
+            (
+                "Array.prototype.filter = g; export const f = (o) => [\"a\"].filter((k) => o[k]);",
+                Opaque,
+            ),
+            (
+                "Array = g; export const f = (o, x) => Array.from(x).filter((k) => o[k]);",
+                Opaque,
             ),
         ],
         find,
