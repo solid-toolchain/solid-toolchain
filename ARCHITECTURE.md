@@ -980,10 +980,20 @@ every one tested reported and not reported, every fix applied and re-checked):
   computation by hand (Solid's `refresh` or `Errored` imported under any name, `Errored`
   unbound, a Solid namespace, the memo's binding escaped or not plain). And main's walk of the
   code before the `await` (nested functions included, at most 256 nodes, no code of the
-  module's run, the accessor never named): every report is one `main` makes. Known false
-  reports (pre-existing on `main`, #246): the writer never mounted, the memo never read, the
-  writer `disabled`, a `ref` that stops the click, a read that does not change the value.
-  Solid 2.0.4 tracks an async function's reads only until it awaits. No fix.
+  module's run, the accessor never named): every report is one `main` makes. And only where
+  the stale value shows (#246): an async memo (not an effect, given no options) returning the
+  read whole (not a boolean: Solid renders none), joined to a string literal or as a
+  template's only substitution, in the first statement after the `await`'s but for local
+  signal reads, each write of the initial value's type; F1 proving the memo created in a component kept mounted (an exported entry, or a local
+  component an entry returns whole); `{m()}` the whole child of a native element of the
+  component's returned template (F1 creates it, M6 P1 and P2: computed at creation, kept); a
+  setter call that an `onClick` handler on an element of that template before the read runs
+  first whenever it fires (its expression body, or its first statement; not a generator; one
+  `onClick` only), no `disabled`, `inert`, `hidden`, `popover`, `style`, `ref` or spread on the
+  writer, the read's element or their ancestors, plain flow tags only), in a module that reaches no element (`CheckCx::may_reach_elements`). The writer
+  never mounted, the memo never read, the writer `disabled`, a `ref` that stops the click, a
+  read that does not change the value: silent. Solid 2.0.4 tracks an async function's reads
+  only until it awaits. No fix.
   A third kind: a member of a rendered component's props object (the parameter, `merge`/`omit`
   of it, an alias) assigned or updated, the object itself the target's object (not a member of a
   member, `delete` or a destructuring target, nor a write the modes fact proves never runs in

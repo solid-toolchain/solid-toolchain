@@ -8,7 +8,10 @@
 //! - `W`, the writes kind: `props.label = "b"` (`C` rendered with a literal prop, so the write
 //!   lands where it runs);
 //! - `S`, a stale use: `const label = props.label`, shown in `<p title={label}>`;
-//! - `A`, the after-`await` kind: an async effect reading the body's own signal after `await`;
+//! - `A`, the after-`await` kind: an async effect reading the body's own signal after `await`
+//!   (in no form since #246: the kind reports only a memo whose staleness a mounted component
+//!   shows, which none of these forms is; `reactivity.rs`'s `reads_after_await_*` hold its
+//!   dead writers);
 //! - `E`, the expected-function kind: `untrack(1)`.
 //!
 //! A form places the site where it never runs (and its twin, a token away, where it runs in
@@ -40,7 +43,7 @@ pub struct Form {
 }
 
 pub const FORM: Form = Form {
-    kinds: "WSAE",
+    kinds: "WSE",
     module: "",
     pre: "",
     wrap: "SITE",
@@ -362,7 +365,7 @@ pub const STILL_REPORTED: &[(Form, Runs)] = &[
     // The harness renders every export, as another module may.
     (
         Form {
-            kinds: "SAE",
+            kinds: "SE",
             app: "EXPORT_C",
             ..FORM
         },
