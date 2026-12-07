@@ -36,7 +36,7 @@ use solid_kernel::Span;
 use solid_semantic::called::Called;
 use solid_semantic::calls::{FnId, FunctionKind};
 use solid_semantic::components::ComponentShapes;
-use solid_semantic::effects::{Ask, Builds, Completion, Context, Kind, Oracle, Runs};
+use solid_semantic::effects::{Ask, Attests, Builds, Completion, Context, Kind, Oracle, Runs};
 use solid_semantic::executes::{Entries, Exec, Executes, Why};
 use solid_semantic::host::{Build, Known, OutputMode};
 use solid_semantic::modes::{MetaEnv, Modes, Reach, ServerDom};
@@ -228,7 +228,15 @@ impl CheckCx<'_, '_> {
                         calls,
                         self.imports(),
                         self.facts.jsx(),
-                        self.meta_env().ssr,
+                        Attests {
+                            meta_env: self.meta_env().ssr,
+                            // Fact M6, P3a: a component's tag compiles to `createComponent`,
+                            // and its value goes to the DOM's or the server's renderer.
+                            components: matches!(
+                                self.render_config().generate.known(),
+                                Some(OutputMode::Dom | OutputMode::Ssr | OutputMode::Web)
+                            ),
+                        },
                         &|group| self.intrinsics().intact(group),
                     )
                 })

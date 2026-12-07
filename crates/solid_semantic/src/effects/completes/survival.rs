@@ -23,8 +23,8 @@
 //! - what the function returns is a value the renderer takes without running code of the
 //!   module's ([`Completion::delivers`]): a primitive literal, `undefined`, a template
 //!   literal, a JSX element (a native element's node; a component element's value is the
-//!   component's, and any component element after the site is itself a step F1 does not
-//!   prove), a `const` holding a native element, and `?:`, `&&`, `||`, `??` and sequences
+//!   component's, and a component element after the site is itself a step F1 proves only
+//!   where that value is one too: P3a's `Hazard::Component`), a `const` holding a native element, and `?:`, `&&`, `||`, `??` and sequences
 //!   over those. An array, a fragment, a function, an object: not proven (an insert walks the
 //!   array, calls the function, reads `nodeType`);
 //! - recursively, for every site that may run the function (all of them: a component rendered

@@ -1252,34 +1252,59 @@ fn run(probes: &[(String, String, Vec<String>)]) -> Vec<Ran> {
     run_with(probes, false)
 }
 
+/// The footers a run appends to each build: the client builds', the server build's, and with
+/// a real hydration the SSR hydratable build's and its hydration's.
+struct Footers {
+    client: &'static str,
+    server: &'static str,
+    ssr: &'static str,
+    rehydrate: &'static str,
+}
+
+const FOOTERS: Footers = Footers {
+    client: FOOTER,
+    server: FOOTER,
+    ssr: SSR_FOOTER,
+    rehydrate: REHYDRATE_FOOTER,
+};
+
 /// [`run`], with `rehydrate` a real hydration too: the SSR hydratable build renders `App` to a
 /// string, and the DOM hydratable build hydrates it.
 fn run_with(probes: &[(String, String, Vec<String>)], rehydrate: bool) -> Vec<Ran> {
+    run_footers(probes, rehydrate, &FOOTERS)
+}
+
+/// [`run_with`], each build given its footer from `footers` (`@RESET@` clears the markers).
+fn run_footers(
+    probes: &[(String, String, Vec<String>)],
+    rehydrate: bool,
+    footers: &Footers,
+) -> Vec<Ran> {
     let mut input: Vec<serde_json::Value> = Vec::new();
     for (name, source, keys) in probes {
         let marks: String = keys
             .iter()
             .map(|key| format!("if (__s_{key}) m(\"s:{key}\"); "))
             .collect();
-        let footer = FOOTER.replace("@MARKS@", &marks);
+        let reset: String = keys.iter().map(|key| format!("__s_{key} = 0; ")).collect();
+        let fill = |footer: &str| footer.replace("@MARKS@", &marks).replace("@RESET@", &reset);
         for (env, side) in ENVIRONMENTS {
             let backend = Backend::parse(side).unwrap();
             let compile_with =
                 |mode: Mode, footer: &str| match backend.compile(name, "probe.tsx", source, mode) {
-                    Ok(code) => format!("{code}{}", footer.replace("@MARKS@", &marks)),
+                    Ok(code) => format!("{code}{}", fill(footer)),
                     Err(error) => panic!("{name}: compile: {error}"),
                 };
-            let compile = |mode: Mode| compile_with(mode, &footer);
             let mut case = serde_json::json!({
                 "key": name,
                 "env": env,
-                "client": compile(Mode::Dom),
-                "hydrate": compile(Mode::DomHydratable),
-                "server": compile(Mode::Ssr),
+                "client": compile_with(Mode::Dom, footers.client),
+                "hydrate": compile_with(Mode::DomHydratable, footers.client),
+                "server": compile_with(Mode::Ssr, footers.server),
             });
             if rehydrate {
-                case["ssr"] = compile_with(Mode::SsrHydratable, SSR_FOOTER).into();
-                case["rehydrate"] = compile_with(Mode::DomHydratable, REHYDRATE_FOOTER).into();
+                case["ssr"] = compile_with(Mode::SsrHydratable, footers.ssr).into();
+                case["rehydrate"] = compile_with(Mode::DomHydratable, footers.rehydrate).into();
             }
             input.push(case);
         }
@@ -1412,4 +1437,237 @@ fn executes_holds_at_runtime() {
 #[ignore = "needs Node and `pnpm install`"]
 fn anchors_hold_at_runtime() {
     check_anchors();
+}
+
+// ---- Fact M6, piece P3a: a props-blind local component's tag completes --------------------
+
+/// What a P3a probe's `Child` does at runtime, in every build (client, hydratable, a real
+/// hydration of the SSR hydratable build's markup, the server's two requests; production and
+/// development).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Tag {
+    /// Runs in every build, at each render: the fact must prove it.
+    Live,
+    /// Runs in none: the earlier tag (or its props) throws. The fact must not prove it (the
+    /// decline's twin witness).
+    Dead,
+    /// The fact declines; the runtime is not claimed (it may run: a recall loss).
+    Any,
+}
+
+/// The renders of a P3a probe: `App` twice in each build (the server's two requests, each a
+/// `renderToString`), the markers logged per render; a real hydration once.
+const TAG_CLIENT: &str = "\nimport { createComponent as __cc, createRoot as __cr, flush as __fl } from \"solid-js\";\ntry { for (let __i = 0; __i < 2; __i++) { @RESET@ try { __cr(() => __cc(App, {})); __fl(); } catch (__e) {} @MARKS@ } } finally { globalThis.done = new Promise((resolve) => setTimeout(resolve, 0)); }\n";
+const TAG_SERVER: &str = "\nimport { createComponent as __cc } from \"solid-js\";\nimport { renderToString as __rts } from \"@solidjs/web\";\ntry { for (let __i = 0; __i < 2; __i++) { @RESET@ try { __rts(() => __cc(App, {})); } catch (__e) {} @MARKS@ } } finally { globalThis.done = new Promise((resolve) => setTimeout(resolve, 0)); }\n";
+const TAG_SSR: &str = "\nimport { createComponent as __cc } from \"solid-js\";\nimport { renderToString as __rts } from \"@solidjs/web\";\nlet __html = \"\";\ntry { __html = __rts(() => __cc(App, {})); } catch (__e) {}\nm(\"html:\" + __html); @MARKS@\n";
+const TAG_REHYDRATE: &str = "\nimport { createComponent as __cc, flush as __fl } from \"solid-js\";\nimport { hydrate as __hy } from \"@solidjs/web\";\ntry { __hy(() => __cc(App, {}), document.getElementById(\"root\")); __fl(); } catch (__e) {} @MARKS@\n";
+
+/// The probes' shared head: a props-blind `Ok`, the marked `Child`, and throwing helpers.
+const TAG_HEAD: &str = "function Ok() { return <i />; }\nfunction Child() { S(a); return null; }\nfunction boom() { throw new Error(\"boom\"); }\nfunction Boom() { throw new Error(\"Boom\"); }\n";
+
+/// (name, `App` and its helpers, what `Child` does): the design's twin probes beside the
+/// positive controls.
+const TAGS: &[(&str, &str, Tag)] = &[
+    (
+        "<Boom/><Child/>",
+        "export function App() { return <div><Boom /><Child /></div>; }",
+        Tag::Dead,
+    ),
+    (
+        "<Ok/><Child/>",
+        "export function App() { return <div><Ok /><Child /></div>; }",
+        Tag::Live,
+    ),
+    (
+        "a fragment",
+        "export function App() { return <><Ok /><Child /></>; }",
+        Tag::Live,
+    ),
+    (
+        "a fragment after a throwing one",
+        "export function App() { return <><Boom /><Ok /><Child /></>; }",
+        Tag::Dead,
+    ),
+    (
+        "an array",
+        "export function App() { return [<Ok />, <Child />]; }",
+        Tag::Live,
+    ),
+    (
+        "its getters never run",
+        "export function App() { return <div><Ok x={null.x}>{null.y}</Ok><Child /></div>; }",
+        Tag::Live,
+    ),
+    (
+        "an unread parameter",
+        "function Quiet(props) { return null; }\nexport function App() { return <div><Quiet x={boom()} /><Child /></div>; }",
+        Tag::Live,
+    ),
+    (
+        "reading the throwing prop",
+        "function Reads(props) { return props.x; }\nexport function App() { return <div><Reads x={null.x} /><Child /></div>; }",
+        Tag::Dead,
+    ),
+    (
+        "a destructured parameter's getter throws",
+        "function Reads({ x }) { return null; }\nexport function App() { return <div><Reads x={null.x} /><Child /></div>; }",
+        Tag::Dead,
+    ),
+    (
+        "reading a throwing child",
+        "function Reads(props) { return props.children; }\nexport function App() { return <div><Reads>{null.x}</Reads><Child /></div>; }",
+        Tag::Dead,
+    ),
+    (
+        "reading arguments",
+        "function Reads() { return arguments[0].x.y; }\nexport function App() { return <div><Reads x={null} /><Child /></div>; }",
+        Tag::Dead,
+    ),
+    (
+        "a static-marked prop throws at the tag",
+        "export function App() { return <div><Ok x={/*@static*/ boom()} /><Child /></div>; }",
+        Tag::Dead,
+    ),
+    (
+        "a spread of a throwing member (read lazily)",
+        "export function App() { return <div><Ok {...null.x} /><Child /></div>; }",
+        Tag::Any,
+    ),
+    (
+        "an empty spread",
+        "export function App() { return <div><Ok {...{}} /><Child /></div>; }",
+        Tag::Any,
+    ),
+    (
+        "a reassigned binding",
+        "let C = Ok;\nC = Boom;\nexport function App() { return <div><C /><Child /></div>; }",
+        Tag::Dead,
+    ),
+    (
+        "an async component",
+        "async function Later() { return null; }\nexport function App() { return <div><Later /><Child /></div>; }",
+        Tag::Any,
+    ),
+    (
+        "a generator component",
+        "function* Gen() { yield null.x; }\nexport function App() { return <div><Gen /><Child /></div>; }",
+        Tag::Any,
+    ),
+    (
+        "returning a function the insert calls",
+        "function Fn() { return () => null.x; }\nexport function App() { return <div><Fn /><Child /></div>; }",
+        Tag::Any,
+    ),
+    (
+        "returning an object escape converts",
+        "function Obj() { return { toString() { throw new Error(\"s\"); } }; }\nexport function App() { return <div><Obj /><Child /></div>; }",
+        Tag::Any,
+    ),
+    (
+        "frozen (development's createComponent assigns to it)",
+        "Object.freeze(Ok);\nexport function App() { return <div><Ok /><Child /></div>; }",
+        Tag::Any,
+    ),
+    (
+        "an exported component",
+        "export function Shown() { return <i />; }\nexport function App() { return <div><Shown /><Child /></div>; }",
+        Tag::Any,
+    ),
+    (
+        "returning a proven component",
+        "function Outer() { return <Ok />; }\nexport function App() { return <div><Outer /><Child /></div>; }",
+        Tag::Live,
+    ),
+    (
+        "returning a throwing component",
+        "function Outer() { return <Boom />; }\nexport function App() { return <div><Outer /><Child /></div>; }",
+        Tag::Dead,
+    ),
+    (
+        "a primitive and literal markup",
+        "function Label() { return \"t\"; }\nfunction Static() { return <b title=\"t\">x</b>; }\nexport function App() { return <div><Label /><Static /><Child /></div>; }",
+        Tag::Live,
+    ),
+    (
+        "a later native part (every build runs the tags first)",
+        "export function App() { return <section><Ok /><Child /><b title={null.x} /></section>; }",
+        Tag::Live,
+    ),
+];
+
+/// Fact M6, piece P3a (`Hazard::Component`): wherever `executes` proves `Child` runs past an
+/// earlier sibling tag, it runs in every build at each render; each declined twin that throws
+/// never runs it (the decline is needed).
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn component_tags_hold_at_runtime() {
+    let prepared: Vec<(String, String, Vec<String>)> = TAGS
+        .iter()
+        .map(|(name, app, _)| {
+            let (source, keys) = source(&format!("{TAG_HEAD}{app}"));
+            ((*name).to_owned(), source, keys)
+        })
+        .collect();
+    let footers = Footers {
+        client: TAG_CLIENT,
+        server: TAG_SERVER,
+        ssr: TAG_SSR,
+        rehydrate: TAG_REHYDRATE,
+    };
+    let ran = run_footers(&prepared, true, &footers);
+    let mut failures = Vec::new();
+    let mut table = Vec::new();
+    let mut seen = [0usize; 3];
+    for (index, ((name, _, tag), (_, source, _))) in TAGS.iter().zip(&prepared).enumerate() {
+        let runs = &ran[index * ENVIRONMENTS.len()..(index + 1) * ENVIRONMENTS.len()];
+        let count = |marks: &[String]| marks.iter().filter(|mark| *mark == "s:a").count();
+        // Two renders each in the client builds and on the server, one in the hydration.
+        let mut counts = Vec::new();
+        for run in runs {
+            if run
+                .errors
+                .iter()
+                .any(|error| error.starts_with("bundle") || error.contains("compile:"))
+            {
+                failures.push(format!("{name}: {:?}", run.errors));
+            }
+            counts.push([
+                count(&run.client),
+                count(&run.hydrate),
+                count(&run.server),
+                count(&run.rehydrate),
+            ]);
+        }
+        let all = counts
+            .iter()
+            .all(|[c, h, s, r]| *c == 2 && *h == 2 && *s == 2 && *r == 1);
+        let none = counts
+            .iter()
+            .all(|counts| counts.iter().all(|count| *count == 0));
+        let found = answers(source, Fact::Executes);
+        let proven = found == ["a P P"];
+        match tag {
+            Tag::Live if !proven => failures.push(format!("{name}: live, the fact says {found:?}")),
+            Tag::Dead | Tag::Any if found != ["a U U"] => {
+                failures.push(format!("{name}: the fact says {found:?}, declared {tag:?}"));
+            }
+            _ => {}
+        }
+        if proven && !all {
+            failures.push(format!(
+                "{name}: proven, ran {counts:?}: {:?}",
+                runs.iter().map(|run| &run.errors).collect::<Vec<_>>()
+            ));
+        }
+        if *tag == Tag::Dead && !none {
+            failures.push(format!("{name}: declared dead, ran {counts:?}"));
+        }
+        seen[*tag as usize] += 1;
+        table.push(format!(
+            "{name} | {tag:?} | {found:?} | client, hydrate, server, rehydrate per env {counts:?}"
+        ));
+    }
+    eprintln!("{}", table.join("\n"));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_eq!(seen, [8, 9, 8], "{seen:?}");
 }
