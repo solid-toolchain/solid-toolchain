@@ -1022,6 +1022,288 @@ fn props_blind_component_tags_complete() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Fact M6, piece P3b: the helpers of [`P3B_CASES`], beside [`P3A`]'s.
+const P3B: &str = "function boom() { throw 0; }\nfunction one() { return 1; }\nfunction R(props) { props.x; return null; }\n";
+
+/// Fact M6, piece P3b: a component reading its props, each read running the tag's getter
+/// for the key, judged at the tag (`a key client server` under each attested output).
+const P3B_CASES: &[(&str, &str, &str)] = &[
+    (
+        "a throwing getter, read",
+        "export function App() { return <div><R x={null.x} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "a throwing getter, never read",
+        "export function App() { return <div><R y={null.x} /><Child /></div>; }",
+        "a P P",
+    ),
+    (
+        "a getter calling a proven function",
+        "export function App() { return <div><R x={one()} /><Child /></div>; }",
+        "a P P",
+    ),
+    (
+        "a getter calling a throwing function",
+        "export function App() { return <div><R x={boom()} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "a static value",
+        "export function App() { return <div><R x={1} /><Child /></div>; }",
+        "a P P",
+    ),
+    (
+        "a string and a boolean",
+        "function Str(props) { props.x; props.y; return null; }\nexport function App() { return <div><Str x=\"s\" y /><Child /></div>; }",
+        "a P P",
+    ),
+    (
+        "an absent key",
+        "export function App() { return <div><R /><Child /></div>; }",
+        "a P P",
+    ),
+    (
+        "an absent key, Object.prototype maybe written (a string naming it: F4)",
+        "const code = \"Object.prototype.x\";\nexport function App() { return <div><R /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "a present key, Object.prototype maybe written",
+        "const code = \"Object.prototype.x\";\nexport function App() { return <div><R x={1} /><Child /></div>; }",
+        "a P P",
+    ),
+    (
+        "a getter reading a binding in its temporal dead zone",
+        "export function App() { const view = <div><R x={late.y} /><Child /></div>; let late = {}; return view; }",
+        "a U U",
+    ),
+    (
+        "a getter whose closure the server hoists in its temporal dead zone",
+        "function take(f) { return 1; }\nexport function App() { const view = <div><R x={take(() => late)} /><Child /></div>; let late = 1; return view; }",
+        "a P U",
+    ),
+    (
+        "a static-marked prop is judged at the tag",
+        "export function App() { return <div><R x={/*@static*/ boom()} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "a destructured parameter's getters, at entry",
+        "function D({ x, y }) { return null; }\nexport function App() { return <div><D x={one()} /><Child /></div>; }",
+        "a P P",
+    ),
+    (
+        "a destructured parameter's throwing getter",
+        "function D({ y, x }) { return null; }\nexport function App() { return <div><D x={boom()} y={1} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "a destructured parameter renamed",
+        "function D({ x: renamed }) { return renamed; }\nexport function App() { return <div><D x={null.x} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "a read in a nested function never called",
+        "function N(props) { const later = () => props.x; return null; }\nexport function App() { return <div><N x={null.x} /><Child /></div>; }",
+        "a P P",
+    ),
+    (
+        "a read in a nested function called (a step of its own: declined)",
+        "function N(props) { const now = () => props.x; now(); return null; }\nexport function App() { return <div><N x={1} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "a read in a memo (it catches)",
+        "function M(props) { createMemo(() => props.x); return null; }\nexport function App() { return <div><M x={null.x} /><Child /></div>; }",
+        "a P P",
+    ),
+    (
+        "a read in an effect's compute (the server runs it)",
+        "function E(props) { createEffect(() => props.x, () => {}); return null; }\nexport function App() { return <div><E x={null.x} /><Child /></div>; }",
+        "a P U",
+    ),
+    (
+        "a read after a return (dead code: never runs)",
+        "function L(props) { return null; props.x; }\nexport function App() { return <div><L x={null.x} /><Child /></div>; }",
+        "a P P",
+    ),
+    (
+        "a read after a conditional return (judged all the same)",
+        "function L(props) { if (one()) return null; props.x; return null; }\nexport function App() { return <div><L x={null.x} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "a read after a conditional return, safe",
+        "function L(props) { if (one()) return null; props.x; return null; }\nexport function App() { return <div><L x={1} /><Child /></div>; }",
+        "a P P",
+    ),
+    (
+        "reading children it is given",
+        "function K(props) { props.children; return null; }\nexport function App() { return <div><K>t</K><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "reading children it is not given",
+        "function K(props) { props.children; return null; }\nexport function App() { return <div><K /><Child /></div>; }",
+        "a P P",
+    ),
+    (
+        "reading a ref (the method the compiler writes)",
+        "function F(props) { props.ref; return null; }\nexport function App() { return <div><F ref={() => {}} /><Child /></div>; }",
+        "a P P",
+    ),
+    (
+        "a key passed twice (each attribute judged)",
+        "export function App() { return <div><R x={1} x={2} /><Child /></div>; }",
+        "a P P",
+    ),
+    (
+        "a namespaced attribute (a key no static read names)",
+        "export function App() { return <div><R a:b=\"1\" x={1} /><Child /></div>; }",
+        "a P P",
+    ),
+    (
+        "a __proto__ attribute",
+        "export function App() { return <div><R __proto__={null} x={1} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "a spread (mergeProps)",
+        "export function App() { return <div><R {...{ x: 1 }} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "a default in a destructured parameter",
+        "function D({ x = 1 }) { return null; }\nexport function App() { return <div><D x={1} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "a destructured parameter with a default",
+        "function D({ x } = {}) { return null; }\nexport function App() { return <div><D x={1} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "a nested pattern",
+        "function D({ x: { y } }) { return null; }\nexport function App() { return <div><D x={{ y: 1 }} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "a computed key",
+        "function D({ [\"x\"]: x }) { return null; }\nexport function App() { return <div><D x={1} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "a rest property",
+        "function D({ x, ...rest }) { return null; }\nexport function App() { return <div><D x={1} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "props reassigned",
+        "function W(props) { props = {}; return null; }\nexport function App() { return <div><W x={1} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "a prop written",
+        "function W(props) { props.x; props.y = 1; return null; }\nexport function App() { return <div><W x={1} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "a prop deleted",
+        "function W(props) { props.x; delete props.y; return null; }\nexport function App() { return <div><W x={1} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "props enumerated",
+        "function W(props) { props.x; Object.keys(props); return null; }\nexport function App() { return <div><W x={1} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "props aliased",
+        "function W(props) { const p = props; p.x; return null; }\nexport function App() { return <div><W x={1} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "props passed on",
+        "function blind(p) { return null; }\nfunction W(props) { props.x; blind(props); return null; }\nexport function App() { return <div><W x={1} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "props spread on",
+        "function W(props) { props.x; return <Ok {...props} />; }\nexport function App() { return <div><W x={1} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "an optional read",
+        "function W(props) { props?.x; return null; }\nexport function App() { return <div><W x={1} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "a computed read",
+        "function W(props) { props[\"x\"]; return null; }\nexport function App() { return <div><W x={1} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "arguments",
+        "function W(props) { props.x; arguments; return null; }\nexport function App() { return <div><W x={1} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "a second parameter read",
+        "function W(props, other) { other; return null; }\nexport function App() { return <div><W x={1} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "a forwarded prop (the holder's own props read in the getter: declined)",
+        "function Outer(props) { return <R x={props.y} />; }\nexport function App() { return <div><Outer y={1} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "returning a prop (not a value the renderer takes as is)",
+        "function V(props) { return props.x; }\nexport function App() { return <div><V x={1} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "two tags of one component, one throwing",
+        "export function App() { return <div><R x={1} /><R x={boom()} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "a nested component reading its parent's props",
+        "function Outer(props) { function Inner(p) { p.y; props.x; return null; } return <Inner />; }\nexport function App() { return <div><Outer x={null.x} /><Child /></div>; }",
+        "a U U",
+    ),
+    (
+        "two tags of one component, both safe",
+        "export function App() { return <div><R x={one()} /><R /><Child /></div>; }",
+        "a P P",
+    ),
+];
+
+/// Fact M6, piece P3b (`Hazard::Component` of a component reading its props).
+#[test]
+fn prop_reading_component_tags_complete() {
+    let mut failures = Vec::new();
+    for (name, app, expected) in P3B_CASES {
+        let body = format!("{P3A}{P3B}{app}");
+        for output in [OutputMode::Dom, OutputMode::Ssr, OutputMode::Web] {
+            let found = answers_under(&body, Some(output.clone()));
+            if found != [*expected] {
+                failures.push(format!(
+                    "{name} ({output:?}): {found:?}, expected {expected}"
+                ));
+            }
+        }
+        for output in [None, Some(OutputMode::Universal)] {
+            let found = answers_under(&body, output.clone());
+            if found != ["a U U"] {
+                failures.push(format!("{name} ({output:?}): {found:?}, expected a U U"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 #[test]
 fn section_s_rows_against_executes() {
     let mut failures = Vec::new();

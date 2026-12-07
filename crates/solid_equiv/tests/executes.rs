@@ -1453,6 +1453,11 @@ enum Tag {
     Dead,
     /// The fact declines; the runtime is not claimed (it may run: a recall loss).
     Any,
+    /// Proven in the client builds only (`a P U`): runs there at each render; the server's is
+    /// not claimed (fact M6, P3b: an effect's compute the server runs, which throws there; a
+    /// getter's closure over a binding `hoistProps` may pass at the tag, which this compiler
+    /// keeps out when declared after the tag).
+    Client,
 }
 
 /// The renders of a P3a probe: `App` twice in each build (the server's two requests, each a
@@ -1593,6 +1598,212 @@ const TAGS: &[(&str, &str, Tag)] = &[
         "export function App() { return <section><Ok /><Child /><b title={null.x} /></section>; }",
         Tag::Live,
     ),
+    // ---- Fact M6, piece P3b: a component reading its props (`R` reads `props.x`) ----
+    (
+        "P3b: a static prop, read",
+        "function R(props) { props.x; return null; }\nexport function App() { return <div><R x={1} /><Child /></div>; }",
+        Tag::Live,
+    ),
+    (
+        "P3b: an absent prop, read",
+        "function R(props) { props.x; return null; }\nexport function App() { return <div><R /><Child /></div>; }",
+        Tag::Live,
+    ),
+    (
+        "P3b: a getter calling a proven function, read",
+        "function one() { return 1; }\nfunction R(props) { props.x; return null; }\nexport function App() { return <div><R x={one()} /><Child /></div>; }",
+        Tag::Live,
+    ),
+    (
+        "P3b: a throwing getter never read, beside a read one",
+        "function R(props) { props.x; return null; }\nexport function App() { return <div><R x={1} y={null.x} /><Child /></div>; }",
+        Tag::Live,
+    ),
+    (
+        "P3b: a string and a boolean, read",
+        "function Str(props) { props.x; props.y; return null; }\nexport function App() { return <div><Str x=\"s\" y /><Child /></div>; }",
+        Tag::Live,
+    ),
+    (
+        "P3b: a destructured parameter's getters, at entry",
+        "function one() { return 1; }\nfunction D({ x, y }) { return null; }\nexport function App() { return <div><D x={one()} /><Child /></div>; }",
+        Tag::Live,
+    ),
+    (
+        "P3b: a read in a memo (it catches)",
+        "function M(props) { createMemo(() => props.x); return null; }\nexport function App() { return <div><M x={null.x} /><Child /></div>; }",
+        Tag::Live,
+    ),
+    (
+        "P3b: a read in a nested function never called",
+        "function N(props) { const later = () => props.x; return null; }\nexport function App() { return <div><N x={null.x} /><Child /></div>; }",
+        Tag::Live,
+    ),
+    (
+        "P3b: a read after a return (dead code)",
+        "function L(props) { return null; props.x; }\nexport function App() { return <div><L x={null.x} /><Child /></div>; }",
+        Tag::Live,
+    ),
+    (
+        "P3b: two tags of one component",
+        "function one() { return 1; }\nfunction R(props) { props.x; return null; }\nexport function App() { return <div><R x={one()} /><R /><Child /></div>; }",
+        Tag::Live,
+    ),
+    (
+        "P3b: children read where the tag has none",
+        "function K(props) { props.children; return null; }\nexport function App() { return <div><K /><Child /></div>; }",
+        Tag::Live,
+    ),
+    (
+        "P3b: a getter calling a throwing function, read",
+        "function R(props) { props.x; return null; }\nexport function App() { return <div><R x={boom()} /><Child /></div>; }",
+        Tag::Dead,
+    ),
+    (
+        "P3b: a getter reading a binding in its temporal dead zone",
+        "function R(props) { props.x; return null; }\nexport function App() { const view = <div><R x={late.y} /><Child /></div>; let late = {}; return view; }",
+        Tag::Dead,
+    ),
+    (
+        "P3b: a static-marked prop throws at the tag",
+        "function R(props) { return null; }\nexport function App() { return <div><R x={/*@static*/ boom()} /><Child /></div>; }",
+        Tag::Dead,
+    ),
+    (
+        "P3b: the second of two tags throws",
+        "function R(props) { props.x; return null; }\nexport function App() { return <div><R x={1} /><R x={boom()} /><Child /></div>; }",
+        Tag::Dead,
+    ),
+    (
+        "P3b: a getter's closure over a later binding (the server's declined: hoistProps may pass it)",
+        "function take(f) { return 1; }\nfunction R(props) { props.x; return null; }\nexport function App() { const view = <div><R x={take(() => late)} /><Child /></div>; let late = 1; return view; }",
+        Tag::Client,
+    ),
+    (
+        "P3b: a read in an effect's compute (the server runs it)",
+        "function E(props) { createEffect(() => props.x, () => {}); return null; }\nexport function App() { return <div><E x={null.x} /><Child /></div>; }",
+        Tag::Client,
+    ),
+    (
+        "P3b: a read in a nested function called",
+        "function N(props) { const now = () => props.x; now(); return null; }\nexport function App() { return <div><N x={null.x} /><Child /></div>; }",
+        Tag::Dead,
+    ),
+    (
+        "P3b: a read after a conditional return",
+        "function one() { return 1; }\nfunction L(props) { if (one()) return null; props.x; return null; }\nexport function App() { return <div><L x={null.x} /><Child /></div>; }",
+        Tag::Any,
+    ),
+    (
+        "P3b: children read where the tag throws in them",
+        "function K(props) { props.children; return null; }\nexport function App() { return <div><K>{null.x}</K><Child /></div>; }",
+        Tag::Dead,
+    ),
+    (
+        "P3b: a ref read (the method the compiler writes)",
+        "function F(props) { props.ref; return null; }\nexport function App() { return <div><F ref={() => {}} /><Child /></div>; }",
+        Tag::Live,
+    ),
+    (
+        "P3b: a key passed twice, the last throwing",
+        "function R(props) { props.x; return null; }\nexport function App() { return <div><R x={1} x={null.x} /><Child /></div>; }",
+        Tag::Dead,
+    ),
+    (
+        "P3b: a namespaced attribute beside a read one",
+        "function R(props) { props.x; return null; }\nexport function App() { return <div><R a:b=\"1\" x={1} /><Child /></div>; }",
+        Tag::Live,
+    ),
+    (
+        "P3b: a __proto__ attribute (this compiler writes it as a computed key: an own prop)",
+        "function R(props) { props.x; return null; }\nexport function App() { return <div><R __proto__={{ get x() { throw new Error(\"p\"); } }} /><Child /></div>; }",
+        Tag::Any,
+    ),
+    (
+        "P3b: a spread whose getter is read (mergeProps)",
+        "function R(props) { props.x; return null; }\nexport function App() { return <div><R {...{ get x() { throw new Error(\"s\"); } }} /><Child /></div>; }",
+        Tag::Dead,
+    ),
+    (
+        "P3b: a default in a destructured parameter runs",
+        "function D({ x = boom() }) { return null; }\nexport function App() { return <div><D /><Child /></div>; }",
+        Tag::Dead,
+    ),
+    (
+        "P3b: a destructured parameter's default never runs",
+        "function D({ x } = boom()) { return null; }\nexport function App() { return <div><D x={1} /><Child /></div>; }",
+        Tag::Any,
+    ),
+    (
+        "P3b: a rest property copies every getter",
+        "function D({ x, ...rest }) { return null; }\nexport function App() { return <div><D x={1} y={null.x} /><Child /></div>; }",
+        Tag::Dead,
+    ),
+    (
+        "P3b: props reassigned, then read",
+        "function W(props) { props = { get x() { throw new Error(\"w\"); } }; props.x; return null; }\nexport function App() { return <div><W x={1} /><Child /></div>; }",
+        Tag::Dead,
+    ),
+    (
+        "P3b: a getter-only prop written (the harness evaluates sloppy code)",
+        "function one() { return 1; }\nfunction W(props) { props.x = 2; return null; }\nexport function App() { return <div><W x={one()} /><Child /></div>; }",
+        Tag::Any,
+    ),
+    (
+        "P3b: a prop deleted",
+        "function W(props) { props.x; delete props.y; return null; }\nexport function App() { return <div><W x={1} y={2} /><Child /></div>; }",
+        Tag::Any,
+    ),
+    (
+        "P3b: props enumerated",
+        "function W(props) { props.x; Object.keys(props); return null; }\nexport function App() { return <div><W x={1} /><Child /></div>; }",
+        Tag::Any,
+    ),
+    (
+        "P3b: props aliased, then read",
+        "function W(props) { const p = props; p.x; return null; }\nexport function App() { return <div><W x={null.x} /><Child /></div>; }",
+        Tag::Dead,
+    ),
+    (
+        "P3b: props passed on to a reader",
+        "function pass(p) { p.x; return null; }\nfunction W(props) { pass(props); return null; }\nexport function App() { return <div><W x={null.x} /><Child /></div>; }",
+        Tag::Dead,
+    ),
+    (
+        "P3b: an optional read",
+        "function W(props) { props?.x; return null; }\nexport function App() { return <div><W x={1} /><Child /></div>; }",
+        Tag::Any,
+    ),
+    (
+        "P3b: arguments read",
+        "function W(props) { arguments[0].x; return null; }\nexport function App() { return <div><W x={null.x} /><Child /></div>; }",
+        Tag::Dead,
+    ),
+    (
+        "P3b: a second parameter read",
+        "function W(props, other) { other.x; return null; }\nexport function App() { return <div><W x={1} /><Child /></div>; }",
+        Tag::Dead,
+    ),
+    (
+        "P3b: a forwarded prop (the holder's own props, read in the getter)",
+        "function R(props) { props.x; return null; }\nfunction Outer(props) { return <R x={props.y} />; }\nexport function App() { return <div><Outer y={null.x} /><Child /></div>; }",
+        Tag::Dead,
+    ),
+    (
+        "P3b: a nested component reading its parent's props",
+        "function Outer(props) { function Inner(p) { p.y; props.x; return null; } return <Inner />; }\nexport function App() { return <div><Outer x={null.x} /><Child /></div>; }",
+        Tag::Dead,
+    ),
+    (
+        "P3b: a key passed twice, both safe",
+        "function R(props) { props.x; return null; }\nexport function App() { return <div><R x={1} x={2} /><Child /></div>; }",
+        Tag::Live,
+    ),
+    (
+        "P3b: returning a prop",
+        "function V(props) { return props.x; }\nexport function App() { return <div><V x={1} /><Child /></div>; }",
+        Tag::Any,
+    ),
 ];
 
 /// Fact M6, piece P3a (`Hazard::Component`): wherever `executes` proves `Child` runs past an
@@ -1617,7 +1828,7 @@ fn component_tags_hold_at_runtime() {
     let ran = run_footers(&prepared, true, &footers);
     let mut failures = Vec::new();
     let mut table = Vec::new();
-    let mut seen = [0usize; 3];
+    let mut seen = [0usize; 4];
     for (index, ((name, _, tag), (_, source, _))) in TAGS.iter().zip(&prepared).enumerate() {
         let runs = &ran[index * ENVIRONMENTS.len()..(index + 1) * ENVIRONMENTS.len()];
         let count = |marks: &[String]| marks.iter().filter(|mark| *mark == "s:a").count();
@@ -1651,7 +1862,19 @@ fn component_tags_hold_at_runtime() {
             Tag::Dead | Tag::Any if found != ["a U U"] => {
                 failures.push(format!("{name}: the fact says {found:?}, declared {tag:?}"));
             }
+            Tag::Client if found != ["a P U"] => {
+                failures.push(format!(
+                    "{name}: the fact says {found:?}, declared client only"
+                ));
+            }
             _ => {}
+        }
+        // Proven in the client builds alone: run there at each render.
+        if found == ["a P U"] && !counts.iter().all(|[c, h, _, _]| *c == 2 && *h == 2) {
+            failures.push(format!(
+                "{name}: proven in the client only, ran {counts:?}: {:?}",
+                runs.iter().map(|run| &run.errors).collect::<Vec<_>>()
+            ));
         }
         if proven && !all {
             failures.push(format!(
@@ -1669,5 +1892,5 @@ fn component_tags_hold_at_runtime() {
     }
     eprintln!("{}", table.join("\n"));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert_eq!(seen, [8, 9, 8], "{seen:?}");
+    assert_eq!(seen, [22, 26, 16, 2], "{seen:?}");
 }
