@@ -139,7 +139,10 @@
 //!    Not a call of any other kind, a callback of any other kind (an event handler, a timer no
 //!    reader vouches for, an array method, `createRoot`), a function stored or passed:
 //!    `Unknown`.
-//! 2. **Reach and place.** The mode facts prove the node runs whenever its function's body runs
+//! 2. **Reach and place.** The node is not in code TypeScript erases (`Completion::erased`:
+//!    `declare` code, an ambient module or `declare global`, a body-less function's
+//!    parameters, a `declare` or `abstract` field, an interface; #331), nor is any site of a
+//!    chain. The mode facts prove the node runs whenever its function's body runs
 //!    to it (`Run::Runs`), it is not where the renderer defers it (a component's props or
 //!    children, a native element's expression container: `Completion::deferred`), and not in
 //!    a loop or a `catch` clause of its own function (`Completion::looped`: zero runs), and not
@@ -208,6 +211,9 @@ pub enum Why {
     /// The span starts with a `(` whose match is not provably its last character
     /// ([`unwrapped`]).
     Parenthesized,
+    /// In code TypeScript erases (`Completion::erased`: `declare` code, an ambient module, an
+    /// overload's parameters, an interface; #331).
+    Erased,
 }
 
 /// `span` without the parentheses that enclose all of it, and the whitespace and comments
@@ -451,8 +457,10 @@ impl Chains {
             for site in calls.sites_from(function) {
                 solid_kernel::work::tick();
                 let to = site.to;
+                // A site in erased code (#331) invokes nothing.
                 if self.reached[to.index()]
                     || completion.generator(to)
+                    || completion.erased(site.span)
                     || (settled && site.kind != SiteKind::Call)
                     || !accept(site)
                 {
@@ -538,6 +546,7 @@ impl Chains {
         span: Span,
     ) -> bool {
         self.reached(function)
+            && !completion.erased(span)
             && self
                 .first_at(completion, function, span)
                 .is_none_or(|runs| !before(runs.span, span))
@@ -915,6 +924,7 @@ impl Executes {
                 || completion.looped(calls, site.start)
                 || completion.reordered(site)
                 || completion.deferred(site)
+                || completion.erased(site)
                 || (oracle.reach)(site) != Run::Runs
             {
                 continue;
@@ -1139,6 +1149,9 @@ impl Executes {
         span: Span,
         anchored: bool,
     ) -> Exec {
+        if completion.erased(span) {
+            return Exec::Unknown(Why::Erased);
+        }
         if !self.chains.reached(function) {
             return Exec::Unknown(Why::Invoked(function));
         }
