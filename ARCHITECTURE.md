@@ -574,19 +574,24 @@ every one tested reported and not reported, every fix applied and re-checked):
   creating at most 16 signals, `writes::SIGNALS`: F2 reads it once per signal), a write of the
   other truthiness provably commits after the run read it (a lone pointer listener of the calm
   template the run returns, or a timer it registers right before that `return`, nothing in the
-  module able to stop it), and the run would then take another `return`; each of the two that
-  is an early return is reported where both render different output (single native elements
-  of different tags, C8's `same_tree`, or one such element and a primitive that renders none:
-  `return null;`, `return;`; the other's markup static). A final `return` of a `?:`, `&&` or
-  `||` whose first test (the logical's left) calls such an accessor, or the signal, through
-  `!` (TypeScript's wrappers aside) is reported where F2 proves the run would then return the
-  other branch from it (`Choice::other_value`, F2-a: the compiler leaves a `return`'s
-  conditional plain JavaScript in every build, and only the selected branch runs), the two
-  rendering different output the same way (`open() && <b>yes</b>` returns `false` first);
-  fixed as any final conditional, but not where only a timer's write is proven (it commits as
-  the first render settles: the fix would change what that render settles to).
-  Not `??` (its nullishness is not its truthiness), nor the signal's own value returned by
-  `||` once written (a literal not read there: a string may be markup on the server).
+  module able to stop it; a write in code no run of the component reaches does not count: a
+  branch the run skips, an `if` whose test is a literal, a function nothing names), and the
+  run would then take another `return`; each of the two that is an early return is reported
+  where both render different output (single native elements of different tags, C8's
+  `same_tree`; of one tag where both are all static markup, `writes::static_markup`: text,
+  plain attributes, listeners written in place; a class compared as its set of tokens, text
+  without its edge space, a value with other white space than single spaces between words
+  declined; or one such element and a primitive that
+  renders none: `return null;`, `return;`; the other's markup static). A final `return` of a
+  `?:`, `&&`, `||` or `??` whose first test (the logical's left) calls such an accessor, or
+  the signal, through `!` (TypeScript's wrappers aside; for `??` none, and a literal of each
+  nullishness) is reported where F2 proves the run would then return the other branch from it
+  (`Choice::other_value`, F2-a: the compiler leaves a `return`'s conditional plain JavaScript
+  in every build, and only the selected branch runs), the two rendering different output the
+  same way (`open() && <b>yes</b>` returns `false` first; `open() || <b>no</b>` returns the
+  setter's literal once written, never a string the server would insert as markup); fixed as
+  any final conditional, but not where only a timer's write is proven (it commits as the first
+  render settles: the fix would change what that render settles to).
   The lifetime premise: every report assumes the component may still be mounted when the
   source changes (Solid's contract: a component lives while its sources change). A component
   its parent unmounts before the source changes (a `<Show>` closed first) is reported too;

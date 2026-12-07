@@ -38,9 +38,9 @@
 //!    times (a cost bound, read from the source: "Cost"). A component this module calls, renders or passes on (a local
 //!    one above all) may be run unmounted or under a condition: not proven. The `return` its
 //!    first run takes (or its expression body) gives, as [`Scan::select`] reads it (through a
-//!    returned `?:`, `&&` or `||` whose test the getter decides, the branch the first literal
-//!    selects: [`Returned`]; the compiler leaves a `return`'s conditional plain JavaScript in
-//!    every build), a primitive that renders no element ([`Returned::primitive`]: no template
+//!    returned `?:`, `&&`, `||` or `??` whose test the getter decides, the branch the first
+//!    literal selects, by its truthiness or, for `??`, its nullishness: [`Returned`]; the
+//!    compiler leaves a `return`'s conditional plain JavaScript in every build), a primitive that renders no element ([`Returned::primitive`]: no template
 //!    at all), or a native element or a fragment of them
 //!    whose template is calm ([`Template`]: no `ref`, spread, namespaced attribute, component,
 //!    in-place style, or expression that runs code; a derived accessor's call counts as its
@@ -64,9 +64,16 @@
 //! 3. **Every write is late**: in the own code of a pointer listener written in place in that
 //!    template (only a user's pointer fires it, and nothing dispatches one before the run
 //!    returns), or of a function only the host's event loop runs (`Calls::runs`: a timer's or a
-//!    microtask's callback), never while `owner`'s synchronous run is on the stack; or in a
-//!    branch of the returned conditional the run does not select ([`Scan::unselected`]: never
-//!    evaluated, and Solid 2.0.4 runs the component once).
+//!    microtask's callback), never while `owner`'s synchronous run is on the stack; or in code
+//!    the run never evaluates (Solid 2.0.4 runs the component once; [`Scan::late`]): a branch
+//!    of the returned conditional the run does not select ([`Scan::unselected`]), a branch of
+//!    an `if` the getter decides that its walk skips ([`Scan::skip`]: up to the first write,
+//!    every read sees the first literal, so every such test selects as the walk did, and no
+//!    write in a skipped branch is the first), a branch of an `if` whose test is a primitive
+//!    literal that the literal never selects ([`Scan::dead`]), or the own code of a function a
+//!    top-level declaration of `owner` holds and nothing names ([`Scan::idle`]: no reference,
+//!    no site, no escape, so never called). A use of the getter in such a function reads
+//!    nothing either (point 1).
 //! 4. **Nothing the module does can stop the write, the listener or the read** ([`Sweep`];
 //!    anywhere in it, whatever runs it: an importer may call any export, before or after the
 //!    render). It never writes, reads as a value, names as a member or in a string one of
@@ -114,9 +121,10 @@
 //! **Choice.** [`Writes::flips_choice`]`(getter, owner)`: all of the above, and the `return`
 //! a run would take with the signal at its other literal (the same walk, each such `if` taking
 //! the other branch; reached as the first run's is), or what it returns there ([`Returned`],
-//! the returned conditional's other branch: F2-a), is a different one: the write changes
-//! which `return` statement a run would enter, or which branch of it, while Solid 2.0.4 runs
-//! the component once. `Some(`[`Choice`]`)` with the flip, both `return`s and both values;
+//! the returned conditional's other branch: F2-a; with the setter's literal read where the
+//! getter's own value is returned, [`Scan::written`], and `??` selected by its nullishness),
+//! is a different one: the write changes which `return` statement a run would enter, or which
+//! branch of it, while Solid 2.0.4 runs the component once. `Some(`[`Choice`]`)` with the flip, both `return`s and both values;
 //! `None` when the walk finds the same `return` and value, none, or one it cannot prove
 //! reached (the same `return` past the same branches is the first run's path, proven). Only
 //! the entry is proven: that the other `return`'s expression completes, or renders something different, is the consumer's to
@@ -221,7 +229,8 @@ pub struct Choice {
 }
 
 /// The value a run returns at a `return` ([`Choice`]): the `return`'s argument, or, where it
-/// is a `?:`, `&&` or `||` whose test (the logical's left) reads the getter ([`read_of`]: a
+/// is a `?:`, `&&`, `||` or `??` whose test (the logical's left; for `??` the getter's own
+/// value, no `!`, its nullishness selecting) reads the getter ([`read_of`]: a
 /// call of it or of a derived accessor whose body is one, through `!`), the branch the
 /// signal's value selects, followed into each such choice the selected branch is in turn
 /// (parentheses and TypeScript's wrappers aside). A run evaluates only that branch: the test
@@ -237,7 +246,8 @@ pub struct Returned {
     /// a number, `undefined` (the global), a string literal with no `<` or `&` (Solid 2.0.4's
     /// server inserts a returned string unescaped), `return;`, or the test's own value where a
     /// logical returns it: `&&`'s (falsy: `false`, `0`, `""`, `null`), one through an odd
-    /// number of `!` (a boolean), or the getter's first literal when it is such a primitive.
+    /// number of `!` (a boolean), or the getter's literal in that run (the first, or the
+    /// setter's once written: [`Scan::written`]) when it is such a primitive (`||`, `??`).
     pub primitive: bool,
 }
 
@@ -618,6 +628,9 @@ impl<'a> Writes<'_, 'a> {
             skipped: false,
             other: None,
             unselected: Vec::new(),
+            skip: Vec::new(),
+            dead: Vec::new(),
+            idle: FxHashSet::default(),
         };
         // The owner's own code ([`Scan::owner`]): found by its span in the shared answer, met
         // by the module's visit in the reference.
@@ -646,41 +659,30 @@ impl<'a> Writes<'_, 'a> {
             }
         };
         // Every use of `getter` a direct call in `owner`'s own code, or in the own code of one
-        // of its derived accessors ([`Scan::accessors`]: each called only there), outside a
-        // foreign component's props; one of them proven to run in the first run
-        // ([`Scan::read`]); the props parameter vouched for only where the module passes no
-        // props of its own ([`Sweep::passes`]).
+        // of its derived accessors ([`Scan::accessors`]: each called only there), or of a
+        // function nothing names ([`Scan::idle`]: never called), outside a foreign component's
+        // props; one of them proven to run in the first run ([`Scan::read`]); the props
+        // parameter vouched for only where the module passes no props of its own
+        // ([`Sweep::passes`]).
         if touched
             || !scan.mounted
             || !scan.read
             || (passes && scan.vouched_props.get())
             || !calls.uses(getter).iter().all(|(_, used)| {
                 matches!(used.kind, UseKind::Call { .. })
-                    && (used.from == owner || scan.derived.contains(&used.from))
+                    && (used.from == owner
+                        || scan.derived.contains(&used.from)
+                        || scan.idle.contains(&used.from))
                     && !used.props
             })
         {
             return None;
         }
         let choice = |flip| Some((flip, scan.taken?, scan.other));
-        // Every write in the own code of a late function: a listener of the returned template,
-        // or a function only the host's event loop runs (`When::Scheduled`: no call of the
-        // module's own runs it, and it does not escape; `outside` only says its holder may be
-        // run from outside).
-        // A use in a branch of the returned conditional the run does not select never runs
-        // ([`Scan::unselected`]).
-        let late = |from: FnId, span: Span| {
-            scan.late.contains(&from)
-                || matches!(
-                    calls.runs(from).when,
-                    When::Scheduled(Scheduled::Timer | Scheduled::Microtask)
-                )
-                || skipped(&scan.unselected, span)
-        };
         if !calls
             .uses(setter)
             .iter()
-            .all(|(_, used)| late(used.from, used.span))
+            .all(|(_, used)| scan.late(used.from, used.span))
         {
             return None;
         }
@@ -928,6 +930,16 @@ struct Scan<'s, 'w, 'a> {
     /// ([`Scan::select`]), sorted and disjoint: nothing in them is evaluated, and Solid 2.0.4
     /// runs the component once.
     unselected: Vec<Span>,
+    /// The branches of the `if`s the getter decides that the first run skips on its way to
+    /// the `return` it takes ([`Scan::walk`]), sorted and disjoint: never evaluated in it, and
+    /// Solid 2.0.4 runs the component once.
+    skip: Vec<Span>,
+    /// The branches of the owner's code no run evaluates ([`Scan::dead`]), sorted and
+    /// disjoint.
+    dead: Vec<Span>,
+    /// The functions of the owner's top-level declarations nothing names ([`Scan::accessors`]):
+    /// never created as a value, so never called.
+    idle: FxHashSet<FnId>,
     /// The listeners written in place in the owner's returned template.
     late: FxHashSet<FnId>,
     /// A pointer listener of the returned template fires a write.
@@ -1022,6 +1034,111 @@ struct Selected<'b, 'a> {
     decided: bool,
 }
 
+/// What the getter returns in a run: the signal's first literal, or the setter's literal once a
+/// write committed ([`Scan::first`], [`Scan::written`]).
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    truthy: bool,
+    /// `null` (`Range::nullish`); `None` where the literal is not known.
+    nullish: Option<bool>,
+    /// The literal renders no element as a value: not a string with `<` or `&` ([`Returned`]).
+    safe: bool,
+}
+
+impl Held {
+    /// A primitive literal written as such (`Range::literal`).
+    fn of(literal: &Expression<'_>) -> Option<Held> {
+        let range = Range::literal(literal)?;
+        let safe = match literal.get_inner_expression() {
+            Expression::StringLiteral(literal) => literal.value.as_str().is_some_and(inert_text),
+            _ => true,
+        };
+        Some(Held {
+            truthy: range.truthy?,
+            nullish: range.nullish,
+            safe,
+        })
+    }
+}
+
+/// Finds the first write of the setter ([`Scan::written`]): `setter(literal)`.
+struct Written<'s, 'w, 'a> {
+    writes: &'s Writes<'w, 'a>,
+    setter: SymbolId,
+    found: Option<Held>,
+    done: bool,
+}
+
+impl<'a> Visit<'a> for Written<'_, '_, 'a> {
+    fn enter_node(&mut self, _: AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
+    fn visit_expression(&mut self, expression: &Expression<'a>) {
+        if !self.done {
+            walk::walk_expression(self, expression);
+        }
+    }
+
+    fn visit_statement(&mut self, statement: &Statement<'a>) {
+        if !self.done {
+            walk::walk_statement(self, statement);
+        }
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if self.done {
+            return;
+        }
+        if !call.optional && self.writes.symbol(&call.callee) == Some(self.setter) {
+            self.done = true;
+            if let [argument] = call.arguments.as_slice() {
+                self.found = argument.as_expression().and_then(Held::of);
+            }
+            return;
+        }
+        walk::walk_call_expression(self, call);
+    }
+}
+
+/// Collects the branches of the `if`s whose test is a primitive literal, through `!`, that
+/// the test never selects ([`Scan::dead`]): the outermost only, in source order (disjoint).
+struct Dead {
+    found: Vec<Span>,
+}
+
+impl<'a> Visit<'a> for Dead {
+    fn enter_node(&mut self, _: AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
+    fn visit_if_statement(&mut self, branch: &IfStatement<'a>) {
+        let mut test = branch.test.get_inner_expression();
+        let mut negated = false;
+        while let Expression::UnaryExpression(unary) = test
+            && unary.operator == oxc_syntax::operator::UnaryOperator::LogicalNot
+        {
+            solid_kernel::work::tick();
+            test = unary.argument.get_inner_expression();
+            negated = !negated;
+        }
+        let Some(truthy) = Range::literal(test).and_then(|range| range.truthy) else {
+            return walk::walk_if_statement(self, branch);
+        };
+        self.visit_expression(&branch.test);
+        if truthy != negated {
+            self.visit_statement(&branch.consequent);
+            self.found
+                .extend(branch.alternate.as_ref().map(GetSpan::span));
+        } else {
+            self.found.push(branch.consequent.span());
+            if let Some(alternate) = &branch.alternate {
+                self.visit_statement(alternate);
+            }
+        }
+    }
+}
+
 /// Whether a string, inserted as markup as Solid 2.0.4's server inserts a returned one, is
 /// only text: no `<` (no element) and no `&` (no character reference).
 fn inert_text(text: &str) -> bool {
@@ -1042,17 +1159,14 @@ impl<'a> Scan<'_, '_, 'a> {
         self.props = self.props(params);
         let accessors = self.accessors(statements);
         if let Some(body) = body {
-            let selected = self.select(Some(body), body.span(), None, false, &accessors);
+            let selected = self.select(Some(body), body.span(), None, &accessors);
             self.taken = selected
                 .as_ref()
                 .map(|chosen| (body.span(), chosen.returned));
             return self.returned(selected, body.span().start, &[], false, &accessors);
         }
         let first = self.first(statements);
-        let (truthy, safe) = (
-            first.map(|(truthy, _)| truthy),
-            first.is_some_and(|(_, safe)| safe),
-        );
+        let truthy = first.map(|held| held.truthy);
         let mut skip = Vec::new();
         let Walked::Returns {
             list,
@@ -1095,7 +1209,7 @@ impl<'a> Scan<'_, '_, 'a> {
             })
             .collect();
         self.timers.reverse();
-        let selected = self.select(ret.argument.as_ref(), ret.span, truthy, safe, &accessors);
+        let selected = self.select(ret.argument.as_ref(), ret.span, first, &accessors);
         let taken = selected.as_ref().map(|chosen| chosen.returned);
         self.taken = taken.map(|value| (ret.span, value));
         self.skipped = decided || !skip.is_empty();
@@ -1105,18 +1219,30 @@ impl<'a> Scan<'_, '_, 'a> {
             .map_or(ret.span.start, |argument| argument.span().start);
         self.returned(selected, start, &skip, decided, &accessors);
         self.read |= read;
+        // The setter's uses in the branches the first run skips never run (point 3).
+        self.skip.clone_from(&skip);
         let taken_skip = skip;
         let mut skip = Vec::new();
         let other = truthy.map(|truthy| !truthy);
+        // The getter then holds the setter's literal ([`Scan::written`]); where it is not
+        // found, its own value returned is a primitive only by its operator or a `!`
+        // ([`Returned`]), and its nullishness is unknown.
+        let held = other.map(|truthy| {
+            self.written(statements)
+                .filter(|held| held.truthy == truthy)
+                .unwrap_or(Held {
+                    truthy,
+                    nullish: None,
+                    safe: false,
+                })
+        });
         if let Walked::Returns {
             list,
             index,
             decided,
         } = self.walk(statements, other, false, 0, &mut skip, &accessors)
             && let Statement::ReturnStatement(at) = &list[index]
-            // The getter then holds the setter's literal, not known here: its own value
-            // returned is a primitive only by its operator or a `!` ([`Returned`]).
-            && let Some(chosen) = self.select(at.argument.as_ref(), at.span, other, false, &accessors)
+            && let Some(chosen) = self.select(at.argument.as_ref(), at.span, held, &accessors)
         {
             skip.sort_unstable_by_key(|span| span.start);
             // The same `return` past the same branches: the first run's path, which the run
@@ -1129,6 +1255,47 @@ impl<'a> Scan<'_, '_, 'a> {
                 self.other = Some((at.span, chosen.returned));
             }
         }
+        if self.mounted {
+            self.dead(statements);
+        }
+    }
+
+    /// Whether a use of the setter at `span`, in `from`'s own code, is late (point 3): in the
+    /// own code of a listener of the returned template, or of a function only the host's event
+    /// loop runs (`When::Scheduled`: no call of the module's own runs it, and it does not
+    /// escape; `outside` only says its holder may be run from outside); or it never runs while
+    /// the owner's run is on the stack: in a branch of the returned conditional the run does not
+    /// select ([`Scan::unselected`]), or of an `if` the getter decides that it skips
+    /// ([`Scan::skip`]), in a branch no run of its `if` selects ([`Scan::dead`]), or in a
+    /// function nothing names ([`Scan::idle`]).
+    fn late(&self, from: FnId, span: Span) -> bool {
+        self.late.contains(&from)
+            || matches!(
+                self.writes.calls.runs(from).when,
+                When::Scheduled(Scheduled::Timer | Scheduled::Microtask)
+            )
+            || skipped(&self.unselected, span)
+            || skipped(&self.skip, span)
+            || skipped(&self.dead, span)
+            || self.idle.contains(&from)
+    }
+
+    /// The branches of the owner's code no run evaluates ([`Dead`]: an `if` whose test is a
+    /// primitive literal), found only where a setter use is not late otherwise: one visit of
+    /// the owner's statements.
+    fn dead(&mut self, statements: &[Statement<'a>]) {
+        let early = self
+            .setters
+            .iter()
+            .any(|(&from, uses)| uses.iter().any(|&(span, _)| !self.late(from, span)));
+        if !early {
+            return;
+        }
+        let mut dead = Dead { found: Vec::new() };
+        for statement in statements {
+            dead.visit_statement(statement);
+        }
+        self.dead = dead.found;
     }
 
     /// What a run returns from a `return` at `at` whose argument is `value` (`None`: `return;`),
@@ -1142,8 +1309,7 @@ impl<'a> Scan<'_, '_, 'a> {
         &self,
         value: Option<&'b Expression<'a>>,
         at: Span,
-        truthy: Option<bool>,
-        safe: bool,
+        held: Option<Held>,
         accessors: &Accessors<'_, 'a>,
     ) -> Option<Selected<'b, 'a>> {
         let Some(mut value) = value.map(Expression::get_inner_expression) else {
@@ -1163,19 +1329,44 @@ impl<'a> Scan<'_, '_, 'a> {
         let mut unselected = Vec::new();
         loop {
             solid_kernel::work::tick();
+            // `??`: the getter's own value on its left, no `!` on the way ([`Scan::plain`]); its
+            // nullishness, not its truthiness, selects.
+            if let Expression::LogicalExpression(logical) = value
+                && logical.operator == LogicalOperator::Coalesce
+            {
+                if !self.plain(&logical.left, accessors) {
+                    break;
+                }
+                let held = held?;
+                let nullish = held.nullish?;
+                read |= self.reads(&logical.left);
+                decided = true;
+                if nullish {
+                    value = logical.right.get_inner_expression();
+                    continue;
+                }
+                unselected.push(logical.right.span());
+                unselected.sort_unstable_by_key(|span| span.start);
+                return Some(Selected {
+                    value: None,
+                    unselected,
+                    returned: Returned {
+                        span: logical.left.get_inner_expression().span(),
+                        primitive: held.safe,
+                    },
+                    read,
+                    decided,
+                });
+            }
             let test = match value {
                 Expression::ConditionalExpression(conditional) => &conditional.test,
-                Expression::LogicalExpression(logical)
-                    if logical.operator != LogicalOperator::Coalesce =>
-                {
-                    &logical.left
-                }
+                Expression::LogicalExpression(logical) => &logical.left,
                 _ => break,
             };
             let Some(same) = self.decided(test, accessors) else {
                 break;
             };
-            let truthy = truthy?;
+            let Held { truthy, safe, .. } = held?;
             read |= self.reads(test);
             decided = true;
             // The test's truthiness in this run.
@@ -1244,10 +1435,9 @@ impl<'a> Scan<'_, '_, 'a> {
             .is_some_and(|(symbol, _)| symbol == self.getter || self.readers.contains(&symbol))
     }
 
-    /// The truthiness of the signal's first literal: its `createSignal` call the initializer
-    /// of a top-level declarator of the owner, given a primitive literal; and whether that
-    /// literal renders no element as a value (not a string with `<` or `&`: [`Returned`]).
-    fn first(&self, statements: &[Statement<'a>]) -> Option<(bool, bool)> {
+    /// The signal's first literal ([`Held`]): its `createSignal` call the initializer of a
+    /// top-level declarator of the owner, given a primitive literal.
+    fn first(&self, statements: &[Statement<'a>]) -> Option<Held> {
         statements.iter().find_map(|statement| {
             let Statement::VariableDeclaration(declaration) = statement else {
                 return None;
@@ -1261,16 +1451,54 @@ impl<'a> Scan<'_, '_, 'a> {
                 if call.span != self.signal {
                     return None;
                 }
-                let literal = call.arguments.first()?.as_expression()?;
-                let safe = match literal.get_inner_expression() {
-                    Expression::StringLiteral(literal) => {
-                        literal.value.as_str().is_some_and(inert_text)
-                    }
-                    _ => true,
-                };
-                Some((Range::literal(literal)?.truthy?, safe))
+                Held::of(call.arguments.first()?.as_expression()?)
             })
         })
+    }
+
+    /// The literal every write of the setter writes (`Calls::flips_once`: one and the same
+    /// primitive literal, by its text, in every use, each a direct call; so the first found in
+    /// the owner's code, where the setter is declared and every use is written), as
+    /// [`Held`]: what the getter returns once a write committed. Read only for the other run
+    /// ([`Scan::owner`]), once per question: one visit of the owner's statements, stopped at
+    /// the first write.
+    fn written(&self, statements: &[Statement<'a>]) -> Option<Held> {
+        let mut find = Written {
+            writes: self.writes,
+            setter: self.setter,
+            found: None,
+            done: false,
+        };
+        for statement in statements {
+            if find.done {
+                break;
+            }
+            find.visit_statement(statement);
+        }
+        find.found
+    }
+
+    /// Whether `test`'s value is the getter's own (no `!` on the way, so its nullishness is
+    /// the getter's): a call of the getter, or of one of `accessors` whose body is one
+    /// (parentheses and TypeScript's wrappers aside).
+    fn plain(&self, test: &Expression<'a>, accessors: &Accessors<'_, 'a>) -> bool {
+        let scoping = self.writes.scoping;
+        let call = |expression: &Expression<'a>| {
+            matches!(
+                expression.get_inner_expression(),
+                Expression::CallExpression(_)
+            )
+            .then(|| read_of(expression, scoping))
+            .flatten()
+            .map(|(symbol, _)| symbol)
+        };
+        match call(test) {
+            Some(symbol) if symbol == self.getter => true,
+            Some(symbol) => accessors
+                .get(&symbol)
+                .is_some_and(|body| call(body) == Some(self.getter)),
+            None => false,
+        }
     }
 
     /// The owner's props parameter: its first, a plain binding with no default, whose every
@@ -1303,14 +1531,40 @@ impl<'a> Scan<'_, '_, 'a> {
     /// of whose uses is a direct call in the owner's own code, outside a foreign component's
     /// props, where the binding is initialized ([`initialized`]): each call runs its body
     /// there, during the owner's run or in what its template evaluates, and nowhere else.
+    ///
+    /// Also the functions nothing names ([`Scan::idle`]): one held by a top-level declaration
+    /// of the owner (a declarator's binding, a function declaration) whose binding has no
+    /// reference at all, that does not escape, and that no site of the module runs. Nothing
+    /// creates a reference to it, so nothing calls it: its reads and writes never run.
     fn accessors<'b>(&mut self, statements: &'b [Statement<'a>]) -> Accessors<'b, 'a> {
         let writes = self.writes;
         let calls = writes.calls;
+        let idle = |symbol: Option<SymbolId>| {
+            let symbol = symbol?;
+            let function = calls.bound(symbol)?;
+            (calls.canonical(symbol) == symbol
+                && writes.scoping.get_resolved_reference_ids(symbol).is_empty()
+                && !calls.escapes(function)
+                && calls.sites(function).is_empty())
+            .then_some(function)
+        };
         let mut found = FxHashMap::default();
         for statement in statements {
-            let Statement::VariableDeclaration(declaration) = statement else {
-                continue;
+            solid_kernel::work::tick();
+            let declaration = match statement {
+                Statement::VariableDeclaration(declaration) => declaration,
+                Statement::FunctionDeclaration(function) => {
+                    let symbol = function.id.as_ref().and_then(|id| id.symbol_id.get());
+                    self.idle.extend(idle(symbol));
+                    continue;
+                }
+                _ => continue,
             };
+            for declarator in &declaration.declarations {
+                if let BindingPattern::BindingIdentifier(binding) = &declarator.id {
+                    self.idle.extend(idle(binding.symbol_id.get()));
+                }
+            }
             if declaration.kind != VariableDeclarationKind::Const {
                 continue;
             }
@@ -2438,4 +2692,154 @@ fn read_of(test: &Expression<'_>, scoping: &Scoping) -> Option<(SymbolId, bool)>
 /// asked of the syntax tree: `<b>x</b>` and `<b>{"x"}</b>` render alike.
 pub fn branches_differ(context: Context<'_>, a: &str, b: &str) -> bool {
     same_tree(context, a, b) == Tree::Differs
+}
+
+/// The attributes [`static_markup`] writes as they are: each a plain HTML attribute every build
+/// emits in the element's markup, its string unchanged (an allowlist; besides `aria-…` and
+/// `data-…`). Not one the compiler sets as a property (`value`, `checked`), moves or renames
+/// (`className`, `htmlFor`, `textContent`, `innerHTML`, `children`), nor `style`, `ref` or one
+/// that loads (`src`).
+const MARKUP_ATTRIBUTES: &str = "alt class dir id lang role title";
+
+/// The void tags [`static_markup`] writes (of [`QUIET_TAGS`]): no content, no end tag.
+const VOID: &str = "br hr img input wbr";
+
+/// How deep [`static_markup`] follows elements inside elements.
+const MARKUP_DEPTH: usize = 64;
+
+/// The markup a JSX element renders, where all of it is static, in a form for comparing two
+/// `return`s of one tag (fact F2-c, C8's `same_tree` given the two): a difference in it is one
+/// in what the browser shows; one it may not show is left out (a class as its set of tokens,
+/// text trimmed at its edges) or declined (an attribute value with white space other than
+/// single spaces between words, as the compiler normalizes a `class`'s; an empty value).
+/// Every element a native tag of
+/// [`RENDERS`] or [`QUIET_TAGS`] (`textarea` aside: its content is text) that `tag` accepts (the
+/// consumer's: no universal renderer's), each attribute one of [`MARKUP_ATTRIBUTES`], `aria-…`
+/// or `data-…` given a string with no `&`, `<`, `>`, quote, backslash or control character (so
+/// no character reference or escape to decode, and no escaping that differs between builds),
+/// once; or an
+/// `on…` listener written as a function literal, which renders nothing in the markup (Solid
+/// 2.0.4 binds it as the element is created). Each child text, trimmed as the compiler trims it
+/// (`jsx::trim_jsx_text`: dom-expressions' `trimWhitespace`), none blank but empty, none with
+/// `&`; an element of the same kind; or an empty expression (`{/* … */}`, dropped). `None`
+/// wherever anything is not static: an expression, a spread, a fragment, a component, a
+/// namespaced or bare attribute, a duplicate, a void tag with content. The compiler writes such
+/// a tree as the same markup in every build (a DOM template, the server's string); a hydratable
+/// build only adds what it adds to both sides alike.
+pub fn static_markup(root: &JSXElement<'_>, tag: &dyn Fn(&str) -> bool) -> Option<String> {
+    let mut markup = String::new();
+    write_markup(root, tag, 0, &mut markup)?;
+    Some(markup)
+}
+
+/// [`static_markup`] of `element` at `depth`, appended to `markup`.
+fn write_markup(
+    element: &JSXElement<'_>,
+    accept: &dyn Fn(&str) -> bool,
+    depth: usize,
+    markup: &mut String,
+) -> Option<()> {
+    solid_kernel::work::tick();
+    if depth > MARKUP_DEPTH {
+        return None;
+    }
+    let opening = &element.opening_element;
+    let JSXElementName::Identifier(tag) = &opening.name else {
+        return None;
+    };
+    let tag = tag.name.as_str();
+    if !(listed(RENDERS, tag) || listed(QUIET_TAGS, tag)) || tag == "textarea" || !accept(tag) {
+        return None;
+    }
+    markup.push('<');
+    markup.push_str(tag);
+    let mut names: Vec<String> = Vec::new();
+    for item in &opening.attributes {
+        solid_kernel::work::tick();
+        let JSXAttributeItem::Attribute(attribute) = item else {
+            return None;
+        };
+        let JSXAttributeName::Identifier(name) = &attribute.name else {
+            return None;
+        };
+        let name = name.name.as_str();
+        let lower = name.to_ascii_lowercase();
+        if names.contains(&lower) {
+            return None;
+        }
+        names.push(lower.clone());
+        match &attribute.value {
+            Some(JSXAttributeValue::ExpressionContainer(container)) if lower.starts_with("on") => {
+                if !matches!(
+                    container
+                        .expression
+                        .as_expression()
+                        .map(Expression::get_inner_expression),
+                    Some(
+                        Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+                    )
+                ) {
+                    return None;
+                }
+            }
+            Some(JSXAttributeValue::StringLiteral(literal))
+                if listed(MARKUP_ATTRIBUTES, name)
+                    || lower.starts_with("aria-")
+                    || lower.starts_with("data-") =>
+            {
+                let value = literal.value.as_str()?;
+                // Only single spaces between words: no run, no edge, no other white space
+                // (the compiler collapses a `class`'s, NBSP included; an edge is not seen).
+                if value.is_empty()
+                    || value.contains(['&', '<', '>', '"', '\'', '\\'])
+                    || value
+                        .chars()
+                        .any(|c| c.is_control() || (c.is_whitespace() && c != ' '))
+                    || value.starts_with(' ')
+                    || value.ends_with(' ')
+                    || value.contains("  ")
+                {
+                    return None;
+                }
+                markup.push(' ');
+                markup.push_str(name);
+                markup.push_str("=\"");
+                if name == "class" {
+                    // The class as a set: order and repeats change nothing a style selects.
+                    let mut tokens: Vec<&str> = value.split(' ').collect();
+                    tokens.sort_unstable();
+                    tokens.dedup();
+                    markup.push_str(&tokens.join(" "));
+                } else {
+                    markup.push_str(value);
+                }
+                markup.push('"');
+            }
+            _ => return None,
+        }
+    }
+    markup.push('>');
+    if listed(VOID, tag) {
+        return element.children.is_empty().then_some(());
+    }
+    for child in &element.children {
+        match child {
+            JSXChild::Text(text) => {
+                let text = crate::jsx::trim_jsx_text(text.value.as_str());
+                if text.contains('&') || (!text.is_empty() && text.trim().is_empty()) {
+                    return None;
+                }
+                // White space at a text's edges is not compared (not seen in most layouts).
+                markup.push_str(text.trim());
+            }
+            JSXChild::Element(child) => write_markup(child, accept, depth + 1, markup)?,
+            JSXChild::ExpressionContainer(container)
+                if matches!(container.expression, JSXExpression::EmptyExpression(_)) => {}
+            _ => return None,
+        }
+    }
+    markup.push_str("</");
+    markup.push_str(tag);
+    markup.push('>');
+    Some(())
 }

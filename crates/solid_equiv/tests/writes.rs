@@ -1478,11 +1478,123 @@ fn consumers() -> Vec<Consumer> {
             true,
             Some(true),
         ),
-        // Silent, stale: the two returns' output is not proven different (one tag), or F2
-        // does not prove a final conditional (recall).
+        // F2-c (M17): one tag, the two returns' static markup different.
         cro(
             "cro: one tag",
             early_pair("b()", "open()", "<b>yes</b>", "", no),
+            true,
+            Some(true),
+        ),
+        // Silent: one tag and the same markup (not stale); a part not static (stale, F2-c
+        // declines: recall).
+        // F2-c: one tag, the class tokens differ (reported); white space the compiler
+        // collapses (not stale), or the page may not show, a class's order or repeats (the DOM
+        // changes, nothing a style selects or a reader sees: silent by the owner's ruling).
+        cro(
+            "cro: one tag, class tokens",
+            early_pair(
+                "b()",
+                "open()",
+                "<b class=\"yes\">x</b>",
+                "",
+                "<b id=\"t\" class=\"no\" onClick={() => setB(true)}>x</b>",
+            ),
+            true,
+            Some(true),
+        ),
+        cro(
+            "cro: one tag, a class's space run",
+            early_pair(
+                "b()",
+                "open()",
+                "<b id=\"t\" class=\"x  y\" onClick={() => setB(true)}>no</b>",
+                "",
+                "<b id=\"t\" class=\"x y\" onClick={() => setB(true)}>no</b>",
+            ),
+            false,
+            Some(false),
+        ),
+        cro(
+            "cro: one tag, a class's NBSP",
+            early_pair(
+                "b()",
+                "open()",
+                "<b id=\"t\" class=\"x\u{a0}y\" onClick={() => setB(true)}>no</b>",
+                "",
+                "<b id=\"t\" class=\"x y\" onClick={() => setB(true)}>no</b>",
+            ),
+            false,
+            Some(false),
+        ),
+        cro(
+            "cro: one tag, a class's edge space",
+            early_pair(
+                "b()",
+                "open()",
+                "<b id=\"t\" class=\"x y \" onClick={() => setB(true)}>no</b>",
+                "",
+                "<b id=\"t\" class=\"x y\" onClick={() => setB(true)}>no</b>",
+            ),
+            false,
+            Some(true),
+        ),
+        cro(
+            "cro: one tag, a class repeated",
+            early_pair(
+                "b()",
+                "open()",
+                "<b id=\"t\" class=\"x x\" onClick={() => setB(true)}>no</b>",
+                "",
+                "<b id=\"t\" class=\"x\" onClick={() => setB(true)}>no</b>",
+            ),
+            false,
+            Some(true),
+        ),
+        cro(
+            "cro: one tag, a class's order",
+            early_pair(
+                "b()",
+                "open()",
+                "<b id=\"t\" class=\"y x\" onClick={() => setB(true)}>no</b>",
+                "",
+                "<b id=\"t\" class=\"x y\" onClick={() => setB(true)}>no</b>",
+            ),
+            false,
+            Some(true),
+        ),
+        cro(
+            "cro: one tag, a title's edge space",
+            early_pair(
+                "b()",
+                "open()",
+                "<b id=\"t\" title=\"a \" onClick={() => setB(true)}>no</b>",
+                "",
+                "<b id=\"t\" title=\"a\" onClick={() => setB(true)}>no</b>",
+            ),
+            false,
+            Some(false),
+        ),
+        cro(
+            "cro: one tag, text's edge space",
+            early_pair(
+                "b()",
+                "open()",
+                "<b id=\"t\">no </b>",
+                "",
+                "<b id=\"t\" onClick={() => setB(true)}>no</b>",
+            ),
+            false,
+            Some(true),
+        ),
+        cro(
+            "cro: one tag, the same markup",
+            early_pair("b()", "open()", "<b id=\"t\">no</b>", "", no),
+            false,
+            Some(false),
+        ),
+        cro(
+            "cro: one tag, a part not static",
+            early_pair("b()", "open()", "<b>{\"yes\"}</b>", "", no),
             false,
             Some(true),
         ),
@@ -1606,14 +1718,161 @@ fn consumers() -> Vec<Consumer> {
             true,
             Some(true),
         ),
-        // Recall: `||` returning the signal's own value once it is written (a literal not
-        // read here: a string may be markup on the server).
+        // M17: `||` returning the signal's own value once it is written, the setter's literal
+        // read (`true` renders nothing; `'yes'` text); twin: a string that may be markup on the
+        // server (silent, stale).
         cro(
             "cro: a returned `x || …`",
             final_pair(
                 "b()",
                 "",
                 "open() || <b id=\"t\" onClick={() => setB(true)}>no</b>",
+            ),
+            true,
+            Some(true),
+        ),
+        cro(
+            "cro: a returned `x || …`, written text",
+            {
+                let (a, b) = final_pair(
+                    "b()",
+                    "",
+                    "open() || <b id=\"t\" onClick={() => setB('yes')}>no</b>",
+                );
+                let start = |side: String| side.replace("createSignal(false)", "createSignal('')");
+                (start(a), start(b))
+            },
+            true,
+            Some(true),
+        ),
+        cro(
+            "cro: a returned `x || …`, written markup",
+            {
+                let (a, b) = final_pair(
+                    "b()",
+                    "",
+                    "open() || <b id=\"t\" onClick={() => setB('<i>yes</i>')}>no</b>",
+                );
+                let start = |side: String| side.replace("createSignal(false)", "createSignal('')");
+                (start(a), start(b))
+            },
+            false,
+            Some(true),
+        ),
+        // M17: `??`, the getter's nullishness selecting; twin: neither literal nullish
+        // (`false ?? …` is `false` before and after: not stale).
+        cro(
+            "cro: a returned `??`",
+            {
+                let (a, b) = final_pair(
+                    "b()",
+                    "",
+                    "open() ?? <b id=\"t\" onClick={() => setB('yes')}>no</b>",
+                );
+                let start =
+                    |side: String| side.replace("createSignal(false)", "createSignal(null)");
+                (start(a), start(b))
+            },
+            true,
+            Some(true),
+        ),
+        cro(
+            "cro: a returned `??`, neither nullish",
+            final_pair(
+                "b()",
+                "",
+                "open() ?? <b id=\"t\" onClick={() => setB(true)}>no</b>",
+            ),
+            false,
+            Some(false),
+        ),
+        // M17: a setter use that never runs in the run: a listener of the early return it
+        // skips; a write under `if (false)`. Twins: a write in the branch the run takes, or
+        // under `if (true)` (F2 declines).
+        cro(
+            "cro: a listener of the early return skipped",
+            early_pair(
+                "b()",
+                "open()",
+                "<i onClick={() => setB(true)}>yes</i>",
+                "",
+                no,
+            ),
+            true,
+            Some(true),
+        ),
+        cro(
+            "cro: a write in the branch taken",
+            (
+                derived(
+                    "b()",
+                    &format!(
+                        "if (!open()) setB(true);\nif (open()) return <i>yes</i>;\nreturn {no};"
+                    ),
+                ),
+                derived(
+                    "b()",
+                    &format!(
+                        "if (!open()) setB(true);\nreturn <>{{open() ? <i>yes</i> : {no}}}</>;"
+                    ),
+                ),
+            ),
+            false,
+            Some(false),
+        ),
+        cro(
+            "cro: a write under `if (false)`",
+            (
+                derived(
+                    "b()",
+                    &format!(
+                        "if (false) setB(true);\nif (open()) return <i>yes</i>;\nreturn {no};"
+                    ),
+                ),
+                derived(
+                    "b()",
+                    &format!("if (false) setB(true);\nreturn <>{{open() ? <i>yes</i> : {no}}}</>;"),
+                ),
+            ),
+            true,
+            Some(true),
+        ),
+        cro(
+            "cro: a write under `if (true)`",
+            (
+                derived(
+                    "b()",
+                    &format!("if (true) setB(true);\nif (open()) return <i>yes</i>;\nreturn {no};"),
+                ),
+                derived(
+                    "b()",
+                    &format!("if (true) setB(true);\nreturn <>{{open() ? <i>yes</i> : {no}}}</>;"),
+                ),
+            ),
+            false,
+            Some(false),
+        ),
+        // M17: an accessor nothing names; twin: one a timer calls.
+        cro(
+            "cro: an accessor nothing names",
+            early_pair(
+                "b()",
+                "open()",
+                "<i>yes</i>",
+                "const unused = () => b();",
+                no,
+            ),
+            true,
+            Some(true),
+        ),
+        cro(
+            "cro: an accessor a timer calls",
+            early_pair(
+                "b()",
+                "open()",
+                "<i>yes</i>",
+                "const unused = () => b();\nsetTimeout(unused);",
+                no,
             ),
             false,
             Some(true),
@@ -1776,6 +2035,23 @@ fn consumers() -> Vec<Consumer> {
             ),
             false,
             Some(false),
+        ),
+        // M17: an accessor nothing names beside the one read; twin: one a timer calls.
+        psc(
+            "psc: an accessor nothing names",
+            classed("o()", class, button)
+                .replace("const on = ", "const unused = () => o();\nconst on = "),
+            true,
+            Some(true),
+        ),
+        psc(
+            "psc: an accessor a timer calls",
+            classed("o()", class, button).replace(
+                "const on = ",
+                "const unused = () => o();\nsetTimeout(unused);\nconst on = ",
+            ),
+            false,
+            Some(true),
         ),
         // Prefer-structured-class: the class computed again after the click.
         psc(
@@ -1946,6 +2222,15 @@ fn still(a: &[String], b: &[String]) -> bool {
     )
 }
 
+/// Whether side A's classes stayed while side B's changed, in a build (two returns of one tag
+/// that differ by a class: the text alone shows nothing).
+fn kept_class(a: &[String], b: &[String]) -> bool {
+    matches!(
+        (mark(a, "before-class:"), mark(a, "after-class:"), mark(b, "before-class:"), mark(b, "after-class:")),
+        (Some(a0), Some(a1), Some(b0), Some(b1)) if a0 == a1 && !a0.is_empty() && a0 == b0 && b1 != b0
+    )
+}
+
 /// Whether a class attribute changed between the two reads in a build.
 fn reclassed(marks: &[String]) -> bool {
     matches!((mark(marks, "before-class:"), mark(marks, "after-class:")), (Some(before), Some(after))
@@ -1998,7 +2283,9 @@ fn consumers_hold_at_runtime() {
                     (&a.hydrate, &b.hydrate),
                     (&a.rehydrate, &b.rehydrate),
                 ] {
-                    verdicts.push((held(a) && (flipped(b) || changed(b))) || still(a, b));
+                    verdicts.push(
+                        (held(a) && (flipped(b) || changed(b))) || still(a, b) || kept_class(a, b),
+                    );
                 }
             }
             at += 2;

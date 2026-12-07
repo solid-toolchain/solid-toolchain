@@ -2197,8 +2197,18 @@ fn a_derived_accessor_silent_where_f2_declines() {
         listener("<b hidden={props.hidden} onClick={() => setB(true)}>no</b>"),
         // A run may render nothing.
         listener("props.fallback"),
-        // The two `return`s may render alike, or the other may not complete.
-        (open, "open()", "<b>yes</b>", no),
+        // The two `return`s may render alike (one tag, the same static markup; one tag, a part
+        // not static or not written as is: F2-c declines), or the other may not complete.
+        (open, "open()", "<b>no</b>", no),
+        (open, "open()", "<b>\n  no\n</b>", no),
+        (open, "open()", "<b tabindex=\"0\">no</b>", no),
+        (open, "open()", "<b>yes &amp; no</b>", no),
+        (
+            open,
+            "open()",
+            "<b><u>yes</u></b>",
+            "<b onClick={() => setB(true)}><Button /></b>",
+        ),
         (open, "open()", "<i>{props.x.y}</i>", no),
         (open, "open()", "<i><Button /></i>", no),
         (open, "open()", "fail()", no),
@@ -2356,6 +2366,75 @@ fn f2b_literal_sources() {
     }
 }
 
+/// M17's shapes as plain sources (the delta gate reads string literals): each reported, its
+/// twin silent. Each is a `solid_equiv` `writes` consumer probe, stale in all six builds where
+/// reported.
+/// - F2-c: two `return`s of one tag, different static markup (text; class tokens); twins: the
+///   same markup, or a difference the browser may not show (white space in a class or at an
+///   edge, a class's order or repeats).
+/// - `x() || …` returning the written literal; twin: a literal the server inserts as markup.
+/// - `??`: a nullish first literal; twin: neither literal nullish (`false ?? …` is `false`).
+/// - A setter use in a branch never run (a listener of an early return the run skips; an `if`
+///   whose test is a literal); twin: one in the branch taken.
+/// - An accessor nothing names; twin: one handed to a timer.
+#[test]
+fn m17_literal_sources() {
+    const SAME_TAG: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nif (open()) return <b>yes</b>;\nreturn <b id=\"t\" onClick={() => setB(true)}>no</b>;\n}\n";
+    const CLASS_TOKENS: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nif (open()) return <b class=\"yes\">x</b>;\nreturn <b id=\"t\" class=\"no\" onClick={() => setB(true)}>x</b>;\n}\n";
+    const CLASS_RUN: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nif (open()) return <b id=\"t\" class=\"x  y\" onClick={() => setB(true)}>no</b>;\nreturn <b id=\"t\" class=\"x y\" onClick={() => setB(true)}>no</b>;\n}\n";
+    const CLASS_NBSP: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nif (open()) return <b id=\"t\" class=\"x\u{a0}y\" onClick={() => setB(true)}>no</b>;\nreturn <b id=\"t\" class=\"x y\" onClick={() => setB(true)}>no</b>;\n}\n";
+    const CLASS_EDGE: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nif (open()) return <b id=\"t\" class=\"x y \" onClick={() => setB(true)}>no</b>;\nreturn <b id=\"t\" class=\"x y\" onClick={() => setB(true)}>no</b>;\n}\n";
+    const CLASS_REPEAT: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nif (open()) return <b id=\"t\" class=\"x x\" onClick={() => setB(true)}>no</b>;\nreturn <b id=\"t\" class=\"x\" onClick={() => setB(true)}>no</b>;\n}\n";
+    const CLASS_ORDER: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nif (open()) return <b id=\"t\" class=\"y x\" onClick={() => setB(true)}>no</b>;\nreturn <b id=\"t\" class=\"x y\" onClick={() => setB(true)}>no</b>;\n}\n";
+    const TITLE_EDGE: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nif (open()) return <b id=\"t\" title=\"a \" onClick={() => setB(true)}>no</b>;\nreturn <b id=\"t\" title=\"a\" onClick={() => setB(true)}>no</b>;\n}\n";
+    const TEXT_EDGE: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nif (open()) return <b id=\"t\">no </b>;\nreturn <b id=\"t\" onClick={() => setB(true)}>no</b>;\n}\n";
+    const SAME_TAG_SAME: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nif (open()) return <b id=\"t\">no</b>;\nreturn <b id=\"t\" onClick={() => setB(true)}>no</b>;\n}\n";
+    const OR_WRITTEN: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal('');\nconst open = () => b();\nreturn open() || <b id=\"t\" onClick={() => setB('yes')}>no</b>;\n}\n";
+    const OR_WRITTEN_MARKUP: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal('');\nconst open = () => b();\nreturn open() || <b id=\"t\" onClick={() => setB('<i>yes</i>')}>no</b>;\n}\n";
+    const COALESCE: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(null);\nconst open = () => b();\nreturn open() ?? <b id=\"t\" onClick={() => setB('yes')}>no</b>;\n}\n";
+    const COALESCE_FALSE: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nreturn open() ?? <b id=\"t\" onClick={() => setB(true)}>no</b>;\n}\n";
+    const SKIPPED: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nif (open()) return <i onClick={() => setB(true)}>yes</i>;\nreturn <b id=\"t\" onClick={() => setB(true)}>no</b>;\n}\n";
+    const TAKEN: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nif (!open()) setB(true);\nif (open()) return <i>yes</i>;\nreturn <b id=\"t\" onClick={() => setB(true)}>no</b>;\n}\n";
+    const DEAD: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nif (false) setB(true);\nif (open()) return <i>yes</i>;\nreturn <b id=\"t\" onClick={() => setB(true)}>no</b>;\n}\n";
+    const LIVE: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nif (true) setB(true);\nif (open()) return <i>yes</i>;\nreturn <b id=\"t\" onClick={() => setB(true)}>no</b>;\n}\n";
+    const UNUSED: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nconst unused = () => b();\nif (open()) return <i>yes</i>;\nreturn <b id=\"t\" onClick={() => setB(true)}>no</b>;\n}\n";
+    const UNUSED_TIMER: &str = "import { createSignal } from 'solid-js';\nexport function App() {\nconst [b, setB] = createSignal(false);\nconst open = () => b();\nconst unused = () => b();\nsetTimeout(unused);\nif (open()) return <i>yes</i>;\nreturn <b id=\"t\" onClick={() => setB(true)}>no</b>;\n}\n";
+    for (source, reported) in [
+        (SAME_TAG, "return <b>yes</b>;"),
+        (CLASS_TOKENS, "return <b class=\"yes\">x</b>;"),
+        (
+            OR_WRITTEN,
+            "open() || <b id=\"t\" onClick={() => setB('yes')}>no</b>",
+        ),
+        (
+            COALESCE,
+            "open() ?? <b id=\"t\" onClick={() => setB('yes')}>no</b>",
+        ),
+        (SKIPPED, "return <i onClick={() => setB(true)}>yes</i>;"),
+        (DEAD, "return <i>yes</i>;"),
+        (UNUSED, "return <i>yes</i>;"),
+    ] {
+        assert_eq!(spans(source, &check(RULE, source)), [reported], "{source}");
+    }
+    for source in [
+        SAME_TAG_SAME,
+        CLASS_RUN,
+        CLASS_NBSP,
+        CLASS_EDGE,
+        CLASS_REPEAT,
+        CLASS_ORDER,
+        TITLE_EDGE,
+        TEXT_EDGE,
+        OR_WRITTEN_MARKUP,
+        COALESCE_FALSE,
+        TAKEN,
+        LIVE,
+        UNUSED_TIMER,
+    ] {
+        assert!(check(RULE, source).is_empty(), "{source}");
+    }
+}
+
 /// F2-a: a final `return` of a conditional (`?:`, `&&`, `||`; parentheses and TypeScript's
 /// wrappers aside) whose first test calls a derived accessor (or the signal), where fact F2
 /// proves the signal flips after the run read it and a run would then return the other branch
@@ -2418,6 +2497,17 @@ fn a_returned_conditional_reported_where_f2_proves_the_choice_flips() {
             "open() ? <b>yes</b> : null".to_owned(),
             "open() ? <b>yes</b> : null",
         ),
+        // M17: one tag, different static markup (F2-c); `||` returning the written literal.
+        (
+            "",
+            format!("open() ? <b>yes</b> : {no}"),
+            "open() ? <b>yes</b> : <b onClick={() => setB(true)}>no</b>",
+        ),
+        (
+            "",
+            format!("open() || {no}"),
+            "open() || <b onClick={() => setB(true)}>no</b>",
+        ),
     ] {
         let source = page(before, &value);
         assert_eq!(
@@ -2453,9 +2543,10 @@ fn a_returned_conditional_reported_where_f2_proves_the_choice_flips() {
         ),
         // The choice already in JSX: the compiler memoizes it.
         ("", format!("<>{{open() ? <i>yes</i> : {no}}}</>")),
-        // One tag; two primitives; a string the server inserts as markup; a branch that is
-        // not static markup; `??`; the getter's own value once written (`||`).
-        ("", format!("open() ? <b>yes</b> : {no}")),
+        // One tag, the same markup; two primitives; a string the server inserts as markup; a
+        // branch that is not static markup; `??` with neither literal nullish; `||` whose
+        // written literal is a string the server inserts as markup.
+        ("", format!("open() ? <b>no</b> : {no}")),
         (
             "setTimeout(() => setB(true));",
             "open() ? 'yes' : null".to_owned(),
@@ -2463,7 +2554,13 @@ fn a_returned_conditional_reported_where_f2_proves_the_choice_flips() {
         ("", format!("open() ? '<i>yes</i>' : {no}")),
         ("", format!("open() ? <i>{{fail()}}</i> : {no}")),
         ("", format!("open() ?? {no}")),
-        ("", format!("open() || {no}")),
+        (
+            "",
+            format!(
+                "open() || {}",
+                no.replace("setB(true)", "setB('<i>yes</i>')")
+            ),
+        ),
         // A later test only: the first decides nothing F2 proves.
         (
             "",
