@@ -128,7 +128,9 @@ give is a literal this module writes, through bindings nothing outside the modul
     forwards (`CheckCx::props_forwarded`), is not exported nor used as a value (`<Dynamic>`,
     `lazy`, a call), and every site is a tag of this module that gives `key` a string, a bare
     attribute, or a value static by the shapes above, with no spread and no namespaced or
-    `__proto__` attribute (one level: a site passing another component's prop is reported; a
+    `__proto__` attribute; a site may pass another component's prop that is closed in turn
+    (`<Html content={props.body} />` in a `Card` that only forwards and whose every tag gives
+    `body` a closed value), up to 32 components deep, never a prop that rests on itself; a
     `mergeProps` default is not followed).
 
   Solid 2.0.4 gives a plain signal and a setterless store no other writer, and nothing

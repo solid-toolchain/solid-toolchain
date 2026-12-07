@@ -16,16 +16,20 @@
 //! - a read of a closed signal, store or local function (`solid_semantic::module_closed`,
 //!   found once per module on the first such leaf);
 //! - a **forwarded prop**: `props.key` in a component whose props parameter only forwards
-//!   ([`CheckCx::props_forwarded`] for that key: every use of the parameter a whole JSX value
-//!   read, no write, method call, alias, argument or `arguments`), where Solid compiles the
+//!   ([`CheckCx::props_only_forward`] for that key: every use of the parameter a whole JSX
+//!   value read, no write, method call, alias, argument or `arguments`), where Solid compiles the
 //!   module's JSX, the component escapes nowhere (not exported, not a value, not
 //!   `<Dynamic>`, not `lazy`, not a `<For>` child) and every one of its sites is a tag of this
 //!   module (no direct call), and every tag gives `key` (not `children` or `ref`) with no spread
 //!   and no namespaced or `__proto__` attribute, each value a string, a bare attribute
 //!   (`true`), or an expression the text fact calls constant with the closed bindings above
-//!   (one level: a site's value that is itself another component's prop stays dynamic). The
-//!   props object then reads at `key` only what those tags write. A `mergeProps` default is
-//!   another use of the parameter, so it is not followed.
+//!   and (M9) forwarded props of other components, closed in turn: `<Html content={props.body}
+//!   />` in a `Card` that only forwards ([`CheckCx::props_only_forward`]: every use of its
+//!   parameter a whole JSX value read) and whose every tag gives `body` a closed value. The
+//!   least fixpoint, asked once per component and key: a prop that rests on itself is not
+//!   closed, nor one more than [`MAX_FORWARDS`] components away. The props object then reads
+//!   at `key` only what those tags write. A `mergeProps` default is another use of the
+//!   parameter, so it is not followed.
 //!
 //! Cost: the closed bindings, one walk of the module on first need; the forwarded props, one
 //! walk of the module's component tags on the first prop leaf, each attribute's value judged
@@ -55,6 +59,9 @@ pub(crate) struct Cells {
     sites: OnceCell<Sites>,
     /// By component: it escapes nowhere and every site is a tag (one pass over its sites).
     tags_only: RefCell<FxHashMap<FnId, bool>>,
+    /// By component and key: whether the forwarded prop is closed (`None` while asked: a
+    /// prop that rests on itself is not).
+    forwarded: RefCell<FxHashMap<(FnId, CompactStr), Option<bool>>>,
 }
 
 /// What the module's component tags pass, by component.
@@ -63,9 +70,17 @@ struct Sites {
     /// The tags of each component, and whether one hides its keys (a spread, a namespaced or
     /// `__proto__` attribute).
     tags: FxHashMap<FnId, (usize, bool)>,
-    /// By component and key: how many tags give the key, and whether every value given there
-    /// is a module-closed literal.
-    given: FxHashMap<(FnId, CompactStr), (usize, bool)>,
+    /// By component and key: how many tags give the key, whether every value given there is a
+    /// module-closed literal, and the forwarded props (another component's, M9) those values
+    /// rest on.
+    given: FxHashMap<(FnId, CompactStr), Given>,
+}
+
+#[derive(Default)]
+struct Given {
+    tags: usize,
+    closed: bool,
+    rests_on: Vec<(FnId, CompactStr)>,
 }
 
 impl CheckCx<'_, '_> {
@@ -109,33 +124,37 @@ impl CheckCx<'_, '_> {
     /// Whether `leaf` is a forwarded prop every tag of the module gives as a module-closed
     /// literal (see the module documentation).
     fn forwarded_closed(&self, leaf: &Expression<'_>) -> bool {
+        self.forwarded_leaf(leaf)
+            .is_some_and(|(id, key)| self.forwarded_key(id, key, 0))
+    }
+
+    /// The component and key of `leaf` when it is `props.key` of a component that only
+    /// forwards the key and is rendered only by this module's tags (see the module
+    /// documentation); what its tags give is not asked.
+    fn forwarded_leaf(&self, leaf: &Expression<'_>) -> Option<(FnId, CompactStr)> {
         let Expression::StaticMemberExpression(member) = strip(leaf) else {
-            return false;
+            return None;
         };
         if member.optional {
-            return false;
+            return None;
         }
         let Expression::Identifier(object) = &member.object else {
-            return false;
+            return None;
         };
         let calls = self.calls();
         let scoping = &self.facts.scoping;
-        let Some(parameter) = scoping.get_reference(object.reference_id()).symbol_id() else {
-            return false;
-        };
+        let parameter = scoping.get_reference(object.reference_id()).symbol_id()?;
         if calls.tracked(parameter) != Some(Tracked::Props) || !calls.solid_jsx() {
-            return false;
+            return None;
         }
         let scope = scoping.symbol_scope_id(parameter);
         if !scoping.scope_flags(scope).is_function() {
-            return false;
+            return None;
         }
-        let Some(id) = calls.function(scoping.get_node_id(scope)) else {
-            return false;
-        };
+        let id = calls.function(scoping.get_node_id(scope))?;
         let key = member.property.name.as_str();
-        if matches!(key, "children" | "ref") || self.props_forwarded(id, key).is_empty() {
-            return false;
+        if matches!(key, "children" | "ref") || !self.props_only_forward(id, key) {
+            return None;
         }
         // Rendered only by this module's tags: no escape, every site a tag. Once per component
         // (a component may hold many sinks: review of P, B1).
@@ -155,27 +174,60 @@ impl CheckCx<'_, '_> {
                 .insert(id, tags_only);
             tags_only
         });
-        if !tags_only {
+        tags_only.then(|| (id, CompactStr::from(key)))
+    }
+
+    /// Whether every tag of component `id` gives `key` as a module-closed literal, or as a
+    /// forwarded prop of another component that is one in turn (M9: the least fixpoint; a prop
+    /// that rests on itself is not), asked once per component and key. At most
+    /// [`MAX_FORWARDS`] components deep (a deeper chain is not followed: reported).
+    fn forwarded_key(&self, id: FnId, key: CompactStr, depth: usize) -> bool {
+        solid_kernel::work::tick();
+        let at = (id, key);
+        if let Some(known) = self.shared.written.forwarded.borrow().get(&at) {
+            return known.unwrap_or(false);
+        }
+        if depth > MAX_FORWARDS {
             return false;
         }
+        self.shared
+            .written
+            .forwarded
+            .borrow_mut()
+            .insert(at.clone(), None);
         let found = self.shared.written.sites.get_or_init(|| {
             let mut walk = SiteWalk {
                 cx: self,
-                calls,
+                calls: self.calls(),
                 sites: Sites::default(),
             };
             walk.visit_program(&self.module.program);
             walk.sites
         });
-        let Some(&(tags, hidden)) = found.tags.get(&id) else {
-            return false;
-        };
-        let Some(&(given, closed)) = found.given.get(&(id, CompactStr::from(key))) else {
-            return false;
-        };
-        !hidden && tags == sites.len() && given == tags && closed
+        let sites = self.calls().sites(id).len();
+        let closed = found.tags.get(&id).is_some_and(|&(tags, hidden)| {
+            found.given.get(&at).is_some_and(|given| {
+                !hidden
+                    && tags == sites
+                    && given.tags == tags
+                    && given.closed
+                    && given
+                        .rests_on
+                        .iter()
+                        .all(|(other, key)| self.forwarded_key(*other, key.clone(), depth + 1))
+            })
+        });
+        self.shared
+            .written
+            .forwarded
+            .borrow_mut()
+            .insert(at, Some(closed));
+        closed
     }
 }
+
+/// The longest chain of forwarding components followed (M9).
+const MAX_FORWARDS: usize = 32;
 
 /// Through parentheses and TypeScript's wrappers, which do not run.
 fn strip<'e, 'a>(expression: &'e Expression<'a>) -> &'e Expression<'a> {
@@ -214,7 +266,7 @@ impl SiteWalk<'_, '_, '_> {
         };
         let (tags, hidden) = self.sites.tags.entry(id).or_default();
         *tags += 1;
-        let mut site: FxHashMap<CompactStr, bool> = FxHashMap::default();
+        let mut site: FxHashMap<CompactStr, (bool, Vec<(FnId, CompactStr)>)> = FxHashMap::default();
         for item in &opening.attributes {
             solid_kernel::work::tick();
             let JSXAttributeItem::Attribute(attribute) = item else {
@@ -230,6 +282,7 @@ impl SiteWalk<'_, '_, '_> {
                 *hidden = true;
                 continue;
             }
+            let mut rests_on = Vec::new();
             let closed = match &attribute.value {
                 None | Some(JSXAttributeValue::StringLiteral(_)) => true,
                 Some(JSXAttributeValue::ExpressionContainer(container)) => {
@@ -241,7 +294,17 @@ impl SiteWalk<'_, '_, '_> {
                                 self.calls,
                                 scoping,
                                 value,
-                                &mut |leaf| closed.holds(scoping, leaf),
+                                &mut |leaf| {
+                                    if closed.holds(scoping, leaf) {
+                                        return true;
+                                    }
+                                    // Another component's forwarded prop (M9): closed when
+                                    // its own tags give closed values, asked after the walk.
+                                    self.cx
+                                        .forwarded_leaf(leaf)
+                                        .map(|other| rests_on.push(other))
+                                        .is_some()
+                                },
                             ),
                             Written::Constant
                         )
@@ -249,13 +312,20 @@ impl SiteWalk<'_, '_, '_> {
                 }
                 Some(_) => false,
             };
-            let entry = site.entry(CompactStr::from(key)).or_insert(true);
-            *entry &= closed;
+            let entry = site
+                .entry(CompactStr::from(key))
+                .or_insert((true, Vec::new()));
+            entry.0 &= closed;
+            entry.1.extend(rests_on);
         }
-        for (key, closed) in site {
-            let (given, all) = self.sites.given.entry((id, key)).or_insert((0, true));
-            *given += 1;
-            *all &= closed;
+        for (key, (closed, rests_on)) in site {
+            let given = self.sites.given.entry((id, key)).or_insert(Given {
+                closed: true,
+                ..Given::default()
+            });
+            given.tags += 1;
+            given.closed &= closed;
+            given.rests_on.extend(rests_on);
         }
     }
 }

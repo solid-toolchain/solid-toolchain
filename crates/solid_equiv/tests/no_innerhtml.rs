@@ -1472,6 +1472,17 @@ const CLOSED_PROBES: &[(&str, bool, Closed)] = &[
         false,
         Closed::Literal(&["<b>\"x\"</b>"]),
     ),
+    // M9: a prop forwarded through two components; the twin a token away gives the payload.
+    (
+        "function Html(props) { return <div id=\"sink\" innerHTML={props.content} />; }\nfunction Card(props) { return <section><Html content={props.body} /></section>; }\nexport const App = () => <Card body=\"<b>x</b>\" />;",
+        false,
+        Closed::Literal(&["<b>\"x\"</b>"]),
+    ),
+    (
+        "function Html(props) { return <div id=\"sink\" innerHTML={props.content} />; }\nfunction Card(props) { return <section><Html content={props.body} /></section>; }\nexport const App = () => <Card body={PWN} />;",
+        true,
+        Closed::Payload,
+    ),
     // The escape twins: the setter escapes (a prop, an alias, `.call`, the tuple held whole).
     (
         "const [html, setHtml] = createSignal(\"<b>a</b>\");\nconst Editor = (p) => <button onClick={() => p.onChange(PWN)} />;\nexport const App = () => <main><Editor onChange={setHtml} /><div id=\"sink\" innerHTML={html()} /></main>;",

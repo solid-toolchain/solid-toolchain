@@ -126,6 +126,26 @@ impl CheckCx<'_, '_> {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// Whether the props parameter of the component `id` only forwards (see the module
+    /// documentation) and some plain read of it passes on its member `key`, wherever it goes:
+    /// a native attribute ([`CheckCx::props_forwarded`]) or another component's tag (M9:
+    /// `<Html content={props.body} />`). Then `props.key` reads, at every read, what the
+    /// render site passes at the key.
+    pub fn props_only_forward(&self, id: FnId, key: &str) -> bool {
+        if !self.props_may_forward(id, key) {
+            return false;
+        }
+        let Some(parameter) = self.props_parameter(id) else {
+            return false;
+        };
+        let reads =
+            self.shared.forwarded.reads.get_or_init(|| {
+                Reads::find(&self.module.program, &self.facts.scoping, self.calls())
+            });
+        reads.plain.get(&id).copied().unwrap_or(0) == self.calls().uses(parameter).len()
+            && !reads.typed_per_call.contains(&id)
+    }
+
     /// The call graph's half of [`CheckCx::props_forwarded`], with no walk: the props parameter
     /// of the component `id` only forwards, and some use of it passes on a member it reads at
     /// `key` (a [`UseKind::MemberEscape`] whose identifier is followed by `.key`, an ASCII name:

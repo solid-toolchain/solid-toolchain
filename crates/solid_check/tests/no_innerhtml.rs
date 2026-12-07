@@ -336,6 +336,9 @@ pub(crate) const MODULE_CLOSED: &[&str] = &[
     "const A = \"<b>a</b>\";\nconst pick = (key) => key ? A : `<i>${A}</i>`;\nexport const App = (props) => <div innerHTML={pick(props.key)} />;",
     "const [html, setHtml] = createSignal(\"<b>a</b>\");\nfunction pick(on) { if (on) return html(); return \"<i>b</i>\"; }\nexport const App = (props) => <div onClick={() => setHtml(\"<u>c</u>\")} innerHTML={pick(props.on)} />;",
     "const [store] = createStore({ html: \"<b>s</b>\" });\nconst pick = () => `<p>${store.html}</p>`;\nexport const App = () => <div innerHTML={pick()} />;",
+    // M9: a prop forwarded through two components, every outer tag giving a closed value.
+    "function Html(props) { return <div innerHTML={props.content} />; }\nfunction Card(props) { return <section><Html content={props.body} /></section>; }\nexport const App = () => <main><Card body=\"<b>x</b>\" /><Card body={\"<i>y</i>\"} /></main>;",
+    "function Html(props) { return <div innerHTML={props.content} />; }\nfunction Card(props) { return <section><Html content={props.body} /></section>; }\nfunction Page(props) { return <Card body={props.text} />; }\nexport const App = () => <Page text=\"<b>x</b>\" />;",
 ];
 
 /// The escape twins of [`MODULE_CLOSED`], one change each (ruling P's "where it is false"):
@@ -394,6 +397,13 @@ pub(crate) const MODULE_OPEN: &[&str] = &[
     "const [store] = createStore({ html: \"<b>s</b>\" });\nconst pick = () => store.other;\nexport const App = () => <div innerHTML={pick()} />;",
     "let A = \"<b>a</b>\";\nconst pick = () => A;\nexport const App = (props) => { A = props.x; return <div innerHTML={pick()} />; };",
     "const A = \"<b>a</b>\";\nconst pick = (x) => `${A}${x}`;\nexport const App = (props) => <div innerHTML={pick(props.x)} />;",
+    // M9: a prop forwarded through two components, an outer tag giving another value, a
+    // spread, the outer component exported or given as a value.
+    "function Html(props) { return <div innerHTML={props.content} />; }\nfunction Card(props) { return <section><Html content={props.body} /></section>; }\nexport const App = (props) => <main><Card body=\"<b>x</b>\" /><Card body={props.x} /></main>;",
+    "function Html(props) { return <div innerHTML={props.content} />; }\nfunction Card(props) { return <section><Html content={props.body} /></section>; }\nexport const App = (props) => <Card body=\"<b>x</b>\" {...props} />;",
+    "function Html(props) { return <div innerHTML={props.content} />; }\nexport function Card(props) { return <section><Html content={props.body} /></section>; }\nexport const App = () => <Card body=\"<b>x</b>\" />;",
+    "function Html(props) { return <div innerHTML={props.content} />; }\nfunction Card(props) { return <section><Html content={props.body} /></section>; }\nexport const App = (props) => <main><Card body=\"<b>x</b>\" /><Dynamic component={Card} body={props.x} /></main>;",
+    "function Html(props) { return <div innerHTML={props.content} />; }\nfunction Card(props) { return <section><Html content={props.body} /></section>; }\nfunction Page(props) { return <Card body={props.text} />; }\nexport const App = (props) => <Page text={props.x} />;",
     // A function returning anything but a literal, `async`, exported, written, redeclared.
     "const pick = (props) => props.x;\nexport const App = (props) => <div innerHTML={pick(props)} />;",
     "const pick = (props) => { if (props.a) return \"<b>a</b>\"; return props.x; };\nexport const App = (props) => <div innerHTML={pick(props)} />;",
@@ -458,6 +468,14 @@ fn a_setter_write_through_typescript_wrappers() {
     ] {
         assert_eq!(kinds_of(write), ["dangerous"], "{write}");
     }
+}
+
+/// M9: a forwarded prop that rests on itself (two components forwarding to each other) is
+/// not proven closed: the least fixpoint gives it nothing.
+#[test]
+fn a_forwarding_cycle_is_not_closed() {
+    let cycle = "function A(p) { return <section><B c={p.c} /></section>; }\nfunction B(p) { return <div innerHTML={p.c}><A c={p.c} /></div>; }\nexport const App = () => <A c=\"<b>x</b>\" />;";
+    assert_eq!(closed_kinds(cycle), ["dangerous"], "{cycle}");
 }
 
 #[test]
