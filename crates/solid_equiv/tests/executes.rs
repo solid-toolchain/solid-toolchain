@@ -1708,6 +1708,106 @@ const WAKES: &[Anchored] = &[
     ),
 ];
 
+/// M14 W-b: a local component whose `props.children` read is a child insert of a template of its
+/// own code runs its tag's children there in the client build (the insert's render effect
+/// computes at creation), once every other part of the template is proven (fact M6, P1): each
+/// twin a token or two apart, its runtime declared in both builds, real hydration too. Nothing is
+/// claimed in the server build, where `ssr()` evaluates the holes as its arguments, in order (a
+/// calibration there). A calibration row is a missed answer: the code runs, the fact does not
+/// claim it.
+const INSERTS: &[Anchored] = &[
+    (
+        "W-b a wrapper inserting props.children in its template runs its child",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { return <div>{props.children}</div>; }\nexport function App() { return <Wrap><Kid /></Wrap>; }",
+        &[("a P U", "R R")],
+    ),
+    (
+        "W-b the hole deeper in the template, after a static element",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { return <section><p class=\"x\">t</p><span>{props.children}</span></section>; }\nexport function App() { return <Wrap><Kid /></Wrap>; }",
+        &[("a P U", "R R")],
+    ),
+    (
+        "W-b the template created and dropped (no Mount needed)",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { const v = <div>{props.children}</div>; return null; }\nexport function App() { return <Wrap><Kid /></Wrap>; }",
+        &[("a P U", "R R")],
+    ),
+    (
+        "W-b the hole among text and an element",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { return <div>a<b />{props.children}c</div>; }\nexport function App() { return <Wrap><Kid /></Wrap>; }",
+        &[("a P U", "R R")],
+    ),
+    (
+        "W-b inside a wrapper reading its children (W-a)",
+        "function Kid() { S(a); return null; }\nfunction Outer(props) { return props.children; }\nfunction Wrap(props) { return <div>{props.children}</div>; }\nexport function App() { return <Outer><Wrap><Kid /></Wrap></Outer>; }",
+        &[("a P U", "R R")],
+    ),
+    (
+        "W-b a props-blind component before the hole (P3a)",
+        "function Kid() { S(a); return null; }\nfunction Ok() { return <i />; }\nfunction Wrap(props) { return <div><Ok />{props.children}</div>; }\nexport function App() { return <Wrap><Kid /></Wrap>; }",
+        &[("a P U", "R R")],
+    ),
+    (
+        "W-b twin: an insert before the hole throws",
+        "function Kid() { S(a); return null; }\nfunction boom() { throw new Error(\"boom\"); }\nfunction Wrap(props) { return <div>{boom()}{props.children}</div>; }\nexport function App() { return <Wrap><Kid /></Wrap>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "W-b twin: a component before the hole throws reading its props",
+        "function Kid() { S(a); return null; }\nfunction Reads(props) { return props.x; }\nfunction Wrap(props) { return <div><Reads x={null.x} />{props.children}</div>; }\nexport function App() { return <Wrap><Kid /></Wrap>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "W-b calibration: an insert after the hole throws (the order is not relied on)",
+        "function Kid() { S(a); return null; }\nfunction boom() { throw new Error(\"boom\"); }\nfunction Wrap(props) { return <div>{props.children}{boom()}</div>; }\nexport function App() { return <Wrap><Kid /></Wrap>; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "W-b calibration: an attribute throws (the client computes it after the inserts, the server before)",
+        "function Kid() { S(a); return null; }\nfunction boom() { throw new Error(\"boom\"); }\nfunction Wrap(props) { return <div class={boom()}>{props.children}</div>; }\nexport function App() { return <Wrap><Kid /></Wrap>; }",
+        &[("a U U", "R -")],
+    ),
+    (
+        "W-b twin: the template under a condition, false",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { return props.on && <div>{props.children}</div>; }\nexport function App() { return <Wrap on={false}><Kid /></Wrap>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "W-b twin: the template in a component's children never read",
+        "function Kid() { S(a); return null; }\nfunction Box(props) { return null; }\nfunction Wrap(props) { return <Box><div>{props.children}</div></Box>; }\nexport function App() { return <Wrap><Kid /></Wrap>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "W-b twin: a step before the template throws",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { null.x; return <div>{props.children}</div>; }\nexport function App() { return <Wrap><Kid /></Wrap>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "W-b twin: the template in a thunk never called",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { const f = () => <div>{props.children}</div>; return null; }\nexport function App() { return <Wrap><Kid /></Wrap>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "W-b calibration: a returned thunk (only a reader of the value calls it: Mount's, not claimed; the harness's discarded root never does)",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { return () => <div>{props.children}</div>; }\nexport function App() { return <Wrap><Kid /></Wrap>; }",
+        &[("a U U", "~ ~")],
+    ),
+    (
+        "W-b calibration: a ref on the template (not claimed)",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { let r; return <div ref={r}>{props.children}</div>; }\nexport function App() { return <Wrap><Kid /></Wrap>; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "W-b calibration: an expression around the read (not claimed)",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { return <div>{props.children ?? null}</div>; }\nexport function App() { return <Wrap><Kid /></Wrap>; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "W-b twin: a children attribute beside the JSX children",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { return <div>{props.children}</div>; }\nexport function App() { return <Wrap children={1}><Kid /></Wrap>; }",
+        &[("a U U", "R R")],
+    ),
+];
+
 /// M14 K-Show: a `<Show>` of solid-js whose only `when` is a truthy literal runs its children at
 /// its tag, and calls a function child whose `length` is not 0 (each twin a token or two apart,
 /// its runtime declared, real hydration too; the production runs compile the lowered ternary).
@@ -2776,6 +2876,12 @@ fn declare_code_never_runs() {
 #[ignore = "needs Node and `pnpm install`"]
 fn children_reads_hold_at_runtime() {
     check_anchored(WAKES);
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn inserted_children_reads_hold_at_runtime() {
+    check_anchored(INSERTS);
 }
 
 #[test]

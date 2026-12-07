@@ -347,6 +347,12 @@ impl CheckCx<'_, '_> {
                                 self.render_config().generate.known(),
                                 Some(OutputMode::Dom | OutputMode::Ssr | OutputMode::Web)
                             ),
+                            // M14 W-b: the client build's templates are M6's (as
+                            // [`CheckCx::template`] gates them).
+                            dom: matches!(
+                                self.render_config().generate.known(),
+                                Some(OutputMode::Dom | OutputMode::Web)
+                            ),
                         },
                         &|group| self.intrinsics().intact(group),
                     )
