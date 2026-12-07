@@ -152,7 +152,8 @@
 //!   an array literal of strings the module spells (and numbers), in place or a `const` that
 //!   keeps them (never written, redeclared or exported; every reference a loop's right side, a
 //!   spread, an element read or a member of [`KEEPS`]: not `push` nor `map`, whose callback
-//!   gets the array, nor a key the module cannot tell), where [`Builtin::ArrayProto`]
+//!   gets the array, nor `sort` or `reverse`, which return it, nor a key the module cannot
+//!   tell), where [`Builtin::ArrayProto`]
 //!   is intact (the loop runs the array's iterator): each of those strings. Not told: a
 //!   parameter (`(k) => o[k]`), a call's
 //!   result, a `for … in` key, an import, a TypeScript assertion (`k as "a" | "b"`). But
@@ -166,7 +167,9 @@
 //!   that may be its value), and (R3b) a callback's result (not an `async` one's, nor a
 //!   generator's) that a real array's `every`, `filter`, `find`, `findIndex`, `findLast`,
 //!   `findLastIndex` or `some` tests (an array literal, `Array.from`/`Array.of`, a real array's
-//!   `map`/`filter`, or a `const` holding one that never escapes, where
+//!   `map`/`filter`, or a `const` holding one that never escapes: no `sort`, `reverse`,
+//!   `fill` or `copyWithin`, which return it, no callback that may get it but an arrow with
+//!   fewer parameters, [`Scan::handed`]), where
 //!   [`Builtin::ArrayProto`] is intact); never one called, stored, returned, passed, spread,
 //!   thrown, awaited, yielded, iterated, rendered, given to a tag or `instanceof`, or a
 //!   further member's object. The same
@@ -211,8 +214,9 @@
 //!   navigation's, below: `document.open(url, "_self", "")` is `window.open`), but on a
 //!   module `const` object literal that owns it (R5, [`Scan::own_open`]: no spread, no
 //!   computed key, every `open` a method or a function or arrow value; never written,
-//!   exported nor redeclared, every reference a member read, no member `open` written on any
-//!   receiver, no key the module does not spell written); a
+//!   exported nor redeclared, every reference a member read, no function of it reading its own
+//!   `this`, no member `open` written on any receiver, no key the module does not spell
+//!   written); a
 //!   `<script>` element; a JSX `on…` attribute (any case) given a string, or any `attr:on…`;
 //!   a JSX attribute's value the compiler folds into the markup (its static evaluation, taken
 //!   wide: a binding never written for its initializer, wherever it is read), under an `on…`
@@ -583,6 +587,10 @@ const MATH_NUMBERS: &str = "abs acos acosh asin asinh atan atan2 atanh cbrt ceil
 /// built-ins.
 const MATH_USE: u8 = 1;
 const NUMBER_USE: u8 = 2;
+/// An `&&`'s left taken to name nothing (falsy: `""`, `0`, `NaN`, `null`, `undefined`,
+/// `false`), but `document.all` is falsy too, and its string is its `toString`'s,
+/// `valueOf`'s or `Symbol.toPrimitive`'s: none of them written (`Scan::stringifier_written`).
+const FALSY_USE: u8 = 4;
 
 const SPELLED_CALLS: &str = "createAttribute createAttributeNS createElement createElementNS \
     setAttribute setAttributeNS toggleAttribute";
@@ -854,6 +862,10 @@ impl Intrinsics {
             kept_reads: FxHashMap::default(),
             loop_arrays: Vec::new(),
             looped: false,
+            handed: FxHashSet::default(),
+            closed: FxHashSet::default(),
+            dropped_statements: FxHashSet::default(),
+            dropped: FxHashSet::default(),
         };
         for symbol in scoping.symbol_ids() {
             for reference in scoping.get_resolved_references(symbol) {
@@ -968,9 +980,11 @@ impl Intrinsics {
         }
         // R2: a key a `Math` or `Number` call gives is a number only where it is the built-in
         // (checked last: `Scan::all` and `Scan::patch_any` above may write it).
+        // An `&&`'s falsy left names nothing only where `document.all`'s string is its own.
         let replaced = |scan: &Scan<'_, '_>, uses: u8| {
             (uses & MATH_USE != 0 && scan.math_written)
                 || (uses & NUMBER_USE != 0 && scan.found.touched & Builtin::Conversions.bit() != 0)
+                || (uses & FALSY_USE != 0 && scan.stringifier_written)
         };
         if replaced(&scan, patch_uses) {
             scan.patch_any();
@@ -1147,10 +1161,13 @@ fn harmless(
             harmless(&conditional.consequent, scoping, bindings, uses)
                 && harmless(&conditional.alternate, scoping, bindings, uses)
         }
-        // `&&` returns its left side only when falsy: `""`, `0`, `NaN`, `null`, … name nothing.
+        // `&&` returns its left side only when falsy: `""`, `0`, `NaN`, `null`, … name nothing
+        // (`document.all` aside: [`FALSY_USE`]).
         Expression::LogicalExpression(logical) => {
-            (logical.operator == LogicalOperator::And
-                || harmless(&logical.left, scoping, bindings, uses))
+            (logical.operator == LogicalOperator::And && {
+                *uses |= FALSY_USE;
+                true
+            } || harmless(&logical.left, scoping, bindings, uses))
                 && harmless(&logical.right, scoping, bindings, uses)
         }
         Expression::SequenceExpression(sequence) => sequence
@@ -1443,6 +1460,18 @@ struct Scan<'s, 'a> {
     /// The bindings R3b takes for real arrays (a filter's receiver): each must be
     /// [one](Scan::real_binding) once the walk is done.
     tested_receivers: Vec<SymbolId>,
+    /// The bindings a member read may hand out (R3b): one of [`RETURNS_ARRAY`], one of
+    /// [`CALLBACK_METHODS`] whose callback is not [closed](Scan::closed), or a key the module
+    /// cannot tell. Another module's code may give the array an own `filter`.
+    handed: FxHashSet<SymbolId>,
+    /// The callees (by span) of a [`CALLBACK_METHODS`] call whose callback is
+    /// [closed](Scan::closed).
+    closed: FxHashSet<Span>,
+    /// The expressions (by inner span) an expression statement drops.
+    dropped_statements: FxHashSet<Span>,
+    /// The callees (by span) of a [`RETURNS_ARRAY`] call whose result a statement drops
+    /// (`K.sort();`): the array is not handed out.
+    dropped: FxHashSet<Span>,
     /// R6: each `for … of` loop's variable over an array of strings the module spells, with
     /// those strings and the array's binding (`None`: a literal in place).
     loop_keys: FxHashMap<SymbolId, (Vec<String>, Option<SymbolId>)>,
@@ -1470,12 +1499,36 @@ const QUIET_TESTED: u8 = 2;
 const QUIET: u8 = 0;
 
 /// The array members that leave its elements as they are and hand the array to no callback
-/// (R6): `pop`, `shift`, `sort` and `reverse` keep only its own elements.
+/// (R6): `pop` and `shift` keep only its own elements. Not `sort` nor `reverse`: each returns
+/// the array itself (`K.sort().push(s)`), as `fill` and `copyWithin` do ([`RETURNS_ARRAY`]).
 const KEEPS: &str = "at concat entries flat includes indexOf join keys lastIndexOf length pop \
-    reverse shift slice sort toLocaleString toReversed toSorted toSpliced toString values with";
+    shift slice toLocaleString toReversed toSorted toSpliced toString values with";
+
+/// The array methods that return the array itself: its holder hands it out (R3b, R6).
+const RETURNS_ARRAY: &str = "copyWithin fill reverse sort";
+
+/// The array methods whose callback gets the array as its third argument (`reduce`'s and
+/// `reduceRight`'s as their fourth): its holder hands it out unless the callback is an arrow
+/// with fewer parameters and no rest (R3b, [`Scan::closed`]).
+const CALLBACK_METHODS: &str = "every filter find findIndex findLast findLastIndex flatMap \
+    forEach map reduce reduceRight some";
 
 /// The array methods that only test their callback's result (R3b).
 const TESTERS: &str = "every filter find findIndex findLast findLastIndex some";
+
+/// Whether a function body reads its own `arguments` (an arrow's in it is its; a nested
+/// function's is not) (R3b).
+struct ReadsArguments {
+    found: bool,
+}
+
+impl<'a> Visit<'a> for ReadsArguments {
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        solid_kernel::work::tick();
+        self.found |= identifier.name == "arguments";
+    }
+    fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
+}
 
 /// The `return` arguments of a function body, not of a function nested in it (R3b).
 /// Each one's inner expression's span.
@@ -1697,7 +1750,10 @@ impl<'a> Scan<'_, 'a> {
                     && self.key_names(&conditional.alternate, names)
             }
             Expression::LogicalExpression(logical) => {
-                (logical.operator == LogicalOperator::And || self.key_names(&logical.left, names))
+                (logical.operator == LogicalOperator::And && {
+                    self.key_uses |= FALSY_USE;
+                    true
+                } || self.key_names(&logical.left, names))
                     && self.key_names(&logical.right, names)
             }
             _ => false,
@@ -2734,7 +2790,10 @@ impl<'a> Scan<'_, 'a> {
                     && self.patch_names(&conditional.alternate)
             }
             Expression::LogicalExpression(logical) => {
-                (logical.operator == LogicalOperator::And || self.patch_names(&logical.left))
+                (logical.operator == LogicalOperator::And && {
+                    self.patch_uses |= FALSY_USE;
+                    true
+                } || self.patch_names(&logical.left))
                     && self.patch_names(&logical.right)
             }
             _ => false,
@@ -2890,7 +2949,8 @@ impl<'a> Scan<'_, 'a> {
 
     /// R3b: `symbol`, a `const` whose initializer is a [real array](Scan::real_array), still
     /// holds it with its own members: never written, redeclared or exported, every reference
-    /// a member read (it never escapes, so no other code gives it an own `filter`).
+    /// a member read that hands it out to nothing ([`Scan::handed`]: it never escapes, so no
+    /// other code gives it an own `filter`).
     fn real_binding(&self, symbol: SymbolId) -> bool {
         let references = self
             .scoping
@@ -2900,6 +2960,7 @@ impl<'a> Scan<'_, 'a> {
         self.scoping.symbol_redeclarations(symbol).is_empty()
             && !self.written.contains(&symbol)
             && !self.exported.contains(&symbol)
+            && !self.handed.contains(&symbol)
             && self.member_reads.get(&symbol).copied() == Some(references)
     }
 
@@ -2920,8 +2981,9 @@ impl<'a> Scan<'_, 'a> {
     /// initialized with an object literal (no spread, no computed key) whose every `open` is
     /// a method or a function or arrow value (not a getter, not another value), never
     /// written nor redeclared, every reference a member read (it never escapes: no argument,
-    /// return, alias, pattern or written member), and no member `open` written on any
-    /// receiver nor a key the module does not spell (a method's `this.open = …`).
+    /// return, alias, pattern or written member; no function of the literal reads its own
+    /// `this`), and no member `open` written on any receiver nor a key the module does not
+    /// spell (a method's `this.open = …`).
     fn own_open(&self, symbol: SymbolId) -> bool {
         let Some(&(VariableDeclarationKind::Const, Some(init))) = self.declarators.get(&symbol)
         else {
@@ -2945,6 +3007,21 @@ impl<'a> Scan<'_, 'a> {
                 }
                 ObjectPropertyKind::SpreadProperty(_) => return false,
             };
+            // A function of the literal's that reads its own `this` may hand the literal out
+            // (`open(u) { h(this); }`): another module's code may give it an own `open`.
+            let own_function = match property {
+                ObjectPropertyKind::ObjectProperty(property) => {
+                    match property.value.get_inner_expression() {
+                        Expression::FunctionExpression(function) => Some(function.span),
+                        _ => None,
+                    }
+                }
+                ObjectPropertyKind::MethodProperty(method) => Some(method.value.span),
+                ObjectPropertyKind::SpreadProperty(_) => None,
+            };
+            if own_function.is_some_and(|span| self.uses_this.contains(&span)) {
+                return false;
+            }
             // A computed key the module does not spell may be `open`.
             let Some(name) = key.static_name() else {
                 return false;
@@ -2979,8 +3056,22 @@ impl<'a> Scan<'_, 'a> {
             // R6: a read that writes no element and hands the array to no callback (`map`'s
             // gets it as its third argument): an element (`""`: a key that names nothing), or
             // a member of [`KEEPS`] (a computed one's key may be `push`).
-            if name.is_some_and(|name| name.is_empty() || listed(KEEPS, name)) {
+            // `sort` and `reverse` keep its elements; their result dropped, they hand it to
+            // nothing.
+            let dropped = self.dropped.contains(&member);
+            if name.is_some_and(|name| {
+                name.is_empty()
+                    || listed(KEEPS, name)
+                    || (dropped && (name == "sort" || name == "reverse"))
+            }) {
                 *self.kept_reads.entry(symbol).or_default() += 1;
+            }
+            // R3b: a read that may hand the array out (its result, a callback's argument).
+            if name.is_none_or(|name| {
+                (listed(RETURNS_ARRAY, name) && !dropped)
+                    || (listed(CALLBACK_METHODS, name) && !self.closed.contains(&member))
+            }) {
+                self.handed.insert(symbol);
             }
         }
     }
@@ -3471,6 +3562,47 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 }
             }
         }
+        // R3b: a callback that cannot get the array: an arrow, or a function that reads no
+        // `arguments` of its own, with fewer parameters than the array's position, and no rest.
+        if let Expression::StaticMemberExpression(member) = callee
+            && listed(CALLBACK_METHODS, &member.property.name)
+        {
+            let position = if member.property.name.starts_with("reduce") {
+                3
+            } else {
+                2
+            };
+            let short = |params: &FormalParameters<'a>| {
+                params.rest.is_none() && params.items.len() <= position
+            };
+            let closed = match call
+                .arguments
+                .first()
+                .and_then(Argument::as_expression)
+                .map(Expression::get_inner_expression)
+            {
+                Some(Expression::ArrowFunctionExpression(arrow)) => short(&arrow.params),
+                Some(Expression::FunctionExpression(function)) => {
+                    short(&function.params)
+                        && function.body.as_ref().is_none_or(|body| {
+                            let mut reads = ReadsArguments { found: false };
+                            reads.visit_function_body(body);
+                            !reads.found
+                        })
+                }
+                _ => false,
+            };
+            if closed {
+                self.closed.insert(member.span);
+            }
+        }
+        // `K.sort();`: the array returned is dropped (R3b, R6).
+        if let Expression::StaticMemberExpression(member) = callee
+            && listed(RETURNS_ARRAY, &member.property.name)
+            && self.dropped_statements.contains(&call.span)
+        {
+            self.dropped.insert(member.span);
+        }
         if let Expression::StaticMemberExpression(member) = callee
             && listed(TESTERS, &member.property.name)
             && let Some(callback) = call.arguments.first().and_then(Argument::as_expression)
@@ -3600,6 +3732,8 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     fn visit_expression_statement(&mut self, statement: &ExpressionStatement<'a>) {
         // R3: a statement's value is dropped.
         self.quiet(&statement.expression, (QUIET, 0));
+        self.dropped_statements
+            .insert(statement.expression.get_inner_expression().span());
         walk::walk_expression_statement(self, statement);
     }
 

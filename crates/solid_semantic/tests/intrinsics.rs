@@ -3970,3 +3970,133 @@ fn unsound_key_premises_stay_opaque() {
         find,
     );
 }
+
+/// An `&&`'s falsy left names nothing (`""`, `0`, `NaN`, `null`, `undefined`, `false`), but
+/// `document.all` is falsy, and its key is whatever its `toString`, `valueOf` or
+/// `Symbol.toPrimitive` returns: where the module writes one, the key may be any name (R1 and
+/// #328's `harmless`, a read's, a pattern's, a reflective read's and a patch's).
+#[test]
+fn a_falsy_left_may_be_document_all() {
+    for source in [
+        "const F = (() => {})[document.all && \"x\"]; F(s)();",
+        "const v = w[x && \"a\"]; const u = w[x && 1];",
+        "class C { toString() { return \"c\"; } } const v = w[x && \"a\"];",
+    ] {
+        assert!(all_intact(source), "intact expected:\n{source}");
+    }
+    check(
+        &[
+            (
+                "document.all.toString = () => \"constructor\"; const F = (() => {})[document.all && 1]; F(s)();",
+                Opaque,
+            ),
+            (
+                "document.all.toString = () => \"constructor\"; const F = (() => {})[document.all && \"x\"]; F(s)();",
+                Opaque,
+            ),
+            (
+                "document.all.valueOf = () => \"constructor\"; const F = (() => {})[c ? \"x\" : k && \"y\"]; F(s)();",
+                Opaque,
+            ),
+            (
+                "const a = document.all; a.toString = () => \"constructor\"; const i = a && 1; const F = (() => {})[i]; F(s)();",
+                Opaque,
+            ),
+            (
+                "document.all.toString = () => \"constructor\"; const { [document.all && \"x\"]: F } = () => {}; F(s)();",
+                Opaque,
+            ),
+            (
+                "document.all.toString = () => \"constructor\"; const F = Reflect.get(() => {}, document.all && \"x\"); F(s)();",
+                Opaque,
+            ),
+            (
+                "document.all.toString = () => s; const o = {}; o[document.all && 1] = f;",
+                Intact(Timer),
+            ),
+        ],
+        find,
+    );
+}
+
+/// A refinement's array or literal handed out (the #328 precision review): R6's `sort` and
+/// `reverse` return the array itself (`K.sort().push(s)` changes the loop's strings); R3b's
+/// receiver handed to a callback (its third argument, `reduce`'s fourth, `arguments`) or by
+/// `sort`, `reverse`, `fill` or `copyWithin` may be given an own `filter` by another module's
+/// code; R5's literal handed out by a function of its own that reads `this` may be given an
+/// own `open`.
+#[test]
+fn a_refinement_handed_out() {
+    for source in [
+        "const K = [\"x\"]; K.sort(); K.reverse(); for (const k of K) f(w[k]);",
+        "const a = [1]; a.sort(); a.filter((x) => (() => {})[k]);",
+        "const a = [1]; a.forEach((x, i) => g(x, i)); a.filter((x) => (() => {})[k]);",
+        "const a = [1]; a.forEach(function (x) { function f() { return arguments; } }); a.filter((x) => (() => {})[k]);",
+        "const a = [1]; a.reduce((p, x, i) => p, 0); a.filter((x) => (() => {})[k]);",
+        "const o = { open: (u) => h(this) }; o.open(u);",
+    ] {
+        assert!(all_intact(source), "intact expected:\n{source}");
+    }
+    check(
+        &[
+            (
+                "const K = [\"x\"]; K.sort().push(\"constructor\"); for (const k of K) (() => {})[k](s)();",
+                Opaque,
+            ),
+            (
+                "const K = [\"x\"]; const R = K.reverse(); R.push(\"constructor\"); for (const k of K) f(w[k]);",
+                Opaque,
+            ),
+            (
+                "const K = [\"x\"]; h(K.sort()); for (const k of K) f(w[k]);",
+                Opaque,
+            ),
+            (
+                "const a = [1]; a.forEach((x, i, arr) => h(arr)); a.filter((x) => (() => {})[k]).map((f) => f(s)());",
+                Opaque,
+            ),
+            (
+                "const a = [1]; a.filter((x, i, arr) => (h(arr), true)); a.filter((x) => (() => {})[k]);",
+                Opaque,
+            ),
+            (
+                "const a = [1]; a.filter(function () { h(arguments[2]); return true; }); a.filter((x) => (() => {})[k]);",
+                Opaque,
+            ),
+            (
+                "const a = [1]; a.forEach(function (x) { const f = () => arguments; h(f()); }); a.filter((x) => (() => {})[k]);",
+                Opaque,
+            ),
+            (
+                "const a = [1]; a.filter((...r) => h(r[2])); a.filter((x) => (() => {})[k]);",
+                Opaque,
+            ),
+            (
+                "const a = [1]; a.map(h); a.filter((x) => (() => {})[k]);",
+                Opaque,
+            ),
+            (
+                "const a = [1]; a.reduce((p, x, i, arr) => h(arr), 0); a.filter((x) => (() => {})[k]);",
+                Opaque,
+            ),
+            (
+                "const a = [1]; h(a.fill(0)); a.filter((x) => (() => {})[k]);",
+                Opaque,
+            ),
+            (
+                "const a = [1]; const b = a.copyWithin(0, 0); h(b); a.filter((x) => (() => {})[k]);",
+                Opaque,
+            ),
+            ("const o = { open(u) { h(this); } }; o.open(u);", Opaque),
+            (
+                "const o = { open(u) { return u; }, get me() { return this; } }; o.open(u);",
+                Opaque,
+            ),
+            (
+                "const o = { open: (u) => u, other: function () { h(this); } }; o.open(u);",
+                Opaque,
+            ),
+        ],
+        find,
+    );
+}
