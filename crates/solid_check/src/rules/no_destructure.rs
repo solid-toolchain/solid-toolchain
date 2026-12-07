@@ -147,6 +147,16 @@
 //! fix: the compiler assigns the element to a value that is no function (`ref={r}` compiles to
 //! `r = el`), and `props.r = el` writes a getter that drops it.
 //!
+//! Nor is the member fix offered where the module visibly replaces or observes a built-in
+//! (fact F4, `CheckCx::builtins_intact`, #350). A local used in the JSX is written when the
+//! element is built (`title={title}`, `{value}`); the member read the fix puts there is an
+//! effect, so the first render calls the DOM in another order (`title` set after a sibling
+//! attribute's effect) and runs more of the runtime (an effect's `Array.prototype.push` calls),
+//! with no prop changing. A patched `Element.prototype.setAttribute` or `Array.prototype.push`
+//! sees it (`solid_equiv/tests/no_destructure.rs`, `a_patched_built_in_sees_the_member_fix`).
+//! Any group F4 finds touched withholds the fix; a patch in another module is not seen (the
+//! premise for it awaits a ruling, #350).
+//!
 //! # Code that never runs (ruling M, #262)
 //!
 //! Reported unless the facts prove the destructuring never runs ([`CheckCx::dead`]: a path the
@@ -549,6 +559,10 @@ impl<'a> Scan<'_, '_, 'a> {
         if member.declaration.declarations.len() != 1
             || self.reads_arguments(component)
             || self.coverage_unknowable()
+            // #350: a use moved into an effect changes which DOM methods and built-ins the
+            // runtime calls at the first render, and in what order: a patch this module
+            // makes sees it (`CheckCx::builtins_intact`).
+            || !self.cx.builtins_intact()
         {
             return None;
         }

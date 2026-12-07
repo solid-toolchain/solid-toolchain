@@ -266,6 +266,25 @@ key a signal's read (`crates/solid_fuzz/fixes/no-destructure-call.tsx`), until #
 that too. That is the cost of the principle, accepted: the report still names every
 destructuring.
 
+## The member fix withheld where the module patches a built-in (#350)
+
+With constant props the member fix renders the same DOM, but not by the same calls. A local used
+in the JSX is written when the element is built (`title={title}`, `{value}`); the member read the
+fix puts there (`title={props.inbox.title}`) is an effect. The first render then sets `title`
+after a sibling attribute's effect (`data-a={props.label}`) instead of before it, and an
+inserted text adds an effect whose scheduling pushes onto the runtime's arrays. A patch of
+`Element.prototype.setAttribute` or `Array.prototype.push` sees the difference, with no prop
+changing (`crates/solid_equiv/tests/no_destructure.rs`, `a_patched_built_in_sees_the_member_fix`).
+
+The fix is withheld wherever fact F4 finds any built-in replaced or observed in the module
+(`CheckCx::builtins_intact`: every group intact, so no global object reached, no code from a
+string, no untold computed key). The report stays. The same holds for
+`components-return-once`'s fixes, which build the returned branch in a computation
+(`<Show>`, a fragment's conditional). A patch in another module is not seen: whether a premise
+("other modules patch no DOM method") may grant the fix there awaits a ruling (#350's part 2).
+Observed from another module, the attribute's calls come in another order; a text's, and
+`member-kept`'s update, in the same.
+
 ## Fixes withheld where a local is read after the render, or assigned by a `ref` (#224)
 
 A key that follows a signal (`open={closed()}`) is read once by the destructuring. A local

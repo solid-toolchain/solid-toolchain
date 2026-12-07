@@ -1040,17 +1040,19 @@ export const App = () => <Mailbox inbox={BOX} />;
         differs: true,
     },
     // The same spread, the member's own local: the code gets the object the moved read returns
-    // (it cannot reach `inbox` itself), so the fix is offered and renders the same.
+    // (it cannot reach `inbox` itself), so the fix is offered and renders the same. (Not a
+    // member `text` written: a script's `text` is code, and F4 then vouches for no built-in,
+    // which withholds the fix: #350.)
     Probe {
         name: "object-spread-own",
-        once: r#"const INBOX = { value: { text: "before" } };
-function mutate(copy) { copy.value.text = "after"; copy.value = { text: "replaced" }; }
+        once: r#"const INBOX = { value: { note: "before" } };
+function mutate(copy) { copy.value.note = "after"; copy.value = { note: "replaced" }; }
 function Mailbox(props) {
   const { value } = props.inbox;
   const done = mutate({ ...props.inbox });
-  return <p>{value.text}</p>;
+  return <p>{value.note}</p>;
 }
-export const App = () => <Mailbox inbox={{ value: { text: "before" } }} />;
+export const App = () => <Mailbox inbox={{ value: { note: "before" } }} />;
 "#,
         fixed: FIX,
         differs: false,
@@ -1059,14 +1061,14 @@ export const App = () => <Mailbox inbox={{ value: { text: "before" } }} />;
     // The fix is offered and renders the same.
     Probe {
         name: "own-value",
-        once: r#"const INBOX = { value: { text: "before" } };
-function mutate(box) { box.text = "after"; }
+        once: r#"const INBOX = { value: { note: "before" } };
+function mutate(box) { box.note = "after"; }
 function Mailbox(props) {
   const { value } = props.inbox;
   mutate(value);
-  return <p>{value.text}</p>;
+  return <p>{value.note}</p>;
 }
-export const App = () => <Mailbox inbox={{ value: { text: "before" } }} />;
+export const App = () => <Mailbox inbox={{ value: { note: "before" } }} />;
 "#,
         fixed: FIX,
         differs: false,
@@ -1484,7 +1486,9 @@ fn dead_forms_never_destructure() {
 ///
 /// - **Observers and patches** (side A as written, side B main's fix): a `MutationObserver`
 ///   named by a computed key and a patched `Element.prototype.setAttribute` log at the update,
-///   in B only (`console`). The control, the same component with nothing observing, differs in
+///   in B only (`console`). The patch logs to the console of the run that loaded it: a worker
+///   runs every case in one window, whose prototypes a run does not put back, and a patch left
+///   there would log into a later case's run. The control, the same component with nothing observing, differs in
 ///   the DOM alone: the update the fix is for.
 /// - **Falsy `style`, a `children` attribute** (both sides the fixed component, both ending with
 ///   the same prop): A reaches it through the falsy value, B through a truthy one. Were the fix
@@ -1496,7 +1500,9 @@ fn dead_forms_never_destructure() {
 ///
 /// The rule reports each side-A component and offers no fix (`solid_check`'s
 /// `later_reads_the_fix_would_change_withhold_it`). The member fix, kept, reads only what the
-/// tag passed plain or constant: a write elsewhere changes nothing it reads (`member-kept`).
+/// tag passed plain or constant: a write elsewhere changes nothing it reads, and the sides
+/// differ in nothing, the DOM included (`member-kept`; the order of its DOM calls:
+/// `a_patched_built_in_sees_the_member_fix`).
 const LATER: &[(&str, &str, &str, bool)] = &[
     (
         "observer-computed",
@@ -1519,16 +1525,18 @@ export const App = () => <main><Child open={o()} /></main>;
     (
         "patched-set-attribute",
         r#"import { createSignal } from "solid-js";
+const say = console.log.bind(console);
 const set = Element.prototype.setAttribute;
-Element.prototype.setAttribute = function (n, v) { console.log("set", n, v); return set.call(this, n, v); };
+Element.prototype.setAttribute = function (n, v) { say("set", n, v); return set.call(this, n, v); };
 const [o, setO] = createSignal(false);
 setTimeout(() => setO(true));
 const Child = ({ open }) => <i data-x={open ? "a" : "b"}>x</i>;
 export const App = () => <main><Child open={o()} /></main>;
 "#,
         r#"import { createSignal } from "solid-js";
+const say = console.log.bind(console);
 const set = Element.prototype.setAttribute;
-Element.prototype.setAttribute = function (n, v) { console.log("set", n, v); return set.call(this, n, v); };
+Element.prototype.setAttribute = function (n, v) { say("set", n, v); return set.call(this, n, v); };
 const [o, setO] = createSignal(false);
 setTimeout(() => setO(true));
 const Child = (props) => <i data-x={props.open ? "a" : "b"}>x</i>;
@@ -1731,6 +1739,15 @@ fn later_reads_the_fix_would_change() {
         let more = same_build
             .iter()
             .any(|difference| difference.category != "dom");
+        // The member fix kept: nothing differs, the DOM included (#350). Its read is below a
+        // literal no write changes, so the update the twin makes reaches the same attribute
+        // under both forms.
+        if *name == "member-kept" && !same_build.is_empty() {
+            failures.push(format!(
+                "{name}: expected no difference, got {same_build:#?}"
+            ));
+            continue;
+        }
         if more != *beyond {
             failures.push(format!(
                 "{name}: expected {}, got {same_build:#?}",
@@ -1738,6 +1755,180 @@ fn later_reads_the_fix_would_change() {
                     "a difference beyond the updated DOM"
                 } else {
                     "none beyond the updated DOM"
+                }
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// What each run logs of its DOM calls, in order: the attributes set and the nodes inserted,
+/// by patches of `Element.prototype.setAttribute` and `Node.prototype.insertBefore` and
+/// `appendChild` (a `MutationObserver` sees nothing of it: the runtime builds the element
+/// before it is in the document). Each patch wraps the realm's own method, kept on the
+/// prototype: a worker runs every case in one window, whose prototypes a run does not put back.
+/// Each logs to the console of the run that loaded it (bound then), so a patch a run left on
+/// the prototype logs nothing into the next run's; the harness's own appends to `<body>` are
+/// not logged.
+const OBSERVE: &str = "const say = console.log.bind(console);\nconst E = Element.prototype, N = Node.prototype;\nconst set = E.__set || (E.__set = E.setAttribute);\nconst before = N.__before || (N.__before = N.insertBefore);\nconst append = N.__append || (N.__append = N.appendChild);\nconst log = (parent, node) => { if (parent !== document.body) say(\"insert\", node.nodeName); };\nE.setAttribute = function (n, v) { say(\"set\", n, v); return set.call(this, n, v); };\nN.insertBefore = function (node, next) { log(this, node); return before.call(this, node, next); };\nN.appendChild = function (node) { log(this, node); return append.call(this, node); };\n";
+
+/// #350: the member fix turns a local written when the element is built (`title={title}`,
+/// `{value}`) into a member read in an effect. With constant props the DOM ends the same, but
+/// the first render calls the DOM in another order (`title` set after `data-a`) and runs more
+/// of the runtime (the effect's `Array.prototype.push` calls). Side A destructures, side B is
+/// main's fix written out, both under the same patch: they differ in what the patch logs and
+/// in nothing else. The rule withholds the fix where the patch is in the module
+/// (`CheckCx::builtins_intact`); without one it offers it, and the sides differ in nothing.
+///
+/// Then the same twins, and `LATER`'s `member-kept`, with the calls observed from another
+/// module (`./observe`, unseen by F4: #350's part 2, a premise that awaits a ruling): the rule
+/// offers the fix. The attribute's calls come in another order: recorded, not held to be the
+/// same, until the ruling. The text's and `member-kept`'s come in the same order, its update
+/// included (`observed-same`, one source on both sides, is the observer's control).
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn a_patched_built_in_sees_the_member_fix() {
+    // Each patch wraps the realm's own method (kept on the prototype) and logs to the console
+    // of the run that loaded it: a worker runs every case in one window, whose prototypes a
+    // run does not put back.
+    const SET: &str = "const say = console.log.bind(console);\nconst E = Element.prototype;\nconst set = E.__set || (E.__set = E.setAttribute);\nE.setAttribute = function (n, v) { say(\"set\", n, v); return set.call(this, n, v); };\n";
+    const PUSH: &str = "const A = Array.prototype;\nconst push = A.__push || (A.__push = A.push);\nlet pushes = 0;\nA.push = function (...a) { pushes++; return push.apply(this, a); };\nsetTimeout(() => console.log(\"pushes\", pushes));\n";
+    const ATTRIBUTE: (&str, &str) = (
+        "function Mailbox(props) {\n  const { title } = props.inbox;\n  return <p data-a={props.label} title={title}>x</p>;\n}\nexport const App = () => <Mailbox inbox={{ title: \"t\" }} label=\"l\" />;\n",
+        "function Mailbox(props) {\n  return <p data-a={props.label} title={props.inbox.title}>x</p>;\n}\nexport const App = () => <Mailbox inbox={{ title: \"t\" }} label=\"l\" />;\n",
+    );
+    const TEXT: (&str, &str) = (
+        "function Mailbox(props) {\n  const { value } = props.inbox;\n  return <p data-a={props.label}>{value}<b /></p>;\n}\nexport const App = () => <Mailbox inbox={{ value: \"t\" }} label=\"l\" />;\n",
+        "function Mailbox(props) {\n  return <p data-a={props.label}>{props.inbox.value}<b /></p>;\n}\nexport const App = () => <Mailbox inbox={{ value: \"t\" }} label=\"l\" />;\n",
+    );
+    // `LATER`'s `member-kept`, its fix written out: a signal's write updates `title` alike.
+    const MEMBER_KEPT: (&str, &str) = (
+        "import { createSignal } from \"solid-js\";\nconst [s, setS] = createSignal(\"x\");\nsetTimeout(() => setS(\"y\"));\nfunction Mailbox(props) {\n  const { value } = props.inbox;\n  return <p title={props.label}>{value}</p>;\n}\nexport const App = () => <Mailbox inbox={{ value: \"v\" }} label={s()} />;\n",
+        "import { createSignal } from \"solid-js\";\nconst [s, setS] = createSignal(\"x\");\nsetTimeout(() => setS(\"y\"));\nfunction Mailbox(props) {\n  return <p title={props.label}>{props.inbox.value}</p>;\n}\nexport const App = () => <Mailbox inbox={{ value: \"v\" }} label={s()} />;\n",
+    );
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-destructure-350");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("observe.ts"), OBSERVE).unwrap();
+    // (name, side A, side B, whether the rule offers the fix, whether the sides differ).
+    let mut twins: Vec<(&str, String, String, bool, bool)> = Vec::new();
+    for (name, patch, (once, fixed)) in [("set-attribute", SET, ATTRIBUTE), ("push", PUSH, TEXT)] {
+        twins.push((
+            name,
+            format!("{patch}{once}"),
+            format!("{patch}{fixed}"),
+            false,
+            true,
+        ));
+    }
+    // The text's calls come in the same order: its difference is the runtime's own calls.
+    for (name, observed, (once, fixed), reordered) in [
+        ("attribute", "observed-attribute", ATTRIBUTE, true),
+        ("text", "observed-text", TEXT, false),
+        ("member-kept", "observed-member-kept", MEMBER_KEPT, false),
+    ] {
+        twins.push((name, once.to_owned(), fixed.to_owned(), true, false));
+        let import = "import \"./observe\";\n";
+        twins.push((
+            observed,
+            format!("{import}{once}"),
+            format!("{import}{fixed}"),
+            true,
+            reordered,
+        ));
+    }
+    // The observer's control: one source on both sides logs the same calls.
+    twins.push((
+        "observed-same",
+        format!("import \"./observe\";\n{}", TEXT.0),
+        format!("import \"./observe\";\n{}", TEXT.0),
+        false,
+        false,
+    ));
+    let mut failures = Vec::new();
+    for (name, once, fixed, offered, _) in &twins {
+        if once == fixed {
+            continue;
+        }
+        let found = rule(once);
+        match found.as_slice() {
+            [found] if *offered => {
+                if found.suggestions.len() != 1 || found.suggestions[0].apply(once) != *fixed {
+                    failures.push(format!("{name}: expected main's fix: {found:#?}"));
+                }
+            }
+            [found] if found.suggestions.is_empty() => {}
+            found => failures.push(format!("{name}: expected a report, no fix: {found:#?}")),
+        }
+    }
+    let ours = Backend::parse("ours").unwrap();
+    let config = Config {
+        a: &ours,
+        b: &ours,
+        threads: 4,
+        save_a: None,
+        normalize_keys: true,
+        fix_check: None,
+        dump: true,
+        progress: false,
+    };
+    let input = |name: &str, source: &str| Input {
+        path: dir.join(format!("{name}.tsx")),
+        filename: format!("{name}.tsx"),
+        source: source.to_owned(),
+        kind: InputKind::Jsx,
+    };
+    let cases: Vec<CaseInput> = twins
+        .iter()
+        .map(|(name, once, fixed, _, _)| {
+            let mut case = CaseInput::single(input(name, once));
+            case.variants = Some([[None, None], [Some(input(name, fixed)), None]]);
+            case
+        })
+        .collect();
+    for ((name, _, _, _, differs), result) in twins.iter().zip(run(&cases, &config)) {
+        if result.crash.is_some() {
+            failures.push(format!("{name}: crashed: {:?}", result.crash));
+            continue;
+        }
+        let logs = result
+            .logs
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        if result.stats["rendered"].as_bool() != Some(true) || logs.contains("\"error ") {
+            failures.push(format!("{name}: did not render cleanly: {logs}"));
+        }
+        // One build's server and client from one source (cross-build hydration is not held
+        // to, as above).
+        let same_build: Vec<_> = result
+            .differences
+            .iter()
+            .filter(|difference| {
+                !difference.scenario.contains("A→B") && !difference.scenario.contains("B→A")
+            })
+            .collect();
+        eprintln!(
+            "{name}: {:?}",
+            same_build
+                .iter()
+                .map(|difference| (&difference.scenario, &difference.category))
+                .collect::<Vec<_>>()
+        );
+        // What the patch or the observer logs differs; the DOM never does.
+        let logged = same_build
+            .iter()
+            .any(|difference| difference.category == "console");
+        let other = same_build
+            .iter()
+            .any(|difference| difference.category != "console");
+        if logged != *differs || other {
+            failures.push(format!(
+                "{name}: expected {}, got {same_build:#?}",
+                if *differs {
+                    "what the patch logs to differ, nothing else"
+                } else {
+                    "no difference"
                 }
             ));
         }

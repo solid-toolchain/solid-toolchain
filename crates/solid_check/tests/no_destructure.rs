@@ -6,8 +6,10 @@ use support::*;
 const RULE: &str = "solid/no-destructure";
 
 /// A render site of `Mailbox` passing object literals of data down every path the tests
-/// destructure: the member fix needs that provenance at every render site (#192, #195).
-const MAILBOX_SITE: &str = "\nexport const App = () => <Mailbox inbox={{ value: { text: \"t\" }, draft: { value: \"d\" }, inbox: open, address: address, pending: pending }} user={{ name: \"n\" }} />;";
+/// destructure: the member fix needs that provenance at every render site (#192, #195). Its
+/// free names are no window global: a read of `open` reaches the global object, which F4 counts
+/// against a module, and the member fix needs every group intact (#350).
+const MAILBOX_SITE: &str = "\nexport const App = () => <Mailbox inbox={{ value: { text: \"t\" }, draft: { value: \"d\" }, inbox: opened, address: address, pending: pending }} user={{ name: \"n\" }} />;";
 
 /// A signal holding a value (its setter exported: it may change) and `tag`, the one render site
 /// of a component: the parameter fix needs every key it moves the same value at every read
@@ -935,7 +937,9 @@ fn a_value_handed_on_above_a_local_withholds_the_fix() {
         "log(props.inbox.value + 1);",
         "log(props.inbox === other);",
         "log(props.inbox == null);",
-        "log({ [props.inbox.value]: 1 });",
+        // A computed key of the local's own value: one with a character no name has (`-`), so
+        // F4 tells it names no built-in (bare, below, the key may name any: #350).
+        "log({ [`k-${props.inbox.value}`]: 1 });",
         "log({ inbox: 1 });",
         "const load = async () => { await value; };",
         "const [first] = props.list;",
@@ -959,6 +963,9 @@ fn a_value_handed_on_above_a_local_withholds_the_fix() {
     );
     let bad: Vec<_> = kept.iter().filter(|s| suggestions(s) != 1).collect();
     assert!(bad.is_empty(), "{bad:#?}");
+    // Kept as far as hand-offs go, withheld by F4: a computed key the module cannot tell may
+    // name a built-in an object of it patches (`CheckCx::builtins_intact`, #350).
+    assert_eq!(suggestions(&mailbox("log({ [props.inbox.value]: 1 });")), 0);
     // Two members: an ancestor of one withholds that one's fix alone; the props themselves
     // withhold both.
     let two = |code: &str| {
@@ -1105,9 +1112,12 @@ fn an_import_specifier_and_an_object_spread_hand_on_what_they_reach() {
             [0, 0],
         ),
         ("const load = () => import(props);", [0, 0]),
-        ("const load = () => import(props.inbox.value);", [1, 0]),
-        ("const load = () => import(props.inbox.value.text);", [1, 1]),
-        ("const load = () => import(props.other);", [1, 1]),
+        // A specifier below or beside both: as far as hand-offs go, `[1, 0]`, `[1, 1]` and
+        // `[1, 1]`. But a module the code cannot tell may run any code, a patch of a DOM method
+        // or a built-in among it (F4: opaque), and the member fix needs none (#350).
+        ("const load = () => import(props.inbox.value);", [0, 0]),
+        ("const load = () => import(props.inbox.value.text);", [0, 0]),
+        ("const load = () => import(props.other);", [0, 0]),
         // The options are only read: `with`, then the attributes' own members.
         ("const load = () => import('./x', props.inbox);", [1, 1]),
         // An object literal's spread: the members of `inbox`, above `text`, not `value`.
@@ -1857,5 +1867,37 @@ fn a_module_that_throws_at_load() {
         (&dom_render(), hoisted.to_owned()),
     ] {
         assert_eq!(under(render, &source), ["{ label }"], "{source}");
+    }
+}
+
+/// #350: the member fix turns a local written when the element is built (`title={title}`,
+/// `{value}`) into a member read in an effect, so the first render calls the DOM in another
+/// order and runs more of the runtime, with no prop changing. A patch of a DOM method or a
+/// built-in in the module sees it (`solid_equiv/tests/no_destructure.rs`,
+/// `a_patched_built_in_sees_the_member_fix`): any F4 group touched withholds the fix. The
+/// report stays. A patch in another module is not seen (#350's part 2, awaiting a ruling).
+#[test]
+fn a_built_in_the_module_patches_withholds_the_member_fix() {
+    let component = "function Mailbox(props) {\n  const { title } = props.inbox;\n  return <p data-a={props.label} title={title}>x</p>;\n}\nexport const App = () => <Mailbox inbox={{ title: \"t\" }} label=\"l\" />;\n";
+    let fixes = |patch: &str| -> Vec<usize> {
+        check(RULE, &format!("{patch}{component}"))
+            .iter()
+            .map(|diagnostic| diagnostic.suggestions.len())
+            .collect()
+    };
+    // Nothing patched: the fix.
+    assert_eq!(fixes(""), [1]);
+    for patch in [
+        // The issue's: the attribute's write is seen in another order.
+        "const set = Element.prototype.setAttribute;\nElement.prototype.setAttribute = function (n, v) { console.log(n); return set.call(this, n, v); };\n",
+        "Object.defineProperty(Element.prototype, \"setAttribute\", { value() {} });\n",
+        // The effect the fix adds pushes onto the runtime's queues.
+        "const push = Array.prototype.push;\nArray.prototype.push = function (...a) { return push.apply(this, a); };\n",
+        // An observer records the writes.
+        "new MutationObserver(() => {}).observe(document, { attributes: true, subtree: true });\n",
+        // The global object reached: any of them may be patched.
+        "globalThis[\"Ele\" + \"ment\"].prototype.setAttribute = () => {};\n",
+    ] {
+        assert_eq!(fixes(patch), [0], "{patch}");
     }
 }

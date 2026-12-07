@@ -112,6 +112,13 @@
 //! that render settles to (the fix check compares that state). A test of plain signals asks
 //! only their setters; any other, every setter of the module. The report stands.
 //!
+//! No fix where the module visibly replaces or observes a built-in (fact F4,
+//! `CheckCx::builtins_intact`, #350): the branch the component returned is built when it runs,
+//! the fix's `<Show>` or fragment builds it in a computation, so the first render runs more of
+//! the runtime (a patched `Array.prototype.push` counts other calls) with no prop changing
+//! (`solid_fuzz/tests/fixes.rs`, `a_patched_built_in_withholds_the_fixes_that_move_creation`).
+//! The report stands.
+//!
 //! # Code that never runs (ruling M, #260)
 //!
 //! Reported unless the facts prove the return never runs ([`CheckCx::dead`]: a path the build
@@ -196,11 +203,16 @@ impl Check for ComponentsReturnOnce {
             props_read: false,
         }
         .component(component, component.statements(), component.scope());
-        for (span, message, suggestions, granted) in found {
+        for (span, message, mut suggestions, mut granted) in found {
             // Ruling M (the module documentation, "Code that never runs"): silent, and so
             // unfixed, only where neither build runs the return.
             if cx.dead(span, Build::Client) && cx.dead(span, Build::Server) {
                 continue;
+            }
+            // #350: the fixes build the branch in a computation, which a patched built-in sees.
+            if (!suggestions.is_empty() || granted.is_some()) && !cx.builtins_intact() {
+                suggestions.clear();
+                granted = None;
             }
             match granted {
                 Some((fix, grant)) => cx.report_granting(span, message, suggestions, fix, grant),
