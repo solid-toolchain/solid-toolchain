@@ -123,8 +123,8 @@ use crate::modes::{MAX_DEPTH, Run};
 
 mod completes;
 pub use completes::{
-    AbruptSteps, Blame, Completes, Completion, DEEPEST, Deferral, Excusal, Read, Stops, Upto, Via,
-    Vouch, before, plain_object, skipped,
+    AbruptSteps, Blame, Completes, Completion, DEEPEST, Deferral, Excusal, Hop, Read, Stops, Upto,
+    Via, Vouch, before, plain_object, skipped,
 };
 
 /// What evaluating a range does (module documentation).

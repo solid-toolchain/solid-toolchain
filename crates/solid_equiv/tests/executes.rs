@@ -1708,6 +1708,394 @@ const WAKES: &[Anchored] = &[
     ),
 ];
 
+/// M14 K-Show: a `<Show>` of solid-js whose only `when` is a truthy literal runs its children at
+/// its tag, and calls a function child whose `length` is not 0 (each twin a token or two apart,
+/// its runtime declared, real hydration too; the production runs compile the lowered ternary).
+/// A calibration row is a missed answer: the code runs, the fact does not claim it.
+const SHOWS: &[Anchored] = &[
+    (
+        "K-Show a truthy literal when runs its child",
+        "function Kid() { S(a); return null; }\nexport function App() { return <Show when={true}><Kid /></Show>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "K-Show when={1}",
+        "function Kid() { S(a); return null; }\nexport function App() { return <Show when={1}><Kid /></Show>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "K-Show a non-empty string when",
+        "function Kid() { S(a); return null; }\nexport function App() { return <Show when=\"x\"><Kid /></Show>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "K-Show a when with no value",
+        "function Kid() { S(a); return null; }\nexport function App() { return <Show when><Kid /></Show>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "K-Show when={!false}",
+        "function Kid() { S(a); return null; }\nexport function App() { return <Show when={!false}><Kid /></Show>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "K-Show at the module's top level (no owner)",
+        "function Kid() { S(a); return null; }\nconst shown = <Show when={true}><Kid /></Show>;",
+        &[("a P P", "R R")],
+    ),
+    (
+        "K-Show in a local component",
+        "function Kid() { S(a); return null; }\nfunction Local() { return <Show when={1}><Kid /></Show>; }\nexport function App() { return <Local />; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "K-Show inside a native element",
+        "function Kid() { S(a); return null; }\nexport function App() { return <div><Show when={true}><Kid /></Show></div>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "K-Show an element after text",
+        "function Kid() { S(a); return null; }\nexport function App() { return <Show when={true}>text<Kid /></Show>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "K-Show calibration: a dynamic expression child (code a condition could hide in; not claimed)",
+        "function mark() { S(b); return 1; }\nexport function App() { return <Show when={true}>{mark()}</Show>; }",
+        &[("b U U", "R R")],
+    ),
+    (
+        "K-Show inside a wrapper reading its children (W-a)",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { return props.children; }\nexport function App() { return <Wrap><Show when={true}><Kid /></Show></Wrap>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "K-Show a function child is called",
+        "function Kid() { S(a); return null; }\nexport function App() { return <Show when={true}>{(v) => <Kid />}</Show>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "K-Show a keyed function child is called",
+        "function Kid() { S(a); return null; }\nexport function App() { return <Show when={1} keyed>{(v) => <Kid />}</Show>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "K-Show calibration: a function expression child, a block body (not claimed)",
+        "export function App() { return <Show when={true} keyed={false}>{function (v) { S(a); return null; }}</Show>; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "K-Show twin: when={0}",
+        "function Kid() { S(a); return null; }\nexport function App() { return <Show when={0}><Kid /></Show>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Show twin: when={\"\"}",
+        "function Kid() { S(a); return null; }\nexport function App() { return <Show when={\"\"}><Kid /></Show>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Show twin: when={NaN}",
+        "function Kid() { S(a); return null; }\nexport function App() { return <Show when={NaN}><Kid /></Show>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Show twin: when={!1}",
+        "function Kid() { S(a); return null; }\nexport function App() { return <Show when={!1}><Kid /></Show>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Show calibration: a signal's when (not a literal; not claimed)",
+        "function Kid() { S(a); return null; }\nexport function App() { const [on] = createSignal(true); return <Show when={on()}><Kid /></Show>; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "K-Show twin: a 0-length function child is returned, not called",
+        "function Kid() { S(a); return null; }\nexport function App() { const v = <Show when={true}>{() => <Kid />}</Show>; return null; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Show twin: a defaulted parameter has length 0",
+        "function Kid() { S(a); return null; }\nexport function App() { const v = <Show when={true}>{(x = 1) => <Kid />}</Show>; return null; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Show twin: a rest parameter has length 0",
+        "function Kid() { S(a); return null; }\nexport function App() { const v = <Show when={true}>{(...x) => <Kid />}</Show>; return null; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Show twin: an async function child stops at its await",
+        "export function App() { return <Show when={true}>{async (v) => { await new Promise(() => {}); S(a); }}</Show>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Show calibration: a spread (not claimed)",
+        "function Kid() { S(a); return null; }\nexport function App() { const p = {}; return <Show when={true} {...p}><Kid /></Show>; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "K-Show twin: a later when wins",
+        "function Kid() { S(a); return null; }\nexport function App() { return <Show when={true} when={false}><Kid /></Show>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Show calibration: a children attribute (not claimed)",
+        "function Kid() { S(a); return null; }\nexport function App() { return <Show when={true} children={<Kid />} />; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "K-Show calibration: a fallback (a lowered ternary may be memoized; not claimed)",
+        "function Kid() { S(a); return null; }\nexport function App() { return <Show when={true} fallback={1}><Kid /></Show>; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "K-Show twin: a fallback never runs under a truthy when",
+        "function Kid() { S(a); return null; }\nexport function App() { return <Show when={true} fallback={<Kid />}><b /></Show>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Show calibration: a dynamic child before it throws in its own memo (not claimed)",
+        "function Kid() { S(a); return null; }\nexport function App() { return <Show when={true}>{null.x}<Kid /></Show>; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "K-Show twin: a step before the tag throws",
+        "function Kid() { S(a); return null; }\nexport function App() { null.x; return <Show when={true}><Kid /></Show>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Show twin: under a false condition",
+        "function Kid() { S(a); return null; }\nexport function App() { const on = false; const v = on ? <Show when={true}><Kid /></Show> : null; return v; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Show calibration: a local alias of Show (not proven Solid's; not claimed)",
+        "function Kid() { S(a); return null; }\nconst When = Show;\nexport function App() { return <When when={true}><Kid /></When>; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "K-Show twin: a function child, a step before the tag throws",
+        "function Kid() { S(a); return null; }\nexport function App() { null.x; return <Show when={true}>{(v) => <Kid />}</Show>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Show twin: a function child in a function never called",
+        "function Kid() { S(a); return null; }\nfunction never() { return <Show when={true}>{(v) => <Kid />}</Show>; }\nexport function App() { return null; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Show twin: a data condition inside its child (it ranks below the tag's)",
+        "function Kid() { S(a); return null; }\nfunction f(x) { return x; }\nexport function App() { const [on] = createSignal(false); return <Show when={true}>{f(on() && <Kid />)}</Show>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Show twin: a data condition inside a wrapper inside it",
+        "function Kid() { S(a); return null; }\nfunction f(x) { return x; }\nfunction Wrap(props) { return props.children; }\nexport function App() { const [on] = createSignal(false); return <Show when={true}><Wrap>{f(on() && <Kid />)}</Wrap></Show>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Show twin: inside a wrapper that never reads its children",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { return null; }\nexport function App() { return <Wrap><Show when={true}><Kid /></Show></Wrap>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Show twin: in a local component's prop it never reads",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { return null; }\nexport function App() { return <Wrap x={<Show when={true}><Kid /></Show>} />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Show twin: an array pattern parameter destructures the accessor (a function: it throws)",
+        "function Kid() { S(a); return null; }\nexport function App() { return <Show when={true}>{([x]) => <Kid />}</Show>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Show a nested Show runs its child",
+        "function Kid() { S(a); return null; }\nexport function App() { return <Show when={1}><Show when={true}><Kid /></Show></Show>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "K-Show twin: a nested Show with a falsy when",
+        "function Kid() { S(a); return null; }\nexport function App() { return <Show when={1}><Show when={0}><Kid /></Show></Show>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Show a function child calls a local component",
+        "function Kid() { S(a); return null; }\nfunction Local() { return <Show when={true}>{(v) => <Kid />}</Show>; }\nexport function App() { return <Local />; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "K-Show twin: a fallback at the top level (production's lowered ternary is a memo with no owner)",
+        "function Kid() { S(a); return null; }\nfunction mark() { return 1; }\nconst shown = <Show when={true} fallback={mark()}><Kid /></Show>;",
+        &[("a U U", "~ ~")],
+    ),
+    (
+        "K-Show twin: a spread whose proxy throws",
+        "function Kid() { S(a); return null; }\nconst p = new Proxy({}, { has() { throw new Error(\"h\"); }, get() { throw new Error(\"g\"); }, ownKeys() { throw new Error(\"o\"); }, getOwnPropertyDescriptor() { throw new Error(\"d\"); } });\nexport function App() { return <Show when={true} {...p}><Kid /></Show>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Show twin: a keyed getter that throws",
+        "function Kid() { S(a); return null; }\nfunction boom() { throw new Error(\"k\"); }\nexport function App() { return <Show when={true} keyed={boom()}>{(v) => <Kid />}</Show>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Show twin: a data condition in the function child's body",
+        "function Kid() { S(a); return null; }\nexport function App() { const [on] = createSignal(false); return <Show when={true}>{(v) => on() && <Kid />}</Show>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Show a fragment body runs its children",
+        "function Kid() { S(a); return null; }\nexport function App() { return <Show when={true}>{(v) => <><Kid /></>}</Show>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "K-Show twin: a condition on a local inside its expression child (the tag's data would hide it)",
+        "function Kid() { S(a); return null; }\nfunction f(x) { return x; }\nexport function App() { let on = 0; return <Show when={true}>{f(on && <Kid />)}</Show>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Show twin: a condition on a local inside a wrapper's expression child",
+        "function Kid() { S(a); return null; }\nfunction f(x) { return x; }\nfunction Wrap(props) { return props.children; }\nexport function App() { let on = 0; return <Show when={true}><Wrap>{f(on && <Kid />)}</Wrap></Show>; }",
+        &[("a U U", "- -")],
+    ),
+];
+
+/// M14 K-Dynamic: `<Dynamic component={C}>` of `@solidjs/web`, `C` a plain function of the module
+/// the module hands to nothing but tags and such `component` values, calls `C` at its tag (each
+/// twin a token or two apart, its runtime declared, real hydration too).
+const DYNAMICS: &[Anchored] = &[
+    (
+        "K-Dynamic a function component runs at the tag",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nexport function App() { return <Dynamic component={Kid} />; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "K-Dynamic an arrow const, other props and children",
+        "import { Dynamic } from \"@solidjs/web\";\nconst Kid = (props) => { S(a); return null; };\nexport function App() { return <Dynamic component={Kid} x={1}><b /></Dynamic>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "K-Dynamic inside a native element, in a local component",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nfunction Local() { return <div><Dynamic component={Kid} /></div>; }\nexport function App() { return <Local />; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "K-Dynamic calibration: also rendered by its own tag (the tag enters first, not claimed)",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nexport function App() { return <><Kid /><Dynamic component={Kid} /></>; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "K-Dynamic at the top level",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nconst shown = <Dynamic component={Kid} />;",
+        &[("a P P", "R R")],
+    ),
+    (
+        "K-Dynamic calibration: a conditional component (not claimed)",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nfunction Other() { return null; }\nexport function App() { const on = true; return <Dynamic component={on ? Kid : Other} />; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "K-Dynamic calibration: a string component (not claimed)",
+        "import { Dynamic } from \"@solidjs/web\";\nexport function App() { const v = <Dynamic component=\"div\"><b>{S(a)}</b></Dynamic>; return null; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "K-Dynamic twin: a let reassigned",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nfunction Other() { return null; }\nlet K = Kid;\nK = Other;\nexport function App() { return <Dynamic component={K} />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Dynamic twin: the component binding set",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nfunction Boom() { return null; }\nKid[Symbol.for(\"solid.component-binding\")] = { component: Boom, address: 0 };\nexport function App() { return <Dynamic component={Kid} />; }",
+        &[("a U U", "- R")],
+    ),
+    (
+        "K-Dynamic twin: a then on the function (a thenable component)",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nKid.then = () => {};\nexport function App() { return <Dynamic component={Kid} />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Dynamic calibration: the function handed elsewhere (not claimed)",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nconst all = [Kid];\nexport function App() { return <Dynamic component={Kid} />; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "K-Dynamic twin: an async component",
+        "import { Dynamic } from \"@solidjs/web\";\nasync function Kid() { await new Promise(() => {}); S(a); return null; }\nexport function App() { return <Dynamic component={Kid} />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Dynamic calibration: a spread (not claimed)",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nconst p = {};\nexport function App() { return <Dynamic component={Kid} {...p} />; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "K-Dynamic twin: a later component wins",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nfunction Other() { return null; }\nexport function App() { return <Dynamic component={Kid} component={Other} />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Dynamic twin: a step before the tag throws",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nexport function App() { null.x; return <Dynamic component={Kid} />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Dynamic calibration: a throwing prop is a lazy getter (not claimed)",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nfunction boom() { throw new Error(\"b\"); }\nexport function App() { return <Dynamic x={boom()} component={Kid} />; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "K-Dynamic twin: in a function never called",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nfunction never() { return <Dynamic component={Kid} />; }\nexport function App() { return null; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Dynamic twin: an alias rebinds the binding",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nfunction Boom() { return null; }\nconst K = Kid;\nK[Symbol.for(\"solid.component-binding\")] = { component: Boom, address: 0 };\nexport function App() { return <Dynamic component={Kid} />; }",
+        &[("a U U", "- R")],
+    ),
+    (
+        "K-Dynamic twin: exported, another module may rebind it",
+        "import { Dynamic } from \"@solidjs/web\";\nexport function Kid() { S(a); return null; }\nKid.then = () => {};\nexport function App() { return <Dynamic component={Kid} />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Dynamic calibration: an export list (not claimed)",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nexport { Kid };\nexport function App() { return <Dynamic component={Kid} />; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "K-Dynamic twin: a spread overrides the component",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nfunction Other() { return null; }\nexport function App() { return <Dynamic component={Kid} {...{ component: Other }} />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Dynamic twin: a sibling rendered first makes it thenable",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nfunction Setup() { Kid.then = () => {}; return null; }\nexport function App() { return <><Setup /><Dynamic component={Kid} /></>; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Dynamic twin: a sibling rendered first sets its binding",
+        "import { Dynamic } from \"@solidjs/web\";\nfunction Kid() { S(a); return null; }\nfunction Boom() { return null; }\nfunction Setup() { Kid[Symbol.for(\"solid.component-binding\")] = { component: Boom, address: 0 }; return null; }\nexport function App() { return <><Setup /><Dynamic component={Kid} /></>; }",
+        &[("a U U", "- R")],
+    ),
+    (
+        "K-Dynamic twin: a var read before its declarator holds undefined (nothing renders)",
+        "import { Dynamic } from \"@solidjs/web\";\nconst shown = <Dynamic component={Kid} />;\nvar Kid = function () { S(a); return null; };",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Dynamic twin: a var in the component read before its declarator",
+        "import { Dynamic } from \"@solidjs/web\";\nexport function App() { const v = <Dynamic component={K} />; var K = () => { S(a); return null; }; return v; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "K-Dynamic calibration: a var read after its declarator (not claimed)",
+        "import { Dynamic } from \"@solidjs/web\";\nvar Kid = function () { S(a); return null; };\nexport function App() { return <Dynamic component={Kid} />; }",
+        &[("a U U", "R R")],
+    ),
+];
+
 /// Runs [`ANCHORS`]: every declared answer and runtime holds, and every `P` ran in every run of
 /// its side.
 fn check_anchors() {
@@ -2363,4 +2751,16 @@ fn declare_code_never_runs() {
 #[ignore = "needs Node and `pnpm install`"]
 fn children_reads_hold_at_runtime() {
     check_anchored(WAKES);
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn truthy_shows_hold_at_runtime() {
+    check_anchored(SHOWS);
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn dynamic_components_hold_at_runtime() {
+    check_anchored(DYNAMICS);
 }
