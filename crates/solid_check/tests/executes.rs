@@ -233,6 +233,11 @@ const CASES: &[(&str, &str, &[&str])] = &[
         &["a U U"],
     ),
     (
+        "F1-S twin: a For row throws when the renderer reads it at the first flush",
+        "export function App() { createEffect(() => 1, () => { void \"@a\"; }); return <For each={[1]}>{() => { throw new Error(); }}</For>; }",
+        &["a U U"],
+    ),
+    (
         "F1-S twin: an earlier apply half that throws halts the flush",
         "export function App() { createEffect(() => 1, () => { throw new Error(); }); createEffect(() => 1, () => { void \"@a\"; }); return <p />; }",
         &["a U U"],
@@ -2060,6 +2065,23 @@ fn component_tags_are_linear() {
     );
 }
 
+#[test]
+fn provider_owner_lookup_is_linear_across_siblings() {
+    assert_linear(
+        "provider owner lookup across sibling tags",
+        512,
+        |n| {
+            let tags = "<Leaf />".repeat(n);
+            format!(
+                "import {{ createContext, useContext }} from 'solid-js';\nconst C = createContext(0);\nfunction Leaf() {{ return useContext(C); }}\nexport function App() {{ void \"@a\"; return <div>{tags}<C value={{1}}><Leaf /></C></div>; }}"
+            )
+        },
+        |source| {
+            assert_eq!(answers(source), ["a P P"]);
+        },
+    );
+}
+
 /// Ruling E's entry stays the store rule's own: run in the same pass after it (the facts
 /// shared, the store rule's vouched executes found first), the shared answer at the same nodes
 /// is unchanged, while the store rule reports the write its timer makes.
@@ -2674,6 +2696,11 @@ const MOUNTS: &[(&str, &str, &[&str])] = &[
     (
         "twin: a step before the return may throw",
         "export function App() { null.x; return [<p />, () => { void \"@a\"; return 1; }]; }",
+        &["a UU UU -"],
+    ),
+    (
+        "twin: a finally block replaces the returned value",
+        "export function App() { try { return [<p />, () => { void \"@a\"; return 1; }]; } finally { return null; } }",
         &["a UU UU -"],
     ),
     (

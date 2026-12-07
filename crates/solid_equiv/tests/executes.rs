@@ -2433,6 +2433,11 @@ const MOUNT_READS: &[Anchored] = &[
         &[("a U U", "- -")],
     ),
     (
+        "Mount twin: a finally block replaces the returned value",
+        "export function App() { try { return [<p />, () => { S(a); return 1; }]; } finally { return null; } }",
+        &[("a U U", "- -")],
+    ),
+    (
         "Mount twin: a local component's value dropped (no root)",
         "function Inner() { return [<p />, () => { S(a); return 1; }]; }\nexport function App() { const v = <Inner />; return <p />; }",
         &[("a U U", "- -")],
@@ -4008,6 +4013,20 @@ fn provider_tags_complete_at_runtime() {
 #[ignore = "needs Node and `pnpm install`"]
 fn for_tags_complete_at_runtime() {
     check_anchored(FOR_TAGS);
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn throwing_for_row_can_halt_first_flush() {
+    check_anchored_with(
+        &[(
+            "F1-S a returned For throws before the first flush applies a queued effect",
+            "export function App() { createEffect(() => 1, () => { S(a); }); return <For each={[1]}>{() => t()}</For>; }",
+            &[("a U U", "- -")],
+        )],
+        Fact::Executes,
+        READ,
+    );
 }
 
 #[test]

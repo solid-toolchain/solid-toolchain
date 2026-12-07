@@ -205,8 +205,10 @@
 //!      that value ([`Completion::returned`]'s parts), a function literal with no formal
 //!      parameter, neither `async` nor a generator, is called (its function entered from the
 //!      holder at the literal), its own value read the same way when it completes a `return`
-//!      so; a part is read only if every part before it is read without a throw (a native
-//!      element and a literal read nothing; any other part may throw, and ends the read).
+//!      so. A `finally` may replace the return or throw, so returns within a try with a
+//!      finalizer are refused. A part is read only if every part before it is read without
+//!      a throw. A native element and a literal read nothing. Any other part may throw and
+//!      end the read.
 //!      Nothing of the context (the owner, tracking, when, how often): no K-Show hop from
 //!      there ([`Chains::creates`]), and every answer resting on it is tagged
 //!      ([`Executes::mounted`]). Never in the shared answer: no rule takes it yet, and fact
@@ -217,7 +219,8 @@
 //!      (the fresh client; the hydrating client and the server at the tag already): its
 //!      callback is entered from the holder at the tag, its container excused, each row's
 //!      value read the same way. Its tag is a step that completes in every build (a memo
-//!      catches what a row throws where rows run at the tag);
+//!      catches what a row throws where rows run at the tag). In the first-flush mode the
+//!      step may throw because the renderer can read the list then;
 //!      M14 K-Provider: a tag `<C value={v}>…</C>` of a closed context of the module's in
 //!      such a value (`Part::Provider`, `Items::provider_tag` in `effects`: `C` a module
 //!      `const`, not exported, initialized with `createContext(…)` of `solid-js`, every

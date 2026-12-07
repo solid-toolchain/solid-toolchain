@@ -611,9 +611,9 @@ pub struct Completion {
     /// What each function's completions may yield ([`Yields`] bits): its `return`s' arguments
     /// and an arrow's expression body ([`Completion::settles`], [`Completion::cleans`]).
     yields: Vec<u8>,
-    /// The starts of the proven primitive calls given a function literal whose claim does not
-    /// name it ([`Primitive::Completes`], [`Primitive::Client`]): the flush mode does not
-    /// follow them ([`Oracle::flushing`]).
+    /// The starts of proven primitives that can run user code the claim does not name,
+    /// including K-For and K-Provider tags when their values are read ([`Primitive::Completes`],
+    /// [`Primitive::Client`]). The flush mode treats them as abrupt ([`Oracle::flushing`]).
     runs_code: FxHashSet<u32>,
     /// Each `onSettled(fn)` call the list proves completes ([`Primitive::Settled`]): `fn`, and
     /// the call's span, in source order.
@@ -1085,6 +1085,7 @@ impl Completion {
             provider_contexts: FxHashSet::default(),
             provider_items: Vec::new(),
             component_elements: Vec::new(),
+            finalizing: None,
         };
         items.record.walked[FnId::MODULE.index()] = true;
         items.visit_program(program);
@@ -2611,8 +2612,10 @@ struct Items<'w> {
     /// closed).
     provider_items: Vec<(FnId, usize, SymbolId, u32)>,
     /// Every component element (any tag name), in source order: its span, its children's
-    /// region (from the opening tag's end) and its name's start, for [`Items::provided_site`].
+    /// region (from the opening tag's end) and its name's start, for [`Items::provided_sites`].
     component_elements: Vec<(Span, Span, u32)>,
+    /// The innermost try with a finalizer's function. Mount declines returns in its own code.
+    finalizing: Option<FnId>,
 }
 
 /// What a `merge` or `omit` source holds (M14-P2, [`Items::view`]).
@@ -3966,33 +3969,34 @@ impl Items<'_> {
         }
     }
 
-    /// M14 K-Provider and P1: whether `site`, a component tag's render written in `site.from`'s
-    /// own code, sits among the children of a provider tag ([`Completion::provider`]) held in
-    /// the same function, no other component tag between them: the provider's inner memo
-    /// evaluates the children getter under its own owner, and only it reads that getter (no
-    /// spread, no other prop: nothing else holds the props object). A native element between
-    /// them builds the tag at once, or in an effect (an owner).
-    fn provided_site(&self, site: &Site) -> bool {
-        let at = site.span.start;
-        let from = self
-            .component_elements
-            .partition_point(|(element, _, _)| element.start < at);
-        for &(element, children, name) in self.component_elements[..from].iter().rev() {
-            solid_kernel::work::tick();
-            // The site's own tag, or an element closed before it.
-            if name == at || element.end <= at {
-                continue;
-            }
-            // The innermost component element holding the site.
-            return children.start <= at
-                && at < children.end
-                && self
-                    .record
-                    .providers
-                    .get(&name)
-                    .is_some_and(|provider| provider.holder == site.from);
+    /// M14 K-Provider and P1: for each tag among a provider's children, the provider's
+    /// holder. The provider's inner memo gives the tag an owner. Another component between
+    /// them may read its children under a different owner. Scan in source order so sibling
+    /// tags do not each search the entire prefix for an enclosing tag.
+    fn provided_sites(&self) -> FxHashMap<u32, FnId> {
+        let mut provided = FxHashMap::default();
+        if self.record.providers.is_empty() {
+            return provided;
         }
-        false
+        let mut enclosing: Vec<(Span, Span, u32)> = Vec::new();
+        for &(element, children, tag) in &self.component_elements {
+            solid_kernel::work::tick();
+            while enclosing
+                .last()
+                .is_some_and(|(outer, _, _)| outer.end <= tag)
+            {
+                enclosing.pop();
+            }
+            if let Some(&(_, region, parent)) = enclosing.last()
+                && region.start <= tag
+                && tag < region.end
+                && let Some(provider) = self.record.providers.get(&parent)
+            {
+                provided.insert(tag, provider.holder);
+            }
+            enclosing.push((element, children, tag));
+        }
+        provided
     }
 
     /// Withdraws [`Items::use_context`]'s claim where the context read is not a closed
@@ -4028,13 +4032,18 @@ impl Items<'_> {
         if !claimed {
             return;
         }
+        let provided = self.provided_sites();
         for function in calls.ids() {
             for site in calls.sites_from(function) {
                 solid_kernel::work::tick();
                 let makes = match site.kind {
                     SiteKind::Callback(Role::Compute) => true,
                     // M14 K-Provider: under the provider's inner memo, an owner in every build.
-                    SiteKind::Callback(Role::Render) if self.provided_site(site) => true,
+                    SiteKind::Callback(Role::Render)
+                        if provided.get(&site.span.start) == Some(&site.from) =>
+                    {
+                        true
+                    }
                     SiteKind::Callback(Role::Render) if !site.props => false,
                     SiteKind::Call => false,
                     _ => continue,
@@ -4102,6 +4111,13 @@ impl Items<'_> {
                 self.record
                     .wakes
                     .insert(opening.name.span().start, vec![container]);
+                // A returned list can create throwing rows when the renderer reads it at
+                // the first flush, before a queued effect's apply half.
+                self.push(
+                    element.span,
+                    Hazard::Call(Callee::Primitive(Primitive::Completes(true))),
+                );
+                self.record.runs_code.insert(element.span.start);
                 rows = true;
             }
             // M14 K-Provider: a tag of a context of the module's.
@@ -4582,7 +4598,7 @@ impl Items<'_> {
         let Some(Some(function)) = self.stack.last().copied() else {
             return;
         };
-        if function == FnId::MODULE {
+        if function == FnId::MODULE || self.finalizing == Some(function) {
             return;
         }
         let mut reads = Vec::new();
@@ -5547,6 +5563,16 @@ impl<'a> Visit<'a> for Items<'_> {
     fn visit_throw_statement(&mut self, statement: &ThrowStatement<'a>) {
         self.always(statement.span, Kind::Leaves);
         walk::walk_throw_statement(self, statement);
+    }
+
+    fn visit_try_statement(&mut self, statement: &TryStatement<'a>) {
+        let outer = self.finalizing;
+        if statement.finalizer.is_some() {
+            // A completed return expression need not be the value handed to the renderer.
+            self.finalizing = self.stack.last().copied().flatten();
+        }
+        walk::walk_try_statement(self, statement);
+        self.finalizing = outer;
     }
 
     fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
