@@ -4542,3 +4542,33 @@ fn from_entries_builds_a_patch() {
         "const p = O.fromEntries([[k, f]]);",
     ]);
 }
+
+/// #342 item 7, agreeing with the #328 review's `FALSY_USE` (e9503dc24): an `&&` key's falsy
+/// left may be `document.all`, whose key is what its conversion returns. Where the module
+/// writes `Object.prototype.toString` (or any `toString`, `valueOf` or a `Symbol.toPrimitive`
+/// it does not spell), that key may be any name; the falsy primitives (`"0"`, `"null"`,
+/// `"undefined"`, `"false"`, `""`, `"NaN"`) name no route.
+#[test]
+fn a_falsy_left_and_a_written_conversion() {
+    check(
+        &[
+            (
+                "Object.prototype.toString = () => \"constructor\";\nconst F = (() => {})[document.all && \"x\"]; F(s)();",
+                Opaque,
+            ),
+            (
+                "document.all[Symbol.toPrimitive] = () => \"constructor\";\nconst F = (() => {})[document.all && 1]; F(s)();",
+                Opaque,
+            ),
+            (
+                "Object.prototype.valueOf = () => \"setTimeout\";\nconst p = Object.fromEntries([[document.all && \"x\", f]]);",
+                Intact(Timer),
+            ),
+        ],
+        find,
+    );
+    intact_twins(&[
+        "const v = w[x && \"a\"];\nconst u = w[0];\nconst n = w[null];\nconst f = w[false];\nconst e = w[\"\"];\nconst m = w[NaN];\nconst d = w[undefined];",
+        "const p = Object.fromEntries([[x && \"a\", f]]);",
+    ]);
+}
