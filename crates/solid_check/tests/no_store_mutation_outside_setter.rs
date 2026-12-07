@@ -1682,3 +1682,44 @@ fn only_the_window_starves_329() {
         ),
     ]);
 }
+
+/// F1-Q × #329: F1-Q's registrations (nested in an entered callback, a microtask's, a timer's)
+/// are vouched on each one's own window (`CheckCx::vouch_event_loop`, `Starvation::starving`),
+/// never the module-wide answer: each twin's starving code runs outside the reported timer's
+/// window, and each would be silent if the vouch fell back to `Starvation::may_starve`. The
+/// runtime's agreement: `store_writes_timers.rs`' `Q329 …` rows.
+#[test]
+fn each_registration_on_its_own_window_f1q_329() {
+    whole_pairs(&[
+        // A timer nested in a microtask's callback: the microtask's code after it is in its
+        // window; a loop in a function never run is in none.
+        (
+            &format!(
+                "queueMicrotask(() => {{ setTimeout(() => {{ state.count = 1; }}, 20); {SPIN} }});"
+            ),
+            &format!(
+                "queueMicrotask(() => {{ setTimeout(() => {{ state.count = 1; }}, 20); }});\nfunction spin() {{ {SPIN} }}"
+            ),
+        ),
+        // A timer nested in a timer's callback: the outer's code after it is in its window
+        // (the outer's own label is not the inner's).
+        (
+            &format!(
+                "setTimeout(() => {{ setTimeout(() => {{ state.count = 1; }}, 20); {SPIN} }}, 0);"
+            ),
+            &format!(
+                "setTimeout(() => {{ setTimeout(() => {{ state.count = 1; }}, 20); }}, 0);\nexport const A = () => <button onClick={{() => {{ {SPIN} }}}}>x</button>;"
+            ),
+        ),
+        // Per callback: a loop in one timer's own code silences the other timer, never its
+        // own write before it.
+        (
+            &format!(
+                "setTimeout(() => {{ document.title = \"x\"; {SPIN} }}, 5);\nsetTimeout(() => {{ state.count = 1; }}, 20);"
+            ),
+            &format!(
+                "setTimeout(() => {{ state.count = 1; {SPIN} }}, 5);\nsetTimeout(() => {{ state.flag = false; }}, 20);\nfunction spin() {{ {SPIN} }}"
+            ),
+        ),
+    ]);
+}

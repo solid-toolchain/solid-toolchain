@@ -659,6 +659,21 @@ const PROBES: &[(&str, &str)] = &[
         "Q setInterval runs at least once",
         "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetInterval(() => { state.count = 1; }, 5);\nexport const App = () => <p />;\nexport const result = () => state.count;",
     ),
+    // F1-Q × #329: F1-Q's registrations, each vouched on its own window (never the module's):
+    // starving code outside the timer's window, reported and ignored. Their starved twins are
+    // in [`STARVED`] (`Q329 …`).
+    (
+        "Q329 twin nested timer inside a microtask, loop in a never-called function",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nqueueMicrotask(() => { setTimeout(() => { state.count = 1; }, 20); });\nfunction spin() { while (Date.now() > 0) {} }\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "Q329 twin nested timer inside a timer, loop in a click listener, never clicked",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { setTimeout(() => { state.count = 1; }, 20); }, 0);\nexport const B = () => <button onClick={() => { while (Date.now() > 0) {} }}>x</button>;\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "Q329 twin per callback, the timer's own loop after its write",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; let k = 0; while (k < 3) k++; }, 5);\nsetTimeout(() => { document.title = \"x\"; }, 20);\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
 ];
 
 /// The probes the rule must report (live controls: the whitelisted registrations).
@@ -728,6 +743,9 @@ const REPORTED: &[&str] = &[
     "Q nested timer inside a microtask",
     "Q nested timer inside a promise reaction",
     "Q setInterval runs at least once",
+    "Q329 twin nested timer inside a microtask, loop in a never-called function",
+    "Q329 twin nested timer inside a timer, loop in a click listener, never clicked",
+    "Q329 twin per callback, the timer's own loop after its write",
 ];
 
 /// The #274 probes the rule must leave silent whose write never ran (the timer cancelled first),
@@ -882,6 +900,19 @@ const STARVED: &[(&str, &str)] = &[
     (
         "329 component timer, loop after it",
         "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nexport const App = () => { setTimeout(() => { state.count = 1; }, 20); while (Date.now() > 0) {} return <p />; };\nexport const result = () => state.count;",
+    ),
+    // F1-Q × #329: each nested registration's window, next to its twin in [`PROBES`].
+    (
+        "Q329 nested timer inside a microtask that loops after it",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nqueueMicrotask(() => { setTimeout(() => { state.count = 1; }, 20); while (Date.now() > 0) {} });\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "Q329 nested timer inside a timer that loops after it",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { setTimeout(() => { state.count = 1; }, 20); while (Date.now() > 0) {} }, 0);\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "Q329 per callback, the earlier timer's own loop",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { document.title = \"x\"; while (Date.now() > 0) {} }, 5);\nsetTimeout(() => { state.count = 1; }, 20);\nexport const App = () => <p />;\nexport const result = () => state.count;",
     ),
 ];
 
@@ -1181,13 +1212,19 @@ fn starved_timers_never_run() {
     let mut failures = Vec::new();
     // A few at a time, each batch with its own deadline: every process gets the machine.
     for batch in STARVED.chunks(STARVED_BATCH) {
-        starve(batch, &mut failures);
+        starve(batch, &mut failures, STARVED_RETRIES);
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Runs `batch` alone (both builds of each at once) and records what failed.
-fn starve(batch: &[(&str, &str)], failures: &mut Vec<String>) {
+/// How many times a [`STARVED`] probe a build of which never started its code (`NotStarted`:
+/// bundling took the deadline on a loaded host, which proves nothing) is run again, alone.
+const STARVED_RETRIES: usize = 2;
+
+/// Runs `batch` alone (both builds of each at once) and records what failed; a probe a build of
+/// which never started is run again, alone, once the batch settled, `retries` more times at
+/// most.
+fn starve(batch: &[(&str, &str)], failures: &mut Vec<String>, retries: usize) {
     let started: Vec<_> = batch
         .iter()
         .map(|(name, source)| {
@@ -1200,9 +1237,15 @@ fn starve(batch: &[(&str, &str)], failures: &mut Vec<String>) {
         })
         .collect();
     let deadline = std::time::Instant::now() + DEADLINE;
+    let mut again = Vec::new();
     for (name, source, production, development) in started {
         let production = settle(production, deadline);
         let development = settle(development, deadline);
+        if retries > 0 && (production == Alone::NotStarted || development == Alone::NotStarted) {
+            println!("STARVED | {name} | not started, run again");
+            again.push((name, source));
+            continue;
+        }
         let reports = reported(source);
         println!(
             "STARVED | {name} | reports {reports:?} | prod {production:?} | dev {development:?}"
@@ -1221,6 +1264,10 @@ fn starve(batch: &[(&str, &str)], failures: &mut Vec<String>) {
                 "{name}: reports {reports:?}, production {production:?}, development {development:?}"
             ));
         }
+    }
+    // Once this batch's processes are all settled: each one again, alone.
+    for probe in again {
+        starve(&[probe], failures, retries - 1);
     }
 }
 

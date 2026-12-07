@@ -1353,6 +1353,63 @@ const CASES: &[(&str, &str, &[&str])] = &[
         "setTimeout(() => { void \"@a\"; });\nconst o = { k: 1 };\no[\"k\"];",
         &["a P U"],
     ),
+    // F1-Q × #329: each registration's callback is vouched on its own window
+    // (`Starvation::starving`), never the module-wide answer: starving code outside a window
+    // silences no callback, and code in one window silences only that registration's callback.
+    (
+        "F1-Q #329: starving code outside every window (a function never run) silences nothing (module-wide would)",
+        "setTimeout(() => { void \"@a\"; });\nqueueMicrotask(() => { void \"@b\"; });\nPromise.resolve().then(() => { void \"@c\"; });\nfunction spin() { while (Date.now() > 0) {} }",
+        &["a P U", "b P U", "c P U"],
+    ),
+    (
+        "F1-Q #329: starving code in a user's listener the module never dispatches silences nothing",
+        "setTimeout(() => { void \"@a\"; });\nqueueMicrotask(() => { void \"@b\"; });\nexport const App = () => <button onClick={() => { while (Date.now() > 0) {} }}>x</button>;",
+        &["a P U", "b P U"],
+    ),
+    (
+        "F1-Q #329 per callback: a timer's own loop after its node silences only the other timer",
+        "setTimeout(() => { void \"@a\"; while (Date.now() > 0) {} });\nsetTimeout(() => { void \"@b\"; }, 20);",
+        &["a P U", "b U U"],
+    ),
+    (
+        "F1-Q #329 per callback: a nested timer whose outer callback loops after registering it",
+        "setTimeout(() => { void \"@a\"; setTimeout(() => { void \"@b\"; }); while (Date.now() > 0) {} });\nsetTimeout(() => { void \"@c\"; }, 20);",
+        &["a P U", "b U U", "c U U"],
+    ),
+    // A microtask's window: the rest of the registering task (its callers included), the
+    // microtasks queued before it and what they queue; judged as a timer's at the same call.
+    (
+        "F1-Q #329 microtask twin: the rest of the registering task is in its window",
+        "queueMicrotask(() => { void \"@a\"; });\nPromise.resolve().then(() => { void \"@b\"; });\nwhile (Date.now() > 0) {}",
+        &["a U U", "b U U"],
+    ),
+    (
+        "F1-Q #329 microtask twin: an earlier-queued microtask's loop is in its window",
+        "queueMicrotask(() => { while (Date.now() > 0) {} });\nqueueMicrotask(() => { void \"@a\"; });",
+        &["a U U"],
+    ),
+    (
+        "F1-Q #329 microtask twin: what an earlier microtask queues is in its window",
+        "const walk = () => { queueMicrotask(walk); };\nqueueMicrotask(walk);\nqueueMicrotask(() => { void \"@a\"; });",
+        &["a U U"],
+    ),
+    (
+        "F1-Q #329 microtask twin: queued by a timer's callback that loops after queueing it",
+        "setTimeout(() => { void \"@a\"; queueMicrotask(() => { void \"@b\"; }); while (Date.now() > 0) {} });",
+        &["a P U", "b U U"],
+    ),
+    // #329's review fix: a registration's callers are in its window, a user's listener holding
+    // a call of the registering function included.
+    (
+        "F1-Q #329 callers: a listener that calls the registering function, then loops",
+        "function reg() { setTimeout(() => { void \"@a\"; }); queueMicrotask(() => { void \"@b\"; }); }\nreg();\nexport const App = () => <button onClick={() => { reg(); while (Date.now() > 0) {} }}>x</button>;",
+        &["a U U", "b U U"],
+    ),
+    (
+        "F1-Q #329 callers twin: the listener loops without calling it",
+        "function reg() { setTimeout(() => { void \"@a\"; }); queueMicrotask(() => { void \"@b\"; }); }\nreg();\nexport const App = () => <button onClick={() => { while (Date.now() > 0) {} }}>x</button>;",
+        &["a P U", "b P U"],
+    ),
     // The twins: the same code, not declared, runs.
     (
         "#331 twins: the same code, not declared",

@@ -241,8 +241,8 @@ impl Check for NoStoreMutationOutsideSetter {
             return;
         }
         // Fact F1-Q: a timer's callback is entered from the event loop where its registration
-        // runs and returns (F1-T: F4 vouches for the timers), the module's code ends (fact
-        // Starvation) and nothing it shows may cancel it. Ruling E: an exported function's own
+        // runs and returns (F1-T: F4 vouches for the timers), the code that may run in its
+        // window ends (fact Starvation, per timer: #329) and nothing it shows may cancel it. Ruling E: an exported function's own
         // code is invoked by some importer; only its timers' callbacks are reported, run by
         // the event loop whatever the importer's context (a setter it calls from included), so
         // the premise is context-free here.

@@ -619,9 +619,10 @@ pub struct Completion {
     /// Each registration F1-T proves returns in the client build ([`Items::timer`]), in source
     /// order: fact F1-Q's candidates ([`Completion::registrations`]).
     registrations: Vec<Registration>,
-    /// The caller vouches that the event loop gets to a registered callback
-    /// ([`Completion::vouch_event_loop`]); unset (not vouched) otherwise.
-    event_loop: std::cell::OnceCell<bool>,
+    /// Per registration (in [`Completion::registrations`]' order), whether the caller vouches
+    /// that the event loop gets to its callback ([`Completion::vouch_event_loop`]); unset (none
+    /// vouched) otherwise.
+    event_loop: std::cell::OnceCell<Box<[bool]>>,
     /// The flush mode's callbacks not proven to complete ([`Blame`]), for the proof running.
     blame: std::cell::Cell<Blame>,
     /// [`Completion::blame`] of each function proof kept in the flush mode.
@@ -1456,19 +1457,27 @@ impl Completion {
         &self.registrations
     }
 
-    /// Whether the caller vouched that the event loop gets to a registered callback
-    /// ([`Completion::vouch_event_loop`]); `false` until it answers.
-    pub fn event_loop(&self) -> bool {
-        self.event_loop.get().copied().unwrap_or(false)
+    /// Whether the caller vouched that the event loop gets to the callback of the registration
+    /// at `index` in [`Completion::registrations`] ([`Completion::vouch_event_loop`]); `false`
+    /// until it answers.
+    pub fn event_loop(&self, index: usize) -> bool {
+        self.event_loop
+            .get()
+            .and_then(|vouched| vouched.get(index))
+            .copied()
+            .unwrap_or(false)
     }
 
     /// Answers [`Completion::event_loop`] with `ends`, once, and only where the module holds
-    /// a registration (a module without one never pays for `ends`): the module's own code ends
-    /// (fact Starvation) and nothing it shows may cancel a timer where F4 leaves the value to
-    /// the premise (`crate::cancellers::reaches_canceller`).
-    pub fn vouch_event_loop(&self, ends: &dyn Fn() -> bool) {
+    /// a registration (a module without one never pays for `ends`). `ends` answers per
+    /// registration, in order (a missing answer is `false`): the code that may run between the
+    /// registration and its callback ends (fact Starvation, the registration's window: per
+    /// callback, never the module's alone) and nothing the module shows may cancel a timer where
+    /// F4 leaves the value to the premise (`crate::cancellers::reaches_canceller`).
+    pub fn vouch_event_loop(&self, ends: &dyn Fn(&[Registration]) -> Vec<bool>) {
         if !self.registrations.is_empty() {
-            self.event_loop.get_or_init(ends);
+            self.event_loop
+                .get_or_init(|| ends(&self.registrations).into_boxed_slice());
         }
     }
 }

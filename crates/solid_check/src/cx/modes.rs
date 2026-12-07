@@ -39,7 +39,9 @@ use solid_semantic::components::ComponentShapes;
 use solid_semantic::effects::{Ask, Attests, Builds, Completion, Context, Kind, Oracle, Runs};
 use solid_semantic::executes::{Entries, Exec, Executes, Why};
 use solid_semantic::host::{Build, Known, OutputMode};
+use solid_semantic::intrinsics::Builtin;
 use solid_semantic::modes::{MetaEnv, Modes, Reach, ServerDom};
+use solid_semantic::starvation::Window;
 use solid_semantic::values::Exported;
 use solid_semantic::writes::{Choice, Flip, Module, Writes};
 
@@ -605,19 +607,49 @@ impl CheckCx<'_, '_> {
         })
     }
 
-    /// Fact F1-Q's premise for `completion` (`Completion::vouch_event_loop`): the event loop
-    /// gets to a registered callback where the module's code ends (fact Starvation) and nothing
-    /// it shows may cancel a timer F4 leaves to the premise
-    /// (`solid_semantic::cancellers::reaches_canceller`). Asked only where the module holds a
-    /// registration; answered once.
+    /// Fact F1-Q's premise for `completion` (`Completion::vouch_event_loop`), per registration:
+    /// the event loop gets to its callback where the code that may run between the
+    /// registration and the callback ends (fact Starvation's window, `Starvation::starving`,
+    /// #329, judged on the dead-code fact in the client build and F4 for an array literal's
+    /// iterator; never the module-wide `Starvation::may_starve`, which any starving code
+    /// anywhere would answer for every timer) and nothing the module shows may cancel a timer
+    /// F4 leaves to the premise (`solid_semantic::cancellers::reaches_canceller`). Asked only
+    /// where the module holds a registration; answered once.
+    ///
+    /// Every registration is one window entry: a timer's as the fact reads it; a microtask's
+    /// (`queueMicrotask`, `Promise.resolve().then`) as a timer's registered at the same call,
+    /// whose window holds the microtask's (what may run before the microtask: the rest of the
+    /// registering task, its callers included, the microtasks queued before it and what they
+    /// queue, all of which also runs before any later task). One question for all of them
+    /// (linear): the fact's answers only grow with the other entries (the earliest cut in the
+    /// module's body, every registering function's callers), never wrongly shrink.
     pub(crate) fn vouch_event_loop(&self, completion: &Completion) {
-        completion.vouch_event_loop(&|| {
-            !self.starvation().may_starve()
-                && !solid_semantic::cancellers::reaches_canceller(
-                    &self.module.program,
-                    &self.facts.scoping,
+        completion.vouch_event_loop(&|registrations| {
+            if solid_semantic::cancellers::reaches_canceller(
+                &self.module.program,
+                &self.facts.scoping,
+                self.calls(),
+            ) {
+                return vec![false; registrations.len()];
+            }
+            let timers: Vec<(FnId, Span)> = registrations
+                .iter()
+                .map(|registration| (registration.callback, registration.call))
+                .collect();
+            let dead = |span: Span| self.dead(span, Build::Client);
+            let arrays_intact = || self.intrinsics().intact(Builtin::ArrayProto);
+            self.starvation()
+                .starving(
                     self.calls(),
+                    &Window {
+                        timers: &timers,
+                        dead: &dead,
+                        arrays_intact: &arrays_intact,
+                    },
                 )
+                .into_iter()
+                .map(|starving| !starving)
+                .collect()
         });
     }
 

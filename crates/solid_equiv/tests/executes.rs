@@ -1605,6 +1605,43 @@ const VIEWS: &[Anchored] = &[
         "setTimeout(() => { S(a); });\nexport const name = \"clearTimeout\";",
         &[("a U U", "R R")],
     ),
+    // F1-Q × #329: each callback vouched on its own window (fact Starvation, never the
+    // module-wide answer). Outside every window, an endless loop silences nothing (each `P`
+    // below would be `U` if the vouch fell back to the module): the runtime runs every marker.
+    (
+        "Q329 an endless loop in a function never run is in no window",
+        "setTimeout(() => { S(a); });\nqueueMicrotask(() => { S(b); });\nPromise.resolve().then(() => { S(c); });\nfunction spin() { while (Date.now() > 0) {} }",
+        &[("a P U", "R R"), ("b P U", "R R"), ("c P U", "R R")],
+    ),
+    (
+        "Q329 an endless loop in a user's listener never dispatched is in no window",
+        "export function App() { setTimeout(() => { S(a); }); queueMicrotask(() => { S(b); }); return <button onClick={() => { while (Date.now() > 0) {} }}>x</button>; }",
+        &[("a P U", "R R"), ("b P U", "R R")],
+    ),
+    (
+        "Q329 per callback: a timer's own loop after its node, in the other timer's window (a missed answer there)",
+        "setTimeout(() => { S(a); let k = 0; while (k < 3) k++; });\nsetTimeout(() => { S(b); });",
+        &[("a P U", "R R"), ("b U U", "R R")],
+    ),
+    // A microtask's window (judged as a timer's at the same call, which holds it): the rest of
+    // the registering task, the microtasks queued before it and what they queue. Each loop
+    // here ends, so the runtime runs the marker: the fact's silence is a missed answer, on the
+    // safe side.
+    (
+        "Q329 microtask twin: a loop in the rest of the registering task",
+        "queueMicrotask(() => { S(a); });\nPromise.resolve().then(() => { S(b); });\nlet k = 0;\nwhile (k < 3) k++;",
+        &[("a U U", "R R"), ("b U U", "R R")],
+    ),
+    (
+        "Q329 microtask twin: a loop in a microtask queued before it",
+        "queueMicrotask(() => { let k = 0; while (k < 3) k++; });\nqueueMicrotask(() => { S(a); });",
+        &[("a U U", "R R")],
+    ),
+    (
+        "Q329 microtask twin: queued by a timer's callback whose code after it loops",
+        "setTimeout(() => { S(a); queueMicrotask(() => { S(b); }); let k = 0; while (k < 3) k++; });",
+        &[("a P U", "R R"), ("b U U", "R R")],
+    ),
 ];
 
 /// M14 W-a: a local component reading its props' `children` runs, at that read, the children its

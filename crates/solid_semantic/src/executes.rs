@@ -196,9 +196,15 @@
 //!      abruptly, not in a loop, a `catch`, a destructuring pattern or where the renderer
 //!      defers it, and the mode facts prove it runs. The callback is neither `async` nor a
 //!      generator, nor in a derived class's constructor. And the caller vouches that the event
-//!      loop gets to it (`Completion::vouch_event_loop`): the module's code ends (fact
-//!      Starvation: no loop it does not prove ends, no cycle, no flush re-run, no host loop),
-//!      and nothing the module shows may cancel it where F4 leaves the value to the premise
+//!      loop gets to it (`Completion::vouch_event_loop`, per registration): the code that may
+//!      run between the registration and its callback ends (fact Starvation's window,
+//!      `Starvation::starving`, #329: no loop it does not prove ends, no cycle, no flush
+//!      re-run, no host loop there; starving code outside it, a function never run, a user's
+//!      listener the module never dispatches, another timer's own code after its write,
+//!      silences nothing; a microtask's window is judged as a timer's registered at the same
+//!      call, which holds it: the rest of the registering task, every callback on the stack
+//!      at the registration, the microtasks queued before and what they queue, all before
+//!      any later task), and nothing the module shows may cancel it where F4 leaves the value to the premise
 //!      (`crate::cancellers::reaches_canceller`: a computed member read whose key it does not
 //!      spell, on anything but a store's proxy; a computed key of an object or a pattern;
 //!      `Reflect`; the global `close`; the enumerators `values`, `entries`,
@@ -743,8 +749,8 @@ impl Chains {
     /// and returns where it is written, as [`Entry::Timer`] chains from the call, then follows
     /// them as `accept` admits; again, until none is left, for a registration a callback holds.
     /// Each registration is read once, when its function is reached: linear in them.
-    /// Nothing outside the client build, nor where the caller did not vouch that the event loop
-    /// gets to a registered callback ([`Completion::vouch_event_loop`]).
+    /// Nothing outside the client build, nor for a registration whose callback the caller did
+    /// not vouch the event loop gets to ([`Completion::vouch_event_loop`]).
     pub fn enter_timers(
         &mut self,
         calls: &Calls,
@@ -774,14 +780,16 @@ impl Chains {
         woken: &Woken<'_>,
         mut parked: Option<&mut Parked>,
     ) {
-        if ask.builds != Builds::Client || !completion.event_loop() {
+        if ask.builds != Builds::Client {
             return;
         }
         // Each function's registrations, in source order; a function's are read once it is
         // reached (in the order the chains reach them), so each registration is read once.
+        // Only those whose callback the caller vouched the event loop gets to, each on its own
+        // window (`Completion::event_loop`).
         let mut held: FxHashMap<FnId, Vec<&Registration>> = FxHashMap::default();
-        for registration in completion.registrations() {
-            if registration.fires {
+        for (index, registration) in completion.registrations().iter().enumerate() {
+            if registration.fires && completion.event_loop(index) {
                 held.entry(calls.enclosing(registration.call.start))
                     .or_default()
                     .push(registration);
