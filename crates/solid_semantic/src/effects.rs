@@ -123,7 +123,7 @@ use crate::modes::{MAX_DEPTH, Run};
 
 mod completes;
 pub use completes::{
-    Completes, Completion, DEEPEST, Read, Upto, Via, Vouch, before, plain_object, skipped,
+    Blame, Completes, Completion, DEEPEST, Read, Upto, Via, Vouch, before, plain_object, skipped,
 };
 
 /// What evaluating a range does (module documentation).
@@ -476,6 +476,21 @@ pub struct Oracle<'s> {
     /// primitives fall with them, as a caution. Its function proofs are kept apart from the
     /// others'.
     pub contextual: bool,
+    /// The flush mode (fact F1's apply halves, [`crate::executes`]): the client build's first
+    /// flush runs the code this evaluation queues, and one throw there halts Solid 2.0.4's
+    /// runtime (no later effect runs, development and production alike). So a call that
+    /// queues or runs user code completes only when that code is proven to: `createEffect`'s
+    /// halves and `onSettled`'s callback (each in an effect callback's context, returning
+    /// only `undefined` or a function: `Completion::cleans`), a memo's compute function; a
+    /// primitive given another function literal does not. Its function proofs are kept apart
+    /// from the others'. Off everywhere but `executes`' own question.
+    pub flushing: bool,
+    /// The module has loaded when the code asked about runs (code under an exported component
+    /// an importer renders, a callback run at a flush): a function's read of a binding the
+    /// module's top-level code declares (in its root scope) is initialized. Not for the
+    /// module's own code, nor for what it runs while it loads. Its function proofs are kept
+    /// apart from the others'.
+    pub loaded: bool,
 }
 
 /// A step that may stop the walk: `Err` holds the first evaluation not pure.

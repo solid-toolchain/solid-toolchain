@@ -88,6 +88,45 @@
 //!      It runs in its caller's context (the owner, the tracking scope), as the caller's own
 //!      code would, and each callee is entered once, by the first chain found: recursion
 //!      ends there;
+//!    - fact F1-S, in the client build only, under the owner's premise that the first flush
+//!      happens (the app is rendered and the microtask queue drains; what other modules and
+//!      the importer queue does not halt it): an effect's apply half, and an `onSettled`
+//!      callback ([`Entry::Settled`]).
+//!      - The apply half written in place to a proven `createEffect(fn, apply)` or
+//!        `createRenderEffect(fn, apply)` whose compute function (in place) a chain reached
+//!        (as above: no options argument, no spread, the built-ins vouched for), where that
+//!        compute function returns normally whatever path it takes (`Oracle::returns_on`:
+//!        Solid 2.0.4 runs no apply half after a compute that threw, only its error arm) with
+//!        a value never pending (`Completion::settles`: `undefined`, a primitive or a function
+//!        literal; an object may be a thenable or an async iterable, whose apply half waits for
+//!        it, or never runs). A render effect's runs at once, at its creation (`runEffect(node,
+//!        0)`); a user effect's is queued for the first flush. The server build never runs a
+//!        user effect's (`createEffect` passes none), and this fact never claims a render
+//!        effect's there.
+//!      - The callback of an `onSettled(fn)` the completion list proves completes (`fn` a
+//!        function literal in place, the only argument: M14 P3), from a site that runs: run at
+//!        the first flush, through the owner's tracked effect or, unowned, a queued job. The
+//!        server build never calls it.
+//!      - The flush's premise along the chain (`Chains::flushes`), for a user effect's apply
+//!        half and an `onSettled` callback: the chain that reached the function holding the
+//!        call starts at the module or an exported component (never ruling E's) and goes on by
+//!        direct calls only (an owner made by a compute function, a local component or a root
+//!        may be disposed of, re-run or never rendered before the flush); and that entry's
+//!        code completes normally whatever path it takes (an exported component's whole body,
+//!        the module once loaded, or the whole module) in the flush mode
+//!        (`Oracle::flushing`): one throw in an effect callback halts Solid 2.0.4's runtime,
+//!        so every apply half, compute half and `onSettled` callback it queues, at any depth,
+//!        must be proven to complete too, with `undefined` or a function (development throws
+//!        on any other cleanup), and creating no primitive (development throws in an effect
+//!        callback). A throw after the registration leaves an `Errored` boundary to dispose of
+//!        the owner before the flush; a component rendered in the entry's code is a step the
+//!        list does not prove, so that rules out a sibling's throw too.
+//!
+//!      Out of such a callback only direct calls are followed, and its chain is judged in an
+//!      effect callback's context ([`Oracle::contextual`]: no primitive completes there).
+//!      Premise gaps: an importer rendering the component in a transition, or behind a
+//!      `Loading` boundary whose fallback never reveals, or disposing of it before the flush;
+//!      another export of the module the importer renders first, whose queued code throws;
 //!
 //!    - a callback the reader vouches for ([`Executes::find_vouched`]: the function and the
 //!      site that registers it), from a site that runs with nothing before its start in the
@@ -138,7 +177,7 @@ use crate::calls::{
     Calls, Escape, FnId, FunctionKind, PrimitiveCall, Rendered, Role, Site, SiteKind,
     SolidPrimitive,
 };
-use crate::effects::{Ask, Completion, Oracle, Runs, before};
+use crate::effects::{Ask, Blame, Builds, Completion, Oracle, Runs, before};
 use crate::modes::Run;
 
 /// Whether a node runs ([module documentation](self)).
@@ -293,6 +332,10 @@ pub enum Entry {
     /// An exported function that is not component-shaped, under ruling E: only where the
     /// reader opts in ([`Entries::exported_functions`]).
     ExportedFunction,
+    /// Fact F1-S: an effect's apply half or an `onSettled` callback, which Solid runs as an
+    /// effect callback (its context: no primitive completes there, [`Oracle::contextual`]).
+    /// Only direct calls are followed out of it.
+    Settled,
 }
 
 /// The entries beyond the default ones a reader opts in to ([`Executes::find_vouched`]).
@@ -358,7 +401,7 @@ impl Chains {
             contextual: true,
             ..*oracle
         };
-        let oracle = if entry == Entry::ExportedFunction {
+        let oracle = if matches!(entry, Entry::ExportedFunction | Entry::Settled) {
             &contextual
         } else {
             oracle
@@ -401,10 +444,18 @@ impl Chains {
             if self.entry[function.index()] == Some(Entry::ExportedFunction) {
                 continue;
             }
+            // Out of an effect callback, only a direct call: a primitive's creation throws
+            // there before its compute function runs, and a component is rendered by no tag
+            // there that this fact follows.
+            let settled = self.entry[function.index()] == Some(Entry::Settled);
             for site in calls.sites_from(function) {
                 solid_kernel::work::tick();
                 let to = site.to;
-                if self.reached[to.index()] || completion.generator(to) || !accept(site) {
+                if self.reached[to.index()]
+                    || completion.generator(to)
+                    || (settled && site.kind != SiteKind::Call)
+                    || !accept(site)
+                {
                     continue;
                 }
                 let evaluated = Span::new(site.span.start, completion.site_end(site));
@@ -492,6 +543,83 @@ impl Chains {
                 .is_none_or(|runs| !before(runs.span, span))
             && !completion.looped(calls, span.start)
             && !completion.reordered(span)
+    }
+
+    /// Fact F1-S's premise along the chain that reached `holder` (module documentation, point
+    /// 1): the client build's first flush runs what `holder` queued. The chain starts at the
+    /// module or an exported component and goes on by direct calls only (a compute function,
+    /// a local component, an effect callback may be disposed, re-run or never rendered before
+    /// the flush), and its first function's code completes normally whatever path it takes,
+    /// in the flush mode ([`Oracle::flushing`]: nothing it queues halts the flush first):
+    /// an exported component's whole body, once the module loaded (ruling L) with its own
+    /// code in the flush mode too, or the whole module. A throw after the registration would
+    /// leave an `Errored` boundary to dispose of the owner before the flush.
+    ///
+    /// `Some` with the callbacks queued on the way not proven to complete ([`Blame`]): a
+    /// claim holds for the callback blamed alone (its own throw comes after its own code ran),
+    /// and for every one where none is.
+    fn flushes(
+        &self,
+        calls: &Calls,
+        completion: &Completion,
+        flush: &Oracle<'_>,
+        ask: Ask,
+        holder: FnId,
+    ) -> Option<Blame> {
+        if !self.reached(holder) {
+            return None;
+        }
+        let chain = |function: FnId| self.via[function.index()];
+        let mut current = holder;
+        for _ in 0..1024 {
+            solid_kernel::work::tick();
+            match self.via[current.index()] {
+                None if current == FnId::MODULE => {
+                    return flush.returns_blamed(
+                        completion,
+                        FnId::MODULE,
+                        Some(&chain),
+                        ask,
+                        false,
+                    );
+                }
+                None => return None,
+                Some((from, u32::MAX)) if from == FnId::MODULE => {
+                    if self.entry(current) != Some(Entry::ExportedComponent) {
+                        return None;
+                    }
+                    let module = flush.returns_blamed(
+                        completion,
+                        FnId::MODULE,
+                        Some(&|_| None),
+                        ask,
+                        true,
+                    )?;
+                    // An importer renders it once the module loaded: whatever it runs, it runs
+                    // after the module's top-level bindings are initialized.
+                    let after = Oracle {
+                        loaded: true,
+                        ..*flush
+                    };
+                    let entry =
+                        after.returns_blamed(completion, current, Some(&chain), ask, false)?;
+                    return Some(module.with(entry));
+                }
+                Some((from, at)) => {
+                    let direct = calls.sites_from(from).any(|site| {
+                        site.to == current
+                            && site.span.start == at
+                            && site.kind == SiteKind::Call
+                            && site.direct
+                    });
+                    if !direct {
+                        return None;
+                    }
+                    current = from;
+                }
+            }
+        }
+        None
     }
 }
 
@@ -620,7 +748,113 @@ impl Executes {
         };
         let accept = |site: &Site| default(site) || also(site);
         chains.spread(calls, completion, oracle, ask, &accept);
+        if ask.builds == Builds::Client {
+            Self::settled(&mut chains, calls, completion, oracle, ask);
+            chains.spread(calls, completion, oracle, ask, &accept);
+        }
         Executes { chains }
+    }
+
+    /// Fact F1-S (module documentation, point 1): enters, in the client build, the apply
+    /// halves and `onSettled` callbacks the first flush runs (a render effect's at its
+    /// creation), as [`Entry::Settled`] chains from the call.
+    fn settled(
+        chains: &mut Chains,
+        calls: &Calls,
+        completion: &Completion,
+        oracle: &Oracle<'_>,
+        ask: Ask,
+    ) {
+        let flush = Oracle {
+            flushing: true,
+            ..*oracle
+        };
+        let mut later: Vec<(FnId, Span)> = Vec::new();
+        for (apply, role, node) in calls.callbacks() {
+            solid_kernel::work::tick();
+            let render = match role {
+                Role::Effect => false,
+                Role::RenderEffect => true,
+                _ => continue,
+            };
+            let Some(call) = calls.primitive(node) else {
+                continue;
+            };
+            if !(call.proven
+                && !call.spread
+                && computes_at_creation(call)
+                && completion.premised(node))
+            {
+                continue;
+            }
+            // The compute half ran (its call ran: F1), returned normally whatever path it took,
+            // with a value never pending.
+            let Some(compute) = call
+                .callbacks
+                .iter()
+                .find(|(index, _)| *index == 0)
+                .map(|(_, function)| *function)
+            else {
+                continue;
+            };
+            let chain = |function: FnId| chains.via[function.index()];
+            if !chains.reached(compute)
+                || !completion.settles(compute)
+                || !oracle.returns_on(completion, compute, Some(&chain), ask, false)
+            {
+                continue;
+            }
+            // A user effect's apply half runs at the first flush; a render effect's at once.
+            if !render
+                && !chains
+                    .flushes(
+                        calls,
+                        completion,
+                        &flush,
+                        ask,
+                        calls.enclosing(call.span.start),
+                    )
+                    .is_some_and(|blame| blame.spares(apply))
+            {
+                continue;
+            }
+            later.push((apply, call.span));
+        }
+        for &(callback, span) in completion.settled() {
+            solid_kernel::work::tick();
+            let holder = calls.enclosing(span.start);
+            if !chains.runs_to(calls, completion, holder, span)
+                || completion.deferred(span)
+                || (oracle.reach)(span) != Run::Runs
+                || !chains
+                    .flushes(calls, completion, &flush, ask, holder)
+                    .is_some_and(|blame| blame.spares(callback))
+            {
+                continue;
+            }
+            later.push((callback, span));
+        }
+        later.sort_by_key(|(_, span)| span.start);
+        for (callback, span) in later {
+            let info = calls.get(callback);
+            if chains.reached(callback)
+                || info.kind != FunctionKind::Function
+                || info.deferred
+                || info.derived
+                || completion.lazy(callback)
+            {
+                continue;
+            }
+            let holder = calls.enclosing(span.start);
+            chains.enter_as(
+                callback,
+                Some((holder, span.start)),
+                Entry::Settled,
+                completion,
+                oracle,
+                ask,
+            );
+        }
     }
 
     /// [`Executes::find`] with the opted-in `entries`, and `vouched`: callbacks the reader

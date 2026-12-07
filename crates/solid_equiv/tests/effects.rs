@@ -837,6 +837,8 @@ fn oracle(probe: &Probe) -> Option<Kind> {
         suspends: probe.suspends,
         allow,
         contextual: false,
+        flushing: false,
+        loaded: false,
     };
     let mut find = Find {
         oracle: &oracle,

@@ -280,6 +280,8 @@ impl CheckCx<'_, '_> {
             suspends: false,
             allow: None,
             contextual: false,
+            flushing: false,
+            loaded: false,
         };
         let ask = Ask {
             builds: match build {
