@@ -902,6 +902,43 @@ fn a_throw_before_the_writer_s_tag_is_silent() {
         )),
         ["createSignal(\"none\")"]
     );
+    // A read past the prop (`props.v.n`) throws on a nullish value before the write: silent
+    // where the tag passes `null`, `undefined`, nothing, or (two reads past) a literal; kept
+    // on the premise's reads and (one read past) a literal that is never nullish.
+    let deeper = |write: &str, tag: &str| {
+        reported(&format!(
+            "{SIGNAL}const [a, setA] = createSignal(\"none\");\nfunction Child(props) {{ setA({write}); return <p />; }}\nexport function App(props) {{ return <div>{tag}</div>; }}\n"
+        ))
+    };
+    for (write, tag) in [
+        ("props.v.n", "<Child v={null} />"),
+        ("props.v.n", "<Child v={undefined} />"),
+        ("props.v.n", "<Child />"),
+        ("props.v.n", "<Child v={props.on ? null : props.v} />"),
+        ("props.v.n", "<Child v={props.v ?? null} />"),
+        ("props.v.n", "<Child v={props.v} v={null} />"),
+        ("props.v.n.m", "<Child v={{}} />"),
+        ("props.children.n", "<Child />"),
+        (
+            "props.children.n",
+            "<Child children={props.v}>{null}</Child>",
+        ),
+    ] {
+        assert_eq!(deeper(write, tag), Vec::<String>::new(), "{write} {tag}");
+    }
+    for (write, tag) in [
+        ("props.v.n", "<Child v={props.v} />"),
+        ("props.v.n.m", "<Child v={props.on ? props.v : props.w} />"),
+        ("props.v.n", "<Child v={{ n: props.v }} />"),
+        ("props.v.n", "<Child v={null} v={props.v} />"),
+        ("props.children.n", "<Child children={props.v} />"),
+    ] {
+        assert_eq!(
+            deeper(write, tag),
+            ["createSignal(\"none\")"],
+            "{write} {tag}: control"
+        );
+    }
     // Recall lost (#276): steps `executes` does not prove before the tag, each a write at
     // runtime. A sibling component that reads the props (the export's `props.v` may run a
     // getter), a spread on the tag (copied when the tag builds its props).

@@ -226,9 +226,9 @@ impl Check for NoModuleScopeReactivePrimitive {
         let mut varying: Vec<(Span, Span)> = walk
             .varying
             .into_iter()
-            .filter(|(_, _, site, reads)| {
+            .filter(|(_, _, site, read)| {
                 tags.get(site)
-                    .is_some_and(|(_, props)| props.premise_only(reads.as_deref()))
+                    .is_some_and(|(_, props)| props.premise_only(read))
             })
             .map(|(created, holder, ..)| (created, holder))
             .collect();
@@ -452,35 +452,68 @@ struct TagProps {
     getters: FxHashSet<String>,
     /// A getter under a key not read as written (a namespaced name).
     other: bool,
+    /// What the last attribute of each key passes, for a read past the prop (`props.k.m`).
+    passed: FxHashMap<String, Passed>,
+}
+
+/// What an attribute passes, as far as a member read on it may throw (`props.k.m` on `null`,
+/// `undefined` or an absent key throws before the write: #276).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Passed {
+    /// Reads of the holder's own props only (the request's data, the premise's).
+    Reads,
+    /// Those and literals that are never `null` or `undefined` (a string, a number, a boolean,
+    /// an object or an array literal): one member read on them returns.
+    NotNullish,
+    /// Anything else (`null`, `undefined`, a call...).
+    Other,
 }
 
 impl TagProps {
-    /// Whether a read of `key` (`None`: any key) runs only the premise's code.
-    fn premise_only(&self, key: Option<&str>) -> bool {
+    /// Whether `read` (its key, `None`: any key, and its depth) runs only the premise's code,
+    /// and a read past the prop (`props.k.m`, depth 2 and more) is on a value that holds it:
+    /// the premise's reads, or (one member read) a literal that is never nullish.
+    fn premise_only(&self, read: &Read) -> bool {
         if self.spread || self.other {
             return false;
         }
-        match key {
+        let getters = match &read.key {
             Some(key) => !self.getters.contains(key),
             None => self.getters.is_empty(),
-        }
+        };
+        let past = match read.key.as_ref().map(|key| self.passed.get(key)) {
+            _ if read.depth < 2 => true,
+            Some(Some(Passed::Reads)) => true,
+            Some(Some(Passed::NotNullish)) => read.depth == 2,
+            Some(Some(Passed::Other) | None) | None => false,
+        };
+        getters && past
     }
 }
 
-/// The key `argument` reads first on what it is rooted in (`x.k`, `x.k.m`: `k`), where that may
-/// be the component's props (a getter runs then); `None` where it may read another (an
-/// identifier, a computed key, a call), which is then judged as any key.
-fn read_key(argument: &Expression<'_>) -> Option<String> {
+/// The read the write's argument makes on the props: its key and its depth.
+struct Read {
+    /// The key `argument` reads first on what it is rooted in (`x.k`, `x.k.m`: `k`), where that
+    /// may be the component's props (a getter runs then); `None` where it may read another (an
+    /// identifier, a computed key, a call), which is then judged as any key.
+    key: Option<String>,
+    /// The member reads from the root (`x.k.m`: 2), each of which throws on a nullish value.
+    depth: usize,
+}
+
+fn read_key(argument: &Expression<'_>) -> Read {
     let mut node = argument.without_parentheses();
     let mut key = None;
+    let mut depth = 0;
     loop {
         match node {
             Expression::StaticMemberExpression(member) => {
                 key = Some(member.property.name.to_string());
+                depth += 1;
                 node = member.object.without_parentheses();
             }
-            Expression::Identifier(_) => return key,
-            _ => return None,
+            Expression::Identifier(_) => return Read { key, depth },
+            _ => return Read { key: None, depth },
         }
     }
 }
@@ -491,7 +524,7 @@ struct Arguments<'c, 'w, 'x, 'y> {
     cx: &'c CheckCx<'x, 'y>,
     writes: &'w FxHashMap<NodeId, Write>,
     /// The creation, the holder, the tag and the key the argument reads.
-    varying: Vec<(Span, Span, Span, Option<String>)>,
+    varying: Vec<(Span, Span, Span, Read)>,
 }
 
 impl<'a> Visit<'a> for Arguments<'_, '_, '_, '_> {
@@ -594,6 +627,34 @@ impl Tags<'_, '_, '_> {
         }
     }
 
+    /// What `expression`, passed as an attribute, may hold ([`Passed`]): through `?:` (its
+    /// branches), `&&`, `||` and `??` (each side).
+    fn passed(&self, props: Option<SymbolId>, expression: &Expression<'_>) -> Passed {
+        solid_kernel::work::tick();
+        match expression.without_parentheses() {
+            Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::TemplateLiteral(_)
+            | Expression::ObjectExpression(_)
+            | Expression::ArrayExpression(_) => Passed::NotNullish,
+            expression @ (Expression::Identifier(_) | Expression::StaticMemberExpression(_)) => {
+                if self.premise(props, expression) {
+                    Passed::Reads
+                } else {
+                    Passed::Other
+                }
+            }
+            Expression::ConditionalExpression(conditional) => self
+                .passed(props, &conditional.consequent)
+                .max(self.passed(props, &conditional.alternate)),
+            Expression::LogicalExpression(logical) => self
+                .passed(props, &logical.left)
+                .max(self.passed(props, &logical.right)),
+            _ => Passed::Other,
+        }
+    }
+
     fn tag(&mut self, element: &JSXElement<'_>) {
         let name = element.opening_element.name.span();
         let Some(&holder) = self.sites.get(&name) else {
@@ -616,6 +677,19 @@ impl Tags<'_, '_, '_> {
                     }
                 }
                 JSXAttributeItem::Attribute(attribute) => {
+                    if let JSXAttributeName::Identifier(name) = &attribute.name {
+                        let passed = match &attribute.value {
+                            None | Some(JSXAttributeValue::StringLiteral(_)) => Passed::NotNullish,
+                            Some(JSXAttributeValue::ExpressionContainer(container)) => {
+                                match &container.expression {
+                                    JSXExpression::EmptyExpression(_) => Passed::Other,
+                                    expression => self.passed(props, expression.to_expression()),
+                                }
+                            }
+                            Some(_) => Passed::Other,
+                        };
+                        found.passed.insert(name.name.to_string(), passed);
+                    }
                     let safe = match &attribute.value {
                         None | Some(JSXAttributeValue::StringLiteral(_)) => true,
                         Some(JSXAttributeValue::ExpressionContainer(container)) => {
@@ -655,6 +729,10 @@ impl Tags<'_, '_, '_> {
         });
         if children {
             found.getters.insert("children".to_owned());
+        }
+        // JSX children replace a `children` attribute: not followed past the prop.
+        if !element.children.is_empty() {
+            found.passed.insert("children".to_owned(), Passed::Other);
         }
         self.found.insert(name, (element.span, found));
     }

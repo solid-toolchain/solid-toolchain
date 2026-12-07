@@ -610,6 +610,30 @@ const PROBES: &[Probe] = &[
         false,
         false,
     ),
+    (
+        "#276 a read past a null prop throws",
+        SIGNAL,
+        "try { setA(props.v.n); } catch {}",
+        "export function App(props) { return <div><Reader /><Child v={null} /></div>; }",
+        false,
+        false,
+    ),
+    (
+        "#276 a read past an absent prop throws",
+        SIGNAL,
+        "try { setA(props.v.n); } catch {}",
+        "export function App(props) { return <div><Reader /><Child /></div>; }",
+        false,
+        false,
+    ),
+    (
+        "#276 a read past an object of the props (twin)",
+        SIGNAL,
+        "try { setA(props.v.n); } catch {}",
+        "export function App(props) { return <div><Reader /><Child v={{ n: props.v }} /></div>; }",
+        true,
+        true,
+    ),
     // Recall lost: a spread of the props is copied when the tag builds its props, a step
     // `executes` does not prove; it leaks.
     (
@@ -894,18 +918,22 @@ fn server_entry(package: &str) -> String {
 /// leaves every probe silent. No Node needed. The project host attests no `generate` (no
 /// configuration): it reports what an SSR compile's host does with `generate` unattested
 /// (`reported_with`), where a component tag before the writer's (the probes' `Reader`) is not
-/// proven to complete (#276).
+/// proven to complete (#276). The sources are the probes' without `Reader`'s tag (`peek`
+/// observes them; the tag would leave all but a few silent on both sides, a comparison that
+/// shows little), and most of them must be reported, so the comparison is not vacuous.
 #[test]
 fn a_vite_ssr_app_s_server_build_reports_as_an_ssr_compile() {
     let mut failures = Vec::new();
+    let mut reported_count = 0;
     for (index, probe) in PROBES.iter().enumerate() {
         let name = probe.0;
-        let source = source(probe);
+        let source = source(probe).replace("<Reader />", "");
         let reports = &reported_with(&source, false);
         let found = ssr_reports(&index.to_string(), &source, &server_entry("@solidjs/web"));
         if (found == 1) != *reports {
             failures.push(format!("{name}: reported {found}, declared {reports}"));
         }
+        reported_count += usize::from(found == 1);
         let other = ssr_reports(
             &format!("{index}-other"),
             &source,
@@ -917,5 +945,9 @@ fn a_vite_ssr_app_s_server_build_reports_as_an_ssr_compile() {
             ));
         }
     }
+    assert!(
+        reported_count >= 20,
+        "only {reported_count} probes reported by the project host"
+    );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
