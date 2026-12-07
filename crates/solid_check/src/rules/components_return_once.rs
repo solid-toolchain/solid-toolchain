@@ -33,8 +33,15 @@
 //! overrides; a function only ever called directly with primitives, or (per-prop constancy,
 //! #159) used only as the rows of a `const` list of constants (`ROWS.map(Row)`, `<For
 //! each={ROWS}>{Row}</For>`: its parameter holds those items, no getters); and code after the first statement at the top of the body that
-//! always completes abruptly (a `return`, a `throw`, an `if`/`else` that always does: the
-//! final return when it is one).
+//! always completes abruptly (a `return`, a `throw`, an `if`/`else` that always does, an `if`
+//! whose test is proven to take a branch that does, [`Evidence::branch`], #326: the final
+//! return when it is one), or after one in a block or a `case`.
+//!
+//! A return in a branch an `if`'s test is proven to take ([`Evidence::branch`]), reached through
+//! such branches alone (no loop, `switch` or `try` between), runs whenever the component reaches
+//! the `if`, as the final return does: a choice it returns whose first test changes
+//! ([`Evidence::decides`]) is reported as an early return (#327, [`Returns::chosen`]), whether or
+//! not the `if`'s own test reads a source that changes.
 //!
 //! A plain signal proven never to change (`Calls::held`) decides the branches it selects: when
 //! nothing else is found, a prop in the test's deciding position on a branch only it opens is
@@ -209,14 +216,19 @@ impl<'a> Scan<'_, '_, 'a> {
         // abruptly (a `return`, a `throw`, an `if`/`else` both of whose branches do), when it is
         // a return. What follows it never runs (function declarations hoist, and their returns
         // are their own).
-        let at = statements.iter().position(always_abrupt);
+        // An `if` whose test is proven to take a branch that always does is one (#326): the
+        // code after it never runs.
+        let cx = self.cx;
+        let evidence = Evidence::new(cx, component);
+        let taken = |test: &Expression<'_>| evidence.branch(test);
+        let at = statements
+            .iter()
+            .position(|statement| always_abrupt(statement, &taken));
         let last = at.and_then(|at| match &statements[at] {
             Statement::ReturnStatement(statement) => Some(&**statement),
             _ => None,
         });
         let live = at.map_or(statements, |at| &statements[..=at]);
-        let cx = self.cx;
-        let evidence = Evidence::new(cx, component);
         let mut returns = Returns {
             found: Vec::new(),
             conditions: Vec::new(),
@@ -224,6 +236,7 @@ impl<'a> Scan<'_, '_, 'a> {
             flip_candidates: FxHashSet::default(),
             getters: Vec::new(),
             asked: FxHashSet::default(),
+            reached: true,
             evidence: &evidence,
         };
         for statement in live {
@@ -1334,6 +1347,12 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
             .or_else(|| settled_at(cx, test, SETTLED_DEPTH, Some(self.truthiness()), true))
     }
 
+    /// The branch an `if`'s `test` always takes, when one is proven: settled by the constants
+    /// ([`Evidence::settled`]), else [`Evidence::taken`] (#237). The other branch never runs.
+    fn branch(&self, test: &Expression<'_>) -> Option<bool> {
+        self.settled(test).or_else(|| self.taken(test))
+    }
+
     /// Whether `test`'s truthiness is settled by what every value of the sources it reads
     /// shares (`Calls::range`: `a() && b()`, `a` written `1` then `2`, `b` holding `2`, is
     /// always truthy), as [`settled_at`] settles it. A read that changes among values of one
@@ -1565,36 +1584,41 @@ fn pattern_locals<'f>(
 }
 
 /// Whether `statement` always completes abruptly: a `return` or a `throw`, a block holding
-/// one at its top level, an `if` with an `else` whose branches both do. Followed
-/// [`SETTLED_DEPTH`] deep (past it: not known to).
-fn always_abrupt(statement: &Statement<'_>) -> bool {
-    always_abrupt_at(statement, SETTLED_DEPTH)
+/// one at its top level, an `if` whose branches both do, or (#326) whose test is proven to take
+/// one branch (`taken`: [`Evidence::branch`]) that does; a `try` whose finalizer does, or whose
+/// block and handler both do. Followed [`SETTLED_DEPTH`] deep (past it: not known to). An
+/// abrupt completion of any kind (a `break` or `continue` too) skips the rest of the statement
+/// list holding it; at the top of a function body only a `return` or a `throw` can complete it
+/// so (no label or loop encloses it).
+fn always_abrupt(
+    statement: &Statement<'_>,
+    taken: &dyn Fn(&Expression<'_>) -> Option<bool>,
+) -> bool {
+    always_abrupt_at(statement, SETTLED_DEPTH, taken)
 }
 
-fn always_abrupt_at(statement: &Statement<'_>, depth: usize) -> bool {
+fn always_abrupt_at(
+    statement: &Statement<'_>,
+    depth: usize,
+    taken: &dyn Fn(&Expression<'_>) -> Option<bool>,
+) -> bool {
     solid_kernel::work::tick();
     let Some(depth) = depth.checked_sub(1) else {
         return false;
     };
+    let at = |statement: &Statement<'_>| always_abrupt_at(statement, depth, taken);
     match statement {
         Statement::ReturnStatement(_) | Statement::ThrowStatement(_) => true,
-        Statement::BlockStatement(block) => block
-            .body
-            .iter()
-            .any(|statement| always_abrupt_at(statement, depth)),
-        Statement::IfStatement(guard) => {
-            guard
-                .alternate
-                .as_ref()
-                .is_some_and(|alternate| always_abrupt_at(alternate, depth))
-                && always_abrupt_at(&guard.consequent, depth)
-        }
+        Statement::BlockStatement(block) => block.body.iter().any(at),
+        Statement::IfStatement(guard) => match taken(&guard.test) {
+            // #326: the branch the test always takes is the only one that runs.
+            Some(true) => at(&guard.consequent),
+            Some(false) => guard.alternate.as_ref().is_some_and(at),
+            None => guard.alternate.as_ref().is_some_and(at) && at(&guard.consequent),
+        },
         // A finalizer that does, or a block and a handler that both do.
         Statement::TryStatement(attempt) => {
-            let all = |body: &[Statement<'_>]| {
-                body.iter()
-                    .any(|statement| always_abrupt_at(statement, depth))
-            };
+            let all = |body: &[Statement<'_>]| body.iter().any(at);
             attempt
                 .finalizer
                 .as_ref()
@@ -1997,6 +2021,10 @@ struct Returns<'n, 's, 'c, 'a, 'f> {
     getters: Vec<SymbolId>,
     /// [`Returns::getters`], as a set: each signal asked once, in the order first met.
     asked: FxHashSet<SymbolId>,
+    /// Whether every enclosing statement that decides whether a return here runs is an `if`
+    /// walked only in the branch its test is proven to take ([`Evidence::branch`]): a return
+    /// here runs as surely as the component's final one (#327).
+    reached: bool,
     evidence: &'n Evidence<'s, 'c, 'a, 'f>,
 }
 
@@ -2035,10 +2063,50 @@ impl Returns<'_, '_, '_, '_, '_> {
         choices.found
     }
 
-    fn condition(&mut self, changes: bool, walk: impl FnOnce(&mut Self)) {
+    /// Walks a statement list up to the first statement that always completes abruptly: what
+    /// follows never runs (#326: an `if` whose test is proven to take a branch that does, too).
+    fn statements<'a>(&mut self, statements: &[Statement<'a>]) {
+        let evidence = self.evidence;
+        let taken = |test: &Expression<'_>| evidence.branch(test);
+        for statement in statements {
+            self.visit_statement(statement);
+            if always_abrupt(statement, &taken) {
+                break;
+            }
+        }
+    }
+
+    /// Walks a statement whether a return of which runs `changes` decides; `reached`: whether
+    /// it runs whenever the enclosing one does ([`Returns::reached`]).
+    fn condition(&mut self, changes: bool, reached: bool, walk: impl FnOnce(&mut Self)) {
         self.conditions.push(changes);
+        let outer = self.reached;
+        self.reached = outer && reached;
         walk(self);
+        self.reached = outer;
         self.conditions.pop();
+    }
+
+    /// Whether `statement`, a return under an `if` only ever walked in the branch its test is
+    /// proven to take ([`Returns::reached`]), returns a choice its first test decides
+    /// differently once the component ran ([`Evidence::decides`], as of the final return's:
+    /// a conditional's test, a logical's left). It runs whenever the component reaches the
+    /// `if`, and the choice it returns is made once (#327).
+    fn chosen(&self, statement: &ReturnStatement<'_>) -> bool {
+        if !self.reached || self.conditions.is_empty() {
+            return false;
+        }
+        match statement
+            .argument
+            .as_ref()
+            .map(|argument| super::unwrap_ts(argument.without_parentheses()))
+        {
+            Some(Expression::ConditionalExpression(conditional)) => {
+                self.evidence.decides(&conditional.test)
+            }
+            Some(Expression::LogicalExpression(logical)) => self.evidence.decides(&logical.left),
+            _ => false,
+        }
     }
 
     /// The plain signal `test` reads through a derived accessor's call whenever it runs
@@ -2062,8 +2130,19 @@ impl<'a> Visit<'a> for Returns<'_, '_, '_, '_, '_> {
         solid_kernel::work::tick();
     }
 
+    fn visit_block_statement(&mut self, block: &BlockStatement<'a>) {
+        self.statements(&block.body);
+    }
+
+    fn visit_switch_case(&mut self, case: &SwitchCase<'a>) {
+        if let Some(test) = &case.test {
+            self.visit_expression(test);
+        }
+        self.statements(&case.consequent);
+    }
+
     fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
-        let changes = self.conditions.iter().any(|changes| *changes);
+        let changes = self.conditions.iter().any(|changes| *changes) || self.chosen(statement);
         if !changes && !self.derived.is_empty() {
             self.flip_candidates.insert(statement.span);
             for &getter in &self.derived {
@@ -2105,7 +2184,7 @@ impl<'a> Visit<'a> for Returns<'_, '_, '_, '_, '_> {
         if let Some(getter) = derived {
             self.derived.push(getter);
         }
-        self.condition(changes, |this| {
+        self.condition(changes, taken.is_some(), |this| {
             if taken != Some(false) {
                 this.visit_statement(&statement.consequent);
             }
@@ -2124,19 +2203,30 @@ impl<'a> Visit<'a> for Returns<'_, '_, '_, '_, '_> {
         // The discriminant decides only against a `case` test: `default` alone always runs.
         let changes = statement.cases.iter().any(|case| case.test.is_some())
             && self.evidence.changes(&statement.discriminant);
-        self.condition(changes, |this| walk::walk_switch_statement(this, statement));
+        self.condition(changes, false, |this| {
+            walk::walk_switch_statement(this, statement)
+        });
     }
 
     fn visit_try_statement(&mut self, statement: &TryStatement<'a>) {
         // A finalizer that always completes abruptly replaces whatever the block or the
         // handler returned: their returns never decide what the component returns.
+        let evidence = self.evidence;
+        let taken = |test: &Expression<'_>| evidence.branch(test);
         if let Some(finalizer) = &statement.finalizer
-            && finalizer.body.iter().any(always_abrupt)
+            && finalizer
+                .body
+                .iter()
+                .any(|statement| always_abrupt(statement, &taken))
         {
             self.visit_block_statement(finalizer);
             return;
         }
+        // A return in it runs only as far as nothing before it throws: not reached as surely
+        // as the final one ([`Returns::reached`]).
+        let outer = std::mem::replace(&mut self.reached, false);
         walk::walk_try_statement(self, statement);
+        self.reached = outer;
     }
 
     fn visit_for_statement(&mut self, statement: &ForStatement<'a>) {
@@ -2144,12 +2234,16 @@ impl<'a> Visit<'a> for Returns<'_, '_, '_, '_, '_> {
             .test
             .as_ref()
             .is_some_and(|test| self.evidence.changes(test));
-        self.condition(changes, |this| walk::walk_for_statement(this, statement));
+        self.condition(changes, false, |this| {
+            walk::walk_for_statement(this, statement)
+        });
     }
 
     fn visit_for_in_statement(&mut self, statement: &ForInStatement<'a>) {
         let changes = self.evidence.changes(&statement.right);
-        self.condition(changes, |this| walk::walk_for_in_statement(this, statement));
+        self.condition(changes, false, |this| {
+            walk::walk_for_in_statement(this, statement)
+        });
     }
 
     fn visit_for_of_statement(&mut self, statement: &ForOfStatement<'a>) {
@@ -2159,18 +2253,24 @@ impl<'a> Visit<'a> for Returns<'_, '_, '_, '_, '_> {
             !matches!(element, ArrayExpressionElement::SpreadElement(_))
         }));
         let changes = !fixed && self.evidence.changes(&statement.right);
-        self.condition(changes, |this| walk::walk_for_of_statement(this, statement));
+        self.condition(changes, false, |this| {
+            walk::walk_for_of_statement(this, statement)
+        });
     }
 
     fn visit_while_statement(&mut self, statement: &WhileStatement<'a>) {
         let changes = self.evidence.changes(&statement.test);
-        self.condition(changes, |this| walk::walk_while_statement(this, statement));
+        self.condition(changes, false, |this| {
+            walk::walk_while_statement(this, statement)
+        });
     }
 
     fn visit_do_while_statement(&mut self, statement: &DoWhileStatement<'a>) {
         // The body's first pass runs whatever the test: a return the test alone decides is
         // reached on the first pass, or after the test was read as it is then.
-        self.condition(false, |this| walk::walk_do_while_statement(this, statement));
+        self.condition(false, false, |this| {
+            walk::walk_do_while_statement(this, statement)
+        });
     }
 
     fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
