@@ -19,10 +19,10 @@
 //!   its creation in both builds; the read's throw is run below).
 //! - A server function in a helper only server code calls (#287 P-2): the client never runs the
 //!   helper, so #265 is silent.
-//! - Residuals (rows S3, S8, S9): the runtime confirms the site never runs, but no fact proves a
-//!   generator whose result is discarded never runs its body, nor that a function value replaced
-//!   before its call, or a replaced `forEach`/`call`, never calls the function: the rules may
-//!   still report them (printed, not held).
+//! - The closed world on function values (M10, rows S3, S8, S9): a generator whose result is
+//!   discarded never runs its body, a function value replaced before its call and a function a
+//!   replaced `forEach`/`call` is handed never run: both rules are silent, each beside a twin
+//!   that runs (iterated, not replaced).
 //!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
@@ -59,8 +59,6 @@ struct Shape {
     after: &'static str,
     wrap: &'static str,
     runs: Runs,
-    /// No fact proves it dead (S8, S9): the verdicts are printed, not held.
-    residual: bool,
     /// A condition the mode facts do not decide: #266, which asks that its read provably runs
     /// in the server build, is silent (grant tier).
     undecided: bool,
@@ -73,7 +71,6 @@ const fn shape(id: &'static str, wrap: &'static str, runs: Runs) -> Shape {
         after: "",
         wrap,
         runs,
-        residual: false,
         undecided: false,
     }
 }
@@ -163,39 +160,48 @@ const SHAPES: &[Shape] = &[
         imports: IS_SERVER,
         ..shape("not-is-server", "if (!isServer) { @SLOT@ }", Runs::Client)
     },
-    // Residuals: dead, no fact proves it.
-    Shape {
-        residual: true,
-        ..shape(
-            "generator-never-iterated",
-            "function* gen() { @SLOT@ } gen();",
-            Runs::Neither,
-        )
-    },
-    Shape {
-        residual: true,
-        ..shape(
-            "reassigned-before-call",
-            "let f = () => { @SLOT@ }; f = () => {}; f();",
-            Runs::Neither,
-        )
-    },
-    Shape {
-        residual: true,
-        ..shape(
-            "own-foreach",
-            "const xs = [0]; xs.forEach = () => {}; xs.forEach(() => { @SLOT@ });",
-            Runs::Neither,
-        )
-    },
-    Shape {
-        residual: true,
-        ..shape(
-            "own-call",
-            "const g = () => { @SLOT@ }; g.call = () => {}; g.call(null);",
-            Runs::Neither,
-        )
-    },
+    // The closed world on function values (M10): S3, a generator whose result is dropped; S8, a
+    // value replaced before its call; S9, a method replaced by one that ignores its arguments.
+    shape(
+        "generator-never-iterated",
+        "function* gen() { @SLOT@ } gen();",
+        Runs::Neither,
+    ),
+    shape(
+        "generator-iterated",
+        "function* gen() { @SLOT@ } [...gen()];",
+        Runs::Both,
+    ),
+    shape(
+        "reassigned-before-call",
+        "let f = () => { @SLOT@ }; f = () => {}; f();",
+        Runs::Neither,
+    ),
+    shape(
+        "not-reassigned",
+        "let f = () => { @SLOT@ }; f();",
+        Runs::Both,
+    ),
+    shape(
+        "own-foreach",
+        "const xs = [0]; xs.forEach = () => {}; xs.forEach(() => { @SLOT@ });",
+        Runs::Neither,
+    ),
+    shape(
+        "own-foreach-kept",
+        "const xs = [0]; xs.forEach(() => { @SLOT@ });",
+        Runs::Both,
+    ),
+    shape(
+        "own-call",
+        "const g = () => { @SLOT@ }; g.call = () => {}; g.call(null);",
+        Runs::Neither,
+    ),
+    shape(
+        "own-call-kept",
+        "const g = () => { @SLOT@ }; g.call(null);",
+        Runs::Both,
+    ),
 ];
 
 /// #287 P-2: a server function written in a helper only server code calls, beside a twin whose
@@ -279,8 +285,8 @@ fn run(cases: &[serde_json::Value]) -> Vec<serde_json::Value> {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
-/// Every probe: (key, rule, source, which builds run the site, residual, what the rule says).
-fn probes() -> Vec<(String, &'static str, String, Runs, bool, bool)> {
+/// Every probe: (key, rule, source, which builds run the site, what the rule says).
+fn probes() -> Vec<(String, &'static str, String, Runs, bool)> {
     let mut out = Vec::new();
     for (rule, site) in [(RASF, SITE_RASF), (NBG, SITE_NBG)] {
         for shape in SHAPES {
@@ -293,7 +299,6 @@ fn probes() -> Vec<(String, &'static str, String, Runs, bool, bool)> {
                 rule,
                 source,
                 shape.runs,
-                shape.residual,
                 expected(rule, shape),
             ));
         }
@@ -314,11 +319,9 @@ fn expected(rule: &str, shape: &Shape) -> bool {
 #[test]
 fn the_rules_are_silent_on_server_functions_created_in_dead_code() {
     let mut failures = Vec::new();
-    for (key, rule, source, _, residual, expected) in probes() {
+    for (key, rule, source, _, expected) in probes() {
         let found = reported(rule, &source);
-        if residual {
-            println!("{key}: residual, reported {found}");
-        } else if found != expected {
+        if found != expected {
             failures.push(format!("{key}: reported {found}\n{source}"));
         }
     }

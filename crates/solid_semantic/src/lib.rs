@@ -11,6 +11,7 @@ pub mod bindings;
 pub mod called;
 pub mod calls;
 pub mod caught;
+pub mod closed;
 pub mod components;
 pub mod current;
 pub mod dce;

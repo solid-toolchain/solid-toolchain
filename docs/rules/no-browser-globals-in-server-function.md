@@ -30,9 +30,11 @@ exists to call it. `crates/solid_equiv/tests/server_functions_dead.rs` runs each
 its twin in both builds: in the dead forms neither SSR nor the client calls it; every twin
 throws on the server. A function only the client creates (`if (!isServer)`) is reported: the
 client's call fetches it and the server's body throws (the same file runs it: the client's call
-is rejected with the read's error, `Internal Server Error` in production). A generator whose result is discarded, a function value replaced before
-its call, or a replaced `forEach`/`call` that never calls it, is still reported: no fact proves
-those dead yet.
+is rejected with the read's error, `Internal Server Error` in production). Silent too in the
+closed world on function values (M10): a generator whose result is discarded (its body never
+starts), a function value replaced before its call, and a function handed to a `forEach` or a
+`call` the module replaced with one that ignores its arguments; each beside a twin that runs
+(iterated, not replaced), reported.
 
 ## What the host must attest
 

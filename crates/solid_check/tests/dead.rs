@@ -406,6 +406,76 @@ fn cases() -> Vec<(&'static str, String, Vec<&'static str>)> {
         ("twin [].forEach.call on another array", helper("[].forEach.call([1], () => { void \"@a\"; });"), vec!["a - -"]),
         ("twin a computed method", helper("[][\"forEach\"](() => { void \"@a\"; });"), vec!["a - -"]),
         ("([] as number[]).map", helper("([] as number[]).map((x) => \"@a\");"), vec!["a D D"]),
+        // M10, S8: a `let` function value overwritten before any read never runs.
+        ("let overwritten before the call", helper("let g = () => { void \"@a\"; };\ng = () => {};\ng();"), vec!["a D D"]),
+        ("twin let not overwritten", helper("let g = () => { void \"@a\"; };\ng();"), vec!["a - -"]),
+        ("twin let called before the overwrite", helper("let g = () => { void \"@a\"; };\ng();\ng = () => {};"), vec!["a - -"]),
+        ("twin let read by the overwrite", helper("let g = () => { void \"@a\"; };\ng = [g][0];\ng();"), vec!["a - -"]),
+        ("twin let read by a hoisted declaration", helper("let g = () => { void \"@a\"; };\ng = h();\nfunction h() { return g; }\ng();"), vec!["a - -"]),
+        ("twin let read by a closure written before", helper("const k = () => g;\nlet g = () => { void \"@a\"; };\ng = k();\ng();"), vec!["a - -"]),
+        ("twin let overwritten with a compound operator", helper("let g: any = () => { void \"@a\"; };\ng ||= () => {};\ng();"), vec!["a - -"]),
+        ("a component binding replaced before its render", "export function App() { let C = (props: any) => { void \"@a\"; return <p />; };\nC = () => <p />;\nreturn <C label=\"x\" />; }".to_owned(), vec!["a D D"]),
+        ("twin a component binding rendered before its replacement", "export function App() { let C = (props: any) => { void \"@a\"; return <p />; };\nconst el = <C label=\"x\" />;\nC = () => <p />;\nreturn el; }".to_owned(), vec!["a - -"]),
+        ("twin let at the top level named like a component", "let G = () => { void \"@a\"; };\nG = () => {};\nG();\nexport function App() { return <p />; }".to_owned(), vec!["a - -"]),
+        ("let at the top level", "let g = () => { void \"@a\"; };\ng = () => {};\ng();\nexport function App() { return <p />; }".to_owned(), vec!["a D D"]),
+        ("twin let exported", "export let g = () => { void \"@a\"; };\ng = () => {};\ng();\nexport function App() { return <p />; }".to_owned(), vec!["a - -"]),
+        ("twin let exported by a specifier", "let g = () => { void \"@a\"; };\ng = () => {};\nexport { g };\nexport function App() { return <p />; }".to_owned(), vec!["a - -"]),
+        ("let overwritten, recursion in its own body", helper("let g = () => { void \"@a\"; g(); };\ng = () => {};\ng();"), vec!["a D D"]),
+        ("let overwritten in a loop's body", helper("for (const x of [1]) { let g = () => { void \"@a\"; };\ng = () => {};\ng(); }"), vec!["a D D"]),
+        ("twin let overwritten in a switch case", helper("switch (1) { case 1: let g = () => { void \"@a\"; };\ng = () => {};\ng(); }"), vec!["a - -"]),
+        ("what only the overwritten value calls", "const k = () => { void \"@a\"; };\nfunction f() { let g = () => k(); g = () => {}; g(); }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a D D"]),
+        // A named function expression that saves itself hands itself out: never dead.
+        ("twin a named function expression saving itself", "let save: any;\nfunction f() { let g = function h() { save = h; void \"@a\"; };\ng = () => {};\ng(); }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a - -"]),
+        ("twin a named function expression saving itself, never called", "let save: any;\nconst g = function h() { save = h; void \"@a\"; };\nexport function App() { return <p />; }".to_owned(), vec!["a - -"]),
+        ("a named function expression, its name unused", helper("let g = function h() { void \"@a\"; };\ng = () => {};\ng();"), vec!["a D D"]),
+        // M10, S9: an own method replaced by a function that ignores its parameters.
+        ("own forEach replaced", helper("const xs = [0];\nxs.forEach = () => {};\nxs.forEach(() => { void \"@a\"; });"), vec!["a D D"]),
+        ("twin own forEach not replaced", helper("const xs = [0];\nxs.forEach(() => { void \"@a\"; });"), vec!["a - -"]),
+        ("twin the replacement reads its parameter", helper("const xs = [0];\nxs.forEach = (cb: any) => cb();\nxs.forEach(() => { void \"@a\"; });"), vec!["a - -"]),
+        ("twin the replacement a function (arguments)", helper("const xs = [0];\nxs.forEach = function () { arguments[0](); } as any;\nxs.forEach(() => { void \"@a\"; });"), vec!["a - -"]),
+        ("twin the replacement's default", helper("const xs = [0];\nxs.forEach = (cb: any = 0) => {};\nxs.forEach(() => { void \"@a\"; });"), vec!["a - -"]),
+        ("twin the replaced method deleted", helper("const xs: any = [0];\nxs.forEach = () => {};\ndelete xs.forEach;\nxs.forEach(() => { void \"@a\"; });"), vec!["a - -"]),
+        ("twin another method called", helper("const xs = [0];\nxs.forEach = () => {};\nxs.map(() => { void \"@a\"; });"), vec!["a - -"]),
+        ("twin a name Array.prototype lacks", helper("const xs: any = [0];\nxs.each = () => {};\nxs.each(() => { void \"@a\"; });"), vec!["a - -"]),
+        ("twin a prototype redefined in the module", format!("Object.defineProperty(Array.prototype, \"forEach\", {{ set() {{}} }});\n{}", helper("const xs = [0];\nxs.forEach = () => {};\nxs.forEach(() => { void \"@a\"; });")), vec!["a - -"]),
+        ("twin a frozen prototype", format!("Object.freeze(Array.prototype);\n{}", helper("const xs = [0];\nxs.forEach = () => {};\nxs.forEach(() => { void \"@a\"; });")), vec!["a - -"]),
+        ("twin the array exported", "export const xs = [0];\nxs.forEach = () => {};\nxs.forEach(() => { void \"@a\"; });\nexport function App() { return <p />; }".to_owned(), vec!["a - -"]),
+        ("own call replaced", helper("const g = () => { void \"@a\"; };\ng.call = (() => {}) as any;\ng.call(null);"), vec!["a D D"]),
+        ("twin own call not replaced", helper("const g = () => { void \"@a\"; };\ng.call(null);"), vec!["a - -"]),
+        ("twin own call replaced, the function called too", helper("const g = () => { void \"@a\"; };\ng.call = (() => {}) as any;\ng.call(null);\ng();"), vec!["a - -"]),
+        ("twin own call replaced, constructed", helper("const g: any = function () { void \"@a\"; };\ng.call = (() => {}) as any;\nnew g.call();"), vec!["a - -"]),
+        ("an object's own method replaced", helper("const o = { m(a: any) { void \"@a\"; } };\no.m = () => {};\no.m(() => { void \"@b\"; });"), vec!["a D D", "b D D"]),
+        ("twin a callback saving itself", "let save: any;\nfunction f() { const xs = [0];\nxs.forEach = () => {};\nxs.forEach(function h() { save = h; void \"@a\"; }); }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a - -"]),
+        ("twin an object's method saving itself", "let save: any;\nfunction f() { const o = { m: function h() { save = h; void \"@a\"; } };\no.m = () => {};\no.m(); }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a - -"]),
+        ("twin a top-level function named like a component, call replaced", "const G = () => { void \"@a\"; };\nG.call = (() => {}) as any;\nG.call(null);\nexport function App() { return <p />; }".to_owned(), vec!["a - -"]),
+        ("a top-level function, call replaced", "const g = () => { void \"@a\"; };\ng.call = (() => {}) as any;\ng.call(null);\nexport function App() { return <p />; }".to_owned(), vec!["a D D"]),
+        ("twin a name the object lacks", helper("const o: any = { n() {} };\no.m = () => {};\no.m(() => { void \"@a\"; });"), vec!["a - -"]),
+        ("a call of the replaced method in an export", "const xs = [0];\nxs.forEach = () => {};\nexport const y = xs.forEach(() => { void \"@a\"; });\nexport function App() { return <p />; }".to_owned(), vec!["a D D"]),
+        ("twin an object's other method called", helper("const o: any = { m(a: any) { a(); } };\no.n = () => {};\no.m(() => { void \"@a\"; });"), vec!["a - -"]),
+        ("twin an object with a spread", helper("const o: any = { ...{}, m(a: any) { void \"@a\"; } };\no.m = () => {};\no.m(1);"), vec!["a - -"]),
+        ("twin an object's accessor", helper("const o: any = { m(a: any) { void \"@a\"; }, set m(v: any) {} };\no.m = () => {};\no.m(1);"), vec!["a - -"]),
+        ("twin an object's computed key", helper("const k = \"m\";\nconst o: any = { [k]: (a: any) => a(), m() {} };\no.m = () => {};\no.m(() => { void \"@a\"; });"), vec!["a - -"]),
+        ("twin an object's prototype key", helper("const o: any = { __proto__: null, m(a: any) { void \"@a\"; } };\no.m = () => {};\no.m(1);"), vec!["a - -"]),
+        ("twin the object let", helper("let o: any = { m(a: any) { void \"@a\"; } };\no.m = () => {};\no.m(1);"), vec!["a - -"]),
+        // M10, S3: a generator whose call result is dropped never runs its body.
+        ("generator called, its result dropped", helper("function* g() { void \"@a\"; }\ng();"), vec!["a D D"]),
+        ("async generator called, its result dropped", helper("async function* g() { void \"@a\"; }\ng();"), vec!["a D D"]),
+        ("generator expression called, its result dropped", helper("const g = function* () { void \"@a\"; };\ng?.();"), vec!["a D D"]),
+        ("twin generator spread", helper("function* g() { void \"@a\"; }\n[...g()];"), vec!["a - -"]),
+        ("twin generator iterated", helper("function* g() { void \"@a\"; }\nfor (const x of g()) {}"), vec!["a - -"]),
+        ("twin generator assigned", helper("function* g() { void \"@a\"; }\nconst it = g();\nit.next();"), vec!["a - -"]),
+        ("twin generator returned", "function* g() { void \"@a\"; }\nfunction f() { return g(); }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a - -"]),
+        ("twin generator passed", helper("function* g() { void \"@a\"; }\nconsole.log(g());"), vec!["a - -"]),
+        ("twin generator delegated", helper("function* g() { void \"@a\"; }\nfunction* h() { yield* g(); }\n[...h()];"), vec!["a - -"]),
+        ("twin generator member", helper("function* g() { void \"@a\"; }\ng().next();"), vec!["a - -"]),
+        ("twin generator void", helper("function* g() { void \"@a\"; }\nvoid g();"), vec!["a - -"]),
+        ("twin generator exported", "export function* g() { void \"@a\"; }\ng();\nexport function App() { return <p />; }".to_owned(), vec!["a - -"]),
+        ("twin generator with a default, its default runs", helper("function* g(x = \"@b\") { void \"@a\"; }\ng();"), vec!["b - -", "a - -"]),
+        ("twin generator with a pattern", helper("function* g({ x }: any) { void \"@a\"; }\ng({});"), vec!["a - -"]),
+        ("generator never called", helper("function* g() { void \"@a\"; }"), vec!["a D D (reach D D)"]),
+        ("async function never called", helper("async function g() { void \"@a\"; await 0; void \"@b\"; }"), vec!["a D D (reach D D)", "b D D (reach D D)"]),
+        ("twin async function called, its result dropped", helper("async function g() { void \"@a\"; await 0; void \"@b\"; }\ng();"), vec!["a - -", "b - -"]),
+        ("async function called only on a dead path", helper("async function g() { void \"@a\"; }\nif (false) g();"), vec!["a D D"]),
     ]
 }
 
@@ -445,6 +515,11 @@ fn load_cases() -> Vec<(&'static str, String, Vec<&'static str>)> {
         ("twin a stylesheet, no bundler known", "import './a.css';\nexport const C = () => { void \"@a\"; return <p />; };\nnull.x;".to_owned(), vec!["a - -"]),
         // A cycle reads only what the body creates: a function written after the throw is never
         // created, the binding left uninitialized (calling it throws a `ReferenceError`).
+        // M10 widens no certain throw (D2, so ruling L's blockers stay its own): a value
+        // overwritten, a replaced method or a dropped generator call is never a throwing step.
+        ("twin a throwing value overwritten before the call (loads)", "export function App() { void \"@a\"; return <p />; }\nlet t = () => { throw 0; };\nt = () => {};\nt();".to_owned(), vec!["a - -"]),
+        ("twin a throwing overwrite, not a certain throw (D2 unchanged)", "export function App() { void \"@a\"; return <p />; }\nlet t = () => {};\nt = () => { throw 0; };\nt();".to_owned(), vec!["a - -"]),
+        ("twin a throwing generator, its result dropped (loads)", "export function App() { void \"@a\"; return <p />; }\nfunction* t() { throw 0; }\nt();".to_owned(), vec!["a - -"]),
         ("a cycle: an export const arrow after the throw", "import './b';\nnull.x;\nexport const C = () => { void \"@a\"; return <p />; };".to_owned(), vec!["a D D"]),
     ]
 }
@@ -877,6 +952,20 @@ fn dead_is_linear() {
             app("", "<For each={[]}>{(row) => <b>{help0()}</b>}</For>")
         )
     };
+    // The closed world (M10): n values overwritten, n methods replaced and n generators whose
+    // result is dropped, in one body, each binding read twice after its replacement.
+    let closed = |n: usize| {
+        let shapes: String = (0..n)
+            .map(|k| {
+                let reads = format!("g{k}();").repeat(2);
+                let calls = format!("o{k}.m(() => 0);").repeat(2);
+                format!(
+                    "let g{k} = () => {{ void \"@g{k}\"; }}; g{k} = () => {{}}; {reads}\nconst o{k} = {{ m() {{ void \"@o{k}\"; }} }}; o{k}.m = () => {{}}; {calls}\nfunction* y{k}() {{ void \"@y{k}\"; }} y{k}();\n"
+                )
+            })
+            .collect();
+        format!("function f() {{\n{shapes}}}\nexport function App() {{ f(); return <p />; }}")
+    };
     for (name, n, prepare) in [
         (
             "dead: n siblings",
@@ -886,6 +975,7 @@ fn dead_is_linear() {
         // Under the depth gate (`MAX_PLANNED_DEPTH`) at 4n; past it, nothing is proven.
         ("dead: n nested", 16, &nested),
         ("dead: a chain of n helpers", 32, &chain),
+        ("dead: n closed-world shapes", 32, &closed),
     ] {
         assert_linear(name, n, prepare, |source| {
             let found = answers(source);

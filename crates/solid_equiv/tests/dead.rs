@@ -820,6 +820,146 @@ const PROBES: &[Probe] = &[
         "function g() { S(a); }\nfunction f() { [].forEach(() => g()); }\nexport function App() { f(); return <p />; }",
         &["a D D"],
     ),
+    (
+        "M10 S8: let overwritten before the call",
+        "function f() { let g = () => { S(a); }; g = () => {}; g(); }\nexport function App() { f(); return <p />; }",
+        &["a D D"],
+    ),
+    (
+        "twin let not overwritten",
+        "function f() { let g = () => { S(a); }; g(); }\nexport function App() { f(); return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "twin let called before the overwrite",
+        "function f() { let g = () => { S(a); }; g(); g = () => {}; }\nexport function App() { f(); return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "twin let read by a hoisted declaration",
+        "function f() { let g = () => { S(a); }; g = h(); function h() { return g; } g(); }\nexport function App() { f(); return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "twin let read by the overwrite",
+        "function f() { let g = () => { S(a); }; g = [g][0]; g(); }\nexport function App() { f(); return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "let overwritten in a loop's body",
+        "function f() { for (const x of [1, 2]) { let g = () => { S(a); }; g = () => {}; g(); } }\nexport function App() { f(); return <p />; }",
+        &["a D D"],
+    ),
+    (
+        "unclaimed: a named function expression saving itself",
+        "let save;\nfunction f() { let g = function h() { save = h; S(a); }; g = () => {}; g(); }\nexport function App() { f(); return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "twin a named function expression saving itself, called",
+        "let save;\nfunction f() { let g = function h() { save = h; S(a); }; g(); g = () => {}; save(); }\nexport function App() { f(); return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "M10 S9: own forEach replaced",
+        "function f() { const xs = [0]; xs.forEach = () => {}; xs.forEach(() => { S(a); }); }\nexport function App() { f(); return <p />; }",
+        &["a D D"],
+    ),
+    (
+        "twin own forEach not replaced",
+        "function f() { const xs = [0]; xs.forEach(() => { S(a); }); }\nexport function App() { f(); return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "twin the replaced forEach deleted",
+        "function f() { const xs = [0]; xs.forEach = () => {}; delete xs.forEach; xs.forEach(() => { S(a); }); }\nexport function App() { f(); return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "twin the replacement calls its parameter",
+        "function f() { const xs = [0]; xs.forEach = (cb) => cb(); xs.forEach(() => { S(a); }); }\nexport function App() { f(); return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "own call replaced",
+        "function f() { const g = () => { S(a); }; g.call = () => {}; g.call(null); }\nexport function App() { f(); return <p />; }",
+        &["a D D"],
+    ),
+    (
+        "twin own call not replaced",
+        "function f() { const g = () => { S(a); }; g.call(null); }\nexport function App() { f(); return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "an object's own method replaced",
+        "function f() { const o = { m(cb) { S(a); cb(); } }; o.m = () => {}; o.m(() => { S(b); }); }\nexport function App() { f(); return <p />; }",
+        &["a D D", "b D D"],
+    ),
+    (
+        "twin an object's method not replaced",
+        "function f() { const o = { m(cb) { S(a); cb(); } }; o.n = () => {}; o.m(() => { S(b); }); }\nexport function App() { f(); return <p />; }",
+        &["a - -", "b - -"],
+    ),
+    (
+        "M10 S3: generator, its result dropped",
+        "function f() { function* g() { S(a); } g(); }\nexport function App() { f(); return <p />; }",
+        &["a D D"],
+    ),
+    (
+        "async generator, its result dropped",
+        "function f() { async function* g() { S(a); } g(); }\nexport function App() { f(); return <p />; }",
+        &["a D D"],
+    ),
+    (
+        "twin generator spread",
+        "function f() { function* g() { S(a); } [...g()]; }\nexport function App() { f(); return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "twin generator iterated",
+        "function f() { function* g() { S(a); } for (const x of g()) {} }\nexport function App() { f(); return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "twin generator assigned and resumed",
+        "function f() { function* g() { S(a); } const it = g(); it.next(); }\nexport function App() { f(); return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "twin generator passed",
+        "function f() { function* g() { S(a); } Array.from(g()); }\nexport function App() { f(); return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "twin generator delegated",
+        "function f() { function* g() { S(a); } function* h() { yield* g(); } [...h()]; }\nexport function App() { f(); return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "twin async generator resumed",
+        "function f() { async function* g() { S(a); } g().next(); }\nexport function App() { f(); return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "unclaimed: generator with a default, its result dropped",
+        "function f() { function* g(x = 0) { S(a); } g(); }\nexport function App() { f(); return <p />; }",
+        &["a - -"],
+    ),
+    (
+        "twin a generator's default runs at the call",
+        "function f() { function* g(x = S(b)) {} g(); }\nexport function App() { f(); return <p />; }",
+        &["b - -"],
+    ),
+    (
+        "async function called only on a dead path",
+        "function f() { async function g() { S(a); } if (false) g(); }\nexport function App() { f(); return <p />; }",
+        &["a D D"],
+    ),
+    (
+        "twin async function called, its result dropped",
+        "function f() { async function g() { S(a); await 0; S(b); } g(); }\nexport function App() { f(); return <p />; }",
+        &["a - -", "b - -"],
+    ),
 ];
 
 /// The probe's source the facts read: [`HEADER`], the markers' flags, the body.

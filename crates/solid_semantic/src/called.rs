@@ -17,7 +17,10 @@
 //!   not exported, not passed to a function or used as a callback but in a role Solid's own
 //!   primitive gives it without exposing it, not read as a member (`.call`, `.apply`,
 //!   `.bind`), not stored in an object, not reassigned, not constructed, not `async` or a
-//!   generator), in a module that is not opaque (no `eval`, no `with`, no classic script: there
+//!   generator; [`Called::find_every`] given the closed world ([`crate::closed`], M10) also
+//!   counts a function literal no code can obtain as one with no way to run, an `async`
+//!   function or a generator as escaping by nothing but its sites, and a dropped call of a
+//!   generator with plain parameters as no site), in a module that is not opaque (no `eval`, no `with`, no classic script: there
 //!   `arguments.callee` and `f.caller` could hand a function out unnamed; a module whose text
 //!   says `callee` at all is not read either);
 //! - **and each of those sites never runs there**: the mode facts answer [`Run::Never`] for it
@@ -67,7 +70,8 @@ use oxc_ast::AstKind;
 use oxc_ast::ast::{FunctionBody, Program};
 use oxc_ast_visit::{Visit, walk};
 
-use crate::calls::{Calls, FnId, FnInfo, FunctionKind};
+use crate::calls::{Calls, Escape, FnId, FnInfo, FunctionKind, Site, SiteKind};
+use crate::closed::Closed;
 use crate::host::Known;
 use crate::modes::{Mode, Modes, Reach, Run, Why};
 
@@ -91,10 +95,15 @@ const BUILDS: [(u8, Mode); 2] = [(1, Mode::Client), (2, Mode::Server)];
 const NONE: u32 = u32::MAX;
 
 /// Whether `info`'s every way to run is one of its sites; with `unloaded`, an export is not one
-/// (the module's body never completes, and it is sealed: [`Called::find_every`]).
-fn closed(info: &FnInfo, unloaded: bool, exported_only: bool) -> bool {
+/// (the module's body never completes, and it is sealed: [`Called::find_every`]). With `world`
+/// (the closed world, [`Called::find_every`]), being `async` or a generator is not a way to run
+/// ([`Escape::Deferred`] is the only escape then): its body starts at a call, and resumes only
+/// once it started.
+fn closed(info: &FnInfo, unloaded: bool, exported_only: bool, world: bool) -> bool {
     info.kind == FunctionKind::Function
-        && (info.escape.is_none() || (unloaded && exported_only))
+        && (info.escape.is_none()
+            || (unloaded && exported_only)
+            || (world && info.escape == Some(Escape::Deferred)))
         && info.node.is_some()
 }
 
@@ -145,7 +154,7 @@ impl Called {
         if !modes.any_never() {
             return None;
         }
-        Called::find_inner(program, modes, calls, directive, false, false)
+        Called::find_inner(program, modes, calls, directive, false, false, None)
     }
 
     /// [`Called::find`] in a module the mode facts rule nothing out in too: a function that
@@ -157,14 +166,21 @@ impl Called {
     /// runs, nor after it fails: the caller's proof, [`crate::imports::acyclic`] and a loader
     /// that rethrows a failed evaluation) is never imported there: an export is then no way to
     /// run (the converse of ruling L).
+    ///
+    /// With `closed` (research M10, [`crate::closed`]), the closed world on function values: a
+    /// function literal no code can obtain has no way to run; an `async` function or a
+    /// generator escapes by nothing but its sites ([`closed`]); and a call that drops a
+    /// generator's iterator, where the call evaluates nothing of the generator's own
+    /// ([`Closed::generators`]), is no site of its body.
     pub fn find_every(
         program: &Program<'_>,
         modes: &Modes,
         calls: &Calls,
         directive: Known<Option<&str>>,
         sealed: bool,
+        closed: Option<&Closed>,
     ) -> Option<Called> {
-        Called::find_inner(program, modes, calls, directive, true, sealed)
+        Called::find_inner(program, modes, calls, directive, true, sealed, closed)
     }
 
     fn find_inner(
@@ -174,6 +190,7 @@ impl Called {
         directive: Known<Option<&str>>,
         load: bool,
         sealed: bool,
+        world: Option<&Closed>,
     ) -> Option<Called> {
         let source = program.source_text;
         // The host's pass on the module, read by [`Called::find_every`] alone (see "What crosses
@@ -251,12 +268,42 @@ impl Called {
             // from either build, not at its sites: none is counted. The client never runs it
             // (below); on the server it claims nothing, and since the mode facts in its body
             // carry where it is created, no site in it is ruled out there.
-            let closed = |id: FnId| {
-                !is_extracted(id) && closed(calls.get(id), unloaded, calls.exported_only(id))
+            // A function literal the closed world proves no code obtains: no way to run, its
+            // sites (none can run it) not counted.
+            let unreachable = |id: FnId| {
+                world.is_some_and(|world| {
+                    calls
+                        .get(id)
+                        .node
+                        .is_some_and(|node| world.unreachable.contains(&node))
+                })
             };
-            let open = |site: &crate::calls::Site| {
-                (server && owner[site.from.index()] != NONE)
-                    || modes.of(site.span).of(mode) != Run::Never
+            let closed = |id: FnId| {
+                !is_extracted(id)
+                    && (unreachable(id)
+                        || closed(
+                            calls.get(id),
+                            unloaded,
+                            calls.exported_only(id),
+                            world.is_some(),
+                        ))
+            };
+            // A call that drops a generator's iterator runs nothing of its body.
+            let dropped = |site: &Site| {
+                site.kind == SiteKind::Call
+                    && world.is_some_and(|world| {
+                        world.dropped.contains(&site.span)
+                            && calls
+                                .get(site.to)
+                                .node
+                                .is_some_and(|node| world.generators.contains(&node))
+                    })
+            };
+            let open = |site: &Site| {
+                !unreachable(site.to)
+                    && !dropped(site)
+                    && ((server && owner[site.from.index()] != NONE)
+                        || modes.of(site.span).of(mode) != Run::Never)
             };
             // The sites not yet ruled out, for each function whose every way to run is one.
             let mut pending = vec![0u32; count];
