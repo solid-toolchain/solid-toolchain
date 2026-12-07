@@ -1461,6 +1461,113 @@ const ANCHORS: &[Anchored] = &[
     ),
 ];
 
+/// M14 P1: `useContext(C)` of `solid-js` completes for a closed module context with a
+/// default (not `undefined`), on a chain that gives the call an owner; each twin a token or two
+/// apart, its runtime declared (real hydration too). Each guard has a twin it is not vacuous on:
+/// without it the fact would say `P` where the marker does not run everywhere.
+const CONTEXTS: &[Anchored] = &[
+    (
+        "P1 useContext of a closed context with a default, in an exported component",
+        "import { createContext, useContext } from \"solid-js\";\nconst C = createContext(1);\nexport function App() { useContext(C); S(a); return <p />; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "P1 defaults null, 0, the empty string, false, an object, an array, a function, a template (type assertions aside)",
+        "import { createContext, useContext } from \"solid-js\";\nconst N = createContext(null);\nconst Z = createContext(0 as number);\nconst E = createContext(\"\");\nconst F = createContext<boolean>(false);\nconst O = createContext({ get a(): number { throw new Error(\"g\"); } }, { name: \"o\" });\nconst A = createContext([] as number[]);\nconst G = createContext(() => 1);\nconst T = createContext(`t`);\nexport function App() { useContext(N); useContext(Z); useContext(E); useContext(F); useContext(O); useContext(A); useContext(G); useContext(T); S(a); return <p />; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "P1 a compute function, a helper it calls (owners kept); the call of the helper is not proven (a function's proof has no chain)",
+        "import { createContext, useContext } from \"solid-js\";\nconst C = createContext(1);\nfunction use(): number { const v = useContext(C); S(c); return v; }\nexport function App() { createMemo(() => { useContext(C); S(b); }); use(); S(d); return <p />; }",
+        &[("c P P", "R R"), ("b P P", "R R"), ("d U U", "R R")],
+    ),
+    (
+        "P1 a local component a tag renders (its owner the renderer's)",
+        "import { createContext, useContext } from \"solid-js\";\nconst C = createContext(1);\nfunction Row() { useContext(C); S(a); return null; }\nexport function App() { return <div><Row /></div>; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "P1 an effect's compute function",
+        "import { createContext, useContext } from \"solid-js\";\nconst C = createContext(1);\nexport function App() { createEffect(() => { useContext(C); S(a); }, () => {}); return <p />; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "P1 a render effect's compute function",
+        "import { createContext, useContext } from \"solid-js\";\nconst C = createContext(1);\nexport function App() { createRenderEffect(() => { useContext(C); S(a); }, () => {}); return <p />; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "P1 a compute function at the top level makes its own owner",
+        "import { createContext, useContext } from \"solid-js\";\nconst C = createContext(1);\ncreateMemo(() => { useContext(C); S(a); });\nexport function App() { return <p />; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "P1 a provider tag reads the context closed; its children are lazy (K-Provider, not claimed)",
+        "import { createContext, useContext } from \"solid-js\";\nconst C = createContext(1);\nfunction Kid() { useContext(C); S(b); return null; }\nexport function App() { useContext(C); S(a); return <C value={undefined}><Kid /></C>; }",
+        &[("b U U", "~ ~"), ("a P P", "R R")],
+    ),
+    (
+        "P1 twin: no default, an undefined default, void 0 (ContextNotFoundError)",
+        "import { createContext, useContext } from \"solid-js\";\nconst C = createContext();\nconst U = createContext(undefined);\nconst V = createContext(void 0);\nexport function App() { try { useContext(C); S(a); } catch (e) {} try { useContext(U); S(b); } catch (e) {} try { useContext(V); S(c); } catch (e) {} return <p />; }",
+        &[("a U U", "- -"), ("b U U", "- -"), ("c U U", "- -")],
+    ),
+    (
+        "P1 twin: at the top level (development and the server throw NoOwnerError)",
+        "import { createContext, useContext } from \"solid-js\";\nconst C = createContext(1);\ntry { useContext(C); S(a); } catch (e) {}\nexport function App() { return <p />; }",
+        &[("a U U", "~ -")],
+    ),
+    (
+        "P1 twin: a component rendered at the top level has no owner on the server",
+        "import { createContext, useContext } from \"solid-js\";\nconst C = createContext(1);\nfunction Row() { useContext(C); S(a); return null; }\nconst view = <Row />;\nexport function App() { return <p />; }",
+        &[("a U U", "R -")],
+    ),
+    (
+        "P1 twin: a context imported (another module's, no default; its read in a component is not proven ready either)",
+        "import { createContext, useContext } from \"solid-js\";\nimport { Imported } from \"@TESTS@/foreign-stub.ts\";\nexport function App() { try { useContext(Imported); S(a); } catch (e) {} return <p />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "P1 twin: the default written (the module's own write is a step that already stops it)",
+        "import { createContext, useContext } from \"solid-js\";\nconst C = createContext(1);\n(C as any).defaultValue = undefined;\nexport function App() { try { useContext(C); S(a); } catch (e) {} return <p />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "P1 twin: a getter defined for the default (a step that already stops it)",
+        "import { createContext, useContext } from \"solid-js\";\nconst C = createContext(1);\nObject.defineProperty(C, \"defaultValue\", { get() { throw new Error(\"d\"); } });\nexport function App() { try { useContext(C); S(a); } catch (e) {} return <p />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "P1 twin: the context handed to another module, which unsets its default",
+        "import { createContext, useContext } from \"solid-js\";\nimport { unset } from \"@TESTS@/foreign-stub.ts\";\nconst C = createContext(1);\nunset(C);\nexport function App() { try { useContext(C); S(a); } catch (e) {} return <p />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "P1 twin: the context exported (an importer may write it), in each form",
+        "import { createContext, useContext } from \"solid-js\";\nexport const C = createContext(1);\nconst D = createContext(1);\nexport { D as E };\nconst F = createContext(1);\nexport default F;\nexport function App() { useContext(C); S(a); useContext(D); S(b); useContext(F); S(c); return <p />; }",
+        &[("a U U", "R R"), ("b U U", "R R"), ("c U U", "R R")],
+    ),
+    (
+        "P1 twin: a context let, held by another binding, read by typeof",
+        "import { createContext, useContext } from \"solid-js\";\nlet C = createContext(1);\nconst D = createContext(1);\nconst held = D;\nconst E = createContext(1);\nconst kind = typeof E;\nexport function App() { useContext(C); S(a); useContext(D); S(b); useContext(E); S(c); return <p />; }",
+        &[("a U U", "R R"), ("b U U", "R R"), ("c U U", "R R")],
+    ),
+    (
+        "P1 twin: in an effect's apply half, in createRoot, in an exported function (E)",
+        "import { createContext, useContext } from \"solid-js\";\nconst C = createContext(1);\nexport function useIt() { useContext(C); S(c); }\nexport function App() { createEffect(() => 1, () => { try { useContext(C); S(a); } catch (e) {} }); createRoot(() => { useContext(C); S(b); }); return <p />; }",
+        &[("c U U", "- -"), ("a U U", "~ -"), ("b U U", "R R")],
+    ),
+    (
+        "P1 twin: a namespace member, a local useContext, a spread",
+        "import { createContext } from \"solid-js\";\nconst C = createContext(1);\nfunction useContext(c: unknown): never { throw new Error(\"local\"); }\nconst xs: [typeof C] = [C];\nexport function App() { solid.useContext(C); S(a); try { useContext(C); S(b); } catch (e) {} solid.useContext(...xs); S(c); return <p />; }",
+        &[("a U U", "R R"), ("b U U", "- -"), ("c U U", "R R")],
+    ),
+    (
+        "P1 twin: a prototype written (every group: P0's Symbol too), the default stored by its setter",
+        "import { createContext, useContext } from \"solid-js\";\nObject.defineProperty(Function.prototype, \"defaultValue\", { set(v) {}, get() { return undefined; }, configurable: true });\nconst C = createContext(1);\nexport function App() { try { useContext(C); S(a); } catch (e) {} return <p />; }",
+        &[("a U U", "- -")],
+    ),
+];
+
 /// M14-P2: `merge` and `omit` of `solid-js` complete given falsy, object or array literal
 /// sources, `const`s only such calls read holding one, or the props a render hands the function
 /// holding the call; each twin a token or two apart, its runtime declared (real hydration
@@ -2696,6 +2803,12 @@ fn anchors_hold_at_runtime() {
 #[ignore = "needs Node and `pnpm install`"]
 fn merge_and_omit_hold_at_runtime() {
     check_anchored(VIEWS);
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn use_context_holds_at_runtime() {
+    check_anchored(CONTEXTS);
 }
 
 /// #331: TypeScript erases ambient (`declare`) code, initializers and all (a type error a
