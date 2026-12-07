@@ -451,6 +451,142 @@ pub struct Completion {
     children_reads: FxHashMap<FnId, Vec<Span>>,
 }
 
+/// W-a: the steps of one function's own code that may complete abruptly on one chain
+/// ([`Oracle::abrupt_steps`]), in the order steps end (among those ending together, the inner
+/// first), for the question of a tag's evaluation inside a getter: which steps before it may
+/// stop it, leaving out its own getters ([`AbruptSteps::before`]).
+pub struct AbruptSteps {
+    /// The walk did not record the function: it stops at its start.
+    unlisted: bool,
+    /// The steps no server build makes eager at a tag ([`Oracle::hoisted`]).
+    plain: Vec<Span>,
+    /// The others: never left out.
+    hoisted: Vec<Span>,
+}
+
+impl AbruptSteps {
+    /// Whether a step before the node at `point` (a tag's evaluation, inside a getter it runs
+    /// in) may complete abruptly, leaving out the steps inside `skip` (that tag's own getters,
+    /// disjoint, in source order: they run when its component reads them,
+    /// [`Completion::tag_getters`]) but for the reads a server build's hoisted props make at
+    /// the tag ([`Oracle::hoisted`]). Every other step before it is judged, those of the getter
+    /// holding the tag included. Each region of `skip` is passed in one search: the steps
+    /// inside it end by its end, after any step holding it that ends there.
+    pub fn before(&self, point: Span, skip: &[Span]) -> bool {
+        if self.unlisted {
+            return before(Span::empty(0), point);
+        }
+        for &step in &self.hoisted {
+            solid_kernel::work::tick();
+            if step.end > point.end {
+                break;
+            }
+            if before(step, point) {
+                return true;
+            }
+        }
+        let key = |span: Span| (span.end, std::cmp::Reverse(span.start));
+        let mut at = 0;
+        while let Some(&step) = self.plain.get(at) {
+            solid_kernel::work::tick();
+            if step.end > point.end {
+                return false;
+            }
+            if !before(step, point) {
+                at += 1;
+                continue;
+            }
+            let region = skip
+                .partition_point(|region| region.start <= step.start)
+                .checked_sub(1)
+                .map(|index| skip[index])
+                .filter(|region| step.end <= region.end);
+            match region {
+                None => return true,
+                // Past every step inside the region (a step empty at its start aside: one
+                // ending there may not be inside it).
+                Some(region) if step.end > region.start => {
+                    at = self
+                        .plain
+                        .partition_point(|&other| key(other) <= key(region));
+                }
+                Some(_) => at += 1,
+            }
+        }
+        false
+    }
+}
+
+/// Where the renderer's deferral of a node stands ([`Completion::deferral`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Deferral {
+    /// Not deferred, or every place holding it excused: it runs where its code does.
+    Runs,
+    /// Deferred until the tag whose name starts here wakes (W-a), at least.
+    Waits(u32),
+    /// Deferred, whatever wakes.
+    Deferred,
+}
+
+/// Whether a place excuses a node in it ([`Completion::excuses`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Excuse {
+    Yes,
+    Waits(u32),
+    Never,
+}
+
+/// No place ([`Excusal`]).
+const NO_PLACE: u32 = u32::MAX;
+
+/// The places the renderer defers known excused for the nodes nested in them, for one set of
+/// woken tags that only grows (one run of `Executes`): by place, the nearest place holding it
+/// not known excused for what it holds ([`Completion::nested`]'s index; [`NO_PLACE`]: none),
+/// shortened as places are found excused, so each place holding many is walked past once
+/// (W-a, [`Completion::deferral`]). A place holding another holds it whole, so whether it
+/// excuses a node is the same for every node in the inner place.
+pub struct Excusal {
+    up: RefCell<Vec<u32>>,
+}
+
+impl Excusal {
+    /// The nearest place holding the place at `index` that does not excuse it now
+    /// ([`Completion::excuses`]), each found excused skipped from now on.
+    fn blocker(
+        &self,
+        completion: &Completion,
+        index: usize,
+        woken: &dyn Fn(u32) -> bool,
+    ) -> Option<usize> {
+        let region = completion.nested[index].0;
+        let mut up = self.up.borrow_mut();
+        if up.is_empty() {
+            up.extend(completion.nested.iter().map(|&(_, _, parent)| {
+                solid_kernel::work::tick();
+                parent.map_or(NO_PLACE, |parent| parent as u32)
+            }));
+        }
+        let mut at = up[index];
+        while at != NO_PLACE {
+            solid_kernel::work::tick();
+            if completion.excuses(at as usize, region, woken) != Excuse::Yes {
+                break;
+            }
+            at = up[at as usize];
+        }
+        // Every place on the way is excused for all it holds: point each at the blocker.
+        let mut on = up[index];
+        while on != at {
+            solid_kernel::work::tick();
+            let next = up[on as usize];
+            up[on as usize] = at;
+            on = next;
+        }
+        up[index] = at;
+        (at != NO_PLACE).then_some(at as usize)
+    }
+}
+
 impl Completion {
     /// The record of `program`, whose call graph is `calls`, imports `imports` and JSX facts
     /// `jsx` (whether a component's prop or child is dynamic: [`Completion::getter`]);
@@ -589,10 +725,22 @@ impl Completion {
     /// props and children whose tag `woken` admits (W-a: a tag of [`Completion::wakes`] whose
     /// component is proven to read its `children` there), with `span` in one of the children
     /// its getter evaluates as soon as it is read: those run then, and the places nested in them
-    /// (another tag's, a native element's containers) are judged on their own.
-    pub fn deferred_unless(&self, span: Span, woken: &dyn Fn(u32) -> bool) -> bool {
+    /// (another tag's, a native element's containers) are judged on their own. `excusal`: the
+    /// places already known excused, for one growing `woken` ([`Excusal`]).
+    pub fn deferred_unless(
+        &self,
+        span: Span,
+        woken: &dyn Fn(u32) -> bool,
+        excusal: &Excusal,
+    ) -> bool {
+        self.deferral(span, woken, excusal) != Deferral::Runs
+    }
+
+    /// [`Completion::deferred_unless`], with what it waits on: the innermost place holding
+    /// `span` that is not excused, when it is a tag's whose waking would excuse it.
+    pub fn deferral(&self, span: Span, woken: &dyn Fn(u32) -> bool, excusal: &Excusal) -> Deferral {
         if !self.deferred(span) {
-            return false;
+            return Deferral::Runs;
         }
         let offset = span.start;
         // The last place starting at or before `offset`; the innermost holding it is that place
@@ -601,25 +749,63 @@ impl Completion {
             .nested
             .partition_point(|(region, _, _)| region.start <= offset)
             .checked_sub(1);
-        while let Some(index) = at {
+        let innermost = loop {
+            let Some(index) = at else {
+                return Deferral::Runs;
+            };
             solid_kernel::work::tick();
-            let (region, tag, parent) = self.nested[index];
+            let (region, _, parent) = self.nested[index];
             if region.start <= offset && offset < region.end {
-                let excused = tag.is_some_and(|tag| {
-                    woken(tag)
-                        && self.wakes.get(&tag).is_some_and(|children| {
-                            children
-                                .iter()
-                                .any(|child| child.start <= offset && span.end <= child.end)
-                        })
-                });
-                if !excused {
-                    return true;
-                }
+                break index;
             }
             at = parent;
+        };
+        match self.excuses(innermost, span, woken) {
+            Excuse::Yes => {}
+            Excuse::Waits(tag) => return Deferral::Waits(tag),
+            Excuse::Never => return Deferral::Deferred,
         }
-        false
+        // Every place holding the innermost one holds it whole: `span` is in one of a tag's
+        // children exactly when that place is.
+        let Some(blocker) = excusal.blocker(self, innermost, woken) else {
+            return Deferral::Runs;
+        };
+        match self.excuses(blocker, self.nested[innermost].0, woken) {
+            Excuse::Waits(tag) => Deferral::Waits(tag),
+            Excuse::Yes | Excuse::Never => Deferral::Deferred,
+        }
+    }
+
+    /// Whether the place at `index` of [`Completion::nested`] is excused for `span` inside it:
+    /// a tag's, `span` in one of the children its getter evaluates at the read, the tag
+    /// `woken` (or waiting on it).
+    fn excuses(&self, index: usize, span: Span, woken: &dyn Fn(u32) -> bool) -> Excuse {
+        solid_kernel::work::tick();
+        let (_, tag, _) = self.nested[index];
+        let Some(children) = tag.and_then(|tag| self.wakes.get(&tag)) else {
+            return Excuse::Never;
+        };
+        let tag = tag.expect("a tag's children");
+        // The children are disjoint, in source order: only the last starting at or before
+        // `span` may hold it.
+        let after = children.partition_point(|child| child.start <= span.start);
+        if !after
+            .checked_sub(1)
+            .is_some_and(|last| span.end <= children[last].end)
+        {
+            Excuse::Never
+        } else if woken(tag) {
+            Excuse::Yes
+        } else {
+            Excuse::Waits(tag)
+        }
+    }
+
+    /// An empty [`Excusal`] for this module's places (filled on its first question).
+    pub fn excusal(&self) -> Excusal {
+        Excusal {
+            up: RefCell::new(Vec::new()),
+        }
     }
 
     /// W-a: the local component tags (the starts of their names: their render sites') whose
@@ -885,42 +1071,39 @@ impl Oracle<'_> {
             )
     }
 
-    /// W-a: the first step of `function`'s own code before the node at `point` (a tag's
-    /// evaluation, inside a getter it runs in) that may complete abruptly on the chain `via`,
-    /// leaving out the steps inside `skip` (that tag's own getters: they run when its component
-    /// reads them, [`Completion::tag_getters`]) but for the reads a server build's hoisted props
-    /// make at the tag ([`Oracle::hoisted`]). Every other step before it is judged, those of
-    /// the getter holding the tag included.
-    pub fn first_abrupt_before(
+    /// W-a: the steps of `function`'s own code that may complete abruptly on the chain `via`,
+    /// in the order steps end, found once for every node of the function
+    /// ([`AbruptSteps::before`]).
+    pub fn abrupt_steps(
         &self,
         completion: &Completion,
         function: FnId,
         via: Via<'_>,
         ask: Ask,
-        point: Span,
-        skip: &[Span],
-    ) -> Option<Runs> {
-        if !completion.walked[function.index()] {
-            return Some(Runs {
-                span: Span::empty(0),
-                kind: Kind::Unlisted,
-            });
+    ) -> AbruptSteps {
+        let mut steps = AbruptSteps {
+            unlisted: !completion.walked[function.index()],
+            plain: Vec::new(),
+            hoisted: Vec::new(),
+        };
+        if steps.unlisted {
+            return steps;
         }
         let mut proving = Vec::new();
-        completion.items[function.index()]
-            .iter()
-            .find(|item| {
-                solid_kernel::work::tick();
-                before(item.span, point)
-                    && !(skipped(skip, item.span) && !Self::hoisted(item, ask))
-                    && self
-                        .abrupt(completion, function, item, Some(via), ask, &mut proving)
-                        .unwrap_or(true)
-            })
-            .map(|item| Runs {
-                span: item.span,
-                kind: item.kind(),
-            })
+        for item in &completion.items[function.index()] {
+            solid_kernel::work::tick();
+            if self
+                .abrupt(completion, function, item, Some(via), ask, &mut proving)
+                .unwrap_or(true)
+            {
+                if Self::hoisted(item, ask) {
+                    steps.hoisted.push(item.span);
+                } else {
+                    steps.plain.push(item.span);
+                }
+            }
+        }
+        steps
     }
 
     fn first_among(

@@ -1907,6 +1907,17 @@ impl Calls {
             .map(|&site| &self.sites[site as usize])
     }
 
+    /// How many sites [`Calls::sites_from`]`(id)` has.
+    pub fn sites_from_len(&self, id: FnId) -> usize {
+        (self.out_at[id.index() + 1] - self.out_at[id.index()]) as usize
+    }
+
+    /// The site at `index` among [`Calls::sites_from`]`(id)`.
+    pub fn site_from(&self, id: FnId, index: usize) -> &Site {
+        let start = self.out_at[id.index()] as usize;
+        &self.sites[self.out[start + index] as usize]
+    }
+
     /// Whether function `id` escapes only by an export: every way it runs is one of its sites,
     /// or a module importing this one.
     pub fn exported_only(&self, id: FnId) -> bool {
