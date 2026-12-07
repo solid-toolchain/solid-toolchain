@@ -2540,6 +2540,16 @@ impl<'a> Visit<'a> for Items<'_> {
                 {
                     Some(Source::Falsy)
                 }
+                // Not an accessor: a view reads a key of its source as `source[key]`, so a
+                // getter's `this` is the object, which then escapes `Items::closed`.
+                Expression::ObjectExpression(object)
+                    if object.properties.iter().any(|property| {
+                        matches!(property, ObjectPropertyKind::MethodProperty(method)
+                            if method.kind != ObjectMethodKind::Method)
+                    }) =>
+                {
+                    None
+                }
                 init => source(init),
             };
             if let Some(held) = held

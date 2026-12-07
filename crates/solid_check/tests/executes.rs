@@ -1223,6 +1223,11 @@ const VIEWS: &[(&str, &str, &[&str])] = &[
             "a U U", "b U U", "c U U", "d U U", "e U U", "f U U", "g U U",
         ],
     ),
+    (
+        "a const holding a getter: a view reads it as `source[key]`, handing the getter the const",
+        "import { merge, omit } from 'solid-js';\nimport { poison } from './other';\nconst D = { get x() { poison(this); return 1; } };\nconst S = { set x(v) {} };\nconst M = { m() { return 1; } };\nexport function A(props) { const v = merge(D, props); return <p>{v.x}</p>; }\nexport function B(props) { merge(D, props); void \"@b\"; return <p />; }\nexport function C(props) { omit(D, \"y\"); void \"@c\"; return <p />; }\nexport function E(props) { merge(S, props); void \"@e\"; return <p />; }\nexport function F(props) { merge(M, props); void \"@f\"; return <p />; }",
+        &["b U U", "c U U", "e U U", "f P P"],
+    ),
     // F4: the module replaces a built-in `merge` or `omit` relies on, in a function no chain
     // reaches (so only F4 decides; the control beside it writes another global).
     (
