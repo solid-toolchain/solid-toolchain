@@ -263,3 +263,67 @@ fn a_value_named_like_a_type_stays_while_used() {
         }
     }
 }
+
+/// #226: `import x = a.b` compiles to `var x = a.b`, a read of `a` the scoping leaves unresolved
+/// when `a` is not a namespace (tsc rejects these): `a` stays in the client, and so does what it
+/// reads.
+#[test]
+fn an_import_equals_keeps_what_it_names() {
+    let mut failures = Vec::new();
+    for declaration in [
+        // #226 as filed, and its other shapes.
+        "const a = { b: helper() };\nimport x = a.b;\nexport const use = () => x;",
+        "interface a {}\nconst a = { b: helper() };\nimport x = a.b;\nexport const use = () => x;",
+        "const a = helper();\nimport x = a;\nexport const use = () => x;",
+        "const a = { b: helper() };\nexport import x = a.b;",
+        "const a = { b: { c: helper() } };\nimport x = a.b.c;\nexport const use = () => x;",
+        "let a = { b: helper() };\nimport x = a.b;\nexport const use = () => x;",
+        "function a() { return helper(); }\nimport x = a;\nexport const use = () => x();",
+        "class a { static b = helper(); }\nimport x = a.b;\nexport const use = () => x;",
+    ] {
+        let source = format!(
+            "import {{ helper }} from \"./util\";\n{declaration}\nexport async function list() {{ \"use server\"; return a; }}\n"
+        );
+        let client = build(&source, true);
+        let kept = declaration
+            .lines()
+            .find(|line| !line.starts_with("interface"))
+            .unwrap();
+        let kept = kept.split(['=', '{', '(']).next().unwrap().trim();
+        if !client.contains(kept) || !client.contains("import { helper } from \"./util\"") {
+            failures.push(format!("{kept}\n{declaration}\n{client}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// #226: the read goes to the binding the name resolves to from the declaration's
+/// own scope.
+#[test]
+fn an_import_equals_reads_the_binding_its_scope_finds() {
+    let cases = [
+        // Inner `a` in a namespace: the module's `a` (only the server reads it) still goes.
+        (
+            "import { db } from \"./db.server\";\nconst a = { b: db.find() };\nnamespace N { const a = { b: 1 }; import x = a.b; export const y = x; }\nexport async function list() { \"use server\"; return a; }\n",
+            false,
+        ),
+        // No inner `a`: the module's `a` is read by the namespace's import-equals and stays.
+        (
+            "import { db } from \"./db.server\";\nconst a = { b: db.find() };\nnamespace N { import x = a.b; export const y = x; }\nexport async function list() { \"use server\"; return a; }\n",
+            true,
+        ),
+        // A namespace `a` (resolved): unchanged.
+        (
+            "import { db } from \"./db.server\";\nnamespace a { export const b = db.find(); }\nimport x = a.b;\nexport const use = () => x;\nexport async function list() { \"use server\"; return a; }\n",
+            true,
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (source, kept) in cases {
+        let client = build(source, true);
+        if client.contains("./db.server") != kept {
+            failures.push(format!("kept={kept}\n{source}\n{client}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}

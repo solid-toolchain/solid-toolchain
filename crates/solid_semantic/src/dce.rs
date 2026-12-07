@@ -408,6 +408,28 @@ impl<'a> Visit<'a> for Walker<'_> {
         walk::walk_ts_type_alias_declaration(self, it);
     }
 
+    /// `import x = a.b` (`a`, `export import`) compiles to `var x = a.b`, a read of `a`, but the
+    /// scoping binds `a` there only to a namespace, an enum or an import: against any other
+    /// binding (a `const`, tsc-rejected) the reference stays unresolved and the count misses it
+    /// (#226). The binding of that name a fresh resolution would find is read once more; this
+    /// declaration is never removed, so the read is never subtracted, and the binding stays.
+    fn visit_ts_import_equals_declaration(&mut self, declaration: &TSImportEqualsDeclaration<'a>) {
+        if declaration.import_kind.is_value()
+            && !self.in_site
+            && !self.erased
+            && let Some(identifier) = import_equals_root(&declaration.module_reference)
+            && let Some(reference) = identifier.reference_id.get()
+            && let reference = self.scoping.get_reference(reference)
+            && reference.symbol_id().is_none()
+            && let Some(symbol) = self
+                .scoping
+                .find_binding(reference.scope_id(), identifier.name)
+        {
+            self.facts.reads[symbol.index()] += 1;
+        }
+        walk::walk_ts_import_equals_declaration(self, declaration);
+    }
+
     fn visit_class(&mut self, class: &Class<'a>) {
         if class.is_declaration() {
             self.declare(class.node_id(), Removal::Class);
@@ -421,6 +443,24 @@ impl<'a> Visit<'a> for Walker<'_> {
             self.walk_site(|walker| walk::walk_function(walker, function, flags));
         } else {
             walk::walk_function(self, function, flags);
+        }
+    }
+}
+
+/// The leftmost name of an import-equals entity (`a` in `a.b.c`); none for `require(...)`.
+fn import_equals_root<'r, 'a>(
+    reference: &'r TSModuleReference<'a>,
+) -> Option<&'r IdentifierReference<'a>> {
+    let mut name = match reference {
+        TSModuleReference::IdentifierReference(identifier) => return Some(identifier),
+        TSModuleReference::QualifiedName(name) => &name.left,
+        TSModuleReference::ExternalModuleReference(_) => return None,
+    };
+    loop {
+        match name {
+            TSTypeName::IdentifierReference(identifier) => return Some(identifier),
+            TSTypeName::QualifiedName(qualified) => name = &qualified.left,
+            TSTypeName::ThisExpression(_) => return None,
         }
     }
 }
