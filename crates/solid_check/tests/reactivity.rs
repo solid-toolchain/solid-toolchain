@@ -2735,3 +2735,65 @@ fn a_live_update_of_a_native_element_keeps_its_fix() {
         source.replace("<b>{v}</b>", "<b>{s()}</b>")
     );
 }
+
+/// M11 (W8): a closed module now needs every F4 group intact ([`CheckCx::update_reach`] on
+/// `solid_semantic::intrinsics`), in place of a private list of prototype, reflection and
+/// observer names and a search of the text for `Observer`. What F4 sees that the list did not
+/// loses the fix; what the list refused only by name, and F4 shows inert, keeps it.
+#[test]
+fn update_reach_asks_f4() {
+    const SITE: &str = "<Panel state={s()} />";
+    const TITLE: &str = "<p title={state}>x</p>";
+    // Code from a string the list did not read: markup whose handler listens to the update.
+    for (prefix, at) in [
+        (
+            "",
+            "<p title={state}>x</p><i innerHTML={\"<img src=x onerror=\\\"addEventListener('DOMCharacterDataModified', f)\\\">\"} />",
+        ),
+        (
+            "",
+            "<p title={state}>x</p><img src=\"x\" onerror=\"addEventListener('DOMAttrModified', f)\" />",
+        ),
+        // F4 reads a `text` written on any receiver as a script's (opaque): no fix, though
+        // this object is no element.
+        ("const n = { text: '' };\nn.text = 'x';", TITLE),
+        // Still refused: a prototype written, an observer, reflection.
+        ("Object.prototype.title = 'x';", TITLE),
+        ("const P = HTMLElement.prototype;", TITLE),
+        (
+            "const o = { observe: 1 };\nconst k = 'Mutation' + 'Observer';",
+            TITLE,
+        ),
+        ("const g = Reflect.get(Math, 'constructor');", TITLE),
+        // An observer imported under another name (review of M11).
+        (
+            "import { createMutationObserver as watch } from '@solid-primitives/mutation-observer';",
+            TITLE,
+        ),
+    ] {
+        let source = panel(prefix, at, SITE);
+        let (with, without) = fixable(&source);
+        assert!(with.is_empty(), "{source}: fixed {with:?}");
+        assert!(without.contains(&"state"), "{source}: reported {without:?}");
+    }
+    // A component's `text` prop is a key of its props object, not a script's text (M11
+    // review): the delta gate's fixture keeps its fix.
+    let source = "export function Label(props) {\n  const text = props.text;\n  return <b>{text}</b>;\n}\nexport const App = () => <Label text=\"a\" />;\n";
+    let (with, _) = fixable(source);
+    assert!(!with.is_empty(), "{source}: no fix");
+    // Refused by name only: a class's constructor, a local function's prototype, a fresh
+    // literal's `__proto__`, an observer named in a comment.
+    for prefix in [
+        "class Counter { constructor(n) { Counter.last = n; } }\nexport const c = new Counter(1);",
+        "function Point() {}\nPoint.prototype.norm = function () { return 0; };",
+        "export const bare = { __proto__: null, a: 1 };",
+        "// No MutationObserver here: the fix makes `title` live.",
+    ] {
+        let source = panel(prefix, TITLE, SITE);
+        assert_eq!(
+            fixed_all(&source),
+            panel(prefix, "<p title={props.state}>x</p>", SITE),
+            "{source}"
+        );
+    }
+}

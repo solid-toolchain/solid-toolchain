@@ -64,10 +64,45 @@
 //!    `.name` or as `instanceof`'s right side (`const P = Promise`), or `then`/`catch`/`finally`
 //!    written (the microtask queue and the timers interleave).
 //! 7. **The DOM only**: an observer named anywhere (`MutationObserver`, any `…Observer`, as a
-//!    global, a member or in a string); a custom element (a tag with `-`, an `is` attribute,
+//!    global, a member, an import's name or in a string); a custom element (a tag with `-`, an `is` attribute,
 //!    `<slot>` or `slot`, `customElements`, `createElement` of a name with `-` or with options,
 //!    `component="x-foo"`, `component={"x-foo"}` or a template with no substitution, a class
 //!    extending a DOM global).
+//!
+//! 8. **The conversions, `Object.prototype` and the errors** take routes 1 to 5 by their names
+//!    ([`CONVERSIONS`] and `stringify`, [`OBJECT_PROTO_MEMBERS`], [`ERRORS`],
+//!    `captureStackTrace` and `stackTraceLimit`), and route 4's object keys for the conversions'
+//!    and the errors' names and members (`patch(JSON, { stringify })`,
+//!    `patch(Error, { captureStackTrace })`). `Object.prototype` has no global of
+//!    its own (`Object = …` leaves `{}`'s prototype as it was): every write of a key of its own
+//!    choosing goes through route 5 (the prototype held, written through, reflected, a
+//!    `__proto__`, a key writer on anything but a fresh literal), which touches every group;
+//!    and a string that holds `prototype`, `Prototype` or `__proto__` anywhere (code an unseen
+//!    evaluator may run: `vm.runInThisContext("Object.prototype.keyed = 1")`) touches it, as a
+//!    timer's name does the timers. A string naming a conversion or an error is not counted
+//!    (`"Error: " + m` is everywhere): an unseen evaluator of it is the premise's.
+//!
+//! **What the new groups prove** (checked on node 26, M11):
+//!
+//! - [`Builtin::Conversions`]: `String(x)`, `Number(x)`, `Boolean(x)`, `BigInt(x)` and
+//!   `JSON.stringify(x, …)` are the realm's own, so a call that returns gives a primitive
+//!   (`JSON.stringify` a string or `undefined`; `BigInt` a bigint; the others their type). A
+//!   call may still run code and throw: `String(x)`, `Number(x)` and `BigInt(x)` run `x`'s
+//!   `Symbol.toPrimitive`, `toString` or `valueOf` (a getter or a `Proxy` trap on the way) and
+//!   throw a `TypeError` when those return an object; `Number` and `BigInt` throw on a symbol,
+//!   `BigInt` on a fraction; `JSON.stringify` runs `toJSON`, getters, a replacer and throws on
+//!   a cycle or a bigint. `Boolean(x)` alone runs nothing and never throws (no trap is read).
+//!   Whether those methods are written is [`Intrinsics::conversions_written`]. `new String(x)`
+//!   is an object: the group proves calls, not constructions.
+//! - [`Builtin::ObjectProto`]: `Object.prototype` has gained no key and changed none this
+//!   module shows, through a route above. A key written on an unseen value that is
+//!   `Object.prototype` (`imported.keyed = true`) is the premise's, as an import's value is;
+//!   one of its own methods so written is not (route 3: `imported.toString = …`).
+//! - [`Builtin::Error`]: the constructors of [`ERRORS`] are the realm's own: `new E(m)` and
+//!   `E(m)` give an `E` (`instanceof E` holds while [`Builtin::FunctionProto`] and route 5
+//!   leave `Symbol.hasInstance` alone), running only `m`'s string conversion and the options'
+//!   `cause` read (a getter); `Error.prototype` is reached through route 5 only. Its `message`
+//!   and `name` written on an unseen alias are the premise's: construction reads neither.
 //!
 //! [`Intrinsics::opaque`] (nothing is intact) holds when the module reaches the global object
 //! or code built from a string at all:
@@ -89,7 +124,10 @@
 //! - **Code from a string**: a member `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `srcdoc`,
 //!   `createContextualFragment`, `setHTMLUnsafe`, `parseHTMLUnsafe`, `parseFromString`,
 //!   `execCommand`, `write` or `writeln`, or `textContent`, `innerText` or `text` written (a
-//!   script element's text); the same names as JSX attributes; `setAttribute`,
+//!   script element's text); the same names as JSX attributes (`text`, `textContent` and
+//!   `innerText` only on an element, a lowercase tag or one given a `component` attribute, or on
+//!   a component given any spread: `<D {...p} text={c} />` may be `Dynamic`'s `<script>`; a
+//!   component's prop otherwise is a key of its props object, `<Label text="a" />`); `setAttribute`,
 //!   `setAttributeNS`, `createAttribute(NS)` of a name the module does not spell, of an `on…`
 //!   name (any case) or `srcdoc`; `createElement(NS)` of a tag the module does not spell; one
 //!   of those six held other than as a direct callee (`el.setAttribute.call(…)`, an alias, a
@@ -225,19 +263,33 @@ pub enum Builtin {
     /// The `Node`, `Element`, `CharacterData` and `HTMLElement` prototypes, `document`,
     /// `customElements`, the observers.
     Dom,
+    /// The conversion functions `String`, `Number`, `Boolean`, `BigInt` and `JSON.stringify`
+    /// ([module documentation](self), "What the new groups prove"): intact, a call of one
+    /// (not `new`) that returns gives a primitive. It may still run the argument's code.
+    Conversions,
+    /// `Object.prototype`: intact, it has gained or changed no key this module shows, so an
+    /// object literal's absent key reads `undefined` unless another module wrote it (the
+    /// premise).
+    ObjectProto,
+    /// The error constructors (`Error`, `TypeError`, ...), their statics and
+    /// `Error.prototype`: intact, `new TypeError(m)` and `TypeError(m)` make a `TypeError`.
+    Error,
 }
 
 impl Builtin {
-    pub const ALL: [Builtin; 6] = [
+    pub const ALL: [Builtin; 9] = [
         Builtin::Timer,
         Builtin::Listener,
         Builtin::ArrayProto,
         Builtin::FunctionProto,
         Builtin::ObjectStatics,
         Builtin::Dom,
+        Builtin::Conversions,
+        Builtin::ObjectProto,
+        Builtin::Error,
     ];
 
-    const fn bit(self) -> u8 {
+    const fn bit(self) -> u16 {
         1 << self as u8
     }
 
@@ -258,6 +310,11 @@ impl Builtin {
                     || ((name.starts_with("HTML") || name.starts_with("SVG"))
                         && name.ends_with("Element"))
             }
+            Builtin::Conversions => listed(CONVERSIONS, name),
+            // `Object.prototype` is reached through `Object` (route 5), never a global of its
+            // own: `Object = …` leaves `{}`'s prototype as it was.
+            Builtin::ObjectProto => false,
+            Builtin::Error => listed(ERRORS, name),
         }
     }
 
@@ -271,11 +328,26 @@ impl Builtin {
                 Builtin::FunctionProto => listed("apply bind call", name),
                 Builtin::ObjectStatics => listed(OBJECT_MEMBERS, name),
                 Builtin::Dom => listed(DOM_MEMBERS, name),
+                Builtin::Conversions => name == "stringify",
+                Builtin::ObjectProto => listed(OBJECT_PROTO_MEMBERS, name),
+                Builtin::Error => listed("captureStackTrace stackTraceLimit", name),
             }
     }
 }
 
-const ALL: u8 = (1 << Builtin::ALL.len()) - 1;
+const ALL: u16 = (1 << Builtin::ALL.len()) - 1;
+
+/// The conversion functions' globals ([`Builtin::Conversions`]).
+const CONVERSIONS: &str = "BigInt Boolean JSON Number String";
+/// The error constructors ([`Builtin::Error`]).
+const ERRORS: &str = "AggregateError Error EvalError RangeError ReferenceError SuppressedError \
+    SyntaxError TypeError URIError";
+/// `Object.prototype`'s own methods ([`Builtin::ObjectProto`]): written on any receiver (an
+/// alias of it the module does not show), the group is not intact. `__proto__` and
+/// `constructor` are route 5's and [`Intrinsics::opaque`]'s.
+const OBJECT_PROTO_MEMBERS: &str = "__defineGetter__ __defineSetter__ __lookupGetter__ \
+    __lookupSetter__ hasOwnProperty isPrototypeOf propertyIsEnumerable toLocaleString toString \
+    valueOf";
 
 const CANCELLERS: &str =
     "cancelAnimationFrame cancelIdleCallback clearImmediate clearInterval clearTimeout";
@@ -378,6 +450,7 @@ const CODE: u8 = 1;
 const TIMER_NAME: u8 = 2;
 const LISTENER_NAME: u8 = 4;
 const OBSERVER_NAME: u8 = 8;
+const PROTOTYPE_NAME: u8 = 16;
 
 /// A string as code reads it: case, white space and control characters ignored.
 fn plain(text: &str) -> String {
@@ -390,7 +463,7 @@ fn plain(text: &str) -> String {
 
 /// The names found anywhere in a string (`raw`, and `plain` its [plain](plain) form): a
 /// `javascript:` (or any `…script:`) URL or markup with a script, a timer's, a listener's or an
-/// observer's name.
+/// observer's name, a prototype's (`prototype`, `Prototype`, `__proto__`).
 fn found(raw: &str, plain: &str) -> u8 {
     solid_kernel::work::add(raw.len() + plain.len());
     let mut found = 0;
@@ -411,6 +484,12 @@ fn found(raw: &str, plain: &str) -> u8 {
     }
     if raw.contains("Observer") {
         found |= OBSERVER_NAME;
+    }
+    if ["prototype", "Prototype", "__proto__"]
+        .iter()
+        .any(|name| raw.contains(name))
+    {
+        found |= PROTOTYPE_NAME;
     }
     found
 }
@@ -504,7 +583,7 @@ impl Text {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Intrinsics {
     /// The groups some route touches, by [`Builtin::bit`].
-    touched: u8,
+    touched: u16,
     opaque: bool,
     /// A member named `toString`, `valueOf` or `toJSON` written on any receiver, or a key the
     /// module does not spell (the scan's `stringifier_written` and `json_written`).
@@ -546,6 +625,7 @@ impl Intrinsics {
             texts: FxHashMap::default(),
             native: false,
             element: false,
+            scripted: false,
         };
         for symbol in scoping.symbol_ids() {
             for reference in scoping.get_resolved_references(symbol) {
@@ -778,6 +858,11 @@ struct Scan<'s, 'a> {
     /// ([`navigating`]): a lowercase tag (a custom element's too), a namespaced tag, or a tag
     /// given a `component` attribute (`<Dynamic component="a" href={…}>`).
     element: bool,
+    /// The attributes being visited may be a `<script>`'s, whose `text`, `textContent` or
+    /// `innerText` is code: an [element](Scan::element)'s, or a component's given any spread
+    /// (`<D {...p} text={c} />`, `D` an alias of `Dynamic` and `p.component` maybe `"script"`).
+    /// A component's prop otherwise is a key of its props object (M11 review).
+    scripted: bool,
     /// The attributes being visited are an SVG `<animate>`'s or `<set>`'s of `href`
     /// ([`Scan::attribute_value`]).
     animated: bool,
@@ -1296,7 +1381,14 @@ impl<'a> Scan<'_, 'a> {
 
     /// A string anywhere: code, or a timer's, listener's or observer's name.
     fn text(&mut self, text: &str) {
-        self.summary(&Text::of(text));
+        self.text_but(text, 0);
+    }
+
+    /// [`Scan::text`], the names of `but` ignored.
+    fn text_but(&mut self, text: &str, but: u8) {
+        let mut summary = Text::of(text);
+        summary.found &= !but;
+        self.summary(&summary);
         for name in INSTALLABLE {
             if names_word(text, name) {
                 self.install(name);
@@ -1304,7 +1396,8 @@ impl<'a> Scan<'_, 'a> {
         }
     }
 
-    /// What a string [summarized](Text) is: code, or a timer's, listener's or observer's name.
+    /// What a string [summarized](Text) is: code, or a timer's, listener's, observer's or
+    /// prototype's name.
     fn summary(&mut self, text: &Text) {
         if text.runs_code() {
             self.opaque();
@@ -1317,6 +1410,9 @@ impl<'a> Scan<'_, 'a> {
         }
         if text.found & OBSERVER_NAME != 0 {
             self.touch(Builtin::Dom);
+        }
+        if text.found & PROTOTYPE_NAME != 0 {
+            self.touch(Builtin::ObjectProto);
         }
     }
 
@@ -2016,7 +2112,12 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             Some(text) if self.specifier == Some(literal.span) => self.summary(&Text::of(text)),
             Some(text) => {
                 self.reflected(literal.span, text);
-                self.text(text);
+                // A compared string is no code: its prototype name touches nothing.
+                if self.inert.contains(&literal.span) {
+                    self.text_but(text, PROTOTYPE_NAME);
+                } else {
+                    self.text(text);
+                }
             }
             None => {
                 self.text("setTimeout addEventListener Observer");
@@ -2028,6 +2129,11 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     fn visit_template_literal(&mut self, template: &TemplateLiteral<'a>) {
         if let Some(text) = template.single_quasi().and_then(|quasi| quasi.as_str()) {
             self.reflected(template.span, text);
+            // A compared template is no code ([`Scan::visit_string_literal`]).
+            if self.inert.contains(&template.span) {
+                self.text_but(text, PROTOTYPE_NAME);
+                return;
+            }
         }
         walk::walk_template_literal(self, template);
     }
@@ -2058,6 +2164,13 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     fn visit_module_export_name(&mut self, name: &ModuleExportName<'a>) {
         if let ModuleExportName::IdentifierName(identifier) = name {
             self.reflected(identifier.span, identifier.name.as_str());
+            // An observer named anywhere (route 7), an import's name too: `import {
+            // createMutationObserver as watch }` binds no name the shadowing route reads (M11
+            // review: the `Observer` text search W8 replaced caught it).
+            let name = identifier.name.as_str();
+            if name.ends_with("Observer") || name == "customElements" {
+                self.touch(Builtin::Dom);
+            }
         }
         walk::walk_module_export_name(self, name);
     }
@@ -2080,8 +2193,19 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         if let Some(name) = self.key_name(key)
             && let Some(name) = name.as_str()
         {
-            for group in [Builtin::Timer, Builtin::Listener] {
-                if group.global(name) {
+            for group in [
+                Builtin::Timer,
+                Builtin::Listener,
+                Builtin::Conversions,
+                Builtin::Error,
+            ] {
+                // The conversions' and the errors' members too (`{ stringify }`,
+                // `{ captureStackTrace }`).
+                let named = match group {
+                    Builtin::Conversions | Builtin::Error => group.member(name),
+                    _ => group.global(name),
+                };
+                if named {
                     self.touch(group);
                 }
             }
@@ -2231,10 +2355,16 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             });
         let outer = std::mem::replace(&mut self.native, native);
         let outer_element = std::mem::replace(&mut self.element, element);
+        let spread = opening
+            .attributes
+            .iter()
+            .any(|attribute| matches!(attribute, JSXAttributeItem::SpreadAttribute(_)));
+        let outer_scripted = std::mem::replace(&mut self.scripted, element || spread);
         let outer_animated = std::mem::replace(&mut self.animated, animated);
         walk::walk_jsx_opening_element(self, opening);
         self.native = outer;
         self.element = outer_element;
+        self.scripted = outer_scripted;
         self.animated = outer_animated;
     }
 
@@ -2251,7 +2381,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         }
         let string = matches!(attribute.value, Some(JSXAttributeValue::StringLiteral(_)));
         if listed(CODE_MEMBERS, name)
-            || listed(CODE_WRITES, name)
+            || (self.scripted && listed(CODE_WRITES, name))
             || "innerhtml outerhtml srcdoc"
                 .split(' ')
                 .any(|code| name.eq_ignore_ascii_case(code))

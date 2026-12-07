@@ -35,16 +35,16 @@
 //! - **Who else supplies it, and who can tell**: for a prop, the component's props
 //!   (`Render::component_props`: it is the one entry of its name, with no spread before or
 //!   after it, gate-pr28; a `__proto__` prop is an own prop since #55, and a module naming it
-//!   names a prototype, below, sol-facts-pr28 #2); for an option, the
+//!   spells a reflected key, below, sol-facts-pr28 #2); for an option, the
 //!   options fact (`defaults::restated` over `CheckCx::keys`): the object literal is the
 //!   options argument itself, with no spread, no `__proto__`, every key's name known, the
 //!   option defined once as `name: value`, and no other property that could observe the
 //!   object (a getter, a setter, a method, a value that may be a function Solid calls on it:
 //!   sol-pr28-r2 P1). That last test asks what a value is, not what evaluating it runs, so the
 //!   effects oracle does not decide it (`solid_semantic::defaults`: `fallback: fb` runs nothing
-//!   and is a function the server's `mapArray` calls on the object). For both, the module names
-//!   no prototype
-//!   (`CheckCx::standard_prototypes`): a `keyed` defined on `Object.prototype` is what the
+//!   and is a function the server's `mapArray` calls on the object). For both, the module leaves
+//!   `Object.prototype` intact (F4's [`Builtin::ObjectProto`], M11, which replaced a search of
+//!   the source for `prototype`): a `keyed` defined on `Object.prototype` is what the
 //!   runtime reads once the own one is gone (sol-pr28-r2 P2). That another module leaves
 //!   `Object.prototype` alone is the premise every fact rests on.
 //! - **`<Show>`'s lowering** (`CheckCx::show_lowering`, `ShowFacts::lowered_without`): only where
@@ -69,15 +69,15 @@
 //! read, a conversion), a value not a literal form where TypeScript may report something in
 //! its span, an options object reached through a name, a spread of either kind,
 //! an options object with an accessor, a method or a value that is not a literal, a template
-//! or an arrow function, a module that names a prototype, another module's `For`/`Show`, an
+//! or an arrow function, a module that may write `Object.prototype` (F4), another module's `For`/`Show`, an
 //! unbound built-in, a `<Show>` whose lowering is unknown.
 //!
 //! Cost: one pass over each element's attributes and each call's object-literal arguments for
 //! the trigger (a listed name with a literal value, or a name or an operator); only then are the
 //! facts asked: the call graph (once per module, the host's aliases read once with it), a hash
 //! lookup per candidate,
-//! the object's keys and the options fact (one pass each), the prototype evidence (one search
-//! of the source per module), for a value not a literal form the constants and the effects
+//! the object's keys and the options fact (one pass each), F4 (one walk
+//! per module), for a value not a literal form the constants and the effects
 //! oracle (each built once per module; the value folded and walked once), the `<Show>` lowering
 //! (once per module) and, last, for a prop, the render facts (the module planned once, on the
 //! first candidate that reaches it).
@@ -92,6 +92,7 @@ use solid_plan::effective::Sole;
 use solid_semantic::Needs;
 use solid_semantic::defaults::{self, Restates, Written};
 use solid_semantic::effects::{Ask, Builds};
+use solid_semantic::intrinsics::Builtin;
 use solid_semantic::values::{Const, Value};
 
 use crate::fix::{self, PlainComments};
@@ -170,7 +171,7 @@ impl Check for NoRestatedDefaultOptions {
         let Some(component) = cx.calls().component(node) else {
             return;
         };
-        if cx.standard_prototypes().is_err() {
+        if !cx.intrinsics().intact(Builtin::ObjectProto) {
             return;
         }
         for (index, attribute, name, stated) in candidates {
@@ -243,7 +244,7 @@ impl Check for NoRestatedDefaultOptions {
         let Some(Argument::ObjectExpression(object)) = call.arguments.get(argument) else {
             return;
         };
-        if cx.standard_prototypes().is_err() {
+        if !cx.intrinsics().intact(Builtin::ObjectProto) {
             return;
         }
         let keys = cx.keys(object);

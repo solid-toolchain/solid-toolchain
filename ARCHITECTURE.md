@@ -755,8 +755,8 @@ every one tested reported and not reported, every fix applied and re-checked):
   truth, `mapArray`'s and `<For>`'s `keyed: true`, `<Show>`'s `keyed={false}` where
   `lowerShow`'s verdict is the same without it), on a proven primitive call or Solid component
   (`Calls::primitive`, `Calls::component`, built with the host's aliases: none that may apply
-  to Solid), nothing that can observe the options object (`defaults::restated`), no prototype
-  named in the module (`CheckCx::standard_prototypes`), written as a literal
+  to Solid), nothing that can observe the options object (`defaults::restated`), `Object.prototype`
+  intact in the module (F4's `Builtin::ObjectProto`), written as a literal
   TypeScript accepts there (`defaults::literal`), nothing else supplying it (the component's
   props, `ComponentProps`; the options object's keys, `values::keys`), not where TypeScript
   reports the span (TS2322/TS2353/TS2769, asked). Fixed by the comments fact's removals
