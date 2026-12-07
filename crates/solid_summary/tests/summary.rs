@@ -1119,4 +1119,22 @@ fn shape_lines() {
         lines("export const load = () => import(\"./a.js\");\n", "/m.js"),
         ["esm"]
     );
+    // The scan for `import(…)` and `import.meta` skips the import declarations, which hold
+    // neither: one before, between or after them is found all the same.
+    for source in [
+        "export const load = (n) => import(n);\nimport a from \"./a.js\";\n",
+        "import a from \"./a.js\";\nexport const p = import.meta.glob(\"./*.js\");\nimport b from \"./b.js\";\n",
+        "import a from \"./a.js\";\nimport b from \"./b.js\";\nexport const load = (n) => import(n);\n",
+        "import a from \"./a.js\";\nexport const load = (n) => import /* c */ (n);\n",
+        "import a from \"./a.js\";\nexport const p = import\n  .meta[n];\n",
+    ] {
+        assert_eq!(lines(source, "/m.js"), ["esm", "hidden"], "{source}");
+    }
+    assert_eq!(
+        lines(
+            "import /* c */ a from \"./a.js\";\nimport { b } from \"./import(.js\";\nexport const c = 1;\n",
+            "/m.js"
+        ),
+        ["esm"]
+    );
 }

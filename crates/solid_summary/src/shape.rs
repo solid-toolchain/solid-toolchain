@@ -48,17 +48,13 @@ pub fn shape(program: &Program<'_>, path: &str) -> Shape {
     // comment: no `import()`, no `import.meta`) needs no walk.
     // Each word's `str::contains` first (SIMD where the target has it; `match_indices` is a
     // scalar search): every module's summary runs these, and most spell none of them.
+    // `import` past the import declarations alone ([`spells_import_expression`]).
     let text = program.source_text;
     if text.contains("\\u")
         || ["require", "module", "exports"]
             .iter()
             .any(|word| text.contains(word) && spells_reference(text, word))
-        || text.contains("import")
-            && text.match_indices("import").any(|(at, word)| {
-                text[at + word.len()..]
-                    .trim_start()
-                    .starts_with(['(', '.', '/'])
-            })
+        || spells_import_expression(program, &['(', '.', '/'])
     {
         scan.visit_program(program);
     }
@@ -140,6 +136,37 @@ pub fn shape(program: &Program<'_>, path: &str) -> Shape {
         snapshot_default,
         hoisted,
     }
+}
+
+/// Whether the text of `program` spells `import` followed, past white space, by one of `next`,
+/// outside its top-level import declarations: where an `import(…)` or an `import.meta` may be
+/// (neither sits in an import declaration, whose parts are names and string literals). The
+/// gate of a walk that finds them: over-approximated (a comment, a string, `import /* c */`),
+/// never under. Each stretch between the declarations is searched with `str::contains` first
+/// (SIMD where the target has it; `match_indices` is a scalar search): the declarations hold
+/// most of a module's `import`s, and most modules spell no other.
+pub fn spells_import_expression(program: &Program<'_>, next: &[char]) -> bool {
+    let text = program.source_text;
+    let spells = |from: usize, to: usize| {
+        let stretch = &text[from..to];
+        stretch.contains("import")
+            && stretch.match_indices("import").any(|(at, word)| {
+                text[from + at + word.len()..]
+                    .trim_start()
+                    .starts_with(next)
+            })
+    };
+    let mut from = 0;
+    for statement in &program.body {
+        if let Statement::ImportDeclaration(declaration) = statement {
+            let start = (declaration.span.start as usize).max(from);
+            if spells(from, start) {
+                return true;
+            }
+            from = (declaration.span.end as usize).max(from);
+        }
+    }
+    spells(from, text.len())
 }
 
 /// Whether `text` spells `word` where it may be a reference: a whole identifier (no identifier

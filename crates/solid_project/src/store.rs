@@ -637,7 +637,7 @@ fn process_on_stack(
         Ok(front) => front,
         Err(error) => return fail(error),
     };
-    let imports = scan_program(&module.program, module.source());
+    let imports = scan_program(&module.program);
     let script = solid_semantic::script::is_script(&module.program);
 
     let Some(CheckArgs {
@@ -918,7 +918,7 @@ fn observe(
     // No single-file rule runs here (above), so nothing asks an identity.
     let coverage = Coverage::known(programs, Redirected::NONE);
     let text = session.source();
-    let imports = scan_program(&session.module().program, text);
+    let imports = scan_program(&session.module().program);
     let script = solid_semantic::script::is_script(&session.module().program);
     let Results {
         summary,
@@ -1025,7 +1025,7 @@ fn results(
     // Which imports every bundler keeps, for the build fact: only when a rule may ask it.
     let live_imports = if analysis.is_ok() && asks_builds(&checks.rules) {
         let (module, scoping) = session.scoped();
-        crate::scan::live_imports(&module.program, text, scoping)
+        crate::scan::live_imports(&module.program, scoping)
     } else {
         Vec::new()
     };

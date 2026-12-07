@@ -60,12 +60,12 @@ pub fn scan_imports(
     let source_type = solid_syntax::source_type(path)?;
     let source = allocator.alloc_str(source);
     let module = solid_syntax::parse_source(allocator, source, source_type)?;
-    Ok(scan_program(&module.program, source))
+    Ok(scan_program(&module.program))
 }
 
-/// [`scan_imports`] on a module the caller parsed from `source` (a host that parses a file once
-/// for its scan, its summary and its checks).
-pub fn scan_program(program: &Program<'_>, source: &str) -> Vec<ImportRecord> {
+/// [`scan_imports`] on a module the caller parsed (a host that parses a file once for its scan,
+/// its summary and its checks).
+pub fn scan_program(program: &Program<'_>) -> Vec<ImportRecord> {
     let mut records = Vec::new();
     // A specifier holding a lone surrogate (`"\uD800"`) names no file: skipped.
     let mut push = |specifier: Option<&str>, kind: ImportKind, span: Span| {
@@ -115,9 +115,10 @@ pub fn scan_program(program: &Program<'_>, source: &str) -> Vec<ImportRecord> {
             _ => {}
         }
     }
-    // Dynamic imports can sit anywhere; a byte scan for `import` before `(` skips the walk in
-    // modules without one.
-    if has_dynamic_import(source) {
+    // Dynamic imports can sit anywhere; a byte scan for `import` before `(` (or `/`: a comment
+    // may sit before the parenthesis, `import /* c */ ("x")`) skips the walk in modules
+    // without one.
+    if solid_summary::shape::spells_import_expression(program, &['(', '/']) {
         let mut dynamic = Dynamic { found: Vec::new() };
         dynamic.visit_program(program);
         for (specifier, span) in dynamic.found {
@@ -125,15 +126,6 @@ pub fn scan_program(program: &Program<'_>, source: &str) -> Vec<ImportRecord> {
         }
     }
     records
-}
-
-fn has_dynamic_import(source: &str) -> bool {
-    // `/`: a comment may sit before the parenthesis (`import /* c */ ("x")`).
-    source.match_indices("import").any(|(index, _)| {
-        source[index + "import".len()..]
-            .trim_start()
-            .starts_with(['(', '/'])
-    })
 }
 
 struct Dynamic {
@@ -191,11 +183,7 @@ impl<'a> Visit<'a> for Dynamic {
 /// One walk of the program (every binding and identifier reference of the root scope's
 /// symbols, each charged to the unit the walk is in: no search), then a worklist over the
 /// units: linear.
-pub fn live_imports(
-    program: &Program<'_>,
-    source: &str,
-    scoping: &oxc_semantic::Scoping,
-) -> Vec<bool> {
+pub fn live_imports(program: &Program<'_>, scoping: &oxc_semantic::Scoping) -> Vec<bool> {
     use oxc_ast::ast::ImportDeclarationSpecifier;
 
     // `declaration[unit]`: whether the unit is live only when used. The walk visits the units in
@@ -209,7 +197,7 @@ pub fn live_imports(
         declared: vec![u32::MAX; scoping.symbols_len()],
         used: Vec::new(),
         dynamic: Vec::new(),
-        dynamic_wanted: has_dynamic_import(source),
+        dynamic_wanted: solid_summary::shape::spells_import_expression(program, &['(', '/']),
         unconditional: rustc_hash::FxHashSet::default(),
         current: 0,
     };
