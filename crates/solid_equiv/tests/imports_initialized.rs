@@ -772,8 +772,8 @@ fn an_edit_far_away_closing_a_cycle_asks_again() {
     project.update(&u, "export const U = 1;\n");
     assert_eq!(marker(&project, importer), "P P", "the cycle opened again");
     // A module created where `u` imports one that did not exist (a relative specifier that
-    // names no file is `Target::External` under `NodeResolver`: no build loads it, nothing
-    // runs), created closing a cycle, then edited out of it.
+    // names no file is `Target::Unresolved`: the closure is incomplete), created closing a
+    // cycle, then edited out of it.
     project.update(&u, "import \"./v.js\";\nexport const U = 1;\n");
     let v = dir.join("src/v.js").display().to_string();
     let cyclic_v = "import \"./i.jsx\";\nexport const V = 1;\n";

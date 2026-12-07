@@ -1278,7 +1278,9 @@ impl<R: Resolver, S: Summaries> ConstantQuery<'_, R, S> {
     ///   `node_modules` ([`ModuleGraph::deferred`], [`ModuleGraph::unloaded`]): a package
     ///   imports no module of the project (premise: no bundler alias sends an installed
     ///   package's name into the project);
-    /// - an asset or a stylesheet the resolver finds on disk under a relative specifier (no
+    /// - an asset or a stylesheet the resolver finds on disk under a relative specifier
+    ///   ([`crate::Resolution::External`]; a relative import of a missing file is
+    ///   [`crate::Resolution::Unresolved`], and leaves the closure incomplete) (no
     ///   query: `?raw`, `?worker` are a plugin's; no `/src/x`, which Vite resolves from its
     ///   root, the resolver from the disk's), a `node:` builtin, or one of Solid's
     ///   packages (whose identity the module's resolver keeps: below), none of which imports a
@@ -1457,7 +1459,7 @@ impl<R: Resolver, S: Summaries> ConstantQuery<'_, R, S> {
                 match target {
                     Target::File(next) => self.module_edge(file, &specifier, next),
                     // A file on disk the resolver reads as no module (a stylesheet, an asset,
-                    // JSON).
+                    // JSON); a path naming no file is unresolved (`Resolution::External`).
                     Target::External => Edge::Leaf,
                     Target::Unresolved if installed.contains(specifier.as_str()) => Edge::Leaf,
                     Target::Unresolved => Edge::Unknown,

@@ -13,11 +13,14 @@ use crate::FileId;
 pub enum Resolution {
     /// A file of the project, by its normalized path.
     File(String),
-    /// Outside the project (a package, a `node:` builtin, a virtual module): no edge, never
-    /// re-resolved when files change.
+    /// Outside the project (a package, a `node:` builtin, a virtual module), or, for a
+    /// relative or absolute path, a file on disk that is no module (a stylesheet, an asset,
+    /// JSON): no edge, never re-resolved when files change. Never a path that names no file
+    /// (that is [`Resolution::Unresolved`]): the import closure of a module
+    /// (`query::ConstantQuery::acyclic`) takes this answer for one that loads no module.
     External,
-    /// Looks like a project file but none matches yet: re-resolved when a file it probed
-    /// appears.
+    /// Looks like a project file but none matches yet (a relative path naming no file
+    /// included): re-resolved when a file it probed appears.
     Unresolved,
     /// Not worked out yet: the resolver can tell, cheaply, that the specifier names no project
     /// file (a package installed under `node_modules`), and resolves it only when a question
