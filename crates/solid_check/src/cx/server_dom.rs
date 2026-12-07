@@ -20,6 +20,9 @@ pub(crate) struct Cells {
     modes: OnceCell<Modes>,
     /// The functions proven never run under the premise; `None` where nothing can be.
     called: OnceCell<Option<Called>>,
+    /// The mode facts under the premise with the host's server-function pass read
+    /// ([`CheckCx::reach`]'s view); `None` where it extracts nothing from the module.
+    extracted: OnceCell<Option<Modes>>,
 }
 
 impl CheckCx<'_, '_> {
@@ -79,11 +82,20 @@ impl CheckCx<'_, '_> {
     /// answer, `Never` in a build where its function is proven never run (the call graph of
     /// [`CheckCx::called`], found on these mode facts: a function called only under a guard
     /// the premise folds is ruled out too). Where the two mode facts are one, this is
-    /// [`CheckCx::reach`].
+    /// [`CheckCx::reach`]. In a module the host's server-function pass extracts functions
+    /// from, these mode facts with those functions read, as [`CheckCx::reach`] reads them.
     pub fn reach_without_document(&self, span: Span) -> Reach {
         let modes = self.modes_without_document();
         if std::ptr::eq(modes, self.modes()) {
             return self.reach(span);
+        }
+        if let Some(extracted) = self
+            .shared
+            .server_dom
+            .extracted
+            .get_or_init(|| self.find_extracted(ServerDom::Absent))
+        {
+            return extracted.of(span);
         }
         let called = self.shared.server_dom.called.get_or_init(|| {
             if !modes.any_never() {

@@ -8,7 +8,9 @@
 //! proven to complete normally (the effects oracle, [`CheckCx::effects`]: everything evaluated
 //! before it, from the body's start, provably completes, so nothing before it can stop the
 //! body), and the mode facts say it runs in the server build (`CheckCx::reach`, `Run::Runs`:
-//! the place the function is created, and every condition on the way, folds in its favour). On
+//! the server runs the body whenever a reference from either build is called, so some build
+//! provably creates the function, and every condition in the body on the way folds in its
+//! favour; a function only the client creates, under `if (!isServer)`, is fetched there). On
 //! the server the function's body is registered and called by the runtime; evaluating an
 //! unresolvable reference throws `ReferenceError: document is not defined`. Only the first such
 //! read of a body can run: it throws.
