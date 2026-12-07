@@ -79,7 +79,11 @@
 //! that throws at load where nothing can read its exports. Since #230 also wherever it is not
 //! proven to land ([`CheckCx::lands`], above): an array's callback, a guard over a constant
 //! string (`U.startsWith("javascript:") ? null : <a href={U} />`, #254), a component's
-//! children, an imported one that ignores them among them. Not "proven to run" in F1's sense
+//! children, an imported one that ignores them among them. Nor in a template one of whose
+//! inserts certainly throws ([`CheckCx::unmounted`]: `<main><a href="javascript:x" />{boom()}
+//! </main>` with `boom` a local function that never returns), where no element of the template
+//! may hand out its nodes (a `ref`, a spread, an event handler, a custom element: reported).
+//! Not "proven to run" in F1's sense
 //! ([`CheckCx::executes`] cannot vouch for the built-ins in a module that spells a
 //! `javascript:` URL): an exported component is an entry, whoever renders it. A forwarded site
 //! is the same, asked at the site. Missed (#230's price): the children of `<Show when={true}>`,
