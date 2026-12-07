@@ -30,14 +30,32 @@
 //!   `import.meta`, and `import.meta.env.*` where the host attests Vite replaces it; a native
 //!   element whose attributes are literals or event handlers (`on…` holding a function, `null`,
 //!   `undefined`, a string or a number: [`Items::handler`]) and whose children are text,
-//!   literals or elements; `const [a, setA] = createSignal(…)` (a proven primitive's tuple); a
-//!   call of
+//!   literals or elements; a declarator's array pattern over a call of a proven primitive that
+//!   returns a tuple (`const [a, setA] = createSignal(…)`, `const [s]: [S, unknown] =
+//!   createStore(…)`: `createSignal`, `createOptimistic`, `createStore`,
+//!   `createOptimisticStore`, which return an array literal in every build of Solid 2.0.4,
+//!   whatever their arguments): the standard `[getter, setter]` (under the built-in iterator's
+//!   premise, as before F4), and any number of elements, holes and a rest element (a default
+//!   and a nested pattern are steps of their own) where F4 answers that the module leaves
+//!   `Array` intact (`intact(ArrayProto)`: the iterator is the built-in one); a call of
 //!   - (each with no options argument at all, not even `undefined`, and no spread argument:
 //!     Solid reads options, given or inherited, and acts on them: `lazy`, `name`,
 //!     `_extraConfig`; #105 round 4)
 //!   - `createSignal(value)`, or `createStore` over an array literal or an object literal
 //!     [`plain_object`] accepts (over `null` or a primitive it throws in the browser; it reads
 //!     the seed's prototype);
+//!   - in the client build only, where F4 answers `intact(ArrayProto)` (Solid's client entry
+//!     passes these on spread), with such a seed and options a [`plain_object`] of `shallow`,
+//!     `key` and `seedLoadingValue` alone (each only compared or tested; `name` may be
+//!     converted in development), and where `shallow` holds anything but the literal `false`,
+//!     a seed whose every value is a primitive literal or a fresh array or object literal
+//!     (Solid ingests each value: development throws on one a deep store already wraps, and
+//!     every build reads its prototype; [`ingested`]): `createStore(seed, options)`,
+//!     `createOptimisticStore(seed[, options])`, and `createStore`, `createOptimisticStore` or
+//!     `createProjection` given `(derive, seed[, options])`, the derive a function or arrow
+//!     literal in place, not a generator: the projection's `computed` catches what it throws
+//!     (or rejects) at creation; the server build's runs it and rethrows (`solid_equiv`'s
+//!     `executes`, "derived, optioned, optimistic and projection stores");
 //!   - `createMemo(fn)` (a function literal in place): Solid 2.0.4 catches what the compute
 //!     function throws at creation, with or without an `Errored` boundary, in both builds
 //!     (`solid_equiv`'s `pure_writes_reach`, "creation"; `completes`);
@@ -180,7 +198,13 @@ enum Hazard {
     /// A call: one of Solid's primitives (whether it completes), or the function of the module
     /// it calls by name or in place.
     Call(Callee),
-    /// `const [a, b] = call(…)`: iterates what the call returns; a proven primitive's tuple.
+    /// `const [a, b] = call(…)`: iterates what the call returns. Proven where the call is a
+    /// proven primitive that returns a tuple ([`SolidPrimitive::returns_tuple`]: an array
+    /// literal in every build of Solid 2.0.4, whatever its arguments), and the pattern is the
+    /// standard `[getter, setter]` ([`crate::calls::PrimitiveCall::setter`], under the
+    /// built-in iterator's premise, as before F4) or F4 answers that the module leaves `Array`
+    /// intact: any pattern over a fresh array then completes (fewer or more elements, holes, a
+    /// rest element; a default and a nested pattern are steps of their own).
     Tuple(bool),
     /// A read the list does not prove, recorded apart for a caller that vouches for it
     /// ([`Oracle::completes_vouched`]); `Abrupt` everywhere else, as before it was recorded.
@@ -248,6 +272,8 @@ enum Callee {
 #[derive(Clone, Copy, Debug)]
 enum Primitive {
     Completes(bool),
+    /// Completes normally in the client build only (the server build's is not probed).
+    Client(bool),
     /// `createEffect(fn, effect)`: the client build catches what either half throws at
     /// creation; the server build's (`serverEffect`) runs both and rethrows.
     Effect(Option<FnId>, Option<FnId>),
@@ -321,7 +347,10 @@ pub struct Completion {
 impl Completion {
     /// The record of `program`, whose call graph is `calls`, imports `imports` and JSX facts
     /// `jsx` (whether a component's prop or child is dynamic: [`Completion::getter`]);
-    /// `meta_env`: the host attests Vite replaces `import.meta.env.*`. One walk of the
+    /// `meta_env`: the host attests Vite replaces `import.meta.env.*`; `arrays`: whether F4
+    /// answers that the module leaves `Array` and its prototypes intact
+    /// ([`crate::intrinsics::Builtin::ArrayProto`]: an array's iterator is the built-in one,
+    /// [`Hazard::Tuple`]), asked at most once, only where a step needs it. One walk of the
     /// program: callers keep it under the depth gate (a module whose `calls` is opaque is never
     /// asked).
     pub fn of(
@@ -331,6 +360,7 @@ impl Completion {
         imports: &Imports,
         jsx: &JsxFacts,
         meta_env: bool,
+        arrays: &dyn Fn() -> bool,
     ) -> Self {
         let count = calls.functions().len();
         let mut items = Items {
@@ -343,6 +373,8 @@ impl Completion {
             hoists: FxHashSet::default(),
             hoist: None,
             meta_env,
+            arrays,
+            arrays_intact: std::cell::Cell::new(None),
             record: Completion {
                 items: vec![Vec::new(); count],
                 walked: vec![false; count],
@@ -655,6 +687,9 @@ impl Oracle<'_> {
             }
             Hazard::Import(symbol) => !(self.ready)(*symbol),
             Hazard::Call(Callee::Primitive(Primitive::Completes(completes))) => !completes,
+            Hazard::Call(Callee::Primitive(Primitive::Client(completes))) => {
+                !(*completes && ask.builds == Builds::Client)
+            }
             Hazard::Call(Callee::Primitive(Primitive::Effect(compute, effect)))
                 if ask.builds == Builds::Client =>
             {
@@ -941,6 +976,9 @@ struct Items<'w> {
     /// and its span.
     hoist: Option<(usize, Span)>,
     meta_env: bool,
+    /// Whether F4 answers `intact(ArrayProto)` ([`Completion::of`]), and its answer once asked.
+    arrays: &'w dyn Fn() -> bool,
+    arrays_intact: std::cell::Cell<Option<bool>>,
     record: Completion,
     /// The parameters' bindings, read as lexical ones (initialized in order).
     params: FxHashSet<SymbolId>,
@@ -996,6 +1034,18 @@ impl Items<'_> {
                 && declaration.kind == VariableDeclarationKind::Var
             {
                 self.direct.insert(declaration.span.start);
+            }
+        }
+    }
+
+    /// F4's `intact(ArrayProto)`, asked once.
+    fn arrays(&self) -> bool {
+        match self.arrays_intact.get() {
+            Some(intact) => intact,
+            None => {
+                let intact = (self.arrays)();
+                self.arrays_intact.set(Some(intact));
+                intact
             }
         }
     }
@@ -1240,11 +1290,25 @@ impl Items<'_> {
                 .and_then(Argument::as_expression)
                 .map(Expression::get_inner_expression)
         };
-        let object = match argument(0) {
+        let seed = |index: usize| match argument(index) {
             Some(Expression::ObjectExpression(seed)) => plain_object(seed),
             Some(Expression::ArrayExpression(_)) => true,
             _ => false,
         };
+        let object = seed(0);
+        // Options a store reads safely, given the seed at `seed`: under `shallow` (any value but
+        // the literal `false`), Solid ingests each of the seed's values (`markRawIngest`), which
+        // the development build throws on for a value a deep store already wraps, and which
+        // reads a value's prototype: only fresh literals there ([`ingested`]).
+        let options = |index: usize, seed: usize| match argument(index) {
+            Some(Expression::ObjectExpression(options)) => store_options(options)
+                .is_some_and(|shallow| !shallow || argument(seed).is_some_and(ingested)),
+            _ => false,
+        };
+        // A function literal in place, never a generator.
+        let derive = matches!(argument(0), Some(Expression::ArrowFunctionExpression(_)))
+            || matches!(argument(0), Some(Expression::FunctionExpression(function))
+                if !function.generator);
         let callee = match self.calls.primitive(call.node_id()) {
             Some(primitive) => Callee::Primitive(if !primitive.proven || primitive.spread {
                 // #105 round 4: no options argument at all (Solid reads options it is not
@@ -1263,8 +1327,35 @@ impl Items<'_> {
                     SolidPrimitive::CreateSignal => Primitive::Completes(
                         primitive.value_first && matches!(primitive.arity, Some(0 | 1)),
                     ),
-                    SolidPrimitive::CreateStore => Primitive::Completes(
-                        primitive.value_first && object && primitive.arity == Some(1),
+                    SolidPrimitive::CreateStore
+                        if primitive.value_first && object && primitive.arity == Some(1) =>
+                    {
+                        Primitive::Completes(true)
+                    }
+                    // Client build, Solid 2.0.4 (`solid_equiv`'s `executes`, "derived, optioned,
+                    // optimistic and projection stores"):
+                    // `createStore(seed, options)`, `createOptimisticStore(seed[, options])`, and
+                    // `createStore`, `createOptimisticStore` or `createProjection` given
+                    // `(derive, seed[, options])`: a derive's throw (or rejection) is caught by
+                    // the projection's `computed`. The client entry passes them on spread
+                    // (`(...args) => createStore$1(...args)`): Array iteration again.
+                    SolidPrimitive::CreateStore
+                    | SolidPrimitive::CreateOptimisticStore
+                    | SolidPrimitive::CreateProjection => Primitive::Client(
+                        match (primitive.arity, derive) {
+                            (Some(2), true) => seed(1),
+                            (Some(3), true) => seed(1) && options(2, 1),
+                            (Some(1), false) => {
+                                primitive.primitive == SolidPrimitive::CreateOptimisticStore
+                                    && object
+                            }
+                            (Some(2), false) => {
+                                primitive.primitive != SolidPrimitive::CreateProjection
+                                    && object
+                                    && options(1, 0)
+                            }
+                            _ => false,
+                        } && self.arrays(),
                     ),
                     // Solid 2.0.4 catches what the compute function throws, with or without an
                     // `Errored` boundary (`solid_equiv`'s `pure_writes_reach`, "creation").
@@ -1958,7 +2049,7 @@ impl<'a> Visit<'a> for Items<'_> {
             && let Some(Expression::CallExpression(call)) = declarator
                 .init
                 .as_ref()
-                .map(Expression::without_parentheses)
+                .map(Expression::get_inner_expression)
         {
             self.tuple = Some((pattern.node_id(), call.node_id()));
         }
@@ -2000,10 +2091,13 @@ impl<'a> Visit<'a> for Items<'_> {
         let span = self.step(pattern.node_id(), pattern.span);
         match self.tuple.take() {
             Some((node, call)) if node == pattern.node_id() => {
-                let proven = self
-                    .calls
-                    .primitive(call)
-                    .is_some_and(|call| call.proven && call.setter.is_some());
+                // The standard `[getter, setter]` shape as before F4 (its premise: the
+                // built-in iterator); every other shape where F4 vouches for it (F1-P).
+                let proven = self.calls.primitive(call).is_some_and(|call| {
+                    call.proven
+                        && (call.setter.is_some()
+                            || (call.primitive.returns_tuple() && self.arrays()))
+                });
                 let root = self.destructured(pattern.node_id());
                 self.push_rooted(span, Hazard::Tuple(proven), root);
             }
@@ -2166,6 +2260,72 @@ fn anchored(pattern: &BindingPattern<'_>, end: u32) -> Option<(NodeId, u32)> {
         BindingPattern::ObjectPattern(object) => Some((object.node_id(), end)),
         BindingPattern::ArrayPattern(array) => Some((array.node_id(), end)),
         BindingPattern::BindingIdentifier(_) | BindingPattern::AssignmentPattern(_) => None,
+    }
+}
+
+/// A store's options whose every key Solid 2.0.4 reads at creation only to compare or test it
+/// (`shallow === true`, `!!shallow`, `key === undefined`, `typeof key`, `seedLoadingValue`,
+/// `"loadingValue" in`), a [`plain_object`]: never `name` or `loc` (development may convert a
+/// name), nor any other key.
+///
+/// `Some(shallow)` where they are, `shallow` whether a `shallow` key holds anything but the
+/// literal `false` (Solid then ingests the seed's values: [`ingested`]); `None` otherwise.
+fn store_options(options: &ObjectExpression<'_>) -> Option<bool> {
+    if !plain_object(options) {
+        return None;
+    }
+    let mut shallow = false;
+    for property in &options.properties {
+        let ObjectPropertyKind::ObjectProperty(property) = property else {
+            return None;
+        };
+        let name = property.key.static_name()?;
+        match name.as_str()? {
+            "shallow" => {
+                shallow |= !matches!(
+                    property.value.get_inner_expression(),
+                    Expression::BooleanLiteral(literal) if !literal.value
+                );
+            }
+            "key" | "seedLoadingValue" => {}
+            _ => return None,
+        }
+    }
+    Some(shallow)
+}
+
+/// A seed whose values a shallow store ingests without running code or throwing (Solid 2.0.4's
+/// `markRawIngest`: `markRawOne` on each value, one level deep; `for … in` over an object):
+/// an array literal without a spread, or a [`plain_object`], each value a primitive literal (a
+/// template without substitutions too), a hole, or a fresh array or [`plain_object`] literal
+/// (never tracked by a deep store, and its prototype the built-in one: `isWrappable` reads
+/// nothing else).
+fn ingested(seed: &Expression<'_>) -> bool {
+    let fresh = |value: &Expression<'_>| match value.get_inner_expression() {
+        Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::BigIntLiteral(_)
+        | Expression::StringLiteral(_)
+        | Expression::ArrayExpression(_) => true,
+        Expression::TemplateLiteral(template) => template.expressions.is_empty(),
+        Expression::ObjectExpression(object) => plain_object(object),
+        _ => false,
+    };
+    match seed {
+        Expression::ArrayExpression(array) => array.elements.iter().all(|element| match element {
+            ArrayExpressionElement::Elision(_) => true,
+            ArrayExpressionElement::SpreadElement(_) => false,
+            element => element.as_expression().is_some_and(fresh),
+        }),
+        Expression::ObjectExpression(object) => {
+            plain_object(object)
+                && object.properties.iter().all(|property| match property {
+                    ObjectPropertyKind::ObjectProperty(property) => fresh(&property.value),
+                    _ => false,
+                })
+        }
+        _ => false,
     }
 }
 

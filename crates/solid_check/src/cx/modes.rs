@@ -229,6 +229,10 @@ impl CheckCx<'_, '_> {
                         self.imports(),
                         self.facts.jsx(),
                         self.meta_env().ssr,
+                        &|| {
+                            self.intrinsics()
+                                .intact(solid_semantic::intrinsics::Builtin::ArrayProto)
+                        },
                     )
                 })
             })

@@ -134,11 +134,24 @@ export const App = () => {
         CLIENT,
         IN_CLIENT,
     ),
-    // A missed report: `executes` (research F1) proves only `const [a, setA] = createSignal(…)`
-    // completes, not a one-element pattern (it runs the tuple's iterator).
+    // `executes` (research F1-P): a one-element pattern of a proven primitive's tuple completes
+    // (an array literal's built-in iterator, which the module leaves intact).
     (
         "effect in a component, after a one-element signal pattern",
         r#"import { createEffect, createSignal } from "solid-js";
+export const App = () => {
+  const [n] = createSignal(1);
+  createEffect(() => n()/*fill*/);
+  return <p>{n()}</p>;
+};"#,
+        CLIENT,
+        IN_CLIENT,
+    ),
+    // Its twin: the module may replace the array iterator (F4), so the pattern may run its code.
+    (
+        "effect in a component, after a one-element signal pattern, the iterator written",
+        r#"import { createEffect, createSignal } from "solid-js";
+Array.prototype[Symbol.iterator] = Array.prototype[Symbol.iterator];
 export const App = () => {
   const [n] = createSignal(1);
   createEffect(() => n()/*fill*/);
