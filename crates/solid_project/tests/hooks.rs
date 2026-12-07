@@ -364,12 +364,14 @@ export function Dialog(props) { return <DialogContext value={1}>{props.children}
     let mut project = spa(&through);
     let content = "/spa/src/Content.jsx";
     assert_eq!(reported(&project, content), ["createEffect(() => 1)"]);
-    project.update(
+    let update = project.update(
         "/spa/src/barrel.js",
         "// @ts-nocheck\nimport { createContext } from 'solid-js';\nexport const DialogContext = createContext();",
     );
     assert!(!hook(&project, content, "./dialog.jsx", "useDialog"));
     assert!(reported(&project, content).is_empty());
+    // In the update, which a host republishes (the language server, `--watch`).
+    assert!(update.dirty.files.contains(&id(&project, content)));
 }
 
 /// Barrels: two `export *` of the same name (ambiguous, so no binding: no answer), a cycle of
@@ -403,4 +405,49 @@ fn ambiguous_and_cyclic_barrels_and_namesake_contexts() {
 import { DialogContext } from './twin.jsx';
 export function Dialog(props) { return <DialogContext value={1}>{props.children}</DialogContext>; }");
     assert!(!hook(&spa(&namesake), content, "./dialog.jsx", "useDialog"));
+}
+
+/// Files arriving one at a time, in every order (120): the reader's report is the batch load's.
+/// A provider arriving after its hook's reader re-asks the reader outside the dirty walk; that
+/// reader must be rechecked and in the update (`Project::propagate`), not only re-asked.
+#[test]
+fn one_file_at_a_time_in_every_order() {
+    let all = files();
+    let content = "/spa/src/Content.jsx";
+    let batch = reported(&spa(&all), content);
+    assert_eq!(batch, ["createEffect(() => 1)"]);
+    let n = all.len();
+    let mut order: Vec<usize> = (0..n).collect();
+    // Heap's algorithm over the five files.
+    let mut c = vec![0; n];
+    let mut failing: Vec<Vec<usize>> = Vec::new();
+    let mut check = |order: &[usize]| {
+        let mut project = spa(&[]);
+        for &i in order {
+            project.update(all[i].0, all[i].1);
+        }
+        if reported(&project, content) != batch {
+            failing.push(order.to_vec());
+        }
+    };
+    check(&order);
+    let mut i = 0;
+    while i < n {
+        if c[i] < i {
+            if i % 2 == 0 {
+                order.swap(0, i);
+            } else {
+                order.swap(c[i], i);
+            }
+            check(&order);
+            c[i] += 1;
+            i = 0;
+        } else {
+            c[i] = 0;
+            i += 1;
+        }
+    }
+    drop(check);
+    failing.sort();
+    assert!(failing.is_empty(), "{failing:?}");
 }

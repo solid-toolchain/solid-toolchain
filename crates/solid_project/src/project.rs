@@ -2359,9 +2359,16 @@ impl<R: Resolver> Project<R> {
             Some(reach) => Reask::These(reach),
             None => Reask::All,
         };
-        self.reconstant(&dirty.files, init);
+        // The readers asked again outside the dirty walk (ruling UC's hook readers, which need not
+        // reach what changed) are rechecked and in the update too, as the dirty files are.
+        let mut walked: FxHashSet<FileId> = dirty.files.iter().copied().collect();
+        for file in self.reconstant(&dirty.files, init) {
+            if walked.insert(file) {
+                dirty.files.push(file);
+            }
+        }
         for file in self.reconstant(&extra, Reask::None) {
-            if !dirty.files.contains(&file) {
+            if walked.insert(file) {
                 dirty.files.push(file);
             }
         }
