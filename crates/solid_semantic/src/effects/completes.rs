@@ -129,7 +129,11 @@
 //! memo's compute function; a primitive given any other function literal does not.
 //!
 //! What the build never runs (the oracle's [`Oracle::reach`]: `Run::Never`) is left out
-//! wherever it is. A site's evaluation ends with its call ([`Completion::site_end`]): a
+//! wherever it is. What TypeScript erases ([`Completion::erased`]: `declare` code, ambient
+//! modules and `declare global`, overloads and other body-less functions, `declare` and
+//! `abstract` fields, interfaces and type aliases, a `.d.ts` module) never runs either: its
+//! steps are kept (they only stop more), but no node in it is ever proven to run and no site in
+//! it invokes anything ([`crate::executes`], #331). A site's evaluation ends with its call ([`Completion::site_end`]): a
 //! callback runs once every argument of the call it is given to is evaluated, a component once
 //! its element's props are. Whether a node is written in a loop or a `catch` clause of its own
 //! function (it may run zero times) is [`Completion::looped`]; whether it sits where the
@@ -473,6 +477,8 @@ pub struct Completion {
     /// The getters the compiler wraps a local component's props and children in, the
     /// outermost only, in source order ([`Completion::getter`]).
     getters: Vec<Span>,
+    /// What TypeScript erases, the outermost only, in source order ([`Completion::erased`]).
+    erased: Vec<Span>,
     /// Where a site's evaluation ends, by the site's start: a function literal given to a call
     /// runs after the call's arguments, a component after its element's props.
     ends: FxHashMap<u32, u32>,
@@ -601,6 +607,7 @@ impl Completion {
                 reordered: Vec::new(),
                 anchors: FxHashMap::default(),
                 getters: Vec::new(),
+                erased: Vec::new(),
                 ends: FxHashMap::default(),
                 declared: FxHashMap::default(),
                 jumpy: FxHashSet::default(),
@@ -651,6 +658,7 @@ impl Completion {
         record.reordered = outermost(std::mem::take(&mut record.reordered));
         record.getters = outermost(std::mem::take(&mut record.getters));
         record.outputs.jsx = outermost(std::mem::take(&mut record.outputs.jsx));
+        record.erased = outermost(std::mem::take(&mut record.erased));
         for items in &mut record.items {
             // Among steps ending together, the inner one (it starts later) first: it runs first,
             // and a node's [`before`] reads only the first abrupt step.
@@ -738,6 +746,17 @@ impl Completion {
     /// [`Hazard::Hoisted`]).
     pub fn getter(&self, span: Span) -> bool {
         within(&self.getters, span.start)
+    }
+
+    /// Whether `span` sits in code TypeScript erases (#331): a `declare` variable, function,
+    /// class, enum or namespace (`declare const x = f()`, `declare enum E { A = f() }`: an
+    /// initializer there is a type error, which a build that skips type-checking compiles), an
+    /// ambient module (`declare module "m"`) or `declare global`, a function without a body (an
+    /// overload, an abstract method: their parameters' defaults), a `declare` or `abstract`
+    /// field, an interface, a type alias, or a whole `.d.ts` module. None of it runs: no node
+    /// in it runs, and no site in it invokes anything ([`crate::executes`]).
+    pub fn erased(&self, span: Span) -> bool {
+        within(&self.erased, span.start)
     }
 
     /// `async` or a generator: a call does not run its whole body.
@@ -2953,6 +2972,9 @@ impl<'a> Visit<'a> for Items<'_> {
     }
 
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        if function.declare || function.body.is_none() {
+            self.record.erased.push(function.span);
+        }
         self.enter(
             function.node_id(),
             function.scope_id.get(),
@@ -3022,6 +3044,9 @@ impl<'a> Visit<'a> for Items<'_> {
     }
 
     fn visit_class(&mut self, class: &Class<'a>) {
+        if class.declare {
+            self.record.erased.push(class.span);
+        }
         self.always(class.span, Kind::Class);
         if let Some(id) = &class.id
             && let Some(symbol) = id.symbol_id.get()
@@ -3041,6 +3066,9 @@ impl<'a> Visit<'a> for Items<'_> {
     }
 
     fn visit_program(&mut self, program: &Program<'a>) {
+        if program.source_type.is_typescript_definition() {
+            self.record.erased.push(program.span);
+        }
         self.directly(&program.body);
         walk::walk_program(self, program);
     }
@@ -3051,6 +3079,9 @@ impl<'a> Visit<'a> for Items<'_> {
     }
 
     fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
+        if declaration.declare {
+            self.record.erased.push(declaration.span);
+        }
         if declaration.kind.is_using() {
             self.always(declaration.span, Kind::Unlisted);
         }
@@ -3295,15 +3326,53 @@ impl<'a> Visit<'a> for Items<'_> {
     }
 
     fn visit_ts_enum_declaration(&mut self, declaration: &TSEnumDeclaration<'a>) {
+        if declaration.declare {
+            self.record.erased.push(declaration.span);
+        }
         self.always(declaration.span, Kind::Unlisted);
         walk::walk_ts_enum_declaration(self, declaration);
     }
 
     fn visit_ts_namespace_declaration(&mut self, declaration: &TSNamespaceDeclaration<'a>) {
-        if !declaration.declare {
+        if declaration.declare {
+            self.record.erased.push(declaration.span);
+        } else {
             self.always(declaration.span, Kind::Unlisted);
         }
         walk::walk_ts_namespace_declaration(self, declaration);
+    }
+
+    // An ambient module and `declare global` are erased whole, `declare` written or not.
+    fn visit_ts_external_module_declaration(
+        &mut self,
+        declaration: &TSExternalModuleDeclaration<'a>,
+    ) {
+        self.record.erased.push(declaration.span);
+        walk::walk_ts_external_module_declaration(self, declaration);
+    }
+
+    fn visit_ts_global_declaration(&mut self, declaration: &TSGlobalDeclaration<'a>) {
+        self.record.erased.push(declaration.span);
+        walk::walk_ts_global_declaration(self, declaration);
+    }
+
+    fn visit_ts_interface_declaration(&mut self, declaration: &TSInterfaceDeclaration<'a>) {
+        self.record.erased.push(declaration.span);
+        walk::walk_ts_interface_declaration(self, declaration);
+    }
+
+    fn visit_ts_type_alias_declaration(&mut self, declaration: &TSTypeAliasDeclaration<'a>) {
+        self.record.erased.push(declaration.span);
+        walk::walk_ts_type_alias_declaration(self, declaration);
+    }
+
+    fn visit_property_definition(&mut self, property: &PropertyDefinition<'a>) {
+        if property.declare
+            || property.r#type == PropertyDefinitionType::TSAbstractPropertyDefinition
+        {
+            self.record.erased.push(property.span);
+        }
+        walk::walk_property_definition(self, property);
     }
 
     fn visit_ts_import_equals_declaration(&mut self, declaration: &TSImportEqualsDeclaration<'a>) {

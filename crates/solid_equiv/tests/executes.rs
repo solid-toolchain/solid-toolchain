@@ -2090,3 +2090,77 @@ fn anchors_hold_at_runtime() {
 fn merge_and_omit_hold_at_runtime() {
     check_anchored(VIEWS);
 }
+
+/// #331: TypeScript erases ambient (`declare`) code, initializers and all (a type error a
+/// build that skips type-checking compiles: `// @ts-nocheck` here). Compiled by this compiler,
+/// no marker in it runs in any build, while the same code not declared does (the twins); the
+/// fact proves none of the first, whatever it proves of the second.
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn declare_code_never_runs() {
+    // What the fact claimed before #331 (the module completes: nothing before these stops it),
+    // then the other erased forms.
+    let erased = "declare const y = (S(b), 1);\ndeclare const k = createMemo(() => { S(k); return 1; });\nfunction Row() { S(c); return null; }\nexport function App() { declare const m = createMemo(() => { S(d); return 1; }); declare const z = <Row />; return <p />; }\nexport declare const Other = () => { S(o); return null; };";
+    let forms = "function f() { S(a); return 1; }\ndeclare const x = f();\ndeclare enum E { A = (S(e), 1) }\ndeclare module \"m\" { S(g); }\ndeclare global { S(h); }\ndeclare class C { static { S(i); } }\nclass D { declare [(S(j), \"k\")]: number; }\nfunction o2(a = (S(l), 1)): void;\nfunction o2(a = 2) {}\no2();";
+    // The twins: the second's facts prove each marker (the first's call of `f`, whose marker
+    // writes a module binding, stops the module's chain).
+    let twin = "function f() { S(a); return 1; }\nconst x = f();";
+    let proven = "const y = (S(b), 1);\nconst k = createMemo(() => { S(k); return 1; });\nfunction Row() { S(c); return null; }\nexport function App() { const m = createMemo(() => { S(d); return 1; }); const z = <Row />; return <p />; }";
+    let prepared: Vec<(String, String, Vec<String>)> = [
+        ("#331 declared", erased),
+        ("#331 declared, other forms", forms),
+        ("#331 twin", twin),
+        ("#331 twin, proven", proven),
+    ]
+    .iter()
+    .map(|(name, body)| {
+        let (source, keys) = source(body);
+        (
+            (*name).to_owned(),
+            format!("// @ts-nocheck\n{source}"),
+            keys,
+        )
+    })
+    .collect();
+    let ran = run(&prepared);
+    let mut failures = Vec::new();
+    for (index, (name, source, keys)) in prepared.iter().enumerate() {
+        let runs = &ran[index * ENVIRONMENTS.len()..(index + 1) * ENVIRONMENTS.len()];
+        let declared = index < 2;
+        for run in runs {
+            if run
+                .errors
+                .iter()
+                .any(|error| error.starts_with("bundle") || error.contains("compile:"))
+            {
+                failures.push(format!("{name}: {:?}", run.errors));
+            }
+        }
+        let found = answers(source, Fact::Executes);
+        for (key, answer) in keys.iter().zip(&found) {
+            let mark = format!("s:{key}");
+            let hits = |run: &Ran| {
+                [&run.client, &run.hydrate, &run.server]
+                    .iter()
+                    .filter(|marks| marks.contains(&mark))
+                    .count()
+            };
+            let total: usize = runs.iter().map(hits).sum();
+            if declared {
+                if total != 0 {
+                    failures.push(format!("{name} `{key}`: erased code ran ({total} builds)"));
+                }
+                if answer != &format!("{key} U U") {
+                    failures.push(format!("{name} `{key}`: the fact says {answer}"));
+                }
+            } else if total != runs.len() * 3 || (index == 3 && answer != &format!("{key} P P")) {
+                failures.push(format!(
+                    "{name} `{key}`: the twin ran in {total} of {} builds, the fact says {answer}",
+                    runs.len() * 3
+                ));
+            }
+            eprintln!("{name} `{key}` | fact {answer} | ran in {total} builds");
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
