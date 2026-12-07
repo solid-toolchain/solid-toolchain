@@ -13,7 +13,7 @@ use solid_semantic::components::ComponentShapes;
 use solid_semantic::effects::{Ask, Builds, Completion, Context, Oracle};
 use solid_semantic::executes::{Exec, Executes};
 use solid_semantic::modes::Modes;
-use solid_semantic::writes::{self, Module, Via, Writes, branches_differ, decides};
+use solid_semantic::writes::{self, Module, Via, Writes, branches_differ, decides, static_markup};
 use solid_semantic::{Imports, build_scoping};
 
 const IMPORTS: &str =
@@ -228,7 +228,43 @@ fn cases() -> Vec<(&'static str, String, char)> {
             '-',
         ),
         ("a write before the read", app("setOpen(true); flush();", BUTTON), '-'),
-        ("a dead write in the body", app("if (false) setOpen(true);", BUTTON), '-'),
+        // A write in a branch no run of its `if` selects never runs (M17); one it selects does.
+        ("a dead write in the body", app("if (false) setOpen(true);", BUTTON), 'L'),
+        ("a dead write, `else`", app("if (!0) {} else setOpen(true);", BUTTON), 'L'),
+        ("a live write in the body", app("if (true) setOpen(true);", BUTTON), '-'),
+        ("a live write, `else`", app("if (0) {} else { setOpen(true); }", BUTTON), '-'),
+        ("a write under a test not literal", app("if (props.x) setOpen(true);", BUTTON), '-'),
+        // A write in a branch the run skips: the getter decides the `if`, and every read in the
+        // run sees the first literal (M17); one in the branch it takes runs first.
+        ("a write in a skipped branch", app("if (open()) setOpen(true);", BUTTON), 'L'),
+        (
+            "a write in a skipped `else`",
+            app("if (!open()) {} else { setOpen(true); }", BUTTON),
+            'L',
+        ),
+        ("a write in the branch taken", app("if (!open()) setOpen(true);", BUTTON), '-'),
+        // A function nothing names never runs: its read is no other function's (M17).
+        ("an accessor nothing names", app("const unused = () => open();", BUTTON), 'L'),
+        (
+            "a declaration nothing names",
+            app("function unused() { setOpen(true); return open(); }", BUTTON),
+            'L',
+        ),
+        (
+            "an accessor passed on",
+            app("const unused = () => open();\nprops.f(unused);", BUTTON),
+            '-',
+        ),
+        (
+            "a declaration read as a value",
+            app("function unused() { return open(); }\nprops.f = unused;", BUTTON),
+            '-',
+        ),
+        (
+            "an accessor called later",
+            app("const later = () => open();\nsetTimeout(() => later());", BUTTON),
+            '-',
+        ),
         (
             "netted back in a listener",
             with("<div><button onClick={() => { setOpen(true); setOpen(false); }}>x</button>OPEN</div>"),
@@ -762,6 +798,90 @@ fn branches_differ_by_the_parsed_tree() {
     assert!(!branches_differ(Html::html("div"), "<b>x</b>", "<b>x</b>"));
     // The parser drops what both leave alike: not a difference.
     assert!(!branches_differ(Html::html("div"), "<p>a</p>", "<p>a"));
+}
+
+/// F2-c: the markup of an all-static element (`writes::static_markup`), the text trimmed as the
+/// compiler trims it; `None` wherever a part is not static or not written as is.
+#[test]
+fn static_markup_renders_only_static_trees() {
+    let markup = |jsx: &str| {
+        let source = format!("({jsx});");
+        let allocator = Allocator::default();
+        let document = Document::new(&source, "probe.tsx");
+        let module = solid_syntax::parse(&allocator, &document).expect("parses");
+        let Some(Statement::ExpressionStatement(statement)) = module.program.body.first() else {
+            panic!("an expression");
+        };
+        let oxc_ast::ast::Expression::JSXElement(element) =
+            statement.expression.get_inner_expression()
+        else {
+            panic!("an element");
+        };
+        static_markup(element, &|tag| tag != "u")
+    };
+    let rows: [(&str, Option<&str>); 35] = [
+        // A class as its set of tokens; text trimmed at its edges.
+        ("<b class=\"y x x\">no</b>", Some("<b class=\"x y\">no</b>")),
+        ("<b>no </b>", Some("<b>no</b>")),
+        // White space the compiler or the page may not keep: declined.
+        ("<b class=\"x  y\">no</b>", None),
+        ("<b class=\"x\u{a0}y\">no</b>", None),
+        ("<b class=\"x y \">no</b>", None),
+        ("<b class=\" x\">no</b>", None),
+        ("<b class=\"x\ty\">no</b>", None),
+        ("<b title=\"a \">no</b>", None),
+        ("<b class=\"\">no</b>", None),
+        ("<b>no</b>", Some("<b>no</b>")),
+        (
+            "<b id=\"t\" onClick={() => go()}>no</b>",
+            Some("<b id=\"t\">no</b>"),
+        ),
+        ("<b onClick={function () {}}>no</b>", Some("<b>no</b>")),
+        (
+            "<p class=\"a b\" data-x=\"1\" aria-label=\"y\"><i>x</i> y</p>",
+            Some("<p class=\"a b\" data-x=\"1\" aria-label=\"y\"><i>x</i>y</p>"),
+        ),
+        ("<b>\n  no\n  more\n</b>", Some("<b>no more</b>")),
+        ("<b>a   b</b>", Some("<b>a b</b>")),
+        ("<b>no{/* c */}</b>", Some("<b>no</b>")),
+        (
+            "<div><br /><img alt=\"x\" /></div>",
+            Some("<div><br><img alt=\"x\"></div>"),
+        ),
+        // Not static, or not written as is.
+        ("<b>{'no'}</b>", None),
+        ("<b>{no}</b>", None),
+        ("<b title={t}>no</b>", None),
+        ("<b onClick={go}>no</b>", None),
+        ("<b onClick=\"go()\">no</b>", None),
+        ("<b {...p}>no</b>", None),
+        ("<b><>x</></b>", None),
+        ("<b><Kid /></b>", None),
+        ("<b use:x>no</b>", None),
+        ("<b title>no</b>", None),
+        ("<b tabindex=\"0\">no</b>", None),
+        ("<b class=\"a\" class=\"b\">no</b>", None),
+        ("<b>a &amp; b</b>", None),
+        ("<b title=\"a\\nb\">no</b>", None),
+        ("<b> </b>", None),
+        ("<br>x</br>", None),
+        ("<textarea>x</textarea>", None),
+        ("<b><u>x</u></b>", None),
+    ];
+    for (jsx, expected) in rows {
+        assert_eq!(markup(jsx).as_deref(), expected, "{jsx}");
+    }
+    // Two `return`s of one tag compared by their whole markup.
+    let (a, b) = (
+        markup("<b id=\"t\" onClick={() => go()}>no</b>").expect("static"),
+        markup("<b>yes</b>").expect("static"),
+    );
+    assert!(branches_differ(Html::html("div"), &a, &b));
+    let (a, b) = (
+        markup("<b onClick={() => go()}>no</b>").expect("static"),
+        markup("<b>\n  no\n</b>").expect("static"),
+    );
+    assert!(!branches_differ(Html::html("div"), &a, &b));
 }
 
 /// `App` declaring `open` and, where `body` calls it, its derived accessor `on` (C7 knows no
@@ -2474,10 +2594,59 @@ fn a_returned_conditional_chooses() {
             'T',
             Some(("open()", true, "<b>yes</b>", false)),
         ),
-        // `||` returning the getter's own value: a primitive by its first literal (taken), not
-        // known once written (the other run's).
+        // `||` returning the getter's own value: a primitive by its first literal (taken), or
+        // by the setter's literal once written (the other run's, M17), not where that literal
+        // is a string the server inserts as markup.
         (
             app("setTimeout(() => setOpen(true));\nreturn open() || <b>no</b>;"),
+            'T',
+            Some(("<b>no</b>", false, "open()", true)),
+        ),
+        (
+            app("setTimeout(() => setOpen('yes'));\nreturn open() || <b>no</b>;"),
+            'T',
+            Some(("<b>no</b>", false, "open()", true)),
+        ),
+        (
+            app("setTimeout(() => setOpen('<i>yes</i>'));\nreturn open() || <b>no</b>;"),
+            'T',
+            Some(("<b>no</b>", false, "open()", false)),
+        ),
+        (
+            app("setTimeout(() => setOpen('a &amp; b'));\nreturn on() || <b>no</b>;"),
+            'T',
+            Some(("<b>no</b>", false, "on()", false)),
+        ),
+        (
+            app("setTimeout(() => setOpen(1));\nreturn on() || <b>no</b>;"),
+            'T',
+            Some(("<b>no</b>", false, "on()", true)),
+        ),
+        // `??`: the getter's nullishness selects (M17); its own value returned is a primitive
+        // by its literal.
+        (
+            app(&format!(
+                "return open() ?? {}",
+                no.replace("setOpen(true)", "setOpen('yes')")
+            ))
+            .replace("createSignal(false)", "createSignal(null)"),
+            'L',
+            Some((
+                "<b onClick={() => setOpen('yes')}>no</b>",
+                false,
+                "open()",
+                true,
+            )),
+        ),
+        (
+            app("setTimeout(() => setOpen(null));\nreturn on() ?? <b>no</b>;")
+                .replace("createSignal(false)", "createSignal(1)"),
+            'T',
+            Some(("on()", true, "<b>no</b>", false)),
+        ),
+        (
+            app("setTimeout(() => setOpen('<i>x</i>'));\nreturn open() ?? <b>no</b>;")
+                .replace("createSignal(false)", "createSignal(null)"),
             'T',
             Some(("<b>no</b>", false, "open()", false)),
         ),
@@ -2504,9 +2673,31 @@ fn a_returned_conditional_chooses() {
             'L',
             Some((no, false, "return;", true)),
         ),
-        // Declined: a test the getter does not decide alone, `??` (its nullishness is not its
-        // truthiness), the same truthiness written, the choice in JSX (no stale branch).
+        // Declined: `??` neither literal nullish (no choice: `false ?? …` is `false`), or
+        // through `!` (a boolean, never nullish); a test the getter does not decide alone, the
+        // same truthiness written, the choice in JSX (no stale branch).
         (app(&format!("return open() ?? {no};")), '-', None),
+        (
+            app(&format!("return !open() ?? {no};"))
+                .replace("createSignal(false)", "createSignal(null)"),
+            '-',
+            None,
+        ),
+        (
+            app(&format!("return !!on() ?? {no};"))
+                .replace("createSignal(false)", "createSignal(null)"),
+            '-',
+            None,
+        ),
+        (
+            app(&format!(
+                "return open() ?? {}",
+                no.replace("setOpen(true)", "setOpen(0)")
+            ))
+            .replace("createSignal(false)", "createSignal(1)"),
+            '-',
+            None,
+        ),
         (
             app(&format!("return open() === false ? {no} : {yes};")),
             '-',

@@ -47,9 +47,10 @@
 //! the run registers), with nothing in the module able to stop the write; the run takes one
 //! early `return` and, with the signal at its other literal, would take another. Each of the
 //! two is reported when it is an early return and the two render different output
-//! ([`outputs_differ`]: single native elements of different tags, or one and a primitive F2
-//! proves renders none, `return null;`; the other's markup static). A final `return` of a
-//! `?:`, `&&` or `||` (TypeScript's wrappers aside) whose first test calls such an accessor or
+//! ([`outputs_differ`]: single native elements of different tags, or of one tag whose static
+//! markup differs, F2-c; or one and a primitive F2 proves renders none, `return null;`; the
+//! other's markup static). A final `return` of a `?:`, `&&`, `||` or `??` (TypeScript's
+//! wrappers aside) whose first test calls such an accessor or
 //! the signal is reported where F2 proves a run would then return the other branch from it
 //! (`Choice::other_value`, F2-a; [`Scan::final_flipped`]): the compiler leaves a `return`'s
 //! conditional plain JavaScript in every build, only `<>{…}</>` is memoized, and the two
@@ -101,7 +102,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use solid_kernel::{Edit, Span, Suggestion};
 use solid_semantic::calls::{Changes, SolidPrimitive, Tracked};
 use solid_semantic::snapshots::Captures;
-use solid_semantic::writes::{Choice, QUIET_TAGS, RENDERS, Returned, Via, branches_differ};
+use solid_semantic::writes::{
+    Choice, QUIET_TAGS, RENDERS, Returned, Via, branches_differ, static_markup,
+};
 
 use super::narrowing::{Props, narrowed_in, union_free_props};
 use crate::built_ins::BuiltIns;
@@ -1574,7 +1577,9 @@ fn always_abrupt_at(statement: &Statement<'_>, depth: usize) -> bool {
 /// phrasing elements, and a few void ones, a parser never renames or drops, whatever their
 /// parent), and the other a single native element of a different tag, C8's `same_tree`
 /// telling the two apart ([`branches_differ`]), or a primitive F2 proves renders no element
-/// (`Returned::primitive`: nothing, or text). The other's element evaluates nothing
+/// (`Returned::primitive`: nothing, or text); or both single elements of one tag, each all
+/// static, whose whole markup (fact F2-c, `static_markup`: text, plain attributes, listeners
+/// written in place, which render nothing) C8 tells apart. The other's element evaluates nothing
 /// ([`inert_root`]): F2 proves only the entry into that `return`, so its expression must
 /// complete, as a template of static markup and listener functions does; the first run's
 /// template is F2's (calm). Never read off the syntax tree beyond the root tags: `<b>x</b>`
@@ -1628,9 +1633,25 @@ fn outputs_differ(cx: &CheckCx<'_, '_>, statements: &[Statement<'_>], choice: &C
     let (Some(a), Some(b)) = (markup(taken), markup(other)) else {
         return false;
     };
-    (taken.is_some() || other.is_some())
-        && other.is_none_or(inert_root)
-        && branches_differ(solid_html::content::Context::html("div"), &a, &b)
+    if !(taken.is_some() || other.is_some()) || !other.is_none_or(inert_root) {
+        return false;
+    }
+    let context = || solid_html::content::Context::html("div");
+    if branches_differ(context(), &a, &b) {
+        return true;
+    }
+    // F2-c: one tag on both sides, each all static: their whole markup
+    // ([`static_markup`]).
+    let (Some(taken), Some(other)) = (taken, other) else {
+        return false;
+    };
+    let (Some(a), Some(b)) = (
+        static_markup(taken, &rendered),
+        static_markup(other, &rendered),
+    ) else {
+        return false;
+    };
+    branches_differ(context(), &a, &b)
 }
 
 /// The expression of `root` (a `return`'s argument) whose span, inside parentheses and
