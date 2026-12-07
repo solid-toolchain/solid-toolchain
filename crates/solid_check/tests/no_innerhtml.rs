@@ -744,6 +744,17 @@ fn children_conflicts() {
         "<div innerHTML=\"<b>x</b>\"><b>x</b> </div>",
         // Only the last of repeated attributes is the browser's.
         "<div innerHTML=\"<b>x</b>\" innerHTML=\"<i>y</i>\"><b>kid</b></div>",
+        // #236: no rebuilt formatting element makes these agree. A copy wraps the children's
+        // text whole (another text, an element that is no formatting one, children holding an
+        // element); a phrasing element's own start tag rebuilds the copy around the element,
+        // not inside it.
+        "<div innerHTML=\"<b>y</b>\">x</div>",
+        "<div innerHTML=\"<span>x</span>\">x</div>",
+        "<div innerHTML=\"<b>x</b>\">x<i>y</i></div>",
+        "<div innerHTML=\"x\"><b>x</b></div>",
+        "<span innerHTML=\"<b>x</b>\">x</span>",
+        "<b innerHTML=\"<i>x</i>\">x</b>",
+        "<section><i innerHTML={\"<b>\"} /><span innerHTML=\"<b>x</b>\">x</span></section>",
     ] {
         let found = kinds(&JSX, jsx);
         assert!(found.contains(&"conflict"), "{jsx}: {found:?}");
@@ -865,6 +876,16 @@ fn contents_not_proven_to_differ_are_not_conflicts() {
         // One outcome prints what the children print; a boolean outcome.
         "<div innerHTML={c() ? \"<b>y</b>\" : null}><b>y</b></div>",
         "<div innerHTML={c() && \"<b>a</b>\"}><b>y</b></div>",
+        // #236: a formatting element raw markup earlier in the document left in the list of
+        // active formatting elements is rebuilt around the server's children (`x` builds
+        // `<b>x</b>`), in this module or from another one rendered before it.
+        "<section><i innerHTML={\"<b>\"} /><div innerHTML=\"<b>x</b>\">x</div></section>",
+        "<section><i innerHTML={\"<u>\"} /><p innerHTML={\"<u>y</u>\"}>y</p></section>",
+        "<div innerHTML=\"<b>x</b>\">x</div>",
+        "<p innerHTML=\"<strong>a b</strong>\">a b</p>",
+        "<h2 innerHTML=\"<em>t</em>\">{\"t\"}</h2>",
+        "<div innerHTML=\"<code></code>\">{null}</div>",
+        "<div innerHTML={c() ? \"<i>x</i>\" : \"<b>y</b>\"}>x</div>",
     ] {
         let found = kinds(&JSX, jsx);
         assert!(!found.contains(&"conflict"), "{jsx}: {found:?}");
