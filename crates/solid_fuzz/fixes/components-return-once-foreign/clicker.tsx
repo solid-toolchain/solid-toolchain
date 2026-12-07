@@ -16,3 +16,10 @@ export function Presser(props: { children?: any }) {
   queueMicrotask(() => (nodes as HTMLElement).click());
   return <div>{nodes}</div>;
 }
+
+// A component that clicks a `<b>` inside the element its children render.
+export function Finder(props: { children?: any }) {
+  const nodes = props.children;
+  queueMicrotask(() => (nodes as HTMLElement).querySelector("b")?.click());
+  return <div>{nodes}</div>;
+}

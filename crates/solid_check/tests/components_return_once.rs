@@ -4215,7 +4215,7 @@ fn a_listener_the_render_may_dispatch_to_withholds_the_fixes() {
 fn a_listener_foreign_code_may_dispatch_to_withholds_the_fixes() {
     let page = |module: &str, jsx: &str| {
         format!(
-            "import {{ createSignal, Show, For }} from 'solid-js';\nimport {{ Clicker, Presser, clickLater }} from './clicker';\nconst [s, setS] = createSignal(false);\nconst [n, setN] = createSignal(0);\nexport const bump = <b onClick={{() => setN(1)}}>{{n()}}</b>;\n{module}\nexport function App(props: any) {{\n  if (s()) return <i>yes</i>;\n  return {jsx};\n}}"
+            "import {{ createSignal, Show, For }} from 'solid-js';\nimport {{ Clicker, Presser, clickLater }} from './clicker';\nconst [s, setS] = createSignal(false);\nconst [n, setN] = createSignal(0);\nconst bump = <b onClick={{() => setN(1)}}>{{n()}}</b>;\nexport const shown = () => <p>{{bump}}</p>;\n{module}\nexport function App(props: any) {{\n  if (s()) return <i>yes</i>;\n  return {jsx};\n}}"
         )
     };
     for (module, jsx, fixes) in [
@@ -4331,8 +4331,108 @@ fn a_listener_foreign_code_may_dispatch_to_withholds_the_fixes() {
             "<p>p</p>",
             0,
         ),
+        // Review of #346: a `<label>` whose subtree foreign code may click clicks its control
+        // (a descendant, or the element `for` names; a button's `form` submits the form it
+        // names); a custom element's class is code the module does not see; a component holds
+        // what an element it holds holds; a tagged template hands its substitutions to the tag;
+        // an `export` declaration hands its binding out as `export { … }` does.
+        (
+            "",
+            "<label><input type=\"checkbox\" onClick={() => setS(true)} /><Clicker /></label>",
+            0,
+        ),
+        (
+            "",
+            "<div><input id=\"x\" onClick={() => setS(true)} /><label for=\"x\"><Clicker /></label></div>",
+            0,
+        ),
+        (
+            "",
+            "<div><input id=\"x\" onClick={() => setS(true)} /><Presser><label for=\"x\">x</label></Presser></div>",
+            0,
+        ),
+        (
+            "",
+            "<div><form id=\"f\" onSubmit={() => setS(true)} /><button form=\"f\"><Clicker /></button></div>",
+            0,
+        ),
+        ("", "<b onClick={() => setS(true)}><x-clicker /></b>", 0),
+        (
+            "",
+            "<b onClick={() => setS(true)}><span is=\"x-clicker\" /></b>",
+            0,
+        ),
+        ("", "<x-clicker onClick={() => setS(true)} />", 0),
+        (
+            "",
+            "<x-holder><b onClick={() => setS(true)}>no</b></x-holder>",
+            0,
+        ),
+        (
+            "const node = <b onClick={() => setS(true)}>no</b>;",
+            "<Presser><div>{node}</div></Presser>",
+            0,
+        ),
+        (
+            "const node = <b onClick={() => setS(true)}>no</b>;",
+            "<Presser><Show when={n()}>{node}</Show></Presser>",
+            0,
+        ),
+        (
+            "let el!: HTMLElement;\nfunction tag(_: unknown, e: unknown) { clickLater(e as HTMLElement); }\nqueueMicrotask(() => { tag`${el}`; });",
+            "<b ref={el} onClick={() => setS(true)}>no</b>",
+            0,
+        ),
+        (
+            "export let el!: HTMLElement;",
+            "<b ref={el} onClick={() => setS(true)}>no</b>",
+            0,
+        ),
+        (
+            "let el!: HTMLElement;\nexport const get = () => el;",
+            "<b ref={el} onClick={() => setS(true)}>no</b>",
+            0,
+        ),
+        (
+            "let el!: HTMLElement;\nexport function get() { return el; }",
+            "<b ref={el} onClick={() => setS(true)}>no</b>",
+            0,
+        ),
+        (
+            "let el!: HTMLElement;\nexport default () => el;",
+            "<b ref={el} onClick={() => setS(true)}>no</b>",
+            0,
+        ),
+        (
+            "export const node = <b onClick={() => setS(true)}>no</b>;",
+            "<p>p</p>",
+            0,
+        ),
         // Twins: nothing foreign reaches the listener.
         ("", "<b onClick={() => setS(true)}>no</b>", 2),
+        // Twins of the review's: a label or custom element beside the listener, a template
+        // literal's substitution converted to a string, an exported component (the importer
+        // renders it: the premise).
+        (
+            "",
+            "<div><label><input onClick={() => setS(true)} />x</label><Clicker /></div>",
+            2,
+        ),
+        (
+            "",
+            "<div><b onClick={() => setS(true)}>no</b><x-clicker /></div>",
+            2,
+        ),
+        (
+            "let el!: HTMLElement;\nqueueMicrotask(() => { console.log(`${el}`); });",
+            "<b ref={el} onClick={() => setS(true)}>no</b>",
+            2,
+        ),
+        (
+            "export function Row() { return <b onClick={() => setS(true)}>no</b>; }",
+            "<p><Row /></p>",
+            2,
+        ),
         (
             "",
             "<div><b onClick={() => setS(true)}>no</b><Clicker /></div>",

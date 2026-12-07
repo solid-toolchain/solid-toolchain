@@ -318,6 +318,10 @@ enum Flow {
     Alias(SymbolId),
     /// Returned by a named local function: its uses decide.
     Returned(SymbolId),
+    /// Returned by an anonymous function the module exports by default (`export default () =>
+    /// …`): JSX written there is the importer's to render (the premise); an element the
+    /// module made elsewhere is handed on.
+    Exported,
 }
 
 /// A value reference to a local binding, with what it flows to.
@@ -335,6 +339,12 @@ enum Owner {
     Native,
     Transparent,
     Component,
+    /// A native element code the module does not see holds as a component holds its
+    /// children: a custom element (`<x-tab>`, `is="…"`: its class runs on its own, may click
+    /// it or what it holds), or a `<label>` whose subtree such code may click (the label's
+    /// activation clicks its control, a descendant: `<label><input onClick={…} /><Child
+    /// /></label>`). Its own listeners are exposed too.
+    Relay,
 }
 
 struct Exposure<'s, 'a> {
@@ -344,12 +354,18 @@ struct Exposure<'s, 'a> {
     stack: Vec<oxc_ast::AstKind<'a>>,
     owners: Vec<Owner>,
     foreign: usize,
+    /// The starts of the `<label>`s [`Owner::Relay`] holds.
+    relays: FxHashSet<u32>,
     handed: bool,
     spans: Vec<Span>,
     /// The bindings that hold an element (a `ref`'s, a JSX value's).
     seeds: Vec<SymbolId>,
     /// The named local functions that return an element.
     factories: Vec<SymbolId>,
+    /// The bindings an `export` declaration declares (`export let el`, `export const get = …`,
+    /// `export function get() {}`, `export default function get() {}`): an importer reads them
+    /// as an `export { … }` specifier's.
+    exported: FxHashSet<SymbolId>,
     uses: Vec<Use>,
 }
 
@@ -364,13 +380,17 @@ impl CheckCx<'_, '_> {
     ///   returning one) used in any way but a member's read or call, a test, an operand, a
     ///   plain local's initializer or a child of a native element, a JSX value placed anywhere
     ///   else, or a local component's tag (or an element factory's call) inside a component's
-    ///   children or props;
+    ///   children or props; an `export` declaration of such a binding, or of a function
+    ///   returning one; a tagged template's substitution; a `for`/`form` attribute (a label's
+    ///   control, a button's form, named anywhere) on an element such code may click;
     /// - the listeners of a native element ([`Exposed::spans`]) a component holds (in its
     ///   children or a prop: it receives the element), or whose subtree holds a component's tag
     ///   (an imported child may click its own element, and the click bubbles), a child that
     ///   may be an element made elsewhere (`{props.children}`, `{x}`, a call: anything but a
     ///   literal, an operator's result, a signal or memo of primitive values, or JSX of the
-    ///   same kinds), or markup set from a value (`innerHTML`). Solid's own [`TRANSPARENT`]
+    ///   same kinds), or markup set from a value (`innerHTML`); the listeners on or inside a
+    ///   custom element or a `<label>` such code may click ([`Owner::Relay`]), and a value
+    ///   inserted anywhere inside what a component holds. Solid's own [`TRANSPARENT`]
     ///   components insert what they are given and dispatch nothing: their children and
     ///   `fallback` are walked as the element's.
     ///
@@ -391,10 +411,12 @@ impl CheckCx<'_, '_> {
                 stack: Vec::new(),
                 owners: Vec::new(),
                 foreign: 0,
+                relays: FxHashSet::default(),
                 handed: false,
                 spans: Vec::new(),
                 seeds: Vec::new(),
                 factories: Vec::new(),
+                exported: FxHashSet::default(),
                 uses: Vec::new(),
             };
             walk.visit_program(&self.module.program);
@@ -414,9 +436,24 @@ impl<'a> Exposure<'_, 'a> {
             .symbol_id()
     }
 
-    fn owner(&self, name: &JSXElementName<'_>) -> Owner {
-        match name {
-            JSXElementName::Identifier(_) | JSXElementName::NamespacedName(_) => Owner::Native,
+    fn owner(&self, element: &oxc_ast::ast::JSXElement<'_>) -> Owner {
+        let opening = &element.opening_element;
+        match &opening.name {
+            JSXElementName::Identifier(name) => {
+                if name.name.contains('-')
+                    || self.relays.contains(&element.span.start)
+                    || opening.attributes.iter().any(|attribute| {
+                        matches!(attribute, JSXAttributeItem::Attribute(attribute)
+                            if matches!(&attribute.name, JSXAttributeName::Identifier(name)
+                                if name.name == "is"))
+                    })
+                {
+                    Owner::Relay
+                } else {
+                    Owner::Native
+                }
+            }
+            JSXElementName::NamespacedName(_) => Owner::Native,
             JSXElementName::IdentifierReference(identifier) => match self.symbol(identifier) {
                 Some(symbol)
                     if TRANSPARENT
@@ -500,6 +537,16 @@ impl<'a> Exposure<'_, 'a> {
                         Flow::Contained
                     };
                 }
+                // A tagged template's substitutions are its tag's arguments.
+                AstKind::TemplateLiteral(_)
+                    if depth > 0
+                        && matches!(
+                            self.stack[depth - 1],
+                            AstKind::TaggedTemplateExpression(_)
+                        ) =>
+                {
+                    return Flow::Escapes;
+                }
                 AstKind::BinaryExpression(_)
                 | AstKind::UnaryExpression(_)
                 | AstKind::UpdateExpression(_)
@@ -571,7 +618,7 @@ impl<'a> Exposure<'_, 'a> {
                 .iter()
                 .rev()
                 .find_map(|kind| match kind {
-                    AstKind::JSXElement(element) => Some(self.owner(&element.opening_element.name)),
+                    AstKind::JSXElement(element) => Some(self.owner(element)),
                     _ => None,
                 });
             return match (name, holder) {
@@ -579,17 +626,24 @@ impl<'a> Exposure<'_, 'a> {
                 _ => Flow::Escapes,
             };
         }
-        // A child: of the innermost element around it.
-        match self.stack[..depth]
+        // A child: of the innermost element around it, and of every element around that one
+        // (a component holding `<div>{node}</div>` holds `node` too).
+        let mut holders = self.stack[..depth]
             .iter()
             .rev()
-            .find_map(|kind| match kind {
-                AstKind::JSXElement(element) => Some(self.owner(&element.opening_element.name)),
+            .filter_map(|kind| match kind {
+                AstKind::JSXElement(element) => Some(self.owner(element)),
                 AstKind::JSXFragment(_) => Some(Owner::Native),
                 _ => None,
-            }) {
-            Some(Owner::Native | Owner::Transparent) => Flow::Contained,
-            _ => Flow::Escapes,
+            })
+            .peekable();
+        if holders.peek().is_none() {
+            return Flow::Escapes;
+        }
+        if holders.all(|owner| matches!(owner, Owner::Native | Owner::Transparent)) {
+            Flow::Contained
+        } else {
+            Flow::Escapes
         }
     }
 
@@ -631,7 +685,7 @@ impl<'a> Exposure<'_, 'a> {
                 }
                 AstKind::JSXExpressionContainer(_) => return Flow::Contained,
                 // The importer's: it renders it (the premise).
-                AstKind::ExportDefaultDeclaration(_) => return Flow::Contained,
+                AstKind::ExportDefaultDeclaration(_) => return Flow::Exported,
                 AstKind::CallExpression(call) => {
                     let first = call
                         .arguments
@@ -723,8 +777,8 @@ impl<'a> Exposure<'_, 'a> {
 
     fn foreign_element(&self, element: &oxc_ast::ast::JSXElement<'_>) -> bool {
         let opening = &element.opening_element;
-        match self.owner(&opening.name) {
-            Owner::Component => true,
+        match self.owner(element) {
+            Owner::Component | Owner::Relay => true,
             Owner::Native => {
                 opening.attributes.iter().any(|attribute| match attribute {
                     JSXAttributeItem::Attribute(attribute) => {
@@ -806,6 +860,9 @@ impl<'a> Exposure<'_, 'a> {
     }
 
     /// After the walk: whether an element-valued binding or an element factory is handed on.
+    /// A factory is `bound` when what it returns is an element-valued binding (not JSX written
+    /// in it): exported, it hands the module's element to the importer, where an exported
+    /// function returning JSX it writes is a component the importer renders (the premise).
     fn resolve(&mut self) -> bool {
         let mut by_symbol: FxHashMap<SymbolId, Vec<usize>> = FxHashMap::default();
         for (index, used) in self.uses.iter().enumerate() {
@@ -813,42 +870,54 @@ impl<'a> Exposure<'_, 'a> {
         }
         let mut seen = FxHashSet::default();
         let mut values: Vec<SymbolId> = std::mem::take(&mut self.seeds);
-        let mut factories: Vec<SymbolId> = std::mem::take(&mut self.factories);
-        let follow =
-            |flow: Flow, values: &mut Vec<SymbolId>, factories: &mut Vec<SymbolId>| match flow {
-                Flow::Contained => false,
-                Flow::Escapes => true,
-                Flow::Alias(symbol) => {
-                    values.push(symbol);
-                    false
-                }
-                Flow::Returned(symbol) => {
-                    factories.push(symbol);
-                    false
-                }
-            };
+        let mut factories: Vec<(SymbolId, bool)> = std::mem::take(&mut self.factories)
+            .into_iter()
+            .map(|symbol| (symbol, false))
+            .collect();
+        let follow = |flow: Flow,
+                      bound: bool,
+                      values: &mut Vec<SymbolId>,
+                      factories: &mut Vec<(SymbolId, bool)>| match flow {
+            Flow::Contained => false,
+            Flow::Escapes => true,
+            Flow::Exported => bound,
+            Flow::Alias(symbol) => {
+                values.push(symbol);
+                false
+            }
+            Flow::Returned(symbol) => {
+                factories.push((symbol, bound));
+                false
+            }
+        };
         loop {
             solid_kernel::work::tick();
             if let Some(symbol) = values.pop() {
-                if !seen.insert((symbol, false)) {
+                if !seen.insert((symbol, 0u8)) {
                     continue;
+                }
+                if self.exported.contains(&symbol) {
+                    return true;
                 }
                 for &index in by_symbol.get(&symbol).into_iter().flatten() {
                     let used = &self.uses[index];
-                    if used.tag.is_some() || follow(used.flow, &mut values, &mut factories) {
+                    if used.tag.is_some() || follow(used.flow, true, &mut values, &mut factories) {
                         return true;
                     }
                 }
-            } else if let Some(symbol) = factories.pop() {
-                if !seen.insert((symbol, true)) {
+            } else if let Some((symbol, bound)) = factories.pop() {
+                if !seen.insert((symbol, 1 + u8::from(bound))) {
                     continue;
+                }
+                if bound && self.exported.contains(&symbol) {
+                    return true;
                 }
                 for &index in by_symbol.get(&symbol).into_iter().flatten() {
                     let used = &self.uses[index];
                     let handed = match (used.tag, used.call) {
                         (Some(foreign), _) => foreign,
-                        (None, Some(call)) => follow(call, &mut values, &mut factories),
-                        (None, None) => follow(used.flow, &mut values, &mut factories),
+                        (None, Some(call)) => follow(call, bound, &mut values, &mut factories),
+                        (None, None) => follow(used.flow, bound, &mut values, &mut factories),
                     };
                     if handed {
                         return true;
@@ -878,10 +947,29 @@ impl<'a> Visit<'a> for Exposure<'_, 'a> {
                         Flow::Escapes => self.handed = true,
                         Flow::Alias(symbol) => self.seeds.push(symbol),
                         Flow::Returned(symbol) => self.factories.push(symbol),
+                        // The importer's component: it renders it (the premise).
+                        Flow::Exported => {}
                     }
                 }
-                let owner = self.owner(&opening.name);
-                if owner == Owner::Native {
+                // What code the module does not see may click in this element (#346): a
+                // `<label>`'s activation clicks its control, which `for` (or a button's
+                // `form`, the form it submits) may name anywhere in the document.
+                if let JSXElementName::Identifier(name) = &opening.name
+                    && (self.foreign > 0 || self.foreign_children(&element.children))
+                {
+                    if name.name == "label" {
+                        self.relays.insert(element.span.start);
+                    }
+                    if opening.attributes.iter().any(|attribute| {
+                        matches!(attribute, JSXAttributeItem::Attribute(attribute)
+                            if matches!(&attribute.name, JSXAttributeName::Identifier(name)
+                                if matches!(name.name.as_str(), "for" | "htmlFor" | "form")))
+                    }) {
+                        self.handed = true;
+                    }
+                }
+                let owner = self.owner(element);
+                if matches!(owner, Owner::Native | Owner::Relay) {
                     let mut listeners = Vec::new();
                     for attribute in &opening.attributes {
                         match attribute {
@@ -927,12 +1015,14 @@ impl<'a> Visit<'a> for Exposure<'_, 'a> {
                         }
                     }
                     if !listeners.is_empty()
-                        && (self.foreign > 0 || self.foreign_children(&element.children))
+                        && (owner == Owner::Relay
+                            || self.foreign > 0
+                            || self.foreign_children(&element.children))
                     {
                         self.spans.extend(listeners);
                     }
                 }
-                if owner == Owner::Component {
+                if matches!(owner, Owner::Component | Owner::Relay) {
                     self.foreign += 1;
                 }
                 self.owners.push(owner);
@@ -947,7 +1037,32 @@ impl<'a> Visit<'a> for Exposure<'_, 'a> {
                         Flow::Escapes => self.handed = true,
                         Flow::Alias(symbol) => self.seeds.push(symbol),
                         Flow::Returned(symbol) => self.factories.push(symbol),
+                        // The importer's component: it renders it (the premise).
+                        Flow::Exported => {}
                     }
+                }
+            }
+            AstKind::ExportDeclaration(export) => match &export.declaration {
+                oxc_ast::ast::Declaration::VariableDeclaration(declaration) => {
+                    for declarator in &declaration.declarations {
+                        for id in declarator.id.get_binding_identifiers() {
+                            self.exported.extend(id.symbol_id.get());
+                        }
+                    }
+                }
+                oxc_ast::ast::Declaration::FunctionDeclaration(function) => {
+                    if let Some(id) = &function.id {
+                        self.exported.extend(id.symbol_id.get());
+                    }
+                }
+                _ => {}
+            },
+            AstKind::ExportDefaultDeclaration(export) => {
+                if let oxc_ast::ast::ExportDefaultDeclarationKind::FunctionDeclaration(function) =
+                    &export.declaration
+                    && let Some(id) = &function.id
+                {
+                    self.exported.extend(id.symbol_id.get());
                 }
             }
             AstKind::JSXAttribute(attribute) => {
@@ -974,7 +1089,10 @@ impl<'a> Visit<'a> for Exposure<'_, 'a> {
                     let tag = match self.stack.last() {
                         Some(AstKind::JSXOpeningElement(_)) => {
                             // Held by a component around this one's element (not its own).
-                            let own = usize::from(self.owners.last() == Some(&Owner::Component));
+                            let own = usize::from(matches!(
+                                self.owners.last(),
+                                Some(Owner::Component | Owner::Relay)
+                            ));
                             Some(self.foreign > own)
                         }
                         _ => None,
@@ -1008,7 +1126,7 @@ impl<'a> Visit<'a> for Exposure<'_, 'a> {
     fn leave_node(&mut self, kind: oxc_ast::AstKind<'a>) {
         self.stack.pop();
         if let oxc_ast::AstKind::JSXElement(_) = kind
-            && self.owners.pop() == Some(Owner::Component)
+            && matches!(self.owners.pop(), Some(Owner::Component | Owner::Relay))
         {
             self.foreign -= 1;
         }

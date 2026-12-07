@@ -82,12 +82,16 @@
   its own (any but a pointer's, a key's, a touch's, a drag's, a wheel's, the clipboard's or a
   `submit`: `load`, `error`, `focus`, `toggle`, `input`, `change`, `scroll`…; #345), a
   listener code the module does not see may dispatch to (#346, `CheckCx::exposure`: on an
-  element whose subtree holds a component's tag, `{props.children}` or any child that may be
-  an element made elsewhere, or that a component holds in its children or props; every
+  element whose subtree holds a component's tag, a custom element, `{props.children}` or any
+  child that may be an element made elsewhere, or that a component or a custom element holds
+  in its children or props (an element inserted into one it holds too), on a custom element,
+  or inside a `<label>` such code may click (its activation clicks its control); every
   listener where the module may hand an element on: a `ref` other than a `let` or a
   one-parameter arrow, a spread on a native element, an element-valued binding or a JSX value
-  passed, stored or returned to code the module does not follow; code that finds an element
-  in the document on its own is the lifetime premise's); not a user's listener, an `onCleanup` callback, nor a signal proven never to change): the write
+  passed (a tagged template's substitution too), stored, exported (`export let`, an exported
+  function returning such a binding) or returned to code the module does not follow, a
+  `for`/`form` attribute naming an element elsewhere on an element such code may click; code
+  that finds an element in the document on its own is the lifetime premise's); not a user's listener, an `onCleanup` callback, nor a signal proven never to change): the write
   commits at the first flush, after
   the run read the value, and the fix would change what the render settles to. A test made of
   plain signals' reads (through derived accessors, `!`, `===`, logicals) asks only their
