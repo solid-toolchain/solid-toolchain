@@ -112,6 +112,18 @@
 //!      among woken children may wake in turn. Each site rejected while it waits on a tag is
 //!      examined again only once that tag wakes ([`Parked`], [`Wake`]), and each place the
 //!      renderer defers is walked past once (`Excusal`): linear in the nesting;
+//!    - M14 W-b, the same where the read is a child insert of a template of the component's
+//!      own code (`<div>{props.children}</div>`: the expression container's whole value,
+//!      [`Completion::hole`]), in the client build only, where the host attests the DOM's
+//!      output (`Completion::dom`): the template's root is created where it is written (in the
+//!      component's own code, the mode facts proving it runs, not where the renderer defers
+//!      it, not in a loop, a `catch` or a pattern, nothing before it abrupt on the chain through
+//!      the tag), and every other part of the template is proven to complete (fact M6, P1:
+//!      `Oracle::template`, the insert excepted; on no chain, or on the chain that entered the
+//!      component through that tag, each judged once per template, [`Wake`]). Solid 2.0.4's
+//!      `insert` then reads the value in a render effect it computes at creation, in every
+//!      client mode; a returned value is not needed (no Mount). The server build's `ssr()`
+//!      holes are not claimed;
 //!    - M14 K-Show, a `<Show>` that creates its memos at once: a tag `Completion::hops` records
 //!      (solid-js 2.0.4's `Show`, proven, a plain tag name; its only `when` a truthy literal
 //!      both compilers pass as it is, at most a boolean `keyed`, nothing else: no spread, no
@@ -921,6 +933,21 @@ struct Wake {
     by_tag: FxHashMap<u32, Vec<usize>>,
     /// How many of [`Chains::entered`] were read.
     seen: usize,
+    /// W-b: by a child insert's read ([`Completion::hole`], its start), whether its template's
+    /// other parts are proven ([`Wake::inserted`]): on no chain (`None`: a binding of an
+    /// enclosing function counts as uninitialized, so the proof holds on every chain), and on
+    /// the chain the component was entered by. Each judged once: the template is not scanned
+    /// again for every tag.
+    inserts: RefCell<FxHashMap<u32, Judged>>,
+}
+
+/// W-b: a template's other parts, judged ([`Wake::inserts`]).
+#[derive(Clone, Copy, Default)]
+struct Judged {
+    /// On no chain.
+    free: Option<bool>,
+    /// On the chain the component was entered by.
+    entered: Option<bool>,
 }
 
 /// What one [`Wake::step`] found: the tags newly woken, each with its holder, and (K-Show)
@@ -990,6 +1017,7 @@ impl Wake {
             by_holder: FxHashMap::default(),
             by_tag: FxHashMap::default(),
             seen: 0,
+            inserts: RefCell::default(),
         }
     }
 
@@ -1085,7 +1113,7 @@ impl Wake {
                 continue;
             }
             if chains.site_runs(calls, completion, oracle, holder, site, ask, woken)
-                && Self::reads(
+                && self.reads(
                     calls,
                     completion,
                     oracle,
@@ -1106,7 +1134,9 @@ impl Wake {
     /// not in a loop or a `catch`, not in a destructuring pattern (a pattern at its anchor), and
     /// nothing before it may complete abruptly on the chain through `via` (the read's own step
     /// runs the getter).
+    #[allow(clippy::too_many_arguments)]
     fn reads(
+        &self,
         calls: &Calls,
         completion: &Completion,
         oracle: &Oracle<'_>,
@@ -1128,13 +1158,126 @@ impl Wake {
                 Some(anchor) => (anchor, true),
                 None => (read, false),
             };
-            calls.enclosing(read.start) == component
-                && !completion.erased(span)
-                && (oracle.reach)(span) == Run::Runs
-                && !completion.deferred(span)
-                && !completion.looped_in(calls, component, span.start)
-                && (anchored || !completion.reordered(span))
-                && first.as_ref().is_none_or(|runs| !before(runs.span, span))
+            if calls.enclosing(read.start) != component
+                || completion.erased(span)
+                || (oracle.reach)(span) != Run::Runs
+                || completion.looped_in(calls, component, span.start)
+                || (!anchored && completion.reordered(span))
+            {
+                return false;
+            }
+            if !completion.deferred(span) {
+                return first.as_ref().is_none_or(|runs| !before(runs.span, span));
+            }
+            // M14 W-b: the read is a child insert of a template of the component's own code.
+            // Nothing before the template's root may complete abruptly (what the template
+            // evaluates is its parts'): a step ending where the root starts is before it (a
+            // fragment's sibling written against it, `<><Th /><div>…`).
+            !anchored
+                && self
+                    .inserted(calls, completion, oracle, ask, chains, component, read, via)
+                    .is_some_and(|root| {
+                        first.as_ref().is_none_or(|runs| runs.span.end > root.start)
+                    })
+        })
+    }
+
+    /// M14 W-b, in the client build where the host attests the DOM's output: whether the read
+    /// at `read`, the whole value of a child insert of a template of `component`'s own code
+    /// ([`Completion::hole`]: `<div>{props.children}</div>`), runs when the template is created.
+    /// The template's root element is created where it is written: in `component`'s own code,
+    /// the mode facts proving it runs, not where the renderer defers it (a component's props
+    /// or children, another element's expression container), not in a loop, a `catch` or a
+    /// destructuring pattern (the caller judges the steps before it). Then Solid 2.0.4's
+    /// client code creates the template's parts in an order fact M6 (P1) does not rely on, a
+    /// throw in one stopping every one after it: so every other part of the template must be
+    /// proven to complete ([`Oracle::template`], the insert itself excepted): on no chain, or
+    /// on the chain through the tag `via` where the component was entered by it (both kept,
+    /// [`Wake::inserts`]: a template judged once, not once per tag; another tag's chain is not
+    /// tried, a recall loss). The insert then reads the value at once, in a render effect computed
+    /// at creation (or as its argument): the `children` getter runs. Nothing is claimed in the
+    /// server build (`ssr()`'s holes are another fact's), nor of what the insert does with
+    /// the value. The template's root, when it does.
+    #[allow(clippy::too_many_arguments)]
+    fn inserted(
+        &self,
+        calls: &Calls,
+        completion: &Completion,
+        oracle: &Oracle<'_>,
+        ask: Ask,
+        chains: &Chains,
+        component: FnId,
+        read: Span,
+        via: (FnId, u32),
+    ) -> Option<Span> {
+        if ask.builds != Builds::Client || !completion.dom() {
+            return None;
+        }
+        let Some((index, Some(function))) = completion.hole(read) else {
+            return None;
+        };
+        let root = completion.template_root(index);
+        let created = function == component
+            && calls.enclosing(root.start) == component
+            && !completion.erased(root)
+            && (oracle.reach)(root) == Run::Runs
+            && !completion.deferred(root)
+            && !completion.looped_in(calls, component, root.start)
+            && !completion.reordered(root)
+            && self.proven(completion, oracle, ask, chains, component, index, read, via);
+        created.then_some(root)
+    }
+
+    /// [`Wake::inserted`]: whether every part of template `index` but the insert at `read` is
+    /// proven, on no chain or, where `component` was entered by the tag `via`, on that chain.
+    #[allow(clippy::too_many_arguments)]
+    fn proven(
+        &self,
+        completion: &Completion,
+        oracle: &Oracle<'_>,
+        ask: Ask,
+        chains: &Chains,
+        component: FnId,
+        index: usize,
+        read: Span,
+        via: (FnId, u32),
+    ) -> bool {
+        let judged = self
+            .inserts
+            .borrow()
+            .get(&read.start)
+            .copied()
+            .unwrap_or_default();
+        let free = judged.free.unwrap_or_else(|| {
+            let free = oracle
+                .template(completion, index, None, ask)
+                .but(Some(read))
+                .is_none();
+            self.inserts
+                .borrow_mut()
+                .entry(read.start)
+                .or_default()
+                .free = Some(free);
+            free
+        });
+        if free {
+            return true;
+        }
+        if chains.via[component.index()] != Some(via) {
+            return false;
+        }
+        judged.entered.unwrap_or_else(|| {
+            let chain = |function: FnId| chains.via[function.index()];
+            let entered = oracle
+                .template(completion, index, Some(&chain), ask)
+                .but(Some(read))
+                .is_none();
+            self.inserts
+                .borrow_mut()
+                .entry(read.start)
+                .or_default()
+                .entered = Some(entered);
+            entered
         })
     }
 }

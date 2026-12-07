@@ -126,6 +126,10 @@ pub(super) struct Templates {
     discharged: FxHashSet<Span>,
     /// The module may install Solid's read hook (`setReadWatch`): no signal read is vouched for.
     hooked: bool,
+    /// M14 W-b: each child insert's value (an expression container written directly among a
+    /// template element's children), by its start, with its end and the template's index
+    /// ([`Completion::hole`]).
+    holes: FxHashMap<u32, (u32, usize)>,
 }
 
 struct Template {
@@ -323,6 +327,11 @@ impl Items<'_> {
                         continue;
                     };
                     let kind = self.kind(expression, template);
+                    let value = expression.span();
+                    self.record
+                        .templates
+                        .holes
+                        .insert(value.start, (value.end, index));
                     template.parts.push(Part {
                         span: container.span,
                         value: expression.span(),
@@ -571,6 +580,20 @@ impl Stops {
 }
 
 impl Completion {
+    /// M14 W-b: the template (its index) one of whose child inserts has its value at exactly
+    /// `span`: an expression container written directly among the children of one of its
+    /// native elements, whose value the client build's `insert` reads in a render effect it
+    /// computes at creation (`@solidjs/web` 2.0.4's `insert`: `effect(() => … accessor() …)`,
+    /// a `createRenderEffect`), or as its argument where the compiler passes it unwrapped.
+    /// With the index, the function whose own code holds the template.
+    pub fn hole(&self, span: Span) -> Option<(usize, Option<FnId>)> {
+        self.templates
+            .holes
+            .get(&span.start)
+            .filter(|(end, _)| *end == span.end)
+            .map(|&(_, index)| (index, self.templates.list[index].function))
+    }
+
     /// The template holding the native element `element` (its `JSXElement`'s node), by its
     /// index, and the function whose own code holds it.
     pub fn template(&self, element: NodeId) -> Option<(usize, Option<FnId>)> {
