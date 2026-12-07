@@ -818,8 +818,11 @@ fn section_s_rows_against_executes() {
 
 /// Ruling L never contradicts the dead-code fact (D2, `Modes::load`): where the module's top
 /// level certainly throws at load (a member of a literal `null`, a `throw`, a call of a local
-/// function that never completes), after a foreign call or not, the dead-code fact says its
-/// exports never run, and `executes` does not prove them; without the throw, neither claims.
+/// function that never completes), after a foreign call or not, `executes` does not prove its
+/// exports; the dead-code fact says they never run where the host attests Vite and the module
+/// is in no import cycle (it imports only Solid's packages), and claims nothing where it imports
+/// a module of the project, which may import it back and call an export first, nor where no
+/// bundler is attested; without the throw, neither claims.
 #[test]
 fn ruling_l_agrees_with_dead_code() {
     struct Agree;
@@ -847,27 +850,51 @@ fn ruling_l_agrees_with_dead_code() {
         }
     }
     let head = "import { createX } from './x';\nexport function App() { void \"@a\"; return <p />; }\nexport const R = createX('/r')({ path: 1 });\n";
+    // No foreign call: the module imports only Solid's packages.
+    let alone = "export function App() { void \"@a\"; return <p />; }\n";
     let cases = [
-        ("null.x", "null.x;", "dead U | dead U"),
-        ("throw", "throw new Error('load');", "dead U | dead U"),
+        ("null.x", "null.x;", ["- U | - U", "dead U | dead U"]),
+        (
+            "throw",
+            "throw new Error('load');",
+            ["- U | - U", "dead U | dead U"],
+        ),
         (
             "a local function that never completes",
             "function boom() { throw new Error('load'); }\nboom();",
-            "dead U | dead U",
+            ["- U | - U", "dead U | dead U"],
         ),
-        ("control: nothing throws", "", "- P | - P"),
+        ("control: nothing throws", "", ["- P | - P", "- P | - P"]),
     ];
     let mut failures = Vec::new();
-    for (name, tail, expected) in cases {
-        for source in [
-            format!("{IMPORTS}{head}{tail}"),
+    let vite = support::vite_render();
+    let unknown = solid_semantic::host::RenderConfig::UNKNOWN;
+    for (name, tail, [foreign, own]) in cases {
+        // With no bundler attested the module-load exemption claims nothing (webpack hands a
+        // later import the exports of a module that threw): no throw is dead there.
+        let unattested = if own == "dead U | dead U" {
+            foreign
+        } else {
+            own
+        };
+        for (source, render, expected) in [
+            (format!("{IMPORTS}{head}{tail}"), &vite, foreign),
             // The throw before the foreign call too.
-            format!("{IMPORTS}{tail}\n{head}"),
+            (format!("{IMPORTS}{tail}\n{head}"), &vite, foreign),
+            (format!("{IMPORTS}{alone}{tail}"), &vite, own),
+            (format!("{IMPORTS}{tail}\n{alone}"), &vite, own),
+            (format!("{IMPORTS}{alone}{tail}"), &unknown, unattested),
         ] {
             let allocator = Allocator::default();
             let module =
                 solid_syntax::parse_source(&allocator, &source, SourceType::tsx()).unwrap();
-            let options = AnalysisOptions::default();
+            let options = AnalysisOptions {
+                host: solid_semantic::host::Host {
+                    render,
+                    ..solid_semantic::host::Host::default()
+                },
+                ..AnalysisOptions::default()
+            };
             let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
             let found: Vec<String> = solid_check::run(
                 &module,

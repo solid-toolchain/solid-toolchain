@@ -118,8 +118,11 @@ build, a store reached through props or an import, and every write in a checked 
 type layer.
 
 With executes (research F1): a registration after another one, or after anything else not in
-`completes`' list (a call, a member read, a store created without its setter destructured,
-`createOptimisticStore`, `createProjection`, a derived or optioned `createStore`); in a
+`completes`' list (a call, a member read; a store created with a `name` or other option than
+`shallow`, `key` and `seedLoadingValue`, a derive that is not a function literal written in
+place, a seed that is not a literal, or a `shallow` store's seed holding a value that is not a
+literal; a tuple pattern other than `[store, setStore]` where the
+module may replace the array iterator (F4)); in a
 function executes does not prove invoked (an event handler, `onMount`, an exported function that
 is not component-shaped, a component of a module that may throw first); a second write in the
 same callback (a store write is a proxy's trap); `requestAnimationFrame` and

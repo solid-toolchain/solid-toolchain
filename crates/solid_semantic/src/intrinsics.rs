@@ -99,7 +99,12 @@
 //!   wide: a binding never written for its initializer, wherever it is read), under an `on…`
 //!   name other than `prop:on…` (an inline handler, #274), or as a string that is code
 //!   (`<a href={"javasc" + "ript:…"}>`), on any element, or where the evaluation cannot tell
-//!   (past its budget, a `var` initialized twice); a JSX string's character references
+//!   (past its budget, a `var` initialized twice) other than for an inert attribute (`class`,
+//!   `title`, `alt`, `placeholder`, `aria-…`, any case, no namespace) of a native element (a
+//!   lowercase tag with no `-`): its value is escaped into the markup, where no text runs code
+//!   (past the budget its text is not read, so a timer's name or `…script:` built there goes
+//!   unseen, as a string the module builds at run time outside JSX does);
+//!   a JSX string's character references
 //!   decoded as the compiler decodes them (`href="jav&#97;script:…"`); a JSX `on…` attribute
 //!   whose name is not Solid's event (`onerror`, `ONCLICK`: `setAttribute`'s) given anything but
 //!   `null`, `undefined`, a function written in place, or a binding proven to hold one where no
@@ -163,7 +168,11 @@
 //! `el.addEventListener("click", f)`, `document.body`); an object's own method of an unrelated
 //! name; a computed member read (`w[k]`, or a computed destructuring key `const { [k]: v } = w`:
 //! what it yields is as unseen as an import's value);
-//! a `Proxy` or an instance's own type (the receiver's question, not the built-in's).
+//! a `Proxy` or an instance's own type (the receiver's question, not the built-in's); `typeof`
+//! of a global, through parentheses and TypeScript's wrappers (`typeof window !==
+//! "undefined"`, `typeof setTimeout`): a string naming its type, the value neither held nor
+//! called (the global object's getter for it is a built-in or the premise's; `window` reached
+//! otherwise, `typeof window.Array` or `window.Array.prototype[k] = …`, still counts).
 //!
 //! **Cost.** Two walks of the module (its declarators first), constant work per node (a JSX
 //! attribute's static evaluation visits at most `FOLD_BUDGET` nodes, a binding's fold is
@@ -521,6 +530,7 @@ impl Intrinsics {
             specifier: None,
             inert: FxHashSet::default(),
             texts: FxHashMap::default(),
+            native: false,
         };
         for symbol in scoping.symbol_ids() {
             for reference in scoping.get_resolved_references(symbol) {
@@ -742,6 +752,20 @@ struct Scan<'s, 'a> {
     /// Each concatenation's or template's text, composed after its parts, kept until its own
     /// concatenation takes it ([`Scan::concatenated`]).
     texts: FxHashMap<Span, Text>,
+    /// The attributes being visited are a native element's ([`inert`]).
+    native: bool,
+}
+
+/// An attribute whose value, on a native element, runs no code and reaches nothing whatever
+/// its text (no URL, no handler, no markup, no style, no element's identity: `id` and `name`
+/// clobber `window`'s and `document`'s members), any case: its folded value need not be known.
+fn inert(name: &str) -> bool {
+    ["class", "title", "alt", "placeholder"]
+        .iter()
+        .any(|inert| name.eq_ignore_ascii_case(inert))
+        || name
+            .get(..5)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("aria-"))
 }
 
 /// The member `expression` is, through parentheses, TypeScript's wrappers and an optional chain
@@ -1292,7 +1316,12 @@ impl<'a> Scan<'_, 'a> {
                         self.opaque();
                     }
                 }
-                Some(Folded::Any) => self.opaque(),
+                // An inert attribute of a native element: whatever its text, escaped into the
+                // markup, it is the attribute's value, which runs nothing.
+                Some(Folded::Any) if !(self.native && namespace.is_none() && inert(name)) => {
+                    self.opaque()
+                }
+                Some(Folded::Any) => {}
                 Some(_) if handler => self.opaque(),
                 _ => {}
             }
@@ -1556,6 +1585,19 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     }
 
     fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
+        // `typeof G` of a global reads the binding only to name its type (an unresolvable one
+        // is `"undefined"`, no throw): it calls nothing and hands out nothing, so `G` is not
+        // reached, held or called. The only code it may run is the global object's getter
+        // for `G`: a built-in one (`window` is unforgeable), or one some code installed:
+        // this module's installation is a route of its own (`Object.defineProperty(globalThis,
+        // …)`, `__defineGetter__`, `globalThis` reached), another module's is the premise; a
+        // `with` statement's scope is opaque by itself.
+        if unary.operator == UnaryOperator::Typeof
+            && let Expression::Identifier(identifier) = unary.argument.get_inner_expression()
+            && self.symbol(identifier).is_none()
+        {
+            return;
+        }
         if unary.operator == UnaryOperator::Delete {
             match unary.argument.get_inner_expression() {
                 Expression::Identifier(identifier) if self.symbol(identifier).is_none() => {
@@ -1970,6 +2012,11 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             JSXElementName::NamespacedName(tag) => Some(tag.name.name.as_str()),
             _ => None,
         };
+        // A native element (a lowercase tag the compiler builds in the markup, not a component,
+        // a custom element or a namespaced tag): its attributes reach no code of the module.
+        let native = matches!(&opening.name, JSXElementName::Identifier(tag)
+            if tag.name.starts_with(|first: char| first.is_ascii_lowercase())
+                && !tag.name.contains('-'));
         if let Some(tag) = tag {
             if tag.eq_ignore_ascii_case("script") {
                 self.opaque();
@@ -1978,7 +2025,9 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 self.touch(Builtin::Dom);
             }
         }
+        let outer = std::mem::replace(&mut self.native, native);
         walk::walk_jsx_opening_element(self, opening);
+        self.native = outer;
     }
 
     fn visit_jsx_attribute(&mut self, attribute: &JSXAttribute<'a>) {

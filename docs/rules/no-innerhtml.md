@@ -58,9 +58,25 @@ builds it. Each dead form beside its twin a token
 apart, run under Solid 2.0.4 (`dead_forms_never_build_the_sink`): the dead one's element is in
 no run of the dead build, the twin's in every run, reported.
 
-A module whose body never completes (a certain throw at module scope) counts as never loaded,
-so its exports are never called: the premise is that no other module calls an export while this
-one is still loading, as an import cycle could (ruling L, `modes.rs`).
+A module whose body never completes (a certain throw at module scope) has its exports counted
+as never called only where nothing can read its bindings once its body fails
+(`CheckCx::sealed`):
+
+- the host attests that Vite compiles it with Solid's own renderer (`generate` DOM, SSR or
+  both, no `moduleName`, no plugin but known ones; never a test runner's module). Vite's loaders
+  rethrow a failed module to every later import. Webpack under its defaults
+  (`output.strictModuleErrorHandling: false`) hands a later import, a second lazy route, the
+  exports of a module that threw, with no cycle. Under a custom renderer the compiler adds an
+  import of the project's renderer module to every module with JSX;
+- the module is in no import cycle: it imports only Solid's own packages (their identity proven
+  by the host), and its text holds no `import.meta.glob`, `require` or `webpackContext`. A
+  stylesheet or an asset counts as a project module: Vite resolves `./theme.css` to
+  `./theme.css.ts` where no `theme.css` exists, and an alias may send `./logo.svg` to a script. In a cycle another module evaluates first: it may call an exported function
+  declaration (hoisted, `export default function` included) before the throw, or defer a call
+  that runs an `export const` arrow once the body has evaluated its declaration.
+
+Elsewhere no export is dead but one the throw keeps from being created (an arrow declared
+after it). Probed in Node with real import cycles (`dead_cycle_runs_an_export`).
 
 Still reported though it never runs, where no fact proves it (the bank audit's rows): an empty
 array's callback holding an `innerHTML` attribute (F4 does not take `Array.prototype` as intact

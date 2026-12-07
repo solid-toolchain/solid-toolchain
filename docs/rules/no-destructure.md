@@ -41,7 +41,9 @@ read before the destructuring (Vite's default build deletes it, so it may not th
 component that always throws (solid-refresh may register it and catch the throw in
 development), an event that is never delivered (a `disabled` button's handler), a component
 binding replaced before its render (S8), and a method the module replaces on the array that
-renders it (S9).
+renders it (S9). A component a module only exports, in a module whose body certainly throws at
+load, unless nothing can read the module's bindings once it fails (Vite attested with Solid's
+own renderer, and no import cycle: the module-load paragraph of `no-innerhtml.md`).
 
 ## Fixes withheld where an object above a local is handed on (#181)
 

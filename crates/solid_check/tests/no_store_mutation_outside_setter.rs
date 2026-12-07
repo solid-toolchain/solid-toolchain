@@ -188,8 +188,10 @@ fn handlers_are_silent() {
 }
 
 /// Every store kind the rule knows: reported only where executes proves the registration
-/// runs, which needs the store's creation in `completes`' list (`createStore` over an object or
-/// array literal, its tuple destructured with the setter); the others are lost recall.
+/// runs, which needs the store's creation in `completes`' list (F1-P: `createStore` over an
+/// object or array literal, its tuple destructured with or without the setter; in the client
+/// build an optimistic, derived or optioned store, and a projection, over a literal seed); the
+/// others are lost recall.
 #[test]
 fn every_store_kind() {
     let header =
@@ -197,19 +199,30 @@ fn every_store_kind() {
     for (create, expected) in [
         ("const [a, setA] = createStore({ n: 0 });", &["a.n"][..]),
         ("const [a, setA] = createStore([1]);", &["a[0]"]),
-        // Lost: a tuple without its setter, an optimistic store, a derived store, a
-        // projection (their creation is not in `completes`' list: the registration after it
-        // may not be reached).
-        ("const [a] = createStore({ n: 0 });", &[]),
-        ("const [a, setA] = createOptimisticStore({ n: 0 });", &[]),
+        ("const [a] = createStore({ n: 0 });", &["a.n"]),
+        (
+            "const [a, setA] = createOptimisticStore({ n: 0 });",
+            &["a.n"],
+        ),
         (
             "const [a, setA] = createStore((draft) => { draft.n = 1; }, { n: 0 });",
-            &[],
+            &["a.n"],
         ),
         (
             "const a = createProjection((draft) => { draft.n = 2; }, { n: 0 });",
+            &["a.n"],
+        ),
+        (
+            "const [a] = createStore({ n: 0 }, { shallow: true, key: \"id\" });",
+            &["a.n"],
+        ),
+        // Lost: a development name option (it may be converted), a generator derive, a projection over no seed (not in `completes`' list).
+        ("const [a] = createStore({ n: 0 }, { name: \"a\" });", &[]),
+        (
+            "const [a] = createStore(function* (draft) {}, { n: 0 });",
             &[],
         ),
+        ("const a = createProjection((draft) => {});", &[]),
     ] {
         let write = if create.contains("[1]") {
             "a[0] = 2"
@@ -650,6 +663,49 @@ fn first_review_reproducers_stay_silent() {
         ..Run::default()
     };
     assert_eq!(rejected.go(&source), Vec::<String>::new());
+}
+
+/// Review of F1-P: under `shallow`, Solid ingests each of the seed's values, and development
+/// throws on one a deep store already wraps (`markRawOne`), so the store's creation (and the
+/// registration after it) may not complete: silent. Its twins, whose seed holds fresh literals
+/// only or whose `shallow` is `false`, report.
+#[test]
+fn a_shallow_store_ingesting_a_deep_store_s_value() {
+    let header = "import { createStore, createMemo } from \"solid-js\";\nconst inner = { id: 1 };\nconst [deep, setDeep] = createStore({ inner });\ncreateMemo(() => deep.inner.id);\n";
+    let timer = "setTimeout(() => { a.n = 1; });\n";
+    for (create, expected) in [
+        (
+            "const [a] = createStore({ inner, n: 0 }, { shallow: true });",
+            &[][..],
+        ),
+        (
+            "const [a] = createStore({ inner, n: 0 }, { shallow: 1 });",
+            &[],
+        ),
+        (
+            "const [a] = createStore((d) => {}, { inner, n: 0 }, { shallow: true });",
+            &[],
+        ),
+        (
+            "const [a] = createStore({ inner, n: 0 }, { shallow: false });",
+            &["a.n"],
+        ),
+        (
+            "const [a] = createStore({ inner, n: 0 }, { key: \"id\" });",
+            &["a.n"],
+        ),
+        (
+            "const [a] = createStore({ o: { inner }, l: [inner], n: 0 }, { shallow: true });",
+            &["a.n"],
+        ),
+        (
+            "const [a] = createStore({ count: 0, n: 0 }, { shallow: true });",
+            &["a.n"],
+        ),
+    ] {
+        let source = format!("{header}{create}\n{timer}");
+        assert_eq!(reported(&source), expected, "{create}");
+    }
 }
 
 /// The live controls the declines below are measured against: each shape reported alone.

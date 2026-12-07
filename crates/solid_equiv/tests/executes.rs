@@ -187,6 +187,71 @@ const COMPLETES: &[Probe] = &[
         &["a U U"],
     ),
     (
+        "a tuple pattern of a proven primitive: fewer elements, a hole, a rest element, more",
+        "const [r] = createSignal(0); const [, w, ...rest] = createSignal(1); const [s] = createStore({ a: 1 }); const [x, y, z] = createStore([1]); S(a);",
+        &["a P P"],
+    ),
+    (
+        "a typed tuple pattern without its setter",
+        "const [s]: [{ a: number }, unknown] = createStore({ a: 1 }); S(a);",
+        &["a P P"],
+    ),
+    (
+        "a tuple pattern's default past the tuple throws",
+        "const [r, w, x = (() => { throw 0; })()] = createSignal(0); S(a);",
+        &["a U U"],
+    ),
+    (
+        "a tuple pattern's nested pattern over the setter iterates a function",
+        "const [r, [w]] = createSignal(0); S(a);",
+        &["a U U"],
+    ),
+    (
+        "a tuple pattern where the module may replace the array iterator (F4)",
+        "Array.prototype[Symbol.iterator] = Array.prototype[Symbol.iterator];\nconst [r] = createSignal(0); S(a);",
+        &["a U U"],
+    ),
+    (
+        "derived, optioned, optimistic and projection stores: the client build catches the derive",
+        "import { createOptimisticStore, createProjection } from \"solid-js\";\nconst [d] = createStore(() => { throw new Error(\"d\"); }, { a: 1 }); createStore({ a: 1 }, { shallow: true }); createStore({ a: 1 }, {}); createStore((s) => {}, [1], { key: () => { throw 0; } }); createOptimisticStore({ a: 1 }); createOptimisticStore({ a: 1 }, { shallow: false }); createOptimisticStore(async () => { throw new Error(\"o\"); }, { a: 1 }, { key: \"id\", seedLoadingValue: true }); createProjection(function (d) { throw new Error(\"p\"); }, { a: 1 }); S(a);",
+        &["a P U"],
+    ),
+    (
+        "a shallow store over a value a deep store already wraps: development throws (review of F1-P)",
+        "const inner = { id: 1 };\nconst [deep, setDeep] = createStore({ inner });\ncreateMemo(() => deep.inner.id);\nconst [a] = createStore({ inner, n: 0 }, { shallow: true }); S(a);",
+        &["a U U"],
+    ),
+    (
+        "the same, optimistic, derived or projected, any truthy shallow",
+        "import { createOptimisticStore, createProjection } from \"solid-js\";\nconst inner = { id: 1 };\nconst [deep] = createStore({ inner });\ncreateMemo(() => deep.inner.id);\ncreateOptimisticStore({ inner }, { shallow: true }); S(a); createStore((d) => {}, [inner], { shallow: 1 }); S(b); createProjection((d) => {}, { inner }, { shallow: true }); S(c);",
+        &["a U U", "b U U", "c U U"],
+    ),
+    (
+        "its twins: shallow false, no shallow, or a seed of fresh literals under shallow",
+        "import { createOptimisticStore, createProjection } from \"solid-js\";\nconst inner = { id: 1 };\nconst [deep] = createStore({ inner });\ncreateMemo(() => deep.inner.id);\ncreateStore({ inner }, { shallow: false }); createOptimisticStore({ inner }, { key: \"id\" }); createStore({ n: 0, s: \"x\", t: `t`, o: { inner }, l: [inner], z: null }, { shallow: true }); createProjection((d) => {}, [1, , \"s\", [inner]], { shallow: true }); S(a);",
+        &["a P U"],
+    ),
+    (
+        "a store's development name option",
+        "createStore({ a: 1 }, { name: \"s\" }); S(a);",
+        &["a U U"],
+    ),
+    (
+        "a store's options with a getter",
+        "createStore({ a: 1 }, { get shallow() { throw 0; } }); S(a);",
+        &["a U U"],
+    ),
+    (
+        "a derived store whose derive is a generator, or not a literal, or without a seed",
+        "const g = () => {};\ncreateStore(function* () {}, { a: 1 }); createStore(g, { a: 1 }); createStore(() => {}); S(a);",
+        &["a U U"],
+    ),
+    (
+        "a projection over null",
+        "import { createProjection } from \"solid-js\";\ncreateProjection(() => {}, null); S(a);",
+        &["a U U"],
+    ),
+    (
         "createStore over a seed with a __proto__",
         "const [s] = createStore({ __proto__: null }); S(a);",
         &["a U U"],
@@ -688,6 +753,16 @@ const T: &str = "const t = () => { throw new Error(\"t\"); };\n";
 /// pattern after its initializer; O2, a parameter's pattern when its function is invoked; G,
 /// a local component's getter props and children; the creation anchor.
 const ANCHORS: &[Anchored] = &[
+    (
+        "F1-P stores created in a rendered component, hydrated too",
+        "import { createOptimisticStore, createProjection } from \"solid-js\";\nexport function App() { const [d] = createStore((x) => { x.a = 2; }, { a: 1 }); createOptimisticStore((x) => {}, { a: 1 }); createProjection((x) => { x.a = 3; }, { a: 1 }, { key: \"id\" }); const [s] = createStore({ a: 1 }, { shallow: true }); S(a); return <p />; }",
+        &[("a P U", "R R")],
+    ),
+    (
+        "F1-P stores whose derive throws, created under an Errored boundary (the server's throw renders its fallback, which the client hydrates)",
+        "import { Errored, createProjection } from \"solid-js\";\nfunction Inner() { createStore(() => { throw new Error(\"d\"); }, { a: 1 }); createProjection(() => { throw new Error(\"p\"); }, { a: 1 }); S(a); return <p />; }\nexport function App() { return <Errored fallback={() => \"e\"}><Inner /></Errored>; }",
+        &[("a U U", "R -")],
+    ),
     (
         "O1 a marker in the initializer runs before the pattern throws",
         "export function App() { try { const { label } = (S(a), undefined); } catch (e) {} return <p />; }",

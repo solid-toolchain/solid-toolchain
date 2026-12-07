@@ -2086,3 +2086,72 @@ fn a_concatenation_of_n_strings_is_linear() {
         |source: &String| measure(source),
     );
 }
+
+/// A concatenation of 40 strings: 79 nodes, past the attribute fold's budget (64).
+fn long() -> String {
+    (0..40)
+        .map(|index| format!("\"c{index} \""))
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
+
+/// `typeof` of a global reads no member and hands out no value, and an inert attribute of a
+/// native element runs no code whatever its folded value (F4 precision): intact; their twins
+/// that reach the global object, or whose value may run code, stay opaque.
+#[test]
+fn typeof_and_inert_attributes() {
+    let long = long();
+    for source in [
+        "if (typeof window !== \"undefined\") run();".to_owned(),
+        "export const isBrowser = typeof window !== \"undefined\" && typeof document === \"object\";".to_owned(),
+        "const kinds = [typeof globalThis, typeof self, typeof (window), typeof (window as any), typeof eval, typeof Function];".to_owned(),
+        "const kinds = [typeof setTimeout, typeof location, typeof Promise, typeof Object, typeof Reflect, typeof addEventListener];".to_owned(),
+        "const missing = typeof notAGlobal === \"undefined\";".to_owned(),
+        format!("export const C = () => <div class={{{long}}} />;"),
+        format!("export const C = () => <span title={{{long}}} alt={{{long}}} placeholder={{{long}}} aria-label={{{long}}} />;"),
+        format!("export const C = () => <svg class={{{long}}}><rect class={{{long}}} /></svg>;"),
+        format!("export const C = () => <Box><div CLASS={{{long}}} /></Box>;"),
+        "export const C = () => <div class={typeof window} />;".to_owned(),
+        "const kind = typeof window; export const C = () => <div class={kind} />;".to_owned(),
+    ] {
+        assert!(all_intact(&source), "intact expected:\n{source}");
+    }
+    let rows: Vec<String> = [
+        // The global object reached past `typeof`, or alongside it.
+        "if (typeof window !== \"undefined\") window.Array.prototype[Symbol.iterator] = f;"
+            .to_owned(),
+        "const kind = typeof window.Array;".to_owned(),
+        "const w = typeof window !== \"undefined\" ? window : null;".to_owned(),
+        "const kind = typeof window; const w = window;".to_owned(),
+        "if (typeof setTimeout === \"function\") setTimeout(code, 0);".to_owned(),
+        "const kind = typeof eval; eval(code);".to_owned(),
+        // Past the budget: a value that may run code, or an element that is not native.
+        format!("export const C = () => <div onclick={{{long}}} />;"),
+        format!("export const C = () => <div onClick={{{long}}} />;"),
+        format!("export const C = () => <a href={{{long}}} />;"),
+        format!("export const C = () => <img src={{{long}}} />;"),
+        format!("export const C = () => <form action={{{long}}} />;"),
+        format!("export const C = () => <button formaction={{{long}}} />;"),
+        format!("export const C = () => <div style={{{long}}} />;"),
+        format!("export const C = () => <div id={{{long}}} />;"),
+        format!("export const C = () => <img name={{{long}}} />;"),
+        format!("export const C = () => <div data-bind={{{long}}} />;"),
+        format!("export const C = () => <meta content={{{long}}} />;"),
+        format!("export const C = () => <Box class={{{long}}} />;"),
+        format!("export const C = () => <x-el class={{{long}}} />;"),
+        format!("export const C = () => <div attr:class={{{long}}} />;"),
+        // A folded string that is code stays code, on an inert attribute too.
+        "export const C = () => <div class={\"java\" + \"script:x\"} />;".to_owned(),
+    ]
+    .into();
+    let rows: Vec<(&str, Not)> = rows.iter().map(|row| (row.as_str(), Opaque)).collect();
+    check(&rows, find);
+    // A timer's name in a folded string still names the timer (route 6).
+    check(
+        &[(
+            "export const C = () => <div class={\"setTim\" + \"eout\"} />;",
+            Intact(Timer),
+        )],
+        find,
+    );
+}
