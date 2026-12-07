@@ -563,7 +563,12 @@ every one tested reported and not reported, every fix applied and re-checked):
   return a;` directly before the final `return b;`, is fixed the same way (`<Show when={c}
   fallback={b}>a</Show>`, `<>{c ? a : b}</>`): nothing runs between the two. No fix where the
   condition reads a binding holding a snapshot (`const ok = !props.user`, `({ on }) => …`):
-  moved into JSX it reads the same snapshot, so the fix would change nothing (#149). Components:
+  moved into JSX it reads the same snapshot, so the fix would change nothing (#149). No fix
+  where a timer's or a microtask's code may write a signal or a store of the module
+  (`CheckCx::timer_writes`, #318: the component's or the module's `setTimeout`, a callback
+  passed by name, an `async` function's resumption; not a signal proven never to change): the
+  write commits as the first render settles, and the fix would change what it settles to.
+  Components:
   functions holding JSX of their own, not lowercase-named (a declarator's name, or an object
   literal property's key: `{ control: () => <b /> }`, unless the key names a component or the
   object is passed directly to a call, `createFileRoute(…)({ errorComponent })`), render props, callbacks of a

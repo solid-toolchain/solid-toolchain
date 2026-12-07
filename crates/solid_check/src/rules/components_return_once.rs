@@ -103,6 +103,11 @@
 //! snapshot, so the fix would change nothing at run time and only silence the report (#149).
 //! The report stands: the source it was read from is what to move into JSX.
 //!
+//! No fix where a timer's or a microtask's code may write a signal or a store of the module
+//! (`CheckCx::timer_writes`, #318): the write commits as the first render settles, so the fix
+//! would change what that render settles to (the fix check compares that state). The report
+//! stands.
+//!
 //! # Code that never runs (ruling M, #260)
 //!
 //! Reported unless the facts prove the return never runs ([`CheckCx::dead`]: a path the build
@@ -278,7 +283,7 @@ impl<'a> Scan<'_, '_, 'a> {
                 continue;
             }
             if last.is_none_or(|last| last.span != span) {
-                let suggestions = if early == 1 {
+                let suggestions = if early == 1 && !cx.timer_writes() {
                     self.props(component);
                     self.guard(statements, guarded, span, scope, &evidence)
                 } else {
@@ -307,7 +312,7 @@ impl<'a> Scan<'_, '_, 'a> {
                     tests.push(&inner.test);
                     next = &inner.alternate;
                 }
-                if !fixable || evidence.stale(&tests) {
+                if !fixable || evidence.stale(&tests) || cx.timer_writes() {
                     Vec::new()
                 } else {
                     self.props(component);
@@ -320,7 +325,7 @@ impl<'a> Scan<'_, '_, 'a> {
                 else {
                     return;
                 };
-                if !fixable || evidence.stale(&[&logical.left]) {
+                if !fixable || evidence.stale(&[&logical.left]) || cx.timer_writes() {
                     Vec::new()
                 } else {
                     self.props(component);

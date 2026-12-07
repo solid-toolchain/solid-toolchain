@@ -1952,6 +1952,90 @@ fn a_read_whose_value_a_sequence_discards_is_no_evidence() {
     assert_eq!(check(RULE, &final_return("(unknown(), s())")).len(), 1);
 }
 
+/// #318: a write a timer or a microtask may make commits as the first render settles, so a fix
+/// that moves the condition into JSX would change what that render settles to (the fix check:
+/// `solid_fuzz/fixes/components-return-once-{timer-write,module-timer}.tsx`). The report
+/// stands, with no fix: the guard and the final conditional alike, whether the timer is the
+/// component's, the module's, under a flag, or reaches the setter through functions it calls.
+/// Module-wide (a memo, a derived accessor or a prop may carry the write into the test): a
+/// timer writing another signal withholds the fix too. A write only an export, a listener or
+/// nothing runs keeps both fixes, and so does a timer writing the literal a signal holds.
+#[test]
+fn a_timer_write_withholds_the_fixes() {
+    let guard = "  if (s()) return <i>yes</i>;\n  return <b>no</b>;";
+    let ternary = "  return s() ? <i>yes</i> : <b>no</b>;";
+    let logical = "  return s() && <i>yes</i>;";
+    for (module, local, fixes) in [
+        (
+            "",
+            "const [s, setS] = createSignal(false);\n  setTimeout(() => setS(true));",
+            0,
+        ),
+        (
+            "",
+            "const [s, setS] = createSignal(false);\n  queueMicrotask(() => setS(true));",
+            0,
+        ),
+        (
+            "const [s, setS] = createSignal(false);\nsetTimeout(() => setS(true));",
+            "",
+            0,
+        ),
+        (
+            "const DEBUG = true;\nconst [s, setS] = createSignal(false);\nif (DEBUG) setTimeout(() => setS(true));",
+            "",
+            0,
+        ),
+        (
+            "const [s, setS] = createSignal(false);\nfunction write() { setS(true); }\nfunction later() { write(); }\nqueueMicrotask(later);",
+            "",
+            0,
+        ),
+        (
+            "const [s, setS] = createSignal(false);\nconst set = setS;\nsetTimeout(() => set(true));",
+            "",
+            0,
+        ),
+        (
+            "const [s, setS] = createSignal(false);\nasync function load() { await 0; setS(true); }\nload();",
+            "",
+            0,
+        ),
+        // Module-wide: another signal's timer write.
+        (
+            "const [s, setS] = createSignal(false);\nexport const flip = () => setS(true);\nconst [o, setO] = createSignal(0);\nsetTimeout(() => setO(1));",
+            "",
+            0,
+        ),
+        // Twins: no write the first render settles with.
+        (
+            "const [s, setS] = createSignal(false);\nexport const flip = () => setS(true);",
+            "",
+            2,
+        ),
+        (
+            "const [s, setS] = createSignal(false);\nexport const flip = () => setS(true);\nconst [o, setO] = createSignal(0);\nsetTimeout(() => setO(0));",
+            "",
+            2,
+        ),
+        // Conservative: a timer only a function nothing calls registers still withholds them.
+        (
+            "const [s, setS] = createSignal(false);\nexport const flip = () => setS(true);\nfunction never() { setTimeout(() => setS(true)); }",
+            "",
+            0,
+        ),
+    ] {
+        for (body, shown) in [(guard, fixes), (ternary, fixes), (logical, fixes)] {
+            let source = format!(
+                "import {{ createSignal }} from 'solid-js';\n{module}\nexport function App() {{\n  {local}\n{body}\n}}"
+            );
+            let diagnostics = check(RULE, &source);
+            assert_eq!(diagnostics.len(), 1, "{source}");
+            assert_eq!(diagnostics[0].suggestions.len(), shown, "{source}");
+        }
+    }
+}
+
 /// #332 (review of #327, note 1): whether a statement always leaves is followed 32 statements
 /// deep; past that it is not known, and what follows it is never walked: silent. A leaving
 /// branch nested past the limit before a proven-taken changing choice or a final conditional
