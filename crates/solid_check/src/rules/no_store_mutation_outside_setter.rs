@@ -69,14 +69,21 @@
 //!   `getOwnPropertyDescriptor(s)` (`Object.values(document)[0]` is `location`).
 //!
 //!   **The event loop gets to it** (#274): a callback runs only once the current task and its
-//!   microtasks end. A module whose code may not end is silent (fact Starvation,
-//!   `CheckCx::starvation`, `Starvation::may_starve`): a loop it does not prove ends, a `Set`'s
+//!   microtasks end. A timer whose window may not end is silent (fact Starvation,
+//!   `CheckCx::starvation`, `Starvation::starving`): a loop it does not prove ends, a `Set`'s
 //!   or `Map`'s live iteration where the module may add, a cycle in the module's function graph
 //!   (recursion, a microtask chain, a memo reading itself, a listener re-dispatching), a cycle
 //!   with an asynchronous hop through a function stored where the graph does not follow it (an
 //!   array element, a later assignment, a container, an argument: `const f = (g) =>
 //!   queueMicrotask(() => g(g)); f(f)` included), production's flush re-run by a setter, an
-//!   implicit call, a host loop (`MutationObserver`, `Proxy`, streams, `Atomics`).
+//!   implicit call, a host loop (`MutationObserver`, `Proxy`, streams, `Atomics`). Its window
+//!   (#329): the code that may run between its registration and its task, the registration's
+//!   task and microtasks, and every other timer's code (a shorter delay); not code the
+//!   dead-code fact proves never runs (`CheckCx::dead`, client build), not a native element's
+//!   listener for a user's input only where the module never dispatches (the user's input
+//!   before the timer is the premise, like a navigation), not the timer's own code after the
+//!   write, not the module's code before a registration in its body. `for … of` over an array
+//!   literal ends only where F4 vouches for `Array.prototype` (`Builtin::ArrayProto`).
 //!
 //!   The premise left is main's, named by the owner: the host's timers are native, and run
 //!   their callbacks, where the module does not replace or cancel them (another module may),
@@ -123,6 +130,7 @@ use solid_semantic::calls::{FnId, Scheduled, SolidPrimitive, Tracked, When};
 use solid_semantic::executes::Entries;
 use solid_semantic::host::Build;
 use solid_semantic::intrinsics::Builtin;
+use solid_semantic::starvation::Window;
 
 use crate::{Check, CheckCx};
 
@@ -217,8 +225,25 @@ impl Check for NoStoreMutationOutsideSetter {
         if registered.is_empty() || found.is_empty() {
             return;
         }
-        // The event loop gets to the callback: the module's code ends (fact Starvation).
-        if cx.starvation().may_starve() {
+        // The event loop gets to the callback: the code that may run between its registration
+        // and its task ends (fact Starvation, its window), judged on the dead-code fact in the
+        // client build, and F4 for an array literal's iterator.
+        let dead = |span: Span| cx.dead(span, Build::Client);
+        let arrays_intact = || cx.intrinsics().intact(Builtin::ArrayProto);
+        let starving = cx.starvation().starving(
+            calls,
+            &Window {
+                timers: &registered,
+                dead: &dead,
+                arrays_intact: &arrays_intact,
+            },
+        );
+        let registered: Vec<(FnId, Span)> = registered
+            .into_iter()
+            .zip(starving)
+            .filter_map(|(timer, starving)| (!starving).then_some(timer))
+            .collect();
+        if registered.is_empty() {
             return;
         }
         // F4: the module neither replaces nor cancels a timer, nor reaches the global object

@@ -804,6 +804,34 @@ fn linear_in_the_function_graph() {
     );
 }
 
+/// #329: the window is linear too: `n` timers in components and in the module, each reaching a
+/// shared chain of helpers (each node takes at most two timer labels), user listeners holding
+/// loops, and `n` components rendering each other.
+#[test]
+fn linear_in_the_window() {
+    assert_linear(
+        "store rule's starvation window",
+        256,
+        |n| {
+            let mut source = STORE.to_string();
+            for i in 0..n {
+                source.push_str(&format!(
+                    "const h{i} = () => h{}();\nsetTimeout(() => {{ state.count = {i}; h0(); }}, 20);\nexport const A{i} = () => {{ setTimeout(() => {{ state.count = {i}; }}, 20); return <button onClick={{() => {{ while (Date.now() < {i}) {{}} }}}}><A{} /></button>; }};\n",
+                    i + 1,
+                    (i + 1) % n,
+                ));
+            }
+            source.push_str(&format!(
+                "const h{n} = () => {{ while (Date.now() < 0) {{}} }};\n"
+            ));
+            source
+        },
+        |source| {
+            reported(source);
+        },
+    );
+}
+
 /// The first review's reproducers (`reviews/pr9.md`, findings 1 to 5): each write runs inside a
 /// setter's callback, or below a root a raw value may hold, or where TypeScript reports it;
 /// all silent.
@@ -1149,14 +1177,12 @@ const TIMER: &str = "setTimeout(() => { state.count = 1; }, 20);";
 /// Each `(silent, twin)`: the module with `silent` added is silent, with `twin` reported.
 #[track_caller]
 fn pairs(rows: &[(&str, &str)]) {
-    for (silenced, twin) in rows {
-        silent(&format!("{STORE}{TIMER}\n{silenced}\n"));
-        assert_eq!(
-            reported(&format!("{STORE}{TIMER}\n{twin}\n")),
-            ["state.count"],
-            "twin of {silenced}:\n{twin}"
-        );
-    }
+    let rows: Vec<(String, String)> = rows
+        .iter()
+        .map(|(silenced, twin)| (format!("{TIMER}\n{silenced}"), format!("{TIMER}\n{twin}")))
+        .collect();
+    let rows: Vec<(&str, &str)> = rows.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    whole_pairs(&rows);
 }
 
 /// #274, fact F4: code from a string may cancel the timer (`Intrinsics::intact(Timer)`): a timer
@@ -1288,12 +1314,17 @@ fn starving_code_is_silent_274() {
             "const f = () => Promise.resolve().then(() => {});\nf();",
         ),
         (
+            "function fib(k) { return k < 2 ? k : fib(k - 1) + fib(k - 2); }\nfib(9);",
             "function fib(k) { return k < 2 ? k : fib(k - 1) + fib(k - 2); }",
-            "function sq(k) { return k * k; }\nsq(2);",
         ),
         (
+            "const a = () => b();\nconst b = () => a();\na();",
+            "const a = () => b();\nconst b = () => 1;\na();",
+        ),
+        // Never called (neither has a site but the other's): it never runs.
+        (
+            "const a = () => b();\nconst b = () => a();\nexport { a };",
             "const a = () => b();\nconst b = () => a();",
-            "const a = () => b();\nconst b = () => 1;",
         ),
         (
             "const o = { f() { this.f(); } };",
@@ -1335,8 +1366,8 @@ fn starving_code_is_silent_274() {
         ),
         ("const p = new Proxy({}, {});", "const p = new Map();"),
         (
-            "function f() { return arguments.callee; }",
-            "function f() { return arguments.length; }",
+            "function f() { return arguments.callee; }\nf();",
+            "function f() { return arguments.length; }\nf();",
         ),
     ]);
     // Production's flush spins while a write keeps re-running what reads it.
@@ -1383,12 +1414,12 @@ fn starving_code_is_silent_274() {
             &format!("{signal}export {{ setN }};"),
         ),
         (
-            &format!("{signal}export const A = () => <button onClick={{setN}}>{{n()}}</button>;"),
+            &format!("{signal}export const A = () => <Child onClick={{setN}}>{{n()}}</Child>;"),
             &format!("{signal}setN(1);"),
         ),
         // A setter the facts do not bind.
         (
-            "import { createSignal } from \"solid-js\";\nlet [n, setN] = createSignal(0);",
+            "import { createSignal } from \"solid-js\";\nlet [n, setN] = createSignal(() => 0);",
             "import { createSignal } from \"solid-js\";\nconst [n] = createSignal(0);",
         ),
         (
@@ -1503,4 +1534,151 @@ fn attr_string_code_cancelling_the_timer_328() {
     silent(&format!(
         "{STORE}{TIMER}\nconst b = document.createElement(\"button\");\ndocument.body.append(b);\nb.toggleAttribute(\"onclick\");\nb.getAttributeNode(\"onclick\").value = [\"for(let i=0;i<1e4;i++)clear\", \"Timeout(i)\"].join(\"\");\nb.click();\n"
     ));
+}
+
+/// Each `(silent, twin)`, whole modules after the store: the module with `silent` is silent,
+/// with `twin` reported.
+#[track_caller]
+fn whole_pairs(rows: &[(&str, &str)]) {
+    let mut failures = Vec::new();
+    for (silenced, twin) in rows {
+        let reports = reported(&format!("{STORE}{silenced}\n"));
+        if !reports.is_empty() {
+            failures.push(format!(
+                "reported {reports:?}, silent expected:\n{silenced}"
+            ));
+        }
+        let reports = reported(&format!("{STORE}{twin}\n"));
+        if reports != ["state.count"] {
+            failures.push(format!("twin of {silenced}:\n{twin}\nreported {reports:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n---\n"));
+}
+
+/// A loop that may not end, where the module provably ends otherwise.
+const SPIN: &str = "while (Date.now() > 0) {}";
+
+/// #329: only the code that may run between the registration and the timer's task counts
+/// (fact Starvation's window): each silent row's code runs there and may never end, its twin's
+/// runs only outside it and the write is reported. The runtime's agreement:
+/// `store_writes_timers.rs`' `329 …` rows (the twins ignored, the silent ones starved).
+#[test]
+fn only_the_window_starves_329() {
+    // Code proven never to run (the dead-code fact): a loop, recursion, a host loop, a
+    // thenable, an iterator, in a function nothing calls.
+    pairs(&[
+        (
+            &format!("function spin() {{ {SPIN} }}\nspin();"),
+            &format!("function spin() {{ {SPIN} }}"),
+        ),
+        (
+            "function never() { return new Proxy({}, {}); }\nnever();",
+            "function never() { return new Proxy({}, {}); }",
+        ),
+        (
+            "function never() { new MutationObserver(() => {}).observe(document.body, { childList: true }); }\nnever();",
+            "function never() { new MutationObserver(() => {}).observe(document.body, { childList: true }); }",
+        ),
+        (
+            "function never() { return { then(resolve) { resolve(this); } }; }\nnever();",
+            "function never() { return { then(resolve) { resolve(this); } }; }",
+        ),
+        (
+            "function never() { return { next() { return { done: false }; } }; }\nnever();",
+            "function never() { return { next() { return { done: false }; } }; }",
+        ),
+    ]);
+    // A native element's listener for a user's input only: it runs at the user's input (the
+    // premise) or where the module dispatches. Another event, a component's prop, a dispatch
+    // (a member read: `click`, Solid's delegated `$$click`) keep it in the window.
+    pairs(&[
+        (
+            &format!("export const A = () => <img onLoad={{() => {{ {SPIN} }}}} />;"),
+            &format!("export const A = () => <button onClick={{() => {{ {SPIN} }}}}>x</button>;"),
+        ),
+        (
+            &format!("export const A = () => <Child onClick={{() => {{ {SPIN} }}}} />;"),
+            &format!("export const A = () => <button onKeyDown={{() => {{ {SPIN} }}}}>x</button>;"),
+        ),
+        (
+            &format!(
+                "let el;\nexport const A = () => <button ref={{el}} onClick={{() => {{ {SPIN} }}}}>x</button>;\nqueueMicrotask(() => el.click());"
+            ),
+            &format!(
+                "let el;\nexport const A = () => <button ref={{el}} onClick={{() => {{ {SPIN} }}}}>x</button>;\nqueueMicrotask(() => el.id);"
+            ),
+        ),
+        (
+            &format!(
+                "let el;\nexport const A = () => <button ref={{el}} onClick={{() => {{ {SPIN} }}}}>x</button>;\nqueueMicrotask(() => el.$$click());"
+            ),
+            &format!(
+                "let el;\nexport const A = () => <button ref={{el}} on:click={{() => {{ {SPIN} }}}}>x</button>;\nqueueMicrotask(() => el.id);"
+            ),
+        ),
+        (
+            &format!(
+                "let el;\nexport const A = () => <button ref={{el}} onClick={{() => {{ {SPIN} }}}}>x</button>;\nqueueMicrotask(() => el[\"cl\" + \"ick\"]());"
+            ),
+            "export const A = () => <button onClick={() => Promise.resolve({ then(resolve) { resolve(this); } })}>x</button>;",
+        ),
+        // Recursion reached only from a listener (a helper whose every run is a site there),
+        // a microtask chain too (its callback exists only once the helper ran).
+        (
+            "const walk = () => { queueMicrotask(() => walk()); };\nlet el;\nexport const A = () => <button ref={el} onClick={() => walk()}>x</button>;\nqueueMicrotask(() => el.click());",
+            "const walk = () => { queueMicrotask(() => walk()); };\nexport const A = () => <button onClick={() => walk()}>x</button>;",
+        ),
+        (
+            "const walk = (k) => { if (k > 0) walk(k - 1); };\nwalk(3);",
+            "const walk = (k) => { if (k > 0) walk(k - 1); };\nexport const A = () => <button onClick={() => walk(3)}>x</button>;",
+        ),
+        (
+            "new MutationObserver(() => {}).observe(document.body, { childList: true });",
+            "export const A = () => <button onClick={() => new MutationObserver(() => {}).observe(document.body, { childList: true })}>x</button>;",
+        ),
+        // A setter given as a native element's listener: no computation calls it, unless
+        // code Solid re-runs dispatches.
+        (
+            "import { createSignal, createEffect } from \"solid-js\";\nconst [n, setN] = createSignal(0);\nlet el;\nexport const A = () => <button ref={el} onClick={setN}>{n()}</button>;\ncreateEffect(() => n(), () => el.click());",
+            "import { createSignal } from \"solid-js\";\nconst [n, setN] = createSignal(0);\nexport const A = () => <button onClick={setN}>{n()}</button>;",
+        ),
+        // A tuple's setter bound by name (`let`): its reads are the setter's.
+        (
+            "import { createSignal } from \"solid-js\";\nlet [n, setN] = createSignal(0);\nconst api = { set: setN };",
+            "import { createSignal } from \"solid-js\";\nlet [n, setN] = createSignal(0);\nsetN(1);",
+        ),
+    ]);
+    // The timers: another timer's callback may run first; the reported timer's own code, and
+    // a timer it registers, run after its write.
+    whole_pairs(&[
+        (
+            &format!("setTimeout(() => {{ {SPIN} }}, 0);\n{TIMER}"),
+            &format!("setTimeout(() => {{ state.count = 1; {SPIN} }}, 20);"),
+        ),
+        (
+            &format!(
+                "setTimeout(() => {{ setTimeout(() => {{ state.count = 1; }}, 20); {SPIN} }}, 0);"
+            ),
+            &format!(
+                "setTimeout(() => {{ state.count = 1; setTimeout(() => {{ {SPIN} }}); }}, 20);"
+            ),
+        ),
+        (
+            &format!("{TIMER}\nsetTimeout(() => queueMicrotask(() => {{ {SPIN} }}), 0);"),
+            &format!(
+                "setTimeout(() => {{ state.count = 1; queueMicrotask(() => {{ {SPIN} }}); }}, 20);"
+            ),
+        ),
+        // A component registering it: its code after the registration, and the user's
+        // listeners it renders.
+        (
+            &format!(
+                "export const A = () => {{ {TIMER} for (const x of document.body.children) x.id; return <p />; }};"
+            ),
+            &format!(
+                "export const A = () => {{ {TIMER} return <button onClick={{() => {{ for (const x of document.body.children) x.id; }}}}>x</button>; }};"
+            ),
+        ),
+    ]);
 }
