@@ -1905,6 +1905,47 @@ fn a_read_whose_value_a_sequence_discards_is_no_evidence() {
         ),
         ("const [s, setS] = createSignal(0);", "(setS(0), s())", 0),
         ("const [s, setS] = createSignal(0);", "(s(), setS(1))", 0),
+        // The value read is the last expression's, whatever the discarded parts write: an
+        // identity updater, a run of literal writes netting to the value held (no code runs
+        // between two parts): silent (`w240-identity-then-read`, `w240-write-back-then-read`:
+        // no difference). A run ending at another value, a `flush()` committing the write
+        // before the read: reported (stale, `w240-write-run-then-read`, `w240-flush-then-read`).
+        (
+            "const [s, setS] = createSignal(0);",
+            "(setS((p) => p), s())",
+            0,
+        ),
+        ("const [s, setS] = createSignal(0);", "(setS(s()), s())", 0),
+        (
+            "const [s, setS] = createSignal(0);",
+            "(setS(1), setS(0), s())",
+            0,
+        ),
+        (
+            "const [s, setS] = createSignal(0);",
+            "!(setS(1), setS(0), s())",
+            0,
+        ),
+        (
+            "const [s, setS] = createSignal(0);",
+            "(setS(0), setS(1), s())",
+            1,
+        ),
+        (
+            "const [s, setS] = createSignal(0);",
+            "(setS(1), flush(), setS(0), s())",
+            1,
+        ),
+        (
+            "const [s, setS] = createSignal(0);",
+            "(setS(1), flush(), s())",
+            1,
+        ),
+        (
+            "const [s, setS] = createSignal(0);",
+            "(setS((p) => p + 1), s())",
+            1,
+        ),
         (
             "const [s, setS] = createSignal(0);\n  setTimeout(() => setS(1));",
             "(s(), unknown())",
@@ -1938,7 +1979,7 @@ fn a_read_whose_value_a_sequence_discards_is_no_evidence() {
         ),
     ] {
         let source = format!(
-            "import {{ createSignal, untrack }} from 'solid-js';\ndeclare function unknown(): boolean;\ndeclare function check(v: unknown): boolean;\nexport function App() {{\n  {local}\n  if ({test}) return <i>yes</i>;\n  return <b>no</b>;\n}}"
+            "import {{ createSignal, flush, untrack }} from 'solid-js';\ndeclare function unknown(): boolean;\ndeclare function check(v: unknown): boolean;\nexport function App() {{\n  {local}\n  if ({test}) return <i>yes</i>;\n  return <b>no</b>;\n}}"
         );
         assert_eq!(check(RULE, &source).len(), reports, "{source}");
     }

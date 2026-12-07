@@ -3327,6 +3327,32 @@ fn spread_length(expression: &Expression<'_>) -> Option<usize> {
     })
 }
 
+/// `f(literal)` (not `?.`): the call, the callee's binding and the literal
+/// ([`Walk::straight_line`]).
+fn literal_call(
+    scoping: &Scoping,
+    expression: &Expression<'_>,
+) -> Option<(NodeId, SymbolId, Span)> {
+    let Expression::CallExpression(call) = expression else {
+        return None;
+    };
+    let (Expression::Identifier(callee), [argument]) =
+        (strip(&call.callee), call.arguments.as_slice())
+    else {
+        return None;
+    };
+    if call.optional {
+        return None;
+    }
+    Some((
+        call.node_id(),
+        scoping
+            .get_reference(callee.reference_id.get()?)
+            .symbol_id()?,
+        primitive_literal(argument)?,
+    ))
+}
+
 /// An argument that is a primitive literal written as such (a boolean, a number, a string,
 /// `null`, a big integer; no parentheses): what an equal-value write compares by its text
 /// ([`Never::Inert`]).
@@ -3725,22 +3751,7 @@ impl Walk<'_> {
             let Statement::ExpressionStatement(statement) = statement else {
                 return None;
             };
-            let Expression::CallExpression(call) = &statement.expression else {
-                return None;
-            };
-            let (Expression::Identifier(callee), [argument]) =
-                (strip(&call.callee), call.arguments.as_slice())
-            else {
-                return None;
-            };
-            if call.optional {
-                return None;
-            }
-            Some((
-                call.node_id(),
-                symbol(callee)?,
-                primitive_literal(argument)?,
-            ))
+            literal_call(scoping, &statement.expression)
         };
         let mut previous: Option<(NodeId, SymbolId, usize)> = None;
         let mut run: Option<(SymbolId, Span)> = None;
@@ -3756,6 +3767,30 @@ impl Walk<'_> {
             }
             previous = registered(statement);
             match literal_call(statement) {
+                Some((call, callee, literal)) if run.is_some_and(|(of, _)| of == callee) => {
+                    self.run.push(call);
+                    run = Some((callee, literal));
+                }
+                found => {
+                    self.end_run(run);
+                    run = found.map(|(call, callee, literal)| {
+                        self.run.push(call);
+                        (callee, literal)
+                    });
+                }
+            }
+        }
+        self.end_run(run);
+    }
+
+    /// The parts of a sequence as [`Walk::straight_line`]'s statements, for its runs of
+    /// literal calls (`(setB(1), setB(0), b())`, #240): no code runs between two parts either.
+    fn straight_sequence(&mut self, parts: &[Expression<'_>]) {
+        let mut run: Option<(SymbolId, Span)> = None;
+        self.run.clear();
+        for part in parts {
+            solid_kernel::work::tick();
+            match literal_call(self.scoping, part) {
                 Some((call, callee, literal)) if run.is_some_and(|(of, _)| of == callee) => {
                     self.run.push(call);
                     run = Some((callee, literal));
@@ -4817,6 +4852,7 @@ impl<'a> Visit<'a> for Walk<'_> {
     }
 
     fn visit_sequence_expression(&mut self, sequence: &SequenceExpression<'a>) {
+        self.straight_sequence(&sequence.expressions);
         if let Some((_, discarded)) = sequence.expressions.split_last() {
             for expression in discarded {
                 self.record_discarded(expression);
