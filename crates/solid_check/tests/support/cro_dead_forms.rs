@@ -198,4 +198,5 @@ pub const STILL_REPORTED: &[([&str; 5], [bool; 4])] = &[
         [false; 4],
     ),
     (["", "", "", "TAG", "null.x;"], [false; 4]),
+    (["", "", "", "{[C].map((F) => <F />)}", ""], [true; 4]),
 ];
