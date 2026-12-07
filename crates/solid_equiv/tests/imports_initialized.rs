@@ -621,6 +621,7 @@ fn broken(run: &Run) -> bool {
 }
 
 #[test]
+#[ignore = "needs Node and `pnpm install`"]
 fn reading_an_import_completes_where_proven() {
     let mut failures = Vec::new();
     let mut witnessed = Vec::new();
