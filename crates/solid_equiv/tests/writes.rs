@@ -1061,19 +1061,21 @@ fn choices() -> Vec<Choice> {
             props: "{}",
             premise: false,
         },
-        // A microtask that throws: recorded by the runner (`modes.cjs`), not its crash.
+        // A microtask that throws: recorded by the runner (`modes.cjs`), not its crash. Its
+        // registration returns (F1-T, the client build), so the early return is reached and
+        // chosen; the throw comes later, in the job.
         choice(
             "a microtask throws",
             with("queueMicrotask(() => { throw Error(\"mq\"); });\nif (on()) return <b>early</b>;"),
-            '-',
-            false,
+            'L',
+            true,
             true,
         ),
         choice(
             "a promise reaction throws",
             with("Promise.resolve().then(() => { throw Error(\"p\"); });\nif (on()) return <b>early</b>;"),
-            '-',
-            false,
+            'L',
+            true,
             true,
         ),
         // 4: a dead derived call is no read: nothing reads the signal before the write.
