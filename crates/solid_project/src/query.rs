@@ -1224,7 +1224,8 @@ impl<R: Resolver, S: Summaries> ConstantQuery<'_, R, S> {
     ///   imports no module of the project (premise: no bundler alias sends an installed
     ///   package's name into the project);
     /// - an asset or a stylesheet the resolver finds on disk under a relative specifier (no
-    ///   query: `?raw`, `?worker` are a plugin's), a `node:` builtin, or one of Solid's
+    ///   query: `?raw`, `?worker` are a plugin's; no `/src/x`, which Vite resolves from its
+    ///   root, the resolver from the disk's), a `node:` builtin, or one of Solid's
     ///   packages (whose identity the module's resolver keeps: below), none of which imports a
     ///   module of the project. Any other specifier the resolver does not send to a project
     ///   file (a virtual module, a URL, a package that resolves to nothing, which an alias
@@ -1378,9 +1379,11 @@ impl<R: Resolver, S: Summaries> ConstantQuery<'_, R, S> {
             .collect();
         for (specifier, target) in records {
             solid_kernel::work::tick();
-            let edge = if specifier.contains('?') {
+            let edge = if specifier.contains('?') || specifier.starts_with('/') {
+                // A query is a plugin's. `/src/x` is a path from Vite's root, which the
+                // resolver reads from the disk's (no file there: `Target::External`).
                 Edge::Unknown
-            } else if relative_specifier(&specifier) || specifier.starts_with('/') {
+            } else if relative_specifier(&specifier) {
                 match target {
                     Target::File(next) => self.module_edge(file, &specifier, next),
                     // A file on disk the resolver reads as no module (a stylesheet, an asset,

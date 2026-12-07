@@ -128,10 +128,11 @@ pub fn scan_program(program: &Program<'_>, source: &str) -> Vec<ImportRecord> {
 }
 
 fn has_dynamic_import(source: &str) -> bool {
+    // `/`: a comment may sit before the parenthesis (`import /* c */ ("x")`).
     source.match_indices("import").any(|(index, _)| {
         source[index + "import".len()..]
             .trim_start()
-            .starts_with('(')
+            .starts_with(['(', '/'])
     })
 }
 

@@ -295,6 +295,35 @@ fn probes() -> Vec<Probe> {
             ],
             answers: "U U",
         },
+        // A root-relative specifier back to the importer (Vite resolves `/src/…` from its root,
+        // the resolver from the disk's: no file there).
+        Probe {
+            name: "root-relative import back",
+            config: CONFIG,
+            files: vec![
+                ("src/entry.jsx", entry("import \"./t.js\";\n")),
+                ("src/i.jsx", plain()),
+                (
+                    "src/t.js",
+                    "import App from \"/src/i.jsx\";\nglobalThis.__render(App);\nexport const C = { n: 1 };\n".into(),
+                ),
+            ],
+            answers: "U U",
+        },
+        // The dynamic import back, a comment before its parenthesis.
+        Probe {
+            name: "dynamic import back, commented",
+            config: CONFIG,
+            files: vec![
+                ("src/entry.jsx", entry("")),
+                ("src/i.jsx", plain()),
+                (
+                    "src/t.js",
+                    "export const C = { n: 1 };\nexport const load = () => import /* c */ (\"./i.jsx\");\n".into(),
+                ),
+            ],
+            answers: "U U",
+        },
         // A stylesheet the closure reaches loads no module of the project.
         Probe {
             name: "stylesheet",
@@ -378,8 +407,8 @@ fn write(dir: &Path, probe: &Probe) {
     }
 }
 
-/// The facts at `src/i.jsx`'s marker, `client server`.
-fn facts(dir: &Path, probe: &Probe) -> String {
+/// The project host over the probe's app at `dir`, and `src/i.jsx`'s id.
+fn project(dir: &Path, probe: &Probe) -> (Project<NodeResolver>, solid_project::FileId) {
     let read = solid_project::builds::compile::compile("/vite.config.js", probe.config)
         .expect("a config the reader reads");
     let checks = Checks {
@@ -418,14 +447,25 @@ fn facts(dir: &Path, probe: &Probe) -> String {
         .graph()
         .file(&dir.join("src/i.jsx").display().to_string())
         .unwrap();
+    (project, importer)
+}
+
+/// The facts at the importer's marker, `client server`.
+fn marker(project: &Project<NodeResolver>, importer: solid_project::FileId) -> String {
     let found: Vec<String> = project
         .diagnostics(importer)
         .iter()
         .filter(|diagnostic| diagnostic.code == "test/imports-initialized")
         .map(|diagnostic| diagnostic.message.clone())
         .collect();
-    assert_eq!(found.len(), 1, "{}: {found:?}", probe.name);
+    assert_eq!(found.len(), 1, "{found:?}");
     found[0].clone()
+}
+
+/// The facts at `src/i.jsx`'s marker, `client server`.
+fn facts(dir: &Path, probe: &Probe) -> String {
+    let (project, importer) = project(dir, probe);
+    marker(&project, importer)
 }
 
 /// What each run did: `(label, entered, errors, marker, load error)`.
@@ -681,6 +721,7 @@ fn reading_an_import_completes_where_proven() {
     for twin in [
         "cycle const: dev client native",
         "importer in a cycle: dev ssr",
+        "root-relative import back: dev client native",
         "commonjs target: build client",
         "namespace over commonjs: build client",
     ] {
@@ -689,4 +730,65 @@ fn reading_an_import_completes_where_proven() {
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A far edit (a module the importer reaches through another) that closes an import cycle
+/// through the importer asks it again: `evaluated` no more, and again once the edit is undone.
+#[test]
+#[ignore = "needs `pnpm install`"]
+fn an_edit_far_away_closing_a_cycle_asks_again() {
+    let probe = Probe {
+        name: "far edit",
+        config: CONFIG,
+        files: vec![
+            ("src/entry.jsx", entry("")),
+            (
+                "src/i.jsx",
+                importer("import { C } from \"./t.js\";\n", "C"),
+            ),
+            (
+                "src/t.js",
+                "import \"./u.js\";\nexport const C = { n: 1 };\n".into(),
+            ),
+            ("src/u.js", "export const U = 1;\n".into()),
+        ],
+        answers: "P P",
+    };
+    let dir = std::env::temp_dir().join(format!(
+        "solid-equiv-initialized-far-{}",
+        std::process::id()
+    ));
+    write(&dir, &probe);
+    let dir = std::fs::canonicalize(&dir).unwrap();
+    let (mut project, importer) = project(&dir, &probe);
+    let u = dir.join("src/u.js").display().to_string();
+    assert_eq!(marker(&project, importer), "P P");
+    project.update(&u, "import \"./i.jsx\";\nexport const U = 1;\n");
+    assert_eq!(
+        marker(&project, importer),
+        "U U",
+        "a cycle closed through `u`"
+    );
+    project.update(&u, "export const U = 1;\n");
+    assert_eq!(marker(&project, importer), "P P", "the cycle opened again");
+    // A module created where `u` imports one that did not exist (a relative specifier that
+    // names no file is `Target::External` under `NodeResolver`: no build loads it, nothing
+    // runs), created closing a cycle, then edited out of it.
+    project.update(&u, "import \"./v.js\";\nexport const U = 1;\n");
+    let v = dir.join("src/v.js").display().to_string();
+    let cyclic_v = "import \"./i.jsx\";\nexport const V = 1;\n";
+    std::fs::write(&v, cyclic_v).unwrap();
+    project.update(&v, cyclic_v);
+    assert_eq!(
+        marker(&project, importer),
+        "U U",
+        "a cycle closed through a new `v`"
+    );
+    project.update(&v, "export const V = 1;\n");
+    assert_eq!(
+        marker(&project, importer),
+        "P P",
+        "`v` edited out of the cycle"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

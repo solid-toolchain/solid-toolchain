@@ -212,6 +212,11 @@ fn edges_the_graph_may_not_see() {
         with_t("export const C = 1;\nexport const load = () => import(\"./i.js\");\n"),
         None
     );
+    // The same, a comment before its parenthesis.
+    assert_eq!(
+        with_t("export const C = 1;\nexport const load = () => import /* c */ (\"./i.js\");\n"),
+        None
+    );
     // Imports the list does not name: a glob, a computed `import()`, `require`.
     for hidden in [
         "const pages = import.meta.glob(\"./*.js\");\n",
