@@ -576,20 +576,24 @@ pub fn names_one_file(
 /// A module extension written at the end of `base`, with the TypeScript siblings a host may
 /// take for it (`./a.js` names `a.ts` in TypeScript and esbuild).
 fn module_extension(base: &str) -> Option<(&str, &'static [&'static str])> {
-    [
-        (".js", [".ts", ".tsx"].as_slice()),
-        (".jsx", &[".tsx"]),
-        (".mjs", &[".mts"]),
-        (".cjs", &[".cts"]),
-        (".ts", &[]),
-        (".tsx", &[]),
-        (".mts", &[]),
-        (".cts", &[]),
-        (".tsrx", &[]),
-    ]
-    .into_iter()
-    .find_map(|(extension, siblings)| base.strip_suffix(extension).map(|stem| (stem, siblings)))
+    MODULE_EXTENSIONS
+        .into_iter()
+        .find_map(|(extension, siblings)| base.strip_suffix(extension).map(|stem| (stem, siblings)))
 }
+
+/// The module extensions [`one_file`] reads as written, with the TypeScript siblings it tries
+/// for each.
+const MODULE_EXTENSIONS: [(&str, &[&str]); 9] = [
+    (".js", &[".ts", ".tsx"]),
+    (".jsx", &[".tsx"]),
+    (".mjs", &[".mts"]),
+    (".cjs", &[".cts"]),
+    (".ts", &[]),
+    (".tsx", &[]),
+    (".mts", &[]),
+    (".cts", &[]),
+    (".tsrx", &[]),
+];
 
 /// The one file `base` (a normalized path, as a relative specifier or an alias's target names
 /// it before any extension is tried) names under every host, if exactly one candidate exists
@@ -633,6 +637,44 @@ pub fn one_file(base: &str, exists: impl Fn(&str) -> bool) -> Option<String> {
         }
     }
     if count == 1 { found } else { None }
+}
+
+/// Every other path that is a candidate [`one_file`] asks beside `path` for some base: a file
+/// created or removed at `path` may make a specifier that names one of these name one file or
+/// two. The bases `path` is a candidate of: itself; it with a host's extension, `index` and
+/// an extension, or `package.json` stripped; it with a TypeScript sibling's extension for the
+/// module extension written (`a.ts` for `./a.js`).
+pub fn sharing_candidates(path: &str) -> Vec<String> {
+    let mut bases: Vec<String> = vec![path.to_owned()];
+    for extension in HOST_EXTENSIONS {
+        if let Some(base) = path.strip_suffix(extension) {
+            bases.push(base.to_owned());
+            if let Some(directory) = base.strip_suffix("/index") {
+                bases.push(directory.to_owned());
+            }
+        }
+    }
+    if let Some(directory) = path.strip_suffix("/package.json") {
+        bases.push(directory.to_owned());
+    }
+    for (written, siblings) in MODULE_EXTENSIONS {
+        for sibling in siblings {
+            if let Some(stem) = path.strip_suffix(sibling) {
+                bases.push(format!("{stem}{written}"));
+            }
+        }
+    }
+    let candidates: std::cell::RefCell<Vec<String>> = std::cell::RefCell::default();
+    for base in &bases {
+        let _ = one_file(base, |candidate| {
+            let mut candidates = candidates.borrow_mut();
+            if candidate != path && !candidates.iter().any(|known| known == candidate) {
+                candidates.push(candidate.to_owned());
+            }
+            false
+        });
+    }
+    candidates.into_inner()
 }
 
 /// The stem of a path a specifier names (`src/c` of `src/c.js`, `src/c.ts` or `src/c`): its
@@ -833,7 +875,37 @@ pub(crate) fn normalize_into(out: &mut String, pieces: &[&str]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_normalized, normalize_into, normalize_path};
+    use super::{is_normalized, normalize_into, normalize_path, sharing_candidates};
+
+    #[test]
+    fn candidates_beside_a_file() {
+        let beside = sharing_candidates("/s/u.ts");
+        // `./u.js` (TypeScript's sibling), `./u` (another extension, a directory's index).
+        for path in [
+            "/s/u.js",
+            "/s/u.tsx",
+            "/s/u.mjs",
+            "/s/u/index.ts",
+            "/s/u/package.json",
+        ] {
+            assert!(
+                beside.iter().any(|known| known == path),
+                "{path}: {beside:?}"
+            );
+        }
+        assert!(!beside.iter().any(|known| known == "/s/u.ts"));
+        // An index: `./u` names it beside `u.js`.
+        assert!(
+            sharing_candidates("/s/u/index.js")
+                .iter()
+                .any(|known| known == "/s/u.js")
+        );
+        assert!(
+            sharing_candidates("/s/u/package.json")
+                .iter()
+                .any(|known| known == "/s/u.ts")
+        );
+    }
 
     #[test]
     fn normalizes() {

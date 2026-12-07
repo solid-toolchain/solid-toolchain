@@ -846,6 +846,8 @@ pub struct ConstantQuery<'q, R, S> {
     /// Which files are in no import cycle over a complete closure ([`ConstantQuery::acyclic`]),
     /// as the walk closed them.
     closure: Closure,
+    /// The host's walk, kept across queries ([`ConstantQuery::sharing_closures`]).
+    closures: Option<&'q std::sync::Mutex<Closures>>,
 }
 
 /// What one summary adds to [`constant_names`]: its constants' names and its components' with
@@ -937,7 +939,18 @@ impl<'q, R: Resolver, S: Summaries> ConstantQuery<'q, R, S> {
             names: None,
             shared: None,
             closure: Closure::default(),
+            closures: None,
         }
+    }
+
+    /// This query with [`ConstantQuery::acyclic`]'s walk kept in `closures` (a host's cell):
+    /// what one query closed, the next asks no more, while the graph stays at the revision
+    /// the walk read ([`ModuleGraph::revision`]) or the host drops only the files an edit may
+    /// move ([`Closures::forget`]). The summaries must be the host's, the same for every query
+    /// sharing the cell.
+    pub fn sharing_closures(mut self, closures: &'q std::sync::Mutex<Closures>) -> Self {
+        self.closures = Some(closures);
+        self
     }
 
     /// [`ConstantQuery::new`] with the [`constant_names`] kept in `names` (a host's cell, which
@@ -1075,6 +1088,48 @@ fn in_node_modules(path: &str) -> bool {
 struct Closure {
     marks: rustc_hash::FxHashMap<FileId, Mark>,
     next: u32,
+}
+
+/// [`ConstantQuery::acyclic`]'s walk kept by a host across queries and edits
+/// ([`ConstantQuery::sharing_closures`]): each file's mark is a function of what the file
+/// reaches through the graph's edges (their targets, the files' summaries and scan errors, the
+/// resolver's answers about them), so an edit moves the marks of the files that reach a file
+/// it changed alone ([`Closures::forget`]). Valid at one graph revision
+/// ([`ModuleGraph::revision`]): asked at another, emptied first.
+#[derive(Default)]
+pub struct Closures {
+    revision: Option<u64>,
+    closure: Closure,
+}
+
+impl Closures {
+    /// Empties the walk unless it was made at `revision`, then keeps it for `revision`.
+    fn at(&mut self, revision: u64) {
+        if self.revision != Some(revision) {
+            self.closure = Closure::default();
+            self.revision = Some(revision);
+        }
+    }
+
+    /// Forgets every file's mark.
+    pub fn clear(&mut self) {
+        self.revision = None;
+        self.closure = Closure::default();
+    }
+
+    /// The edit from the graph at `before` to the one at `after` moved what `files` reach and
+    /// nothing else: their marks are dropped, the others kept for `after`. A walk made at
+    /// another revision than `before` is emptied.
+    pub fn forget(&mut self, before: u64, after: u64, files: impl IntoIterator<Item = FileId>) {
+        if self.revision != Some(before) {
+            self.clear();
+            return;
+        }
+        for file in files {
+            self.closure.marks.remove(&file);
+        }
+        self.revision = Some(after);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1245,16 +1300,29 @@ impl<R: Resolver, S: Summaries> ConstantQuery<'_, R, S> {
     /// One walk (Tarjan's algorithm, iteratively) over what the question reaches, kept for the
     /// query: each file's imports are read once per query.
     pub fn acyclic(&mut self, file: FileId) -> bool {
+        // The host's walk, while it was made on this graph (a panic below leaves it empty).
+        let mut kept = self.closures.map(|closures| {
+            let mut kept = closures
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            kept.at(self.exports.graph.revision());
+            std::mem::swap(&mut self.closure, &mut kept.closure);
+            kept
+        });
         if !matches!(self.closure.marks.get(&file), Some(Mark::Closed { .. })) {
             self.close(file);
         }
-        matches!(
+        let acyclic = matches!(
             self.closure.marks.get(&file),
             Some(Mark::Closed {
                 complete: true,
                 alone: true
             })
-        )
+        );
+        if let Some(kept) = &mut kept {
+            std::mem::swap(&mut self.closure, &mut kept.closure);
+        }
+        acyclic
     }
 
     /// Tarjan's walk from `root`, closing every component it reaches.
@@ -1267,6 +1335,8 @@ impl<R: Resolver, S: Summaries> ConstantQuery<'_, R, S> {
             complete: bool,
             looped: bool,
         }
+        // Every file a walk opened is closed when it ends: the indexes order the open ones.
+        self.closure.next = 0;
         let mut frames: Vec<Frame> = Vec::new();
         let mut stack: Vec<FileId> = Vec::new();
         let open =

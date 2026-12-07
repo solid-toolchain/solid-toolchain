@@ -792,3 +792,54 @@ fn an_edit_far_away_closing_a_cycle_asks_again() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A file created beside a module the importer reaches (`u.ts` beside `u.js`, which `t` imports
+/// as `./u.js`) moves no import of `t`'s (the resolver finds `u.js` as written), yet
+/// `./u.js` names two files now (TypeScript and esbuild take `u.ts` for it), so no host's answer is
+/// proven: the closure is incomplete, and the importer, whose own imports did not move, is
+/// asked again (an edit asks again the readers that reach what it may move, the candidates
+/// beside the file it created included).
+#[test]
+#[ignore = "needs `pnpm install`"]
+fn a_file_created_beside_a_module_far_away_asks_again() {
+    let probe = Probe {
+        name: "far sibling",
+        config: CONFIG,
+        files: vec![
+            ("src/entry.jsx", entry("")),
+            (
+                "src/i.jsx",
+                importer("import { C } from \"./t.js\";\n", "C"),
+            ),
+            (
+                "src/t.js",
+                "import \"./u.js\";\nexport const C = { n: 1 };\n".into(),
+            ),
+            ("src/u.js", "export const U = 1;\n".into()),
+        ],
+        answers: "P P",
+    };
+    let dir = std::env::temp_dir().join(format!(
+        "solid-equiv-initialized-sibling-{}",
+        std::process::id()
+    ));
+    write(&dir, &probe);
+    let dir = std::fs::canonicalize(&dir).unwrap();
+    let (mut project, importer) = project(&dir, &probe);
+    assert_eq!(marker(&project, importer), "P P");
+    let sibling = dir.join("src/u.ts").display().to_string();
+    std::fs::write(&sibling, "export const U = 2;\n").unwrap();
+    project.update(&sibling, "export const U = 2;\n");
+    assert_eq!(
+        marker(&project, importer),
+        "U U",
+        "`./u.js` names `u.js` and `u.ts`"
+    );
+    // What a fresh load of the same files answers.
+    let mut both = probe;
+    both.files
+        .push(("src/u.ts", "export const U = 2;\n".into()));
+    let (fresh, importer) = self::project(&dir, &both);
+    assert_eq!(marker(&fresh, importer), "U U", "a fresh load");
+    let _ = std::fs::remove_dir_all(&dir);
+}
