@@ -32,7 +32,9 @@ new)
   cache=packages/compiler/corpus/.cache
   if [ ! -d "$main/$cache" ]; then (cd "$main" && node packages/compiler/scripts/corpus.mjs fetch); fi
   [ -e "$dir/$cache" ] || ln -s "$main/$cache" "$dir/$cache"
-  (cd "$dir" && pnpm install --offline --frozen-lockfile --silent) || echo "pnpm install --offline failed; run it online in $dir" >&2
+  # pnpm may only be reachable through corepack (no shim on PATH).
+  if command -v pnpm >/dev/null 2>&1; then pnpm_cmd=(pnpm); else pnpm_cmd=(corepack pnpm); fi
+  (cd "$dir" && "${pnpm_cmd[@]}" install --offline --frozen-lockfile --silent) || echo "${pnpm_cmd[*]} install --offline failed; run it online in $dir" >&2
   jobs=${SC_JOBS:-3}
   {
     echo "export CARGO_TARGET_DIR='$dir/target'"
