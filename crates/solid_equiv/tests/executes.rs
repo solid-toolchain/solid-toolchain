@@ -1164,6 +1164,60 @@ const ANCHORS: &[Anchored] = &[
         "import { run } from \"@TESTS@/foreign-stub.ts\";\nrun(() => { const xs = [1, 2]; for (let i = 0; i < xs.length; i++) xs[i]; const it = xs[Symbol.iterator]; const n = (() => {})[\"na\" + \"me\"]; });\nexport function App() { S(z); const [r, w] = createSignal(0); S(a); return <p />; }",
         &[("z P P", "R R"), ("a P P", "R R")],
     ),
+    // M14 P0: `createContext(d[, o])` imported from `solid-js` completes (Solid 2.0.4, every
+    // build: `Symbol(o && o.name || "")` and two writes on a fresh function; development reads
+    // `arguments.length`), where F4 vouches for `Symbol`: a module defining a context at its
+    // top level is loaded, so its exported component is an entry (ruling L).
+    (
+        "P0 a context at the top level: the export is an entry",
+        "import { createContext } from \"solid-js\";\nconst C = createContext(1);\nexport function App() { S(a); return <p />; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "P0 no default, a named one, an alias, a default that completes",
+        "import { createContext, createContext as cc } from \"solid-js\";\ncreateContext();\nconst N = createContext(null, { name: \"x\" });\nconst D = cc({ a: [1, \"b\"] }, { name: `ctx`, other: 1 });\nexport function App() { S(a); return <p />; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "P0 twin: a getter in the options throws at load",
+        "import { createContext } from \"solid-js\";\nconst C = createContext(1, { get name(): string { throw new Error(\"name\"); } });\nexport function App() { S(a); return <p />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "P0 twin: a symbol as the name throws at load (Symbol converts it)",
+        "import { createContext } from \"solid-js\";\nconst C = createContext(1, { name: Symbol(\"n\") as any });\nexport function App() { S(a); return <p />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "P0 twin: options not a literal",
+        "import { createContext } from \"solid-js\";\nconst o = { name: \"x\" };\nconst C = createContext(1, o);\nexport function App() { S(a); return <p />; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "P0 twin: a spread argument",
+        "import { createContext } from \"solid-js\";\nconst xs: [number] = [1];\nconst C = createContext(...xs);\nexport function App() { S(a); return <p />; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "P0 twin: a default that throws",
+        "import { createContext } from \"solid-js\";\nconst C = createContext((null as any).x);\nexport function App() { S(a); return <p />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "P0 twin: a local createContext shadows Solid's",
+        "function createContext(d?: unknown): unknown { throw new Error(\"local\"); }\nconst C = createContext(1);\nexport function App() { S(a); return <p />; }",
+        &[("a U U", "- -")],
+    ),
+    (
+        "P0 twin: Symbol replaced (F4), the client build throws at load",
+        "import { createContext } from \"solid-js\";\nimport { run } from \"@TESTS@/foreign-stub.ts\";\nrun(() => { if (typeof window === \"undefined\") return; let k = 1; const s = Symbol; (Symbol as any) = function (d?: string) { if (k) { k = 0; throw new Error(\"symbol\"); } return s(d); }; });\nconst C = createContext(1);\nexport function App() { S(a); return <p />; }",
+        &[("a U U", "- R")],
+    ),
+    (
+        "P0 twin: a throw before the context (D2/L)",
+        "import { createContext } from \"solid-js\";\n(null as any).x;\nconst C = createContext(1);\nexport function App() { S(a); return <p />; }",
+        &[("a U U", "- -")],
+    ),
     (
         "created where an expression creates it",
         "const save = (S(b), /*{b*/async () => 1/*}*/);\nexport function App() { const f = (S(a), /*{a*/() => 1/*}*/); return <p />; }",
