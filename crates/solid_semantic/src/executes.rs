@@ -201,7 +201,7 @@
 //!    chain. The mode facts prove the node runs whenever its function's body runs
 //!    to it (`Run::Runs`), it is not where the renderer defers it (a component's props or
 //!    children, a native element's expression container: `Completion::deferred`; but the
-//!    children a woken tag runs, W-a above), and not in
+//!    children a woken tag runs, W-a above, and fact M6's piece P4 below), and not in
 //!    a loop or a `catch` clause of its own function (`Completion::looped`: zero runs), and not
 //!    in a destructuring pattern (`Completion::reordered`: it runs after the value it
 //!    destructures, written after it). A pattern a declarator with an initializer binds, or a
@@ -219,6 +219,27 @@
 //!    props and children in (`Completion::getter`), their steps are not judged: they run when
 //!    the component reads them, never before its body starts, and the tag's own step comes
 //!    before anything after it. Inside one, every step before the node is.
+//!
+//! **Insert containers** (fact M6, piece P4, client build only: `Chains::inserted`). A node,
+//! or a site, whose one deferred place is a child expression container X of a native template
+//! T (`Completion::insert`: X in no component's props or children and in no other expression
+//! container; its expression not dynamic, so both client compilers, `@solidjs/babel-plugin`
+//! 2.0.3 and this one, pass it to `insert` as it is, evaluated where X is in T's code), under
+//! a host attesting the DOM output, runs there when T is in its function's own code, on a
+//! chain where Solid may create a primitive (`Chains::creates`: an earlier insert creates a
+//! render effect, which development forbids in an effect callback), and nothing before it
+//! may complete abruptly: the steps before T (outside local components' getters), what T
+//! runs before X (`Oracle::insert_limit`: every eager part of the elements before X, as a set,
+//! every earlier insert with its value's kind, every step of T in no part; T's dynamic
+//! attributes only where the host attests the effect wrapper, which computes them after
+//! every insert; an attribute with a comment, a non-dynamic one and an `on…` one are eager;
+//! a template P1 declines whatever its steps is not proven), and X's own steps before it
+//! (`AbruptSteps::inside`). The client half of `{!isServer ? <C /> : null}` runs `C` so.
+//! This only grants `Proven` (under `<Errored>` an effect part still computes after a
+//! throwing insert: nothing here says what does not run). Never the server build, a dynamic
+//! container (`{cond() && <C />}`), an accessor that is a function literal
+//! (`{() => <C />}`: no call F1 sees), a template inside another container or a
+//! component's children. Runtime twins: `solid_equiv`'s `inserts`.
 //!
 //! **Creation** ([`Executes::created`]): a function is created where the expression that
 //! creates it, or its declaration, is written: points 1–3 at that place in the code holding it.
@@ -395,6 +416,10 @@ pub struct Chains {
     /// K-Show: by reached function, whether Solid 2.0.4 may create a memo where its chain runs
     /// it ([`Chains::creates`]).
     creates: Vec<bool>,
+    /// Fact M6, piece P4: by template, the position up to which its insert containers run
+    /// (`Oracle::insert_limit`, on the chain that reached its function), found on the first
+    /// question about one of them ([`Chains::inserted`]).
+    limits: std::cell::RefCell<FxHashMap<usize, u32>>,
 }
 
 /// The kind of entry a chain of [`Chains`] starts from ([module documentation](self), point 1).
@@ -440,6 +465,7 @@ impl Chains {
             entered: Vec::new(),
             steps: (0..count).map(|_| OnceCell::new()).collect(),
             creates: vec![false; count],
+            limits: Default::default(),
         }
     }
 
@@ -639,9 +665,13 @@ impl Chains {
         woken: &Woken<'_>,
     ) -> bool {
         let evaluated = Span::new(site.span.start, completion.site_end(site));
+        // In an insert container (fact M6, P4), what runs before it in its template and its own
+        // steps before the site (the filter admitted it only there: `Executes::find_with`).
+        let abrupt = if completion.insert(site.span).is_some() {
+            self.inserted(completion, oracle, ask, function, evaluated) != Some(true)
         // In a getter (W-a: children a woken tag runs), every step before the site is judged
         // but those of the site's own tag's getters, which run when its component reads them.
-        let abrupt = if completion.getter(evaluated) {
+        } else if completion.getter(evaluated) {
             let steps = self.steps[function.index()].get_or_init(|| {
                 let chain = |function: FnId| self.via[function.index()];
                 oracle.abrupt_steps(completion, function, &chain, ask)
@@ -656,6 +686,65 @@ impl Chains {
             || completion.looped(calls, site.span.start)
             || completion.reordered(site.span)
             || !runs((oracle.reach)(site.span), completion, site.span, woken))
+    }
+
+    /// Fact M6, piece P4, in the client build: whether the node at `node`, in the reached
+    /// `function`'s own code, inside an insert container X of a native template T
+    /// ([`Completion::insert`]: X the one place the renderer defers holding it, its expression
+    /// passed to `insert` as it is), runs once the function's code reaches T, as far as what
+    /// runs before it shows. `None` where no such container holds it.
+    ///
+    /// Solid 2.0.4's client compilers (`@solidjs/babel-plugin` 2.0.3 and this one, hydratable or
+    /// not) clone T, then bind each element's eager parts and run its children's inserts in
+    /// pre-order, evaluating X's expression as `insert`'s argument where X is; T's dynamic
+    /// attributes are computed after every insert (where the host attests the effect wrapper;
+    /// otherwise they are eager). So, with T in `function`'s own code (not a nested function's)
+    /// on a chain where Solid may create a primitive (an earlier insert's render effect:
+    /// [`Chains::creates`]), the node runs when nothing before it may complete abruptly among:
+    /// the steps before T outside the getters of local components (`Chains::first_at`'s eager
+    /// view); what T runs before X (`Oracle::insert_limit`: every part but its effect
+    /// attributes, every step of T's own in no part); and X's own steps before the node
+    /// (`AbruptSteps::inside`). This only ever proves that the node runs (under `<Errored>` an
+    /// effect part still computes after a throwing insert: nothing here says what does not).
+    fn inserted(
+        &self,
+        completion: &Completion,
+        oracle: &Oracle<'_>,
+        ask: Ask,
+        function: FnId,
+        node: Span,
+    ) -> Option<bool> {
+        let (index, container) = completion.insert(node)?;
+        let (root, holder) = (
+            completion.template_root(index),
+            completion.template_function(index),
+        );
+        if ask.builds != Builds::Client
+            || holder != Some(function)
+            || !self.reached[function.index()]
+            || !self.creates[function.index()]
+        {
+            return Some(false);
+        }
+        let known = self.limits.borrow().get(&index).copied();
+        let limit = known.unwrap_or_else(|| {
+            let chain = |function: FnId| self.via[function.index()];
+            let limit = oracle.insert_limit(completion, index, Some(&chain), ask);
+            self.limits.borrow_mut().insert(index, limit);
+            limit
+        });
+        if container.start >= limit
+            || self.eager[function.index()]
+                .as_ref()
+                .is_some_and(|first| first.span.end <= root.start)
+        {
+            return Some(false);
+        }
+        let steps = self.steps[function.index()].get_or_init(|| {
+            let chain = |function: FnId| self.via[function.index()];
+            oracle.abrupt_steps(completion, function, &chain, ask)
+        });
+        Some(!steps.inside(container, node))
     }
 
     /// Whether `function` was reached.
@@ -1153,6 +1242,8 @@ pub struct Executes {
     woken: FxHashSet<u32>,
     /// W-a: the places known excused for `woken` ([`Excusal`]).
     excusal: Excusal,
+    /// The build it answers for.
+    ask: Ask,
 }
 
 impl Executes {
@@ -1240,10 +1331,13 @@ impl Executes {
         };
         let default = |site: &Site| {
             let to = calls.get(site.to);
+            // Fact M6, P4: a site in an insert container of the client build's template is
+            // judged where it runs (`Chains::site_runs`).
             if to.kind != FunctionKind::Function
                 || to.deferred
                 || to.derived
-                || completion.deferred_unless(site.span, &admits, &excusal)
+                || (completion.deferred_unless(site.span, &admits, &excusal)
+                    && !(ask.builds == Builds::Client && completion.insert(site.span).is_some()))
             {
                 return false;
             }
@@ -1336,6 +1430,7 @@ impl Executes {
             effects: Default::default(),
             woken: woken.into_inner(),
             excusal,
+            ask,
         }
     }
 
@@ -1502,6 +1597,7 @@ impl Executes {
             effects: Default::default(),
             woken,
             excusal,
+            ask,
         }
     }
 
@@ -1722,14 +1818,26 @@ impl Executes {
         if !runs(run, completion, span, &woken) {
             return Exec::Unknown(Why::Reach(run));
         }
-        if completion.deferred_unless(span, &admits, &self.excusal) {
-            return Exec::Unknown(Why::Deferred);
-        }
+        // Fact M6, P4: in an insert container of the client build's template, judged there.
+        let inserted = if completion.deferred_unless(span, &admits, &self.excusal) {
+            match self
+                .chains
+                .inserted(completion, oracle, self.ask, function, span)
+            {
+                Some(true) => true,
+                _ => return Exec::Unknown(Why::Deferred),
+            }
+        } else {
+            false
+        };
         if completion.looped_in(calls, function, span.start) {
             return Exec::Unknown(Why::Looped);
         }
         if !anchored && completion.reordered(span) {
             return Exec::Unknown(Why::Reordered);
+        }
+        if inserted {
+            return Exec::Proven;
         }
         match self.chains.first_at(completion, function, span) {
             Some(runs) if before(runs.span, span) => Exec::Unknown(Why::Abrupt(runs.clone())),

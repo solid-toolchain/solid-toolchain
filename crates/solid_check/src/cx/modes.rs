@@ -347,6 +347,15 @@ impl CheckCx<'_, '_> {
                                 self.render_config().generate.known(),
                                 Some(OutputMode::Dom | OutputMode::Ssr | OutputMode::Web)
                             ),
+                            // Fact M6, P4: an insert container runs at its place in the
+                            // client build's template code; a dynamic attribute after the
+                            // inserts only where the effect wrapper is attested on.
+                            dom: matches!(
+                                self.render_config().generate.known(),
+                                Some(OutputMode::Dom | OutputMode::Web)
+                            ),
+                            effect_wrapper: self.render_config().effect_wrapper.known()
+                                == Some(&true),
                         },
                         &|group| self.intrinsics().intact(group),
                     )

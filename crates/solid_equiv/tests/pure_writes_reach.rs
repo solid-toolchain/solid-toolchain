@@ -135,7 +135,8 @@ const PROBES: &[Probe] = &[
         "a site under !import.meta.env.SSR",
         "function Row() { W(a); return <i />; }\nconst App = () => <div>{import.meta.env.SSR ? null : <Row />}</div>;",
         // Silent (it threw): a recall loss from `executes`' entry list (fact F1), a render
-        // site in a native element's expression container. Reported under `vd` before.
+        // site in a dynamic insert container (a member read: fact M6's P4 leaves it out).
+        // Reported under `vd` before.
         &[],
     ),
     (
@@ -152,9 +153,9 @@ const PROBES: &[Probe] = &[
     (
         "a component rendered on the client only",
         "function Row() { W(a); return <i />; }\nconst App = () => <div>{isServer ? null : <Row />}</div>;",
-        // Silent (it threw): a recall loss from `executes`' entry list (fact F1), a render
-        // site in a native element's expression container. Reported under every host before.
-        &[],
+        // A render site in the template's first insert container, which the client build runs
+        // there (fact M6, P4: its expression is no dynamic one, passed to `insert` as it is).
+        &[("a", ALL)],
     ),
     (
         "a helper called on the server only",

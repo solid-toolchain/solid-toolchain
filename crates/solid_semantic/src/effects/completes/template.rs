@@ -72,6 +72,15 @@
 //! runtime read hook `Templates::hook` does not see: it is open only around a verdict's
 //! reads, never while a component's render creates a template.
 //!
+//! **Piece P4** ([`Oracle::insert_limit`], [`Completion::insert`]): the same template code runs
+//! an insert container's expression at its place, after the eager parts of every element
+//! before it and every earlier insert, and before the effect computing the dynamic
+//! attributes. A part P4 judges as P1 does; an attribute it leaves out only where the host
+//! attests the effect wrapper (with `effectWrapper: false` every dynamic attribute is set
+//! where its element is bound, verified on `@solidjs/babel-plugin` 2.0.3's output) and it is
+//! dynamic, holds no comment and is no `on…` attribute (a static-marked or non-dynamic value is
+//! set where its element is bound).
+//!
 //! **Cost.** Each template is recorded once by [`Completion::of`]'s walk, at its root (its
 //! elements, attributes and children visited once more there); a question scans the template's
 //! parts' own steps, two binary searches each.
@@ -126,6 +135,16 @@ pub(super) struct Templates {
     discharged: FxHashSet<Span>,
     /// The module may install Solid's read hook (`setReadWatch`): no signal read is vouched for.
     hooked: bool,
+    /// Piece P4: each insert container of a native element whose expression the client
+    /// compilers pass to `insert` as it is (not dynamic, so evaluated as the call's argument,
+    /// in the template's code), by its start: its end and its template ([`Completion::insert`]).
+    inserts: FxHashMap<u32, (u32, usize)>,
+    /// Piece P4: the host attests the DOM output (`generate` the DOM's or the web's).
+    pub(super) dom: bool,
+    /// Piece P4: the host attests the compiler binds dynamic attributes in the template's
+    /// effect (`effectWrapper` on): with it off they are written where their element is bound,
+    /// before the inserts after it (verified on `@solidjs/babel-plugin` 2.0.3's output).
+    pub(super) effect_wrapper: bool,
 }
 
 struct Template {
@@ -150,6 +169,12 @@ struct Part {
     /// A component child (fact M6, P3a): its own step is the tag's, proven only as
     /// [`super::Hazard::Component`].
     component: bool,
+    /// Piece P4: an attribute the client compilers compute in the template's effect, after
+    /// every insert, where the host attests the effect wrapper ([`Templates::effect_wrapper`]):
+    /// dynamic (Babel's `isDynamic`, nested JSX skipped or not), no comment in it (a static
+    /// marker, whatever the host's, moves it to its element's eager position), not an event
+    /// (`on…`, in any case). Every other part runs before the inserts after it.
+    effect: bool,
 }
 
 /// What the walk keeps while recording templates.
@@ -296,11 +321,17 @@ impl Items<'_> {
                         continue;
                     }
                     let kind = self.kind(expression, template);
+                    let effect = !name
+                        .get(..2)
+                        .is_some_and(|on| on.eq_ignore_ascii_case("on"))
+                        && self.dynamic_part(expression)
+                        && !self.commented(attribute.span);
                     template.parts.push(Part {
                         span: attribute.span,
                         value: expression.span(),
                         safe: kind == PRIMITIVE && !(file && name == "value"),
                         component: false,
+                        effect,
                     });
                 }
                 Some(_) => fail(template, attribute.span),
@@ -323,11 +354,24 @@ impl Items<'_> {
                         continue;
                     };
                     let kind = self.kind(expression, template);
+                    // Piece P4: passed to `insert` as it is (Babel's `isDynamic` with nested
+                    // JSX skipped, as both compilers ask of a native element's child).
+                    if self
+                        .jsx
+                        .get(expression.node_id())
+                        .is_some_and(|dynamic| !dynamic.without_tags)
+                    {
+                        self.record
+                            .templates
+                            .inserts
+                            .insert(container.span.start, (container.span.end, index));
+                    }
                     template.parts.push(Part {
                         span: container.span,
                         value: expression.span(),
                         safe: kind != 0 && kind & OTHER == 0,
                         component: false,
+                        effect: false,
                     });
                 }
                 // A component of the module (fact M6, P3a): an insert of what `createComponent`
@@ -344,6 +388,7 @@ impl Items<'_> {
                         value: child.span,
                         safe: true,
                         component: true,
+                        effect: false,
                     });
                 }
                 // A member or namespaced tag; a fragment, a spread: P1 proves none.
@@ -446,6 +491,26 @@ impl Items<'_> {
         }
     }
 
+    /// Piece P4: whether the client compilers compute the attribute value `expression` in the
+    /// template's effect (dynamic even with nested JSX skipped, so under either reading of
+    /// Babel's `isDynamic`; the static marker aside, which [`Items::commented`] rules out).
+    fn dynamic_part(&self, expression: &Expression<'_>) -> bool {
+        self.jsx
+            .get(expression.node_id())
+            .is_some_and(|dynamic| dynamic.without_tags)
+    }
+
+    /// Piece P4: whether a comment starts inside `span` (any comment: the compiler's static
+    /// marker is a free string, `staticMarker`, not attested).
+    fn commented(&self, span: Span) -> bool {
+        let after = self
+            .comments
+            .partition_point(|comment| comment.span.start < span.start);
+        self.comments
+            .get(after)
+            .is_some_and(|comment| comment.span.start < span.end)
+    }
+
     /// The getter `call` reads, when it is a plain signal's every value of which is a primitive
     /// literal, called directly with no argument (module documentation).
     fn signal(&self, call: &CallExpression<'_>) -> Option<SymbolId> {
@@ -544,6 +609,15 @@ fn fail(template: &mut Template, span: Span) {
     });
 }
 
+/// The code a template's part is judged in: the function holding it, on the chain `via`, in
+/// the build `ask` asks about.
+#[derive(Clone, Copy)]
+struct Judged<'v> {
+    function: FnId,
+    via: Option<Via<'v>>,
+    ask: Ask,
+}
+
 /// What [`Oracle::template`] found of one template: its first two parts not proven (two
 /// leave none out, whichever part a caller excepts), each with its value's span when it is a
 /// part with a value. `Unknown` where nothing is known.
@@ -571,6 +645,37 @@ impl Stops {
 }
 
 impl Completion {
+    /// Fact M6, piece P4: the insert container holding `span` (the template's index, the
+    /// container's span), where it is the one place the renderer defers holding `span`
+    /// ([`Completion::deferred`]: the container is in no component's props or children, no
+    /// other native element's expression container) and its expression is passed to `insert`
+    /// as it is ([`Templates::inserts`]), in a module whose host attests the DOM output.
+    pub fn insert(&self, span: Span) -> Option<(usize, Span)> {
+        if !self.templates.dom || !self.deferred(span) {
+            return None;
+        }
+        let at = self
+            .nested
+            .partition_point(|(region, _, _)| region.start <= span.start)
+            .checked_sub(1)?;
+        let (mut region, mut tag, mut parent) = self.nested[at];
+        // The innermost place holding `span`: that place or one holding it.
+        while !(region.start <= span.start && span.start < region.end) {
+            solid_kernel::work::tick();
+            (region, tag, parent) = self.nested[parent?];
+        }
+        if tag.is_some() || parent.is_some() || span.end > region.end {
+            return None;
+        }
+        let &(end, index) = self.templates.inserts.get(&region.start)?;
+        (end == region.end).then_some((index, region))
+    }
+
+    /// The function whose own code holds template `index`.
+    pub fn template_function(&self, index: usize) -> Option<FnId> {
+        self.templates.list[index].function
+    }
+
     /// The template holding the native element `element` (its `JSXElement`'s node), by its
     /// index, and the function whose own code holds it.
     pub fn template(&self, element: NodeId) -> Option<(usize, Option<FnId>)> {
@@ -608,7 +713,6 @@ impl Oracle<'_> {
         if ask.builds != Builds::Client || self.contextual || !completion.walked[function.index()] {
             return Stops::Unknown;
         }
-        let items = &completion.items[function.index()];
         let mut proving = Vec::new();
         // Each inlined callee proven once: from the earliest call start (a later call's
         // bindings are initialized wherever an earlier one's are).
@@ -618,64 +722,159 @@ impl Oracle<'_> {
             if stops.len() == 2 {
                 break;
             }
-            if !part.safe {
-                stops.push((
-                    Some(part.value),
-                    Runs {
-                        span: part.span,
-                        kind: Kind::Jsx,
-                    },
-                ));
-                continue;
-            }
-            // The part's own steps: those that start and end inside it.
-            let from = items.partition_point(|item| item.span.end < part.span.start);
-            for item in &items[from..] {
-                solid_kernel::work::tick();
-                if item.span.end > part.span.end {
-                    break;
-                }
-                if item.span.start < part.span.start {
-                    continue;
-                }
-                let proven = match &item.hazard {
-                    // The part itself, which F1 does not prove: this fact does.
-                    Hazard::Always(Kind::Jsx) => item.span == part.span && !part.component,
-                    Hazard::Always(Kind::Conversion) => templates.discharged.contains(&item.span),
-                    Hazard::Read(Read::Call(getter)) => {
-                        vouched && templates.signals.contains(getter)
-                    }
-                    Hazard::Call(Callee::Function(Some(callee)))
-                        if vouched && (self.reach)(item.span) != Run::Never =>
-                    {
-                        let start = item.span.start;
-                        inlined
-                            .get(callee)
-                            .is_some_and(|&earliest| earliest <= start)
-                            || (self.inline(completion, function, *callee, start, via, ask) && {
-                                inlined.insert(*callee, start);
-                                true
-                            })
-                    }
-                    _ => false,
-                };
-                if !proven
-                    && self
-                        .abrupt(completion, function, item, via, ask, &mut proving)
-                        .unwrap_or(true)
-                {
-                    stops.push((
-                        Some(part.value),
-                        Runs {
-                            span: item.span,
-                            kind: item.kind(),
-                        },
-                    ));
-                    break;
-                }
+            let judged = Judged { function, via, ask };
+            if let Some(stop) = self.part(completion, part, judged, &mut inlined, &mut proving) {
+                stops.push((Some(part.value), stop));
             }
         }
         Stops::Known(stops)
+    }
+
+    /// The first step of `part`, of a template in `judged.function`'s own code, not proven to
+    /// complete (module documentation: its own steps, its value's kind), or `None`.
+    fn part(
+        &self,
+        completion: &Completion,
+        part: &Part,
+        judged: Judged<'_>,
+        inlined: &mut FxHashMap<FnId, u32>,
+        proving: &mut Vec<FnId>,
+    ) -> Option<Runs> {
+        let Judged { function, via, ask } = judged;
+        if !part.safe {
+            return Some(Runs {
+                span: part.span,
+                kind: Kind::Jsx,
+            });
+        }
+        let templates = &completion.templates;
+        let vouched = !templates.hooked;
+        let items = &completion.items[function.index()];
+        // The part's own steps: those that start and end inside it.
+        let from = items.partition_point(|item| item.span.end < part.span.start);
+        for item in &items[from..] {
+            solid_kernel::work::tick();
+            if item.span.end > part.span.end {
+                break;
+            }
+            if item.span.start < part.span.start {
+                continue;
+            }
+            let proven = match &item.hazard {
+                // The part itself, which F1 does not prove: this fact does.
+                Hazard::Always(Kind::Jsx) => item.span == part.span && !part.component,
+                Hazard::Always(Kind::Conversion) => templates.discharged.contains(&item.span),
+                Hazard::Read(Read::Call(getter)) => vouched && templates.signals.contains(getter),
+                Hazard::Call(Callee::Function(Some(callee)))
+                    if vouched && (self.reach)(item.span) != Run::Never =>
+                {
+                    let start = item.span.start;
+                    inlined
+                        .get(callee)
+                        .is_some_and(|&earliest| earliest <= start)
+                        || (self.inline(completion, function, *callee, start, via, ask) && {
+                            inlined.insert(*callee, start);
+                            true
+                        })
+                }
+                _ => false,
+            };
+            if !proven
+                && self
+                    .abrupt(completion, function, item, via, ask, proving)
+                    .unwrap_or(true)
+            {
+                return Some(Runs {
+                    span: item.span,
+                    kind: item.kind(),
+                });
+            }
+        }
+        None
+    }
+
+    /// Fact M6, piece P4: of template `index` ([`Completion::template`]), in the client build,
+    /// the position up to which every part the client compilers run before an insert is
+    /// proven to complete: an insert container of the template starting before it runs once
+    /// the template's code reaches it. `0` where nothing is proven (another build, ruling E's
+    /// context, a template no function holds, one P1 declines whatever its steps, a module that
+    /// may install the read hook while a part reads a signal).
+    ///
+    /// The template's code binds, in pre-order, each element's eager parts (a handler, a
+    /// static-marked or non-dynamic attribute, a `ref`, a spread: the last two make P1 decline
+    /// the whole template), then runs its children's inserts, and computes its dynamic
+    /// attributes in one effect after every insert ([`Part::effect`], only where the host
+    /// attests the effect wrapper). So the position is the end of the first of: a part not
+    /// proven ([`Oracle::part`]) that is no effect attribute; a step of the function's own code
+    /// inside the template, in no part (a handler's binding read, an element's own step), that
+    /// may complete abruptly. Kept per template by the caller
+    /// (`crate::executes::Executes`).
+    pub fn insert_limit(
+        &self,
+        completion: &Completion,
+        index: usize,
+        via: Option<Via<'_>>,
+        ask: Ask,
+    ) -> u32 {
+        let templates = &completion.templates;
+        let template = &templates.list[index];
+        let Some(function) = template.function else {
+            return 0;
+        };
+        if template.failed.is_some()
+            || (template.reads && templates.hooked)
+            || ask.builds != Builds::Client
+            || !templates.dom
+            || self.contextual
+            || !completion.walked[function.index()]
+        {
+            return 0;
+        }
+        let mut limit = template.root.end;
+        let mut proving = Vec::new();
+        // The steps in no part, in the order they end: the first that may stop.
+        let parts = &template.parts;
+        let items = &completion.items[function.index()];
+        let from = items.partition_point(|item| item.span.end < template.root.start);
+        for item in &items[from..] {
+            solid_kernel::work::tick();
+            if item.span.end > template.root.end {
+                break;
+            }
+            if item.span.start < template.root.start {
+                continue;
+            }
+            let after = parts.partition_point(|part| part.span.start <= item.span.start);
+            let held = after
+                .checked_sub(1)
+                .is_some_and(|last| item.span.end <= parts[last].span.end);
+            if !held
+                && self
+                    .abrupt(completion, function, item, via, ask, &mut proving)
+                    .unwrap_or(true)
+            {
+                limit = item.span.end;
+                break;
+            }
+        }
+        let mut inlined: FxHashMap<FnId, u32> = FxHashMap::default();
+        for part in parts {
+            if part.span.start >= limit {
+                break;
+            }
+            if part.effect && templates.effect_wrapper {
+                continue;
+            }
+            let judged = Judged { function, via, ask };
+            if self
+                .part(completion, part, judged, &mut inlined, &mut proving)
+                .is_some()
+            {
+                limit = limit.min(part.span.end);
+                break;
+            }
+        }
+        limit
     }
 
     /// Whether the call at `start` in `function`'s own code of `callee`, a function of the
