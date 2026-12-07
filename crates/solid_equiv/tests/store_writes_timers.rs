@@ -580,6 +580,48 @@ const PROBES: &[(&str, &str)] = &[
         "T twin microtask given no function before",
         "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nvar v;\ntry { queueMicrotask(v); setTimeout(() => { state.count = 1; }); } catch {}\nexport const App = () => <p />;\nexport const result = () => state.count;",
     ),
+    // #329: code outside the timer's window (never run, a user's listener, the timer's own
+    // code after its write): reported, the write ignored. Their starved twins are in [`STARVED`].
+    (
+        "329 twin loop in a never-called function",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nfunction spin() { while (Date.now() > 0) {} }\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 twin loop in a click listener, never clicked",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nexport const App = () => <button onClick={() => { while (Date.now() > 0) {} }}>x</button>;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 twin loop in the timer's own callback, after the write",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; let k = 0; while (k < 3) k++; }, 20);\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 twin microtask chain from a click listener, never clicked",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst walk = () => { queueMicrotask(() => walk()); };\nexport const App = () => <button onClick={() => walk()}>x</button>;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 twin setter as a click listener",
+        "import { createStore, createSignal, createEffect } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nconst [n, setN] = createSignal(0);\nsetTimeout(() => { state.count = 1; }, 20);\nexport const App = () => <button onClick={setN}>{n()}</button>;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 twin let-bound setter, called",
+        "import { createStore, createSignal, createEffect } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nlet [n, setN] = createSignal(0);\nsetTimeout(() => { state.count = 1; }, 20);\nsetN(1);\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 twin thenable in a never-called function",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nfunction never() { return { then(resolve) { resolve(this); } }; }\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 twin mutation observer in a click listener, never clicked",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nexport const App = () => <button onClick={() => { const i = document.createElement(\"i\"); new MutationObserver(() => i.append(\"x\")).observe(i, { childList: true }); i.append(\"x\"); }}>x</button>;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 twin Proxy trap in a never-called function",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nfunction never() { const p = new Proxy({}, { get(t, k, r) { queueMicrotask(() => r.x); return 1; } }); return p.x; }\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 twin component timer, loop in a click listener",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nexport const App = () => { setTimeout(() => { state.count = 1; }, 20); return <button onClick={() => { for (const x of document.body.children) x.id; }}>x</button>; };\nexport const result = () => state.count;",
+    ),
 ];
 
 /// The probes the rule must report (live controls: the whitelisted registrations).
@@ -632,6 +674,17 @@ const REPORTED: &[&str] = &[
     "T L1 after setInterval",
     "T L1 after queueMicrotask",
     "T L1 after Promise.resolve().then",
+    // #329: outside the window.
+    "329 twin loop in a never-called function",
+    "329 twin loop in a click listener, never clicked",
+    "329 twin loop in the timer's own callback, after the write",
+    "329 twin microtask chain from a click listener, never clicked",
+    "329 twin setter as a click listener",
+    "329 twin let-bound setter, called",
+    "329 twin thenable in a never-called function",
+    "329 twin mutation observer in a click listener, never clicked",
+    "329 twin Proxy trap in a never-called function",
+    "329 twin component timer, loop in a click listener",
 ];
 
 /// The #274 probes the rule must leave silent whose write never ran (the timer cancelled first),
@@ -745,6 +798,47 @@ const STARVED: &[(&str, &str)] = &[
     (
         "274 map forEach re-setting",
         "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst m = new Map([[0, 0]]);\nm.forEach((v, k) => { m.delete(k); m.set(k, v); });\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    // #329: each window's code, next to its twin outside the window in [`PROBES`].
+    (
+        "329 loop in a function called after",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nfunction spin() { while (Date.now() > 0) {} }\nsetTimeout(() => { state.count = 1; }, 20);\nspin();\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 loop in a click listener, clicked in a microtask",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nlet el;\nqueueMicrotask(() => el.click());\nexport const App = () => <button ref={el} onClick={() => { while (Date.now() > 0) {} }}>x</button>;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 loop in an earlier timer",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { while (Date.now() > 0) {} }, 0);\nsetTimeout(() => { state.count = 1; }, 20);\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 microtask chain from a click listener, clicked in a microtask",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst walk = () => { queueMicrotask(() => walk()); };\nlet el;\nqueueMicrotask(() => el.click());\nexport const App = () => <button ref={el} onClick={() => walk()}>x</button>;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 setter as a click listener, an effect clicking",
+        "import { createStore, createSignal, createEffect } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nconst [n, setN] = createSignal(0);\nsetTimeout(() => { state.count = 1; }, 20);\nlet el;\ncreateEffect(() => n(), () => el.click());\nexport const App = () => <button ref={el} onClick={setN}>{n()}</button>;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 let-bound setter feeding its effect",
+        "import { createStore, createSignal, createEffect } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nlet [n, setN] = createSignal(0);\nsetTimeout(() => { state.count = 1; }, 20);\ncreateEffect(() => n(), (v) => { setN(v + 1); });\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 thenable from a function called after",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nfunction make() { return { then(resolve) { resolve(this); } }; }\nPromise.resolve(make());\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 mutation observer in a click listener, clicked in a microtask",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nlet el;\nqueueMicrotask(() => el.click());\nexport const App = () => <button ref={el} onClick={() => { const i = document.createElement(\"i\"); new MutationObserver(() => i.append(\"x\")).observe(i, { childList: true }); i.append(\"x\"); }}>x</button>;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 Proxy trap re-reading in a microtask",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst p = new Proxy({}, { get(t, k, r) { queueMicrotask(() => r.x); return 1; } });\np.x;\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "329 component timer, loop after it",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nexport const App = () => { setTimeout(() => { state.count = 1; }, 20); while (Date.now() > 0) {} return <p />; };\nexport const result = () => state.count;",
     ),
 ];
 
