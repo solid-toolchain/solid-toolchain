@@ -47,6 +47,11 @@ fn reports_value_returns() {
             "export default function (n: number) { \"use server\"; return n + 1; }",
             "function (n: number) ",
         ),
+        // M15: a `const` holding a primitive literal holds it at every read.
+        (
+            "export function local() { \"use server\"; const n = 1; return [n]; }",
+            "function local() ",
+        ),
         // A site written as a returned expression: not read (only declarations and declarators).
         (
             "export function make() { return function inner() { \"use server\"; return 1; }; }",
@@ -134,7 +139,7 @@ fn silent_where_the_client_call_rejects() {
         // A binding the module may have bound to anything.
         "const handler = () => 1;\nexport function f() { \"use server\"; return { handler }; }",
         "export function f() { \"use server\"; const rows = load(); return { rows }; }",
-        "export function f() { \"use server\"; const n = 1; return [n]; }",
+        "export function f() { \"use server\"; let n = 1; return [n]; }",
         "import { db } from \"./db\";\nexport function f() { \"use server\"; return { db }; }",
         "export function f() { \"use server\"; return [this]; }",
         "export function f() { \"use server\"; return { a: globalThis }; }",
@@ -561,4 +566,244 @@ fn silent_where_the_client_never_creates_the_reference() {
     assert_eq!(heads(&helper("")), Vec::<&str>::new());
     let shared = helper("export function run() { return helper(); }");
     assert_eq!(heads(&shared), ["function inner() "], "{shared}");
+}
+
+/// M15 (value kinds for returns, #265 recall): Solid's `isServer` (a boolean in every entry of
+/// `@solidjs/web` 2.0.4 and `solid-js/web` 1.x), a `const` declared with a primitive literal,
+/// and a call of the realm's `String`/`Number`/`Boolean`/`JSON.stringify` (F4 `Conversions`
+/// intact) give a primitive whenever they give anything. Each reported shape has a silent twin
+/// a token apart. `solid_equiv`'s `require_async_server_function` runs the reported shapes.
+#[test]
+fn value_kinds_for_returns() {
+    let f = |prelude: &str, ret: &str| {
+        format!("{prelude}\nexport function f(n: number) {{ \"use server\"; return {ret}; }}")
+    };
+    let head = "function f(n: number) ";
+    for (prelude, ret, reported) in [
+        // `isServer`, by name from either module, aliased, nested.
+        (
+            "import { isServer } from \"@solidjs/web\";",
+            "isServer",
+            true,
+        ),
+        (
+            "import { isServer } from \"solid-js/web\";",
+            "isServer",
+            true,
+        ),
+        (
+            "import { isServer as s } from \"@solidjs/web\";",
+            "{ s, t: [s] }",
+            true,
+        ),
+        // Twins: another module's, Solid's core (no such export), the namespace member (not
+        // read), a local shadowing it, a type-only import.
+        ("import { isServer } from \"./env\";", "isServer", false),
+        ("import { isServer } from \"solid-js\";", "isServer", false),
+        (
+            "import { isServer } from \"@solidjs/signals\";",
+            "isServer",
+            false,
+        ),
+        (
+            "import * as web from \"@solidjs/web\";",
+            "web.isServer",
+            false,
+        ),
+        (
+            "import { isServer as s } from \"@solidjs/web\";",
+            "isServer",
+            false,
+        ),
+        (
+            "import { isServer } from \"@solidjs/web\";\nconst g = () => { const isServer = Promise.resolve(1); return isServer; };",
+            "g()",
+            false,
+        ),
+        (
+            "import { isServer } from \"@solidjs/web\";\nexport function h() { \"use server\"; const isServer = () => 1; return isServer; }",
+            "1",
+            true,
+        ),
+        (
+            "import { isServer } from \"@solidjs/web\";\nexport function h() { \"use server\"; const isServer = 1; return isServer; }",
+            "1",
+            true,
+        ),
+        // A `const` with a primitive literal: at the module, exported, any kind of literal.
+        ("const N = 1;", "N", true),
+        ("export const N = \"x\";", "N", true),
+        (
+            "const N = `t`, M = null, B = 1n, T = true as boolean;",
+            "[N, M, B, T]",
+            true,
+        ),
+        ("const N = (-1);", "N", false),
+        // Twins: `let`/`var`, an object (mutable), a function, a template with a substitution,
+        // a destructured binding, `declare` (no binding at run time), a namespace's (a property
+        // of the namespace object once compiled), a lone surrogate or a leading U+FEFF (the
+        // client reads the string back otherwise).
+        ("let N = 1;", "N", false),
+        ("var N = 1;", "N", false),
+        ("const N = { a: 1 };", "N", false),
+        ("const N = () => 1;", "N", false),
+        ("const N = `${1}`;", "N", false),
+        ("const [N] = [1];", "N", false),
+        ("declare const N = 1;", "N", false),
+        (
+            "namespace NS { export const N = 1; }\nimport N = NS.N;",
+            "N",
+            false,
+        ),
+        ("const N = \"\\uD800\";", "[N]", false),
+        ("const N = \"\\u{FEFF}x\";", "N", false),
+        ("const N = \"x\\u{FEFF}\";", "N", true),
+        // Conversions of the realm: a parameter's (read as a template or `+` reads it), a
+        // literal's, `JSON.stringify` with literal arguments (a string or `undefined`).
+        ("", "String(n)", true),
+        ("", "[Number(n), Boolean(n), String(n, n)]", true),
+        ("", "JSON.stringify({ a: [1] }, null, 2)", true),
+        ("", "JSON.stringify(undefined)", true),
+        // `String(…)` at the top is a string the client reads back: its argument's text as a
+        // substitution's (a leading U+FEFF is dropped); nested, escaped.
+        ("", "String(\"\\u{FEFF}x\")", false),
+        ("", "`${String([\"\\u{FEFF}x\"])}`", false),
+        ("", "[String(\"\\u{FEFF}x\")]", true),
+        // Parentheses around the callee are the same call.
+        ("", "(String)(1)", true),
+        // Twins: a binding of the name, the global written (F4), `new`, an optional call or
+        // member, `BigInt` and `JSON.parse` (not read). A conversion's kind does not depend
+        // on its argument (`JSON.stringify(n)`, `String(n)` with `n` written: a string or a
+        // throw); only a parameter returned as well must be one the module cannot change: a
+        // conversion reads it as a template does, but `JSON.stringify`'s replacer may be
+        // handed its parts (not marked).
+        (
+            "const String = (x: unknown) => Promise.resolve(x);",
+            "String(n)",
+            false,
+        ),
+        (
+            "String = (x: unknown) => Promise.resolve(x);",
+            "String(1)",
+            false,
+        ),
+        (
+            "globalThis.String = (x: unknown) => Promise.resolve(x);",
+            "String(1)",
+            false,
+        ),
+        (
+            "JSON.stringify = (x: unknown) => Promise.resolve(x);",
+            "JSON.stringify(1)",
+            false,
+        ),
+        ("", "new String(n)", false),
+        ("", "String?.(n)", false),
+        ("", "JSON?.stringify(1)", false),
+        ("", "BigInt(1)", false),
+        ("", "JSON.parse(\"1\")", false),
+        ("", "JSON.stringify(n)", true),
+        ("", "String(n.toFixed)", true),
+        ("", "[n, String(n), Number(n), Boolean(n)]", true),
+        ("", "[n, JSON.stringify(n)]", false),
+    ] {
+        let source = f(prelude, ret);
+        let found = heads(&source);
+        let expected: Vec<&str> = if reported { vec![head] } else { vec![] };
+        // The shadowing twins: `h` returns the local (a function: silent; a literal: reported).
+        if prelude.contains("function h()") {
+            let h: &[&str] = if prelude.contains("isServer = 1") {
+                &["function h() ", head]
+            } else {
+                &[head]
+            };
+            assert_eq!(found, h, "{source}");
+            continue;
+        }
+        assert_eq!(found, expected, "{source}");
+    }
+    // A parameter returned, converted, and written elsewhere: the module may have changed it.
+    let written =
+        "export function f(n: { a: number }) { \"use server\"; n.a = 2; return String(n); }";
+    assert_eq!(heads(written), ["function f(n: { a: number }) "]);
+    assert!(heads(&written.replace("String(n)", "[n, String(n)]")).is_empty());
+    // Sloppy code (a classic script) holds no closed `const` (`with` may turn the name into
+    // a member).
+    let script = "const N = 1;\nfunction f() { \"use server\"; return N; }";
+    assert!(check_in(RULE, script, false, SourceType::jsx().with_script(true)).is_empty());
+    assert_eq!(
+        check_in(
+            RULE,
+            &script.replace("return N", "return 1"),
+            false,
+            SourceType::jsx().with_script(true)
+        )
+        .len(),
+        1
+    );
+    assert_eq!(check_in(RULE, script, false, SourceType::jsx()).len(), 1);
+    // The corpus's `.ts` modules (solid-start `apps/tests/src/functions`), which the delta
+    // gate's check pass does not read (it checks `.tsx`/`.jsx`): `isServer` from
+    // `solid-js/web` beside an anonymous default export is reported; under a module-level
+    // directive it is not (the rule reads no module-level directive, `return 1` alike).
+    let anonymous = "import { isServer } from \"solid-js/web\";\n\nexport function serverFnWithIsServer() {\n  \"use server\";\n  return isServer;\n}\n\nexport default function () {\n  return null;\n}\n";
+    assert_eq!(check_in(RULE, anonymous, false, SourceType::ts()).len(), 1);
+    let module_level = "\"use server\";\n\nimport { isServer } from \"solid-js/web\";\n\nexport function serverFnWithIsServer() {\n  return isServer;\n}\n";
+    assert!(check_in(RULE, module_level, false, SourceType::ts()).is_empty());
+    // A namespace's exported `const` compiles into a property of the namespace object, which
+    // any code may write (`NS.N = 2`): silent; its twin outside a namespace is reported.
+    let namespace = "namespace NS { export const N = 1; export function f() { \"use server\"; return N; } }\n(NS as any).N = 2;";
+    assert!(heads(namespace).is_empty(), "{namespace}");
+    let plain = "const N = 1;\nexport function f() { \"use server\"; return N; }";
+    assert_eq!(heads(plain).len(), 1);
+    // A binding named `String` in any scope, which F4 does not count as a write of the global.
+    for shadow in [
+        "export function f(String: (x: number) => unknown) { \"use server\"; return String(1); }",
+        "export function f() { \"use server\"; const String = (x: number) => Promise.resolve(x); return String(1); }",
+        "export function f() { \"use server\"; const JSON = { stringify: (x: number) => Promise.resolve(x) }; return JSON.stringify(1); }",
+    ] {
+        assert!(heads(shadow).is_empty(), "{shadow}");
+    }
+}
+
+/// M15: an `isServer` the host proves re-exports Solid's (`Exported::IsServer`) is one; the
+/// same import unproven is not.
+#[test]
+fn value_kinds_reexported_is_server() {
+    use solid_kernel::Severity;
+    use solid_semantic::AnalysisOptions;
+    use solid_semantic::host::{AskImport, Host};
+    use solid_semantic::values::Exported;
+    let source = "import { isServer } from \"./env\";\nexport function f() { \"use server\"; return isServer; }";
+    let run = |imported: &dyn Fn(&str, &str) -> Option<Exported>| {
+        let allocator = oxc_allocator::Allocator::default();
+        let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx()).unwrap();
+        let render = dom_render();
+        let options = AnalysisOptions {
+            host: Host {
+                render: &render,
+                ask_import: Some(AskImport(imported)),
+                ..Host::default()
+            },
+            ..AnalysisOptions::default()
+        };
+        let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+        let check = solid_check::rule(RULE).unwrap();
+        solid_check::run(
+            &module,
+            &facts,
+            None,
+            &options,
+            &[solid_check::RuleSetting::new(check, Severity::Warning)],
+        )
+        .len()
+    };
+    let reexport = |source: &str, name: &str| {
+        (source == "./env" && name == "isServer").then_some(Exported::IsServer)
+    };
+    assert_eq!(run(&reexport), 1);
+    assert_eq!(run(&|_: &str, _: &str| None), 0);
+    // Another constant the host proves is not read (a follow-up).
+    let constant = |_: &str, _: &str| Some(Exported::Environment);
+    assert_eq!(run(&constant), 0);
 }

@@ -21,8 +21,24 @@
 //! its own body (not of nested functions) gives a value that is never a Promise whatever the
 //! program does (`never_a_promise`: literals but regular expressions, templates, unary,
 //! binary and update results, `undefined`/`NaN`/`Infinity` as globals, array literals, object
-//! literals without spreads, computed keys, `then` or `__proto__`, and `&&`/`||`/`??`/`? :`/`,`
-//! over those). Reported at the function's head, in server-only code too.
+//! literals without spreads, computed keys, `then` or `__proto__`, the value kinds below, and
+//! `&&`/`||`/`??`/`? :`/`,` over those). Reported at the function's head, in server-only code
+//! too.
+//!
+//! **Value kinds** (M15, [`Kinds`], [`conversion`]): a read that gives a primitive whenever it
+//! gives anything. Solid's `isServer`, imported by name from `@solidjs/web` (2.0.4: `const
+//! isServer = false` in `web.js`, `true` in `server.js`, and so in their `dev`/`observe`
+//! variants) or `solid-js/web` (1.x alike; 2.0.4's `solid-js` has no `web` entry), or an import
+//! the host proves is it re-exported: a boolean in every build. A `const` declared alone by a
+//! plain binding with a primitive literal (`serializable::closed_literal`), in strict code, not
+//! `declare`d, not in a namespace: a write to it throws. A direct call of the global `String`,
+//! `Number`, `Boolean` or `JSON.stringify`, where F4 proves `Conversions` intact for the module:
+//! a string, a number, a boolean, a string or `undefined`. Such a call may run its argument's
+//! code and throw (`Number(Symbol())`, a cycle in `JSON.stringify`); a `return` that throws
+//! gives no value, and the client's call is a Promise all the same (it rejects), as for
+//! `return 1n + 1`. Their arguments do not matter to the kind; a parameter returned as well is
+//! read by `String`/`Number`/`Boolean` as a template, `+` and `!` read it (inert), by
+//! `JSON.stringify` not (a replacer may be handed its parts).
 //!
 //! **Silent where the client never creates the reference** (ruling M on the client build, #265):
 //! only a client call returns the Promise, so nothing is reported where the function's head is
@@ -82,6 +98,7 @@ use oxc_syntax::{
 use rustc_hash::FxHashSet;
 use solid_semantic::Needs;
 use solid_semantic::host::Build;
+use solid_semantic::values::Exported;
 
 use crate::{Check, CheckCx};
 
@@ -131,9 +148,18 @@ impl Check for RequireAsyncServerFunction {
             if sites.is_empty() {
                 return;
             }
+            let strict = cx.module.program.source_type.is_strict();
+            let kinds = Kinds::find(&cx.module.program, &cx.facts.scoping, strict, |symbol| {
+                cx.imports().get(symbol).is_some_and(|import| {
+                    !import.is_namespace()
+                        && import.imported == "isServer"
+                        && IS_SERVER_MODULES.contains(&&*import.source)
+                }) || cx.imported(symbol) == Some(Exported::IsServer)
+            });
             let mut find = Find {
                 sites,
                 scoping: &cx.facts.scoping,
+                kinds: &kinds,
                 arguments: cx.reads_arguments(),
                 closable: cx.module.program.source_type.is_strict()
                     && !cx
@@ -159,7 +185,7 @@ impl Check for RequireAsyncServerFunction {
         if heads.is_empty() {
             return;
         }
-        {
+        let heads: Vec<Span> = {
             use solid_semantic::intrinsics::Builtin;
             let intrinsics = cx.intrinsics();
             if !intrinsics.intact(Builtin::ObjectStatics)
@@ -168,7 +194,14 @@ impl Check for RequireAsyncServerFunction {
             {
                 return;
             }
-        }
+            // A head whose proof calls a conversion function (`String(x)`): only where the
+            // module leaves them the realm's own (F4 `Conversions`).
+            heads
+                .into_iter()
+                .filter(|&(_, converts)| !converts || intrinsics.intact(Builtin::Conversions))
+                .map(|(head, _)| head)
+                .collect()
+        };
         // Ruling M on the client build: only the client's reference returns a Promise, so a
         // head the client never creates (`CheckCx::dead` at the creation), or creates in a
         // helper only server code references, which the client drops (#287 P-2), has no client
@@ -197,6 +230,9 @@ struct Frame {
     /// Every `return` seen gives a value that is never a Promise and that the runtime encodes,
     /// its parameters aside (`returned`).
     proven: bool,
+    /// The proof reads a call of a conversion function as the realm's own ([`conversion`]):
+    /// the head holds only where F4 proves `Conversions` intact.
+    converts: bool,
     /// The site's parameters a returned value may hold: plain bindings with no default, of a
     /// function that does not read its `arguments` and whose list holds no pattern or rest.
     params: FxHashSet<SymbolId>,
@@ -251,6 +287,8 @@ struct Find<'s> {
     /// The pass's sites, sorted.
     sites: &'s [NodeId],
     scoping: &'s Scoping,
+    /// The bindings whose every read gives a primitive ([`Kinds`]).
+    kinds: &'s Kinds,
     /// The `function`s that read their `arguments` (`CheckCx::reads_arguments`).
     arguments: &'s FxHashSet<ScopeId>,
     /// Whether a parameter can be closed at all: strict code (a sloppy function's
@@ -260,7 +298,8 @@ struct Find<'s> {
     /// The function a variable declarator initializes directly, with no declarator type.
     uncontextual: Option<NodeId>,
     frame: Option<Frame>,
-    heads: Vec<Span>,
+    /// Each head found, with whether its proof calls a conversion function.
+    heads: Vec<(Span, bool)>,
 }
 
 impl Find<'_> {
@@ -319,6 +358,7 @@ impl Find<'_> {
             nested: 0,
             valued: false,
             proven: true,
+            converts: false,
             params: bindings
                 .iter()
                 .filter(|(_, default)| !default)
@@ -334,7 +374,7 @@ impl Find<'_> {
             && frame.proven
             && frame.closed(self.scoping)
         {
-            self.heads.push(frame.head);
+            self.heads.push((frame.head, frame.converts));
         }
     }
 
@@ -386,7 +426,7 @@ impl Find<'_> {
 
     /// Whether `expression` evaluates to something that is never a Promise, whatever the
     /// program has replaced: no recursion (a worklist over the operands that become the value).
-    fn never_a_promise(&self, expression: &Expression<'_>) -> bool {
+    fn never_a_promise(&mut self, expression: &Expression<'_>) -> bool {
         let mut work = vec![expression];
         while let Some(expression) = work.pop() {
             solid_kernel::work::tick();
@@ -404,6 +444,13 @@ impl Find<'_> {
                 Expression::Identifier(identifier)
                     if matches!(identifier.name.as_str(), "undefined" | "NaN" | "Infinity")
                         && self.unbound(identifier) => {}
+                Expression::Identifier(identifier)
+                    if self.kinds.holds(self.scoping, identifier) => {}
+                Expression::CallExpression(call) if conversion(self.scoping, call).is_some() => {
+                    if let Some(frame) = &mut self.frame {
+                        frame.converts = true;
+                    }
+                }
                 Expression::ObjectExpression(object) if plain_object(object) => {}
                 Expression::LogicalExpression(logical) => {
                     work.push(&logical.left);
@@ -435,6 +482,134 @@ impl Find<'_> {
             .reference_id
             .get()
             .is_some_and(|reference| self.scoping.get_reference(reference).symbol_id().is_none())
+    }
+}
+
+/// The modules whose `isServer` is a boolean in every entry: `@solidjs/web` 2.0.4 (`web.js`,
+/// `server.js` and their `dev`/`observe` variants: `const isServer = false`/`true`) and
+/// `solid-js/web` 1.x (`web.js`, `dev.js`, `server.js` alike; 2.0.4's `solid-js` has no `web`
+/// entry, so there the import does not resolve and nothing runs).
+const IS_SERVER_MODULES: [&str; 2] = ["@solidjs/web", "solid-js/web"];
+
+/// The bindings whose every read gives a primitive the runtime encodes, whatever the program
+/// does: Solid's `isServer` (a boolean: imported by name from [`IS_SERVER_MODULES`], an import
+/// binding no code can write, or an import the host proves is that one re-exported,
+/// `Exported::IsServer`), and, in strict code (no `with` to turn a name into a member, no
+/// sloppy `eval` to declare one), a `const` declared alone by a plain binding with a primitive
+/// literal for its initializer (`serializable::closed_literal`): a write to it throws, so every
+/// read that does not throw (the temporal dead zone) gives that literal. Not a `declare`d one
+/// (no binding at run time) nor one in a TypeScript namespace or `declare global` block (an
+/// exported member there is compiled into a property of the namespace object, which any code
+/// may write), nor one redeclared.
+#[derive(Default)]
+struct Kinds {
+    symbols: FxHashSet<SymbolId>,
+}
+
+impl Kinds {
+    /// One walk for the `const`s (none in sloppy code), then the imports.
+    fn find(
+        program: &Program<'_>,
+        scoping: &Scoping,
+        strict: bool,
+        is_server: impl Fn(SymbolId) -> bool,
+    ) -> Kinds {
+        struct Consts<'s> {
+            scoping: &'s Scoping,
+            symbols: FxHashSet<SymbolId>,
+        }
+        impl<'a> Visit<'a> for Consts<'_> {
+            fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+                solid_kernel::work::tick();
+            }
+            fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
+                if declaration.kind == VariableDeclarationKind::Const && !declaration.declare {
+                    for declarator in &declaration.declarations {
+                        if let BindingPattern::BindingIdentifier(binding) = &declarator.id
+                            && let Some(symbol) = binding.symbol_id.get()
+                            && let Some(init) = &declarator.init
+                            && self.scoping.symbol_redeclarations(symbol).is_empty()
+                            && solid_semantic::serializable::closed_literal(init)
+                        {
+                            self.symbols.insert(symbol);
+                        }
+                    }
+                }
+                walk::walk_variable_declaration(self, declaration);
+            }
+            fn visit_ts_module_block(&mut self, _: &TSModuleBlock<'a>) {}
+            fn visit_ts_global_declaration(&mut self, _: &TSGlobalDeclaration<'a>) {}
+        }
+        let mut symbols = if strict {
+            let mut consts = Consts {
+                scoping,
+                symbols: FxHashSet::default(),
+            };
+            consts.visit_program(program);
+            consts.symbols
+        } else {
+            FxHashSet::default()
+        };
+        // Only the root scope's bindings are imports.
+        for symbol in scoping.iter_bindings_in(scoping.root_scope_id()) {
+            solid_kernel::work::tick();
+            if is_server(symbol) {
+                symbols.insert(symbol);
+            }
+        }
+        Kinds { symbols }
+    }
+
+    fn holds(&self, scoping: &Scoping, identifier: &IdentifierReference<'_>) -> bool {
+        identifier
+            .reference_id
+            .get()
+            .and_then(|reference| scoping.get_reference(reference).symbol_id())
+            .is_some_and(|symbol| self.symbols.contains(&symbol))
+    }
+}
+
+/// What a call of a conversion function gives.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Conversion {
+    /// `String(…)`, `Number(…)`, `Boolean(…)`: a string, a number, a boolean.
+    Primitive,
+    /// `JSON.stringify(…)`: a string or `undefined`.
+    Stringify,
+}
+
+/// A direct call (not `new`, not optional) of the global
+/// `String`, `Number` or `Boolean`, or of `JSON.stringify` as a static member of the global
+/// `JSON`, no binding of the module declaring the name: when the realm's own (F4's
+/// `Conversions`, the caller's to ask) and the call returns, a primitive. It may run the
+/// argument's code and throw (`Number(Symbol())`, `JSON.stringify` of a cycle or a bigint):
+/// then the `return` gives nothing, and the client's call rejects all the same.
+fn conversion(scoping: &Scoping, call: &CallExpression<'_>) -> Option<Conversion> {
+    let unbound = |identifier: &IdentifierReference<'_>| {
+        identifier
+            .reference_id
+            .get()
+            .is_some_and(|reference| scoping.get_reference(reference).symbol_id().is_none())
+    };
+    if call.optional {
+        return None;
+    }
+    match &call.callee {
+        Expression::Identifier(callee)
+            if matches!(callee.name.as_str(), "String" | "Number" | "Boolean")
+                && unbound(callee) =>
+        {
+            Some(Conversion::Primitive)
+        }
+        Expression::StaticMemberExpression(member)
+            if !member.optional
+                && member.property.name == "stringify"
+                && matches!(&member.object, Expression::Identifier(json)
+                    if json.name == "JSON" && unbound(json)) =>
+        {
+            Some(Conversion::Stringify)
+        }
+        _ => None,
     }
 }
 
@@ -521,6 +696,22 @@ impl<'a> Visit<'a> for Find<'_> {
                     }
                 }
                 Expression::ConditionalExpression(conditional) => self.inert(&conditional.test),
+                // `String(x)`, `Number(x)`, `Boolean(x)` read their arguments as a template, a
+                // unary `+` and `!` do (the realm's own: the head then needs F4's
+                // `Conversions`). `JSON.stringify`'s replacer may be handed parts of its
+                // argument: not marked.
+                Expression::CallExpression(call)
+                    if conversion(self.scoping, call) == Some(Conversion::Primitive) =>
+                {
+                    if let Some(frame) = &mut self.frame {
+                        frame.converts = true;
+                    }
+                    for argument in &call.arguments {
+                        if let Some(argument) = argument.as_expression() {
+                            self.inert(argument);
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -555,13 +746,22 @@ impl<'a> Visit<'a> for Find<'_> {
                 Some(argument) => {
                     let never = self.never_a_promise(argument);
                     let scoping = self.scoping;
+                    let kinds = self.kinds;
                     let encoded = never
                         && self.frame.as_mut().is_some_and(|frame| {
-                            solid_semantic::serializable::serializable(
-                                argument,
-                                scoping,
-                                |identifier| frame.leaf(scoping, identifier),
-                            )
+                            solid_semantic::serializable::serializable(argument, scoping, |leaf| {
+                                match leaf {
+                                    Expression::Identifier(identifier) => {
+                                        kinds.holds(scoping, identifier)
+                                            || frame.leaf(scoping, identifier)
+                                    }
+                                    // A primitive (`never_a_promise` marked the frame).
+                                    Expression::CallExpression(call) => {
+                                        conversion(scoping, call).is_some()
+                                    }
+                                    _ => false,
+                                }
+                            })
                         });
                     (true, encoded)
                 }
