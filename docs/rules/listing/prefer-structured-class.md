@@ -6,11 +6,11 @@
 
 ## check-readme-facts
 
-- `prefer-structured-class`: the render facts' writers and writes (planned on first use, after its other checks), the template's other parts proven to complete (fact M6, `CheckCx::template`: the completion list, the plain signals' getters, the value kinds the renderer takes; only under an attested DOM output), the evaluation fact (`reruns`: the call graph, closed data, the constants, origins, imports), the constants' result leaves and the printed text table (`solid_plan::effective::print`).
+- `prefer-structured-class`: the render facts' writers and writes (planned on first use, after its other checks), the template's other parts proven to complete (fact M6, `CheckCx::template`: the completion list, the plain signals' getters, the value kinds the renderer takes; only under an attested DOM output), survival after creation (fact M6 P2, `CheckCx::survives`: every step after the template up to the entry proven to complete, the values returned on the way, every site of each function on the way, the module's effect halves), the evaluation fact (`reruns`: the call graph, closed data, the constants, origins, imports), the constants' result leaves and the printed text table (`solid_plan::effective::print`).
 
 ## compiler-readme
 
-| `solid/prefer-structured-class` | a native element's `class` built as a string (a template, a `+` chain or a `.join`) that re-runs on a proven read of a signal, memo or store something writes, written in an effect by that attribute alone (no spread, `ref` or other class writer; not with `effectWrapper: false`, not in a server compile), every other part of its template proven to complete with a value the renderer takes as it is (a primitive literal, a plain signal's read, comparisons and string building over primitives, a function-literal handler, a nested native element; only where the host attests the DOM output), every piece's text known and whole class names, fixed classes before the one part that changes, with a class array of the same parts that Solid 2.0.4 leaves with the same class tokens in the same order after every write (the white space around them aside); Solid 2's `class` takes arrays and objects; no fix |
+| `solid/prefer-structured-class` | a native element's `class` built as a string (a template, a `+` chain or a `.join`) that re-runs on a proven read of a signal, memo or store something writes, written in an effect by that attribute alone (no spread, `ref` or other class writer; not with `effectWrapper: false`, not in a server compile), every other part of its template proven to complete with a value the renderer takes as it is (a primitive literal, a plain signal's read, comparisons and string building over primitives, a function-literal handler, a nested native element; only where the host attests the DOM output), nothing after the template, in its function and in every caller up to the exported component, that may throw (a later sibling, a statement, a `finally`, a parent's later part, an effect half, a returned array or object), every piece's text known and whole class names, fixed classes before the one part that changes, with a class array of the same parts that Solid 2.0.4 leaves with the same class tokens in the same order after every write (the white space around them aside); Solid 2's `class` takes arrays and objects; no fix |
 
 ## architecture
 
@@ -24,7 +24,11 @@
   not a compile for the server), the template's other parts (fact M6, piece P1, #277:
   `CheckCx::template`, `Oracle::template`: each eager part, insert and attribute of the
   element's template proven to complete with a value the renderer takes without running code,
-  under an attested DOM output), the evaluation fact (FACTS2 E, `CheckCx::reruns`:
+  under an attested DOM output), survival after creation (fact M6, piece P2: `CheckCx::survives`,
+  `Oracle::after`: each step from the JSX holding the template, and from the JSX holding each
+  site on every way up to the module or an exported component, proven to complete, each
+  function on the way returning what the renderer takes as is, and every effect half of the
+  module proven to return), the evaluation fact (FACTS2 E, `CheckCx::reruns`:
   `Reruns::Yes`, a proven signal, memo or store read of a source `Calls::changes` shows can
   change; `untrack`, closed data, props, unproven calls, a memo over constants and a signal
   nothing writes are not, nor a class every leaf of which is invariant or a read of a plain

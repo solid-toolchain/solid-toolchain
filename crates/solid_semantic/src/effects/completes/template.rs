@@ -124,6 +124,8 @@ pub(super) struct Templates {
 }
 
 struct Template {
+    /// Its root element.
+    root: Span,
     /// The function whose own code holds it.
     function: Option<FnId>,
     /// The first part found not proven whatever its steps do.
@@ -154,6 +156,11 @@ pub(super) struct Walk {
 }
 
 impl Templates {
+    /// The span of template `index`'s root element.
+    pub(super) fn root(&self, index: usize) -> Span {
+        self.list[index].root
+    }
+
     /// Whether the module may install Solid's read hook: its text names `setReadWatch`, it
     /// reads a global `require` or evaluates an `import()` (`dynamic`), or it imports a Solid
     /// package other than by name (a namespace, a default, a re-export of all).
@@ -209,6 +216,7 @@ impl Items<'_> {
         }
         let index = self.record.templates.list.len();
         let mut template = Template {
+            root: element.span,
             function: self.stack.last().copied().flatten(),
             failed: None,
             parts: Vec::new(),
