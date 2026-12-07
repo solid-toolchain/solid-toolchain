@@ -88,6 +88,25 @@
 //!      It runs in its caller's context (the owner, the tracking scope), as the caller's own
 //!      code would, and each callee is entered once, by the first chain found: recursion
 //!      ends there;
+//!    - M14 W-a, a local component's children: a render site whose tag
+//!      (`Completion::wakes`: no spread attribute, no `children` attribute) renders a local
+//!      component that does not escape, every site of which is a tag (no direct call:
+//!      `C({ children: 5 })` hands it anything), and one of whose reads of its props'
+//!      `children` (`Completion::children_reads`: `p.children` of a plain first parameter
+//!      never written, not `delete`'s operand; a pattern destructuring `children` first)
+//!      runs on the chain through that very tag (points 2 and 3 in the component's code, with
+//!      that tag's props: [`Wake::reads`]). Solid 2.0.4's `createComponent` hands the
+//!      component the object literal the compiler wrote, in every build, so the read runs the
+//!      `children` getter at once, which evaluates the children it holds directly: one
+//!      element, fragment or dynamic expression that is not a condition, or the elements and
+//!      fragments among several (a condition, and a dynamic expression among several, is
+//!      behind `memo`; a static-marked or function child is a value, never run by the read).
+//!      Those children are then not deferred (`Completion::deferred_unless`; the mode facts'
+//!      `Why::Component` there: [`runs`]); their steps are judged in the code holding the
+//!      tag, every step before them included but a woken tag's own getters, which run when
+//!      its component reads them (`Oracle::first_abrupt_before`; the SSR build's hoisted
+//!      reads still count). Tags wake to a fixed point: a tag among woken children may wake
+//!      in turn;
 //!
 //!    - a callback the reader vouches for ([`Executes::find_vouched`]: the function and the
 //!      site that registers it), from a site that runs with nothing before its start in the
@@ -102,7 +121,8 @@
 //!    `Unknown`.
 //! 2. **Reach and place.** The mode facts prove the node runs whenever its function's body runs
 //!    to it (`Run::Runs`), it is not where the renderer defers it (a component's props or
-//!    children, a native element's expression container: `Completion::deferred`), and not in
+//!    children, a native element's expression container: `Completion::deferred`; but the
+//!    children a woken tag runs, W-a above), and not in
 //!    a loop or a `catch` clause of its own function (`Completion::looped`: zero runs), and not
 //!    in a destructuring pattern (`Completion::reordered`: it runs after the value it
 //!    destructures, written after it). A pattern a declarator with an initializer binds, or a
