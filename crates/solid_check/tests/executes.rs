@@ -390,8 +390,65 @@ const CASES: &[(&str, &str, &[&str])] = &[
         &["a U U"],
     ),
     (
-        "S3 a function called directly (not an entry)",
+        "F1-D a function the module body calls directly",
         "function f() { void \"@a\"; }\nf();",
+        &["a P P"],
+    ),
+    // F1-D's attacks, each beside its twin above: the binding read where it holds the function,
+    // a direct call only, its callee neither a generator nor `async` nor a component.
+    (
+        "F1-D twin: a TypeScript alias spells the name unresolved (an unseen use)",
+        "function f() { void \"@a\"; }\nimport D = f;\nf();",
+        &["a U U"],
+    ),
+    (
+        "F1-D twin: a hoisted var reassigned",
+        "var f = function () { void \"@a\"; };\nf = () => {};\nf();",
+        &["a U U"],
+    ),
+    (
+        "F1-D twin: a parameter called",
+        "function run(f) { f(); }\nrun(function () { void \"@a\"; });",
+        &["a U U"],
+    ),
+    (
+        "F1-D twins: an optional call, new, a tagged template, bind",
+        "function f() { void \"@a\"; }\nfunction g() { void \"@b\"; }\nfunction h() { void \"@c\"; }\nfunction k() { void \"@d\"; }\nf?.();\nnew g();\nh`x`;\nk.bind(null)();",
+        &["a U U", "b U U", "c U U", "d U U"],
+    ),
+    (
+        "F1-D an async function runs up to its first await, unclaimed",
+        "async function f() { void \"@a\"; await 0; }\nf();",
+        &["a U U"],
+    ),
+    (
+        "F1-D an IIFE, and a const arrow after its declarator",
+        "(() => { void \"@a\"; })();\nconst g = () => { void \"@b\"; };\ng();",
+        &["a P P", "b P P"],
+    ),
+    (
+        "F1-D twin: a const arrow in its temporal dead zone",
+        "try { g(); } catch {}\nconst g = () => { void \"@b\"; };",
+        &["b U U"],
+    ),
+    (
+        "F1-D an alias of a plain function",
+        "function f() { void \"@a\"; }\nconst g = f;\ng();",
+        &["a P P"],
+    ),
+    (
+        "F1-D mutual recursion ends",
+        "let n = 0;\nfunction f() { void \"@a\"; if (n++ < 3) g(); }\nfunction g() { void \"@b\"; f(); }\nf();",
+        &["a P P", "b U U"],
+    ),
+    (
+        "F1-D twin: after a call that may throw",
+        "function bad() { throw 0; }\nfunction f() { void \"@a\"; }\ntry { bad(); f(); } catch {}",
+        &["a U U"],
+    ),
+    (
+        "F1-D twin: after an await in an async caller",
+        "function f() { void \"@a\"; }\nexport async function App() { await 0; f(); return <p />; }",
         &["a U U"],
     ),
     (

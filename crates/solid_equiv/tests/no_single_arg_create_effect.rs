@@ -225,9 +225,9 @@ function setup() {
   createEffect(() => 1/*fill*/);
 }
 export const App = () => { setup(); return <p>x</p>; };"#,
-        // A missed report: `executes` follows no direct call of a module function yet.
+        // Reported: `executes` follows the direct call of a module function (F1-D, M7).
         CLIENT,
-        SILENT,
+        IN_CLIENT,
     ),
     // Silent: the client build never runs it.
     (
@@ -562,7 +562,7 @@ export const App = () => {
         SILENT,
     ),
     (
-        "S3: in an arrow called (a missed report)",
+        "S3: in an arrow called (F1-D: the direct call runs it)",
         r#"import { createEffect } from "solid-js";
 export const App = () => {
   const never = () => { createEffect(() => 1/*fill*/); };
@@ -570,7 +570,7 @@ export const App = () => {
   return <p>x</p>;
 };"#,
         CLIENT,
-        SILENT,
+        IN_CLIENT,
     ),
     (
         "S3: in a callback of an empty array",
@@ -637,7 +637,7 @@ export const App = () => {
         SILENT,
     ),
     (
-        "S8: a function value called (a missed report)",
+        "S8: a function value called (F1-D: the direct call runs it)",
         r#"import { createEffect } from "solid-js";
 export const App = () => {
   let f = () => { createEffect(() => 1/*fill*/); };
@@ -645,7 +645,7 @@ export const App = () => {
   return <p>x</p>;
 };"#,
         CLIENT,
-        SILENT,
+        IN_CLIENT,
     ),
     (
         "S8: a local component replaced before it renders",

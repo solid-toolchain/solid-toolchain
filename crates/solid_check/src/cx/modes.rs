@@ -435,7 +435,8 @@ impl CheckCx<'_, '_> {
         vouched: &[(solid_semantic::calls::FnId, Span)],
     ) -> Executes {
         let calls = self.calls();
-        // The component shapes, only where an exported function may be one.
+        // The component shapes, only where an exported function or a direct call's callee may
+        // be one (the walk, linear, runs on any module with either).
         let shapes = std::cell::OnceCell::new();
         let component = |node| {
             shapes

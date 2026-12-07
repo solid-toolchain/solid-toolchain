@@ -739,6 +739,141 @@ const EXECUTES: &[Probe] = &[
         "function Row() { S(a); return null; }\nfunction Bad() { throw new Error(\"x\"); }\nexport function App() { return <div><Row /><Bad /></div>; }",
         &["a P P"],
     ),
+    // F1-D: a direct call or an IIFE of a plain module function, from a site that runs, invokes
+    // it (and what it calls so, transitively). Each beside a twin a token or two apart where the
+    // call is not proven to run, or is no direct call.
+    (
+        "F1-D a helper a component calls",
+        "function helper() { S(a); }\nexport function App() { helper(); return <p />; }",
+        &["a P P"],
+    ),
+    (
+        "F1-D twin: a helper called under a data condition",
+        "function helper() { S(a); }\nexport function App(props) { if (props.x) helper(); return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "F1-D a const arrow helper, declared after the component",
+        "export function App() { helper(); return <p />; }\nconst helper = () => { S(a); };",
+        &["a P P"],
+    ),
+    (
+        "F1-D an IIFE in a component",
+        "export function App() { (function () { S(a); })(); return <p />; }",
+        &["a P P"],
+    ),
+    // The module's IIFE writes a module binding, which a called function's proof does not
+    // vouch for: the module's load, and so the exported component's render, is not proven.
+    (
+        "F1-D an IIFE in the module body",
+        "(() => { S(m); })();\nexport function App() { S(a); return <p />; }",
+        &["m P P", "a U U"],
+    ),
+    (
+        "F1-D twin: an IIFE short-circuited",
+        "export function App(props) { props.x && (() => { S(a); })(); return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "F1-D transitively, from the module body",
+        "function inner() { S(b); }\nfunction outer() { S(a); inner(); }\nouter();",
+        &["b P P", "a P P"],
+    ),
+    (
+        "F1-D twin: transitively, from a function never called",
+        "function inner() { S(b); }\nfunction outer() { S(a); inner(); }\nfunction never() { outer(); }",
+        &["b U U", "a U U"],
+    ),
+    (
+        "F1-D a call after a call that returns",
+        "function ok() { return 1; }\nfunction h() { S(a); }\nexport function App() { try { ok(); h(); } catch {} return <p />; }",
+        &["a P P"],
+    ),
+    (
+        "F1-D twin: a call after a call that throws",
+        "function bad() { throw new Error(\"bad\"); }\nfunction h() { S(a); }\nexport function App() { try { bad(); h(); } catch {} return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "F1-D the callee runs even where it throws after the marker",
+        "function h() { S(a); throw new Error(\"h\"); }\nexport function App() { try { h(); } catch {} return <p />; }",
+        &["a P P"],
+    ),
+    (
+        "F1-D twin: an argument that throws before the call",
+        "function bad() { throw new Error(\"bad\"); }\nfunction h(x) { S(a); }\nexport function App() { try { h(bad()); } catch {} return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "F1-D a const helper called after its declarator in a component",
+        "export function App() { const h = () => { S(a); }; h(); return <p />; }",
+        &["a P P"],
+    ),
+    (
+        "F1-D twin: a const helper called in its temporal dead zone",
+        "export function App() { try { h(); } catch {} const h = () => { S(a); }; return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "F1-D twin: a var helper called before its declarator",
+        "export function App() { try { h(); } catch {} var h = () => { S(a); }; return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "F1-D twin: a helper reassigned before the call",
+        "let h = () => { S(a); };\nh = () => {};\nexport function App() { h(); return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "F1-D twin: a shadowing local called instead",
+        "function h() { S(a); }\nexport function App() { const h = () => {}; h(); return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "F1-D twins: optional call, new, a tagged template, call (no claim: not direct calls)",
+        "function h() { S(a); }\nfunction n() { S(b); }\nfunction t() { S(c); }\nfunction k() { S(d); }\nexport function App() { h?.(); new n(); t`x`; k.call(null); return <p />; }",
+        &["a U U", "b U U", "c U U", "d U U"],
+    ),
+    (
+        "F1-D twin: an async helper runs only up to its first await",
+        "async function h() { await 0; S(a); }\nexport function App() { h(); return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "F1-D twin: a generator helper, called, runs nothing",
+        "function* h() { S(a); }\nexport function App() { h(); return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "F1-D recursion ends",
+        "let n = 0;\nfunction r() { S(a); if (n++ < 2) r(); }\nexport function App() { r(); return <p />; }",
+        &["a P P"],
+    ),
+    (
+        "F1-D from a memo's compute function",
+        "function h() { S(a); }\nexport function App() { createMemo(() => { h(); return 1; }); return <p />; }",
+        &["a P P"],
+    ),
+    (
+        "F1-D under isServer",
+        "function s() { S(s); }\nfunction c() { S(c); }\nexport function App() { if (isServer) s(); else c(); return <p />; }",
+        &["s U P", "c P U"],
+    ),
+    (
+        "F1-D twin: from an event handler never fired",
+        "function h() { S(a); }\nexport function App() { return <button onClick={() => h()} />; }",
+        &["a U U"],
+    ),
+    (
+        "F1-D twin: from an exported function nobody calls",
+        "function h() { S(a); }\nexport function util() { h(); }\nexport function App() { return <p />; }",
+        &["a U U"],
+    ),
+    (
+        "F1-D a component-shaped function called directly",
+        "function Row() { S(a); return <i />; }\nexport function App() { Row(); return <p />; }",
+        &["a U U"],
+    ),
 ];
 
 /// (name, body after [`HEADER`], each key's answers `key client server` and runtime `client
