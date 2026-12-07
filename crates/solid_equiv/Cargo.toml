@@ -46,6 +46,8 @@ required-features = ["harness"]
 [dev-dependencies]
 # `tests/pure_writes.rs`: the rule held to Solid's development build.
 solid_check.workspace = true
+# `tests/delivery.rs`: the compile's layout lent to the facts (`solid_compile::verdicts::layout`).
+solid_compile.workspace = true
 # `tests/imports.rs`: the project host over the installed packages, as `solid-check` loads them.
 solid_project.workspace = true
 solid_resolve.workspace = true

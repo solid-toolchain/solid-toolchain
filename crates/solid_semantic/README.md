@@ -198,6 +198,27 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   `CheckCx::intrinsics` caches it. A replacement in another module, or by fake timers, is the
   unseen caller's premise. Two walks (the declarators, then the routes) and one pass over the
   symbols.
+  And `delivery` (`Delivery::find`, fact M2; no rule reads it yet): the handler attributes on
+  native elements (`onClick`, `onclick`) whose event no user interaction can deliver, as
+  `Candidate`s the render facts confirm (`solid_check`'s `CheckCx::never_delivered`): a
+  `click` on a `button`, `input`, `select` or `textarea` with its own `disabled` or inside a
+  `disabled` `fieldset` outside its `legend` child (no element children, no `id`, no `label`
+  around it in place); a pointer, mouse, touch, wheel, key or focus event (`USER_EVENTS`) under
+  an `inert` (its own or an ancestor's in place, no `dialog` or `popover` between, nothing in a
+  `map`; the subtree known, no `children` or `innerHTML` attribute, with no `area`, `dialog` or
+  `popover`, and for `click` no labelable element, `button`, `input` or `accesskey`: a label,
+  implicit submission or an access key clicks it) or in JSX nothing mounts (an unread
+  `const`/`let`, not exported, or an expression statement); each only where the element's JSX
+  root is placed (returned, a JSX child in place, or a binding read only so: never an
+  argument, an attribute's value such as a portal's `mount`, an alias or a member's object).
+  `reached()` withholds them all where the module's code may reach an element (a `ref`, a
+  spread on a native element, `this`, `for … in`, a name of `REACH`: `document`, `target`,
+  `parentNode`, `click`, `dispatchEvent`, `removeAttribute`, `append`, `requestFullscreen`,
+  `Portal`, `insert`, `render`, ..., or `$$…`; a member `disabled` or `inert` written, or one
+  under a computed key not resolved; a native element's handler other than a function written in place or a
+  binding declared once holding one, whose parameters are read only as `p.name`, its target's
+  data `e.currentTarget.value` allowed). One walk, one pass over the handlers' parameters'
+  references.
   And `values` (`Values::find`, FACTS.md C: constants, folded once): what JavaScript computes
   for an expression at compile time, `Value::{Known, OneOf, Dynamic(Source), Unknown}`. One walk
   translates every `const` initializer into a small owned form (the foldable shapes only), and
