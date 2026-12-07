@@ -234,6 +234,18 @@ impl Items<'_> {
         if tag.contains('-') || RAW.contains(&tag) || element.span.is_empty() {
             fail(template, element.span);
         }
+        // The client writes an `<input>`'s `value` as a property, which throws on a file
+        // input given a non-empty string: proven only under a static `type` other than `file`.
+        let file = tag == "input"
+            && opening.attributes.iter().any(|attribute| {
+                attribute.as_attribute().is_none_or(|attribute| {
+                    attribute.is_identifier("type")
+                        && !matches!(&attribute.value, Some(JSXAttributeValue::StringLiteral(value))
+                        if value.value.as_str().is_some_and(|value| {
+                            !value.trim().eq_ignore_ascii_case("file")
+                        }))
+                })
+            });
         for attribute in &opening.attributes {
             let JSXAttributeItem::Attribute(attribute) = attribute else {
                 fail(template, attribute.span());
@@ -268,7 +280,7 @@ impl Items<'_> {
                     template.parts.push(Part {
                         span: attribute.span,
                         value: expression.span(),
-                        safe: kind == PRIMITIVE,
+                        safe: kind == PRIMITIVE && !(file && name == "value"),
                     });
                 }
                 Some(_) => fail(template, attribute.span),

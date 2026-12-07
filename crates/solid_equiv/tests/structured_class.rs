@@ -1402,6 +1402,9 @@ const TEMPLATE_PROBES: &[(&str, Runs)] = &[
     ("<div @C@>{fail() === 1}</div>", Runs::Dead),
     (r#"<div @C@ id={fail() ? "a" : "b"} />"#, Runs::Dead),
     ("<div @C@><b title={typeof null.x} /></div>", Runs::Dead),
+    // An `<input>`'s `value` is a property write, which throws on a file input.
+    (r#"<input @C@ type="file" value={kind()} />"#, Runs::Dead),
+    ("<input @C@ value={kind()} />", Runs::Live),
     // Positive controls: literals, a literal-only signal's read, a nested native element.
     (r#"<div title="t" lang={"en"} @C@ />"#, Runs::Live),
     (
@@ -1553,5 +1556,5 @@ fn a_throw_elsewhere_in_the_template_stops_the_class_effect() {
     }
     println!("{}", table.join("\n"));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert_eq!(seen, [15, 22, 15, 1], "{seen:?}");
+    assert_eq!(seen, [16, 23, 15, 1], "{seen:?}");
 }

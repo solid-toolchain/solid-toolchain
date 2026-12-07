@@ -1448,6 +1448,16 @@ fn a_throw_elsewhere_in_the_template_is_silent() {
             r#"<div @C@>{active() ? "y" : "n"}</div>"#,
         ),
         (
+            "a file input's value property throws given a string",
+            r#"<input type="file" value={kind()} @C@ />"#,
+            r#"<input type="text" value={kind()} @C@ />"#,
+        ),
+        (
+            "an input whose type is not static",
+            "<input type={kind()} value={kind()} @C@ />",
+            "<input value={kind()} @C@ />",
+        ),
+        (
             "a child binding holding a function",
             "<div @C@>{fnVar}</div>",
             "<div @C@>{undefined}</div>",
