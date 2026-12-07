@@ -1376,8 +1376,8 @@ const CASES: &[(&str, &str, &[&str])] = &[
         "setTimeout(() => { void \"@a\"; setTimeout(() => { void \"@b\"; }); while (Date.now() > 0) {} });\nsetTimeout(() => { void \"@c\"; }, 20);",
         &["a P U", "b U U", "c U U"],
     ),
-    // A microtask's window: the rest of the registering task (its callers included), the
-    // microtasks queued before it and what they queue; judged as a timer's at the same call.
+    // A microtask waits for the current task and the jobs ahead of it. The timer window
+    // also counts jobs queued behind it, which can starve a timer.
     (
         "F1-Q #329 microtask twin: the rest of the registering task is in its window",
         "queueMicrotask(() => { void \"@a\"; });\nPromise.resolve().then(() => { void \"@b\"; });\nwhile (Date.now() > 0) {}",
@@ -1389,7 +1389,7 @@ const CASES: &[(&str, &str, &[&str])] = &[
         &["a U U"],
     ),
     (
-        "F1-Q #329 microtask twin: what an earlier microtask queues is in its window",
+        "F1-Q #329 microtask twin: a self-queuing microtask starves timers but lets the next microtask run",
         "const walk = () => { queueMicrotask(walk); };\nqueueMicrotask(walk);\nqueueMicrotask(() => { void \"@a\"; });",
         &["a U U"],
     ),

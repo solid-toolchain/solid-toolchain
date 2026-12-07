@@ -10,12 +10,11 @@
 //! **The window** (#329): the code that may run between a timer's registration and its task.
 //! What starves counts only there:
 //!
-//! - **Its task and its microtasks.** A registration directly in the module's body: the
-//!   module's code after it (the module runs once, in order; what ran before it ended, or the
-//!   registration never ran: the module's edges and sites before the first such registration
-//!   are cut). A registration in a function: all of the module's code (the function may run
-//!   again, and its callers go on after it), and every function that may be on the stack when
-//!   it runs, whatever gates it (a user's listener holding the registration included).
+//! - **Its task and its microtasks.** For a registration in the module's body, keep its
+//!   top-level statement and the code after it. Earlier statements completed before the
+//!   registration ran, but an enclosing expression in the same statement can still run.
+//!   For a registration in a function, keep all of the module's code and every function that
+//!   may be on the stack at registration, including a user's listener holding the call.
 //! - **The free roots**: whatever Solid, the host or another module may run after it, each
 //!   once it may exist: a function another module may run (it escapes, a foreign component's
 //!   props hold it) at once; any other function `Calls::when` does not keep to its holder's run
@@ -166,9 +165,9 @@ pub struct Starvation {
 /// What [`Starvation::starving`] asks about: the timers whose window is judged, and the facts
 /// that narrow it.
 pub struct Window<'w> {
-    /// Each timer: its callback (a function [`When::Scheduled`]`(`[`Scheduled::Timer`]`)` that
-    /// only its registration runs) and the registration's span, a whole statement directly in
-    /// the body of the function holding it.
+    /// Each registration's callback and call span. The call may be inside an expression.
+    /// The own-code exemption is for callbacks only their timer registration runs
+    /// ([`When::Scheduled`]`(`[`Scheduled::Timer`]`)`).
     pub timers: &'w [(FnId, Span)],
     /// Whether the node at a span is proven never to run (the dead-code fact, in the build the
     /// reader judges); `false` claims nothing.
@@ -195,7 +194,7 @@ impl Starvation {
         };
         walk.visit_program(program);
         Starvation {
-            found: Some(Box::new(walk.graph.finish(calls))),
+            found: Some(Box::new(walk.graph.finish(calls, program))),
         }
     }
 
@@ -587,7 +586,7 @@ impl Graph {
 
     /// The facts, once the walk is done: the graph's last edges, and each function's gate and
     /// root ([`Found`]).
-    fn finish(mut self, calls: &Calls) -> Found {
+    fn finish(mut self, calls: &Calls, program: &Program<'_>) -> Found {
         let escaped = self.special(Self::ESCAPED);
         // A global holds the host's function unless the module assigns it.
         for (from, at, name) in std::mem::take(&mut self.globals) {
@@ -695,6 +694,7 @@ impl Graph {
             functions: self.functions,
             nodes: self.functions + Self::SPECIAL + self.names.len(),
             module,
+            module_statements: program.body.iter().map(|stmt| stmt.span().start).collect(),
             edges: self.edges,
             bodies: self.bodies,
             gates,
@@ -840,6 +840,8 @@ struct Found {
     nodes: usize,
     /// The module's own node.
     module: Option<u32>,
+    /// The top-level statements' starting offsets, in source order.
+    module_statements: Vec<u32>,
     edges: Vec<(u32, u32, u32)>,
     bodies: Vec<Option<Span>>,
     gates: Vec<Gate>,
@@ -985,7 +987,9 @@ impl Found {
                 .filter(|&index| self.hops[index] && from_escaped[index] && to_escaped[index])
                 .map(|index| (index as u32, NOWHERE)),
         );
-        sites.retain(|(node, _)| !live.dead[*node as usize]);
+        sites.retain(|&(node, at)| {
+            !live.dead[node as usize] && (at == NOWHERE || !dead(Span::empty(at)))
+        });
         sites
     }
 
@@ -1090,6 +1094,16 @@ impl Found {
             .filter(|(_, registration)| in_module(*registration))
             .map(|(_, registration)| registration.start)
             .min();
+        // An enclosing call can invoke its callee after evaluating the registration as an
+        // argument even though the graph puts its edge at the earlier callee reference.
+        // Keep every edge in the statement that contains the earliest registration.
+        let cut = cut.map(|call| {
+            let past = self
+                .module_statements
+                .partition_point(|&start| start <= call);
+            past.checked_sub(1)
+                .map_or(call, |index| self.module_statements[index])
+        });
         let after = cut
             .zip(module)
             .map(|(cut, module)| {

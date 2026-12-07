@@ -1390,3 +1390,31 @@ fn in_a_timer_callback_f1q() {
         assert_eq!(found.len(), expected, "{code}: {found:?}");
     }
 }
+
+/// The scheduler runs while evaluating the enclosing call's arguments. The callee's
+/// reference is written before the registration, but its body runs after it.
+#[test]
+fn a_call_holding_a_registration_can_starve_it() {
+    for schedule in ["setTimeout", "queueMicrotask", "Promise.resolve().then"] {
+        for invocation in [
+            format!("const id = finish({schedule}(() => {{ createEffect(() => 1); }}));"),
+            format!("finish`x${{{schedule}(() => {{ createEffect(() => 1); }})}}`;"),
+        ] {
+            let setup = "import { createEffect } from \"solid-js\";";
+            silent(
+                &Run::default(),
+                &format!(
+                    "{setup}\nfunction finish() {{ while (Date.now() > 0) {{}} }}\n{invocation}"
+                ),
+            );
+            let control = format!("{setup}\nfunction finish() {{}}\n{invocation}");
+            assert_eq!(reported(&control).len(), 1, "{control}");
+        }
+    }
+}
+
+#[test]
+fn a_dead_loop_in_the_registration_statement_does_not_starve_it() {
+    let source = "import { createEffect } from \"solid-js\";\nif (true) {\n  if (false) { while (Date.now() > 0) {} }\n  setTimeout(() => { createEffect(() => 1); });\n}";
+    assert_eq!(reported(source).len(), 1, "{source}");
+}

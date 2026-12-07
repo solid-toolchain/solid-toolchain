@@ -618,11 +618,11 @@ impl CheckCx<'_, '_> {
     ///
     /// Every registration is one window entry: a timer's as the fact reads it; a microtask's
     /// (`queueMicrotask`, `Promise.resolve().then`) as a timer's registered at the same call,
-    /// whose window holds the microtask's (what may run before the microtask: the rest of the
-    /// registering task, its callers included, the microtasks queued before it and what they
-    /// queue, all of which also runs before any later task). One question for all of them
+    /// whose window holds the rest of its registering task and the jobs already ahead of it
+    /// in the microtask queue. Work those jobs enqueue after the registration goes behind the
+    /// target microtask but can still delay a timer. One question for all registrations
     /// (linear): the fact's answers only grow with the other entries (the earliest cut in the
-    /// module's body, every registering function's callers), never wrongly shrink.
+    /// module's body, every registering function's callers).
     pub(crate) fn vouch_event_loop(&self, completion: &Completion) {
         completion.vouch_event_loop(&|registrations| {
             if solid_semantic::cancellers::reaches_canceller(

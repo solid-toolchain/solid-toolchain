@@ -202,9 +202,9 @@
 //!      re-run, no host loop there; starving code outside it, a function never run, a user's
 //!      listener the module never dispatches, another timer's own code after its write,
 //!      silences nothing; a microtask's window is judged as a timer's registered at the same
-//!      call, which holds it: the rest of the registering task, every callback on the stack
-//!      at the registration, the microtasks queued before and what they queue, all before
-//!      any later task), and nothing the module shows may cancel it where F4 leaves the value to the premise
+//!      call. That window includes the rest of the registering task and earlier jobs in the
+//!      microtask queue. Jobs enqueued after the registration can also delay the timer), and
+//!      nothing the module shows may cancel it where F4 leaves the value to the premise
 //!      (`crate::cancellers::reaches_canceller`: a computed member read whose key it does not
 //!      spell, on anything but a store's proxy; a computed key of an object or a pattern;
 //!      `Reflect`; the global `close`; the enumerators `values`, `entries`,

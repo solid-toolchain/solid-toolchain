@@ -1623,10 +1623,8 @@ const VIEWS: &[Anchored] = &[
         "setTimeout(() => { S(a); let k = 0; while (k < 3) k++; });\nsetTimeout(() => { S(b); });",
         &[("a P U", "R R"), ("b U U", "R R")],
     ),
-    // A microtask's window (judged as a timer's at the same call, which holds it): the rest of
-    // the registering task, the microtasks queued before it and what they queue. Each loop
-    // here ends, so the runtime runs the marker: the fact's silence is a missed answer, on the
-    // safe side.
+    // A microtask waits for the current task and the jobs ahead of it. Each loop here ends,
+    // so the runtime runs the marker even though the starvation fact could not prove that.
     (
         "Q329 microtask twin: a loop in the rest of the registering task",
         "queueMicrotask(() => { S(a); });\nPromise.resolve().then(() => { S(b); });\nlet k = 0;\nwhile (k < 3) k++;",
