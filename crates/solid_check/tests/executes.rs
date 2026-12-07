@@ -1340,6 +1340,11 @@ const WAKES: &[(&str, &str, &[&str])] = &[
         &["a U U", "b U U", "c U U", "d U U"],
     ),
     (
+        "twin, each guard alone: a condition child whose test is the marked step, a wrapper also called directly in a function never called, a read in a loop run once",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction KidD() { void \"@d\"; return null; }\nfunction mark(x) { return x; }\nfunction Wrap(props) { return props.children; }\nfunction A(props) { return props.children; }\nfunction never() { A({ children: 5 }); }\nfunction B(props) { do { props.children; } while (false); return null; }\nexport function P() { return <Wrap>{mark(\"@e\") ? 1 : 0}</Wrap>; }\nexport function Q() { return <A><KidB /></A>; }\nexport function R() { return <B><KidC /></B>; }",
+        &["a U U", "b U U", "c U U", "d U U", "e U U"],
+    ),
+    (
         "twin: an exported wrapper (an importer may render it with anything)",
         "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction KidD() { void \"@d\"; return null; }\nexport function Wrap(props) { return props.children; }\nexport function App() { return <div><Wrap><Kid /></Wrap></div>; }",
         &["a U U", "b U U", "c U U", "d U U"],

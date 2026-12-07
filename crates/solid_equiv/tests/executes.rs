@@ -1219,7 +1219,10 @@ const VIEWS: &[Anchored] = &[
 /// M14 W-a: a local component reading its props' `children` runs, at that read, the children its
 /// tag's getter evaluates directly (each twin a token or two apart, its runtime declared, real
 /// hydration too). A calibration row is a missed answer: the code runs, the fact does not claim
-/// it. Each guard has a twin it is not vacuous on.
+/// it. Each guard has a twin it is not vacuous on (breaking the guard alone changes that twin's
+/// answer), but two: the spread guard, which the spread step's own hazard backs (no spread is
+/// proven to complete), and the escape guard, which the render site's own (`to.escape`) backs.
+/// Their twins (a spread whose proxy throws, an exported wrapper) hold each pair.
 const WAKES: &[Anchored] = &[
     (
         "W-a a wrapper returning props.children runs its child",
@@ -1312,9 +1315,24 @@ const WAKES: &[Anchored] = &[
         &[("b P P", "R R")],
     ),
     (
-        "W-a calibration: a condition child is a memo (not claimed)",
+        "W-a calibration: a condition child (its test runs in a memo called in place; not claimed)",
         "function mark() { S(b); return 1; }\nfunction Wrap(props) { return props.children; }\nexport function App() { return <div><Wrap>{mark() ? 1 : 2}</Wrap></div>; }",
         &[("b U U", "R R")],
+    ),
+    (
+        "W-a calibration: also called directly, in a function never called (not claimed)",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { return props.children; }\nfunction never() { Wrap({ children: 5 }); }\nexport function App() { return <div><Wrap><Kid /></Wrap></div>; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "W-a calibration: read in a loop that runs once (not claimed)",
+        "function Kid() { S(a); return null; }\nfunction Wrap(props) { do { props.children; } while (false); return null; }\nexport function App() { return <div><Wrap><Kid /></Wrap></div>; }",
+        &[("a U U", "R R")],
+    ),
+    (
+        "W-a calibration: an exported wrapper (an importer may render it with anything; not claimed)",
+        "function Kid() { S(a); return null; }\nexport function Wrap(props) { return props.children; }\nexport function App() { return <div><Wrap><Kid /></Wrap></div>; }",
+        &[("a U U", "R R")],
     ),
     (
         "W-a several children: an element after text runs",
