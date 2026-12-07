@@ -323,14 +323,17 @@ fn re_evaluated_with_jsx(cx: &CheckCx<'_, '_>, expression: &Expression<'_>) -> b
 ///   written there with data properties only (no getter, setter, method, spread, computed key
 ///   or `__proto__`) that reads nothing; and `Object.keys(o)` of a `const` holding an object or
 ///   array literal (`Origins::literal_object`: an ordinary object, whose own keys are
-///   enumerated without running code).
+///   enumerated without running code); a value read from a member of a literal list's row
+///   ([`row_read`]: `Array.from({ length: item.lines })` inside `ITEMS.map((item) => …)`);
+/// - a `const` array literal only `.map` callbacks reach ([`literal_list`], `as const` too);
+/// - a `const` snapshot of a plain signal ([`signal_snapshot`]: silence, see there).
 ///
 /// The realm's built-ins are intact (the evaluation fact's premise). One walk of the list.
 fn plain_list(cx: &CheckCx<'_, '_>, array: &Expression<'_>) -> bool {
     use solid_semantic::origins::{BuiltArray, Origins};
     let scoping = &cx.facts.scoping;
     let origins = cx.origins();
-    let item = |node: &Expression<'_>| cx.reruns(node).is_no();
+    let item = |node: &Expression<'_>| cx.reruns(node).is_no() || row_read(cx, node);
     let mut work = vec![array];
     while let Some(list) = work.pop() {
         solid_kernel::work::tick();
@@ -338,6 +341,8 @@ fn plain_list(cx: &CheckCx<'_, '_>, array: &Expression<'_>) -> bool {
         // runs: only an array (no accessor of its own) is iterated without running code.
         if origins.constant_array(scoping, list)
             || (origins.is_array(scoping, list) && cx.reruns(list).never_changes())
+            || signal_snapshot(cx, list)
+            || literal_list(cx, list)
         {
             continue;
         }
@@ -376,7 +381,17 @@ fn plain_list(cx: &CheckCx<'_, '_>, array: &Expression<'_>) -> bool {
                 };
                 match super::unwrap_ts(source) {
                     Expression::ObjectExpression(object) => {
-                        if !data_only(object) || !item(source) {
+                        // Its values each read nothing: the evaluation fact's answer for the
+                        // literal, or a row's member (`{ length: item.lines }`).
+                        let values = || {
+                            object.properties.iter().all(|property| match property {
+                                ObjectPropertyKind::ObjectProperty(property) => {
+                                    item(&property.value)
+                                }
+                                _ => false,
+                            })
+                        };
+                        if !data_only(object) || !(cx.reruns(source).is_no() || values()) {
                             return false;
                         }
                     }
@@ -397,6 +412,57 @@ fn plain_list(cx: &CheckCx<'_, '_>, array: &Expression<'_>) -> bool {
         }
     }
     true
+}
+
+/// Whether `list` is a `const` holding one read of a plain signal (`const inv = list()`,
+/// [`CheckCx::call_snapshot`]; `Calls::plain_signal`: a proven `createSignal` given a value,
+/// never a function, an optimistic signal or a store). The binding never changes, so the
+/// child re-runs only if the value the signal held then is itself reactive (a store's array a
+/// setter wrote, an array given a getter): no fact proves that, nor the converse (fact C2's
+/// `Calls::kind` refuses an accessor's result bound to a name, `Unkinded::Shared`), so this is
+/// silence, not a grant (recall-map §3, triage B's `b.tsx:11`; recall-map/fp1.jsx: the same
+/// nodes after the signal and an unrelated one change).
+fn signal_snapshot(cx: &CheckCx<'_, '_>, list: &Expression<'_>) -> bool {
+    let Expression::Identifier(binding) = super::unwrap_ts(list) else {
+        return false;
+    };
+    binding
+        .reference_id
+        .get()
+        .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
+        .and_then(|symbol| cx.call_snapshot(symbol))
+        .is_some_and(|getter| cx.calls().plain_signal(getter))
+}
+
+/// Whether `list` names a literal list ([`CheckCx::literal_list`]): a `const` array literal
+/// only `.map` callbacks reach (`as const` too), whose iteration reads what the literal made.
+fn literal_list(cx: &CheckCx<'_, '_>, list: &Expression<'_>) -> bool {
+    let Expression::Identifier(binding) = super::unwrap_ts(list) else {
+        return false;
+    };
+    binding
+        .reference_id
+        .get()
+        .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
+        .is_some_and(|symbol| cx.literal_list(symbol))
+}
+
+/// Whether `node` reads a member of a literal list's row (`item.lines` in
+/// `ITEMS.map((item) => …)`, [`CheckCx::literal_row`]): a primitive the literal wrote, the same at
+/// every read, read without running code.
+fn row_read(cx: &CheckCx<'_, '_>, node: &Expression<'_>) -> bool {
+    let Expression::StaticMemberExpression(member) = super::unwrap_ts(node) else {
+        return false;
+    };
+    let Expression::Identifier(row) = &member.object else {
+        return false;
+    };
+    !member.optional
+        && row
+            .reference_id
+            .get()
+            .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
+            .is_some_and(|symbol| cx.literal_row(symbol))
 }
 
 /// An object literal of data properties only: static keys (not `__proto__`), no getter,
