@@ -59,7 +59,7 @@ crates/solid_diff/scripts/delta-gate.sh --base <rev> --head <rev> --only matrix 
 crates/solid_diff/scripts/delta-gate.sh --no-client-host      # the compile pass alone
 ```
 
-- **Inputs** (`--only`, default all three):
+- **Inputs** (`--only`, default all four):
   - `corpus`: the fetched corpus (`node packages/compiler/scripts/corpus.mjs fetch`; the main
     worktree's when this checkout has none);
   - `fixtures`: the in-repo inputs `inputs::discover` reads, every string literal of both
@@ -74,7 +74,9 @@ crates/solid_diff/scripts/delta-gate.sh --no-client-host      # the compile pass
     `createSignal` and an unknown call. The places are: JSX under `&&`, `||`, `??`, `?:`, `+`
     and a template; a memo; an early return; a snapshot; after a folded `return` whose
     setters only a hoisted function after it calls; beside a dead `false ?` branch, in JSX and
-    in a memo.
+    in a memo;
+  - `projects`: the fixture projects (`projects/`, the head's on both sides), the `project`
+    pass below.
 - **Sides.** One worktree (`<dir>/worktree`, default `target/delta-gate`) is checked out at
   each side in turn, as the corpus gate checks out its base. Both sides share one target
   directory, so cargo rebuilds only the crates the change touches. Each side runs
@@ -108,6 +110,28 @@ crates/solid_diff/scripts/delta-gate.sh --no-client-host      # the compile pass
     gated on `Ask::Rejected` reports only in a file TypeScript does not check). The pass
     costs one more check of each input, in the same run: under a second on this repository's
     fixtures, matrix and pinned corpus, against the minutes of the two builds.
+  - `project` (#337; set `projects`): `solid-check` (the command line's code,
+    `solid_check_cli::main_with`, without a type layer) over whole projects, so what only a
+    project host reads moves rows here: a Vite config read whole (M4's attested defaults,
+    `hydratable`, the server-function pass, M13's options), a workspace's apps,
+    `solid-check.json`, the module graph. `tests/projects.rs`'s `projects_over_fixtures`
+    copies each project of `projects/fixtures.json` to a fresh directory outside any
+    repository, gives it a `.git` of its own, and installs it: each `package.json`'s
+    dependencies linked from the repository's pnpm store (`pnpm install --frozen-lockfile` at
+    the root; `--store` or `SOLID_DIFF_PROJECTS_STORE` names another), `workspace:` ones to
+    the project's own package, as pnpm lays them out; a version the store lacks fails. The
+    projects: `vite-app` (`@solidjs/vite-plugin` 3.0.1, defaults), `vite-app-options`
+    (`staticMarker: "@once"`, a custom `builtIns`), `workspace` (a pnpm workspace: an app and
+    a library), `ssr-app` (`ssr: true`, `serverFunctions: true`) and `no-vite`
+    (`solid-check.json` only), each with `_shared/`'s components. Its report keys each
+    diagnostic `projects/<project>/<path>`, and counts per project the files left unchecked for
+    an unattested `staticMarker` or `builtIns` (the pseudo-rule `(unchecked-files)`, a
+    `changed message` row when it moves). A side without tests/projects.rs runs this
+    checkout's (with its two dev-dependencies added). Locally the test is ignored (the Rust
+    CI shards install no node packages): `cargo nextest run -p solid_diff --test projects
+    --run-ignored all` compares `projects.golden` (`<project>/<path>:<line>:<column> <rule>
+    m:<message hash> f:<fixes hash>`), `SOLID_DIFF_UPDATE_PROJECTS=1` rewrites it. The pass
+    costs a second or so, plus building `solid_check_cli` into the test.
 - **Output.** One row per change, with columns file, rule, base, head, kind and pass. The kinds
   are `lost report`, `gained report`, `changed message`, `changed span`, `lost fix`,
   `gained fix` and `changed fix` (a fix with the same message and different edits). The

@@ -43,6 +43,10 @@ solid_semantic.workspace = true
 oxc_semantic.workspace = true
 # The render facts are checked against the output, located by node.
 oxc_syntax.workspace = true
+# The project pass (tests/projects.rs) runs the command line's own code over fixture projects,
+# and reads its JSON.
+solid_check_cli.workspace = true
+serde_json.workspace = true
 
 [[bin]]
 name = "solid-diff"
