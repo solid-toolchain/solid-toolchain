@@ -196,6 +196,22 @@
 //!      `Loading` boundary whose fallback never reveals, or disposing of it before the flush;
 //!      another export of the module the importer renders first, whose queued code throws;
 //!
+//!    - only where the reader opts in ([`Entries::mount`]), ruling Mount and the consumed
+//!      fact ([`Consume`]): an exported component's `return` (or arrow expression body) that
+//!      runs on its entry's chain with its argument completed (nothing before it, nothing in
+//!      it, may complete abruptly) hands the importer a value it reads at least once, the way
+//!      Solid 2.0.4's `insert` and `resolveSSRNode` do (`flatten`: a function of `length` 0
+//!      called until a value that is not one, an array read element by element, in order). Of
+//!      that value ([`Completion::returned`]'s parts), a function literal with no formal
+//!      parameter, neither `async` nor a generator, is called (its function entered from the
+//!      holder at the literal), its own value read the same way when it completes a `return`
+//!      so; a part is read only if every part before it is read without a throw (a native
+//!      element and a literal read nothing; any other part may throw, and ends the read).
+//!      Nothing of the context (the owner, tracking, when, how often): no K-Show hop from
+//!      there ([`Chains::creates`]), and every answer resting on it is tagged
+//!      ([`Executes::mounted`]). Never in the shared answer: no rule takes it yet, and fact
+//!      F2, the dead facts and no-module-scope-reactive-primitive never do;
+//!
 //!    - a callback the reader vouches for ([`Executes::find_vouched`]: the function and the
 //!      site that registers it), from a site that runs with nothing before its start in the
 //!      function holding it that may complete abruptly: the reader claims the site's own
@@ -251,8 +267,8 @@ use crate::calls::{
     SolidPrimitive,
 };
 use crate::effects::{
-    AbruptSteps, Ask, Blame, Builds, Completion, Deferral, Excusal, Hop, Oracle, Runs, Stops,
-    before,
+    AbruptSteps, Ask, Blame, Builds, Completion, Deferral, Excusal, Hop, Oracle, Part, Returned,
+    Runs, Stops, before,
 };
 use crate::modes::{Run, Why as Mode};
 
@@ -407,6 +423,9 @@ pub struct Chains {
     /// K-Show: by reached function, whether Solid 2.0.4 may create a memo where its chain runs
     /// it ([`Chains::creates`]).
     creates: Vec<bool>,
+    /// Ruling Mount: by reached function, whether its chain goes through a read Mount grants
+    /// ([`Executes::mounted`]).
+    mounted: Vec<bool>,
 }
 
 /// The kind of entry a chain of [`Chains`] starts from ([module documentation](self), point 1).
@@ -437,6 +456,18 @@ pub struct Entries {
     /// callback the function registers, which the event loop runs. Never a signal's change
     /// (`Calls::changes`, fact F2: `Writes` asks the shared executes, which never opts in).
     pub exported_functions: bool,
+    /// Ruling Mount: an importer that renders an exported component reads the value of each
+    /// `return` it completes at least once, the way Solid's `insert` does (every function of
+    /// `length` 0 called until a value that is not one, every array element by element).
+    /// Nothing about when, how often, under which owner or tracking scope, nor whether the DOM
+    /// is ever committed: what the read runs ([`Executes::mounted`]) is proven invoked, nothing
+    /// of its context. A reader may opt in only for a report anchored on the node the read
+    /// reaches and true in any calling context (no-single-arg-create-effect,
+    /// prefer-structured-class's own anchor, the store rule's render-path writes). Never fact
+    /// F2 (`Calls::changes`, `Writes`: an importer that drops the value runs the component's
+    /// body and never the write), no dead fact (D0–D4, M2: a returned value is never "never
+    /// mounted"), nor no-module-scope-reactive-primitive.
+    pub mount: bool,
 }
 
 impl Chains {
@@ -452,6 +483,7 @@ impl Chains {
             entered: Vec::new(),
             steps: (0..count).map(|_| OnceCell::new()).collect(),
             creates: vec![false; count],
+            mounted: vec![false; count],
         }
     }
 
@@ -487,6 +519,8 @@ impl Chains {
         self.reached[function.index()] = true;
         self.entered.push(function);
         self.via[function.index()] = via;
+        // Ruling Mount's tag: what a chain through a Mount read reaches rests on it too.
+        self.mounted[function.index()] = via.is_some_and(|(from, _)| self.mounted[from.index()]);
         self.entry[function.index()] = Some(entry);
         // The module body and an exported component an importer renders (its entry's hop);
         // a site's callee only where its site says so (`Chains::spread_woken`, K-Show's hops).
@@ -1282,6 +1316,107 @@ impl Wake {
     }
 }
 
+/// Ruling Mount and the consumed fact: what a read of a value runs, the way Solid 2.0.4's
+/// `insert` and `resolveSSRNode` read it ([`Completion::returned`], [`Part`]). A value is
+/// consumed when an exported component an importer renders completes a `return` (or an
+/// arrow's expression body) that runs on its chain, its argument completed (ruling Mount: the
+/// importer reads it at least once); and the value a consumed read calls or creates returns
+/// the same way (a thunk's). Its parts are read in order, each only if every part
+/// before it is read without a throw: a native element or a literal reads nothing; a thunk
+/// is called (its function entered, reached from the holder at the literal), its value read
+/// if it completes a `return` so; anything else may throw, and ends the read. What it enters creates no memo for K-Show
+/// ([`Chains::creates`]: the reader's context is unseen) and carries the tag
+/// ([`Executes::mounted`]).
+struct Consume<'c, 'o> {
+    calls: &'c Calls,
+    completion: &'c Completion,
+    oracle: &'c Oracle<'o>,
+    ask: Ask,
+    woken: &'c RefCell<FxHashSet<u32>>,
+    excusal: &'c Excusal,
+    /// The tags a read woke, in order (their containers excused).
+    tags: Vec<u32>,
+}
+
+impl Consume<'_, '_> {
+    /// Reads the value of `function`'s first `return` that runs on its chain with its argument
+    /// completed (the `return` is then the first step of its code that may complete abruptly:
+    /// nothing before it, nothing in its argument; an expression body has none at all);
+    /// whether the whole read completes.
+    fn returns(&mut self, chains: &mut Chains, function: FnId) -> bool {
+        let returned = self
+            .completion
+            .returned(function)
+            .iter()
+            .find(|returned| self.completes(chains, function, returned));
+        match returned {
+            Some(returned) => {
+                let parts = returned.reads.clone();
+                self.read(chains, function, &parts)
+            }
+            None => false,
+        }
+    }
+
+    /// Whether `returned`, in `function`'s own code, runs on its chain and its argument
+    /// completes ([`Consume::returns`]).
+    fn completes(&self, chains: &Chains, function: FnId, returned: &Returned) -> bool {
+        let span = returned.statement;
+        let admits = |tag: u32| self.woken.borrow().contains(&tag);
+        let woken = Woken {
+            woken: &admits,
+            excusal: self.excusal,
+        };
+        chains.reached(function)
+            && runs((self.oracle.reach)(span), self.completion, span, &woken)
+            && !self.completion.deferred_unless(span, &admits, self.excusal)
+            && !self.completion.looped_in(self.calls, function, span.start)
+            && match chains.first_at(self.completion, function, span) {
+                None => returned.expression,
+                Some(first) => !returned.expression && first.span == span,
+            }
+    }
+
+    /// Reads `parts` of a value `holder` returned, in order: whether every part's read
+    /// completes.
+    fn read(&mut self, chains: &mut Chains, holder: FnId, parts: &[Part]) -> bool {
+        for &part in parts {
+            solid_kernel::work::tick();
+            let read = match part {
+                Part::Inert => true,
+                Part::Opaque => false,
+                Part::Thunk(function) => {
+                    let at = self.calls.get(function).span.start;
+                    self.call(chains, holder, function, at)
+                }
+            };
+            if !read {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The read calls `function`, created in `holder` at `at`: entered there, unless another
+    /// chain reached it; whether its value's read completes.
+    fn call(&mut self, chains: &mut Chains, holder: FnId, function: FnId, at: u32) -> bool {
+        // Neither `async` nor a generator, by its part ([`Part`]).
+        if chains.reached(function) {
+            return false;
+        }
+        chains.enter(
+            function,
+            Some((holder, at)),
+            self.completion,
+            self.oracle,
+            self.ask,
+        );
+        chains.creates[function.index()] = false;
+        chains.mounted[function.index()] = true;
+        self.returns(chains, function)
+    }
+}
+
 /// The functions a build is proven to invoke ([module documentation](self)).
 pub struct Executes {
     chains: Chains,
@@ -1345,6 +1480,8 @@ impl Executes {
             || oracle
                 .first_abrupt_loaded(completion, FnId::MODULE, Some(&|_| None), ask)
                 .is_none();
+        // Ruling Mount's roots: the exported components entered.
+        let mut roots = Vec::new();
         // An importer renders it through `createComponent` (F4: `Completion::renders`).
         if loaded && completion.renders() {
             for id in calls.ids() {
@@ -1370,6 +1507,9 @@ impl Executes {
                     continue;
                 };
                 chains.enter_entry(id, entry, completion, oracle, ask);
+                if entry == Entry::ExportedComponent {
+                    roots.push(id);
+                }
             }
         }
         let computes: FxHashMap<FnId, NodeId> = calls
@@ -1428,11 +1568,46 @@ impl Executes {
             &deferral,
             parked.as_mut(),
         );
+        // Ruling Mount: read once every other chain is found (what the reads reach is entered
+        // only where no other chain reached it, so nothing proven without it moves).
+        let mut mount = entries.mount;
         loop {
             let Step { fresh, hops } =
                 wake.step(calls, completion, oracle, ask, &chains, &accept, &deferral);
             if fresh.is_empty() && hops.is_empty() {
-                break;
+                if !std::mem::take(&mut mount) {
+                    break;
+                }
+                let mut consume = Consume {
+                    calls,
+                    completion,
+                    oracle,
+                    ask,
+                    woken: &woken,
+                    excusal: &excusal,
+                    tags: Vec::new(),
+                };
+                for &root in &roots {
+                    solid_kernel::work::tick();
+                    consume.returns(&mut chains, root);
+                }
+                for tag in consume.tags {
+                    wake.wake(tag);
+                    if let Some(parked) = parked.as_mut() {
+                        parked.wake(tag);
+                    }
+                    chains.pending.push(calls.enclosing(tag));
+                }
+                chains.spread_woken(
+                    calls,
+                    completion,
+                    oracle,
+                    ask,
+                    &accept,
+                    &deferral,
+                    parked.as_mut(),
+                );
+                continue;
             }
             // K-Show: a hop's callee runs in its holder's context (under `Show`'s memo).
             for (function, via) in hops {
@@ -1654,6 +1829,13 @@ impl Executes {
     /// The entry the chain that invoked `function` starts from ([`Chains::entry`]).
     pub fn entry(&self, function: FnId) -> Option<Entry> {
         self.chains.entry(function)
+    }
+
+    /// Ruling Mount's tag ([`Entries::mount`]): whether the answer at `span` rests on it, its
+    /// function reached through a read Mount grants (found only where the reader opted in).
+    /// A reader that opted in for some reports only checks it for the others.
+    pub fn mounted(&self, calls: &Calls, span: Span) -> bool {
+        self.chains.mounted[calls.enclosing(span.start).index()]
     }
 
     /// Whether the node at `span` runs ([module documentation](self)); `oracle` asks about the

@@ -1360,3 +1360,30 @@ fn merge_and_omit_before_the_call() {
         assert_eq!(run.reported(&live).len(), 1, "{shape}: {live}");
     }
 }
+
+/// Ruling Mount (adviser rulings §7, `Entries::mount`) is opt-in, one reader at a time (its own
+/// PR, with the J delta gate): this rule does not take it yet. A call in a thunk of an exported component's returned value runs where an importer reads it
+/// (`executes`' Mount-tagged answer: `tests/executes.rs`, `MOUNTS`, `FORS`), but the rule asks
+/// the shared answer: silent there, while the same call in the body is reported.
+#[test]
+fn does_not_take_ruling_mount_yet() {
+    let header = "import { createEffect, For } from \"solid-js\";\nfunction run() {}\n";
+    assert_eq!(
+        reported(&format!(
+            "{header}export function App() {{ createEffect(run); return <p />; }}\n"
+        )),
+        ["createEffect(run)"]
+    );
+    silent(
+        &Run::default(),
+        &format!(
+            "{header}export function App() {{ return [<p />, () => {{ createEffect(run); return 1; }}]; }}\n"
+        ),
+    );
+    silent(
+        &Run::default(),
+        &format!(
+            "{header}export function App() {{ return <For each={{[1]}}>{{(i) => {{ createEffect(run); return null; }}}}</For>; }}\n"
+        ),
+    );
+}

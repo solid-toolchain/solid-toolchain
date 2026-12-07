@@ -662,6 +662,10 @@ pub struct Completion {
     /// What a component's own steps prove but its reads of its props, and the keys those read
     /// (fact M6, P3b: [`Oracle::reader`]), per build and function.
     readers: RefCell<FxHashMap<(Builds, u8, FnId), Reader>>,
+    /// Ruling Mount, the consumed fact: each function's own `return` statements with an
+    /// argument and its expression body, in source order, with what reading the value runs
+    /// ([`Completion::returned`]).
+    values: FxHashMap<FnId, Vec<Returned>>,
 }
 
 /// What a component's own steps prove but its reads of its props, and the keys those read,
@@ -705,6 +709,36 @@ struct Tag {
     /// prototype, every absent key then read through `v` (this compiler writes a computed key,
     /// an own property; another may not). Declined wherever the component reads its props.
     proto: bool,
+}
+
+/// A value a function returns ([`Completion::returned`]): where, and what Solid's read of it
+/// runs, in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Returned {
+    /// The `return` statement, or the arrow's expression body.
+    pub statement: Span,
+    /// `statement` is an arrow's expression body: no `return` step of its own.
+    pub expression: bool,
+    /// What reading the value runs, in the order Solid 2.0.4's `flatten` reads it.
+    pub reads: Vec<Part>,
+}
+
+/// One part of a value Solid reads the way its `insert` (client) or `resolveSSRNode` (server)
+/// does ([`Completion::returned`]): every function of `length` 0 it meets called until a value
+/// that is not a function, every array read element by element, in order (`flatten`). A part
+/// whose read may throw ends what is known to be read: the parts after it in the same read
+/// are read only if it completes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// Runs no code of the module's and throws nothing: a literal, a hole, text, a native
+    /// element (a node the build already created, or the server's markup).
+    Inert,
+    /// A function literal with no formal parameter (`length` 0: the client's `flatten` calls
+    /// only those, the server's every function), neither `async` nor a generator: the read
+    /// calls it, then reads what it returns.
+    Thunk(FnId),
+    /// Anything else: its read may run code the facts do not follow, or throw.
+    Opaque,
 }
 
 /// What a tag of one of Solid's own components runs of this module's code as it is created
@@ -973,6 +1007,7 @@ impl Completion {
                 object_proto: false,
                 tag_returns: RefCell::default(),
                 readers: RefCell::default(),
+                values: FxHashMap::default(),
             },
             firsts: FxHashMap::default(),
             members: FxHashMap::default(),
@@ -1258,6 +1293,17 @@ impl Completion {
         self.hops
             .binary_search_by_key(&tag, |(name, _)| name.start)
             .is_ok()
+    }
+
+    /// Ruling Mount, the consumed fact: `function`'s own `return` statements with an argument,
+    /// and its arrow expression body, in source order, each with what Solid's read of the
+    /// value runs, in the order it reads it ([`Part`]): a fragment's children and an array's
+    /// elements in order (a spread among them, or a dynamic expression in a fragment, is
+    /// [`Part::Opaque`]), parentheses and TypeScript's wrappers looked through, a conditional
+    /// or any other expression [`Part::Opaque`]. Which of those reads happen is
+    /// `executes`' question (a consumed value, its return run and its argument completed).
+    pub fn returned(&self, function: FnId) -> &[Returned] {
+        self.values.get(&function).map_or(&[], Vec::as_slice)
     }
 
     /// Sorts [`Completion::nested`] and links each place to the innermost one holding it.
@@ -4171,6 +4217,101 @@ impl Items<'_> {
         self.show_children(element)
     }
 
+    /// Ruling Mount, the consumed fact: records the value `value` the function the walk is in
+    /// returns at `statement` ([`Completion::returned`]).
+    fn consumed(&mut self, statement: Span, expression: bool, value: &Expression<'_>) {
+        let Some(Some(function)) = self.stack.last().copied() else {
+            return;
+        };
+        if function == FnId::MODULE {
+            return;
+        }
+        let mut reads = Vec::new();
+        self.reads(value, &mut reads);
+        self.record
+            .values
+            .entry(function)
+            .or_default()
+            .push(Returned {
+                statement,
+                expression,
+                reads,
+            });
+    }
+
+    /// What reading `expression`'s value runs, in `flatten`'s order ([`Part`]), appended to
+    /// `out`.
+    fn reads(&self, expression: &Expression<'_>, out: &mut Vec<Part>) {
+        let thunk = |node: NodeId, parameters: &FormalParameters<'_>, lazy: bool| match self
+            .calls
+            .function(node)
+        {
+            Some(function) if !lazy && parameters.items.is_empty() && parameters.rest.is_none() => {
+                Part::Thunk(function)
+            }
+            _ => Part::Opaque,
+        };
+        match expression.get_inner_expression() {
+            Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+            | Expression::BigIntLiteral(_) => out.push(Part::Inert),
+            Expression::TemplateLiteral(template) if template.expressions.is_empty() => {
+                out.push(Part::Inert);
+            }
+            Expression::JSXElement(element) => out.push(self.element_read(element)),
+            Expression::JSXFragment(fragment) => self.fragment_reads(fragment, out),
+            Expression::ArrayExpression(array) => {
+                for element in &array.elements {
+                    match element {
+                        ArrayExpressionElement::SpreadElement(_) => out.push(Part::Opaque),
+                        ArrayExpressionElement::Elision(_) => out.push(Part::Inert),
+                        element => match element.as_expression() {
+                            Some(element) => self.reads(element, out),
+                            None => out.push(Part::Opaque),
+                        },
+                    }
+                }
+            }
+            Expression::ArrowFunctionExpression(arrow) => {
+                out.push(thunk(arrow.node_id(), &arrow.params, arrow.r#async));
+            }
+            Expression::FunctionExpression(function) => out.push(thunk(
+                function.node_id(),
+                &function.params,
+                function.r#async || function.generator,
+            )),
+            _ => out.push(Part::Opaque),
+        }
+    }
+
+    /// [`Items::reads`] of a fragment's children.
+    fn fragment_reads(&self, fragment: &JSXFragment<'_>, out: &mut Vec<Part>) {
+        for child in &fragment.children {
+            match child {
+                JSXChild::Text(_) => out.push(Part::Inert),
+                JSXChild::Element(element) => out.push(self.element_read(element)),
+                JSXChild::Fragment(inner) => self.fragment_reads(inner, out),
+                JSXChild::ExpressionContainer(container)
+                    if matches!(container.expression, JSXExpression::EmptyExpression(_)) =>
+                {
+                    out.push(Part::Inert);
+                }
+                _ => out.push(Part::Opaque),
+            }
+        }
+    }
+
+    /// [`Items::reads`] of an element: a native one is a node (or the server's markup), a
+    /// component [`Part::Opaque`].
+    fn element_read(&self, element: &JSXElement<'_>) -> Part {
+        match &element.opening_element.name {
+            JSXElementName::Identifier(name) if !name.name.contains('-') => Part::Inert,
+            _ => Part::Opaque,
+        }
+    }
+
     /// K-Dynamic: a `<Dynamic>` ([`Calls::component`]: `@solidjs/web`'s, solid-js 2.0.4 exports
     /// none) whose only `component` is a bare identifier holding a plain function of the
     /// module (neither `async` nor a generator, not in a derived class's constructor; a
@@ -4670,6 +4811,7 @@ impl<'a> Visit<'a> for Items<'_> {
         self.shape(&arrow.params);
         if let Some(body) = arrow.get_expression() {
             self.returned(Some(body));
+            self.consumed(body.span(), true, body);
             // An expression body is what the arrow completes with.
             let bits = self.yielded(body);
             self.yield_bits(bits);
@@ -4961,6 +5103,9 @@ impl<'a> Visit<'a> for Items<'_> {
     fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
         self.push(statement.span, Hazard::Exit(Kind::Leaves));
         self.returned(statement.argument.as_ref());
+        if let Some(argument) = &statement.argument {
+            self.consumed(statement.span, false, argument);
+        }
         let bits = statement
             .argument
             .as_ref()

@@ -234,6 +234,8 @@ impl Check for NoStoreMutationOutsideSetter {
         cx.vouch_invoked(
             Entries {
                 exported_functions: true,
+                // Ruling Mount: opt-in is its own PR (the J delta gate).
+                mount: false,
             },
             &registered,
         );

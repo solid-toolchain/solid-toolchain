@@ -677,6 +677,27 @@ impl CheckCx<'_, '_> {
         }))
     }
 
+    /// [`CheckCx::executes`] with the opted-in `entries` (ruling E's exported functions, ruling
+    /// Mount's reads), and whether the answer rests on ruling Mount
+    /// (`Executes::mounted`). Found afresh at each question, shared with nothing: for the
+    /// facts' tests. A rule opts in through [`CheckCx::executes_vouched`], in its own PR.
+    pub fn executes_entries(&self, span: Span, build: Build, entries: Entries) -> (Exec, bool) {
+        let Some(completion) = self.completion() else {
+            return (Exec::Unknown(Why::Opaque), false);
+        };
+        let Some(span) = solid_semantic::executes::unwrapped(self.source(), span) else {
+            return (Exec::Unknown(Why::Parenthesized), false);
+        };
+        let calls = self.calls();
+        self.completes_oracle(build, |oracle, ask| {
+            let executes = self.find_executes(completion, oracle, ask, entries, &[]);
+            (
+                executes.of(calls, completion, oracle, span),
+                executes.mounted(calls, span),
+            )
+        })
+    }
+
     /// Whether the node at `span` runs in `build`, by `executes` (from
     /// [`CheckCx::executes_vouched`]).
     pub(crate) fn executes_by(&self, executes: &Executes, span: Span, build: Build) -> Exec {
