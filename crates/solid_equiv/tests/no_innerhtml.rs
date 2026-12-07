@@ -1449,6 +1449,18 @@ const CLOSED_PROBES: &[(&str, bool, Closed)] = &[
         false,
         Closed::Literal(&["<i>\"b\"</i>"]),
     ),
+    // M9: a closed function returning a closed signal's read or the constants' text; the twin
+    // a token away returns its parameter.
+    (
+        "const A = \"<b>a</b>\";\nconst [html, setHtml] = createSignal(A);\nconst pick = (key) => key === PWN ? html() : `<i>${A}</i>`;\nexport const App = () => <div id=\"sink\" onClick={() => setHtml(\"<u>c</u>\")} innerHTML={pick(PWN)} />;",
+        false,
+        Closed::Literal(&["<b>\"a\"</b>", "<u>\"c\"</u>"]),
+    ),
+    (
+        "const A = \"<b>a</b>\";\nconst [html, setHtml] = createSignal(A);\nconst pick = (key) => key === PWN ? key : `<i>${A}</i>`;\nexport const App = () => <div id=\"sink\" onClick={() => setHtml(\"<u>c</u>\")} innerHTML={pick(PWN)} />;",
+        true,
+        Closed::Payload,
+    ),
     // A forwarded prop every tag gives a literal or a closed signal.
     (
         "const [html, setHtml] = createSignal(\"<b>a</b>\");\nfunction Html(props) { return <div id=\"sink\" innerHTML={props.content} />; }\nexport const App = () => <main onClick={() => setHtml(\"<i>b</i>\")}><Html content={html()} /></main>;",

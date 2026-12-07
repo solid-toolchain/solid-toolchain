@@ -120,8 +120,10 @@ give is a literal this module writes, through bindings nothing outside the modul
     `store.key` of one of its keys: never written, passed (`unwrap`, `snapshot`, `createStore`,
     `createProjection`, `reconcile`), aliased, exported, returned or spread;
   - a **local function**'s call `f(…)`: bound by `const` or a function declaration never
-    written or redeclared, not exported, `async` or a generator, every `return` a literal or
-    nothing;
+    written or redeclared, not exported, `async` or a generator, every `return` a literal,
+    nothing, or a value static by these rules whose leaves are constants, closed data, a
+    closed signal's read or a closed store's member (`return on ? html() : A`; a call of
+    another local function is not followed);
   - a **forwarded prop** `props.key`, where Solid compiles the module's JSX: the component only
     forwards (`CheckCx::props_forwarded`), is not exported nor used as a value (`<Dynamic>`,
     `lazy`, a call), and every site is a tag of this module that gives `key` a string, a bare

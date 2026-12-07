@@ -331,6 +331,11 @@ pub(crate) const MODULE_CLOSED: &[&str] = &[
     // M9: a setterless store whose literal holds primitives the constants know, a shorthand.
     "const HTML = \"<b>s</b>\";\nconst [store] = createStore({ html: `<p>${HTML}</p>`, n: 2 });\nexport const App = () => <div innerHTML={store.html} />;",
     "const html = \"<b>s</b>\";\nconst [store] = createStore({ html });\nexport const App = () => <div innerHTML={store.html} />;",
+    // M9: a closed function returning the constants' text, a closed signal's read, a closed
+    // store's member, or a template of them.
+    "const A = \"<b>a</b>\";\nconst pick = (key) => key ? A : `<i>${A}</i>`;\nexport const App = (props) => <div innerHTML={pick(props.key)} />;",
+    "const [html, setHtml] = createSignal(\"<b>a</b>\");\nfunction pick(on) { if (on) return html(); return \"<i>b</i>\"; }\nexport const App = (props) => <div onClick={() => setHtml(\"<u>c</u>\")} innerHTML={pick(props.on)} />;",
+    "const [store] = createStore({ html: \"<b>s</b>\" });\nconst pick = () => `<p>${store.html}</p>`;\nexport const App = () => <div innerHTML={pick()} />;",
 ];
 
 /// The escape twins of [`MODULE_CLOSED`], one change each (ruling P's "where it is false"):
@@ -383,6 +388,12 @@ pub(crate) const MODULE_OPEN: &[&str] = &[
     "let html = \"<b>s</b>\";\nexport const App = (props) => { html = props.x; const [store] = createStore({ html }); return <div innerHTML={store.html} />; };",
     "const [store] = createStore({ html: [\"<b>s</b>\"] });\nArray.prototype.toString = function () { return location.hash; };\nexport const App = () => <div innerHTML={store.html} />;",
     "const [store] = createStore({ a: { html: \"<b>s</b>\" } });\nexport const App = () => <div innerHTML={store.a.html} />;",
+    // M9: a function returning an open signal's read, a store's member its literal does not
+    // hold, a `let`, a template with a parameter in it.
+    "const [html, setHtml] = createSignal(\"<b>a</b>\");\nconst pick = () => html();\nexport const App = (props) => <div onClick={() => setHtml(props.x)} innerHTML={pick()} />;",
+    "const [store] = createStore({ html: \"<b>s</b>\" });\nconst pick = () => store.other;\nexport const App = () => <div innerHTML={pick()} />;",
+    "let A = \"<b>a</b>\";\nconst pick = () => A;\nexport const App = (props) => { A = props.x; return <div innerHTML={pick()} />; };",
+    "const A = \"<b>a</b>\";\nconst pick = (x) => `${A}${x}`;\nexport const App = (props) => <div innerHTML={pick(props.x)} />;",
     // A function returning anything but a literal, `async`, exported, written, redeclared.
     "const pick = (props) => props.x;\nexport const App = (props) => <div innerHTML={pick(props)} />;",
     "const pick = (props) => { if (props.a) return \"<b>a</b>\"; return props.x; };\nexport const App = (props) => <div innerHTML={pick(props)} />;",

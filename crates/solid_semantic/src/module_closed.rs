@@ -40,9 +40,12 @@
 //! - **A local function's call** `f(…)`: `const f = () => …` / `function () {…}`, or a function
 //!   declaration with no write reference and no redeclaration (no `var f`, no overload); not
 //!   exported, not `async`, not a generator; its expression body, or every `return` in its own
-//!   body (nested functions aside), a primitive literal or nothing (a fall-through or a bare
-//!   `return` gives `undefined`). Whoever calls it, with whatever, it returns one of those
-//!   literals or throws.
+//!   body (nested functions aside), a primitive literal, nothing (a fall-through or a bare
+//!   `return` gives `undefined`), or (M9) an expression the text fact calls constant
+//!   ([`crate::written::written_where`]: the constants' values, closed data, operators and
+//!   templates of them) whose every other leaf is a call of a closed signal's accessor or a
+//!   closed store's `store.key` (a call of another closed function is not followed). Whoever
+//!   calls it, with whatever, it returns text this module writes or throws.
 //!
 //! A primitive literal here: a string, a number, a boolean, `null`, a big integer, a template
 //! with no substitution, through parentheses and TypeScript's wrappers. Nothing in an opaque
@@ -189,9 +192,20 @@ impl ModuleClosed {
             }
         }
 
-        // Local functions: a plain binding no code writes or exports.
-        for symbol in functions {
+        // Local functions: a plain binding no code writes or exports, every return's leaf
+        // the text fact leaves to us a closed signal's read or a closed store's member.
+        for (symbol, deps) in functions {
             solid_kernel::work::tick();
+            let deps_closed = deps.iter().all(|dep| match dep {
+                Dep::Getter(getter) => closed.getters.contains(getter),
+                Dep::Member(store, key) => closed
+                    .stores
+                    .get(store)
+                    .is_some_and(|keys| keys.contains(key)),
+            });
+            if !deps_closed {
+                continue;
+            }
             let written = scoping
                 .get_resolved_references(symbol)
                 .any(|reference| reference.is_write());
@@ -316,22 +330,77 @@ fn literal_keys(
     Some(keys)
 }
 
-/// Whether every `return` of a function body (its own, nested functions aside) gives a
-/// primitive literal or nothing.
-struct Returns {
-    literal: bool,
+/// A leaf a closed function's return rests on (M9): a call of what must be a closed signal's
+/// accessor, or a member of what must be a closed store.
+enum Dep {
+    Getter(SymbolId),
+    Member(SymbolId, CompactStr),
 }
 
-impl<'a> Visit<'a> for Returns {
+/// Whether every `return` of a function body (its own, nested functions aside) gives text this
+/// module writes ([`Returns::judge`]) or nothing, and the leaves that rests on.
+struct Returns<'s> {
+    scoping: &'s Scoping,
+    calls: &'s Calls,
+    values: &'s Values,
+    literal: bool,
+    deps: Vec<Dep>,
+}
+
+impl Returns<'_> {
+    /// A returned value: a primitive literal, or an expression the text fact calls constant
+    /// ([`crate::written::written_where`]: the constants' values, closed data, an operator of
+    /// them; M9), each leaf it leaves to us a call of an identifier or a static member of one,
+    /// kept as a [`Dep`] the function's closure rests on.
+    fn judge(&mut self, expression: &Expression<'_>) -> bool {
+        if literal(expression) {
+            return true;
+        }
+        let scoping = self.scoping;
+        let deps = &mut self.deps;
+        let symbol = |identifier: &oxc_ast::ast::IdentifierReference<'_>| {
+            scoping.get_reference(identifier.reference_id()).symbol_id()
+        };
+        let written = crate::written::written_where(
+            self.values,
+            self.calls,
+            scoping,
+            expression,
+            &mut |leaf| match strip(leaf) {
+                Expression::CallExpression(call) => match strip(&call.callee) {
+                    Expression::Identifier(callee) => symbol(callee)
+                        .map(|getter| deps.push(Dep::Getter(getter)))
+                        .is_some(),
+                    _ => false,
+                },
+                Expression::StaticMemberExpression(member) if !member.optional => {
+                    match &member.object {
+                        Expression::Identifier(object) => symbol(object)
+                            .map(|store| {
+                                deps.push(Dep::Member(
+                                    store,
+                                    CompactStr::from(member.property.name.as_str()),
+                                ));
+                            })
+                            .is_some(),
+                        _ => false,
+                    }
+                }
+                _ => false,
+            },
+        );
+        written == crate::written::Written::Constant
+    }
+}
+
+impl<'a> Visit<'a> for Returns<'_> {
     fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
         solid_kernel::work::tick();
     }
 
     fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
-        if statement
-            .argument
-            .as_ref()
-            .is_some_and(|argument| !literal(argument))
+        if let Some(argument) = &statement.argument
+            && !self.judge(argument)
         {
             self.literal = false;
         }
@@ -345,8 +414,9 @@ impl<'a> Visit<'a> for Returns {
     fn visit_class(&mut self, _: &oxc_ast::ast::Class<'a>) {}
 }
 
-/// Whether a function's every result is a primitive literal or `undefined`.
-fn returns_literals(function: Candidate<'_, '_>) -> bool {
+/// Whether a function's every result is text this module writes or `undefined`
+/// ([`Returns`]).
+fn returns_literals(function: Candidate<'_, '_>, returns: &mut Returns<'_>) -> bool {
     match function {
         Candidate::Arrow(arrow) => {
             if arrow.r#async {
@@ -354,13 +424,12 @@ fn returns_literals(function: Candidate<'_, '_>) -> bool {
             }
             match &arrow.body {
                 ArrowFunctionBody::FunctionBody(body) => {
-                    let mut returns = Returns { literal: true };
                     for statement in &body.statements {
                         returns.visit_statement(statement);
                     }
                     returns.literal
                 }
-                body => body.as_expression().is_some_and(literal),
+                body => body.as_expression().is_some_and(|body| returns.judge(body)),
             }
         }
         Candidate::Function(function) => {
@@ -370,7 +439,6 @@ fn returns_literals(function: Candidate<'_, '_>) -> bool {
             let Some(body) = &function.body else {
                 return false;
             };
-            let mut returns = Returns { literal: true };
             for statement in &body.statements {
                 returns.visit_statement(statement);
             }
@@ -400,11 +468,25 @@ struct Walk<'s> {
     primitive_seeds: FxHashSet<NodeId>,
     /// The candidate stores: `const [store] = createStore({ … })`, with the literal's keys.
     stores: Vec<(SymbolId, FxHashSet<CompactStr>)>,
-    /// The candidate functions, their every result a literal; the binding still to check.
-    functions: Vec<SymbolId>,
+    /// The candidate functions, their every result text this module writes, and the leaves
+    /// that rests on; the binding still to check.
+    functions: Vec<(SymbolId, Vec<Dep>)>,
 }
 
 impl Walk<'_> {
+    /// A candidate function: kept when its every result is text this module writes.
+    fn candidate(&mut self, symbol: SymbolId, function: Candidate<'_, '_>) {
+        let mut returns = Returns {
+            scoping: self.scoping,
+            calls: self.calls,
+            values: self.values,
+            literal: true,
+            deps: Vec::new(),
+        };
+        if returns_literals(function, &mut returns) {
+            self.functions.push((symbol, returns.deps));
+        }
+    }
     /// A value every evaluation of which is a primitive this module writes: a literal, or one
     /// the constants know (M9: `const HTML = "<b>a</b>"`, `c ? A : B`, a template of them),
     /// never a function (so never an updater) and never resting on a built-in a program may
@@ -430,9 +512,7 @@ impl Walk<'_> {
                     Expression::FunctionExpression(function) => Candidate::Function(function),
                     _ => return,
                 };
-                if returns_literals(candidate) {
-                    self.functions.push(symbol);
-                }
+                self.candidate(symbol, candidate);
             }
             BindingPattern::ArrayPattern(pattern) => {
                 let Expression::CallExpression(call) = strip(init) else {
@@ -491,9 +571,8 @@ impl<'a> Visit<'a> for Walk<'_> {
         if function.is_declaration()
             && let Some(symbol) = function.id.as_ref().and_then(|id| id.symbol_id.get())
             && self.scoping.symbol_flags(symbol).is_function()
-            && returns_literals(Candidate::Function(function))
         {
-            self.functions.push(symbol);
+            self.candidate(symbol, Candidate::Function(function));
         }
         walk::walk_function(self, function, flags);
     }
