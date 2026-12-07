@@ -258,8 +258,8 @@ fn typescript_overlap_is_silent() {
     }
 }
 
-/// sol-pr28 (round 3) 2: a module that names `__proto__` names a prototype
-/// (`CheckCx::standard_prototypes`), and the rule stays silent there. (Since #55 a `__proto__`
+/// sol-pr28 (round 3) 2: a module that spells `__proto__` as a prop may write
+/// `Object.prototype` (F4's `Builtin::ObjectProto`), and the rule stays silent there. (Since #55 a `__proto__`
 /// prop is an own prop, `["__proto__"]: value`, not the props object's prototype.)
 #[test]
 fn explicit_proto_is_silent() {

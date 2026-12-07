@@ -58,7 +58,7 @@
 //!   or `lazy` defined there is what the runtime reads once the own one is gone. Like every
 //!   fact here ([`crate::calls`], [`crate::values`]), the table rests on the realm's built-ins
 //!   being intact, which no module can prove of its program. A checker declines where the
-//!   module itself names a prototype (`solid_check`'s `CheckCx::standard_prototypes`).
+//!   module itself may write `Object.prototype` ([`crate::intrinsics::Builtin::ObjectProto`]).
 //!
 //! The values are booleans written as one of [`literal`]'s forms: what TypeScript 7.0.2 gives
 //! the literal type of the default (`keyed?: true`, `defer?: boolean`) and what reads, calls and

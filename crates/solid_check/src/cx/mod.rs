@@ -25,7 +25,6 @@ mod literal_consts;
 mod modes;
 mod origins;
 mod props;
-mod prototypes;
 mod render;
 mod retained;
 mod server;
@@ -47,7 +46,6 @@ pub use grants::Grant;
 pub use guards::{Guards, Place, Stabbed, at_or_before};
 pub use host::Loads;
 pub(crate) use literal_consts::{Leaf, Literal, literal_leaves};
-pub use prototypes::Extended;
 pub use render::{Render, Unbuilt, Unrendered};
 pub use retained::Unused;
 pub use show::Unlowered;
@@ -88,7 +86,6 @@ pub struct Shared {
     guards: guards::Cells,
     show: show::Cells,
     host: host::Cells,
-    prototypes: prototypes::Cells,
     props: props::Cells,
     written: written::Cells,
     snapshots: snapshots::Cells,

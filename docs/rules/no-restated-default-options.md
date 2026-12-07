@@ -75,9 +75,11 @@ The table says how Solid reads an option. Two more things can tell a value from 
   or `lazy` defined there is what the runtime reads after the fix. No module can prove its
   program leaves `Object.prototype` alone: that is the premise every fact rests on
   (`solid_semantic::calls`, `values`), and the rule's too. The rule declines where the module
-  itself holds evidence against it (`CheckCx::standard_prototypes`: the source says
-  `prototype`, `getPrototypeOf`, `setPrototypeOf` or `__proto__` anywhere, a comment
-  included).
+  itself may write it (F4's `Builtin::ObjectProto`, `solid_semantic::intrinsics`, M11: the
+  prototype held, written through or reached by reflection, a key writer on anything but a
+  fresh literal, one of its own methods written on any receiver, a string holding `prototype`
+  or `__proto__`, an opaque module). Until M11 this was a search of the source text, a comment
+  included.
 
 ## Which fact answers what
 
@@ -88,7 +90,7 @@ The table says how Solid reads an option. Two more things can tell a value from 
 | Is the value the default, written so that TypeScript accepts it and removing it runs nothing? | `defaults::literal` (new): a boolean literal, that literal `as const`, or `!0`/`!1`, in any parentheses, read as the boolean it writes. Anything wider has a TypeScript diagnostic of its own or widens the type (rev-facts-pr28 B2, sol-facts-pr28 #1: `1 > 0`, `true as boolean`, `satisfies`, `!null`, `??`, ...), so another form (#71 item 5) needs three facts: the constants fold it to the default (`CheckCx::value`), the effects oracle proves its evaluation runs no user code and completes in every build, a suspension counted (`CheckCx::effects`), and TypeScript is known to report nothing in its span (`report_where_unreported`: a file it does not check, or the type layer's answer). `keyed={K}` with `const K = true` stays silent: the oracle does not prove `K` initialized where it is read (rendered before the `const`, the read throws: the runtime test's `for-keyed-const-before-init`). |
 | Does anything else supply the prop? | The component's props (`Render::component_props(node).sole(name)`: the one entry of its name, no spread before or after it, no `__proto__` entry: sol-facts-pr28 #2, gate-pr28's TS2783 overlap). Asked last, for a reportable prop only: the module is planned once, on the first such prop. |
 | Does anything else supply the option, or see it? | The options fact (`defaults::restated`, new, over `CheckCx::keys`, #25), asked of the object literal written as the primitive's options argument (`createSignal({ lazy: false }, { ownedWrite: false })` reports the second object): no spread, no `__proto__`, every key's name known, the option defined once with a value (not a getter, a method, a shorthand or a computed key), and no other property that can observe the object (above); `Err(Observes)` says which. |
-| Does a prototype supply it once it is gone? | `CheckCx::standard_prototypes` (new, `cx/prototypes.rs`): `Err(Extended::Named)` when the source names a prototype. Evidence, not proof (above). |
+| Does a prototype supply it once it is gone? | `CheckCx::intrinsics().intact(Builtin::ObjectProto)` (F4, M11): `false` when the module may write `Object.prototype` (above). A write in another module is the premise. |
 | Does removing `<Show keyed>` change what `lowerShow` does? | `CheckCx::show_lowering` (new: `ShowFacts::as_if_lowered`, as if `lowerShow` were on, its production default; one walk per module, or the analysis's own facts when the host lowers) and `ShowFacts::lowered_without`: reported only on `Some(false)`. Unknown when the options carry no runtime module and the module imports `Show` or a primitive the lowering reads from a module that may be the configured one. |
 | Does TypeScript report the span itself? | `Ask::Rejected` in the non-gate form (`report_unless_rejected`: the forms are accepted, so without a type layer it reports): not reported where TypeScript reports TS2322, TS2353 or TS2769 starting in the prop or property. TypeScript elaborates an overload failure elsewhere on a `<For>` (a bad `each` or child) onto `keyed` itself. Held to `typescript@7.0.2` by `tools/types/solid_types_tsrs/tests/no_restated_default_options.rs` (19 rows). |
 | Can the text be removed? | The comments fact's removals (`fix::remove_attribute`, `fix::remove_property` (new), `fix::remove_argument`): no line break that ends a `//` comment is deleted, two tokens never meet, a comment that means something inside the removed text (`@jsxImportSource`, `@refresh`, ...: rev2-facts-pr28 B3) or right before it refuses the fix; the report stays. |
