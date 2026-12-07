@@ -69,6 +69,7 @@ fn answers(body: &str) -> Vec<String> {
             foreign: &|_| false,
             suspends: false,
             allow: None,
+            contextual: false,
         };
         let ask = Ask {
             builds,
