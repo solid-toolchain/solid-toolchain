@@ -1612,13 +1612,11 @@ fn code_that_never_runs_is_not_reported() {
     const SINK: &str = r#"<div><a href="javascript:x">x</a></div>"#;
     const SPAN: &str = r#"href="javascript:x""#;
     let lets = |test: &str| {
-        format!(
-            "export const App = () => {{ let v = \"none\"; {test} v = SINK; return <main>{{v}}</main>; }};"
-        )
+        format!("export const App = () => {{ {test} return <main>SINK</main>; return <main />; }};")
     };
     let tries = |body: &str| {
         format!(
-            "export const App = () => {{ let v = \"none\"; try {{ {body} v = SINK; }} catch {{}} return <main>{{v}}</main>; }};"
+            "export const App = () => {{ try {{ {body} return <main>SINK</main>; }} catch {{}} return <main />; }};"
         )
     };
     // (the module, reported).
@@ -1626,9 +1624,21 @@ fn code_that_never_runs_is_not_reported() {
         // S1, a dead path.
         (lets("if (false)"), false),
         (lets("if (true)"), true),
-        (lets("while (false)"), false),
-        ("export const App = () => { let v = \"none\"; false && (v = SINK); return <main>{v}</main>; };".into(), false),
-        ("export const App = () => { let v = \"none\"; true && (v = SINK); return <main>{v}</main>; };".into(), true),
+        ("export const App = () => { while (false) return <main>SINK</main>; return <main />; };".into(), false),
+        ("export const App = () => <main>{false && SINK}</main>;".into(), false),
+        ("export const App = () => <main>{true && SINK}</main>;".into(), true),
+        // #230 review: held by a `const` read in the result, or by a `let`'s one write run
+        // whenever the body runs, before the read: reported; built and dropped, a `let`
+        // written again, a write under an undecided condition or in another function: silent.
+        ("export const App = () => { const v = SINK; return <main>{v}</main>; };".into(), true),
+        ("export const App = () => { const v = SINK; return <main />; };".into(), false),
+        ("export const App = () => { let v = \"none\"; if (true) v = SINK; return <main>{v}</main>; };".into(), true),
+        ("export const App = (p) => { let v = \"none\"; if (p.x) v = SINK; return <main>{v}</main>; };".into(), false),
+        ("export const App = () => { let v = SINK; v = \"none\"; return <main>{v}</main>; };".into(), false),
+        ("export const App = () => { let v; v = SINK; v = \"none\"; return <main>{v}</main>; };".into(), false),
+        ("export const App = () => { let v = \"none\"; const r = <main>{v}</main>; v = SINK; return r; };".into(), false),
+        ("export const App = () => { let v = \"none\"; const w = () => { v = SINK; }; w(); return <main>{v}</main>; };".into(), false),
+        ("export const App = () => { let v = \"none\"; v = SINK; return <main>{v}</main>; };".into(), true),
         // D1, Solid's control flow with a literal condition.
         ("export const App = () => <main><Show when={false}>{SINK}</Show></main>;".into(), false),
         // #230: a component's children run only as it reads them; `lands` decides no
@@ -1647,11 +1657,11 @@ fn code_that_never_runs_is_not_reported() {
         (tries("(() => {})();"), true),
         (tries("null.x;"), false),
         (tries("void null;"), true),
-        ("export const App = () => { let v = \"none\"; const f = () => { null.x; v = SINK; }; try { f(); } catch {} return <main>{v}</main>; };".into(), false),
-        ("export const App = () => { let v = \"none\"; const f = () => { void null; v = SINK; }; try { f(); } catch {} return <main>{v}</main>; };".into(), true),
+        ("export const App = () => { const f = () => { null.x; return SINK; }; try { return <main>{f()}</main>; } catch {} return <main />; };".into(), false),
+        ("export const App = () => { const f = () => { void null; return SINK; }; try { return <main>{f()}</main>; } catch {} return <main />; };".into(), true),
         // S3 and D0, a function never called.
-        ("export const App = () => { let v = \"none\"; const never = () => { v = SINK; }; return <main>{v}</main>; };".into(), false),
-        ("export const App = () => { let v = \"none\"; const once = () => { v = SINK; }; once(); return <main>{v}</main>; };".into(), true),
+        ("export const App = () => { const never = () => SINK; return <main />; };".into(), false),
+        ("export const App = () => { const once = () => SINK; return <main>{once()}</main>; };".into(), true),
         ("function unused() { return SINK; }\nexport const App = () => <main />;".into(), false),
         ("export function used() { return SINK; }\nexport const App = () => <main />;".into(), true),
         // D3, a slot a local component never reads.
@@ -1681,19 +1691,19 @@ fn code_that_never_runs_is_not_reported() {
     const SITE: &str = r#"<Link to="javascript:x" />"#;
     for (shape, live) in [
         (
-            "export const App = () => { let v = \"none\"; const never = () => { v = SITE; }; return <main>{v}</main>; };",
+            "export const App = () => { const never = () => SITE; return <main />; };",
             false,
         ),
         (
-            "export const App = () => { let v = \"none\"; const once = () => { v = SITE; }; once(); return <main>{v}</main>; };",
+            "export const App = () => { const once = () => SITE; return <main>{once()}</main>; };",
             true,
         ),
         (
-            "export const App = () => { let v = \"none\"; try { null.x; v = SITE; } catch {} return <main>{v}</main>; };",
+            "export const App = () => { try { null.x; return <main>SITE</main>; } catch {} return <main />; };",
             false,
         ),
         (
-            "export const App = () => { let v = \"none\"; try { void null; v = SITE; } catch {} return <main>{v}</main>; };",
+            "export const App = () => { try { void null; return <main>SITE</main>; } catch {} return <main />; };",
             true,
         ),
     ] {
@@ -1760,6 +1770,22 @@ fn unrendered_children_are_not_reported() {
         "const L = () => <a href=\"javascript:x\">x</a>;\nexport const Ls = [L];",
         // Its function never rendered at all.
         "const L = () => <a href=\"javascript:x\">x</a>;\nexport const App = () => <main />;",
+        // #230 review: built and dropped (never in a function's result), stored, a component
+        // rendered or a helper called for nothing.
+        "export const App = () => { const x = <a href=\"javascript:x\">x</a>; return <main />; };",
+        "export function App() { <a href=\"javascript:x\">x</a>; return <main />; }",
+        "export const App = () => <main>{void <a href=\"javascript:x\">x</a>}</main>;",
+        "export const App = () => <main>{(<a href=\"javascript:x\">x</a>, null)}</main>;",
+        "export const App = () => <main>{[<a href=\"javascript:x\">x</a>].length}</main>;",
+        "export const App = () => <main title={String(<a href=\"javascript:x\">x</a>)} />;",
+        "const keep = [];\nexport const App = () => { keep.push(<a href=\"javascript:x\">x</a>); return <main />; };",
+        "const L = () => <a href=\"javascript:x\">x</a>;\nexport function App() { const unused = <L />; return <main />; }",
+        "const L = () => <a href=\"javascript:x\">x</a>;\nexport function App() { L(); return <main />; }",
+        "const L = () => { const a = <a href=\"javascript:x\">x</a>; return <p />; };\nexport const App = () => <main><L /></main>;",
+        "export const el = <a href=\"javascript:x\">x</a>;",
+        "export const App = () => { let v = <a href=\"javascript:x\">x</a>; v = null; return <main>{v}</main>; };",
+        "export const App = (p) => { const v = <a href=\"javascript:x\">x</a>; if (p.x) return null; return <main>{v}</main>; };",
+        "export const App = () => { const v = <a href=\"javascript:x\">x</a>; return () => <main>{v}</main>; };",
         // Recursion no entry reaches.
         "import { ok } from \"./ok\";\nconst L = () => <div><a href=\"javascript:x\">x</a><L /></div>;\nexport const App = () => <main>{ok() && <L />}</main>;",
     ];
@@ -1772,6 +1798,15 @@ fn unrendered_children_are_not_reported() {
         "const L = () => <a href=\"javascript:x\">x</a>;\nexport default function App() { return <main><L /></main>; }",
         "const L = () => <div><a href=\"javascript:x\">x</a><L /></div>;\nexport const App = () => <main><L /></main>;",
         "export const L = () => <a href=\"javascript:x\">x</a>;",
+        // #230 review's twins: in the result through a `const`, `?:`, `||`, an array, a
+        // sequence's last, a fragment.
+        "export const App = () => { const v = <a href=\"javascript:x\">x</a>; return <main>{v}</main>; };",
+        "export const App = () => <main>{true ? <a href=\"javascript:x\">x</a> : null}</main>;",
+        "export const App = () => <main>{null || <a href=\"javascript:x\">x</a>}</main>;",
+        "export const App = () => <main>{[<a href=\"javascript:x\">x</a>]}</main>;",
+        "export const App = () => <main>{(0, <a href=\"javascript:x\">x</a>)}</main>;",
+        "export const App = () => <><a href=\"javascript:x\">x</a></>;",
+        "const L = () => { const a = <a href=\"javascript:x\">x</a>; return <p>{a}</p>; };\nexport const App = () => <main><L /></main>;",
     ];
     let mut failures = Vec::new();
     for (sources, expected) in [(&silent[..], &[][..]), (&reported_[..], &[SPAN][..])] {

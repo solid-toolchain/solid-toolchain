@@ -991,36 +991,36 @@ const Inner = () => <main><For each={[1]}>{() => <div><a href="javascript:void(0
     // S2 and D2, after a certain throw (an IIFE, a member read of `null`, a call of a helper
     // that always throws).
     probe(
-        r#"const Inner = () => { let v = "none"; try { (() => { throw 0; })(); v = <div><a href="javascript:void(0)">x</a></div>; } catch {} return <main>{v}</main>; };"#,
+        r#"const Inner = () => { try { (() => { throw 0; })(); return <main><div><a href="javascript:void(0)">x</a></div></main>; } catch {} return <main />; };"#,
         Safe,
     ),
     probe(
-        r#"const Inner = () => { let v = "none"; try { (() => {})(); v = <div><a href="javascript:void(0)">x</a></div>; } catch {} return <main>{v}</main>; };"#,
+        r#"const Inner = () => { try { (() => {})(); return <main><div><a href="javascript:void(0)">x</a></div></main>; } catch {} return <main />; };"#,
         Reported(1),
     ),
     probe(
-        r#"const Inner = () => { let v = "none"; try { null.x; v = <div><a href="javascript:void(0)">x</a></div>; } catch {} return <main>{v}</main>; };"#,
+        r#"const Inner = () => { try { null.x; return <main><div><a href="javascript:void(0)">x</a></div></main>; } catch {} return <main />; };"#,
         Safe,
     ),
     probe(
-        r#"const Inner = () => { let v = "none"; try { void null; v = <div><a href="javascript:void(0)">x</a></div>; } catch {} return <main>{v}</main>; };"#,
+        r#"const Inner = () => { try { void null; return <main><div><a href="javascript:void(0)">x</a></div></main>; } catch {} return <main />; };"#,
         Reported(1),
     ),
     probe(
-        r#"const Inner = () => { let v = "none"; const f = () => { null.x; v = <div><a href="javascript:void(0)">x</a></div>; }; try { f(); } catch {} return <main>{v}</main>; };"#,
+        r#"const Inner = () => { const f = () => { null.x; return <div><a href="javascript:void(0)">x</a></div>; }; try { return <main>{f()}</main>; } catch {} return <main />; };"#,
         Safe,
     ),
     probe(
-        r#"const Inner = () => { let v = "none"; const f = () => { void null; v = <div><a href="javascript:void(0)">x</a></div>; }; try { f(); } catch {} return <main>{v}</main>; };"#,
+        r#"const Inner = () => { const f = () => { void null; return <div><a href="javascript:void(0)">x</a></div>; }; try { return <main>{f()}</main>; } catch {} return <main />; };"#,
         Reported(1),
     ),
     // S3 and D0, a function never called.
     probe(
-        r#"const Inner = () => { let v = "none"; const never = () => { v = <div><a href="javascript:void(0)">x</a></div>; }; return <main>{v}</main>; };"#,
+        r#"const Inner = () => { const never = () => <div><a href="javascript:void(0)">x</a></div>; return <main />; };"#,
         Safe,
     ),
     probe(
-        r#"const Inner = () => { let v = "none"; const once = () => { v = <div><a href="javascript:void(0)">x</a></div>; }; once(); return <main>{v}</main>; };"#,
+        r#"const Inner = () => { const once = () => <div><a href="javascript:void(0)">x</a></div>; return <main>{once()}</main>; };"#,
         Reported(1),
     ),
     // D3, a slot a local component never reads.
@@ -1038,22 +1038,22 @@ const Inner = () => <main><W><div><a href="javascript:void(0)">x</a></div></W></
     // A forwarded site (#80 item 1) never run.
     probe(
         r#"function Link(props) { return <a href={props.to}>link</a>; }
-const Inner = () => { let v = "none"; const never = () => { v = <Link to="javascript:void(0)" />; }; return <main>{v}</main>; };"#,
+const Inner = () => { const never = () => <Link to="javascript:void(0)" />; return <main />; };"#,
         Safe,
     ),
     probe(
         r#"function Link(props) { return <a href={props.to}>link</a>; }
-const Inner = () => { let v = "none"; const once = () => { v = <Link to="javascript:void(0)" />; }; once(); return <main>{v}</main>; };"#,
+const Inner = () => { const once = () => <Link to="javascript:void(0)" />; return <main>{once()}</main>; };"#,
         Reported(1),
     ),
     probe(
         r#"function Link(props) { return <a href={props.to}>link</a>; }
-const Inner = () => { let v = "none"; try { null.x; v = <Link to="javascript:void(0)" />; } catch {} return <main>{v}</main>; };"#,
+const Inner = () => { try { null.x; return <main><Link to="javascript:void(0)" /></main>; } catch {} return <main />; };"#,
         Safe,
     ),
     probe(
         r#"function Link(props) { return <a href={props.to}>link</a>; }
-const Inner = () => { let v = "none"; try { void null; v = <Link to="javascript:void(0)" />; } catch {} return <main>{v}</main>; };"#,
+const Inner = () => { try { void null; return <main><Link to="javascript:void(0)" /></main>; } catch {} return <main />; };"#,
         Reported(1),
     ),
 ];
@@ -1062,6 +1062,44 @@ const Inner = () => { let v = "none"; try { void null; v = <Link to="javascript:
 /// decided, a local component rendered only there) is silent, and no run holds its URL; each
 /// twin lands and is reported.
 const UNRENDERED: &[Probe] = &[
+    // #230 review: built and dropped (in no function's result), stored, a component rendered
+    // or a helper called for nothing: in no output. Held by a `const` read in the result, or
+    // by a `let`'s one write before it: reported; a `let` written again: in no output.
+    probe(
+        r#"const Inner = () => { const x = <a href="javascript:void(0)">x</a>; return <main />; };"#,
+        Safe,
+    ),
+    probe(
+        r#"const Inner = () => <main>{void <a href="javascript:void(0)">x</a>}{[<a href="javascript:void(0)">y</a>].length}</main>;"#,
+        Safe,
+    ),
+    probe(
+        r#"const keep = [];
+const Inner = () => { keep.push(<a href="javascript:void(0)">x</a>); return <main />; };"#,
+        Safe,
+    ),
+    probe(
+        r#"const L = () => <a href="javascript:void(0)">x</a>;
+const Inner = () => { const unused = <L />; L(); return <main />; };"#,
+        Safe,
+    ),
+    probe(
+        r#"const el = <a href="javascript:void(0)">x</a>;
+const Inner = () => <main />;"#,
+        Safe,
+    ),
+    probe(
+        r#"const Inner = () => { const x = <a href="javascript:void(0)">x</a>; return <main>{x}</main>; };"#,
+        Reported(1),
+    ),
+    probe(
+        r#"const Inner = () => { let v = "none"; try { void null; v = <div><a href="javascript:void(0)">x</a></div>; } catch {} return <main>{v}</main>; };"#,
+        Reported(1),
+    ),
+    probe(
+        r#"const Inner = () => { let v = <a href="javascript:void(0)">x</a>; v = "none"; return <main>{v}</main>; };"#,
+        Safe,
+    ),
     // A wrapper that drops its children (its spread hides its reads from D3).
     probe(
         r#"const W = (p) => <p {...p} children={null} />;

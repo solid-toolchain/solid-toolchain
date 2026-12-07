@@ -1,9 +1,14 @@
 //! Lands (#230): [`CheckCx::lands`], whether a node runs whenever an entry runs, with no
 //! condition a build leaves undecided on the way.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 
-use rustc_hash::FxHashMap;
+use oxc_ast::ast::{
+    ArrowFunctionBody, ArrowFunctionExpression, Expression, JSXChild, JSXElementName,
+    LogicalOperator, ReturnStatement,
+};
+use oxc_ast_visit::{Visit, walk};
+use rustc_hash::{FxHashMap, FxHashSet};
 use solid_kernel::Span;
 use solid_semantic::calls::{Escape, FnId, FunctionKind, Role, SiteKind};
 use solid_semantic::host::Build;
@@ -15,6 +20,8 @@ use crate::CheckCx;
 #[derive(Default)]
 pub(crate) struct Cells {
     functions: [RefCell<FxHashMap<FnId, bool>>; 2],
+    /// [`Inserted`], on first use.
+    inserted: OnceCell<Inserted>,
 }
 
 /// How many functions one walk enters before it gives up (silent).
@@ -31,7 +38,9 @@ impl CheckCx<'_, '_> {
     /// fact does not prove it never runs ([`CheckCx::dead`], ruling M). Then its function's
     /// invocation:
     ///
-    /// - the module body: a build that loads the module runs it;
+    /// - not the module body: nothing at its top level is a function's result, which a renderer
+    ///   inserts (the element must be in its function's result, `inserted`; each
+    ///   site on the way too);
     /// - a function that escapes only by an export, neither `async` nor a generator nor in a
     ///   derived class's constructor (ruling M's premise, F1's for an exported component: an
     ///   importer renders or calls it);
@@ -55,7 +64,7 @@ impl CheckCx<'_, '_> {
             Mode::Client => Build::Client,
             Mode::Server => Build::Server,
         };
-        if !self.runs_in_body(span, build, built) {
+        if !self.runs_in_body(span, build, built) || !self.inserted(span.start) {
             return false;
         }
         let calls = self.calls();
@@ -64,7 +73,8 @@ impl CheckCx<'_, '_> {
         }
         let start = calls.enclosing(span.start);
         if start == FnId::MODULE {
-            return true;
+            // Not reached: nothing at the module's top level is a function's result.
+            return false;
         }
         let cell = &self.shared.lands.functions[match built {
             Build::Client => 0,
@@ -115,7 +125,10 @@ impl CheckCx<'_, '_> {
                         SiteKind::Call => site.direct,
                         SiteKind::Callback(_) => false,
                     };
-                if !invokes || !self.runs_in_body(site.span, build, built) {
+                if !invokes
+                    || !self.inserted(site.span.start)
+                    || !self.runs_in_body(site.span, build, built)
+                {
                     continue;
                 }
                 let from = calls.enclosing(site.span.start);
@@ -138,6 +151,78 @@ impl CheckCx<'_, '_> {
         found
     }
 
+    /// Whether the JSX element, the component tag or the call starting at `start` is in its
+    /// function's result ([`Inserted`]): what the function returns holds it where the renderer
+    /// inserts it, so an element built there lands with the result (#230 review: JSX built
+    /// and dropped, `const x = <a …/>`, `void <a …/>`, `[<a …/>].length`, a stored element, a
+    /// component rendered or a helper called for nothing, never lands).
+    ///
+    /// Or held by a binding of the same function (never redeclared) whose read is in that
+    /// function's result and runs whenever its body does, in every build, and which holds the
+    /// element there: its initializer, with no write of the binding anywhere (`const link =
+    /// <a …/>; return <p>{link}</p>`), or its one write, a plain `=` in that function that runs
+    /// whenever its body does and ends before the read (`let v; v = <a …/>; return <p>{v}</p>`).
+    fn inserted(&self, start: u32) -> bool {
+        let inserted = self.shared.lands.inserted.get_or_init(|| {
+            let mut inserted = Inserted::default();
+            inserted.visit_program(&self.module.program);
+            inserted
+        });
+        if inserted.starts.contains(&start) {
+            return true;
+        }
+        let Some(&holder) = inserted.held.get(&start) else {
+            return false;
+        };
+        let scoping = &self.facts.scoping;
+        let (symbol, write) = match holder {
+            Holder::Declared(symbol) => (symbol, None),
+            Holder::Assigned(reference, span) => {
+                let Some(symbol) = scoping.get_reference(reference).symbol_id() else {
+                    return false;
+                };
+                (symbol, Some((reference, span)))
+            }
+        };
+        let calls = self.calls();
+        if !scoping.symbol_redeclarations(symbol).is_empty() {
+            return false;
+        }
+        let declared = calls.enclosing(scoping.symbol_span(symbol).start);
+        let runs = |span: Span| {
+            calls.enclosing(span.start) == declared
+                && self.reach(span) == solid_semantic::modes::Reach::RUNS
+                && self
+                    .modes()
+                    .in_body(calls.get(declared).span.start, span.start)
+        };
+        let mut writes = scoping
+            .get_resolved_reference_ids(symbol)
+            .iter()
+            .filter(|&&reference| scoping.get_reference(reference).is_write());
+        let after = match (write, writes.next(), writes.next()) {
+            // Its initializer, the binding never written.
+            (None, None, _) => 0,
+            // Its one write: this assignment, run whenever the body runs.
+            (Some((reference, span)), Some(&written), None)
+                if written == reference && runs(span) =>
+            {
+                span.end
+            }
+            _ => return false,
+        };
+        scoping
+            .get_resolved_reference_ids(symbol)
+            .iter()
+            .any(|&reference| {
+                solid_kernel::work::tick();
+                inserted
+                    .reads
+                    .get(&reference)
+                    .is_some_and(|&read| read.start >= after && runs(read))
+            })
+    }
+
     /// The node at `span` runs whenever its function's body runs to it, in `build`, and is not
     /// proven dead there ([`CheckCx::lands`]' first step).
     fn runs_in_body(&self, span: Span, mode: Mode, build: Build) -> bool {
@@ -147,5 +232,186 @@ impl CheckCx<'_, '_> {
         let calls = self.calls();
         let id = calls.enclosing(span.start);
         id == FnId::MODULE || self.modes().in_body(calls.get(id).span.start, span.start)
+    }
+}
+
+/// The starts of the JSX elements (and a component element's tag, which is its render site),
+/// and of the calls, in a function's result: the argument of a `return`, an arrow's expression
+/// body, and from there, through parentheses and TypeScript's wrappers, a `?:`'s branches, the
+/// right of `&&` (and either side of `||` and `??`), an array literal's elements, a sequence's
+/// last expression, and a native element's or a fragment's children (never an attribute's
+/// value, nor a component element's props or children, which the component reads as it
+/// decides). Nothing at the module's top level: no renderer inserts it.
+#[derive(Default)]
+pub(crate) struct Inserted {
+    starts: FxHashSet<u32>,
+    /// The identifiers read in a function's result: their spans, by reference.
+    reads: FxHashMap<oxc_syntax::reference::ReferenceId, Span>,
+    /// A JSX element (its start) a declarator's initializer or a plain assignment holds,
+    /// through the same shapes as a result.
+    held: FxHashMap<u32, Holder>,
+    /// The initializer or assignment being walked.
+    holder: Option<Holder>,
+}
+
+/// What holds an element ([`Inserted::held`]).
+#[derive(Clone, Copy)]
+enum Holder {
+    /// A declarator's initializer: its binding.
+    Declared(oxc_syntax::symbol::SymbolId),
+    /// A plain assignment to a name: the target's reference, the assignment's span.
+    Assigned(oxc_syntax::reference::ReferenceId, Span),
+}
+
+impl Inserted {
+    fn mark(&mut self, start: u32) {
+        match self.holder {
+            Some(holder) => {
+                self.held.insert(start, holder);
+            }
+            None => {
+                self.starts.insert(start);
+            }
+        }
+    }
+
+    fn result(&mut self, expression: &Expression<'_>) {
+        solid_kernel::work::tick();
+        match crate::rules::unwrap_ts(expression) {
+            Expression::JSXElement(element) => {
+                self.mark(element.span.start);
+                match &element.opening_element.name {
+                    JSXElementName::Identifier(tag)
+                        if tag
+                            .name
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_ascii_lowercase()) =>
+                    {
+                        self.children(&element.children);
+                    }
+                    name => {
+                        // A component's render site (its tag) or an element whose kind the
+                        // tag does not show: its children are not walked.
+                        self.mark(oxc_span::GetSpan::span(name).start);
+                    }
+                }
+            }
+            Expression::JSXFragment(fragment) => self.children(&fragment.children),
+            Expression::ConditionalExpression(conditional) => {
+                self.result(&conditional.consequent);
+                self.result(&conditional.alternate);
+            }
+            Expression::LogicalExpression(logical) => {
+                if logical.operator != LogicalOperator::And {
+                    self.result(&logical.left);
+                }
+                self.result(&logical.right);
+            }
+            Expression::ArrayExpression(array) => {
+                for element in &array.elements {
+                    if let Some(element) = element.as_expression() {
+                        self.result(element);
+                    }
+                }
+            }
+            Expression::SequenceExpression(sequence) => {
+                if let Some(last) = sequence.expressions.last() {
+                    self.result(last);
+                }
+            }
+            Expression::CallExpression(call) => {
+                self.mark(call.span.start);
+            }
+            Expression::Identifier(identifier) if self.holder.is_none() => {
+                if let Some(reference) = identifier.reference_id.get() {
+                    self.reads.insert(reference, identifier.span);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn children(&mut self, children: &[JSXChild<'_>]) {
+        for child in children {
+            match child {
+                JSXChild::Element(element) => {
+                    // As an expression: the same walk.
+                    self.mark(element.span.start);
+                    match &element.opening_element.name {
+                        JSXElementName::Identifier(tag)
+                            if tag
+                                .name
+                                .chars()
+                                .next()
+                                .is_some_and(|c| c.is_ascii_lowercase()) =>
+                        {
+                            self.children(&element.children);
+                        }
+                        name => {
+                            self.mark(oxc_span::GetSpan::span(name).start);
+                        }
+                    }
+                }
+                JSXChild::Fragment(fragment) => self.children(&fragment.children),
+                JSXChild::ExpressionContainer(container) => {
+                    if let Some(expression) = container.expression.as_expression() {
+                        self.result(expression);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Inserted {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
+    fn visit_variable_declaration(&mut self, declaration: &oxc_ast::ast::VariableDeclaration<'a>) {
+        for declarator in &declaration.declarations {
+            if let oxc_ast::ast::BindingPattern::BindingIdentifier(id) = &declarator.id
+                && let Some(init) = &declarator.init
+                && let Some(symbol) = id.symbol_id.get()
+            {
+                let outer = self.holder.replace(Holder::Declared(symbol));
+                self.result(init);
+                self.holder = outer;
+            }
+        }
+        walk::walk_variable_declaration(self, declaration);
+    }
+
+    fn visit_assignment_expression(&mut self, assignment: &oxc_ast::ast::AssignmentExpression<'a>) {
+        if assignment.operator == oxc_syntax::operator::AssignmentOperator::Assign
+            && let oxc_ast::ast::AssignmentTarget::AssignmentTargetIdentifier(target) =
+                &assignment.left
+            && let Some(reference) = target.reference_id.get()
+        {
+            let outer = self
+                .holder
+                .replace(Holder::Assigned(reference, assignment.span));
+            self.result(&assignment.right);
+            self.holder = outer;
+        }
+        walk::walk_assignment_expression(self, assignment);
+    }
+
+    fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
+        if let Some(argument) = &statement.argument {
+            self.result(argument);
+        }
+        walk::walk_return_statement(self, statement);
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        if !matches!(arrow.body, ArrowFunctionBody::FunctionBody(_))
+            && let Some(body) = arrow.body.as_expression()
+        {
+            self.result(body);
+        }
+        walk::walk_arrow_function_expression(self, arrow);
     }
 }
