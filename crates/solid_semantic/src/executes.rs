@@ -218,6 +218,15 @@
 //!      callback is entered from the holder at the tag, its container excused, each row's
 //!      value read the same way. Its tag is a step that completes in every build (a memo
 //!      catches what a row throws where rows run at the tag);
+//!      M14 K-Provider: a tag `<C value={v}>…</C>` of a closed context of the module's in
+//!      such a value (`Part::Provider`, `Items::provider_tag` in `effects`: `C` a module
+//!      `const`, not exported, initialized with `createContext(…)` of `solid-js`, every
+//!      reference a tag name or a `useContext` argument; no spread, no prop but `value`), not
+//!      in a K-For row: the read calls the memo the provider returned, which evaluates the
+//!      children getter under the provider's owner, its context set (client, hydration and
+//!      server alike): the tag is woken as a W-a tag is, and the children's value read the
+//!      same way where no step among them may complete abruptly. Its tag completes in every
+//!      build (the shared answer: two lazy memos), its children never run without the read;
 //!
 //!    - a callback the reader vouches for ([`Executes::find_vouched`]: the function and the
 //!      site that registers it), from a site that runs with nothing before its start in the
@@ -433,6 +442,9 @@ pub struct Chains {
     /// Ruling Mount: by reached function, whether its chain goes through a read Mount grants
     /// ([`Executes::mounted`]).
     mounted: Vec<bool>,
+    /// M14 K-Provider: the children of the provider tags a Mount read woke, by their holders
+    /// ([`Executes::mounted`]): what runs there rests on the read.
+    mount_regions: Vec<(FnId, Span)>,
 }
 
 /// The kind of entry a chain of [`Chains`] starts from ([module documentation](self), point 1).
@@ -491,6 +503,7 @@ impl Chains {
             steps: (0..count).map(|_| OnceCell::new()).collect(),
             creates: vec![false; count],
             mounted: vec![false; count],
+            mount_regions: Vec::new(),
         }
     }
 
@@ -527,7 +540,8 @@ impl Chains {
         self.entered.push(function);
         self.via[function.index()] = via;
         // Ruling Mount's tag: what a chain through a Mount read reaches rests on it too.
-        self.mounted[function.index()] = via.is_some_and(|(from, _)| self.mounted[from.index()]);
+        self.mounted[function.index()] = via
+            .is_some_and(|(from, at)| self.mounted[from.index()] || self.in_mount_region(from, at));
         self.entry[function.index()] = Some(entry);
         // The module body and an exported component an importer renders (its entry's hop);
         // a site's callee only where its site says so (`Chains::spread_woken`, K-Show's hops).
@@ -712,6 +726,14 @@ impl Chains {
             || completion.looped(calls, site.span.start)
             || completion.reordered(site.span)
             || !runs((oracle.reach)(site.span), completion, site.span, woken))
+    }
+
+    /// M14 K-Provider: whether `at`, in `function`'s own code, sits among the children of a
+    /// provider tag a Mount read woke.
+    fn in_mount_region(&self, function: FnId, at: u32) -> bool {
+        self.mount_regions
+            .iter()
+            .any(|&(holder, region)| holder == function && region.start <= at && at < region.end)
     }
 
     /// Whether `function` was reached.
@@ -1343,8 +1365,11 @@ struct Consume<'c, 'o> {
     ask: Ask,
     woken: &'c RefCell<FxHashSet<u32>>,
     excusal: &'c Excusal,
-    /// The K-For tags a read woke, in order.
+    /// The K-For and K-Provider tags a read woke, in order.
     tags: Vec<u32>,
+    /// How many K-For rows the read is in: a provider there is not read (conservative: the
+    /// row's owner and its value's read are not modeled for it).
+    rows: u32,
 }
 
 impl Consume<'_, '_> {
@@ -1401,14 +1426,52 @@ impl Consume<'_, '_> {
                 Part::Rows { tag, function } => {
                     self.woken.borrow_mut().insert(tag);
                     self.tags.push(tag);
-                    self.call(chains, holder, function, tag)
+                    self.rows += 1;
+                    let read = self.call(chains, holder, function, tag);
+                    self.rows -= 1;
+                    read
                 }
+                Part::Provider { tag } => self.provide(chains, holder, tag),
             };
             if !read {
                 return false;
             }
         }
         true
+    }
+
+    /// M14 K-Provider: the read calls the memo the provider tag `tag` (in `holder`'s own code)
+    /// returned: its children getter runs (the tag woken, as a W-a tag's: each child judged
+    /// in `holder`'s code, the steps before it included), under the provider's owner. Their
+    /// value is then read ([`crate::effects::Provider::reads`]) only where no step among the children may
+    /// complete abruptly (the getters of the component tags among them aside, which run when
+    /// those read them): a throw there leaves the rest unread. Whether the read completes.
+    fn provide(&mut self, chains: &mut Chains, holder: FnId, tag: u32) -> bool {
+        let Some(provider) = self.completion.provider(tag) else {
+            return false;
+        };
+        if self.rows > 0 || provider.holder != holder {
+            return false;
+        }
+        self.woken.borrow_mut().insert(tag);
+        self.tags.push(tag);
+        chains.mount_regions.push((holder, provider.children));
+        let steps = chains.steps[holder.index()].get_or_init(|| {
+            let chain = |function: FnId| chains.via[function.index()];
+            self.oracle
+                .abrupt_steps(self.completion, holder, &chain, self.ask)
+        });
+        // Every step ending among the children (one spanning them all included), and every
+        // step before them in `holder`'s code: the children run after the value is returned.
+        let point = Span::new(
+            provider.children.start.saturating_sub(1),
+            provider.children.end,
+        );
+        if steps.before(point, &provider.nested) {
+            return false;
+        }
+        let parts = provider.reads.clone();
+        self.read(chains, holder, &parts)
     }
 
     /// The read calls `function`, created in `holder` at `at`: entered there, unless another
@@ -1600,6 +1663,7 @@ impl Executes {
                     woken: &woken,
                     excusal: &excusal,
                     tags: Vec::new(),
+                    rows: 0,
                 };
                 for &root in &roots {
                     solid_kernel::work::tick();
@@ -1849,7 +1913,8 @@ impl Executes {
     /// function reached through a read Mount grants (found only where the reader opted in).
     /// A reader that opted in for some reports only checks it for the others.
     pub fn mounted(&self, calls: &Calls, span: Span) -> bool {
-        self.chains.mounted[calls.enclosing(span.start).index()]
+        let function = calls.enclosing(span.start);
+        self.chains.mounted[function.index()] || self.chains.in_mount_region(function, span.start)
     }
 
     /// Whether the node at `span` runs ([module documentation](self)); `oracle` asks about the

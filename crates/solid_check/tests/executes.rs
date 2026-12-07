@@ -2836,3 +2836,131 @@ fn for_rows_run_where_their_value_is_read() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// M14 K-Provider: the head of each [`PROVIDERS`] case (after [`IMPORTS`]): two closed
+/// contexts, a marked component reading neither, one reading `C` (its default `0`), a
+/// throwing component.
+const PROVIDER_HEAD: &str = "import { createContext, useContext } from 'solid-js';\nconst C = createContext(0);\nconst D = createContext();\nfunction Kid() { void \"@k\"; return null; }\nfunction Uses() { void \"@u\"; useContext(C); void \"@v\"; return null; }\nfunction Boom(): any { throw new Error('boom'); }\n";
+
+/// M14 K-Provider: each case's body after [`PROVIDER_HEAD`], and each key's
+/// `key shared mount tag` ([`Mounted`]).
+const PROVIDERS: &[(&str, &str, &[&str])] = &[
+    (
+        "a provider returned runs its children: a local component, under its owner (P1)",
+        "export function App() { return <C value={1}><Uses /></C>; }",
+        &["k UU UU -", "u UU PP m", "v UU PP m"],
+    ),
+    (
+        "a second component child: not proven (W-a's own limit: `<W><Kid /><Kid2 /></W>` too)",
+        "export function App() { return <C value={1}><Kid /><Uses /></C>; }",
+        &["k UU PP m", "u UU UU -", "v UU UU -"],
+    ),
+    (
+        "a context with no default, no value; text, a native element holding the tag",
+        "export function App() { return <D>text<div><Kid /></div></D>; }",
+        &["k UU PP m", "u UU UU -", "v UU UU -"],
+    ),
+    (
+        "the children an exported wrapper is given (the ThemeProvider pattern)",
+        "export function Theme(props: any) { return <C value={2}>{(void \"@a\", props.children)}</C>; }",
+        &["k UU UU -", "u UU UU -", "v UU UU -", "a UU PP m"],
+    ),
+    (
+        "nested providers: the inner one's read too",
+        "export function App() { return <C value={1}><D value={2}><Uses /></D></C>; }",
+        &["k UU UU -", "u UU PP m", "v UU PP m"],
+    ),
+    (
+        "a thunk child is called by the read (flatten)",
+        "export function App() { return <C value={1}>{() => { void \"@a\"; return <Kid />; }}</C>; }",
+        &["k UU PP m", "u UU UU -", "v UU UU -", "a UU PP m"],
+    ),
+    (
+        "the read completes: the part after the provider is read",
+        "export function App() { return [<C value={1}><p /></C>, () => { void \"@a\"; return 1; }]; }",
+        &["k UU UU -", "u UU UU -", "v UU UU -", "a UU PP m"],
+    ),
+    (
+        "the tag completes in every build (the shared answer, no premise)",
+        "export function App() { const v = <C value={1}><Kid /></C>; void \"@a\"; return <p />; }",
+        &["k UU UU -", "u UU UU -", "v UU UU -", "a PP PP -"],
+    ),
+    (
+        "twin: a component among the children may throw, the part after it is not read",
+        "export function App() { return [<C value={1}><Kid /></C>, () => { void \"@a\"; return 1; }]; }",
+        &["k UU PP m", "u UU UU -", "v UU UU -", "a UU UU -"],
+    ),
+    (
+        "twin: a value that throws",
+        "function boom(): number { throw new Error('b'); }\nexport function App() { return <C value={boom()}><Kid /></C>; }",
+        &["k UU UU -", "u UU UU -", "v UU UU -"],
+    ),
+    (
+        "twin: a child that throws before the tag; before a nested provider",
+        "export function App() { return <C value={1}><Boom /><Kid /></C>; }\nexport function B() { return <C value={1}><Boom /><D><Uses /></D></C>; }",
+        &["k UU UU -", "u UU UU -", "v UU UU -"],
+    ),
+    (
+        "twin: a provider under a condition, or returned under one",
+        "const flag = Math.random() > 2;\nexport function App() { return flag ? <C value={1}><Kid /></C> : null; }\nexport function B() { if (flag) return <D><Uses /></D>; return null; }",
+        &["k UU UU -", "u UU UU -", "v UU UU -"],
+    ),
+    (
+        "twin: a provider inside a For's row (not read)",
+        "export function App() { return <For each={[1]}>{() => <C value={1}><Kid /></C>}</For>; }",
+        &["k UU UU -", "u UU UU -", "v UU UU -"],
+    ),
+    (
+        "twin: a spread, a second prop, a children attribute",
+        "export function App() { return <C {...{ value: 1 }}><Kid /></C>; }\nexport function B() { return <C value={1} other={2}><Kid /></C>; }\nexport function E() { return <C value={1} children={<Uses />} />; }",
+        &["k UU UU -", "u UU UU -", "v UU UU -"],
+    ),
+    (
+        "twin: Ctx.Provider (no such member in 2.0)",
+        "export function App() { return <C.Provider value={1}><Kid /></C.Provider>; }",
+        &["k UU UU -", "u UU UU -", "v UU UU -"],
+    ),
+];
+
+/// M14 K-Provider's refusals on the context itself: not `solid-js`'s `createContext`, exported,
+/// referenced otherwise, a `let`, a local one, a function named like a context.
+const PROVIDER_CONTEXTS: &[(&str, &str, &[&str])] = &[
+    (
+        "a foreign createContext",
+        "import { createContext } from './stub';\nconst X = createContext(0);\nfunction Kid() { void \"@k\"; return null; }\nexport function App() { return <X value={1}><Kid /></X>; }",
+        &["k UU UU -"],
+    ),
+    (
+        "exported, referenced otherwise, a let",
+        "import { createContext } from 'solid-js';\nexport const X = createContext(0);\nconst Y = createContext(0);\nexport const alias = Y;\nlet Z = createContext(0);\nfunction Kid() { void \"@k\"; return null; }\nexport function App() { return <X value={1}><Kid /></X>; }\nexport function B() { return <Y value={1}><Kid /></Y>; }\nexport function E() { return <Z value={1}><Kid /></Z>; }",
+        &["k UU UU -"],
+    ),
+    (
+        "a context created in the component",
+        "import { createContext } from 'solid-js';\nfunction Kid() { void \"@k\"; return null; }\nexport function App() { const X = createContext(0); return <X value={1}><Kid /></X>; }",
+        &["k UU UU -"],
+    ),
+    (
+        "a const named like a context, not one",
+        "import { createContext } from 'solid-js';\nconst made = createContext(0);\nconst ThemeContext = { made };\nconst Other = Object.assign((p: any) => null, {});\nfunction Kid() { void \"@k\"; return null; }\nexport function App() { return <Other value={1}><Kid /></Other>; }",
+        &["k UU UU -"],
+    ),
+];
+
+#[test]
+fn provider_children_run_where_their_value_is_read() {
+    let mut failures = Vec::new();
+    for (name, body, expected) in PROVIDERS {
+        let found = mounted(&format!("{PROVIDER_HEAD}{body}"));
+        if found != *expected {
+            failures.push(format!("{name}: {found:?}, expected {expected:?}"));
+        }
+    }
+    for (name, body, expected) in PROVIDER_CONTEXTS {
+        let found = mounted(body);
+        if found != *expected {
+            failures.push(format!("{name}: {found:?}, expected {expected:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

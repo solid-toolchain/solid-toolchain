@@ -2549,6 +2549,150 @@ const FOR_TAGS: &[Anchored] = &[
     ),
 ];
 
+/// M14 K-Provider: the contexts the [`PROVIDER_READS`] probes share (after [`T`]): `C` with a
+/// default, `D` with none; `Kid` marked, `Uses` reading `C`, `Boom` throwing.
+const PROVIDER_HEAD: &str = "import { createContext, useContext } from \"solid-js\";\nconst C = createContext(0);\nconst D = createContext();\nfunction Kid() { S(k); return null; }\nfunction Boom() { return t(); }\n";
+
+/// M14 K-Provider under ruling Mount (`App` rendered by `render`, `renderToString` and a real
+/// hydration: its value read), each beside its twins.
+const PROVIDER_READS: &[Anchored] = &[
+    (
+        "K-Provider a provider returned runs its children, under its owner (P1 past useContext)",
+        "function Uses() { S(a); useContext(C); S(b); return null; }\nexport function App() { return <C value={1}><Uses /></C>; }",
+        &[("k U U", "- -"), ("a P P", "R R"), ("b P P", "R R")],
+    ),
+    (
+        "K-Provider no default, no value; text, a native element holding the tag",
+        "export function App() { return <D>text<div><Kid /></div></D>; }",
+        &[("k P P", "R R")],
+    ),
+    (
+        "K-Provider the children an exported wrapper is given",
+        "export function App(props) { return <C value={2}>{(S(a), props.children)}</C>; }",
+        &[("k U U", "- -"), ("a P P", "R R")],
+    ),
+    (
+        "K-Provider nested providers, useContext of both",
+        "const E = createContext(5);\nfunction Uses() { useContext(C); useContext(E); S(a); return null; }\nexport function App() { return <C value={1}><E value={2}><Uses /></E></C>; }",
+        &[("k U U", "- -"), ("a P P", "R R")],
+    ),
+    (
+        "K-Provider a thunk child is called by the read",
+        "export function App() { return <C value={1}>{() => { S(a); return <Kid />; }}</C>; }",
+        &[("k P P", "R R"), ("a P P", "R R")],
+    ),
+    (
+        "K-Provider the read completes, the part after it is read",
+        "export function App() { return [<C value={1}><p /></C>, () => { S(a); return 1; }]; }",
+        &[("k U U", "- -"), ("a P P", "R R")],
+    ),
+    (
+        "K-Provider twin: a component child may throw, the part after it is not read",
+        "export function App() { return [<C value={1}><Kid /></C>, () => { S(a); return 1; }]; }",
+        &[("k P P", "R R"), ("a U U", "R R")],
+    ),
+    (
+        "K-Provider twin: a value that throws",
+        "export function App() { return <C value={t()}><Kid /></C>; }",
+        &[("k U U", "- -")],
+    ),
+    (
+        "K-Provider twin: a child that throws before the tag",
+        "export function App() { return <C value={1}><Boom /><Kid /></C>; }",
+        &[("k U U", "- -")],
+    ),
+    (
+        "K-Provider twin: a child that throws before a nested provider",
+        "export function App() { return <C value={1}><Boom /><D><Kid /></D></C>; }",
+        &[("k U U", "- -")],
+    ),
+    (
+        "K-Provider twin: a provider under a condition",
+        "const flag = Math.random() > 2;\nexport function App() { return flag ? <C value={1}><Kid /></C> : null; }",
+        &[("k U U", "- -")],
+    ),
+    (
+        "K-Provider twin: returned under a condition",
+        "const flag = Math.random() > 2;\nexport function App() { if (flag) return <C value={1}><Kid /></C>; return null; }",
+        &[("k U U", "- -")],
+    ),
+    (
+        "K-Provider calibration: inside a For's row (not read)",
+        "export function App() { return <For each={[1]}>{() => <C value={1}><Kid /></C>}</For>; }",
+        &[("k U U", "R R")],
+    ),
+    (
+        "K-Provider calibration: a spread",
+        "export function App() { return <C {...{ value: 1 }}><Kid /></C>; }",
+        &[("k U U", "R R")],
+    ),
+    (
+        "K-Provider calibration: a second prop",
+        "export function App() { return <C value={1} other={2}><Kid /></C>; }",
+        &[("k U U", "R R")],
+    ),
+    (
+        "K-Provider calibration: a children attribute",
+        "export function App() { return <C value={1} children={<Kid />} />; }",
+        &[("k U U", "R R")],
+    ),
+    (
+        "K-Provider twin: Ctx.Provider (no such member in 2.0)",
+        "export function App() { return <C.Provider value={1}><Kid /></C.Provider>; }",
+        &[("k U U", "- -")],
+    ),
+    (
+        "K-Provider twin: a createContext not Solid's",
+        "import { createContext as foreign } from \"@TESTS@/foreign-stub.ts\";\nconst X = foreign(0);\nexport function App() { return <X value={1}><Kid /></X>; }",
+        &[("k U U", "- -")],
+    ),
+    (
+        "K-Provider calibration: an exported context",
+        "export const X = createContext(0);\nexport function App() { return <X value={1}><Kid /></X>; }",
+        &[("k U U", "R R")],
+    ),
+    (
+        "K-Provider calibration: a context referenced otherwise",
+        "const X = createContext(0);\nexport const alias = X;\nexport function App() { return <X value={1}><Kid /></X>; }",
+        &[("k U U", "R R")],
+    ),
+    (
+        "K-Provider calibration: a context created in the component",
+        "export function App() { const X = createContext(0); return <X value={1}><Kid /></X>; }",
+        &[("k U U", "R R")],
+    ),
+    (
+        "K-Provider twin: a const named like a context, not one",
+        "const ThemeContext = Object.assign((p) => null, {});\nexport function App() { return <ThemeContext value={1}><Kid /></ThemeContext>; }",
+        &[("k U U", "- -")],
+    ),
+];
+
+/// M14 K-Provider: a provider's tag completes in every build (the shared answer, no premise;
+/// `App`'s value dropped, as ever, and a real hydration): its children never run there.
+const PROVIDER_TAGS: &[Anchored] = &[
+    (
+        "K-Provider the tag completes; its children, dropped, never run",
+        "export function App() { const v = <C value={1}><Boom /><Kid /></C>; S(a); return <p />; }",
+        &[("k U U", "- -"), ("a P P", "R R")],
+    ),
+    (
+        "K-Provider the tag completes at the top level",
+        "const v = <C value={1}><Kid /></C>;\nS(a);",
+        &[("k U U", "- -"), ("a P P", "R R")],
+    ),
+    (
+        "K-Provider twin: a value that throws at the tag",
+        "export function App() { const v = <C value={t()}><Kid /></C>; S(a); return <p />; }",
+        &[("k U U", "- -"), ("a U U", "- -")],
+    ),
+    (
+        "K-Provider twin: a value in a later binding's dead zone (read at the tag)",
+        "export function App() { const v = <C value={late} />; S(a); let late = 1; return <p />; }",
+        &[("k U U", "- -"), ("a U U", "- -")],
+    ),
+];
+
 /// Ruling Mount's residual: an importer that drops the value. Each key's answers (the shared
 /// one every rule and fact F2 read, then the one with Mount opted in) and runtime.
 type Dropped = (
@@ -2605,7 +2749,7 @@ const DROPS: &[Dropped] = &[
         "import { createContext } from \"solid-js\";\nconst Ctx = createContext(0);\nfunction Kid() { S(a); return null; }\nfunction Fn() { S(b); return null; }\nfunction Arg() { S(c); return null; }\nexport function App() { return [<Ctx value={1}><Kid /></Ctx>, <Ctx value={2}>{() => <Fn />}</Ctx>, <Ctx value={3}>{(x) => <Arg />}</Ctx>]; }",
         READ,
         &[
-            ("a U U", "a U U", "R R"),
+            ("a U U", "a P P", "R R"),
             ("b U U", "b U U", "R R"),
             ("c U U", "c U U", "- R"),
         ],
@@ -3832,6 +3976,32 @@ fn component_tags_hold_at_runtime() {
 #[ignore = "needs Node and `pnpm install`"]
 fn mount_reads_hold_at_runtime() {
     check_anchored_with(MOUNT_READS, Fact::Mounted, READ);
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn provider_reads_hold_at_runtime() {
+    let probes: Vec<Anchored> = PROVIDER_READS
+        .iter()
+        .map(|(name, body, declared)| {
+            let body: &'static str = Box::leak(format!("{PROVIDER_HEAD}{body}").into_boxed_str());
+            (*name, body, *declared)
+        })
+        .collect();
+    check_anchored_with(&probes, Fact::Mounted, READ);
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn provider_tags_complete_at_runtime() {
+    let probes: Vec<Anchored> = PROVIDER_TAGS
+        .iter()
+        .map(|(name, body, declared)| {
+            let body: &'static str = Box::leak(format!("{PROVIDER_HEAD}{body}").into_boxed_str());
+            (*name, body, *declared)
+        })
+        .collect();
+    check_anchored(&probes);
 }
 
 #[test]

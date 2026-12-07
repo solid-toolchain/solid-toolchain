@@ -99,7 +99,14 @@
 //!     context with a default ([`Items::use_context`]), only on a chain that gives the call an
 //!     owner ([`Completion::owned`]): Solid 2.0.4's `getContext` reads the owner's value, else
 //!     `C.defaultValue`, and throws only where both are `undefined` (`ContextNotFoundError`)
-//!     or, in development and on the server, where there is no owner (`NoOwnerError`);
+//!     or, in development and on the server, where there is no owner (`NoOwnerError`); a
+//!     component tag among a provider tag's children (no other component tag between them,
+//!     in the provider's holder's own code) keeps an owner: the provider's inner memo
+//!     evaluates them (M14 K-Provider, [`Items::provided_site`]);
+//!   - the tag of a closed context of the module's (M14 K-Provider, [`Items::provider_tag`]):
+//!     Solid 2.0.4's provider reads `props.value` (a step of the tag's own) and creates two
+//!     lazy memos, in every build; its children are getters, run only where a read of its
+//!     value is proven (`executes`' consumed fact, [`Part::Provider`]);
 //!   - (M14-P2, [`Items::view`]; not a primitive of the call graph's: a value import of that
 //!     name from `solid-js`, proven Solid 2.0.4's by the host, no spread, not optional; F4:
 //!     `Array`, `Object.prototype`, `Proxy`) `merge(…)` of sources each a falsy literal, an
@@ -666,6 +673,30 @@ pub struct Completion {
     /// argument and its expression body, in source order, with what reading the value runs
     /// ([`Completion::returned`]).
     values: FxHashMap<FnId, Vec<Returned>>,
+    /// M14 K-Provider: the tags of closed contexts ([`Items::provider`]), by their names'
+    /// starts ([`Completion::provider`]).
+    providers: FxHashMap<u32, Provider>,
+}
+
+/// M14 K-Provider: a tag `<C value={v}>…</C>` of a closed context `C` of the module's
+/// ([`Items::provider`]). Solid 2.0.4's provider (the function `createContext` returns, in
+/// every build) reads `props.value` at its tag and creates two lazy memos, nothing else; the
+/// memo it returns, once read, sets the context on its owner and reads the inner memo, which
+/// sets it on its own owner and evaluates the `children` getter there; then `flatten`s the
+/// children's value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Provider {
+    /// The function whose own code holds the tag (and the children getter's code).
+    pub holder: FnId,
+    /// From the end of the opening tag to the start of the closing one: the children.
+    pub children: Span,
+    /// What the provider's read of the children's value runs, in `flatten`'s order (every
+    /// kept child: text, a native element, a fragment, a nested tag; one expression alone is
+    /// read as a value, one among several is behind a memo and [`Part::Opaque`]).
+    pub reads: Vec<Part>,
+    /// The getters of the component tags among the children (outermost, in source order):
+    /// they run when those components read them, not as the children are evaluated.
+    pub nested: Vec<Span>,
 }
 
 /// What a component's own steps prove but its reads of its props, and the keys those read,
@@ -742,6 +773,11 @@ pub enum Part {
     /// empty), then reads each row's value. The hydrating client and the server create them at
     /// the tag already; the fresh client only when the value is read.
     Rows { tag: u32, function: FnId },
+    /// M14 K-Provider: a tag of a closed context of the module's ([`Items::provider`],
+    /// [`Completion::provider`]), by its name's start. The read calls the memo the provider
+    /// returned: it evaluates the children getter under the provider's owner, its context set,
+    /// then reads the children's value ([`Provider::reads`]).
+    Provider { tag: u32 },
     /// Anything else: its read may run code the facts do not follow, or throw.
     Opaque,
 }
@@ -1013,6 +1049,7 @@ impl Completion {
                 tag_returns: RefCell::default(),
                 readers: RefCell::default(),
                 values: FxHashMap::default(),
+                providers: FxHashMap::default(),
             },
             firsts: FxHashMap::default(),
             members: FxHashMap::default(),
@@ -1045,11 +1082,15 @@ impl Completion {
             contexts: FxHashSet::default(),
             context_reads: FxHashSet::default(),
             owned: Vec::new(),
+            provider_contexts: FxHashSet::default(),
+            provider_items: Vec::new(),
+            component_elements: Vec::new(),
         };
         items.record.walked[FnId::MODULE.index()] = true;
         items.visit_program(program);
         items.close_views();
         items.close_dynamics();
+        items.close_providers();
         items.close_contexts(calls);
         items.signals();
         items.bindings();
@@ -1309,6 +1350,11 @@ impl Completion {
     /// `executes`' question (a consumed value, its return run and its argument completed).
     pub fn returned(&self, function: FnId) -> &[Returned] {
         self.values.get(&function).map_or(&[], Vec::as_slice)
+    }
+
+    /// M14 K-Provider: the provider tag whose name starts at `tag` ([`Part::Provider`]).
+    pub fn provider(&self, tag: u32) -> Option<&Provider> {
+        self.providers.get(&tag)
     }
 
     /// Sorts [`Completion::nested`] and links each place to the innermost one holding it.
@@ -2557,6 +2603,16 @@ struct Items<'w> {
     /// with the context read ([`Items::close_contexts`] withdraws the claim where it is not a
     /// closed context with a default).
     owned: Vec<(FnId, usize, SymbolId)>,
+    /// M14 K-Provider: the module `const`s (not exported) initialized with
+    /// `createContext(…)` of `solid-js` ([`Items::context_call`]), any default.
+    provider_contexts: FxHashSet<SymbolId>,
+    /// M14 K-Provider: each provider tag's step, by function and index, with its context and
+    /// its name's start ([`Items::close_providers`] withdraws it where the context is not
+    /// closed).
+    provider_items: Vec<(FnId, usize, SymbolId, u32)>,
+    /// Every component element (any tag name), in source order: its span, its children's
+    /// region (from the opening tag's end) and its name's start, for [`Items::provided_site`].
+    component_elements: Vec<(Span, Span, u32)>,
 }
 
 /// What a `merge` or `omit` source holds (M14-P2, [`Items::view`]).
@@ -3633,27 +3689,9 @@ impl Items<'_> {
     /// string, a bigint, a regular expression, a template, an object or array literal, a
     /// function or class), parentheses and type assertions aside (M14 P1).
     fn defaulted_context(&self, init: &Expression<'_>) -> bool {
-        let Expression::CallExpression(call) = init.get_inner_expression() else {
+        let Some(call) = self.context_call(init) else {
             return false;
         };
-        let Expression::Identifier(callee) = call.callee.get_inner_expression() else {
-            return false;
-        };
-        let Some(import) = self
-            .symbol(callee)
-            .and_then(|symbol| self.imports.get(symbol))
-        else {
-            return false;
-        };
-        if import.is_namespace()
-            || import.imported != "createContext"
-            || &*import.source != SolidPackage::SolidJs.specifier()
-            || call.optional
-            || call.arguments.len() > 2
-            || call.arguments.iter().any(Argument::is_spread)
-        {
-            return false;
-        }
         call.arguments
             .first()
             .and_then(Argument::as_expression)
@@ -3674,6 +3712,287 @@ impl Items<'_> {
                         | Expression::ClassExpression(_)
                 )
             })
+    }
+
+    /// `init`, parentheses and type assertions aside, as `createContext(…)` of `solid-js` (the
+    /// import binding itself, under the host's proof of Solid's identity), not optional, at
+    /// most two arguments, no spread (M14 P0's shape: whether it completes is P0's question).
+    fn context_call<'b>(&self, init: &'b Expression<'b>) -> Option<&'b CallExpression<'b>> {
+        let Expression::CallExpression(call) = init.get_inner_expression() else {
+            return None;
+        };
+        let Expression::Identifier(callee) = call.callee.get_inner_expression() else {
+            return None;
+        };
+        let import = self
+            .symbol(callee)
+            .and_then(|symbol| self.imports.get(symbol))?;
+        (!import.is_namespace()
+            && import.imported == "createContext"
+            && &*import.source == SolidPackage::SolidJs.specifier()
+            && self.calls.solid_js()
+            && !call.optional
+            && call.arguments.len() <= 2
+            && !call.arguments.iter().any(Argument::is_spread))
+        .then_some(&**call)
+    }
+
+    /// M14 K-Provider: the context `element` is a tag of, where its shape is a provider's: a
+    /// plain tag name resolving to a `const` of the module's top level (whether it holds a
+    /// closed context, [`Items::provider_contexts`], is [`Items::close_providers`]' question),
+    /// not one of Solid's own components nor a binding of a module function; no spread; at
+    /// most one attribute, `value` (a provider reads no other prop but `children`; a
+    /// `children` attribute is a second source of the key). `None` otherwise.
+    fn provider(&self, element: &JSXElement<'_>) -> Option<SymbolId> {
+        let opening = &element.opening_element;
+        let JSXElementName::IdentifierReference(name) = &opening.name else {
+            return None;
+        };
+        let symbol = self.symbol(name)?;
+        if self.scoping.symbol_scope_id(symbol) != self.scoping.root_scope_id()
+            || !self
+                .scoping
+                .symbol_flags(symbol)
+                .contains(SymbolFlags::ConstVariable)
+            || self.calls.bound(symbol).is_some()
+            || self.calls.component(element.node_id()).is_some()
+        {
+            return None;
+        }
+        let mut value = false;
+        for attribute in &opening.attributes {
+            let JSXAttributeItem::Attribute(attribute) = attribute else {
+                return None;
+            };
+            match &attribute.name {
+                JSXAttributeName::Identifier(name) if name.name == "value" && !value => {
+                    value = true;
+                }
+                _ => return None,
+            }
+        }
+        Some(symbol)
+    }
+
+    /// M14 K-Provider: what reading a provider tag's children value runs ([`Provider::reads`]).
+    fn provider_reads(&self, element: &JSXElement<'_>) -> Vec<Part> {
+        let kept: Vec<&JSXChild<'_>> = element
+            .children
+            .iter()
+            .filter(|child| component_child_kept(child))
+            .collect();
+        let mut out = Vec::new();
+        let alone = kept.len() == 1;
+        for child in kept {
+            match child {
+                JSXChild::Text(_) => out.push(Part::Inert),
+                JSXChild::Element(element) => out.push(self.element_read(element)),
+                JSXChild::Fragment(fragment) => self.fragment_reads(fragment, &mut out),
+                JSXChild::ExpressionContainer(container) => {
+                    match container.expression.as_expression() {
+                        Some(expression) if alone => self.reads(expression, &mut out),
+                        _ => out.push(Part::Opaque),
+                    }
+                }
+                JSXChild::Spread(_) => out.push(Part::Opaque),
+            }
+        }
+        out
+    }
+
+    /// M14 K-Provider: records the provider tag `element` of `context`
+    /// ([`Completion::provider`]): its children are getters (the provider reads them in its
+    /// inner memo, never at its tag) woken as a W-a tag's are once a read of its value is
+    /// proven (`executes`' consumed fact), and its tag a step that completes where F4 vouches
+    /// for what the provider relies on: `createComponent` ([`RENDERS`]), `createMemo`, and, at
+    /// the read, `setContext`'s spread of the owner's context (`Object.prototype`) and
+    /// `Symbol`. A step of the flush mode's that may throw ([`Completion::runs_code`]): the
+    /// read may run the children at the first flush.
+    fn provider_tag(&mut self, element: &JSXElement<'_>, context: SymbolId) {
+        let opening = &element.opening_element;
+        let vouched = self.intact(RENDERS)
+            && self.intact(premise(SolidPrimitive::CreateMemo, false))
+            && self.intact(&[Builtin::ObjectProto, Builtin::Symbol]);
+        let Some(Some(holder)) = self.stack.last().copied() else {
+            self.always(element.span, Kind::Jsx);
+            return;
+        };
+        if !vouched {
+            self.always(element.span, Kind::Jsx);
+            return;
+        }
+        let tag = opening.name.span().start;
+        let recorded = self.record.getters.len();
+        let mut kept = element
+            .children
+            .iter()
+            .filter(|child| component_child_kept(child));
+        match (kept.next(), kept.next()) {
+            (None, _) => {}
+            (Some(child), None) => {
+                let getter = match child {
+                    JSXChild::Element(_) | JSXChild::Fragment(_) => true,
+                    JSXChild::ExpressionContainer(container) => self.dynamic(container),
+                    JSXChild::Text(_) | JSXChild::Spread(_) => false,
+                };
+                if getter {
+                    self.record.getters.push(child.span());
+                }
+            }
+            (Some(_), Some(_)) => {
+                for child in &element.children {
+                    self.record.getters.push(child.span());
+                }
+            }
+        }
+        let own = self.record.getters[recorded..].to_vec();
+        if !own.is_empty() {
+            self.record.tag_getters.insert(tag, own);
+        }
+        self.wake(element);
+        // A function literal, the only child: a value the read calls (`flatten`), its
+        // container excused with the tag.
+        let mut kept = element
+            .children
+            .iter()
+            .filter(|child| component_child_kept(child));
+        if let (Some(JSXChild::ExpressionContainer(container)), None) = (kept.next(), kept.next())
+            && matches!(
+                container.expression.as_expression(),
+                Some(Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_))
+            )
+        {
+            self.record
+                .wakes
+                .entry(tag)
+                .or_default()
+                .push(container.span);
+        }
+        let end = element
+            .closing_element
+            .as_ref()
+            .map_or(element.span.end, |closing| closing.span.start);
+        let children = Span::new(opening.span.end, end.max(opening.span.end));
+        let reads = self.provider_reads(element);
+        self.record.providers.insert(
+            tag,
+            Provider {
+                holder,
+                children,
+                reads,
+                nested: Vec::new(),
+            },
+        );
+        self.push(
+            element.span,
+            Hazard::Call(Callee::Primitive(Primitive::Completes(true))),
+        );
+        self.record.runs_code.insert(element.span.start);
+        let index = self.record.items[holder.index()].len() - 1;
+        self.provider_items.push((holder, index, context, tag));
+    }
+
+    /// M14 K-Provider: withdraws [`Items::provider_tag`]'s claims where the context is not
+    /// closed: a module `const` (not exported) initialized with `createContext(…)` of
+    /// `solid-js`, every resolved reference of which is a `useContext` argument or a component
+    /// tag's name ([`Items::context_reads`]), and no unresolved reference spelling its name
+    /// (TypeScript's `import D = C`): no code but Solid's reaches the function (a write of
+    /// its component binding, `Symbol.for("solid.component-binding")`, or of `id` would
+    /// change what the tag runs). A withdrawn tag is [`Hazard::Always`] and its parts
+    /// [`Part::Opaque`]. Then the nested getters of each standing provider. Once, after the
+    /// walk.
+    fn close_providers(&mut self) {
+        for (function, index, context, tag) in std::mem::take(&mut self.provider_items) {
+            solid_kernel::work::tick();
+            let closed = self.provider_contexts.contains(&context)
+                && !self
+                    .scoping
+                    .root_unresolved_references()
+                    .contains_key(self.scoping.symbol_name(context))
+                && self
+                    .scoping
+                    .get_resolved_reference_ids(context)
+                    .iter()
+                    .all(|reference| self.context_reads.contains(reference));
+            if !closed {
+                self.record.items[function.index()][index].hazard = Hazard::Always(Kind::Jsx);
+                self.record.providers.remove(&tag);
+                self.record.wakes.remove(&tag);
+            }
+        }
+        let recorded: FxHashSet<u32> = self.record.providers.keys().copied().collect();
+        if recorded.is_empty() {
+            for values in self.record.values.values_mut() {
+                for value in values {
+                    for part in &mut value.reads {
+                        if matches!(part, Part::Provider { .. }) {
+                            *part = Part::Opaque;
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        let mut tags: Vec<(u32, Vec<Span>)> = self
+            .record
+            .tag_getters
+            .iter()
+            .map(|(tag, getters)| (*tag, getters.clone()))
+            .collect();
+        tags.sort_by_key(|(tag, _)| *tag);
+        let standing = |part: &mut Part| {
+            if let Part::Provider { tag } = part
+                && !recorded.contains(tag)
+            {
+                *part = Part::Opaque;
+            }
+        };
+        for provider in self.record.providers.values_mut() {
+            solid_kernel::work::tick();
+            let region = provider.children;
+            let from = tags.partition_point(|(tag, _)| *tag < region.start);
+            let nested: Vec<Span> = tags[from..]
+                .iter()
+                .take_while(|(tag, _)| *tag < region.end)
+                .flat_map(|(_, getters)| getters.iter().copied())
+                .collect();
+            provider.nested = outermost(nested);
+            provider.reads.iter_mut().for_each(standing);
+        }
+        for values in self.record.values.values_mut() {
+            for value in values {
+                value.reads.iter_mut().for_each(standing);
+            }
+        }
+    }
+
+    /// M14 K-Provider and P1: whether `site`, a component tag's render written in `site.from`'s
+    /// own code, sits among the children of a provider tag ([`Completion::provider`]) held in
+    /// the same function, no other component tag between them: the provider's inner memo
+    /// evaluates the children getter under its own owner, and only it reads that getter (no
+    /// spread, no other prop: nothing else holds the props object). A native element between
+    /// them builds the tag at once, or in an effect (an owner).
+    fn provided_site(&self, site: &Site) -> bool {
+        let at = site.span.start;
+        let from = self
+            .component_elements
+            .partition_point(|(element, _, _)| element.start < at);
+        for &(element, children, name) in self.component_elements[..from].iter().rev() {
+            solid_kernel::work::tick();
+            // The site's own tag, or an element closed before it.
+            if name == at || element.end <= at {
+                continue;
+            }
+            // The innermost component element holding the site.
+            return children.start <= at
+                && at < children.end
+                && self
+                    .record
+                    .providers
+                    .get(&name)
+                    .is_some_and(|provider| provider.holder == site.from);
+        }
+        false
     }
 
     /// Withdraws [`Items::use_context`]'s claim where the context read is not a closed
@@ -3714,6 +4033,8 @@ impl Items<'_> {
                 solid_kernel::work::tick();
                 let makes = match site.kind {
                     SiteKind::Callback(Role::Compute) => true,
+                    // M14 K-Provider: under the provider's inner memo, an owner in every build.
+                    SiteKind::Callback(Role::Render) if self.provided_site(site) => true,
                     SiteKind::Callback(Role::Render) if !site.props => false,
                     SiteKind::Call => false,
                     _ => continue,
@@ -3742,12 +4063,24 @@ impl Items<'_> {
         let native = matches!(&opening.name, JSXElementName::Identifier(name)
             if !name.name.contains('-'));
         let mut rows = false;
+        let mut provided = None;
         let component = matches!(
             &opening.name,
             JSXElementName::IdentifierReference(_)
                 | JSXElementName::MemberExpression(_)
                 | JSXElementName::ThisExpression(_)
         );
+        if component {
+            let end = element
+                .closing_element
+                .as_ref()
+                .map_or(element.span.end, |closing| closing.span.start);
+            self.component_elements.push((
+                element.span,
+                Span::new(opening.span.end, end.max(opening.span.end)),
+                opening.name.span().start,
+            ));
+        }
         // What the renderer defers: a component's props and children (getters), a native
         // element's expression containers (an effect applies them).
         if component {
@@ -3771,6 +4104,10 @@ impl Items<'_> {
                     .insert(opening.name.span().start, vec![container]);
                 rows = true;
             }
+            // M14 K-Provider: a tag of a context of the module's.
+            if !local {
+                provided = self.provider(element);
+            }
         } else {
             for attribute in &opening.attributes {
                 if let JSXAttributeItem::Attribute(attribute) = attribute
@@ -3783,8 +4120,11 @@ impl Items<'_> {
             self.defer_children(&element.children);
         }
         if !native {
-            // K-For: a `<For>` whose rows are proven completes at its tag.
-            if !rows {
+            // K-For: a `<For>` whose rows are proven completes at its tag; K-Provider: a
+            // provider's tag completes where it is vouched for.
+            if let Some(context) = provided {
+                self.provider_tag(element, context);
+            } else if !rows {
                 match &opening.name {
                     JSXElementName::IdentifierReference(name) => {
                         match self.component(element, name) {
@@ -4331,6 +4671,11 @@ impl Items<'_> {
                 Some((function, _)) => Part::Rows {
                     tag: name.span.start,
                     function,
+                },
+                // Withdrawn after the walk where it is not a closed context's
+                // (`Items::close_providers`).
+                None if self.provider(element).is_some() => Part::Provider {
+                    tag: name.span.start,
                 },
                 None => Part::Opaque,
             },
@@ -5111,6 +5456,13 @@ impl<'a> Visit<'a> for Items<'_> {
                 && self.defaulted_context(init)
             {
                 self.contexts.insert(symbol);
+            }
+            // M14 K-Provider: a module context, any default, not exported.
+            if !self.exporting
+                && self.scoping.symbol_scope_id(symbol) == self.scoping.root_scope_id()
+                && self.context_call(init).is_some()
+            {
+                self.provider_contexts.insert(symbol);
             }
         }
         self.declared(declarator);
