@@ -54,12 +54,37 @@
 //!   own code of a timer's callback, which the event loop runs. Import-cycle gap: a cycle
 //!   calling a hoisted `export function` before the module's bindings are initialized throws
 //!   in their temporal dead zone, before the registration: vacuous, the write never runs.
-//!   In a module that may replace or cancel a timer, or reach the
-//!   global object or code in a string, the rule is silent (`Writes::decline`'s callers: a
-//!   member, key or string naming a timer or a canceller, a computed key but on a store's
-//!   proxy, a route to the global object, `Object.assign` and its kin, markup and script sinks). The premise
-//!   left is main's, named by the owner: the host's timers are native, and run their callbacks,
-//!   where the module does not replace or cancel them (another module may).
+//!   **The timer runs its callback** (#274). Fact F4 (`CheckCx::intrinsics`) answers whether
+//!   the module may replace or cancel a timer, or reach the global object or code in a string
+//!   (`Intrinsics::intact(Builtin::Timer)`, which an opaque module never is): a timer given
+//!   a string (`setTimeout("…clear" + "Timeout(i)")`), a `javascript:` URL, an inline handler,
+//!   a canceller named anywhere. The rule's callback needs nothing else of the built-ins: the
+//!   registration is a global call and the host invokes the callback (F1 judges the steps
+//!   before the write, with its own premises). Kept from the rule's own scan, where F4 leaves
+//!   the value to the premise but the route reaches a canceller, the global object or code
+//!   ([`Writes::decline`]): a computed member read whose key the module does not spell
+//!   (`document["default" + "View"]["clear" + "Timeout"](i)`, `f["constr" + "uctor"]`), on
+//!   anything but a store's proxy; a computed key of an object or a pattern (`const { [k]: w }
+//!   = document`); `Reflect` (`Reflect.get(document, k)`); the enumerators `values`, `entries`,
+//!   `getOwnPropertyDescriptor(s)` (`Object.values(document)[0]` is `location`).
+//!
+//!   **The event loop gets to it** (#274): a callback runs only once the current task and its
+//!   microtasks end. A module whose code may not end is silent (fact Starvation,
+//!   `CheckCx::starvation`, `Starvation::may_starve`): a loop it does not prove ends, a `Set`'s
+//!   or `Map`'s live iteration where the module may add, a cycle in the module's function graph
+//!   (recursion, a microtask chain, a memo reading itself, a listener re-dispatching), a cycle
+//!   with an asynchronous hop through a function stored where the graph does not follow it (an
+//!   array element, a later assignment, a container, an argument: `const f = (g) =>
+//!   queueMicrotask(() => g(g)); f(f)` included), production's flush re-run by a setter, an
+//!   implicit call, a host loop (`MutationObserver`, `Proxy`, streams, `Atomics`).
+//!
+//!   The premise left is main's, named by the owner: the host's timers are native, and run
+//!   their callbacks, where the module does not replace or cancel them (another module may),
+//!   and **the page stays loaded** until they fire: a navigation the module spells
+//!   (`location.href = "/x"`, `location.reload()`, `history.go(0)`) may unload it before the
+//!   timer, or not, depending on the network, so it is not provable either way and the write
+//!   is reported; likewise a modal dialog (`alert`) the user answers, and another module's code
+//!   (an endless loop, a microtask chain it runs) is its own.
 //!   A native event handler is never one: code may dispatch synchronously
 //!   (`form.requestSubmit()`, `el.click()`) inside a setter's callback, where the handler's
 //!   write lands, and the call facts do not know every such call.
@@ -78,11 +103,13 @@
 //! choice.
 //!
 //! Cost: the module's imports and the host first; then the call graph (once per module) and
-//! its stores; only a module holding one is walked, once, recording each store call's root,
-//! each depth-one write to a bare identifier, the registrations and the declines (constant
-//! comparisons per name, a scan per string literal); executes with the registrations
-//! vouched, once (`Executes::find_vouched`); each candidate costs a binary search (`Calls::enclosing`)
-//! and constant-time lookups.
+//! its stores; F4 (one walk, shared); only a module holding a store is walked, once,
+//! recording each store call's root, each depth-one write to a bare identifier, the
+//! registrations and the declines (constant comparisons per name); Starvation (one walk and
+//! linear graph tests, shared, asked only where a registration and F4 leave a candidate);
+//! executes with the registrations vouched,
+//! once (`Executes::find_vouched`); each candidate costs a binary search and constant-time
+//! lookups.
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
@@ -95,6 +122,7 @@ use solid_semantic::Needs;
 use solid_semantic::calls::{FnId, Scheduled, SolidPrimitive, Tracked, When};
 use solid_semantic::executes::Entries;
 use solid_semantic::host::Build;
+use solid_semantic::intrinsics::Builtin;
 
 use crate::{Check, CheckCx};
 
@@ -154,6 +182,11 @@ impl Check for NoStoreMutationOutsideSetter {
         if stores.is_empty() {
             return;
         }
+        // F4: the module neither replaces nor cancels a timer, nor reaches the global object
+        // or code in a string (never intact where it is opaque).
+        if !cx.intrinsics().intact(Builtin::Timer) {
+            return;
+        }
         let symbols: FxHashSet<SymbolId> = stores.values().map(|(_, symbol)| *symbol).collect();
         let mut walk = Writes {
             cx,
@@ -173,7 +206,8 @@ impl Check for NoStoreMutationOutsideSetter {
             replaceable,
             ..
         } = walk;
-        if replaceable {
+        // The event loop gets to the callback: the module's code ends (fact Starvation).
+        if replaceable || cx.starvation().may_starve() {
             return;
         }
         // The registrations whose callback is the timer's alone (`Calls::when`: written in
@@ -213,91 +247,15 @@ impl Check for NoStoreMutationOutsideSetter {
 /// lacks: a read of either may throw, and the callback never runs).
 const REGISTERS: [&str; 2] = ["setTimeout", "setInterval"];
 
-/// The names of what schedules a callback: a member, key or string naming one, or a write to
-/// the global, may replace it (`e.view.setTimeout = fn => fn()`, `delete w.setTimeout`).
-const SCHEDULERS: [&str; 6] = [
-    "setTimeout",
-    "setInterval",
-    "requestAnimationFrame",
-    "requestIdleCallback",
-    "queueMicrotask",
-    "setImmediate",
-];
-
-/// What cancels a registration: any mention may cancel one, the handle being guessable
-/// (`for (let i = 0; i < 99; i++) clearTimeout(i)`).
-const CANCELS: [&str; 5] = [
-    "clearTimeout",
-    "clearInterval",
-    "cancelAnimationFrame",
-    "cancelIdleCallback",
-    "clearImmediate",
-];
-
-/// Ways to the global object or to code built from a string, by a global's name or a member's.
-const GLOBAL_ROUTES: [&str; 12] = [
-    "globalThis",
-    "window",
-    "self",
-    "global",
-    "frames",
-    "top",
-    "parent",
-    "opener",
-    "defaultView",
-    "Function",
-    "eval",
-    "Reflect",
-];
-
-/// Members that write keys they are given, enumerate an object's values, build a function
-/// from a string, or run code from a string (markup with inline code, a script's text, an
-/// attribute holding a handler).
-const REFLECTIVE: [&str; 25] = [
-    "assign",
-    "defineProperty",
-    "defineProperties",
-    "setPrototypeOf",
-    "__defineGetter__",
-    "__defineSetter__",
-    "getOwnPropertyDescriptor",
-    "getOwnPropertyDescriptors",
+/// Members that hand out an object's values or descriptors, where F4 leaves what they yield
+/// to the premise: `Object.values(document)[0]` is `location` (its `assign` may navigate to a
+/// `javascript:` URL), a descriptor's getter the global object.
+const ENUMERATORS: [&str; 4] = [
     "values",
     "entries",
-    "constructor",
-    "innerHTML",
-    "outerHTML",
-    "insertAdjacentHTML",
-    "srcdoc",
-    "createContextualFragment",
-    "setHTMLUnsafe",
-    "write",
-    "writeln",
-    "setAttribute",
-    "setAttributeNS",
-    "textContent",
-    "innerText",
-    "text",
-    "createElement",
+    "getOwnPropertyDescriptor",
+    "getOwnPropertyDescriptors",
 ];
-
-/// A name that schedules or cancels a callback.
-fn timer_name(name: &str) -> bool {
-    SCHEDULERS.contains(&name) || CANCELS.contains(&name)
-}
-
-/// Whether a string may be or make code that schedules or cancels a callback: it names one, or
-/// a script (`createElement("script")`, a `javascript:` URL, `text/javascript`).
-fn runs_code(value: &str) -> bool {
-    SCHEDULERS
-        .iter()
-        .chain(CANCELS.iter())
-        .any(|name| value.contains(name))
-        || value
-            .as_bytes()
-            .windows(6)
-            .any(|window| window.eq_ignore_ascii_case(b"script"))
-}
 
 /// The store's root expression in the call creating it: `createStore(value)`,
 /// `createStore(fn, seed)`, `createProjection(fn, seed)`, `createOptimisticStore(value)` or
@@ -350,6 +308,23 @@ fn outside_every_setter(cx: &CheckCx<'_, '_>, timers: &FxHashSet<FnId>, target: 
     !calls.get(function).deferred && timers.contains(&function)
 }
 
+/// The name a computed key spells: a string literal or a template with no substitution
+/// (`Some(None)` for a number literal, or a string with a lone surrogate); `None` when the
+/// module does not spell it.
+fn spelled<'a>(key: &Expression<'a>) -> Option<Option<&'a str>> {
+    match key.without_parentheses() {
+        Expression::StringLiteral(key) => Some(key.value.as_str()),
+        Expression::TemplateLiteral(key) if key.expressions.is_empty() => Some(
+            key.quasis
+                .first()
+                .and_then(|quasi| quasi.value.cooked.as_ref())
+                .and_then(|cooked| cooked.as_str()),
+        ),
+        Expression::NumericLiteral(_) => Some(None),
+        _ => None,
+    }
+}
+
 /// The depth-one writes to a store binding: their targets' spans, in source order.
 struct Writes<'s, 'c, 'x, 'a> {
     cx: &'x CheckCx<'c, 'a>,
@@ -365,8 +340,8 @@ struct Writes<'s, 'c, 'x, 'a> {
     /// The timer registrations the rule reads ([`Writes::registration`]): the callback and the
     /// call, in source order.
     registered: Vec<(FnId, Span)>,
-    /// The module may replace or cancel a timer, or reach the global object
-    /// ([`Writes::decline`]).
+    /// The module may reach a canceller, the global object or code where F4 leaves the
+    /// value to the premise ([`Writes::decline`]).
     replaceable: bool,
 }
 
@@ -382,18 +357,22 @@ impl Writes<'_, '_, '_, '_> {
             MemberExpression::ComputedMemberExpression(member) => &member.object,
             MemberExpression::PrivateFieldExpression(_) => return,
         };
-        let Expression::Identifier(identifier) = object else {
-            return;
-        };
-        let symbol = identifier
-            .reference_id
-            .get()
-            .and_then(|reference| self.cx.facts.scoping.get_reference(reference).symbol_id());
-        if let Some(symbol) = symbol
+        if let Some(symbol) = self.symbol(object)
             && self.symbols.contains(&symbol)
         {
             self.found.push((member.span(), symbol));
         }
+    }
+
+    /// The binding a bare identifier reads.
+    fn symbol(&self, expression: &Expression<'_>) -> Option<SymbolId> {
+        let Expression::Identifier(identifier) = expression else {
+            return None;
+        };
+        identifier
+            .reference_id
+            .get()
+            .and_then(|reference| self.cx.facts.scoping.get_reference(reference).symbol_id())
     }
 
     fn simple(&mut self, target: &SimpleAssignmentTarget<'_>) {
@@ -469,12 +448,6 @@ impl Writes<'_, '_, '_, '_> {
         }
     }
 
-    /// Whether `name`, read as a global or a member, may replace or cancel a timer or reach the
-    /// global object.
-    fn declines_member(name: &str) -> bool {
-        timer_name(name) || GLOBAL_ROUTES.contains(&name) || REFLECTIVE.contains(&name)
-    }
-
     fn decline(&mut self) {
         self.replaceable = true;
     }
@@ -501,129 +474,57 @@ impl<'a> Visit<'a> for Writes<'_, '_, '_, '_> {
         walk::walk_call_expression(self, call);
     }
 
-    // The declines (the module documentation's "No setter can be open"): a module that may
-    // replace or cancel a timer, or reach the global object or code in a string, is silent.
     fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
-        let name = identifier.name.as_str();
-        if timer_name(name) || GLOBAL_ROUTES.contains(&name) {
-            let reference = identifier
-                .reference_id
-                .get()
-                .map(|reference| self.cx.facts.scoping.get_reference(reference));
-            let global = reference.is_none_or(|reference| reference.symbol_id().is_none());
-            let write = reference.is_none_or(|reference| reference.is_write());
-            // A read of a scheduler is its call; a canceller's, a write or a route is not.
-            if CANCELS.contains(&name)
-                || (SCHEDULERS.contains(&name) && write)
-                || (GLOBAL_ROUTES.contains(&name) && global)
-            {
-                self.decline();
-            }
+        // `Reflect.get(document, k)`: a computed read F4 leaves to the premise.
+        if identifier.name == "Reflect"
+            && identifier.reference_id.get().is_some_and(|reference| {
+                self.cx
+                    .facts
+                    .scoping
+                    .get_reference(reference)
+                    .symbol_id()
+                    .is_none()
+            })
+        {
+            self.decline();
         }
     }
 
     fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
-        if Self::declines_member(member.property.name.as_str()) {
+        if ENUMERATORS.contains(&member.property.name.as_str()) {
             self.decline();
         }
         walk::walk_static_member_expression(self, member);
     }
 
     fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
-        let key = match member.expression.without_parentheses() {
-            // A string with a lone surrogate names no timer.
-            Expression::StringLiteral(key) => Some(key.value.as_str()),
-            Expression::TemplateLiteral(key) if key.expressions.is_empty() => Some(
-                key.quasis
-                    .first()
-                    .and_then(|quasi| quasi.value.cooked.as_ref())
-                    .and_then(|cooked| cooked.as_str()),
-            ),
-            Expression::NumericLiteral(_) => Some(None),
-            _ => None,
-        };
-        let store = match &member.object {
-            Expression::Identifier(identifier) => identifier
-                .reference_id
-                .get()
-                .and_then(|reference| self.cx.facts.scoping.get_reference(reference).symbol_id())
-                .is_some_and(|symbol| self.symbols.contains(&symbol)),
-            _ => false,
-        };
-        match key {
-            Some(Some(name)) if Self::declines_member(name) => self.decline(),
-            Some(_) => {}
-            // A key the module computes may name anything, but on a store's proxy (never the
-            // global object).
-            None if !store => self.decline(),
-            None => {}
+        // A key the module computes may name a canceller, the global object or
+        // `constructor`; on a store's proxy, only a member of its seed (fact Starvation's
+        // `ANY_NAME`).
+        let store = self
+            .symbol(&member.object)
+            .is_some_and(|symbol| self.symbols.contains(&symbol));
+        if spelled(&member.expression).is_none() && !store {
+            self.decline();
         }
         walk::walk_computed_member_expression(self, member);
     }
 
-    // A key named after a timer (`{ setTimeout: … }`, a patch for `Object.assign`), or computed
-    // (`const { [k]: cancel } = w`).
+    // A key the module computes (`const { [k]: w } = document`, `{ [Symbol.iterator]() {} }`).
     fn visit_property_key(&mut self, key: &PropertyKey<'a>) {
-        let declines = match key {
+        let spelled = match key {
             PropertyKey::StaticIdentifier(_)
             | PropertyKey::StaticStringLiteral(_)
-            | PropertyKey::StringLiteral(_) => super::static_key(key).is_some_and(timer_name),
-            PropertyKey::PrivateIdentifier(_) | PropertyKey::NumericLiteral(_) => false,
-            PropertyKey::TemplateLiteral(template) if template.expressions.is_empty() => template
-                .quasis
-                .first()
-                .and_then(|quasi| quasi.value.cooked.as_ref())
-                .and_then(|cooked| cooked.as_str())
-                .is_some_and(timer_name),
-            _ => true,
+            | PropertyKey::StringLiteral(_)
+            | PropertyKey::PrivateIdentifier(_)
+            | PropertyKey::NumericLiteral(_) => true,
+            PropertyKey::TemplateLiteral(template) => template.expressions.is_empty(),
+            _ => false,
         };
-        if declines {
+        if !spelled {
             self.decline();
         }
         walk::walk_property_key(self, key);
-    }
-
-    fn visit_string_literal(&mut self, literal: &StringLiteral<'a>) {
-        if let Some(value) = literal.value.as_str()
-            && runs_code(value)
-        {
-            self.decline();
-        }
-    }
-
-    fn visit_template_element(&mut self, element: &TemplateElement<'a>) {
-        let value = element
-            .value
-            .cooked
-            .as_ref()
-            .and_then(|cooked| cooked.as_str())
-            .unwrap_or(element.value.raw.as_str());
-        if runs_code(value) {
-            self.decline();
-        }
-    }
-
-    // `import(…)` may load code from a string (`data:`, `blob:`).
-    fn visit_import_expression(&mut self, expression: &ImportExpression<'a>) {
-        self.decline();
-        walk::walk_import_expression(self, expression);
-    }
-
-    // `innerHTML`, `textContent` and the like as props; an inline handler as a string
-    // (`<img onerror="…">`, code the browser runs).
-    fn visit_jsx_attribute(&mut self, attribute: &JSXAttribute<'a>) {
-        let name = match &attribute.name {
-            JSXAttributeName::Identifier(name) => name.name.as_str(),
-            JSXAttributeName::NamespacedName(name) => name.name.name.as_str(),
-        };
-        if REFLECTIVE.contains(&name)
-            || (name.len() > 2
-                && name[..2].eq_ignore_ascii_case("on")
-                && matches!(attribute.value, Some(JSXAttributeValue::StringLiteral(_))))
-        {
-            self.decline();
-        }
-        walk::walk_jsx_attribute(self, attribute);
     }
 
     fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
