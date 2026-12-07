@@ -233,6 +233,8 @@ main() {
     fi
     echo "delta gate: $side (${sha:0:12}): building and checking (log: $dir/$side.log)" >&2
     git -C "$worktree" checkout --quiet --force --detach "$sha"
+    # A projects.rs an earlier, interrupted run copied in.
+    git -C "$worktree" clean --quiet --force -- crates/solid_diff/tests
     : > "$dir/$side.log"
     local status=0
     if [ -n "$projects" ]; then
@@ -256,8 +258,12 @@ main() {
         rm -f "$project_report.partial"
         cargo test -p solid_diff $profile --test projects -- --exact projects_over_fixtures --include-ignored
       ) >> "$dir/$side.log" 2>&1 || status=$?
-      git -C "$worktree" checkout --quiet --force --detach "$sha"
-      git -C "$worktree" clean --quiet --force -- crates/solid_diff/tests
+      # The checks test runs on the same manifest (the dev-dependencies added above kept): one
+      # build of the side, and the same feature unification as a side that has them.
+      if [ "$checks" = 0 ]; then
+        git -C "$worktree" checkout --quiet --force --detach "$sha"
+        git -C "$worktree" clean --quiet --force -- crates/solid_diff/tests
+      fi
       if [ ! -e "$project_report.partial" ]; then
         echo "delta gate: the $side (${sha:0:12}) wrote no project report (exit $status): see $dir/$side.log" >&2
         tail -n 20 "$dir/$side.log" >&2
@@ -291,6 +297,7 @@ main() {
       cargo test -p solid_diff $profile --test checks -- --exact rules_over_every_input
     ) >> "$dir/$side.log" 2>&1 || status=$?
     git -C "$worktree" checkout --quiet --force --detach "$sha"
+    git -C "$worktree" clean --quiet --force -- crates/solid_diff/tests
     if [ ! -e "$report.partial" ] || { [ "$client" = 1 ] && [ ! -e "$client_report.partial" ]; }; then
       echo "delta gate: the $side (${sha:0:12}) wrote no report (exit $status): see $dir/$side.log" >&2
       tail -n 20 "$dir/$side.log" >&2
