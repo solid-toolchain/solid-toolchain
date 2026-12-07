@@ -289,3 +289,149 @@ fn provider_tags() {
         );
     }
 }
+
+/// Bodies and modules from the review's attacks: a read of the value (destructuring, `?.`,
+/// spread, `in`, a conversion), two reads, a shadowed `undefined`, the throw in `else`; an async
+/// or generator hook (not proven, a follow-up), a default parameter, a context a function makes,
+/// a namespace import of Solid, an overload, a reassigned wrapper, `eval`. A guard's own branch
+/// never runs under UC, whatever it holds.
+#[test]
+fn review_attacks() {
+    let mut got = Vec::new();
+    for (why, body, want) in [
+        (
+            "destructure",
+            "const { a } = useContext(DialogContext);\nreturn a;",
+            false,
+        ),
+        (
+            "destructure guarded",
+            "const ctx = useContext(DialogContext);\nif (ctx === undefined) { throw new Error(\"x\"); }\nconst { a } = ctx;\nreturn a;",
+            false,
+        ),
+        (
+            "optional member",
+            "const ctx = useContext(DialogContext);\nreturn ctx?.a;",
+            false,
+        ),
+        (
+            "optional call",
+            "const ctx = useContext(DialogContext);\nctx?.f?.();\nreturn ctx;",
+            false,
+        ),
+        (
+            "spread",
+            "const ctx = useContext(DialogContext);\nreturn { ...ctx };",
+            false,
+        ),
+        ("unguarded", "return useContext(DialogContext);", true),
+        (
+            "two",
+            "const a = useContext(DialogContext);\nconst b = useContext(DialogContext);\nif (a === undefined || b === undefined) { throw new Error(\"x\"); }\nreturn a;",
+            false,
+        ),
+        (
+            "shadowed undefined",
+            "const undefined = 0;\nconst ctx = useContext(DialogContext);\nif (ctx === undefined) { throw new Error(\"x\"); }\nreturn ctx;",
+            false,
+        ),
+        (
+            "else throw",
+            "const ctx = useContext(DialogContext);\nif (ctx === undefined) { } else { throw new Error(\"x\"); }\nreturn ctx;",
+            false,
+        ),
+        (
+            "guard reads ctx member",
+            "const ctx = useContext(DialogContext);\nif (ctx === undefined) { throw new Error(ctx.x); }\nreturn ctx;",
+            true,
+        ),
+        (
+            "template throw",
+            "const ctx = useContext(DialogContext);\nif (ctx === undefined) { throw new Error(`${useOther()}`); }\nreturn ctx;",
+            true,
+        ),
+        (
+            "iterate",
+            "const ctx = useContext(DialogContext);\nconst [a] = ctx;\nreturn a;",
+            false,
+        ),
+        (
+            "in",
+            "const ctx = useContext(DialogContext);\nreturn 'a' in ctx;",
+            false,
+        ),
+        (
+            "compare",
+            "const ctx = useContext(DialogContext);\nreturn ctx > 1;",
+            false,
+        ),
+        (
+            "template of ctx",
+            "const ctx = useContext(DialogContext);\nreturn `${ctx}`;",
+            false,
+        ),
+    ] {
+        let hook = is_hook(&dialog_with(body), "useDialogContext");
+        if hook != want {
+            got.push(format!("{why}: hook={hook}"));
+        }
+    }
+    for (why, src, want) in [
+        (
+            "async (not proven)",
+            "import { createContext, useContext } from \"solid-js\";\nexport const C = createContext();\nexport async function useX() { const c = useContext(C); if (c === undefined) { throw new Error(\"x\"); } return c; }",
+            false,
+        ),
+        (
+            "generator",
+            "import { createContext, useContext } from \"solid-js\";\nexport const C = createContext();\nexport function* useX() { const c = useContext(C); if (c === undefined) { throw new Error(\"x\"); } return c; }",
+            false,
+        ),
+        (
+            "default param",
+            "import { createContext, useContext } from \"solid-js\";\nexport const C = createContext();\nexport function useX(a = boom()) { const c = useContext(C); if (c === undefined) { throw new Error(\"x\"); } return c; }",
+            false,
+        ),
+        (
+            "context in function",
+            "import { createContext, useContext } from \"solid-js\";\nexport function make() { return createContext(); }\nexport const C = make();\nexport function useX() { const c = useContext(C); if (c === undefined) { throw new Error(\"x\"); } return c; }",
+            false,
+        ),
+        (
+            "context reassigned via export let",
+            "import { createContext, useContext } from \"solid-js\";\nexport let C = createContext();\nexport function useX() { const c = useContext(C); if (c === undefined) { throw new Error(\"x\"); } return c; }",
+            false,
+        ),
+        (
+            "namespace solid",
+            "import * as S from \"solid-js\";\nexport const C = S.createContext();\nexport function useX() { const c = S.useContext(C); if (c === undefined) { throw new Error(\"x\"); } return c; }",
+            false,
+        ),
+        (
+            "overload",
+            "import { createContext, useContext } from \"solid-js\";\nexport const C = createContext();\nexport function useX(): number;\nexport function useX(a?: number): number { const c = useContext(C); if (c === undefined) { throw new Error(\"x\"); } return c; }",
+            false,
+        ),
+        (
+            "wrapper reassigned",
+            "import { createContext, useContext } from \"solid-js\";\nexport const C = createContext(null);\nlet w = () => useContext(C) ?? undefined;\nexport function useX() { const c = w(); if (c === undefined) { throw new Error(\"x\"); } return c; }\nw = () => undefined;",
+            false,
+        ),
+        (
+            "wrapper hoisted reassigned",
+            "import { createContext, useContext } from \"solid-js\";\nexport const C = createContext(null);\nfunction w() { return useContext(C) ?? undefined; }\nexport function useX() { const c = w(); if (c === undefined) { throw new Error(\"x\"); } return c; }\nw = () => undefined;",
+            false,
+        ),
+        (
+            "eval",
+            "import { createContext, useContext } from \"solid-js\";\nexport const C = createContext();\nexport function useX() { const c = useContext(C); if (c === undefined) { throw new Error(\"x\"); } return c; }\neval('');",
+            false,
+        ),
+    ] {
+        let hook = is_hook(src, "useX");
+        if hook != want {
+            got.push(format!("{why}: hook={hook}"));
+        }
+    }
+    assert!(got.is_empty(), "{got:#?}");
+}

@@ -318,3 +318,58 @@ fn single_arg_effect_after_a_hook() {
     assert_eq!(reported(before, &HOSTED), ["createEffect(() => 1)"]);
     assert_eq!(reported(before, &unhooked), ["createEffect(() => 1)"]);
 }
+
+/// The visible break when the module's own top level also renders the local component (in
+/// either order, through `render` or a bare element); an exported component its own module
+/// renders; a hook caught by `try` (the node after runs whatever the hook does); a root inside
+/// a compute; the export forms.
+#[test]
+fn render_path_visible_breaks_and_forms() {
+    let cases = [
+        (
+            "function Inner() { useDialog(); \"@inner\"; return <i />; }\nexport function Outer() { return <Inner />; }\nrender(() => <Inner />, document.body);",
+            "inner U U",
+        ),
+        (
+            "export function Outer() { return <Inner />; }\nrender(() => <Inner />, document.body);\nfunction Inner() { useDialog(); \"@inner\"; return <i />; }",
+            "inner U U",
+        ),
+        (
+            "function Inner() { useDialog(); \"@inner\"; return <i />; }\nexport function Outer() { return <Inner />; }\nconst el = <Inner />;",
+            "inner U U",
+        ),
+        (
+            "export function Outer() { useDialog(); \"@outer\"; return <i />; }\nrender(() => <Outer />, document.body);",
+            "outer U U",
+        ),
+        (
+            "export function Outer() { try { useDialog(); } catch {} \"@outer\"; return <i />; }",
+            "outer U P",
+        ),
+        (
+            "export function Outer() { const r = createMemo(() => { createRoot(() => { useDialog(); \"@r\"; }); }); return <i />; }",
+            "r U U",
+        ),
+        (
+            "export default function Outer() { useDialog(); \"@d\"; return <i />; }",
+            "d U P",
+        ),
+        (
+            "export const Outer = () => { useDialog(); \"@a\"; return <i />; };",
+            "a U P",
+        ),
+        (
+            "export function Outer() { useDialog(); \"@a\"; return <i />; }\nexport function Twin() { return <Outer />; }",
+            "a U U",
+        ),
+    ];
+    let render = vite_render();
+    let mut bad = Vec::new();
+    for (body, expected) in cases {
+        let got = answers(body, &render, &HOSTED);
+        if got != expected.lines().collect::<Vec<_>>() {
+            bad.push(format!("{body}\n  got {got:?} want {expected}"));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}

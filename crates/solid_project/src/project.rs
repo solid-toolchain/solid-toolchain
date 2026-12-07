@@ -2316,11 +2316,27 @@ impl<R: Resolver> Project<R> {
         }
         if providers_moved {
             self.providers = OnceLock::new();
-            // Ruling UC: a provider tag moved, wherever it is; every hook question is asked
-            // again (each rebuilds the index on its first need).
-            if let Some(reach) = &mut reach {
-                reach.extend(self.hook_readers.iter().copied());
-            }
+        }
+        // Ruling UC: a provider tag moved, wherever it is, or the edit may move what a provider
+        // tag's import resolves to (a file with one reaches what changed: a barrel re-pointed
+        // under an unchanged tag); every hook question is asked again (each rebuilds the index
+        // on its first need).
+        if let Some(reach) = &mut reach
+            && !self.hook_readers.is_empty()
+            && (providers_moved
+                || reach.iter().any(|file| {
+                    solid_kernel::work::tick();
+                    self.files
+                        .get(file.index())
+                        .and_then(|state| state.as_ref()?.summary.as_ref())
+                        .is_some_and(|summary| {
+                            summary.providers().iter().any(|provider| {
+                                matches!(provider, solid_summary::Provider::Import { .. })
+                            })
+                        })
+                }))
+        {
+            reach.extend(self.hook_readers.iter().copied());
         }
         // The files that read a moved name through an alias, or a constant through a stem a
         // root's file lies at, which may have no edge to it: asked again too.

@@ -350,3 +350,57 @@ fn sources(importers: usize, chain: usize) -> Vec<(String, String)> {
     files.push(("/spa/src/index.jsx".into(), index));
     files
 }
+
+/// A barrel between a provider tag and the context re-pointed at another context, the tag's
+/// module unchanged: the hook reader (which reaches neither) is asked again
+/// (`Project::propagate`: a file with a provider tag reaches what changed).
+#[test]
+fn a_barrel_re_pointed_under_an_unchanged_provider_tag() {
+    let mut through = files();
+    through.push(("/spa/src/barrel.js", "export * from './dialog.jsx';"));
+    through[2] = ("/spa/src/Dialog.jsx", "// @ts-nocheck
+import { DialogContext } from './barrel.js';
+export function Dialog(props) { return <DialogContext value={1}>{props.children}</DialogContext>; }");
+    let mut project = spa(&through);
+    let content = "/spa/src/Content.jsx";
+    assert_eq!(reported(&project, content), ["createEffect(() => 1)"]);
+    project.update(
+        "/spa/src/barrel.js",
+        "// @ts-nocheck\nimport { createContext } from 'solid-js';\nexport const DialogContext = createContext();",
+    );
+    assert!(!hook(&project, content, "./dialog.jsx", "useDialog"));
+    assert!(reported(&project, content).is_empty());
+}
+
+/// Barrels: two `export *` of the same name (ambiguous, so no binding: no answer), a cycle of
+/// `export *` that still names one hook, and two contexts of the same name in two modules
+/// (the provider of the other one provides nothing to the hook).
+#[test]
+fn ambiguous_and_cyclic_barrels_and_namesake_contexts() {
+    let content = "/spa/src/Content.jsx";
+    let through_barrel = CONTENT.replace("./dialog.jsx", "./barrel.js");
+    let twin = HOOK.replace("useDialog outside", "twin outside");
+    let mut ambiguous = files();
+    ambiguous.push(("/spa/src/twin.jsx", &twin));
+    ambiguous.push((
+        "/spa/src/barrel.js",
+        "export * from './dialog.jsx';\nexport * from './twin.jsx';",
+    ));
+    ambiguous[3] = (content, &through_barrel);
+    assert!(!hook(&spa(&ambiguous), content, "./barrel.js", "useDialog"));
+    let mut cyclic = files();
+    cyclic.push((
+        "/spa/src/barrel.js",
+        "export * from './other.js';\nexport * from './dialog.jsx';",
+    ));
+    cyclic.push(("/spa/src/other.js", "export * from './barrel.js';"));
+    cyclic[3] = (content, &through_barrel);
+    assert!(hook(&spa(&cyclic), content, "./barrel.js", "useDialog"));
+    // The provider renders the twin's `DialogContext`, not the hook's.
+    let mut namesake = files();
+    namesake.push(("/spa/src/twin.jsx", &twin));
+    namesake[2] = ("/spa/src/Dialog.jsx", "// @ts-nocheck
+import { DialogContext } from './twin.jsx';
+export function Dialog(props) { return <DialogContext value={1}>{props.children}</DialogContext>; }");
+    assert!(!hook(&spa(&namesake), content, "./dialog.jsx", "useDialog"));
+}
