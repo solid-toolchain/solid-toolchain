@@ -105,24 +105,32 @@ give is a literal this module writes, through bindings nothing outside the modul
 - or a leaf is a module-closed literal (ruling P, `solid_semantic::module_closed`), proven by
   construction, each a primitive literal (a string, a number, a boolean, `null`, a template with
   no substitution):
-  - a **signal**'s read `get()`: a proven Solid `createSignal(literal)` (not the function form,
-    no argument spread) destructured in place as `const [get, set]` or `const [get]` (no tuple
-    binding, no rest), every use of `set` a direct call given one literal (through parentheses and
-    TypeScript's `as`, `satisfies`, `!`) or nothing, never
+  - a **signal**'s read `get()`: a proven Solid `createSignal(seed)` (not the function form,
+    no argument spread), its seed a literal or a primitive the constants know (`const A =
+    "<b>a</b>"`), destructured in place as `const [get, set]` or `const [get]` (no tuple
+    binding, no rest), every use of `set` a direct call given nothing or one such value
+    (through parentheses and TypeScript's `as`, `satisfies`, `!`; `set(c ? A : B)` over
+    `const` literals; never a function, an array or a replaceable built-in's result), never
     an updater, never passed on (`onChange={set}`, `ref={set}`), exported, aliased or `.call`ed;
   - a **store**'s member `store.key`: a proven `createStore({ key: literal, … })` given only that
-    object literal (plain static keys, no getter, method, computed key, `__proto__` or spread),
+    object literal (plain static keys, no getter, method, computed key, `__proto__` or spread;
+    each value a literal or a primitive the constants know, `{ html: A }`, `{ html }` of a
+    `const`; a nested object is not followed),
     destructured as `const [store]` (no setter bound), every use of `store` a read written
     `store.key` of one of its keys: never written, passed (`unwrap`, `snapshot`, `createStore`,
     `createProjection`, `reconcile`), aliased, exported, returned or spread;
   - a **local function**'s call `f(…)`: bound by `const` or a function declaration never
-    written or redeclared, not exported, `async` or a generator, every `return` a literal or
-    nothing;
+    written or redeclared, not exported, `async` or a generator, every `return` a literal,
+    nothing, or a value static by these rules whose leaves are constants, closed data, a
+    closed signal's read or a closed store's member (`return on ? html() : A`; a call of
+    another local function is not followed);
   - a **forwarded prop** `props.key`, where Solid compiles the module's JSX: the component only
     forwards (`CheckCx::props_forwarded`), is not exported nor used as a value (`<Dynamic>`,
     `lazy`, a call), and every site is a tag of this module that gives `key` a string, a bare
     attribute, or a value static by the shapes above, with no spread and no namespaced or
-    `__proto__` attribute (one level: a site passing another component's prop is reported; a
+    `__proto__` attribute; a site may pass another component's prop that is closed in turn
+    (`<Html content={props.body} />` in a `Card` that only forwards and whose every tag gives
+    `body` a closed value), up to 32 components deep, never a prop that rests on itself; a
     `mergeProps` default is not followed).
 
   Solid 2.0.4 gives a plain signal and a setterless store no other writer, and nothing
