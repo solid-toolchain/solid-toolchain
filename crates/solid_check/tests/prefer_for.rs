@@ -912,6 +912,19 @@ fn rows_and_snapshots_reachable_elsewhere_stay_reported() {
             "namespace N { export const items = [{ lines: 2 }]; }\nconst items = N.items;",
             &format!("items.map({inner})"),
         ),
+        // `import x = items` is `var x = items`, a reference oxc leaves unresolved.
+        rows(
+            "const items = [{ lines: 2 }];\nimport alias = items;\nexport const add = () => alias.push({ lines: 3 });",
+            &format!("items.map({inner})"),
+        ),
+        rows(
+            "const items = [{ lines: 2 }];\nexport default items;",
+            &format!("items.map({inner})"),
+        ),
+        rows(
+            "const items = [{ lines: 2 }];\nexport { items as list };",
+            &format!("items.map({inner})"),
+        ),
     ];
     for (declaration, snapshot) in [
         ("", "const inv = st.list;"),

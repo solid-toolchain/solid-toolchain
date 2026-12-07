@@ -11,8 +11,8 @@ use std::cell::OnceCell;
 
 use oxc_ast::ast::{
     Argument, BindingPattern, CallExpression, Declaration, ExportDeclaration, Expression,
-    IdentifierReference, NewExpression, ObjectPropertyKind, TSModuleBlock,
-    TaggedTemplateExpression, UnaryExpression, UnaryOperator, VariableDeclaration,
+    IdentifierReference, NewExpression, ObjectPropertyKind, TSImportEqualsDeclaration,
+    TSModuleBlock, TaggedTemplateExpression, UnaryExpression, UnaryOperator, VariableDeclaration,
     VariableDeclarationKind,
 };
 use oxc_ast_visit::{Visit, walk};
@@ -100,6 +100,10 @@ struct Mapped {
 
 #[derive(Default)]
 struct Rows {
+    /// `import x = name` (TypeScript): compiled to `var x = name`, whose `name` oxc leaves
+    /// unresolved, so a list could be held by an alias no reference shows (ATTACKS.md, #260).
+    /// The module then proves nothing.
+    import_equals: bool,
     /// The `export` statement's variable declaration being walked.
     export: Option<oxc_span::Span>,
     namespaces: usize,
@@ -117,6 +121,9 @@ struct Rows {
 
 impl Rows {
     fn finish(self, cx: &CheckCx<'_, '_>) -> Found {
+        if self.import_equals {
+            return Found::default();
+        }
         let scoping = &cx.facts.scoping;
         let mut rows = FxHashSet::default();
         let mut lists = FxHashSet::default();
@@ -346,6 +353,11 @@ impl<'a> Visit<'a> for Rows {
     }
 
     fn visit_identifier_reference(&mut self, _: &IdentifierReference<'a>) {}
+
+    fn visit_ts_import_equals_declaration(&mut self, declaration: &TSImportEqualsDeclaration<'a>) {
+        self.import_equals = true;
+        walk::walk_ts_import_equals_declaration(self, declaration);
+    }
 }
 
 /// A `.map` callback's item parameter as a row ([`Mapped::row`]).
