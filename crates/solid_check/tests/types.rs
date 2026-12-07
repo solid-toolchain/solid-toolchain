@@ -160,7 +160,7 @@ fn prefer_for_type_only_proofs_report_without_a_fix() {
 }
 
 const CUSTOM: &str = r#"import { useCounter } from "./counter";
-function Counter() {
+export function Counter() {
   const count = useCounter();
   const value = count();
   return <p>{value}</p>;
@@ -224,7 +224,7 @@ fn reactivity_asks_a_shared_list_of_candidates_once() {
     // One snapshot used three times, and two calls of one derived function: one case per list
     // of candidates, its questions asked once for every use that hangs on them (opus-pr6 F1).
     let source = r#"import { get, use } from "./hooks";
-function C() {
+export function C() {
   const value = get();
   const full = () => `${use()}!`;
   const a = full();
@@ -253,7 +253,7 @@ function C() {
 #[test]
 fn reactivity_known_signals_ask_nothing() {
     let source = r#"import { createSignal } from "solid-js";
-function C() {
+export function C() {
   const [count, setCount] = createSignal(0);
   const value = count();
   return <p onClick={() => setCount(1)}>{value}</p>;
@@ -374,7 +374,7 @@ function F() { const id = S.createUniqueId(); return <p>{id}</p>; }"#,
 fn reactivity_records_imported_callees() {
     // An imported callee is asked about, with its import, for the project host's summaries.
     let direct = r#"import { useCount as count } from "./counter";
-function F() { const value = count(); return <p>{value}</p>; }"#;
+export function F() { const value = count(); return <p>{value}</p>; }"#;
     assert_eq!(
         imported_tokens(REACTIVITY, direct),
         vec![(
@@ -386,7 +386,7 @@ function F() { const value = count(); return <p>{value}</p>; }"#;
     // `count` is a local holding a call's result: asked, with no import.
     assert!(imported_tokens(REACTIVITY, CUSTOM).is_empty());
     let namespace = r#"import * as hooks from "./hooks";
-function F() { const value = hooks.useValue(); return <p>{value}</p>; }"#;
+export function F() { const value = hooks.useValue(); return <p>{value}</p>; }"#;
     assert_eq!(
         imported_tokens(REACTIVITY, namespace),
         vec![(
@@ -396,7 +396,8 @@ function F() { const value = hooks.useValue(); return <p>{value}</p>; }"#;
         )]
     );
     // A local callee carries none.
-    let local = "function F(props) { const get = props.get; const v = get(); return <p>{v}</p>; }";
+    let local =
+        "export function F(props) { const get = props.get; const v = get(); return <p>{v}</p>; }";
     assert!(imported_tokens(REACTIVITY, local).is_empty());
 }
 

@@ -30,7 +30,10 @@
 //!   both builds, `if (false)`, `if (DEBUG)` of a `const DEBUG = false`; or it follows a
 //!   `return` or a `throw`; or it is in a function declaration nothing references). The
 //!   constants fold a condition only when every value it may hold agrees
-//!   (`Value::truthy`), never on a two-valued answer's settledness (#149).
+//!   (`Value::truthy`), never on a two-valued answer's settledness (#149). Nor one the
+//!   dead-code fact proves never runs in either build ([`CheckCx::dead`], #259: after a
+//!   throwing IIFE, in an uncalled arrow or an empty array's callback, in a component never
+//!   rendered, in JSX never read).
 //! - **Not TypeScript's** (D12): reported where TypeScript accepts the write
 //!   ([`CheckCx::report_where_accepted`]): a `readonly` prop is TS2540 already; without a type
 //!   layer, only in files TypeScript does not check.
@@ -111,7 +114,8 @@ pub(super) fn writes(cx: &mut CheckCx<'_, '_>, component: ComponentFn<'_, '_>) {
         // `const DEBUG = false`, a statement after `return`: the modes fact, `CheckCx::reach`),
         // throws nothing and lands nowhere. Asked of the writes found only.
         let mut found = walk.found;
-        found.retain(|span| cx.reach(*span) != Reach::NEVER);
+        // Then the dead-code fact's other proofs (ruling M, #259): a write neither build runs.
+        found.retain(|span| cx.reach(*span) != Reach::NEVER && !super::never_runs(cx, *span));
         found
     };
     for span in found {
