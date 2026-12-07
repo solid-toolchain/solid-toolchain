@@ -4100,3 +4100,503 @@ fn a_refinement_handed_out() {
         find,
     );
 }
+
+/// The twins of a reach: the module does not reach the global object (a group may still be
+/// touched by a route of its own: an `on…` member written is the listeners').
+fn not_opaque(sources: &[&str]) {
+    let failures: Vec<&str> = sources
+        .iter()
+        .copied()
+        .filter(|source| find(source).opaque())
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "not opaque expected:\n{}",
+        failures.join("\n\n")
+    );
+}
+
+/// #342: a handler a `<body>` or `<frameset>` reflects onto its window (`document.body.onresize`,
+/// one `createElement("body")` made too: jsdom 26) is the window's, which calls it with the
+/// window as `this` and an event whose `currentTarget` is the window. A function so written
+/// that reads its `this`, a parameter or `arguments`, or a value that may be one, reaches it.
+#[test]
+fn a_window_reflecting_handler() {
+    check(
+        &[
+            ("document.body.onresize = function () { g(this); };", Opaque),
+            ("document.body.onmessage = (e) => g(e.source);", Opaque),
+            ("document.body.onload = (e) => g(e.currentTarget);", Opaque),
+            (
+                "function h() { return this; }\ndocument.body.onpopstate = h;",
+                Opaque,
+            ),
+            (
+                "const h = function () { return arguments[0]; };\nel.onhashchange = h;",
+                Opaque,
+            ),
+            ("const h = (e) => g(e);\nel.onstorage = h;", Opaque),
+            ("el.onerror = handlers.error;", Opaque),
+            ("el.onerror = make();", Opaque),
+            ("el.onscroll = c ? f : null;", Opaque),
+            ("export function f(h) { el.onblur = h; }", Opaque),
+            ("el.onfocus = handler;", Opaque),
+            (
+                "let h = () => {};\nh = function () { g(this); };\nel.onload = h;",
+                Opaque,
+            ),
+            ("[el.onresize] = [f];", Opaque),
+            ("for (el.onunload of hs);", Opaque),
+            ("el.onunload ||= function () { g(this); };", Opaque),
+            ("el.onpageshow ??= (...a) => g(a);", Opaque),
+            (
+                "el.onpagehide = function ({ target }) { g(target); };",
+                Opaque,
+            ),
+            ("fs.onpagereveal = function () { g(this); };", Opaque),
+            ("fs.onpageswap = (e) => e;", Opaque),
+            (
+                "el.onbeforeunload = function () { return () => this; };",
+                Opaque,
+            ),
+            (
+                "body[\"onres\" + \"ize\"] = function () { g(this); };",
+                Opaque,
+            ),
+            (
+                "body[c ? \"onload\" : \"x\"] = function () { g(this); };",
+                Opaque,
+            ),
+            (
+                "body.onmessageerror = function () { class A { x = this; } };",
+                Opaque,
+            ),
+            (
+                "export const B = () => <body prop:onmessage={function () { g(this); }} />;",
+                Opaque,
+            ),
+            (
+                "export const B = () => <body prop:onresize={(e) => g(e)} />;",
+                Opaque,
+            ),
+            ("export const B = () => <body prop:onload={h} />;", Opaque),
+            (
+                "export const B = () => <body {...{ \"prop:onresize\": function () { g(this); } }} />;",
+                Opaque,
+            ),
+            (
+                "export const B = () => <body {...{ \"prop:onmessage\"(e) { g(e); } }} />;",
+                Opaque,
+            ),
+            ("const p = { \"prop:onload\": h };", Opaque),
+            ("const p = { get \"prop:onload\"() { return h; } };", Opaque),
+            (
+                "for (const n of [\"onafterprint\", \"onbeforeprint\", \"onlanguagechange\", \"onoffline\", \"ononline\", \"onrejectionhandled\", \"onunhandledrejection\"]) el[n] = function () { g(this); };",
+                Opaque,
+            ),
+        ],
+        find,
+    );
+    not_opaque(&[
+        "img.onload = () => setLoaded(true);",
+        "img.onerror = function () { setFailed(true); };",
+        "el.onload = null;\nel.onerror = undefined;\nel.onresize = \"\";",
+        "function done() { finish(); }\nxhr.onload = done;",
+        "const done = function () { finish(); };\nxhr.onload = done;",
+        "const h = (e) => n++;\nel.onresize = h;",
+        "el.onload = (_e) => done();",
+        "el.onresize = function () { const o = { m() { return this; } }; };",
+        "el.onload = () => this;",
+        "el.onclick = function (e) { g(this, e); };",
+        "el.onmessage += 1;\nel.onload = \"go\" + \"()\";\nel.onerror = void 0;",
+        "export const B = () => <body prop:onload={() => done()} onResize={(e) => g(e)} />;",
+        "el.addEventListener(\"resize\", function (e) { g(this, e); });",
+        "export const B = () => <body {...{ \"prop:onload\": () => done(), onload: function () { g(this); } }} />;",
+    ]);
+}
+
+/// #342: an `EventTarget` method held and called with no receiver is the global object's
+/// (WebIDL; jsdom 26: `const f = document.addEventListener; f("x", h)` listens on the window,
+/// an unbound `dispatchEvent` dispatches there). Held other than as a direct callee, it
+/// reaches the global object; called, tested or written, it does not.
+#[test]
+fn an_event_target_method_held() {
+    check(
+        &[
+            ("const f = document.addEventListener;\nf(\"x\", h);", Opaque),
+            (
+                "export function f(el) { const { addEventListener } = el; }",
+                Opaque,
+            ),
+            (
+                "export function f(el) { const { removeEventListener: r } = el; r(\"x\", h); }",
+                Opaque,
+            ),
+            ("({ dispatchEvent: d } = el);", Opaque),
+            ("el.addEventListener.call(undefined, \"x\", h);", Opaque),
+            ("el.addEventListener.bind(el);", Opaque),
+            ("(0, el.removeEventListener)(\"x\", h);", Opaque),
+            ("use(el.dispatchEvent);", Opaque),
+            ("export const d = () => el?.dispatchEvent;", Opaque),
+            ("const w = props.when;", Opaque),
+            ("const f = Reflect.get(el, \"addEventListener\");", Opaque),
+            ("const f = el[\"addEvent\" + \"Listener\"];", Opaque),
+            ("const f = el[c ? \"addEventListener\" : \"x\"];", Opaque),
+            ("el.addEventListener`x`;", Opaque),
+            ("const f = el.addEventListener || noop;", Opaque),
+            // Review of #342: a function's `valueOf` returns it; a getter the module installs
+            // on a prototype may return its receiver.
+            (
+                "const f = document.addEventListener.valueOf();\nf(\"x\", h);",
+                Opaque,
+            ),
+            ("const f = el.dispatchEvent?.valueOf;", Opaque),
+            (
+                "Object.defineProperty(Function.prototype, \"me\", { get() { return this; } });\nconst f = el.addEventListener.me;",
+                Opaque,
+            ),
+        ],
+        find,
+    );
+    not_opaque(&[
+        "el.addEventListener(\"x\", h);\nel?.removeEventListener(\"x\", h);\nel.dispatchEvent(new Event(\"x\"));",
+        "el[\"addEventListener\"](\"x\", h);",
+        "if (el.addEventListener) el.addEventListener(\"x\", h);",
+        "const ok = typeof el.dispatchEvent === \"function\";",
+        "el.addEventListener && el.addEventListener(\"x\", h);",
+        "el.when(\"x\").subscribe((e) => g(e.currentTarget));",
+        "const { addListener, on } = emitter;",
+        // Given its own object, never written, as the receiver (dereferenced: no `null`).
+        "export function f(el, t, h) { return el.removeEventListener.bind(el, t, h); }",
+        "export function f(target, t, h) { return target?.removeEventListener?.bind(target, t, h); }",
+        "for (const el of els) cleanups.push(el.removeEventListener.bind(el, \"x\", h));",
+        "export function f(el, h) { el.addEventListener.call(el, \"x\", h); }",
+        // A member of the method read: not called by it.
+        "export function f(props) { return props.when._h(props); }",
+        "const n = el.addEventListener.name;",
+    ]);
+    check(
+        &[
+            (
+                "let el = a;\nconst r = el.removeEventListener.bind(el, \"x\", h);\nel = null;",
+                Opaque,
+            ),
+            ("el.addEventListener.call(other, \"x\", h);", Opaque),
+            (
+                "export function f(el) { el.addEventListener.call(null, \"x\", h); }",
+                Opaque,
+            ),
+            (
+                "export function f(el, o) { el.addEventListener.bind(o); }",
+                Opaque,
+            ),
+            (
+                "export function f(el) { return el.addEventListener.bind(); }",
+                Opaque,
+            ),
+            (
+                "export function f(el) { return el.addEventListener[\"bind\"](void 0); }",
+                Opaque,
+            ),
+            (
+                "export function f(el) { return el.addEventListener.apply; }",
+                Opaque,
+            ),
+        ],
+        find,
+    );
+}
+
+/// #342: a member `open` given three arguments is HTML's `open(url, name, features)`, which
+/// returns a window (`document.open("/a", "_self", "")`), whatever its URL: reached where its
+/// result is used. Dropped (`xhr.open("GET", u, true);`), or on a literal that owns its `open`
+/// (R5), it is not.
+#[test]
+fn an_open_given_three_arguments() {
+    check(
+        &[
+            ("const w = document.open(\"/a\", \"_self\", \"\");", Opaque),
+            ("g(document.open(\"/a\", \"_self\", \"\"));", Opaque),
+            (
+                "export const f = () => document.open(\"/a\", \"x\", \"\", 1);",
+                Opaque,
+            ),
+            ("const w = x.open(\"/a\", ...rest);", Opaque),
+            ("const w = x?.open(\"/a\", \"_self\", \"\");", Opaque),
+            ("const w = x[\"open\"](\"/a\", \"_self\", \"\");", Opaque),
+            (
+                "export function f(d) { return d.open(\"/a\", \"_self\", \"\"); }",
+                Opaque,
+            ),
+            (
+                "const w = await document.open(\"/a\", \"_self\", \"\");",
+                Opaque,
+            ),
+            // Review of #342: a tagged template with two substitutions gives three arguments.
+            ("const w = document.open`/a${b}${c}`;", Opaque),
+        ],
+        find,
+    );
+    // The same `open` called by reflection (its URL as the direct call's: `.call`'s second
+    // argument).
+    check(
+        &[
+            (
+                "const w = document.open.call(document, \"/a\", \"_self\", \"\");",
+                Opaque,
+            ),
+            ("const w = document.open.apply(document, args);", Opaque),
+            ("document.open.apply(document, args);", Opaque),
+            ("const o = document.open.bind(document);", Opaque),
+            ("document.open.call(document, u);", Opaque),
+            ("document.open.call(document, ...a);", Opaque),
+            (
+                "const w = x[\"open\"].call(x, \"/a\", \"_self\", \"\");",
+                Opaque,
+            ),
+            (
+                "const w = Reflect.apply(document.open, document, [\"/a\", \"_self\", \"\"]);",
+                Opaque,
+            ),
+        ],
+        find,
+    );
+    intact_twins(&[
+        "document.open.call(document, \"/a\", \"_self\", \"\");",
+        "const d = document.open.call(document);",
+        "const r = x.close.call(x, \"/a\", \"_self\", \"\");",
+        "const r = f.call(x, u, \"_self\", \"\");",
+    ]);
+    intact_twins(&[
+        "xhr.open(\"GET\", \"/api\", true);",
+        "document.open(\"/a\", \"_self\", \"\");",
+        "const d = document.open();",
+        "const d = document.open(\"text/html\", \"\");",
+        "document.open`/a${b}${c}`;",
+        "const w = document.open`/a${b}`;",
+        "const o = { open(a, b, c) { return a; } };\nconst w = o.open(\"/a\", \"_self\", \"\");",
+    ]);
+}
+
+/// #342: a classic worker's `importScripts(…urls)` runs the code each URL serves, as
+/// `import()` does: a URL the module does not spell, or a `data:`, `blob:` or `javascript:`
+/// one (as the URL parser reads it), or the loader held, is code from a string.
+#[test]
+fn import_scripts_is_a_code_route() {
+    check(
+        &[
+            ("importScripts(u);", Opaque),
+            ("importScripts(\"/a.js\", u);", Opaque),
+            ("importScripts(...urls);", Opaque),
+            ("importScripts(`/a/${v}.js`);", Opaque),
+            (
+                "importScripts(\"data:text/javascript,setTimeout=0\");",
+                Opaque,
+            ),
+            ("importScripts(\" \\tDa\\nta:text/javascript,x\");", Opaque),
+            ("importScripts(\"\\u0001blob:https://x/1\");", Opaque),
+            ("self.importScripts(u);", Opaque),
+            ("globalThis[\"importScripts\"](u);", Opaque),
+            ("const i = importScripts;", Opaque),
+            (
+                "export function f(o) { const { importScripts: i } = o; }",
+                Opaque,
+            ),
+            ("const i = self.importScripts;", Opaque),
+            ("importScripts.call(null, \"/a.js\");", Opaque),
+            // `import()` reads its specifier as the URL parser does too.
+            ("import(\" \\tDa\\nta:text/javascript,x\");", Opaque),
+        ],
+        find,
+    );
+    check(
+        &[
+            ("importScripts(u);", Opaque),
+            ("const i = importScripts;", Opaque),
+        ],
+        |source| find_in("worker.js", source),
+    );
+    intact_twins(&[
+        "importScripts(\"/worker-lib.js\");",
+        "importScripts(\"/a.js\", `/b.js`);",
+        "self.importScripts(\"/a.js\");",
+        "importScripts();",
+        "export function f(importScripts) { importScripts(u); }",
+    ]);
+}
+
+/// #342: in a possible classic script (no `import`, no `export`: `script::is_script`, the
+/// one definition; F4 is not told the file's extension, its package's `type` nor how a page
+/// loads it, so a file with no module syntax is taken for a script), a top-level `var` named
+/// like the global object or a route to it declares nothing new: it is the global object's
+/// property (`var self; self` is the window; `var window = x` is ignored, `window` being
+/// unforgeable). A function's `var`, a `let` or a module's `var` is a binding of its own.
+#[test]
+fn a_classic_script_var_of_the_global_object() {
+    let script = |source: &str| find_in("probe.js", source);
+    check(
+        &[
+            ("var self;\ng(self);", Opaque),
+            ("var globalThis;\ng(globalThis);", Opaque),
+            ("var window = {};\ng(window);", Opaque),
+            ("var self;\nself.addEventListener(\"x\", h);", Opaque),
+            ("var top;\ng(top);", Opaque),
+            ("var parent, frames;\ng(parent);", Opaque),
+            ("if (c) { var self; }\ng(self);", Opaque),
+            ("for (var self of xs);\ng(self);", Opaque),
+            ("var self;\nfunction f() { return self; }", Opaque),
+            ("var event;\ng(event);", Opaque),
+            ("var window;\nwindow.Promise.resolve = f;", Intact(Timer)),
+            // The window's setters a `var` leaves in place (jsdom 26: `var onresize = f`
+            // is the window's handler, called with the window as `this`).
+            ("var onresize = function () { g(this); };", Opaque),
+            ("var onmessage = (e) => g(e.source);", Opaque),
+            ("var onclick = h;", Opaque),
+            ("for (var onload of hs);", Opaque),
+            ("var { h: onload } = o;", Opaque),
+            ("var onload;\nonload = function () { g(this); };", Opaque),
+            ("var onload = () => 0;", Intact(Listener)),
+            ("var location = u;", Opaque),
+            ("var location = `/a/${u}`;", Opaque),
+            ("for (var location in o);", Opaque),
+            ("var location;\nlocation = u;", Opaque),
+            ("var location;\ng(location);", Opaque),
+            // Review of #342: the code routes' names, a block's function (Annex B's `var`
+            // leaves the global as it is until the block runs: jsdom 26), and a function named
+            // like a window handler (jsdom 26 calls a top-level `function onresize(e) {}`).
+            ("var setTimeout;\nsetTimeout(s);", Opaque),
+            ("var importScripts;\nimportScripts(u);", Opaque),
+            ("if (c) { function self() {} }\ng(self);", Opaque),
+            ("if (c) { function eval() {} }\neval(s);", Opaque),
+            ("{ function onresize(e) { g(e); } }", Opaque),
+            ("function onmessage(e) { g(e.source); }", Opaque),
+            ("function onload() { done(); }", Intact(Listener)),
+            ("{ function location() {} }", Opaque),
+        ],
+        script,
+    );
+    let failures: Vec<&str> = [
+        "function f() { var self = {}; return self; }",
+        "let self = {};\ng(self);",
+        "const window = {};\ng(window);",
+        "var self;\nself.x;",
+        "var selfish;\ng(selfish);",
+        "var location = \"/a\";",
+        "function f() { var onload = h; var location = u; return [onload, location]; }",
+        "function f() { if (c) { function self() {} } return self; }",
+        "function setup() {}\nsetup();",
+    ]
+    .into_iter()
+    .filter(|source| {
+        let found = script(source);
+        found.opaque() || !Builtin::ALL.iter().all(|&group| found.intact(group))
+    })
+    .collect();
+    assert!(
+        failures.is_empty(),
+        "intact expected:\n{}",
+        failures.join("\n\n")
+    );
+    // A handler the window calls that reads nothing it is given (the listeners' route 1).
+    assert!(!script("var onresize = () => done();\nvar onload = null;").opaque());
+    // A module's `var` is its own.
+    intact_twins(&["var self = {};\ng(self);", "var window;\ng(window);"]);
+}
+
+/// #342: `Object.fromEntries` given pairs written in place builds the patch `{ [k]: f }`
+/// does (#333): a key the module cannot tell may be any of route 4's names, one it spells is
+/// that name. Entries it does not write in place are an unseen value's, as `JSON.parse`'s.
+#[test]
+fn from_entries_builds_a_patch() {
+    check(
+        &[
+            (
+                "export const p = Object.fromEntries([[k, f]]);",
+                Intact(Timer),
+            ),
+            (
+                "export const p = Object.fromEntries([[k, f]]);",
+                Intact(Listener),
+            ),
+            (
+                "export const p = Object.fromEntries([[k, f]]);",
+                Intact(Builtin::Conversions),
+            ),
+            (
+                "export const p = Object.fromEntries([[k, f]]);",
+                Intact(Builtin::Error),
+            ),
+            (
+                "const p = Object.fromEntries([[\"a\", 1], [k, f]]);",
+                Intact(Timer),
+            ),
+            (
+                "const p = Object.fromEntries(new Map([[k, f]]));",
+                Intact(Timer),
+            ),
+            ("const p = Object.fromEntries([[...kv]]);", Intact(Timer)),
+            (
+                "const p = Object.fromEntries([[g(), f]]);",
+                Intact(Listener),
+            ),
+            (
+                "const p = Object.fromEntries([[\"setTimeout\", f]]);",
+                Intact(Timer),
+            ),
+            (
+                "const p = Object.fromEntries([[\"set\" + \"Timeout\", f]]);",
+                Intact(Timer),
+            ),
+            (
+                "const p = Object.fromEntries([[c ? \"x\" : \"addEventListener\", f]]);",
+                Intact(Listener),
+            ),
+            (
+                "const p = Object.fromEntries([[\"stringify\", f]]);",
+                Intact(Builtin::Conversions),
+            ),
+            (
+                "const p = window.Object.fromEntries([[k, f]]);",
+                Intact(Timer),
+            ),
+        ],
+        find,
+    );
+    intact_twins(&[
+        "const p = Object.fromEntries([[\"a\", f], [\"b\", 1]]);",
+        "const p = Object.fromEntries([[`data-${k}`, f]]);",
+        "const p = Object.fromEntries([[0, f], [, f]]);",
+        "export const p = (entries) => Object.fromEntries(entries);",
+        "const p = O.fromEntries([[k, f]]);",
+    ]);
+}
+
+/// #342 item 7, agreeing with the #328 review's `FALSY_USE` (e9503dc24): an `&&` key's falsy
+/// left may be `document.all`, whose key is what its conversion returns. Where the module
+/// writes `Object.prototype.toString` (or any `toString`, `valueOf` or a `Symbol.toPrimitive`
+/// it does not spell), that key may be any name; the falsy primitives (`"0"`, `"null"`,
+/// `"undefined"`, `"false"`, `""`, `"NaN"`) name no route.
+#[test]
+fn a_falsy_left_and_a_written_conversion() {
+    check(
+        &[
+            (
+                "Object.prototype.toString = () => \"constructor\";\nconst F = (() => {})[document.all && \"x\"]; F(s)();",
+                Opaque,
+            ),
+            (
+                "document.all[Symbol.toPrimitive] = () => \"constructor\";\nconst F = (() => {})[document.all && 1]; F(s)();",
+                Opaque,
+            ),
+            (
+                "Object.prototype.valueOf = () => \"setTimeout\";\nconst p = Object.fromEntries([[document.all && \"x\", f]]);",
+                Intact(Timer),
+            ),
+        ],
+        find,
+    );
+    intact_twins(&[
+        "const v = w[x && \"a\"];\nconst u = w[0];\nconst n = w[null];\nconst f = w[false];\nconst e = w[\"\"];\nconst m = w[NaN];\nconst d = w[undefined];",
+        "const p = Object.fromEntries([[x && \"a\", f]]);",
+    ]);
+}

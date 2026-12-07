@@ -23,7 +23,8 @@
 //!    object key (`{ setTimeout: … }`, a patch for `Object.assign`). A computed key the module
 //!    cannot tell is any of those names (#333): an object's or a class member's (`{ [k]: f }`,
 //!    `class { static [k] = f }`), or a fresh literal's written member (`const o = {}; o[k] =
-//!    f`; a `delete` puts nothing). Told are the keys [`Intrinsics::opaque`]'s list tells, and a
+//!    f`; a `delete` puts nothing), or a pair's key given `Object.fromEntries` written in place
+//!    (`Object.fromEntries([[k, f]])`, `new Map([[k, f]])`: #342). Told are the keys [`Intrinsics::opaque`]'s list tells, and a
 //!    text with a character no name has (`` `data-${k}` ``, `"aria-" + k`); a binding or a
 //!    symbol that may not name nothing there makes the key any.
 //! 5. **Every group at once**: a computed member written with a key the module does not spell
@@ -194,11 +195,28 @@
 //!   (`currentTarget`), `valueOf` (the global object), `event`, `content` or an accessor's
 //!   lookup or definer; the global object's own
 //!   `addEventListener`, `removeEventListener` or `dispatchEvent` read unqualified (its
-//!   listener's `currentTarget`), a global `on…` handler written; a member `defaultView`,
+//!   listener's `currentTarget`), a global `on…` handler written; a member `addEventListener`,
+//!   `removeEventListener`, `dispatchEvent` or `when` on any receiver held other than as a
+//!   direct callee, tested, written, read through a member other than `call`, `apply` or
+//!   `bind`, or given its own object (a binding never written) as the receiver
+//!   (`const f = document.addEventListener`, `.call(null, …)`, a destructuring key,
+//!   `Reflect.get(el, "addEventListener")`: called unbound, it is the global object's, #342); a member a `<body>` or
+//!   `<frameset>` reflects onto its window ([`WINDOW_HANDLERS`]: `document.body.onresize`,
+//!   `prop:onmessage`, an object's key `"prop:onload"` for Solid's spread; #342) written with a value that may be a function reading its `this`, a
+//!   parameter or `arguments` (the window calls it with itself as `this` and an event whose
+//!   `currentTarget` it is: anything but a primitive, or an arrow, a function or a function
+//!   binding never written that reads none of those), or written in a pattern, a loop's head or
+//!   an update; a member `defaultView`,
 //!   `view` (`UIEvent.view`), `contentWindow`, `opener`, `composedPath`, `constructor` (the
 //!   `Function` constructor), `eval`, `Function`, `prepareStackTrace`, `getThis` or
 //!   `getFunction` (a V8 call site's receiver); a `with` statement; `this` in a possible classic script (sloppy code's `this`
-//!   is the global object: [`crate::script::is_script`]).
+//!   is the global object: [`crate::script::is_script`]); in one, a top-level `var` named like
+//!   one of those globals (`var self; g(self)`, `var window`: the global object's own
+//!   property, which the `var` leaves as it is, #342), counted as that global for every route,
+//!   and so are `location` and the `on…` handlers, whose setters its initializer or loop head
+//!   calls (`var location = u` navigates, `var onload = f` is the window's handler).
+//!   F4 knows a file is a module only by its module syntax: no `import` or `export`, it may
+//!   be loaded as a classic script.
 //! - **Code from a string**: a member `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `srcdoc`,
 //!   `createContextualFragment`, `setHTMLUnsafe`, `parseHTMLUnsafe`, `parseFromString`,
 //!   `execCommand`, `write` or `writeln`, or `textContent`, `innerText`, `text` or `nodeValue`
@@ -211,7 +229,11 @@
 //!   `srcdoc`; `createElement(NS)` of a tag the module does not spell; one of those seven held
 //!   other than as a direct callee (`el.setAttribute.call(…)`, an alias, a destructuring key);
 //!   a member `open` called with a first argument that is not a URL the module tells (as a
-//!   navigation's, below: `document.open(url, "_self", "")` is `window.open`), but on a
+//!   navigation's, below: `document.open(url, "_self", "")` is `window.open`), or given three
+//!   arguments or a spread where its result is not dropped by a statement (it returns a window,
+//!   whatever its URL: #342); the same `open` by reflection (`x.open.call(r, u, …)` as the
+//!   direct call, its arguments shifted; `.apply`, `.bind`, `Reflect.apply(x.open, …)`: any),
+//!   but on a
 //!   module `const` object literal that owns it (R5, [`Scan::own_open`]: no spread, no
 //!   computed key, every `open` a method or a function or arrow value; never written,
 //!   exported nor redeclared, every reference a member read, no function of it reading its own
@@ -241,7 +263,10 @@
 //!   is not assigned, no member named `Promise` and no key the module does not spell is
 //!   written: the resolving functions): a whitelist, so a call, a member, a `let`, another
 //!   parameter, a global or a spread is taken for a string; an `import()` of a
-//!   specifier the module does not spell, or of a `data:`, `blob:` or `javascript:` one; a
+//!   specifier the module does not spell, or of a `data:`, `blob:` or `javascript:` one (as
+//!   the URL parser reads it: leading C0 controls and spaces, tabs and newlines dropped, any
+//!   case), and the same for each URL of a classic worker's `importScripts` (a global or a
+//!   member, #342), or `importScripts` held other than as a direct callee; a
 //!   navigation to a URL the module does not spell (`location`, `href`, `src`, `action` or
 //!   `formAction`, by name or by a `const` key, written in any position (a pattern, a loop's
 //!   head, an update, a compound assignment) other than a direct `=` or a logical assignment of
@@ -535,6 +560,20 @@ const GLOBAL_OBJECTS: &str = "global globalThis self window";
 /// getter, called, returns it: WebIDL takes an `undefined` receiver for the global object) and
 /// the definers write it; `when` (the Observable API's `EventTarget.prototype.when`, Chrome
 /// 135) listens as `addEventListener` does: its events' `currentTarget` is the global object.
+/// The `on…` handlers a `<body>` or `<frameset>` element reflects onto its window (HTML's
+/// "Window-reflecting body element event handler set" and `WindowEventHandlers`): written on
+/// one, even one `createElement` made, they are the window's, which calls them with the window
+/// as `this` and gives them an event whose `currentTarget` is the window (#342; jsdom 26 and
+/// the HTML standard).
+const WINDOW_HANDLERS: &str = "onafterprint onbeforeprint onbeforeunload onblur onerror \
+    onfocus onhashchange onlanguagechange onload onmessage onmessageerror onoffline ononline \
+    onpagehide onpagereveal onpageshow onpageswap onpopstate onrejectionhandled onresize \
+    onscroll onstorage onunhandledrejection onunload";
+/// `EventTarget`'s methods: one called with no receiver (held, then called unbound) acts on
+/// the global object (WebIDL takes an `undefined` receiver for the global object's interfaces,
+/// #342): its listener's `this`, its event's `target` and `currentTarget` are the window.
+/// `when` is the Observable API's (Chrome 135).
+const TARGET_METHODS: &str = "addEventListener dispatchEvent removeEventListener when";
 const GLOBAL_DENIED: &str =
     "__defineGetter__ __defineSetter__ __lookupGetter__ __lookupSetter__ valueOf when";
 /// The routes of [`GLOBAL_ROUTES`] and [`MEMBER_ROUTES`] that run code from a string (the others
@@ -619,6 +658,22 @@ fn resolved(scoping: &Scoping, identifier: &IdentifierReference<'_>) -> Option<S
         .get()
         .and_then(|reference| scoping.get_reference(reference).symbol_id())
         .filter(|&symbol| !ambient(scoping, symbol))
+}
+
+/// A URL whose code is its own text: `data:`, `blob:` or `javascript:` (an `import()`'s, an
+/// `importScripts`'), once the URL parser's leading C0 controls and spaces are stripped and
+/// its tabs and newlines removed, in any case (`" \tDa\nta:…"` is `data:`).
+fn code_scheme(url: &str) -> bool {
+    let url: String = url
+        .trim_start_matches(|c: char| c <= ' ')
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .take(16)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    ["data:", "blob:", "javascript:"]
+        .iter()
+        .any(|scheme| url.starts_with(scheme))
 }
 
 /// An `on…` handler property (`onclick`; not a component's `onClick`).
@@ -866,6 +921,15 @@ impl Intrinsics {
             closed: FxHashSet::default(),
             dropped_statements: FxHashSet::default(),
             dropped: FxHashSet::default(),
+            handlers: Vec::new(),
+            sees_call: FxHashSet::default(),
+            handler_checked: FxHashSet::default(),
+            member_objects: FxHashMap::default(),
+            self_bound: FxHashMap::default(),
+            bound_receivers: Vec::new(),
+            target_member_read: false,
+            script_globals: FxHashSet::default(),
+            head_declarations: FxHashSet::default(),
         };
         for symbol in scoping.symbol_ids() {
             for reference in scoping.get_resolved_references(symbol) {
@@ -874,6 +938,26 @@ impl Intrinsics {
                     scan.written.insert(symbol);
                     break;
                 }
+            }
+            // A classic script's top-level `var self` (`window`, `globalThis`, …) declares
+            // nothing new: the name is the global object's property (#342). So does a function
+            // a block of sloppy code declares (Annex B's `var`: `if (c) { function self() {} }`
+            // leaves `self` the window until the block runs), and, taken for one, a top-level
+            // function (review of #342). The code routes' names too (`var setTimeout;
+            // setTimeout(s)` runs `s`).
+            let name = scoping.symbol_name(symbol);
+            if scan.script
+                && scoping.symbol_scope_id(symbol) == scoping.root_scope_id()
+                && scoping
+                    .symbol_flags(symbol)
+                    .intersects(SymbolFlags::FunctionScopedVariable | SymbolFlags::Function)
+                && (listed(GLOBAL_ROUTES, name)
+                    || listed(EVALUATORS, name)
+                    || name == "importScripts"
+                    || name == "location"
+                    || handler(name))
+            {
+                scan.script_globals.insert(symbol);
             }
             if shadows(scoping, symbol) {
                 let name = scoping.symbol_name(symbol);
@@ -952,6 +1036,36 @@ impl Intrinsics {
                 Err(symbol) => scan.function_spans.get(&symbol).copied(),
             };
             if function.is_some_and(|span| scan.uses_this.contains(&span)) {
+                scan.reach();
+            }
+        }
+        // An `EventTarget` method's member read, where the module writes a prototype a getter
+        // returning its receiver may sit on (`Function.prototype.me`, review of #342).
+        if scan.target_member_read
+            && scan.found.touched & (Builtin::FunctionProto.bit() | Builtin::ObjectProto.bit()) != 0
+        {
+            scan.reach();
+        }
+        // An `EventTarget` method bound to its own object's binding, never written (#342).
+        for symbol in std::mem::take(&mut scan.bound_receivers) {
+            if scan.written.contains(&symbol) || !scoping.symbol_redeclarations(symbol).is_empty() {
+                scan.reach();
+            }
+        }
+        // A function written to a window-reflecting handler that reads its `this`, its
+        // parameters or `arguments`: the window calls it with itself as `this` and an event
+        // whose `currentTarget` it is (#342).
+        for value in std::mem::take(&mut scan.handlers) {
+            let function = match value {
+                Ok(span) => Some(span),
+                Err(symbol) => scan.function_spans.get(&symbol).copied().filter(|_| {
+                    scoping.symbol_redeclarations(symbol).is_empty()
+                        && !scan.written.contains(&symbol)
+                }),
+            };
+            if function
+                .is_none_or(|span| scan.uses_this.contains(&span) || scan.sees_call.contains(&span))
+            {
                 scan.reach();
             }
         }
@@ -1472,6 +1586,36 @@ struct Scan<'s, 'a> {
     /// The callees (by span) of a [`RETURNS_ARRAY`] call whose result a statement drops
     /// (`K.sort();`): the array is not handed out.
     dropped: FxHashSet<Span>,
+    /// The values written to a [`WINDOW_HANDLERS`] member (#342): a function or arrow in
+    /// place (its span), or a binding, checked once the walk knows which functions see their
+    /// call ([`Scan::sees_call`], [`Scan::uses_this`]).
+    handlers: Vec<Result<Span, SymbolId>>,
+    /// The functions and arrows (by span) that read what their caller gives them: a
+    /// parameter that is referenced, destructured or a rest, or `arguments`.
+    sees_call: FxHashSet<Span>,
+    /// The [`WINDOW_HANDLERS`] members (by span) a direct `=` or a logical or compound
+    /// assignment writes, whose value [`Scan::handler_value`] checks.
+    handler_checked: FxHashSet<Span>,
+    /// The members (by span) that are a further static member's object, and whether that
+    /// member is `call`, `apply` or `bind` (`x.addEventListener.name` reads the method,
+    /// `x.addEventListener.call(…)` calls it with a receiver it is given).
+    member_objects: FxHashMap<Span, bool>,
+    /// The `EventTarget` methods (by span) given their own object as the receiver
+    /// (`el.removeEventListener.bind(el, …)`): the binding, which must never be written.
+    self_bound: FxHashMap<Span, SymbolId>,
+    /// [`Scan::self_bound`]'s bindings an `EventTarget` method was held for: written, the
+    /// receiver may be another value (`null`: the global object).
+    bound_receivers: Vec<SymbolId>,
+    /// An `EventTarget` method's member read (`x.when._h`): a getter the module installs on
+    /// `Function.prototype` or `Object.prototype` may return the method itself.
+    target_member_read: bool,
+    /// A possible classic script's top-level `var`s named like a global object or a route
+    /// to it ([`GLOBAL_ROUTES`]): the global object's own property, not a binding of the
+    /// module (#342: `var self; self` is the window; `var window = x` keeps the unforgeable
+    /// window).
+    script_globals: FxHashSet<SymbolId>,
+    /// The declarations (by span) a `for … in/of` head makes: each iteration writes them.
+    head_declarations: FxHashSet<Span>,
     /// R6: each `for … of` loop's variable over an array of strings the module spells, with
     /// those strings and the array's binding (`None`: a literal in place).
     loop_keys: FxHashMap<SymbolId, (Vec<String>, Option<SymbolId>)>,
@@ -2054,7 +2198,7 @@ impl<'a> Scan<'_, 'a> {
     /// The binding `identifier` resolves to; `None` for a global, an ambient binding's too
     /// ([`resolved`]).
     fn symbol(&self, identifier: &IdentifierReference<'_>) -> Option<SymbolId> {
-        resolved(self.scoping, identifier)
+        resolved(self.scoping, identifier).filter(|symbol| !self.script_globals.contains(symbol))
     }
 
     /// `expression` is the unresolved global `name`, or a read of that name on the global
@@ -2414,12 +2558,13 @@ impl<'a> Scan<'_, 'a> {
 
     /// The `index`th argument of `call` as a string the module spells.
     fn spelled<'c>(call: &'c CallExpression<'_>, index: usize) -> Option<&'c str> {
-        match call
-            .arguments
-            .get(index)?
-            .as_expression()?
-            .get_inner_expression()
-        {
+        Self::spelled_text(call.arguments.get(index)?.as_expression()?)
+    }
+
+    /// `expression` as a string the module spells: a literal, or a template with no
+    /// substitution.
+    fn spelled_text<'c>(expression: &'c Expression<'_>) -> Option<&'c str> {
+        match expression.get_inner_expression() {
             Expression::StringLiteral(literal) => literal.value.as_str(),
             Expression::TemplateLiteral(template) => template.single_quasi()?.as_str(),
             _ => None,
@@ -2626,6 +2771,7 @@ impl<'a> Scan<'_, 'a> {
         if !called
             && (listed(EVALUATORS, name)
                 || listed(SPELLED_CALLS, name)
+                || name == "importScripts"
                 || ((name == "assign" || name == "replace") && self.is_location(object)))
         {
             self.opaque();
@@ -2646,6 +2792,26 @@ impl<'a> Scan<'_, 'a> {
         if name == "location" && self.is_global(object, "document") && !self.places.contains(&span)
         {
             self.opaque();
+        }
+        // An `EventTarget` method held (`const f = document.addEventListener`, `.call`, an
+        // argument, `Reflect.get(el, "addEventListener")`): called unbound, it is the global
+        // object's (#342). Not one only tested (`if (el.addEventListener)`, R3), written, read
+        // through a member other than `call`, `apply`, `bind` or `valueOf` (`x.when._h(…)`; the
+        // method's own `valueOf` returns it), or given its own object, a binding never written,
+        // as the receiver (`el.removeEventListener.bind(el, …)`: `el` was dereferenced, so it is
+        // no `null`). A member read relies on the prototypes: one the module writes may be a
+        // getter returning its receiver (checked once the walk is done).
+        if !called
+            && listed(TARGET_METHODS, name)
+            && self.quiet_of(span).is_none()
+            && !self.members_written.contains(&span)
+            && !self.targets.contains(&span)
+        {
+            match (self.member_objects.get(&span), self.self_bound.get(&span)) {
+                (Some(false), _) => self.target_member_read = true,
+                (_, Some(&symbol)) => self.bound_receivers.push(symbol),
+                (_, None) => self.reach(),
+            }
         }
         self.mention(name);
     }
@@ -2964,6 +3130,123 @@ impl<'a> Scan<'_, 'a> {
             && self.member_reads.get(&symbol).copied() == Some(references)
     }
 
+    /// The pairs `Object.fromEntries` is given, written in place (an array literal, or the
+    /// global `Map` constructed with one): each pair's key is a patch's ([`Scan::patch`]); a
+    /// spread key may be any.
+    fn entries_patch(&mut self, entries: &Expression<'a>) {
+        let entries = match entries.get_inner_expression() {
+            Expression::NewExpression(new) if self.is_global(&new.callee, "Map") => {
+                match new
+                    .arguments
+                    .first()
+                    .and_then(Argument::as_expression)
+                    .map(Expression::get_inner_expression)
+                {
+                    Some(Expression::ArrayExpression(array)) => array,
+                    _ => return,
+                }
+            }
+            Expression::ArrayExpression(array) => array,
+            _ => return,
+        };
+        for element in &entries.elements {
+            solid_kernel::work::tick();
+            let Some(Expression::ArrayExpression(pair)) = element
+                .as_expression()
+                .map(Expression::get_inner_expression)
+            else {
+                continue;
+            };
+            match pair.elements.first() {
+                Some(ArrayExpressionElement::SpreadElement(_)) => self.patch_any(),
+                Some(key) => {
+                    if let Some(key) = key.as_expression() {
+                        self.patch(Some(key));
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// A member `open` on `receiver` that may return a window (#342): reached, unless
+    /// `receiver` is a binding whose `open` is its literal's own ([`Scan::own_open`]).
+    fn open_window(&mut self, receiver: Option<&Expression<'a>>) {
+        match receiver.map(Expression::get_inner_expression) {
+            Some(Expression::Identifier(identifier)) if self.symbol(identifier).is_some() => {
+                let symbol = self.symbol(identifier).unwrap_or_else(|| unreachable!());
+                self.open_receivers.push(symbol);
+            }
+            _ => self.reach(),
+        }
+    }
+
+    /// Whether a function's parameters read what its caller gives: one referenced,
+    /// destructured, or a rest (an unreferenced plain one reads nothing).
+    fn params_see(&self, params: &FormalParameters<'a>) -> bool {
+        params.rest.is_some()
+            || params
+                .items
+                .iter()
+                .any(|parameter| match &parameter.pattern {
+                    BindingPattern::BindingIdentifier(binding) => {
+                        binding.symbol_id.get().is_none_or(|symbol| {
+                            solid_kernel::work::tick();
+                            self.scoping
+                                .get_resolved_references(symbol)
+                                .next()
+                                .is_some()
+                        })
+                    }
+                    _ => true,
+                })
+    }
+
+    /// A value written to a [`WINDOW_HANDLERS`] member (#342): the window may call it with
+    /// itself as `this` and an event whose `currentTarget` it is. Nothing is handed out by a
+    /// value that is not a function (the handler is then `null`), an arrow or a function in
+    /// place, or a function binding never written nor redeclared, that reads neither its
+    /// `this` (an arrow's is its function's), nor a parameter, nor `arguments` (checked once
+    /// the walk is done); anything else is taken for one that does.
+    fn handler_value(&mut self, value: &Expression<'a>) {
+        match value.get_inner_expression() {
+            Expression::NullLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BigIntLiteral(_)
+            | Expression::StringLiteral(_)
+            | Expression::TemplateLiteral(_)
+            // A binary or unary operator's result is a primitive (`"go" + "()"`, `void 0`).
+            | Expression::BinaryExpression(_)
+            | Expression::UnaryExpression(_) => {}
+            Expression::Identifier(identifier) => match self.symbol(identifier) {
+                Some(symbol) => self.handlers.push(Err(symbol)),
+                None if identifier.name == "undefined" => {}
+                None => self.reach(),
+            },
+            Expression::ArrowFunctionExpression(arrow) => self.handlers.push(Ok(arrow.span)),
+            Expression::FunctionExpression(function) => self.handlers.push(Ok(function.span)),
+            _ => self.reach(),
+        }
+    }
+
+    /// An object's key `prop:` and a [`WINDOW_HANDLERS`] name: Solid's spread on an element
+    /// writes that member (`assignProp`'s `node[prop.slice(5)] = value`).
+    fn window_prop_key(&self, key: &PropertyKey<'a>) -> bool {
+        self.key_name(key).is_some_and(|name| {
+            name.as_str()
+                .and_then(|name| name.strip_prefix("prop:"))
+                .is_some_and(|name| listed(WINDOW_HANDLERS, name))
+        })
+    }
+
+    /// Whether `member` may be a [`WINDOW_HANDLERS`] one: its told name, or a choice's.
+    fn window_handler(&self, member: &MemberExpression<'a>) -> bool {
+        self.told_names(member)
+            .iter()
+            .any(|name| listed(WINDOW_HANDLERS, name))
+    }
+
     /// A member `open` called on `receiver` with a URL the module does not tell: opaque
     /// (`document.open(url, "_self", "")` is `window.open`), unless `receiver` is a binding
     /// whose `open` is its literal's own ([`Scan::own_open`], decided once the walk is done).
@@ -3184,10 +3467,85 @@ impl<'a> Scan<'_, 'a> {
                     Some(_) => {}
                 }
             }
+            // `Object.fromEntries([[k, f]])` builds the patch `{ [k]: f }` does (#342): each
+            // pair written in place gives its key (an entries argument the module does not
+            // write in place is an unseen value's, as `JSON.parse`'s).
+            Some("fromEntries") if object => {
+                if let Some(entries) = call.arguments.first().and_then(Argument::as_expression) {
+                    self.entries_patch(entries);
+                }
+            }
             Some("setTimeout" | "setInterval") => self.callback(call),
+            // `document.open.call(d, u, "_self", "")`, `.apply`, `.bind`,
+            // `Reflect.apply(document.open, …)`: the same `open`, its arguments shifted or
+            // unseen (#342).
+            Some(name @ ("call" | "apply" | "bind"))
+                if receiver
+                    .map(Expression::get_inner_expression)
+                    .and_then(Expression::as_member_expression)
+                    .is_some_and(|member| self.told_names(member).iter().any(|n| n == "open")) =>
+            {
+                let arguments = &call.arguments;
+                let window = name != "call"
+                    || arguments.len() >= 4
+                    || arguments.iter().any(Argument::is_spread);
+                if name == "bind" || (window && !self.dropped_statements.contains(&call.span)) {
+                    self.reach();
+                }
+                let told = name == "call"
+                    && !arguments.iter().any(Argument::is_spread)
+                    && arguments
+                        .get(1)
+                        .and_then(Argument::as_expression)
+                        .is_none_or(|first| {
+                            let mut budget = FOLD_BUDGET;
+                            self.strict = true;
+                            let known = self.url_known(first, &mut budget);
+                            self.strict = false;
+                            known
+                        });
+                if !told {
+                    self.opaque();
+                }
+            }
+            Some("apply")
+                if reflect
+                    && call
+                        .arguments
+                        .first()
+                        .and_then(Argument::as_expression)
+                        .map(Expression::get_inner_expression)
+                        .and_then(Expression::as_member_expression)
+                        .is_some_and(|member| {
+                            self.told_names(member).iter().any(|n| n == "open")
+                        }) =>
+            {
+                self.opaque();
+            }
+            // A classic worker's `importScripts(…urls)` runs the code each URL serves (#342):
+            // as `import()`'s, each a URL the module spells (another module's code, the
+            // premise's), not a `data:`, `blob:` or `javascript:` one.
+            Some("importScripts") => {
+                if !call.arguments.iter().all(|argument| {
+                    argument
+                        .as_expression()
+                        .and_then(Self::spelled_text)
+                        .is_some_and(|url| !code_scheme(url))
+                }) {
+                    self.opaque();
+                }
+            }
             // `document.open(url, "_self", "")` is `window.open` (#328): a member `open` given
             // a URL the module does not tell (`xhr.open("GET", u)` is told: its method).
             Some("open") if receiver.is_some() => {
+                // `document.open(u, "_self", "")` returns a window (HTML's `open(url, name,
+                // features)`, #342), whatever its URL: given three arguments or a spread, its
+                // result not dropped.
+                if (call.arguments.len() >= 3 || call.arguments.iter().any(Argument::is_spread))
+                    && !self.dropped_statements.contains(&call.span)
+                {
+                    self.open_window(receiver);
+                }
                 if let Some(first) = call.arguments.first().and_then(Argument::as_expression) {
                     let mut budget = FOLD_BUDGET;
                     self.strict = true;
@@ -3240,8 +3598,12 @@ impl<'a> Scan<'_, 'a> {
         {
             self.all();
         }
-        if listed(EVALUATORS, name) || listed(SPELLED_CALLS, name) {
+        if listed(EVALUATORS, name) || listed(SPELLED_CALLS, name) || name == "importScripts" {
             self.opaque();
+        }
+        // An `EventTarget` method held (`const { addEventListener } = el`, #342).
+        if listed(TARGET_METHODS, name) {
+            self.reach();
         }
         self.mention(name);
     }
@@ -3305,6 +3667,16 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             return;
         }
         let name = identifier.name.as_str();
+        // `arguments`: its function sees what its caller gives it (#342).
+        if name == "arguments"
+            && let Some(&owner) = self.owners.last()
+        {
+            self.sees_call.insert(owner);
+        }
+        // `importScripts` held: a worker's loader of code from a URL (#342).
+        if name == "importScripts" && !self.callees.contains(&identifier.span) {
+            self.opaque();
+        }
         // `prototype = function () {}`: the function's `name` (review of #290, B2).
         if reference.is_write() {
             self.reflected(identifier.span, name);
@@ -3338,6 +3710,12 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
 
     fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
         let object = member.object.get_inner_expression();
+        if object.is_member_expression() {
+            self.member_objects.insert(
+                object.span(),
+                listed("apply bind call valueOf", &member.property.name),
+            );
+        }
         if self.is_prototype(object)
             || self.is_global(object, "Object")
             || self.is_global(object, "Reflect")
@@ -3453,6 +3831,11 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 self.targets.insert(member.span());
             }
             self.write(member, false);
+            // A window-reflecting handler written where its value is not checked (a pattern,
+            // a loop's head, an update): taken for any (#342).
+            if !self.handler_checked.contains(&member.span()) && self.window_handler(member) {
+                self.reach();
+            }
         }
         // A navigation, in every write position (a pattern, a loop's head, an update, a
         // compound assignment), to anything but a string the module spells.
@@ -3493,6 +3876,20 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 .and_then(target_member)
         {
             self.logical.insert(member.span());
+        }
+        // A window-reflecting handler written (#342): what `=` or a logical assignment stores
+        // is the right side; an arithmetic one stores a primitive (no handler).
+        if let Some(member) = assignment
+            .left
+            .as_simple_assignment_target()
+            .and_then(target_member)
+            && self.window_handler(member)
+        {
+            self.handler_checked.insert(member.span());
+            if assignment.operator == AssignmentOperator::Assign || assignment.operator.is_logical()
+            {
+                self.handler_value(&assignment.right);
+            }
         }
         if spelled && let Some(target) = assignment.left.as_simple_assignment_target() {
             let span = match target {
@@ -3550,6 +3947,29 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         let callee = call.callee.get_inner_expression();
         self.callees.insert(callee.span());
+        // `el.removeEventListener.bind(el, …)`, `.call(el, …)`: the method given its own
+        // object as the receiver (#342).
+        if let Some(member) = callee.as_member_expression()
+            && member.static_property_name().is_some_and(|name| {
+                name.as_str()
+                    .is_some_and(|name| listed("apply bind call", name))
+            })
+            && let Some(method) = member
+                .object()
+                .get_inner_expression()
+                .as_member_expression()
+            && let Expression::Identifier(object) = method.object().get_inner_expression()
+            && let Some(Expression::Identifier(receiver)) = call
+                .arguments
+                .first()
+                .and_then(Argument::as_expression)
+                .map(Expression::get_inner_expression)
+            && let Some(symbol) = self.symbol(object)
+            && self.symbol(receiver) == Some(symbol)
+        {
+            self.self_bound
+                .insert(member.object().get_inner_expression().span(), symbol);
+        }
         // R3: the global `String`, `Number` or `Boolean` converts its argument (its others are
         // dropped); a real array's filtering method tests its callback's result (R3b).
         if let Expression::Identifier(identifier) = callee
@@ -3805,7 +4225,17 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         walk::walk_switch_statement(self, statement);
     }
 
+    fn visit_for_in_statement(&mut self, statement: &ForInStatement<'a>) {
+        if let ForStatementLeft::VariableDeclaration(declaration) = &statement.left {
+            self.head_declarations.insert(declaration.span);
+        }
+        walk::walk_for_in_statement(self, statement);
+    }
+
     fn visit_for_of_statement(&mut self, statement: &ForOfStatement<'a>) {
+        if let ForStatementLeft::VariableDeclaration(declaration) = &statement.left {
+            self.head_declarations.insert(declaration.span);
+        }
         // R6: `for (const k of ["a", "b"])`, `for (const k of KEYS)`: `k` is each string.
         if !statement.r#await
             && let ForStatementLeft::VariableDeclaration(declaration) = &statement.left
@@ -3846,6 +4276,15 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
 
     fn visit_tagged_template_expression(&mut self, tagged: &TaggedTemplateExpression<'a>) {
         self.tagged.insert(tagged.quasi.span);
+        // `` document.open`/a${n}${f}` `` calls `open` with three arguments: it returns a
+        // window (review of #342).
+        if let Some(member) = tagged.tag.get_inner_expression().as_member_expression()
+            && tagged.quasi.expressions.len() >= 2
+            && !self.dropped_statements.contains(&tagged.span)
+            && self.told_names(member).iter().any(|name| name == "open")
+        {
+            self.open_window(Some(member.object()));
+        }
         walk::walk_tagged_template_expression(self, tagged);
     }
 
@@ -3857,10 +4296,32 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 self.functions.insert(symbol);
             }
             self.function_spans.insert(symbol, function.span);
+            // A classic script's function named like a window handler is the window's
+            // (jsdom 26 calls `function onresize(e) {}`, and Annex B's assignment runs the
+            // setter); named `location`, it navigates to its text (review of #342).
+            if self.script_globals.contains(&symbol) {
+                let name = self.scoping.symbol_name(symbol);
+                if handler(name) {
+                    self.touch(Builtin::Listener);
+                    self.handlers.push(Ok(function.span));
+                } else if name == "location" {
+                    self.opaque();
+                }
+            }
+        }
+        if self.params_see(&function.params) {
+            self.sees_call.insert(function.span);
         }
         self.owners.push(function.span);
         walk::walk_function(self, function, flags);
         self.owners.pop();
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        if self.params_see(&arrow.params) {
+            self.sees_call.insert(arrow.span);
+        }
+        walk::walk_arrow_function_expression(self, arrow);
     }
 
     fn visit_binding_property(&mut self, property: &BindingProperty<'a>) {
@@ -3885,6 +4346,47 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     }
 
     fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
+        // A classic script's top-level `var location = s` or `var onload = f` writes the
+        // global object's property, as `location = s` does (#342).
+        for declarator in &declaration.declarations {
+            for binding in declarator.id.get_binding_identifiers() {
+                let Some(symbol) = binding.symbol_id.get() else {
+                    continue;
+                };
+                if !self.script_globals.contains(&symbol) {
+                    continue;
+                }
+                let name = binding.name.as_str();
+                let value = match (&declarator.id, &declarator.init) {
+                    _ if self.head_declarations.contains(&declaration.span) => None,
+                    (BindingPattern::BindingIdentifier(_), Some(init)) => Some(Some(init)),
+                    (BindingPattern::BindingIdentifier(_), None) => Some(None),
+                    _ => None,
+                };
+                match value {
+                    // `var onload;`, `var location;`: nothing written.
+                    Some(None) => {}
+                    // A handler written: route 1's (`onclick = …`), and what it is given.
+                    Some(Some(init)) if handler(name) => {
+                        self.touch(Builtin::Listener);
+                        self.handler_value(init);
+                    }
+                    Some(Some(init)) if name == "location" => {
+                        if Self::spelled_text(init).is_none() {
+                            self.opaque();
+                        }
+                    }
+                    Some(Some(_)) => {}
+                    // A pattern's or a loop head's value: any.
+                    None if handler(name) => {
+                        self.touch(Builtin::Listener);
+                        self.reach();
+                    }
+                    None if name == "location" => self.opaque(),
+                    None => {}
+                }
+            }
+        }
         let constant = declaration.kind == VariableDeclarationKind::Const;
         for declarator in &declaration.declarations {
             let BindingPattern::BindingIdentifier(binding) = &declarator.id else {
@@ -3904,8 +4406,9 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 Some(Expression::ArrayExpression(_)) if constant => {
                     self.fresh.insert(symbol, true);
                 }
-                Some(Expression::ArrowFunctionExpression(_)) if constant => {
+                Some(Expression::ArrowFunctionExpression(arrow)) if constant => {
                     self.functions.insert(symbol);
+                    self.function_spans.insert(symbol, arrow.span);
                 }
                 Some(Expression::FunctionExpression(function)) if constant => {
                     self.functions.insert(symbol);
@@ -3949,20 +4452,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         if let Expression::StringLiteral(literal) = expression.source.get_inner_expression() {
             self.specifier = Some(literal.span);
         }
-        let specifier = match expression.source.get_inner_expression() {
-            Expression::StringLiteral(literal) => literal.value.as_str(),
-            Expression::TemplateLiteral(template) => {
-                template.single_quasi().and_then(|quasi| quasi.as_str())
-            }
-            _ => None,
-        };
-        let scheme = |specifier: &str| {
-            let specifier = specifier.trim_start().to_ascii_lowercase();
-            ["data:", "blob:", "javascript:"]
-                .iter()
-                .any(|scheme| specifier.starts_with(scheme))
-        };
-        if specifier.is_none_or(scheme) {
+        if Self::spelled_text(&expression.source).is_none_or(code_scheme) {
             self.opaque();
         }
         walk::walk_import_expression(self, expression);
@@ -4103,6 +4593,10 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             self.inert.insert(property.key.span());
         }
         self.key(&property.key);
+        // `<body {...{ "prop:onload": h }} />`: Solid's spread writes `node.onload = h` (#342).
+        if self.window_prop_key(&property.key) {
+            self.handler_value(&property.value);
+        }
         walk::walk_object_property(self, property);
     }
 
@@ -4110,6 +4604,13 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         // A method, getter or setter is an own enumerable property too: a copier copies it (a
         // getter's value) (review of #266's facts, B3).
         self.key(&property.key);
+        if self.window_prop_key(&property.key) {
+            if property.kind == ObjectMethodKind::Method {
+                self.handlers.push(Ok(property.value.span));
+            } else {
+                self.reach();
+            }
+        }
         walk::walk_object_method_property(self, property);
     }
 
@@ -4298,6 +4799,18 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             self.json_written |= name == "toJSON";
             if name == "__proto__" {
                 self.all();
+            }
+            // `<body prop:onmessage={h}>`: the window's handler (#342).
+            if listed(WINDOW_HANDLERS, name) {
+                match &attribute.value {
+                    Some(JSXAttributeValue::ExpressionContainer(container)) => {
+                        if let Some(value) = container.expression.as_expression() {
+                            self.handler_value(value);
+                        }
+                    }
+                    Some(JSXAttributeValue::StringLiteral(_)) | None => {}
+                    Some(_) => self.reach(),
+                }
             }
         }
         // `component="x-foo"`, `component={"x-foo"}` or `` component={`x-foo`} ``.
