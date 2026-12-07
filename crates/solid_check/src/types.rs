@@ -132,8 +132,10 @@ pub enum Ask {
     /// grant (`Shared::told`): what only the told keys make a rule report is reported only
     /// where every one answers yes.
     KeyNames,
-    /// [`Ask::KeyNames`] at a member's name (`type` in `m[seg.type]`), whose declaration must
-    /// also be checked ([`Ask::Declared`] yes: no package's declaration file states it).
+    /// [`Ask::KeyNames`] of a member (`type` in `m[seg.type]`, asked at its name) as declared
+    /// (its symbol's type, never the type an `===` narrows the read to: a callback or a getter
+    /// may change it after the test), whose declaration must also be checked
+    /// ([`Ask::Declared`] yes: no package's declaration file states it).
     KeyNamesMember,
     /// [`Ask::KeyNamesMember`] of what a call returns: every call signature of the type at the
     /// token (a callee's name) has a return type [`Ask::KeyNames`] accepts. No signature: no.

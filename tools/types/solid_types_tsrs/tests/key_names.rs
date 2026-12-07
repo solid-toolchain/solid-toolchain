@@ -9,7 +9,10 @@
 //!
 //! The residual, as for every type fact: a JavaScript or `as any` caller, a declaration file
 //! that lies, a property written through a cast or a wider alias of its object elsewhere
-//! (TypeScript's property covariance: the premise every type answer rests on).
+//! (TypeScript's property covariance: the premise every type answer rests on), a method's
+//! parameter narrower than the method type it implements (method bivariance), a cast in
+//! another function, a discriminant narrowed before a callback changes it. The rows marked
+//! `residual_` pin them as told.
 
 use std::path::{Path, PathBuf};
 
@@ -158,6 +161,67 @@ const ROWS: &[(&str, &str, bool)] = &[
         "export function f(t: { index(): string }, xs: any) { return xs[t.index()]; }",
         false,
     ),
+    // Refused (review): a member read where an `===` narrows it is asked at its declared
+    // type, not the narrowed one (a callback or a getter may change it before the read).
+    (
+        "member_narrowed",
+        "export function f(seg: { type: string }, m: any) { if (seg.type === \"a\") return m[seg.type]; }",
+        false,
+    ),
+    (
+        "member_narrowed_call",
+        "export function f(seg: { type: string }, m: any, g: () => void) { if (seg.type === \"a\") { g(); return m[seg.type]; } }",
+        false,
+    ),
+    // Refused (review): a JSDoc cast in checked JavaScript; a callback over an assertion.
+    (
+        "jsdoc_cast.jsx",
+        "/** @param {string} s @param {any} m */\nexport function f(s, m) { const k = /** @type {\"a\" | \"b\"} */ (s); return m[k]; }",
+        false,
+    ),
+    (
+        "jsdoc_number.jsx",
+        "/** @param {number} i @param {any} m */\nexport function f(i, m) { return m[i]; }",
+        true,
+    ),
+    (
+        "callback_asserted",
+        "export function f(o: object, m: any) { (Object.keys(o) as (\"a\" | \"b\")[]).forEach((k) => m[k]); }",
+        false,
+    ),
+    (
+        "callback_const",
+        "export function f(m: any) { ([\"a\", \"b\"] as const).forEach((k) => m[k]); }",
+        true,
+    ),
+    // The residual, told (documented, the owner's type-grant policy): a cast in another
+    // function, a wider alias of the object (property covariance), a discriminant's narrowing.
+    (
+        "residual_helper_cast",
+        "const pick = (s: string) => s as \"a\" | \"b\";\nexport function f(s: string, m: any) { return m[pick(s)]; }",
+        true,
+    ),
+    (
+        "residual_covariance",
+        "export function f(a: { i: number }, m: any) { const b: { i: number | string } = a; b.i = \"constructor\"; return m[a.i]; }",
+        true,
+    ),
+    (
+        "residual_discriminant",
+        "type S = { kind: \"a\"; type: \"x\" } | { kind: \"b\"; type: string };\nexport function f(seg: S, m: any) { if (seg.kind === \"a\") return m[seg.type]; }",
+        true,
+    ),
+    (
+        "residual_method_bivariance",
+        "interface H { run(k: string): void }\nexport const h: H = { run(k: \"a\") { return (globalThis as any).m[k]; } };",
+        true,
+    ),
+    // Refused: an overload's implementation (its parameter's type is no caller's).
+    (
+        "overload",
+        "export function g(k: string, m: any): any;\nexport function g(k: \"a\" | number, m: any): any { return m[k]; }",
+        false,
+    ),
     // Refused: TypeScript reports something in the file (its types may not hold).
     (
         "reported",
@@ -244,7 +308,12 @@ fn a_key_is_told_only_by_a_type_that_names_nothing() {
                 format!("{name}.tsx")
             };
             let path = root.join("src").join(file);
-            let text = format!("{SIGNAL}{key}\n");
+            // A checked JavaScript row (`jsdoc_*.jsx`) opens with its pragma.
+            let text = if name.starts_with("jsdoc_") {
+                format!("// @ts-check\n{SIGNAL}{key}\n")
+            } else {
+                format!("{SIGNAL}{key}\n")
+            };
             std::fs::write(&path, &text).unwrap();
             (path.to_string_lossy().into_owned(), text)
         })

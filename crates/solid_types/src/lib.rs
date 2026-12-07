@@ -124,7 +124,7 @@
 //!   yes; anything else (`any`, `unknown`, `string`, a template literal, `symbol`, an
 //!   intersection, an enum no union of literals, a type parameter or other instantiable type,
 //!   an object) no. [`Ask::KeyNamesCalled`]: the same of each call signature's return type
-//!   (none: no). [`Ask::KeyNamesMember`]: the type at the member's name. Each is a gate whose
+//!   (none: no). [`Ask::KeyNamesMember`]: the member's declared type (its symbol's, not narrowed at the read; the callee's too). Each is a gate whose
 //!   answer folds in the file's own: the batch asks [`Ask::Checked`], [`Ask::Unreported`] over
 //!   the whole text and, for a member or a call, [`Ask::Declared`] at the token, and the key's
 //!   answer is yes only where all are yes, no where one is no (`fold_key_names`).
@@ -893,7 +893,11 @@ impl TsrsOracle {
                 .filter_map(|&index| positions[index])
                 .collect();
             let method = match ask {
-                Ask::ArrayMap | Ask::AcceptsFunction | Ask::Declared => "getSymbolsAtPositions",
+                Ask::ArrayMap
+                | Ask::AcceptsFunction
+                | Ask::Declared
+                | Ask::KeyNamesMember
+                | Ask::KeyNamesCalled => "getSymbolsAtPositions",
                 _ => "getTypesAtPositions",
             };
             let Ok(Value::Array(found)) = self.call(
@@ -918,10 +922,21 @@ impl TsrsOracle {
                     },
                     Ask::NeverBlank => self.never_blank(snapshot, &project, found, false),
                     Ask::NeverBlankCalled => self.never_blank(snapshot, &project, found, true),
-                    Ask::KeyNames | Ask::KeyNamesMember => {
-                        self.key_names(snapshot, &project, found, false)
+                    Ask::KeyNames => self.key_names(snapshot, &project, found, false),
+                    // The member's or callee's declared type (its symbol's), not the type at
+                    // the read, which an `===` or a discriminant narrows (and a callback or a
+                    // getter may change between the test and the read).
+                    Ask::KeyNamesMember | Ask::KeyNamesCalled => {
+                        match self.declared_type(snapshot, &project, found) {
+                            Some(declared) => self.key_names(
+                                snapshot,
+                                &project,
+                                &declared,
+                                ask == Ask::KeyNamesCalled,
+                            ),
+                            None => Answer::Unknown,
+                        }
                     }
-                    Ask::KeyNamesCalled => self.key_names(snapshot, &project, found, true),
                     Ask::NeverBlankMember => {
                         let span = questions[index].span;
                         match member_name(text, span.end as usize) {
@@ -1647,6 +1662,19 @@ impl TsrsOracle {
         }
         self.intrinsics.insert(key, found);
         Some(found)
+    }
+
+    /// The type of the symbol response `symbol` as declared (`getTypeOfSymbol`: a property's
+    /// declared type, never the type a read of it is narrowed to). `None`: no symbol there
+    /// (a member an index signature gives) or a request failed.
+    fn declared_type(&mut self, snapshot: u64, project: &Value, symbol: &Value) -> Option<Value> {
+        let reference = symbol.get("reference")?;
+        self.call(
+            "getTypeOfSymbol",
+            json!({ "snapshot": snapshot, "project": project, "symbol": reference }),
+        )
+        .ok()
+        .filter(|ty| ty.get("id").is_some())
     }
 
     /// [`Ask::KeyNames`] of a type response (`called`: [`Ask::KeyNamesCalled`], the return type

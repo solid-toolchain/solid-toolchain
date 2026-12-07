@@ -361,7 +361,13 @@
 //! The residual, every type fact's premise: a caller in JavaScript or through `as any`, a
 //! declaration file that does not describe its package, a property written through a cast or
 //! through a wider alias of its object (TypeScript's property covariance:
-//! `const b: { i: number | string } = a; b.i = "constructor"`).
+//! `const b: { i: number | string } = a; b.i = "constructor"`), a method's parameter narrower
+//! than the method type it implements (method bivariance: `{ run(k: "a") {} }` as
+//! `{ run(k: string): void }`), a cast in another function (`pick(s)` returning `s as "a"`),
+//! an array written through a wider alias. A cast where the key's value is produced is
+//! refused: an initializer's (`as T`, `<T>x`, a JSDoc `/** @type {T} */ (x)`), and an asserted
+//! callee or argument of the call a callback parameter is given by (`(Object.keys(o) as K[])
+//! .forEach((k) => …)`).
 
 use std::cell::RefCell;
 
@@ -999,6 +1005,18 @@ impl Intrinsics {
             written: FxHashSet::default(),
             key_bindings: FxHashSet::default(),
             asserted: FxHashSet::default(),
+            // A JSDoc cast (`/** @type {T} */ (x)`, checked JavaScript's `x as T`): every
+            // comment naming a type tag, whose declarator then counts as asserting.
+            casts: program
+                .comments
+                .iter()
+                .filter(|comment| {
+                    let text = comment.span.source_text(program.source_text);
+                    text.contains("@type") || text.contains("@satisfies")
+                })
+                .map(|comment| comment.span)
+                .collect(),
+            assertions: std::collections::BTreeSet::new(),
         };
         declarators.visit_program(program);
         let mut scan = Scan {
@@ -1365,6 +1383,24 @@ struct Declarators<'s, 'a> {
     /// R4b: the bindings a TypeScript assertion may produce: a `const`'s initializer holds
     /// one ([`asserts`]). (A written binding is never asked.)
     asserted: FxHashSet<SymbolId>,
+    /// R4b: the comments a JSDoc cast may be (`/** @type {T} */ (x)`): a declarator holding
+    /// one asserts.
+    casts: Vec<Span>,
+    /// R4b: where each TypeScript assertion other than `as const` starts, for
+    /// [`Declarators::asserting`].
+    assertions: std::collections::BTreeSet<u32>,
+}
+
+impl Declarators<'_, '_> {
+    /// R4b: whether `span` holds an assertion (a TypeScript one already visited, or a JSDoc
+    /// cast's comment).
+    fn asserting(&self, span: Span) -> bool {
+        self.assertions.range(span.start..span.end).next().is_some()
+            || self
+                .casts
+                .iter()
+                .any(|cast| span.start <= cast.start && cast.end <= span.end)
+    }
 }
 
 impl<'a> Declarators<'_, 'a> {
@@ -1387,6 +1423,58 @@ impl<'a> Declarators<'_, 'a> {
 }
 
 impl<'a> Visit<'a> for Declarators<'_, 'a> {
+    fn visit_ts_as_expression(&mut self, expression: &TSAsExpression<'a>) {
+        let constant = matches!(&expression.type_annotation, TSType::TSTypeReference(reference)
+            if matches!(&reference.type_name, TSTypeName::IdentifierReference(name) if name.name == "const"));
+        if !constant {
+            self.assertions.insert(expression.span.start);
+        }
+        walk::walk_ts_as_expression(self, expression);
+    }
+
+    fn visit_ts_type_assertion(&mut self, expression: &TSTypeAssertion<'a>) {
+        self.assertions.insert(expression.span.start);
+        walk::walk_ts_type_assertion(self, expression);
+    }
+
+    /// R4b: a callback's parameters hold what the call gives them, whose type an assertion in
+    /// the callee or another argument may state unchecked (`(Object.keys(o) as K[]).forEach((k)
+    /// => …)`, `Array.from(s as Set<K>, (k) => …)`): taken as asserted.
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        walk::walk_call_expression(self, call);
+        let callback = |argument: &Argument<'a>| {
+            matches!(
+                argument,
+                Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_)
+            )
+        };
+        if !call.arguments.iter().any(callback) {
+            return;
+        }
+        let asserted = self.asserting(call.callee.span())
+            || call
+                .arguments
+                .iter()
+                .any(|argument| !callback(argument) && self.asserting(argument.span()));
+        if !asserted {
+            return;
+        }
+        for argument in &call.arguments {
+            let parameters = match argument {
+                Argument::ArrowFunctionExpression(arrow) => &arrow.params,
+                Argument::FunctionExpression(function) => &function.params,
+                _ => continue,
+            };
+            for parameter in &parameters.items {
+                if let BindingPattern::BindingIdentifier(binding) = &parameter.pattern
+                    && let Some(symbol) = binding.symbol_id.get()
+                {
+                    self.asserted.insert(symbol);
+                }
+            }
+        }
+    }
+
     fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
         if let Some(member) = target_member(target) {
             self.written.insert(member.span());
@@ -1426,7 +1514,12 @@ impl<'a> Visit<'a> for Declarators<'_, 'a> {
                         {
                             self.key_bindings.insert(symbol);
                         }
-                        if asserts(init) {
+                        if asserts(init)
+                            || self.casts.iter().any(|cast| {
+                                declarator.span.start <= cast.start
+                                    && cast.end <= declarator.span.end
+                            })
+                        {
                             self.asserted.insert(symbol);
                         }
                     }

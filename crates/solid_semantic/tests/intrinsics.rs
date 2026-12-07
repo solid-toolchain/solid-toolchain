@@ -5321,6 +5321,48 @@ fn keys_the_type_layer_may_not_tell() {
         let (_, keys, _) = typed_keys_in(name, source);
         assert!(keys.is_empty(), "no key asked:\n{source}\n{keys:?}");
     }
+    // Review (R4): a JSDoc cast in checked JavaScript (`/** @type {T} */ (x)`) is `x as T`; a
+    // callback's parameter holds what an asserted callee or argument gives it
+    // (`(Object.keys(o) as K[]).forEach((k) => …)`).
+    for (name, source) in [
+        (
+            "probe.jsx",
+            "// @ts-check\nexport function f(s, xs) { const i = /** @type {number} */ (s); return xs[i]; }",
+        ),
+        (
+            "probe.tsx",
+            "export function f(o: object, m: any) { (Object.keys(o) as (\"a\" | \"b\")[]).forEach((k) => m[k]); }",
+        ),
+        (
+            "probe.tsx",
+            "export function f(o: object, m: any) { Array.from(o as Set<\"a\">, function (k) { return m[k]; }); }",
+        ),
+        (
+            "probe.ts",
+            "export function f(o: object, m: any) { (<(\"a\")[]>o).map((k: \"a\") => m[k]); }",
+        ),
+    ] {
+        let (_, keys, _) = typed_keys_in(name, source);
+        assert!(keys.is_empty(), "no key asked:\n{source}\n{keys:?}");
+    }
+    // Their twins are asked: a JSDoc parameter type, `as const`, a callback over no assertion.
+    for (name, source) in [
+        (
+            "probe.jsx",
+            "// @ts-check\n/** @param {number} i */\nexport function f(i, xs) { return xs[i]; }",
+        ),
+        (
+            "probe.tsx",
+            "export function f(m: any) { ([\"a\", \"b\"] as const).forEach((k) => m[k]); }",
+        ),
+        (
+            "probe.tsx",
+            "export function f(xs: string[], m: any) { xs.forEach((x, i) => m[i]); }",
+        ),
+    ] {
+        let (_, keys, _) = typed_keys_in(name, source);
+        assert_eq!(keys.len(), 1, "one key asked:\n{source}\n{keys:?}");
+    }
 }
 
 /// R4b's walks are linear: n keys on one root's method (`xs[t.index()]`, each asking what
