@@ -33,6 +33,7 @@ mod classify;
 pub mod constants;
 pub mod format;
 pub mod in_place;
+pub mod shape;
 
 pub use classify::{
     analysis_options, summarize, summarize_checked, summarize_parsed, wants_analysis,
@@ -41,9 +42,9 @@ pub use constants::Constant;
 pub use format::DecodeError;
 
 /// The summary format's version, `major.minor` (see the crate documentation for the rules).
-pub const FORMAT_VERSION: &str = "1.4";
+pub const FORMAT_VERSION: &str = "1.5";
 pub const FORMAT_MAJOR: u32 = 1;
-pub const FORMAT_MINOR: u32 = 4;
+pub const FORMAT_MINOR: u32 = 5;
 
 /// What an export is, as far as another module needs to know.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -169,6 +170,13 @@ pub struct Summary {
     /// The props each exported component inserts in place ([`Summary::in_place`]), sorted by
     /// name, each with its props sorted.
     in_place: Vec<(String, Vec<String>)>,
+    /// What an importer's read of a binding rests on ([`shape`]): [`Summary::esm`],
+    /// [`Summary::hidden`], [`Summary::snapshot_default`], [`Summary::hoisted`].
+    esm: bool,
+    hidden: bool,
+    snapshot_default: bool,
+    /// Sorted.
+    hoisted: Vec<String>,
     hash: u64,
 }
 
@@ -184,15 +192,28 @@ pub enum Fact {
     /// summary's own line (a project host's query finds it along the re-export chain), `false`
     /// in the client build and `true` in the server build.
     IsServer,
+    /// The import's binding, an importer's question about it being initialized (research F1,
+    /// never a summary's own line): it resolves, through ES modules alone, to a function
+    /// declaration ([`Summary::hoisted`]), initialized when its module is instantiated, before
+    /// any module of the graph runs (`solid_project::query::ConstantQuery::initialized`).
+    Hoisted,
+    /// The same question: it resolves, through ES modules alone, to a binding of a module that
+    /// finishes running before any code of the importer can run (the importer is in no import
+    /// cycle, over a graph the host proves complete), under a loader that never hands out a
+    /// module whose evaluation failed (a premise the importer's checks add: Vite attested).
+    Evaluated,
 }
 
 impl Fact {
-    /// A text [`Fact::decode`] reads back: [`Constant::encode`]'s, `isserver`, or `inplace` and
+    /// A text [`Fact::decode`] reads back: [`Constant::encode`]'s, `isserver`, `hoisted`,
+    /// `evaluated`, or `inplace` and
     /// each prop after a NUL (no prop holds one: a JSX attribute name).
     pub fn encode(&self) -> String {
         match self {
             Fact::Constant(constant) => constant.encode(),
             Fact::IsServer => "isserver".to_owned(),
+            Fact::Hoisted => "hoisted".to_owned(),
+            Fact::Evaluated => "evaluated".to_owned(),
             Fact::InPlace(keys) => {
                 let mut out = String::from("inplace");
                 for key in keys {
@@ -206,8 +227,11 @@ impl Fact {
 
     /// What [`Fact::encode`] wrote; `None` for any other text.
     pub fn decode(text: &str) -> Option<Fact> {
-        if text == "isserver" {
-            return Some(Fact::IsServer);
+        match text {
+            "isserver" => return Some(Fact::IsServer),
+            "hoisted" => return Some(Fact::Hoisted),
+            "evaluated" => return Some(Fact::Evaluated),
+            _ => {}
         }
         match text.strip_prefix("inplace") {
             Some(keys) if keys.is_empty() || keys.starts_with('\0') => Some(Fact::InPlace(
@@ -221,7 +245,7 @@ impl Fact {
     pub fn constant(&self) -> Option<&Constant> {
         match self {
             Fact::Constant(constant) => Some(constant),
-            Fact::InPlace(_) | Fact::IsServer => None,
+            Fact::InPlace(_) | Fact::IsServer | Fact::Hoisted | Fact::Evaluated => None,
         }
     }
 }
@@ -249,6 +273,10 @@ impl Summary {
             plain: Vec::new(),
             constants: Vec::new(),
             in_place: Vec::new(),
+            esm: false,
+            hidden: false,
+            snapshot_default: false,
+            hoisted: Vec::new(),
             hash: 0,
         };
         summary.hash = fnv1a64(summary.encode().as_bytes());
@@ -271,6 +299,69 @@ impl Summary {
         self.plain = plain;
         self.hash = fnv1a64(self.encode().as_bytes());
         self
+    }
+
+    /// The summary with the module's shape ([`shape::Shape`]); a hoisted name that is no declared
+    /// value export is left out. Called before [`Summary::with_constants`] (whose lines end the
+    /// encoding).
+    pub fn with_shape(mut self, shape: shape::Shape) -> Summary {
+        let mut hoisted: Vec<String> = shape
+            .hoisted
+            .into_iter()
+            .filter(|name| {
+                self.export(name).is_some_and(|export| {
+                    matches!(export.binding, Binding::Local(kind) if kind != ExportKind::Type)
+                })
+            })
+            .collect();
+        hoisted.sort_unstable();
+        hoisted.dedup();
+        let fresh = !self.esm
+            && !self.hidden
+            && !self.snapshot_default
+            && self.hoisted.is_empty()
+            && self.constants.is_empty()
+            && self.in_place.is_empty();
+        self.esm = shape.esm;
+        self.hidden = shape.hidden;
+        self.snapshot_default = shape.snapshot_default;
+        self.hoisted = hoisted;
+        if fresh {
+            // The shape's lines end the encoding (no `const` or `inplace` line yet), and
+            // FNV-1a's state is its hash: the hash goes on over them alone.
+            let mut lines = String::new();
+            self.encode_shape(&mut lines);
+            self.hash = fnv1a64_from(self.hash, lines.as_bytes());
+        } else {
+            self.hash = fnv1a64(self.encode().as_bytes());
+        }
+        debug_assert_eq!(self.hash, fnv1a64(self.encode().as_bytes()));
+        self
+    }
+
+    /// Whether every host compiles the module as an ES module ([`shape`]): an importer's read of
+    /// its export reads the binding.
+    pub fn esm(&self) -> bool {
+        self.esm
+    }
+
+    /// Whether the module may load a module its import list does not name ([`shape`]).
+    pub fn hidden(&self) -> bool {
+        self.hidden
+    }
+
+    /// Whether the default export is `export default <expression>` ([`shape`]): its binding is
+    /// set when that statement runs, whatever the summary records it as.
+    pub fn snapshot_default(&self) -> bool {
+        self.snapshot_default
+    }
+
+    /// Whether the declared export `name` is bound to a function declaration with a body
+    /// ([`shape`]): initialized when the module is instantiated.
+    pub fn hoisted(&self, name: &str) -> bool {
+        self.hoisted
+            .binary_search_by(|hoisted| hoisted.as_str().cmp(name))
+            .is_ok()
     }
 
     /// The summary with `constants` ([`Summary::constant`]); a name that is no declared value

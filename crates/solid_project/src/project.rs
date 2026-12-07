@@ -228,6 +228,22 @@ pub struct Project<R> {
     /// summary that gains, changes or loses the name asks them again ([`Project::propagate`]).
     /// A superset: an entry no longer read costs a lookup.
     alias_readers: FxHashMap<String, FxHashSet<FileId>>,
+    /// The files whose checks asked whether an import's binding is initialized
+    /// (`query::ConstantQuery::initialized`, registered by [`Project::reconstant`]): the
+    /// answer rests on the graph past the importer, so a change asks again every one it may
+    /// move: after an edit of one file's text, those reaching what it moved
+    /// ([`Project::moved_reach`]); after any other change, every one. A superset: an entry no
+    /// longer asking is dropped when processed again, or on a pass that asks every one.
+    init_readers: FxHashSet<FileId>,
+    /// `query::ConstantQuery::acyclic`'s walk, kept across asks and edits
+    /// (`query::Closures`): an initial ask reads what earlier ones closed, and an edit drops the
+    /// marks of the files that reach what it changed alone ([`Project::propagate`]).
+    closures: std::sync::Mutex<query::Closures>,
+    /// The graph's revision before the edit [`Project::update`] (or
+    /// [`Project::update_observed`]) is making, which changes one file's text alone: its
+    /// [`Project::propagate`] then asks again only the init readers that reach what the edit
+    /// moved. Any other change asks every one again.
+    edit_from: Option<u64>,
     /// By stem (the path a relative specifier or an alias target names, its module extension
     /// stripped): the files reading a constant through it. A file created or removed there
     /// (`c.js` beside `c.ts`, a `c/index.ts`, a `c/package.json`) may make the specifier name
@@ -298,6 +314,9 @@ impl<R: Resolver> Project<R> {
             reached: OnceLock::new(),
             constant_names: OnceLock::new(),
             alias_readers: FxHashMap::default(),
+            init_readers: FxHashSet::default(),
+            closures: std::sync::Mutex::default(),
+            edit_from: None,
             stem_readers: FxHashMap::default(),
             provisional: std::sync::atomic::AtomicBool::new(false),
             bundler_aliases: None,
@@ -382,6 +401,7 @@ impl<R: Resolver> Project<R> {
     /// Adds a file or replaces its text.
     pub fn update(&mut self, path: &str, text: &str) -> Update {
         let path = normalize_path(path);
+        self.edit_from = Some(self.graph.revision());
         if let Some(file) = self.graph.file(&path)
             && self.current(file, text)
         {
@@ -428,6 +448,7 @@ impl<R: Resolver> Project<R> {
     /// checks changed since the observer was made). Whether the compile's record was used.
     pub fn update_observed(&mut self, observer: Observer, text: &str) -> (Update, bool) {
         let path = observer.path;
+        self.edit_from = Some(self.graph.revision());
         if let Some(file) = self.graph.file(&path)
             && self.current(file, text)
         {
@@ -671,7 +692,7 @@ impl<R: Resolver> Project<R> {
         let all: Vec<FileId> = self.graph.files().collect();
         // The kept imports are the checks' (computed when a rule may ask the build fact).
         self.builds = OnceLock::new();
-        self.reconstant(&all);
+        self.reconstant(&all, Reask::All);
         self.recheck_cross(&all);
         for (file, text) in changed {
             if let Some(path) = self.graph.path(file).map(str::to_owned) {
@@ -906,7 +927,7 @@ impl<R: Resolver> Project<R> {
             })
             .collect();
         let readers = self.readers(&FxHashSet::default(), &stems);
-        let mut files = self.reconstant(&readers);
+        let mut files = self.reconstant(&readers, Reask::All);
         self.recheck_cross(&files);
         // A `package.json`, an `index.html`, a config the build fact reads its entries from, or a
         // file of an app's public directory (one may now shadow a page's script): the fact is
@@ -947,7 +968,7 @@ impl<R: Resolver> Project<R> {
         if aliased.is_empty() {
             return;
         }
-        for file in self.reconstant(&aliased) {
+        for file in self.reconstant(&aliased, Reask::All) {
             if !update.dirty.files.contains(&file) {
                 update.dirty.files.push(file);
             }
@@ -1479,6 +1500,7 @@ impl<R: Resolver> Project<R> {
             graph: &self.graph,
             summaries: Stored(&self.files),
             names: &self.constant_names,
+            closures: &self.closures,
         }
     }
 
@@ -1617,7 +1639,7 @@ impl<R: Resolver> Project<R> {
                 update.dirty.files.push(file);
             }
         }
-        self.reconstant(&rechecked);
+        self.reconstant(&rechecked, Reask::All);
         self.recheck_cross(&rechecked);
         update
     }
@@ -1631,10 +1653,62 @@ impl<R: Resolver> Project<R> {
     /// changed), and the files forwarding it; and an edit of a config an alias reads (a
     /// `package.json`'s `imports`, a `tsconfig.json`'s `paths`) reaches the files whose imports
     /// read it ([`Project::invalidate`]). The files processed again.
-    fn reconstant(&mut self, files: &[FileId]) -> Vec<FileId> {
+    fn reconstant(&mut self, files: &[FileId], init: Reask<'_>) -> Vec<FileId> {
         if self.checks.is_none() {
             return Vec::new();
         }
+        // Whether an import's binding is initialized (`query::ConstantQuery::initialized`)
+        // rests on the graph past the importer, not on its imports' summaries alone: an edit
+        // anywhere may close an import cycle through it, or hide an import of a module it
+        // reaches. The files whose checks asked one ([`Project::init_readers`], registered here:
+        // every file with new checks passes through) are asked again wherever the change was,
+        // those it may move (`init`).
+        let asks_initialized = |files: &[Option<FileState>], file: FileId| {
+            files
+                .get(file.index())
+                .and_then(|state| state.as_ref()?.checks.as_ref()?.constants.as_ref())
+                .is_some_and(|asked| {
+                    asked
+                        .iter()
+                        .any(|constant| constant.name.starts_with(query::INITIALIZED))
+                })
+        };
+        // After an edit of one file's text, the readers that reach what it moved
+        // ([`Project::propagate`]); after any other change, every one, the walk forgotten (a
+        // file on disk outside the project may make a specifier name two files).
+        let mut files = files.to_vec();
+        let listed: FxHashSet<FileId> = files.iter().copied().collect();
+        for &file in &files {
+            if asks_initialized(&self.files, file) {
+                self.init_readers.insert(file);
+            } else {
+                self.init_readers.remove(&file);
+            }
+        }
+        if matches!(init, Reask::All) {
+            self.closures
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
+            let state = &self.files;
+            self.init_readers.retain(|&file| {
+                solid_kernel::work::tick();
+                asks_initialized(state, file)
+            });
+        }
+        let mut others: Vec<FileId> = match init {
+            Reask::All => self.init_readers.iter().copied().collect(),
+            Reask::These(reach) => reach
+                .iter()
+                .copied()
+                .filter(|file| self.init_readers.contains(file))
+                .collect(),
+            Reask::None => Vec::new(),
+        };
+        others.retain(|file| !listed.contains(file));
+        others.sort_unstable_by_key(|file| file.index());
+        files.extend(others);
+        let files = &files[..];
         // The files whose recorded answers moved, with the current ones: the same text asks
         // the same imports again, so they are answered here, on this thread (the graph is not
         // shared with a batch's threads).
@@ -1648,7 +1722,8 @@ impl<R: Resolver> Project<R> {
             // One query for the pass: each (module, name) resolved once. The names a constant
             // can be read under are built on its first non-relative ask, if any.
             let mut query =
-                query::ConstantQuery::with_names(&self.graph, &stored, &self.constant_names);
+                query::ConstantQuery::with_names(&self.graph, &stored, &self.constant_names)
+                    .sharing_closures(&self.closures);
             // A component tag's imports (#134), answered alike, but each step that names a
             // module the project does not hold is wanted loaded, relative ones included: a file
             // the host's walk skips (a hidden or ignored directory's) that a component is
@@ -1671,6 +1746,7 @@ impl<R: Resolver> Project<R> {
                                         &components,
                                         &self.constant_names,
                                     )
+                                    .sharing_closures(&self.closures)
                                 })
                             } else {
                                 &mut query
@@ -2087,6 +2163,34 @@ impl<R: Resolver> Project<R> {
     }
 
     fn propagate(&mut self, change: Change) -> Update {
+        // The files whose import closure the change may move: those reaching a file it changed
+        // ([`Project::moved_reach`]), after an edit of one file's text; every one otherwise
+        // (every change asks the readers it may move again, so those it cannot move hold).
+        // With no init reader and no walk kept (a project none of whose checks asked yet: every
+        // file of a first load), the reach would select nothing: not walked.
+        let reach = self.edit_from.take().map(|before| {
+            let kept = !self.init_readers.is_empty()
+                || !self
+                    .closures
+                    .get_mut()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_empty();
+            let reach = if kept {
+                self.moved_reach(&change)
+            } else {
+                FxHashSet::default()
+            };
+            let after = self.graph.revision();
+            self.closures
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .forget(before, after, reach.iter().copied());
+            reach
+        });
+        let init = match &reach {
+            Some(reach) => Reask::These(reach),
+            None => Reask::All,
+        };
         // The export names of the summaries this change replaces or drops, old and new: what
         // the files reading one through an alias may have read ([`Project::alias_readers`]).
         let tracking = !self.alias_readers.is_empty();
@@ -2192,8 +2296,8 @@ impl<R: Resolver> Project<R> {
         // Any edit may move which builds load a module, for files the dirty walk does not reach
         // (an entry added, an import kept or dropped far away): computed again on first use.
         self.builds = OnceLock::new();
-        self.reconstant(&dirty.files);
-        for file in self.reconstant(&extra) {
+        self.reconstant(&dirty.files, init);
+        for file in self.reconstant(&extra, Reask::None) {
             if !dirty.files.contains(&file) {
                 dirty.files.push(file);
             }
@@ -2239,6 +2343,37 @@ impl<R: Resolver> Project<R> {
             return self.rescope_js(update);
         }
         update
+    }
+
+    /// The files whose import closure `change` (an edit of one file's text) may move
+    /// (`query::Closures::forget`): every file reaching, through the graph's edges as they are
+    /// now, one of the change's roots (the edited file, each importer whose imports answer
+    /// otherwise) or an importer of a file the edited one may share a specifier with
+    /// ([`crate::resolve::sharing_candidates`]: a file created beside `c.ts` makes `./c` name two
+    /// files). A file reaching none of them reaches the same files as before through the
+    /// same edges, each with the same summary, so its answer holds.
+    fn moved_reach(&self, change: &Change) -> FxHashSet<FileId> {
+        let mut stack: Vec<FileId> = change.roots.clone();
+        stack.extend(change.edges.iter().map(|diff| diff.importer));
+        for &root in &change.roots {
+            solid_kernel::work::tick();
+            let Some(path) = self.graph.path(root) else {
+                continue;
+            };
+            for candidate in crate::resolve::sharing_candidates(path) {
+                if let Some(other) = self.graph.file(&candidate) {
+                    stack.extend_from_slice(self.graph.importers(other));
+                }
+            }
+        }
+        let mut reach: FxHashSet<FileId> = FxHashSet::default();
+        while let Some(file) = stack.pop() {
+            solid_kernel::work::tick();
+            if reach.insert(file) {
+                stack.extend_from_slice(self.graph.importers(file));
+            }
+        }
+        reach
     }
 
     /// Whether `change` can move a JavaScript file into or out of a checking program
@@ -3274,6 +3409,18 @@ struct CoverageAsker<'p, R> {
     provisional: &'p std::sync::atomic::AtomicBool,
 }
 
+/// Which of the files whose checks asked whether an import's binding is initialized
+/// ([`Project::init_readers`]) [`Project::reconstant`] asks again, besides the ones it is
+/// given.
+enum Reask<'r> {
+    /// Every one: the change may have moved anything their answers rest on.
+    All,
+    /// Those among these (the files reaching what an edit moved).
+    These(&'r FxHashSet<FileId>),
+    /// None (another call of the same pass asks them).
+    None,
+}
+
 /// The summaries the store holds (the last ones applied).
 struct Stored<'p>(&'p [Option<FileState>]);
 
@@ -3288,6 +3435,9 @@ struct ConstantAsker<'p, R, S> {
     graph: &'p ModuleGraph<R>,
     summaries: S,
     names: &'p OnceLock<Arc<FxHashSet<String>>>,
+    /// [`Project::closures`]: each ask reads what the earlier ones closed (an importer per
+    /// ask, each walking its whole closure afresh, was quadratic over a chain of modules).
+    closures: &'p std::sync::Mutex<query::Closures>,
 }
 
 impl<R: Resolver, S: Summaries> ConstantAsker<'_, R, S> {
@@ -3298,9 +3448,12 @@ impl<R: Resolver, S: Summaries> ConstantAsker<'_, R, S> {
         let file = file?;
         if !query::relative_specifier(specifier) {
             return query::ConstantQuery::with_names(self.graph, &self.summaries, self.names)
+                .sharing_closures(self.closures)
                 .fact(file, specifier, name);
         }
-        query::ConstantQuery::new(self.graph, &self.summaries).fact(file, specifier, name)
+        query::ConstantQuery::new(self.graph, &self.summaries)
+            .sharing_closures(self.closures)
+            .fact(file, specifier, name)
     }
 }
 

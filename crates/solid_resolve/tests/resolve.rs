@@ -534,3 +534,44 @@ fn package_json_edits_reresolve() {
     let update = project.invalidate(&[&fixture.path("packages/ui/README.md")]);
     assert!(update.change.roots.is_empty());
 }
+
+/// A relative import of a file on disk that is no module (a stylesheet) is external; one of a
+/// path that names no file is unresolved (nothing found: a module may appear there), so the
+/// import closure it is in stays incomplete (research F1, `ConstantQuery::acyclic`).
+#[test]
+fn a_missing_relative_file_is_unresolved() {
+    use solid_project::query::{ConstantQuery, initialized_key};
+    use solid_summary::Fact;
+    let fixture = Fixture::new(&[
+        ("package.json", r#"{ "type": "module" }"#),
+        (
+            "src/i.js",
+            "import { C } from \"./t.js\";\nexport const D = C;\n",
+        ),
+        ("src/t.js", "import \"./style.css\";\nexport const C = 1;\n"),
+        (
+            "src/u.js",
+            "import \"./missing.js\";\nexport const C = 1;\n",
+        ),
+        (
+            "src/v.js",
+            "import { C } from \"./u.js\";\nexport const D = C;\n",
+        ),
+        ("src/style.css", "p {}\n"),
+    ]);
+    let project = load(&fixture, ResolveOptions::default());
+    assert_eq!(
+        target(&project, &fixture, "src/t.js", "./style.css"),
+        "external"
+    );
+    assert_eq!(
+        target(&project, &fixture, "src/u.js", "./missing.js"),
+        "unresolved"
+    );
+    let initialized = |importer: &str, specifier: &str| {
+        let file = project.graph().file(&fixture.path(importer)).unwrap();
+        ConstantQuery::new(project.graph(), &project).fact(file, specifier, &initialized_key("C"))
+    };
+    assert_eq!(initialized("src/i.js", "./t.js"), Some(Fact::Evaluated));
+    assert_eq!(initialized("src/v.js", "./u.js"), None);
+}
