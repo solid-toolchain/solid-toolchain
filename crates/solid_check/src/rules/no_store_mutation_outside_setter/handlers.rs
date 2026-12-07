@@ -56,7 +56,17 @@
 //!   name count as a projection; a namespace's `S.createStore` is read as the plain name;
 //! - (d) no projection in the module (P-H6e: a projection's draft reads under `writeOverride`,
 //!   and a getter it runs may dispatch; a derived `createStore(fn)` or
-//!   `createOptimisticStore(fn)` is one).
+//!   `createOptimisticStore(fn)` is one; a store-making primitive named by a string, or
+//!   destructured under another name, is taken for one).
+//!
+//! **Nothing else fires it**: Solid's `writeOverride` is global, so another module's projection
+//! (whose draft read runs a getter), like another module's setter serving a child proxy it was
+//! given, opens this store wherever it runs. What it may do there without touching this
+//! module's elements must not fire the listener ([`Candidate`]): move focus or show a popover
+//! elsewhere ([`IMPLICIT_EVENTS`]), dispatch at a node of its own in the element's subtree (the
+//! subtree [`Seal`]ed: native elements, text, expression children that cannot be nodes), or call
+//! back code of this module that reaches an element (`CheckCx::may_reach_elements`, for every
+//! listener).
 //!
 //! Cost: two walks of the module, each node once, each function's own code checked three ways
 //! ([`Mode`]); the closure of a setter's callback a memoized search over those summaries.
@@ -131,6 +141,9 @@ const ELEMENT_METHODS: &[&str] = &[
     "toSorted",
 ];
 
+/// The store-making primitives, by name.
+const STORE_MAKERS: &[&str] = &["createStore", "createProjection", "createOptimisticStore"];
+
 /// The keys whose definition makes a value run code where it is converted or serialized.
 const HOOK_KEYS: &[&str] = &["valueOf", "toString", "toJSON", "toLocaleString"];
 
@@ -143,6 +156,13 @@ const DEFINERS: &[&str] = &[
     "__proto__",
     "setPrototypeOf",
 ];
+
+/// The events the user agent fires at an element when other code moves focus or shows a
+/// popover elsewhere, touching nothing of this module's: focus leaving it (`blur`,
+/// `focusout`, and `change` where its value was edited), another popover's light dismiss
+/// hiding its own (`beforetoggle`). Another module's setter or projection may do so while its
+/// draft is open (Solid's `writeOverride` is global): never vouched.
+const IMPLICIT_EVENTS: &[&str] = &["blur", "focusout", "change", "beforetoggle"];
 
 /// The methods every `Event` has, which complete with no argument.
 const EVENT_METHODS: &[&str] = &[
@@ -238,6 +258,7 @@ pub(super) fn vouched(cx: &CheckCx<'_, '_>, found: &[(Span, SymbolId)]) -> Optio
         setter_calls: FxHashMap::default(),
         roots: FxHashMap::default(),
         frames: Vec::new(),
+        seals: Vec::new(),
         candidates: Vec::new(),
         functions: Vec::new(),
         events: FxHashMap::default(),
@@ -278,6 +299,9 @@ pub(super) fn vouched(cx: &CheckCx<'_, '_>, found: &[(Span, SymbolId)]) -> Optio
         return None;
     }
     let passed = |proxy: SymbolId| scan.passed.contains(&proxy) || shape.exported.contains(&proxy);
+    // Where code of the module may reach an element, another module's open draft (its
+    // setter's, or any projection's: `writeOverride` is global) may call it back: a prop's
+    // getter, a callback, an export.
     let reach = cx.may_reach_elements();
     // F4-b: the event is the host's: no event constructor named as a value (a dispatch's
     // event may be any object). Where F4 does not leave the listener built-ins intact,
@@ -296,13 +320,19 @@ pub(super) fn vouched(cx: &CheckCx<'_, '_>, found: &[(Span, SymbolId)]) -> Optio
     let mut writes = FxHashSet::default();
     for candidate in &scan.candidates {
         solid_kernel::work::tick();
-        if candidate.discarded || cx.never_delivered(candidate.attribute) {
+        if candidate.discarded
+            || reach
+            || !candidate.sealed
+            || IMPLICIT_EVENTS.contains(&candidate.event.as_str())
+            || candidate.reads.iter().any(|&proxy| passed(proxy))
+            || cx.never_delivered(candidate.attribute)
+        {
             continue;
         }
         let mut admitted = false;
         for &proxy in held_in.get(&candidate.function).into_iter().flatten() {
             solid_kernel::work::tick();
-            if closed.contains(&proxy) && (!passed(proxy) || (!reach && candidate.placed)) {
+            if closed.contains(&proxy) && (!passed(proxy) || candidate.placed) {
                 writes.insert((candidate.function, proxy));
                 admitted = true;
             }
@@ -347,6 +377,22 @@ struct Candidate {
     /// binding nothing reads, not exported), through native elements and fragments: nothing
     /// mounts it.
     discarded: bool,
+    /// The event, lower case (`onFocusOut`: `focusout`).
+    event: String,
+    /// No node of other code can be in the element's subtree, nor handed out of it ([`Seal`]):
+    /// an event other code dispatches at its own node there bubbles to the listener.
+    sealed: bool,
+    /// The proxies whose member chains are its subtree's expression children: store data
+    /// where the proxy is never handed on.
+    reads: Vec<SymbolId>,
+}
+
+/// A native element's subtree, as walked: [`Candidate::sealed`] and [`Candidate::reads`].
+struct Seal {
+    /// Only native elements, text and expression children that cannot be nodes; no `ref` and
+    /// no spread anywhere in it.
+    sealed: bool,
+    reads: Vec<SymbolId>,
 }
 
 /// A listener's event parameter and the spans of its reads [`Vouched`] (the module
@@ -704,6 +750,57 @@ impl<'a> Visit<'a> for Shape<'_> {
         }
     }
 
+    /// A store-making primitive's name as a string (`S["createProjection"]`,
+    /// `Reflect.get(S, "createStore")`): its calls are not read, so taken for a projection.
+    fn visit_string_literal(&mut self, literal: &StringLiteral<'a>) {
+        if literal
+            .value
+            .as_str()
+            .is_some_and(|value| STORE_MAKERS.contains(&value))
+        {
+            self.projection = true;
+        }
+    }
+
+    fn visit_template_literal(&mut self, template: &TemplateLiteral<'a>) {
+        if template.quasis.iter().any(|quasi| {
+            quasi
+                .value
+                .cooked
+                .and_then(|cooked| cooked.as_str())
+                .is_some_and(|cooked| STORE_MAKERS.contains(&cooked))
+        }) {
+            self.projection = true;
+        }
+        walk::walk_template_literal(self, template);
+    }
+
+    /// `const { createProjection: cp } = S`: read under another name, so a projection.
+    fn visit_binding_property(&mut self, property: &BindingProperty<'a>) {
+        if !property.shorthand
+            && property.key.static_name().is_some_and(|name| {
+                name.as_str()
+                    .is_some_and(|name| STORE_MAKERS.contains(&name))
+            })
+        {
+            self.projection = true;
+        }
+        walk::walk_binding_property(self, property);
+    }
+
+    fn visit_assignment_target_property_property(
+        &mut self,
+        property: &AssignmentTargetPropertyProperty<'a>,
+    ) {
+        if property.name.static_name().is_some_and(|name| {
+            name.as_str()
+                .is_some_and(|name| STORE_MAKERS.contains(&name))
+        }) {
+            self.projection = true;
+        }
+        walk::walk_assignment_target_property_property(self, property);
+    }
+
     /// A store-making primitive imported under another name: its calls are not read (a
     /// projection, a derived store, a seed of other code), so taken for a projection.
     fn visit_import_specifier(&mut self, specifier: &ImportSpecifier<'a>) {
@@ -901,6 +998,8 @@ struct Scan<'s, 'n> {
     /// The JSX roots' standing, by start.
     roots: FxHashMap<u32, Root>,
     frames: Vec<Frame>,
+    /// The native elements being walked, innermost last.
+    seals: Vec<Seal>,
     candidates: Vec<Candidate>,
     /// The functions being walked, with their plain first parameter.
     functions: Vec<(FnId, Option<SymbolId>)>,
@@ -1011,6 +1110,96 @@ impl Scan<'_, '_> {
         }
     }
 
+    /// Unseals the innermost native element being walked.
+    fn unseal(&mut self) {
+        if let Some(seal) = self.seals.last_mut() {
+            seal.sealed = false;
+        }
+    }
+
+    /// A JSX child of a native element or a fragment: what it may put in the subtree.
+    fn seal_child(&mut self, child: &JSXChild<'_>) {
+        match child {
+            JSXChild::Text(_) | JSXChild::Fragment(_) => {}
+            // A native child's own seal folds into this one when it ends.
+            JSXChild::Element(element) => {
+                if !self.is_native(&element.opening_element.name) {
+                    self.unseal();
+                }
+            }
+            JSXChild::ExpressionContainer(container) => {
+                if let Some(expression) = container.expression.as_expression() {
+                    let mut reads = Vec::new();
+                    if self.inert(expression, &mut reads) {
+                        if let Some(seal) = self.seals.last_mut() {
+                            seal.reads.extend(reads);
+                        }
+                    } else {
+                        self.unseal();
+                    }
+                }
+            }
+            JSXChild::Spread(_) => self.unseal(),
+        }
+    }
+
+    /// Whether `expression`'s value can be no node: a primitive, or a member chain of a proxy
+    /// (pushed to `reads`: store data where the proxy is never handed on).
+    fn inert(&self, expression: &Expression<'_>, reads: &mut Vec<SymbolId>) -> bool {
+        match expression.get_inner_expression() {
+            Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BigIntLiteral(_)
+            | Expression::StringLiteral(_)
+            | Expression::TemplateLiteral(_)
+            | Expression::BinaryExpression(_)
+            | Expression::UnaryExpression(_)
+            | Expression::UpdateExpression(_) => true,
+            Expression::ConditionalExpression(conditional) => {
+                self.inert(&conditional.consequent, reads)
+                    && self.inert(&conditional.alternate, reads)
+            }
+            // `a && b` yields `a` only where it is falsy: never a node.
+            Expression::LogicalExpression(logical) => {
+                (logical.operator == LogicalOperator::And || self.inert(&logical.left, reads))
+                    && self.inert(&logical.right, reads)
+            }
+            expression => {
+                let mut current = expression;
+                while let Some(member) = current.as_member_expression() {
+                    if matches!(member, MemberExpression::PrivateFieldExpression(_)) {
+                        return false;
+                    }
+                    current = member.object();
+                }
+                match current {
+                    Expression::Identifier(root)
+                        if !std::ptr::eq(current, expression)
+                            && self
+                                .symbol(root)
+                                .is_some_and(|symbol| self.proxies.contains(&symbol)) =>
+                    {
+                        reads.extend(self.symbol(root));
+                        true
+                    }
+                    _ => false,
+                }
+            }
+        }
+    }
+
+    /// A native element's tag: lower case, no dash, the DOM's.
+    fn is_native(&self, name: &JSXElementName<'_>) -> bool {
+        match name {
+            JSXElementName::Identifier(tag) => {
+                let tag = tag.name.as_str();
+                !tag.contains('-') && (self.native)(tag)
+            }
+            _ => false,
+        }
+    }
+
     /// Whether `identifier` is the current function's plain first parameter.
     fn is_event(&self, identifier: &IdentifierReference<'_>) -> bool {
         let symbol = self.symbol(identifier);
@@ -1106,18 +1295,24 @@ impl<'a> Visit<'a> for Scan<'_, '_> {
         solid_kernel::work::tick();
         let (placed, discarded) = self.standing(element.span);
         let opening = &element.opening_element;
-        let native = match &opening.name {
-            JSXElementName::Identifier(tag) => {
-                let tag = tag.name.as_str();
-                !tag.contains('-') && (self.native)(tag)
-            }
-            _ => false,
-        };
+        let native = self.is_native(&opening.name);
+        let first = self.candidates.len();
         if native {
+            self.seals.push(Seal {
+                sealed: true,
+                reads: Vec::new(),
+            });
             for attribute in &opening.attributes {
                 let JSXAttributeItem::Attribute(attribute) = attribute else {
+                    // A spread may hold a `ref`, or children.
+                    self.unseal();
                     continue;
                 };
+                // A `ref` hands the element to code (another module's, through a prop).
+                if matches!(&attribute.name, JSXAttributeName::Identifier(name) if name.name == "ref")
+                {
+                    self.unseal();
+                }
                 if !matches!(&attribute.name, JSXAttributeName::Identifier(_)) {
                     continue;
                 }
@@ -1135,17 +1330,29 @@ impl<'a> Visit<'a> for Scan<'_, '_> {
                 {
                     self.consume(value);
                 }
-                if let Some(function) = self.listener(value) {
+                if let Some(function) = self.listener(value)
+                    && let JSXAttributeName::Identifier(name) = &attribute.name
+                {
                     self.candidates.push(Candidate {
                         function,
                         tag: opening.name.span(),
                         attribute: attribute.span,
                         placed,
                         discarded,
+                        event: name
+                            .name
+                            .as_str()
+                            .strip_prefix("on")
+                            .unwrap_or_default()
+                            .to_ascii_lowercase(),
+                        sealed: false,
+                        reads: Vec::new(),
                     });
                 }
             }
         }
+        // This element's own listeners (its children's come after).
+        let own = first..self.candidates.len();
         // The attributes are handed on (a component's props, an element's values).
         self.frames.push(Frame::Other);
         self.visit_jsx_opening_element(opening);
@@ -1163,15 +1370,30 @@ impl<'a> Visit<'a> for Scan<'_, '_> {
             {
                 self.consume(expression);
             }
+            if native {
+                self.seal_child(child);
+            }
             self.visit_jsx_child(child);
         }
         self.frames.pop();
+        if native && let Some(seal) = self.seals.pop() {
+            for candidate in &mut self.candidates[own] {
+                candidate.sealed = seal.sealed;
+                candidate.reads.clone_from(&seal.reads);
+            }
+            // The enclosing native element's subtree holds this one's.
+            if let Some(outer) = self.seals.last_mut() {
+                outer.sealed &= seal.sealed;
+                outer.reads.extend(seal.reads);
+            }
+        }
     }
 
     fn visit_jsx_fragment(&mut self, fragment: &JSXFragment<'a>) {
         let (placed, discarded) = self.standing(fragment.span);
         self.frames.push(Frame::Tree { placed, discarded });
         for child in &fragment.children {
+            self.seal_child(child);
             self.visit_jsx_child(child);
         }
         self.frames.pop();

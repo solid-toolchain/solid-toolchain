@@ -25,7 +25,12 @@
 //! (`state.sub`) nested into another store, by a write, a returned value, or a draft value a
 //! callback assigned outward or threw, lands inside that store's setter (its draft serving the
 //! child opens the proxy's own store); `createStore` or `createProjection` under another name or
-//! a namespace's, with a value of other code in the seed, lands too. `result` reads `+state.count`:
+//! a namespace's or named by a string, with a value of other code in the seed, lands too. The
+//! `Y` rows (the second review): another module's component (`Sink`, given a child proxy it nests
+//! into its own store; `Lens`, given nothing, whose projection's draft read runs a getter: Solid's
+//! `writeOverride` is global) moves focus to its own input, clicks its own node inside the
+//! listener's element, or calls back code of the module that clicks: the listener's write lands
+//! with no code touching its element. `result` reads `+state.count`:
 //! a member returned as is hands on a child proxy. A module that throws after rendering never loads
 //! in the runner; its guard (a delegated listener needs the module loaded) is
 //! `solid_check`'s.
@@ -286,6 +291,34 @@ const PROBES: &[(&str, &str)] = &[
         "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0, sub: { v: 0 } });\nconst [outer, setOuter] = createStore({ x: null });\nlet btn;\nexport const go = () => { let leak; try { setState((s) => { throw s.sub; }); } catch (error) { leak = error; } setOuter((d) => { d.x = leak; }); setOuter((d) => { d.x.v; btn.click(); }); };\nexport const App = () => <button ref={btn} onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
     ),
     (
+        "Y blur as another module's setter moves focus",
+        "import { createStore } from \"solid-js\";\nimport { Sink } from \"./helper.js\";\nconst [state, setState] = createStore({ count: 0, sub: { v: 0 } });\nexport const App = () => <><input data-probe=\"focus\" onBlur={() => { state.count = 1; }} /><Sink s={state.sub} /></>;\nexport const result = () => +state.count;",
+    ),
+    (
+        "Y click bubbling from a component child's setter",
+        "import { createStore } from \"solid-js\";\nimport { Sink } from \"./helper.js\";\nconst [state, setState] = createStore({ count: 0, sub: { v: 0 } });\nexport const App = () => <div onClick={() => { state.count = 1; }}><Sink s={state.sub} /></div>;\nexport const result = () => +state.count;",
+    ),
+    (
+        "Y blur as another module's projection getter moves focus",
+        "import { createStore } from \"solid-js\";\nimport { Lens } from \"./helper.js\";\nconst [state, setState] = createStore({ count: 0 });\nexport const App = () => <><input data-probe=\"focus\" onBlur={() => { state.count = 1; }} /><Lens /></>;\nexport const result = () => +state.count;",
+    ),
+    (
+        "Y click bubbling from a component child's projection getter",
+        "import { createStore } from \"solid-js\";\nimport { Lens } from \"./helper.js\";\nconst [state, setState] = createStore({ count: 0 });\nexport const App = () => <div onClick={() => { state.count = 1; }}><Lens /></div>;\nexport const result = () => +state.count;",
+    ),
+    (
+        "Y our code reaching the element, called back in another module's projection getter",
+        "import { createStore } from \"solid-js\";\nimport { Lens } from \"./helper.js\";\nconst [state, setState] = createStore({ count: 0 });\nexport const App = () => <><button onClick={() => { state.count = 1; }} /><Lens poke={() => document.querySelector(\"button\").click()} /></>;\nexport const result = () => +state.count;",
+    ),
+    (
+        "X computed-member projection reads a foreign getter",
+        "import { createStore } from \"solid-js\";\nimport * as S from \"solid-js\";\nimport { user } from \"./helper.js\";\nconst [state, setState] = createStore({ count: 0 });\nexport const go = () => { const p = S[\"createProjection\"]((d) => { d.o.name; }, { o: user }); return p.o; };\nexport const App = () => <button onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
+    ),
+    (
+        "X destructured projection reads a foreign getter",
+        "import { createStore } from \"solid-js\";\nimport * as S from \"solid-js\";\nimport { user } from \"./helper.js\";\nconst [state, setState] = createStore({ count: 0 });\nconst { createProjection: cp } = S;\nexport const go = () => { const p = cp((d) => { d.o.name; }, { o: user }); return p.o; };\nexport const App = () => <button onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
+    ),
+    (
         "T listener in a dashed element",
         "export const App = () => <my-el data-probe onClick={() => { state.count = 1; }} />;\nexport const result = () => +state.count;",
     ),
@@ -319,6 +352,13 @@ const LANDED: &[&str] = &[
     "X listener via alias called inside nested store setter",
     "X draft leaked by a callback's assignment, nested into another store",
     "X draft leaked by a callback's throw, nested into another store",
+    "Y blur as another module's setter moves focus",
+    "Y click bubbling from a component child's setter",
+    "Y blur as another module's projection getter moves focus",
+    "Y click bubbling from a component child's projection getter",
+    "Y our code reaching the element, called back in another module's projection getter",
+    "X computed-member projection reads a foreign getter",
+    "X destructured projection reads a foreign getter",
 ];
 
 /// The probes the rule reports.
@@ -328,15 +368,11 @@ const REPORTED: &[&str] = &[
     "P-H2 onScroll",
     "P-H2 onFocus",
     "P-H7 onInput currentTarget.value",
-    "P-H7 preventDefault first",
     "P-H11 setter given a closed const",
-    "G closed setter in place",
     "G handler by const",
     "G handler by function declaration",
     "G local component",
     "G module-level element inserted",
-    "D rule-tests 3d460dba",
-    "D rule-tests c2a9de95",
 ];
 
 /// The exports an importer calls once the module loaded (ruling E): `go` where the module
@@ -419,6 +455,20 @@ fn run(dev: bool) -> Vec<Ran> {
             let stubbed = stubbed.replace(
                 "import { Child } from \"./helper.js\";",
                 "const Child = () => null;",
+            );
+            // Another module's component that nests the child proxy it is given into its own
+            // store, then, inside that store's setter, focuses and clicks its own elements:
+            // our element's `blur`, and a click bubbling up to our element.
+            let stubbed = stubbed.replace(
+                "import { Sink } from \"./helper.js\";",
+                "import { createStore as sinkStore } from \"solid-js\";\nconst Sink = (props) => { const [, setO] = sinkStore({ x: null }); let other; let inner; return <><b data-probe onClick={() => { setO((d) => { d.x = props.s; }); setO((d) => { d.x.v; other.focus(); inner.click(); }); }} /><input ref={other} /><i ref={inner} /></>; };",
+            );
+            // Another module's component, given no proxy, whose projection's draft read runs a
+            // getter (under Solid's global `writeOverride`) that calls its `poke` prop, then
+            // focuses and clicks its own elements.
+            let stubbed = stubbed.replace(
+                "import { Lens } from \"./helper.js\";",
+                "import { createProjection as lensProjection } from \"solid-js\";\nconst Lens = (props) => { let other; let inner; return <><b data-probe onClick={() => { const p = lensProjection((d) => { d.o = { get g() { if (props.poke) props.poke(); other.focus(); inner.click(); return 1; } }; d.o.g; }, { o: null }); p.o; }} /><input ref={other} /><i ref={inner} /></>; };",
             );
             // Another module's object, whose getter and conversion click the first button.
             let stubbed = stubbed.replace(

@@ -152,8 +152,17 @@ HI + OD reports a listener's write only where no draft of the store can be open 
   unless its value is consumed where it stands (an operand, a test, a template, a native
   element's child or attribute, a write's target); a callback assigns no outer binding and
   throws only a primitive; `createStore`, `createProjection` and `createOptimisticStore`
-  imported under another name count as a projection, and a namespace's `S.createStore` is read
-  as the plain name.
+  imported under another name, named by a string (`S["createProjection"]`) or destructured
+  under another name count as a projection, and a namespace's `S.createStore` is read as the
+  plain name.
+- **Nothing else fires it** (the second review): another module's open draft (its setter's,
+  serving a child proxy it was given, or any projection's: Solid's write override is global)
+  may fire the listener without touching this module's element. So: not an event that focus
+  moving elsewhere or another popover fires (`blur`, `focusout`, `change`, `beforetoggle`); the
+  element's subtree holds only native elements, text and expression children that cannot be
+  nodes (a primitive, or a member of a proxy never handed on), no component, `ref` or spread (a
+  node of other code there bubbles its events up); and no code of the module may reach an
+  element (it may be called back from that draft).
 
 `solid_equiv/tests/store_writes_handlers.rs` runs the ruling's probes and every guard's twin:
 each report a write the runtime ignored, each twin's write landing.

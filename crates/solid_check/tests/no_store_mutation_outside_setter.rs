@@ -16,7 +16,7 @@ use support::scaling::assert_linear;
 
 const RULE: &str = "solid/no-store-mutation-outside-setter";
 
-const STORE: &str = "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0, list: [1], user: { name: \"a\" }, flag: true });\n";
+const STORE: &str = "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0, items: [1], user: { name: \"a\" }, flag: true });\n";
 
 /// How the module is checked.
 #[derive(Clone)]
@@ -373,7 +373,7 @@ fn listener_on_a_disabled_control_is_silent() {
 /// callback.
 #[test]
 fn listener_guards_od_a_and_b() {
-    let closed = "export const go = () => setState((s) => { s.count = 2; s.list.push(1); s.list.map((x) => x + 1); [1].map((x) => x); });";
+    let closed = "export const go = () => setState((s) => { s.count = 2; s.items.push(1); s.items.map((x) => x + 1); [1].map((x) => x); });";
     listener_pairs(&[
         (
             "const h = () => { state.count = 1; };\nh();\nexport const App = () => <button onClick={h} />;",
@@ -438,7 +438,7 @@ fn listener_guards_od_a_and_b() {
         ),
         (
             &format!(
-                "{BUTTON}\nexport const go = () => setState((s) => {{ s.list.at(0).click(); }});"
+                "{BUTTON}\nexport const go = () => setState((s) => {{ s.items.at(0).click(); }});"
             ),
             &format!("{BUTTON}\n{closed}"),
         ),
@@ -562,10 +562,10 @@ fn listener_guards_od_a_and_b() {
         ),
         (
             &format!(
-                "{BUTTON}\nimport {{ list }} from \"./helper\";\nexport const go = () => setState((s) => {{ s.list.push(...list); }});"
+                "{BUTTON}\nimport {{ list }} from \"./helper\";\nexport const go = () => setState((s) => {{ s.items.push(...list); }});"
             ),
             &format!(
-                "{BUTTON}\nexport const go = () => setState((s) => {{ s.list.push(...[1, 2]); }});"
+                "{BUTTON}\nexport const go = () => setState((s) => {{ s.items.push(...[1, 2]); }});"
             ),
         ),
         (
@@ -702,7 +702,7 @@ fn linear_in_listeners() {
             let mut source = STORE.to_string();
             for i in 0..n {
                 source.push_str(&format!(
-                    "const b{i} = () => {i} + b{}();\nexport const go{i} = () => setState((s) => {{ s.count = b{i}(); s.list.map((x) => x + {i}); }});\nexport const A{i} = () => <div><input onInput={{(e) => {{ e.preventDefault(); e.target.value; state.count = {i}; }}}} /></div>;\n",
+                    "const b{i} = () => {i} + b{}();\nexport const go{i} = () => setState((s) => {{ s.count = b{i}(); s.items.map((x) => x + {i}); }});\nexport const A{i} = () => <div><input onInput={{(e) => {{ e.preventDefault(); e.target.value; state.count = {i}; }}}} /></div>;\n",
                     (i + 1) % n,
                 ));
             }
@@ -810,7 +810,7 @@ setTimeout(() => { b.n = 1; });
 fn draft_writes_are_silent() {
     silent(&format!(
         r#"{STORE}function bump() {{ state.count++; }}
-setTimeout(() => setState((s) => {{ s.count++; delete s.flag; s.list.push(2); }}));
+setTimeout(() => setState((s) => {{ s.count++; delete s.flag; s.items.push(2); }}));
 setTimeout(() => setState(() => {{ state.count = 5; }}));
 setTimeout(() => setState(() => bump()));
 setTimeout(() => setState(function () {{ state.count = 1; }}));
@@ -1105,7 +1105,7 @@ fn deeper_paths_and_other_receivers_are_silent() {
     silent(&format!(
         r#"{STORE}const alias = state;
 export function start(props) {{
-  setTimeout(() => {{ state.user.name = "b"; state.list[0] = 2; state.list.push(3); }});
+  setTimeout(() => {{ state.user.name = "b"; state.items[0] = 2; state.items.push(3); }});
   setTimeout(() => {{ alias.count = 1; }});
   setTimeout(() => {{ Object.assign(state, {{ count: 1 }}); [state.count] = [1]; }});
   setTimeout((state) => {{ state.count = 1; }});
@@ -2350,6 +2350,78 @@ fn listener_guards_child_proxies_and_renamed_primitives() {
                 "{own}import {{ createProjection as cp }} from \"solid-js\";\n{BUTTON}\nexport const p = cp((d) => {{}}, {{ n: 0 }});"
             ),
             &format!("{own}{BUTTON}"),
+        ),
+    ]);
+}
+
+/// Second review: another module's open draft (its setter's, serving a child proxy handed to it,
+/// or any projection's: Solid's `writeOverride` is global) may fire the listener without touching
+/// the module's element. Focus moving elsewhere fires `blur`, `focusout` and `change`, another
+/// popover shown fires `beforetoggle`; a node of other code in the element's subtree bubbles its
+/// own events to the listener; code of the module that reaches an element may be called back.
+/// Each silent row's runtime twin lands (`solid_equiv/tests/store_writes_handlers.rs`, the `Y`
+/// rows).
+#[test]
+fn listener_guards_events_other_code_fires() {
+    let write = "() => { state.count = 1; }";
+    let blur = format!("export const App = () => <input onBlur={{{write}}} />;");
+    let focusout = format!("export const App = () => <div onFocusOut={{{write}}} />;");
+    let change = format!("export const App = () => <input onChange={{{write}}} />;");
+    let toggle = format!("export const App = () => <div popover onBeforeToggle={{{write}}} />;");
+    let focus = format!("export const App = () => <input onFocus={{{write}}} />;");
+    let component = format!(
+        "import {{ Child }} from \"./helper\";\nexport const App = () => <div onClick={{{write}}}><Child /></div>;"
+    );
+    let component_twin = format!(
+        "import {{ Child }} from \"./helper\";\nexport const App = () => <><div onClick={{{write}}}><span /></div><Child /></>;"
+    );
+    let nested = format!(
+        "import {{ Child }} from \"./helper\";\nexport const App = () => <div onClick={{{write}}}><p><Child /></p></div>;"
+    );
+    let node = format!(
+        "import {{ node }} from \"./helper\";\nexport const App = () => <div onClick={{{write}}}>{{node()}}</div>;"
+    );
+    let text = format!(
+        "import {{ node }} from \"./helper\";\nexport const App = () => <div onClick={{{write}}}>{{`${{node()}}`}}{{state.count + 1}}{{state.user.name}}</div>;"
+    );
+    let handed = format!(
+        "import {{ sink }} from \"./helper\";\nexport const go = () => sink(state.user);\nexport const App = () => <div onClick={{{write}}}>{{state.user.name}}</div>;"
+    );
+    let handed_twin = format!(
+        "import {{ sink }} from \"./helper\";\nexport const go = () => sink(state.user);\nexport const App = () => <div onClick={{{write}}}>{{\"a\"}}</div>;"
+    );
+    let reach = format!("{BUTTON}\nlet b;\nexport const Other = () => <i ref={{b}} />;");
+    listener_pairs(&[
+        (&blur, &focus),
+        (&focusout, &focus),
+        (&change, &focus),
+        (&toggle, &focus),
+        (&component, &component_twin),
+        (&nested, &component_twin),
+        (&node, &text),
+        (&handed, &handed_twin),
+        (&reach, BUTTON),
+    ]);
+}
+
+/// Second review: a store-making primitive named by a string or destructured under another name
+/// is read like a renamed import (a projection; `X computed-member projection …` lands).
+#[test]
+fn listener_guards_primitives_named_by_strings() {
+    let own = "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nimport * as S from \"solid-js\";\n";
+    let row = |go: &str| format!("{own}{BUTTON}\nexport const go = () => {go};");
+    listener_pairs(&[
+        (
+            &row("S[\"createProjection\"]((d) => {}, { n: 0 })"),
+            &row("S.other((d) => {}, { n: 0 })"),
+        ),
+        (
+            &row("S[`createOptimisticStore`]((d) => {}, { n: 0 })"),
+            &row("S.other((d) => {}, { n: 0 })"),
+        ),
+        (
+            &row("{ const { createProjection: cp } = S; return cp((d) => {}, { n: 0 }); }"),
+            &row("{ const { other: cp } = S; return cp((d) => {}, { n: 0 }); }"),
         ),
     ]);
 }
