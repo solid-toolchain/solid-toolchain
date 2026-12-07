@@ -92,7 +92,9 @@
 //! modules ([`solid_semantic::host::test_module`]) are checked under the runner's posture; every
 //! other one under the app's, which each report holds of (the shipped build). The test
 //! runner's compile of such a module is one more compile a report of every compile
-//! (`OutputMode::Web`'s, `removed-api`'s) does not read.
+//! (`OutputMode::Web`'s, `removed-api`'s) does not read. Nor does a report read a test's
+//! `vi.mock("./t.js", factory)`: the module importing `t.js` then reads the factory's object
+//! (an export it leaves out throws, Vitest's mock proxy), outside the shipped build too.
 
 use std::path::{Path, PathBuf};
 
