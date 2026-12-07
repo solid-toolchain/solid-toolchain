@@ -4029,6 +4029,35 @@ fn throwing_for_row_can_halt_first_flush() {
     );
 }
 
+/// Fact F1-S: `render` reads the returned value in a render effect at the first flush, before
+/// the queued user effects; a thunk there that throws halts the runtime
+/// (`Completion::read_runs_code`).
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn throwing_returned_thunk_halts_first_flush() {
+    check_anchored_with(
+        &[
+            (
+                "F1-S a returned thunk throws before the first flush applies a queued effect",
+                "export function App() { createEffect(() => 1, () => { S(a); }); return [<p />, () => t()]; }",
+                &[("a U U", "- -")],
+            ),
+            (
+                "F1-S twin: a thunk in a returned fragment; a binding holding one",
+                "export function App() { createEffect(() => 1, () => { S(a); }); const f = () => t(); return <><p />{f}</>; }",
+                &[("a U U", "- -")],
+            ),
+            (
+                "F1-S twin: an inert returned value",
+                "export function App() { createEffect(() => 1, () => { S(a); }); return [<p />, <>text<b /></>, true ? <i /> : null, false && <u />]; }",
+                &[("a P U", "R -")],
+            ),
+        ],
+        Fact::Executes,
+        READ,
+    );
+}
+
 #[test]
 #[ignore = "needs Node and `pnpm install`"]
 fn mount_dropped_values_are_vacuous() {

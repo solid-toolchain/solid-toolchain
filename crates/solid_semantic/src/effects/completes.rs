@@ -240,7 +240,7 @@ use oxc_span::{GetSpan, Span};
 use oxc_str::CompactStr;
 use oxc_syntax::{
     node::NodeId,
-    operator::{AssignmentOperator, BinaryOperator, UnaryOperator},
+    operator::{AssignmentOperator, BinaryOperator, LogicalOperator, UnaryOperator},
     reference::ReferenceId,
     scope::{ScopeFlags, ScopeId},
     symbol::{SymbolFlags, SymbolId},
@@ -673,6 +673,10 @@ pub struct Completion {
     /// argument and its expression body, in source order, with what reading the value runs
     /// ([`Completion::returned`]).
     values: FxHashMap<FnId, Vec<Returned>>,
+    /// The functions some `return` (or arrow expression body) of which hands over a value
+    /// whose read may run code ([`Completion::read_runs_code`]): fact F1-S's renderer reads
+    /// an exported component's value at the first flush.
+    read_runs: FxHashSet<FnId>,
     /// M14 K-Provider: the tags of closed contexts ([`Items::provider`]), by their names'
     /// starts ([`Completion::provider`]).
     providers: FxHashMap<u32, Provider>,
@@ -1049,6 +1053,7 @@ impl Completion {
                 tag_returns: RefCell::default(),
                 readers: RefCell::default(),
                 values: FxHashMap::default(),
+                read_runs: FxHashSet::default(),
                 providers: FxHashMap::default(),
             },
             firsts: FxHashMap::default(),
@@ -1351,6 +1356,16 @@ impl Completion {
     /// `executes`' question (a consumed value, its return run and its argument completed).
     pub fn returned(&self, function: FnId) -> &[Returned] {
         self.values.get(&function).map_or(&[], Vec::as_slice)
+    }
+
+    /// Fact F1-S: whether some `return` of `function`'s own (its arrow expression body
+    /// included, a `return` in a `try` with a finalizer too) hands over a value whose read by
+    /// Solid 2.0.4's renderer may run code: anything but a literal, a native element, or an
+    /// array, fragment, conditional or `&&` of those ([`Items::inert_value`]). The fresh
+    /// client's `render` reads the value in a render effect at the first flush, before the
+    /// queued user effects: a throw there halts the runtime.
+    pub fn read_runs_code(&self, function: FnId) -> bool {
+        self.read_runs.contains(&function)
     }
 
     /// M14 K-Provider: the provider tag whose name starts at `tag` ([`Part::Provider`]).
@@ -4598,7 +4613,13 @@ impl Items<'_> {
         let Some(Some(function)) = self.stack.last().copied() else {
             return;
         };
-        if function == FnId::MODULE || self.finalizing == Some(function) {
+        if function == FnId::MODULE {
+            return;
+        }
+        if !self.inert_value(value) {
+            self.record.read_runs.insert(function);
+        }
+        if self.finalizing == Some(function) {
             return;
         }
         let mut reads = Vec::new();
@@ -4659,6 +4680,63 @@ impl Items<'_> {
             )),
             _ => out.push(Part::Opaque),
         }
+    }
+
+    /// Fact F1-S: whether reading `value` the way Solid 2.0.4's `flatten` does runs no code
+    /// of the module's and throws nothing ([`Completion::read_runs_code`]): a literal, a
+    /// template without substitutions, a native element (its own content is a step of its
+    /// own), an array without spreads, a fragment of text, native elements and empty
+    /// containers, a conditional of two such, `a && b` with `b` such (a falsy value is never a
+    /// function), a sequence ending in one. Not a function, a binding, a call, a component.
+    fn inert_value(&self, value: &Expression<'_>) -> bool {
+        solid_kernel::work::tick();
+        match value.get_inner_expression() {
+            Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+            | Expression::BigIntLiteral(_) => true,
+            Expression::TemplateLiteral(template) => template.expressions.is_empty(),
+            Expression::Identifier(identifier) => {
+                identifier.name == "undefined" && self.symbol(identifier).is_none()
+            }
+            Expression::JSXElement(element) => self.element_read(element) == Part::Inert,
+            Expression::JSXFragment(fragment) => self.inert_fragment(fragment),
+            Expression::ArrayExpression(array) => {
+                array.elements.iter().all(|element| match element {
+                    ArrayExpressionElement::SpreadElement(_) => false,
+                    ArrayExpressionElement::Elision(_) => true,
+                    element => element
+                        .as_expression()
+                        .is_some_and(|element| self.inert_value(element)),
+                })
+            }
+            Expression::ConditionalExpression(conditional) => {
+                self.inert_value(&conditional.consequent)
+                    && self.inert_value(&conditional.alternate)
+            }
+            Expression::LogicalExpression(logical) if logical.operator == LogicalOperator::And => {
+                self.inert_value(&logical.right)
+            }
+            Expression::SequenceExpression(sequence) => sequence
+                .expressions
+                .last()
+                .is_some_and(|last| self.inert_value(last)),
+            _ => false,
+        }
+    }
+
+    /// [`Items::inert_value`] of a fragment.
+    fn inert_fragment(&self, fragment: &JSXFragment<'_>) -> bool {
+        fragment.children.iter().all(|child| match child {
+            JSXChild::Text(_) => true,
+            JSXChild::Element(element) => self.element_read(element) == Part::Inert,
+            JSXChild::Fragment(inner) => self.inert_fragment(inner),
+            JSXChild::ExpressionContainer(container) => {
+                matches!(container.expression, JSXExpression::EmptyExpression(_))
+            }
+            JSXChild::Spread(_) => false,
+        })
     }
 
     /// [`Items::reads`] of a fragment's children.

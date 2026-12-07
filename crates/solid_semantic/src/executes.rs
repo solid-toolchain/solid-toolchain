@@ -856,7 +856,11 @@ impl Chains {
                 }
                 None => return None,
                 Some((from, u32::MAX)) if from == FnId::MODULE => {
-                    if self.entry(current) != Some(Entry::ExportedComponent) {
+                    // The renderer reads the value it returns at the first flush, before the
+                    // queued user effects: a read that runs code may halt the flush first.
+                    if self.entry(current) != Some(Entry::ExportedComponent)
+                        || completion.read_runs_code(current)
+                    {
                         return None;
                     }
                     let module = flush.returns_blamed(

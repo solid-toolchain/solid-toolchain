@@ -238,6 +238,26 @@ const CASES: &[(&str, &str, &[&str])] = &[
         &["a U U"],
     ),
     (
+        "F1-S twin: the renderer calls a returned thunk at the first flush (it throws)",
+        "export function App() { createEffect(() => 1, () => { void \"@a\"; }); return [<p />, () => { throw new Error(); }]; }",
+        &["a U U"],
+    ),
+    (
+        "F1-S twin: a thunk in a returned fragment, in a nested array, a binding holding one",
+        "export function App() { createEffect(() => 1, () => { void \"@a\"; }); return <><p />{() => { throw new Error(); }}</>; }\nexport function B() { createEffect(() => 1, () => { void \"@b\"; }); return [<p />, [() => { throw new Error(); }]]; }\nexport function E() { createEffect(() => 1, () => { void \"@e\"; }); const f = () => { throw new Error(); }; return [<p />, f]; }",
+        &["a U U", "b U U", "e U U"],
+    ),
+    (
+        "F1-S twin: a thunk returned under a finally, an arrow's expression body",
+        "export function App() { createEffect(() => 1, () => { void \"@a\"; }); try { return [<p />, () => { throw new Error(); }]; } finally { void 0; } }\nexport const B = () => (createEffect(() => 1, () => { void \"@b\"; }), [<p />, () => { throw new Error(); }]);",
+        &["a U U", "b U U"],
+    ),
+    (
+        "F1-S: an inert returned value (an array, a fragment, a conditional, `&&` of native elements)",
+        "export function App() { createEffect(() => 1, () => { void \"@a\"; }); return [<p />, <>text<b /></>, true ? <i /> : null, false && <u />, undefined]; }",
+        &["a P U"],
+    ),
+    (
         "F1-S twin: an earlier apply half that throws halts the flush",
         "export function App() { createEffect(() => 1, () => { throw new Error(); }); createEffect(() => 1, () => { void \"@a\"; }); return <p />; }",
         &["a U U"],
