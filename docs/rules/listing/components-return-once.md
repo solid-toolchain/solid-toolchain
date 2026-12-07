@@ -29,7 +29,9 @@
   `untrack`ed read too), or, under the props premise, a member of the props at a key not
   constant at every render site (`CheckCx::props_member_constant`), a snapshot of such a read
   (`Captures::snapshot`, or a `const` of the component's initialized from such a condition,
-  #149), or a local the props parameter's pattern binds. Unknown conditions
+  #149), or a local the props parameter's pattern binds; not a read in a discarded part of a
+  sequence (`(s(), x)` is `x`, #240; a write before the read, `(setS(1), s())`, keeps the
+  report: Solid stages it, the read returns the committed value). Unknown conditions
   (`matchMedia`, `localStorage`, a module `let`, an imported context or flag) are not reported:
   they may never change. Nor a truthiness settled whatever the rest holds (`x && false`,
   `x || FORCE`, `[s()]`, `typeof x`; through a `const` of the component's too, #149) or by

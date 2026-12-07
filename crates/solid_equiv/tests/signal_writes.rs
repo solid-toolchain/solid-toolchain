@@ -185,6 +185,63 @@ const SHOW_KEYED: &str = "import { Show } from \"solid-js\";\nexport function Ap
 const DISPOSED_BEFORE_PROP: &str = "import { Show } from \"solid-js\";\nexport function App() {\n  const [n, setN] = createSignal(0);\n  const [show, setShow] = createSignal(true);\n  setTimeout(() => setShow(false));\n  setTimeout(() => setN(1));\n  return <div><Show when={show()}><Child n={n()} /></Show></div>;\n}\n";
 
 const PROBES: &[Probe] = &[
+    // #240: a test that writes the signal before it reads it. Solid 2.0.4 stages the write:
+    // the read returns the committed value and the write commits after the run, so the early
+    // return is stale and stays reported, as the plain read is (with or without `ownedWrite`).
+    // A write of the value the signal holds changes nothing: silent (`Calls::range`). A read
+    // in a discarded part of a sequence decides nothing (`(s(), setS(1))` is the setter's
+    // result): silent, no difference (main reported it).
+    Probe {
+        name: "w240-plain-read",
+        declarations: "",
+        local: r#"const [s, setS] = createSignal(0);
+setTimeout(() => setS(1));"#,
+        condition: "s()",
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "w240-write-then-read",
+        declarations: "",
+        local: r#"const [s, setS] = createSignal(0, { ownedWrite: true });"#,
+        condition: "(setS(1), s())",
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "w240-write-then-read-plain",
+        declarations: "",
+        local: r#"const [s, setS] = createSignal(0);"#,
+        condition: "(setS(1), s())",
+        shape: Shape::Return,
+        rule: CRO,
+        reported: true,
+        stale: true,
+    },
+    Probe {
+        name: "w240-write-same-then-read",
+        declarations: "",
+        local: r#"const [s, setS] = createSignal(0, { ownedWrite: true });"#,
+        condition: "(setS(0), s())",
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
+    Probe {
+        name: "w240-read-then-write",
+        declarations: "",
+        local: r#"const [s, setS] = createSignal(0, { ownedWrite: true });"#,
+        condition: "(s(), setS(1))",
+        shape: Shape::Return,
+        rule: CRO,
+        reported: false,
+        stale: false,
+    },
     // Never changes.
     Probe {
         name: "no-setter",

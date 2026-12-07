@@ -1884,6 +1884,74 @@ fn a_branch_whose_test_never_flips_reports_only_what_changes_in_it() {
     }
 }
 
+/// #240: a read in a discarded part of a sequence decides nothing: `(s(), setS(1))` is the
+/// setter's result, `(s(), x)` is `x` (`main` reported both). A write before the read keeps the
+/// report: Solid 2.0.4 stages the write, so `(setS(1), s())` reads the committed value and the
+/// write commits after the run (`solid_equiv` `signal_writes` `w240-*`: stale; a write of the
+/// value it holds changes nothing: silent).
+#[test]
+fn a_read_whose_value_a_sequence_discards_is_no_evidence() {
+    for (local, test, reports) in [
+        (
+            "const [s, setS] = createSignal(0);\n  setTimeout(() => setS(1));",
+            "s()",
+            1,
+        ),
+        ("const [s, setS] = createSignal(0);", "(setS(1), s())", 1),
+        (
+            "const [s, setS] = createSignal(0, { ownedWrite: true });",
+            "(setS(1), s())",
+            1,
+        ),
+        ("const [s, setS] = createSignal(0);", "(setS(0), s())", 0),
+        ("const [s, setS] = createSignal(0);", "(s(), setS(1))", 0),
+        (
+            "const [s, setS] = createSignal(0);\n  setTimeout(() => setS(1));",
+            "(s(), unknown())",
+            0,
+        ),
+        (
+            "const [s, setS] = createSignal(0);\n  setTimeout(() => setS(1));",
+            "check((s(), unknown()))",
+            0,
+        ),
+        (
+            "const [s, setS] = createSignal(0);\n  setTimeout(() => setS(1));",
+            "untrack(() => (s(), unknown()))",
+            0,
+        ),
+        // The last expression is the value: still reported.
+        (
+            "const [s, setS] = createSignal(0);\n  setTimeout(() => setS(1));",
+            "(unknown(), s())",
+            1,
+        ),
+        (
+            "const [s, setS] = createSignal(0);\n  setTimeout(() => setS(1));",
+            "check((unknown(), s()))",
+            1,
+        ),
+        (
+            "const [s, setS] = createSignal(0);\n  setTimeout(() => setS(1));",
+            "untrack(() => (unknown(), s()))",
+            1,
+        ),
+    ] {
+        let source = format!(
+            "import {{ createSignal, untrack }} from 'solid-js';\ndeclare function unknown(): boolean;\ndeclare function check(v: unknown): boolean;\nexport function App() {{\n  {local}\n  if ({test}) return <i>yes</i>;\n  return <b>no</b>;\n}}"
+        );
+        assert_eq!(check(RULE, &source).len(), reports, "{source}");
+    }
+    // The final conditional the same way.
+    let final_return = |test: &str| {
+        format!(
+            "import {{ createSignal }} from 'solid-js';\ndeclare function unknown(): boolean;\nexport function App() {{\n  const [s, setS] = createSignal(0);\n  setTimeout(() => setS(1));\n  return {test} ? <i>yes</i> : <b>no</b>;\n}}"
+        )
+    };
+    assert_none(RULE, &final_return("(s(), unknown())"));
+    assert_eq!(check(RULE, &final_return("(unknown(), s())")).len(), 1);
+}
+
 /// #332 (review of #327, note 1): whether a statement always leaves is followed 32 statements
 /// deep; past that it is not known, and what follows it is never walked: silent. A leaving
 /// branch nested past the limit before a proven-taken changing choice or a final conditional

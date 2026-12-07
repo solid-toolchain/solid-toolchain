@@ -18,7 +18,8 @@
 //! `Captures::snapshot`, or a `const` the component initializes from such a condition read
 //! once, `const ok = u !== undefined` over `const u = props.user`: [`Evidence::aliases`],
 //! #149), or a local an object pattern of a prop binds; through operators,
-//! members, calls and literals evaluated whenever the condition is. Not reported (audit 3, item
+//! members, calls and literals evaluated whenever the condition is (of a sequence, its last
+//! expression: `(s(), x)` is `x`, [`Order`], #240). Not reported (audit 3, item
 //! 8, "Unknown stays silent"): a condition nothing shows can change (`matchMedia(…).matches`,
 //! `localStorage`, a module `let`, an imported context or flag, a global: it may hold the same
 //! value forever, and the branch taken is then the only one); a truthiness settled whatever
@@ -895,7 +896,9 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
         building: Option<&FxHashMap<SymbolId, bool>>,
     ) -> bool {
         let cx = self.cx;
-        if self.changing_read(expression) {
+        // #240: a read in a part of a sequence whose value is discarded is no evidence.
+        let order = Order::of(expression);
+        if self.changing_read(expression, &order) {
             return true;
         }
         let truthy = |node: &Expression<'_>| self.settled(node);
@@ -909,7 +912,7 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
                 Expression::CallExpression(_)
                     | Expression::StaticMemberExpression(_)
                     | Expression::ComputedMemberExpression(_)
-            ) && self.changing_read(node)
+            ) && self.changing_read(node, &order)
             {
                 return true;
             }
@@ -948,8 +951,9 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
                 {
                     work.push(&assignment.right);
                 }
+                // Only the last expression is the sequence's value (#240): `(s(), x)` is `x`.
                 Expression::SequenceExpression(sequence) => {
-                    work.extend(sequence.expressions.iter())
+                    work.extend(sequence.expressions.last());
                 }
                 Expression::TemplateLiteral(template) => work.extend(template.expressions.iter()),
                 Expression::ArrayExpression(array) => {
@@ -971,21 +975,7 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
                             work.extend(arrow.get_expression());
                         }
                         Some(Expression::Identifier(accessor))
-                            if accessor
-                                .reference_id
-                                .get()
-                                .and_then(|reference| {
-                                    cx.facts.scoping.get_reference(reference).symbol_id()
-                                })
-                                .is_some_and(|symbol| match cx.calls().tracked(symbol) {
-                                    // A direct read of the accessor: a write not shown only
-                                    // silences it (the test is not shown to change).
-                                    Some(Tracked::Accessor) => {
-                                        matches!(cx.calls().changes(symbol), Changes::Shown(_))
-                                    }
-                                    Some(Tracked::Memo) => self.memo_changes(symbol),
-                                    _ => false,
-                                }) =>
+                            if order.reads(call.span) && self.accessor_changes(accessor) =>
                         {
                             return true;
                         }
@@ -1014,7 +1004,7 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
                 }
                 node @ match_member_expression!(Expression) => {
                     let member = node.to_member_expression();
-                    if self.props_member(member) {
+                    if self.props_member(member) && order.reads(member.span()) {
                         return true;
                     }
                     work.push(member.object());
@@ -1027,6 +1017,7 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
                         .reference_id
                         .get()
                         .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
+                        && order.reads(identifier.span)
                         && (self.snapshot(symbol)
                             || self.destructured(symbol)
                             || self.alias(symbol, building))
@@ -1039,7 +1030,25 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
         }
         // `main`'s answer found nothing: a read in the test's deciding position on a branch
         // only a held signal selects (the test itself, not an alias).
-        building.is_none() && self.opened_change(expression)
+        building.is_none() && self.opened_change(expression, &order)
+    }
+
+    /// Whether `accessor`, an `untrack(accessor)`'s argument, is a direct read of a signal whose
+    /// write is shown (a write not shown only silences it: the test is not shown to change), or
+    /// of a memo whose value changes ([`Evidence::memo_changes`]).
+    fn accessor_changes(&self, accessor: &IdentifierReference<'_>) -> bool {
+        let cx = self.cx;
+        accessor
+            .reference_id
+            .get()
+            .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
+            .is_some_and(|symbol| match cx.calls().tracked(symbol) {
+                Some(Tracked::Accessor) => {
+                    matches!(cx.calls().changes(symbol), Changes::Shown(_))
+                }
+                Some(Tracked::Memo) => self.memo_changes(symbol),
+                _ => false,
+            })
     }
 
     /// Whether the test `expression`'s truthiness is, through branches only a plain signal
@@ -1057,7 +1066,7 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
     /// after the component read it: a write may come before the read, be cleared, reset, or
     /// write the same value). The decider's own read stays a read of a source that does not
     /// change.
-    fn opened_change(&self, expression: &Expression<'_>) -> bool {
+    fn opened_change(&self, expression: &Expression<'_>, order: &Order) -> bool {
         let cx = self.cx;
         // Only where the props premise decides: a component the module does not render alone
         // (`CheckCx::renders_alone`), so a caller it does not see may pass a getter. Rendered
@@ -1116,11 +1125,13 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
                     return matches!(
                         super::unwrap_ts(call.callee.without_parentheses()),
                         callee @ match_member_expression!(Expression)
-                            if self.props_member(callee.to_member_expression())
+                            if order.reads(callee.span())
+                                && self.props_member(callee.to_member_expression())
                     );
                 }
                 node @ match_member_expression!(Expression) if opened => {
-                    return self.props_member(node.to_member_expression());
+                    return order.reads(node.span())
+                        && self.props_member(node.to_member_expression());
                 }
                 _ => return false,
             }
@@ -1230,8 +1241,11 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
     /// nothing, as `Captures` holds of a snapshot of it; #149). The slot holds the first such
     /// read: when it is a memo whose value does not change, [`Evidence::changes_in`] asks each
     /// part on its own.
-    fn changing_read(&self, expression: &Expression<'_>) -> bool {
+    /// Only where the read decides the value in `order` ([`Order::reads`]: in no discarded
+    /// part of a sequence, #240).
+    fn changing_read(&self, expression: &Expression<'_>, order: &Order) -> bool {
         match self.cx.slots(expression).certain {
+            Some(evidence) if !order.reads(evidence.span) => false,
             Some(evidence) if evidence.kind == Tracked::Memo => self.memo_changes(evidence.symbol),
             Some(_) => true,
             None => false,
@@ -1572,6 +1586,50 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
                     && !cx.props_member_constant(self.component, captures, object, key)
             }
         }
+    }
+}
+
+/// The parts of a test (or a `const`'s initializer) whose value is discarded (#240): every
+/// expression of a sequence but its last. A read there decides nothing: `(s(), setS(1))` is the
+/// setter's result, `(s(), x)` is `x`. A write before a read decides nothing either way: Solid
+/// 2.0.4 stages it, so `(setS(1), s())` reads the committed value and the write commits after
+/// the run (`solid_equiv` `signal_writes` `w240-*`: stale, reported). One walk of the
+/// expression.
+#[derive(Default)]
+struct Order {
+    discarded: Vec<Span>,
+}
+
+impl Order {
+    fn of(expression: &Expression<'_>) -> Order {
+        #[derive(Default)]
+        struct Walk {
+            discarded: Vec<Span>,
+        }
+        impl<'b> Visit<'b> for Walk {
+            fn enter_node(&mut self, _: oxc_ast::AstKind<'b>) {
+                solid_kernel::work::tick();
+            }
+            fn visit_sequence_expression(&mut self, sequence: &SequenceExpression<'b>) {
+                if let Some((_, discarded)) = sequence.expressions.split_last() {
+                    self.discarded.extend(discarded.iter().map(GetSpan::span));
+                }
+                walk::walk_sequence_expression(self, sequence);
+            }
+        }
+        let mut walk = Walk::default();
+        walk.visit_expression(expression);
+        Order {
+            discarded: walk.discarded,
+        }
+    }
+
+    /// Whether a read at `read` decides the value: it is in no discarded part of a sequence.
+    fn reads(&self, read: Span) -> bool {
+        !self
+            .discarded
+            .iter()
+            .any(|discarded| discarded.start <= read.start && read.end <= discarded.end)
     }
 }
 
