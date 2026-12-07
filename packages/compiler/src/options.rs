@@ -308,8 +308,8 @@ pub struct RenderOption {
     /// The runtime server code runs on (`node`, `webworker`, ...).
     pub server_runtime: Option<String>,
     /// Whether the server may run with DOM globals something installs (a DOM installer among
-    /// the project's packages, a preload): `false` only from a host that read the project's
-    /// manifests and found none.
+    /// the project's packages, a preload, a shim): `false` only as the project's attestation of
+    /// a DOM-free server (#291).
     pub server_installs_dom: Option<bool>,
     /// The bundler's import aliases, in order: a string `find` and its `replacement`, a regular
     /// expression's `regex` (its source) and `flags`, or `opaque: true` (with `solidAsk: true`

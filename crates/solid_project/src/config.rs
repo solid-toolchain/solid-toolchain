@@ -11,7 +11,7 @@
 //!   "staticMarker": "@static",
 //!   "serverDirective": "use server",
 //!   "resolve": { "platform": "browser", "packages": true },
-//!   "render": { "generate": "dom", "hydratable": false, "serverRender": false }
+//!   "render": { "generate": "dom", "hydratable": false, "serverRender": false, "serverInstallsDom": false }
 //! }
 //! ```
 //!
@@ -169,6 +169,7 @@ pub struct Config {
 ///   "hydratable": true,
 ///   "serverRender": true,
 ///   "serverRuntime": "node",
+///   "serverInstallsDom": false,
 ///   "dev": false,
 ///   "effectWrapper": true,
 ///   "aliases": { "~": "./src" }
@@ -180,6 +181,13 @@ pub struct Config {
 ///
 /// `generate` is `"dom"`, `"ssr"`, `"universal"` or `{ "dynamic": ["div", ...] }` (the native
 /// tags the DOM renderer lays out; every other is the universal renderer's).
+///
+/// `serverInstallsDom: false` is the project's attestation of a DOM-free server (#291): the
+/// server runtime defines no `document`, and no shim, preload, adapter or polyfill installs one
+/// on its global object. Nothing else attests it (a scan of what a project may load proves no
+/// absence): left out, it is unknown, and `solid/no-browser-globals-in-server-function` is
+/// silent. The attestation is the project's word; the one check on it is
+/// [`Config::with_server_installs`] (a known DOM installer listed overrides it).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RenderSettings(pub RenderConfig);
 
@@ -224,6 +232,8 @@ impl RenderSettings {
                 }
                 "hydratable" => config.hydratable = boolean(value, key)?,
                 "serverRender" => config.server_render = boolean(value, key)?,
+                // The project's own word (#291): `false` attests a DOM-free server.
+                "serverInstallsDom" => config.server_installs_dom = boolean(value, key)?,
                 "dev" => config.dev = boolean(value, key)?,
                 "effectWrapper" => config.effect_wrapper = boolean(value, key)?,
                 "serverRuntime" => {
@@ -678,15 +688,16 @@ impl Config {
         });
     }
 
-    /// Whether the project's server may run with DOM globals something installs
-    /// (`RenderConfig::server_installs_dom`), from the manifests at `root` and above it
-    /// ([`crate::installs::server_installs_dom`]): known only where they were all read. The
-    /// command line and the language server call it with the project's root.
+    /// The one check on the project's attestation of a DOM-free server
+    /// (`render.serverInstallsDom: false`, `RenderConfig::server_installs_dom`): where the
+    /// manifests at `root` and above it list a known DOM installer or a preload
+    /// ([`crate::installs::server_installs_dom`]: the deny-list, a fast path), the server may
+    /// install one, whatever the project says. The manifests never attest absence (#291): a
+    /// list of shims misses the next one, so without the attestation the field stays unknown.
+    /// The command line and the language server call it with the project's root.
     pub fn with_server_installs(&mut self, root: &Path) {
-        if self.render.0.server_installs_dom.known().is_none()
-            && let Some(installs) = crate::installs::server_installs_dom(root)
-        {
-            self.render.0.server_installs_dom = Known::Known(installs);
+        if crate::installs::server_installs_dom(root) == Some(true) {
+            self.render.0.server_installs_dom = Known::Known(true);
         }
     }
 
@@ -1076,6 +1087,10 @@ mod tests {
         assert_eq!(set.server_render, Known::Known(true));
         assert_eq!(set.server_runtime, Known::Known("workerd".to_owned()));
         assert_eq!(set.dev, Known::Known(false));
+        assert_eq!(set.server_installs_dom, Known::Unknown);
+        let attested = render(r#"{ "render": { "serverInstallsDom": false } }"#).unwrap();
+        assert_eq!(attested.server_installs_dom, Known::Known(false));
+        assert!(render(r#"{ "render": { "serverInstallsDom": "no" } }"#).is_err());
         assert_eq!(
             set.aliases,
             Known::Known(vec![Alias::Text {

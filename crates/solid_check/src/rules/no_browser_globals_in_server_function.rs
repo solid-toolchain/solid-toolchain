@@ -27,8 +27,10 @@
 //!   and set: a project's `serverDirective`, the Vite plugin's `serverFunctions` per module); a
 //!   project that does not say is not assumed to run one;
 //! - that nothing installs DOM globals on the server (`RenderConfig::server_installs_dom` known
-//!   `false`: the project's manifests read, no DOM implementation among its packages, no
-//!   preload; `solid_project::installs`).
+//!   `false`): the project's own attestation (`render.serverInstallsDom: false`, #291), unless
+//!   its manifests name a known DOM installer or a preload (`solid_project::installs`, a
+//!   deny-list that overrides the attestation and never stands in for it). The residual is the
+//!   project's word.
 //!
 //! **Why only `document`.** The rule claims the read throws, so the name must be absent from
 //! every server runtime Solid 2.0.4 publishes a condition for: Node, Bun, Deno (1 and 2) and
