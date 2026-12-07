@@ -125,8 +125,6 @@ conformance/solid/packages/babel-plugin/test/__ssr_fixtures__/attributeExpressio
 conformance/solid/packages/babel-plugin/test/__ssr_fixtures__/attributeExpressions/code.js:225:20 solid/self-closing-comp
 conformance/solid/packages/babel-plugin/test/__ssr_fixtures__/attributeExpressions/code.js:228:5 solid/self-closing-comp
 conformance/solid/packages/babel-plugin/test/__ssr_fixtures__/attributeExpressions/code.js:252:5 solid/self-closing-comp
-conformance/solid/packages/babel-plugin/test/__ssr_fixtures__/attributeExpressions/code.js:365:12 solid/no-innerhtml
-conformance/solid/packages/babel-plugin/test/__ssr_fixtures__/attributeExpressions/code.js:376:30 solid/no-innerhtml
 conformance/solid/packages/babel-plugin/test/__ssr_fixtures__/attributeExpressions/code.js:460:64 solid/style-prop
 conformance/solid/packages/babel-plugin/test/__ssr_fixtures__/components/code.js:164:20 solid/self-closing-comp
 conformance/solid/packages/babel-plugin/test/__ssr_fixtures__/conditionalExpressions/code.js:49:25 solid/no-innerhtml
