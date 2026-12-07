@@ -38,7 +38,7 @@
 //! return when it is one), or after one in a block or a `case`.
 //!
 //! A return in a branch an `if`'s test is proven to take ([`Evidence::branch`]), reached through
-//! such branches alone (no loop, `switch` or `try` between), runs whenever the component reaches
+//! such branches alone (no loop, `switch`, `try` or label between), runs whenever the component reaches
 //! the `if`, as the final return does: a choice it returns whose first test changes
 //! ([`Evidence::decides`]) is reported as an early return (#327, [`Returns::chosen`]), whether or
 //! not the `if`'s own test reads a source that changes.
@@ -2219,6 +2219,15 @@ impl<'a> Visit<'a> for Returns<'_, '_, '_, '_, '_> {
         self.condition(changes, false, |this| {
             walk::walk_switch_statement(this, statement)
         });
+    }
+
+    fn visit_labeled_statement(&mut self, statement: &LabeledStatement<'a>) {
+        // A `break` to the label skips what follows it inside, and [`always_abrupt`] does not
+        // count one (`l: { if (a()) break l; if (a()) return c ? x : y; }`): a return in it is
+        // not reached as surely as the final one ([`Returns::reached`]).
+        let outer = std::mem::replace(&mut self.reached, false);
+        walk::walk_labeled_statement(self, statement);
+        self.reached = outer;
     }
 
     fn visit_try_statement(&mut self, statement: &TryStatement<'a>) {

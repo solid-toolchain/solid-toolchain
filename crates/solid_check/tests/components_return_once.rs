@@ -1756,7 +1756,7 @@ fn code_after_an_always_taken_leaving_if_in_a_block_is_not_reported() {
 #[test]
 fn a_changing_choice_in_a_branch_always_taken_is_reported() {
     const CHOICE: &str = "return b() ? <i>x</i> : <b>y</b>;";
-    let cases: [(&str, &str, &[&str]); 14] = [
+    let cases: [(&str, &str, &[&str]); 16] = [
         (
             "const [a] = createSignal(true);",
             "if (a()) CHOICE\n  return <u>no</u>;",
@@ -1810,6 +1810,17 @@ fn a_changing_choice_in_a_branch_always_taken_is_reported() {
             &[],
         ),
         ("", "if (unknown()) CHOICE\n  return <u>no</u>;", &[]),
+        // A `break` to a label skips the rest of it: dead here (review of #327).
+        (
+            "const [a] = createSignal(true);",
+            "l: { if (a()) break l; if (a()) CHOICE }\n  return <u>no</u>;",
+            &[],
+        ),
+        (
+            "const [a] = createSignal(true);",
+            "o: { i: { if (a()) break o; } if (a()) CHOICE }\n  return <u>no</u>;",
+            &[],
+        ),
         (
             "const [a] = createSignal(true);",
             "if (a()) return unknown() ? b() : <b>y</b>;\n  return <u>no</u>;",
