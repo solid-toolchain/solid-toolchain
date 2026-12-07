@@ -352,8 +352,19 @@ pub(crate) fn carry(old: &str, new: &str, answers: &Answers) -> Answers {
         .iter()
         // An edited text's typing depends on the whole file: an edit anywhere may make a fix
         // break, so no verdict survives one; nor a declaration's coverage, which a pragma or a
-        // `declare` anywhere in the file changes.
-        .filter(|(question, _)| !matches!(question.ask, Ask::Verify(_) | Ask::Declared))
+        // `declare` anywhere in the file changes; nor a grant's gate (a type-granted fix is offered
+        // only on the answers of the text it edits).
+        .filter(|(question, _)| {
+            !matches!(
+                question.ask,
+                Ask::Verify(_)
+                    | Ask::Declared
+                    | Ask::NeverBlank
+                    | Ask::NeverBlankCalled
+                    | Ask::NeverBlankMember
+                    | Ask::Unreported
+            )
+        })
         .filter_map(|(question, answer)| {
             let span = question.span;
             let span = if span.end <= prefix {

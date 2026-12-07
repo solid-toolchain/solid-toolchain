@@ -64,6 +64,20 @@ do not.
   `lib.*.d.ts` and its parent is `Array` or `ReadonlyArray` (unions of arrays, `readonly`
   arrays, tuples, optional chains included); no for another `map` (a custom collection, a typed
   array); unknown when there is no symbol (`any`, an import of a package that is not installed).
+- `Ask::NeverBlank` (a type grant's T3, adviser rulings 2026-12-07 §4): no when `number`,
+  `string` or `bigint` is assignable to the type at the token (`isTypeAssignableTo` from the
+  checker's intrinsic types: `{}`, `Object`, a structural interface, a numeric enum), when it is
+  `any` or `unknown`, or when a member of it (a union's, `getTypesOfType`) is a literal `""`,
+  `0`, `NaN` or `0n` (by the type's `value`), a primitive, an intersection or anything but a
+  boolean, nullish, `never`, symbol, other literal or object type (not `void`: a `() => void`
+  may return `0`); an instantiable member by its base constraint, once (none: no); yes
+  otherwise. The intrinsic types are asked once per snapshot and project.
+  `Ask::NeverBlankCalled`: the same of each call signature's return type (none: no).
+  `Ask::NeverBlankMember`: the same of a property as declared, never as narrowed: the type at
+  the span's start (a parameter's binding) and `getTypeOfPropertyOfType` with the identifier
+  ending the span (none: no). Read in the file's default project only (another program that
+  resolves the type differently is not consulted: a follow-up). `Ask::Unreported`: `Ask::Reported`
+  negated, from the same diagnostics. Read only as fix gates.
 - A file no program can type answers unknown throughout; one no project holds at all (a
   `.tsrx` file no `tsconfig` maps: tsrs refuses the whole snapshot for it) is left out of the
   snapshot, and the rest is opened. An error (a failed request, a session that cannot be

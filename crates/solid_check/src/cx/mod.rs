@@ -15,6 +15,7 @@ mod effects;
 mod escapes;
 mod evaluation;
 mod forwarded;
+mod grants;
 mod guards;
 mod host;
 mod imports;
@@ -41,6 +42,7 @@ mod written;
 pub use depth::TooDeep;
 pub use effects::Effects;
 pub use forwarded::Forward;
+pub use grants::Grant;
 pub use guards::{Guards, Place, Stabbed, at_or_before};
 pub use host::Loads;
 pub(crate) use literal_consts::{Leaf, Literal, literal_leaves};
@@ -81,6 +83,7 @@ pub struct Shared {
     escapes: escapes::Cells,
     evaluation: evaluation::Cells,
     forwarded: forwarded::Cells,
+    grants: grants::Cells,
     guards: guards::Cells,
     show: show::Cells,
     host: host::Cells,

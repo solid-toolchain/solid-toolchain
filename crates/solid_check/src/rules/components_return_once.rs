@@ -130,8 +130,9 @@ impl Check for ComponentsReturnOnce {
 
     /// The coverage: whether TypeScript checks the file decides whether a props type may be a
     /// union a `<Show>` fix would lose the narrowing of (`narrowing::union_free_props`), asked only for a fix.
+    /// The type layer: a `<Show>` fix a type grant offers ([`crate::CheckCx::never_blank_renders`]).
     fn needs(&self) -> Needs {
-        Needs::COVERAGE
+        Needs::COVERAGE | Needs::TYPES
     }
 
     fn visits(&self) -> Visits {
@@ -154,15 +155,26 @@ impl Check for ComponentsReturnOnce {
             props_read: false,
         }
         .component(component, component.statements(), component.scope());
-        for (span, message, suggestions) in found {
-            cx.report(span, message, suggestions);
+        for (span, message, suggestions, granted) in found {
+            match granted {
+                Some((fix, grant)) => cx.report_granting(span, message, suggestions, fix, grant),
+                None => cx.report(span, message, suggestions),
+            }
         }
     }
 }
 
 struct Scan<'s, 'c, 'a> {
     cx: &'s CheckCx<'c, 'a>,
-    found: &'s mut Vec<(Span, &'static str, Vec<Suggestion>)>,
+    /// Each report: its span, message and suggestions, and a suggestion offered only where a
+    /// type grant's questions all answer yes ([`CheckCx::never_blank_renders`]).
+    #[allow(clippy::type_complexity)]
+    found: &'s mut Vec<(
+        Span,
+        &'static str,
+        Vec<Suggestion>,
+        Option<(Suggestion, crate::cx::Grant)>,
+    )>,
     /// The component's body: where [`narrowed_in`] looks for the `const`s a test reads.
     body: &'s [Statement<'a>],
     /// The component's props objects (the parameter, an alias, `merge`/`omit` of it), sorted:
@@ -227,7 +239,7 @@ impl<'a> Scan<'_, '_, 'a> {
                 } else {
                     Vec::new()
                 };
-                self.found.push((span, EARLY, suggestions));
+                self.found.push((span, EARLY, suggestions, None));
             }
         }
         let Some((last, argument)) =
@@ -235,6 +247,7 @@ impl<'a> Scan<'_, '_, 'a> {
         else {
             return;
         };
+        let mut granted = None;
         let suggestions = match argument {
             // The first test is evaluated whenever the return is; a later one only when the
             // tests before it are falsy, which nothing proves of a test that does not change.
@@ -267,12 +280,15 @@ impl<'a> Scan<'_, '_, 'a> {
                     Vec::new()
                 } else {
                     self.props(component);
-                    self.logical(logical, scope)
+                    let (suggestions, grant) = self.logical(logical, scope, component);
+                    granted = grant;
+                    suggestions
                 }
             }
             _ => return,
         };
-        self.found.push((argument.span(), CONDITIONAL, suggestions));
+        self.found
+            .push((argument.span(), CONDITIONAL, suggestions, granted));
     }
 
     /// The early returns fact F2 proves a flip moves the run to or from (`CheckCx::flips_choice`,
@@ -614,37 +630,57 @@ impl<'a> Scan<'_, '_, 'a> {
 
     /// The fixes of a final `return left && right` or `left || right`: always the fragment;
     /// `<Show when={left}>right</Show>` for `&&` only where `left` renders nothing whenever it
-    /// is falsy ([`Scan::blank_when_falsy`]): `{0 && x}` renders `0` (and `""` a text node),
-    /// where `<Show when={0}>` renders nothing.
-    fn logical(&self, logical: &LogicalExpression<'a>, scope: Option<ScopeId>) -> Vec<Suggestion> {
+    /// is falsy: `{0 && x}` renders `0` (and `""` a text node), where `<Show when={0}>` renders
+    /// nothing. The facts prove it ([`Scan::blank_when_falsy`]), or else a type grant does
+    /// ([`CheckCx::never_blank_renders`]: `props.open` typed `boolean`, the T-gates): then the
+    /// `<Show>` is returned apart, with the grant's questions, offered only where every one of
+    /// them answers yes.
+    #[allow(clippy::type_complexity)]
+    fn logical(
+        &self,
+        logical: &LogicalExpression<'a>,
+        scope: Option<ScopeId>,
+        component: ComponentFn<'_, 'a>,
+    ) -> (Vec<Suggestion>, Option<(Suggestion, crate::cx::Grant)>) {
         let mut suggestions = Vec::new();
-        if logical.operator == LogicalOperator::And
-            && never_function(&logical.right)
-            && self.blank_when_falsy(&logical.left)
-            && !narrowed_in(
+        let mut granted = None;
+        if logical.operator == LogicalOperator::And && never_function(&logical.right) {
+            let grant = if self.blank_when_falsy(&logical.left) {
+                None
+            } else {
+                match self.cx.never_blank_renders(&logical.left, component) {
+                    Some(grant) => Some(grant),
+                    None => return (vec![self.fragment_of(logical.span)], None),
+                }
+            };
+            if !narrowed_in(
                 self.cx,
                 &self.props,
                 self.body,
                 &[&logical.left],
                 &[&logical.right],
-            )
-            && let Some(built_ins) = self.built_ins(scope, &["Show"])
-        {
-            let tag = &built_ins.tags[0];
-            suggestions.push(Suggestion::new(
-                "Render it with <Show>",
-                built_ins.edits(Edit::new(
-                    logical.span,
-                    format!(
-                        "<{tag} when={{{}}}>{}</{tag}>",
-                        self.cx.text(&logical.left),
-                        self.child(&logical.right)
-                    ),
-                )),
-            ));
+            ) && let Some(built_ins) = self.built_ins(scope, &["Show"])
+            {
+                let tag = &built_ins.tags[0];
+                let show = Suggestion::new(
+                    "Render it with <Show>",
+                    built_ins.edits(Edit::new(
+                        logical.span,
+                        format!(
+                            "<{tag} when={{{}}}>{}</{tag}>",
+                            self.cx.text(&logical.left),
+                            self.child(&logical.right)
+                        ),
+                    )),
+                );
+                match grant {
+                    Some(grant) => granted = Some((show, grant)),
+                    None => suggestions.push(show),
+                }
+            }
         }
         suggestions.push(self.fragment_of(logical.span));
-        suggestions
+        (suggestions, granted)
     }
 
     /// Whether every falsy value `expression` can take renders nothing as a JSX child

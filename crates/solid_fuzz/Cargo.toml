@@ -60,5 +60,7 @@ required-features = ["harness"]
 # host-only fixes, over the installed packages (`solid_resolve`).
 solid_project = { workspace = true }
 solid_resolve = { workspace = true }
+# The type-granted fixes' gate: the rule's own run with canned type answers.
+solid_semantic = { workspace = true }
 # The work counter, for the scaling kit (solid_check/tests/support/scaling.rs).
 solid_kernel = { workspace = true, features = ["count-work"] }

@@ -39,6 +39,18 @@ crate or a `unicode-id-start` older than 1.4).
   `tests/jsx_no_script_url.rs`: the typed probe (#80), every report of
   `solid/jsx-no-script-url` beside `tsc`'s verdict on the row (none where TypeScript reports
   TS2322 or TS17001), the messages included.
+  `tests/components_return_once.rs`: the `<Show>` fix a type grant offers (the T-gates,
+  `Ask::NeverBlank`): `props.open: boolean`, a `createSignal<boolean>` written honest booleans
+  and a type parameter constrained to `boolean` granted; `any`, `unknown`, `number`, `{}`,
+  `Object`, a numeric enum, a blank literal, an unconstrained type parameter, a cast, a guard,
+  a `.d.ts` props type, an unchecked or `@ts-nocheck` file never; nor (review rows `atk_*`) a
+  producer's default or later parameter, an import (a reassigned `let`, a `@ts-ignore`,
+  covariance in its module), an exported signal, or a prop narrowed where read (declared
+  `boolean | number`, `0 | true`, a discriminated union), each beside a granting twin.
+  `tests/components_return_once_round2.rs`: the second review round, under `strict: true` and
+  `strict: false` (`strictFunctionTypes` off): a component exported through a cast, an alias,
+  an annotation, a wrapper or an overload, and an annotated handler, `ref` or updater parameter,
+  never granted; exported as itself, or a parameter typed by its context, granted.
   `tests/no_react_specific_props.rs` and `tests/prefer_for.rs`: those rules against
   `typescript@7.0.2`'s verdicts (TS2322 on `className`/`htmlFor`/`key`, the first undeclared
   attribute only; a custom collection's `.map` never reported, a typed signal's array only

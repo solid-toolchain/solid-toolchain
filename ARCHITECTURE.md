@@ -537,7 +537,8 @@ every one tested reported and not reported, every fix applied and re-checked):
   consequent; for `a && b` only where `a` renders nothing whenever it is falsy: a boolean,
   `!`, a comparison, `Boolean(x)`, or a source none of whose literals is `0` or `""`,
   `Range::blank`, directly or through a derived accessor, since `{0 && x}` renders `0` where
-  `<Show when={0}>` renders nothing), `<Switch>`/`<Match>` for a chain, when those names are
+  `<Show when={0}>` renders nothing; or where a type grant proves `a` never `0`, `-0`, `0n`,
+  `""` or `NaN`, below), `<Switch>`/`<Match>` for a chain, when those names are
   the built-ins there
   (unbound and in `builtIns`, or Solid's own import: the compiler's shadowing rule; an unbound
   one is imported by the same fix, so TypeScript resolves it, and an alias of Solid's export,
@@ -596,6 +597,48 @@ every one tested reported and not reported, every fix applied and re-checked):
   setter's literal once written, never a string the server would insert as markup); fixed as
   any final conditional, but not where only a timer's write is proven (it commits as the first
   render settles: the fix would change what that render settles to).
+  The type grant (adviser rulings 2026-12-07 §4, gates T0 to T7;
+  `CheckCx::never_blank_renders`): with the type layer, the `<Show>` of `a && b` is also offered
+  where the facts cannot prove `a` blank-free but TypeScript does, and only where every
+  question of the grant answers yes (none without a type layer: the fragment alone). The shapes:
+  `props.name`, the component's props parameter (a plain identifier never written, read only by
+  static members and spreads), in a component the module never renders or calls, exported as
+  itself so what importers see is that parameter's own declared type (`export function A`,
+  `export default function`, `export const A = (props) => …`, `export default (props) => …`:
+  no cast, `satisfies`, wrapper or alias around it, no other reference to it, `export { A }`
+  and `export default A` included, no overload signature, and an annotated binding only over an
+  unannotated parameter, which it then types exactly; no error anywhere in the exporting
+  statement); and `get()` of a proven `createSignal` destructured into `const`s that no `export`
+  names (an importer may write it), whose first argument is absent, a literal none of the blank
+  values, or a boolean operator, and whose setter is only ever called directly with one value
+  (an arrow updater's expression body counts). The gates:
+  the file is checked (`Ask::Checked`, or a canonical `// @ts-check`; never under
+  `@ts-nocheck`, nor a pragma TypeScript versions read apart); the checker proves the value at
+  each producer never blank, and a prop as its props type declares it, never as narrowed where
+  it is read (`if (props.open === 0) return null;` narrows the one read, and the props are read
+  again on every change) (`Ask::NeverBlank`, `Ask::NeverBlankCalled`, `Ask::NeverBlankMember`:
+  `number`, `string` and `bigint` not assignable to it, no `any` or `unknown`, no member a
+  blank literal, a primitive or an intersection, a type parameter only through its
+  constraint); no error at the value nor at a producer (`Ask::Unreported`), and no
+  `@ts-ignore` or `@ts-expect-error` comment on or right above a line of the chain; each
+  producer honest to its roots (no `as` but `as const` on a literal, `<T>` or `!`; its binding
+  a native element's handler's or `ref`'s first parameter or the setter's updater's, with no
+  default and no annotation (typed by its context alone: with `strictFunctionTypes` off an
+  annotation is compared bivariantly, an unchecked claim), or a `const` whose initializer is itself honest: never a `let`, a default, a later
+  parameter, an import (its producer is in a module not read here) or a local function's
+  return), declared where TypeScript checks it (`Ask::Declared`), and not passed,
+  in its function or an enclosing one, to any call nor the object of a method call (a
+  user-defined `x is T`, `asserts x` or `this is T` guard is one; so, conservatively, is
+  `String(props.n)`); and the fix gate (`Ask::Verify`; the fix check's
+  `type_granted_fixes_keep_their_contract`: TypeScript 6 and 7, `strictNullChecks` on and off).
+  The premise (T6): a props type is a contract every caller is checked against. Its residual,
+  where the `<Show>` renders differently from the original: a caller in unchecked JavaScript,
+  a caller passing `any` (`<Modal open={row.is_open} />` over a database driver's `0`/`1`
+  boolean or `await res.json()`: `{0 && …}` renders `0`, the `<Show>` nothing;
+  `solid_equiv`'s `tests/type_grants.rs`, `residual-any-caller`), a sparse array typed `T[]`
+  read by an unseen caller, and TypeScript's own unsoundness at an unseen caller: aliased
+  writable props (`const q: { open: boolean | number } = p; q.open = 0; <A {...p} />`, covariant
+  property writes) and method bivariance.
   The lifetime premise: every report assumes the component may still be mounted when the
   source changes (Solid's contract: a component lives while its sources change). A component
   its parent unmounts before the source changes (a `<Show>` closed first) is reported too;
@@ -2455,6 +2498,29 @@ answered by tsrs linked into the binary.
     `prefer-for` asks it at each name its receiver is read through. It reads the declaring
     files' leading comments and `declare`s, which their signatures do not show: a stale file
     asking it asks again when an edit changed those (`coverage_token`).
+  - **Type grants** (adviser rulings 2026-12-07 §4; the owner's policy: types may grant
+    precision). A type answer establishes runtime behaviour for a report or a fix only under
+    the T-gates, otherwise the rule answers as it does without a type layer, and provenance from
+    the facts is preferred where it is free: T0 the type layer answered (unknown never grants);
+    T1 the file is checked; T2 no error (`Ask::Unreported`) at the token nor at a visible
+    producer, and no `@ts-ignore`/`@ts-expect-error` over the chain (a comment scan: TypeScript
+    reports no suppressed error); T3 decided by the checker's assignability, never a type's name
+    (`any`/`unknown` never grant, a type parameter only through its constraint); T4 visible
+    producers honest (no `as` but `as const` on a literal, `<T>`, `!`, `any`, user-defined
+    narrowing; a producer's default parameter, a later parameter or an import never: what
+    produces it is out of sight); T5 declared producers only through `Ask::Declared`; T6 props
+    (a prop by its declared type, never as narrowed where read, of a component exported as
+    itself: no cast, alias, wrapper, overload or annotation changes what importers see) and
+    parameters (typed by their context, never annotated: `strictFunctionTypes` off compares an
+    annotation bivariantly) under the unseen-caller premise, its residual in the rule's docs (an
+    unchecked JavaScript caller, a caller passing `any`, a sparse array typed `T[]`, TypeScript's
+    own covariance and method bivariance at an unseen caller); T7 a granted fix also passes
+    the fix gate. Types alone are not proof: `as`, `any`, `!`, user-defined predicates,
+    `@ts-ignore`, `.d.ts`/`declare`/unchecked-JSDoc producers grant nothing. The first grant:
+    `CheckCx::never_blank_renders` (`solid_check`'s `cx/grants.rs`: never `0`, `-0`, `0n`,
+    `""` or `NaN`, `Ask::NeverBlank`, `Ask::NeverBlankCalled` and `Ask::NeverBlankMember`), for
+    `components-return-once`'s `<Show>` of `a && b`, offered through `CheckCx::report_granting`
+    as a fix gated on the grant's questions and `Ask::Verify`.
   - **Fix gates and `Ask::Verify`** (research 2.3, T1 and T4). A case's suggestion may hang on
     questions of its own (`Pending::gate`): offered only when each answers yes, withheld
     otherwise and with no type layer; the diagnostic keeps its own outcome. A rule marks a fix

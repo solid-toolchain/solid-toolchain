@@ -102,6 +102,23 @@
 //!   in every program that can hold the file: yes; a failed request, a doubt about the programs,
 //!   a `.tsrx` file: unknown.
 //!
+//! - [`Ask::NeverBlank`]: the type at the token (`getTypesAtPositions`); `any` or `unknown`: no.
+//!   `isTypeAssignableTo` from `number`, `string` and `bigint` (the checker's intrinsic types)
+//!   to it: any yes, no. Then each member (a union's, `getTypesOfType`): a literal by its
+//!   `value` (`""`, `0`, `NaN`, `0n`: no), a boolean, nullish, `never` or symbol type (not `void`)
+//!   yes, an object type yes (a primitive reaches one through its apparent type, decided by
+//!   the assignability above), an instantiable type by `getBaseConstraintOfType` (once; none:
+//!   no), anything else no. [`Ask::NeverBlankCalled`]: the same of the return type
+//!   (`getReturnTypeOfSignature`) of each call signature (`getSignaturesOfType`) of the type
+//!   at the token; none: no. A failed request: unknown.
+//!
+//! - [`Ask::NeverBlankMember`]: the type at the span's start (a parameter's binding: its declared
+//!   type, never narrowed), then `getTypeOfPropertyOfType` with the identifier ending the span
+//!   (none: no), as [`Ask::NeverBlank`]. The intrinsic types are asked once per snapshot and
+//!   project.
+//!
+//! - [`Ask::Unreported`]: [`Ask::Reported`] negated (unknown stays unknown).
+//!
 //! - [`Ask::Any`]: the type at the token (a spread's identifier, or a member's name) has the
 //!   `any` flag: yes; another type: no; no type: unknown.
 //!
@@ -238,6 +255,9 @@ pub struct TsrsOracle {
     /// The texts the last batch carried (its editor overlays and its requests' files), by
     /// [`config_key`]: what the snapshot reads of them, for [`TsrsOracle::declaring`].
     texts: FxHashMap<String, std::sync::Arc<str>>,
+    /// The intrinsic `number`, `string` and `bigint` type ids by snapshot and project
+    /// ([`Ask::NeverBlank`]: asked once, not per question).
+    intrinsics: FxHashMap<(u64, String), [u64; 3]>,
     pub stats: Stats,
 }
 
@@ -282,6 +302,7 @@ impl TsrsOracle {
             consulted: FxHashSet::default(),
             since: None,
             texts: FxHashMap::default(),
+            intrinsics: FxHashMap::default(),
             stats: Stats::default(),
         }
     }
@@ -841,6 +862,9 @@ impl TsrsOracle {
             Ask::AcceptsFunction,
             Ask::Any,
             Ask::Declared,
+            Ask::NeverBlank,
+            Ask::NeverBlankCalled,
+            Ask::NeverBlankMember,
         ] {
             solid_kernel::work::tick();
             let indices: Vec<usize> = (0..questions.len())
@@ -877,6 +901,15 @@ impl TsrsOracle {
                         Some(index) => self.declared(snapshot, &project, found, programs, index),
                         None => Answer::Unknown,
                     },
+                    Ask::NeverBlank => self.never_blank(snapshot, &project, found, false),
+                    Ask::NeverBlankCalled => self.never_blank(snapshot, &project, found, true),
+                    Ask::NeverBlankMember => {
+                        let span = questions[index].span;
+                        match member_name(text, span.end as usize) {
+                            Some(name) => self.never_blank_member(snapshot, &project, found, name),
+                            None => Answer::No,
+                        }
+                    }
                     _ => self.accessor(snapshot, &project, found),
                 };
             }
@@ -944,7 +977,8 @@ impl TsrsOracle {
         (projects, all)
     }
 
-    /// [`Ask::Rejected`] and [`Ask::Reported`] for the file's questions (see the crate
+    /// [`Ask::Rejected`], [`Ask::Reported`] and [`Ask::Unreported`] (negated) for the file's
+    /// questions (see the crate
     /// documentation): the file's semantic diagnostics in every program known to hold it, each
     /// asked once, hold one (of the question's codes, for [`Ask::Rejected`]) starting in its
     /// range in any of them (yes), or in none of them and those are all the programs that can
@@ -970,7 +1004,7 @@ impl TsrsOracle {
             .filter_map(|(index, (question, range))| {
                 let codes = match question.ask {
                     Ask::Rejected(codes) => Some(codes),
-                    Ask::Reported => None,
+                    Ask::Reported | Ask::Unreported => None,
                     _ => return None,
                 };
                 Some((index, codes, (*range)?))
@@ -1009,12 +1043,18 @@ impl TsrsOracle {
         }
         for ((index, ..), found) in asked.iter().zip(found) {
             solid_kernel::work::tick();
-            answers[*index] = if found {
+            let answer = if found {
                 Answer::Yes
             } else if all && !failed {
                 Answer::No
             } else {
                 Answer::Unknown
+            };
+            // [`Ask::Unreported`]: the same diagnostics, the answer negated.
+            answers[*index] = match (questions[*index].ask, answer) {
+                (Ask::Unreported, Answer::Yes) => Answer::No,
+                (Ask::Unreported, Answer::No) => Answer::Yes,
+                (_, answer) => answer,
             };
         }
     }
@@ -1536,6 +1576,236 @@ impl TsrsOracle {
         } else {
             Answer::No
         }
+    }
+
+    /// [`Ask::NeverBlankMember`] of the type response `ty` (a parameter's declared type): the
+    /// type of its property `name`, as [`Ask::NeverBlank`]; no such property: no.
+    fn never_blank_member(
+        &mut self,
+        snapshot: u64,
+        project: &Value,
+        ty: &Value,
+        name: &str,
+    ) -> Answer {
+        let Some(id) = ty.get("id").and_then(Value::as_u64) else {
+            return Answer::Unknown;
+        };
+        match self.call(
+            "getTypeOfPropertyOfType",
+            json!({ "snapshot": snapshot, "project": project, "type": id, "name": name }),
+        ) {
+            Ok(property) if property.get("id").is_some() => {
+                self.never_blank_type(snapshot, project, &property, 0)
+            }
+            Ok(_) => Answer::No,
+            Err(_) => Answer::Unknown,
+        }
+    }
+
+    /// The checker's intrinsic `number`, `string` and `bigint` types of `project` in
+    /// `snapshot`, asked once per snapshot and project ([`TsrsOracle::intrinsics`]).
+    fn intrinsic_types(&mut self, snapshot: u64, project: &Value) -> Option<[u64; 3]> {
+        let key = (snapshot, project.to_string());
+        if let Some(found) = self.intrinsics.get(&key) {
+            return Some(*found);
+        }
+        let mut found = [0u64; 3];
+        for (slot, intrinsic) in
+            found
+                .iter_mut()
+                .zip(["getNumberType", "getStringType", "getBigIntType"])
+        {
+            *slot = self
+                .call(
+                    intrinsic,
+                    json!({ "snapshot": snapshot, "project": project }),
+                )
+                .ok()
+                .and_then(|found| found.get("id").and_then(Value::as_u64))?;
+        }
+        if self.intrinsics.len() > 64 {
+            self.intrinsics.clear();
+        }
+        self.intrinsics.insert(key, found);
+        Some(found)
+    }
+
+    /// [`Ask::NeverBlank`] of a type response (`called`: [`Ask::NeverBlankCalled`], the return
+    /// type of each of its call signatures).
+    fn never_blank(&mut self, snapshot: u64, project: &Value, ty: &Value, called: bool) -> Answer {
+        let Some(id) = ty.get("id").and_then(Value::as_u64) else {
+            return Answer::Unknown;
+        };
+        if !called {
+            return self.never_blank_type(snapshot, project, ty, 0);
+        }
+        let Ok(Value::Array(signatures)) = self.call(
+            "getSignaturesOfType",
+            json!({ "snapshot": snapshot, "project": project, "type": id, "kind": 0 }),
+        ) else {
+            return Answer::Unknown;
+        };
+        if signatures.is_empty() {
+            return Answer::No;
+        }
+        let mut answer = Answer::Yes;
+        for signature in &signatures {
+            solid_kernel::work::tick();
+            let Some(signature) = signature.get("id").and_then(Value::as_u64) else {
+                return Answer::Unknown;
+            };
+            let Ok(returned) = self.call(
+                "getReturnTypeOfSignature",
+                json!({ "snapshot": snapshot, "project": project, "objectId": signature }),
+            ) else {
+                return Answer::Unknown;
+            };
+            match self.never_blank_type(snapshot, project, &returned, 0) {
+                Answer::No => return Answer::No,
+                Answer::Unknown => answer = Answer::Unknown,
+                Answer::Yes => {}
+            }
+        }
+        answer
+    }
+
+    /// Whether the type response `ty` admits none of `0`, `-0`, `0n`, `""` and `NaN`
+    /// ([`Ask::NeverBlank`]): no primitive `number`, `string` or `bigint` is assignable to it (the
+    /// checker's `isTypeAssignableTo`: `{}`, `Object`, a structural interface, a numeric enum),
+    /// and each member of it (itself, or a union's) is a boolean, `null`, `undefined`, `void`,
+    /// `never`, a symbol, a literal other than those values, or an object type; an
+    /// instantiable member (a type parameter, `keyof`, an indexed access, a conditional) by its
+    /// base constraint, once (`depth`).
+    fn never_blank_type(
+        &mut self,
+        snapshot: u64,
+        project: &Value,
+        ty: &Value,
+        depth: u8,
+    ) -> Answer {
+        const ANY_OR_UNKNOWN: u64 = 0b11;
+        // Undefined, Null, Boolean, ESSymbol, BooleanLiteral, UniqueESSymbol, Never. Not `void`:
+        // a `() => void` may return anything (`0` too).
+        const BLANK_FREE: u64 =
+            (1 << 2) | (1 << 3) | (1 << 8) | (1 << 9) | (1 << 13) | (1 << 14) | (1 << 18);
+        const STRING_LITERAL: u64 = 1 << 10;
+        const NUMBER_LITERAL: u64 = 1 << 11;
+        const BIGINT_LITERAL: u64 = 1 << 12;
+        const NON_PRIMITIVE: u64 = 1 << 17;
+        const OBJECT: u64 = 1 << 20;
+        // TypeParameter, Index, Substitution, IndexedAccess, Conditional.
+        const INSTANTIABLE: u64 = (1 << 19) | (1 << 21) | (1 << 24) | (1 << 25) | (1 << 26);
+        const UNION: u64 = 1 << 27;
+        let Some(id) = ty.get("id").and_then(Value::as_u64) else {
+            return Answer::Unknown;
+        };
+        let flags = ty.get("flags").and_then(Value::as_u64).unwrap_or(0);
+        if flags & ANY_OR_UNKNOWN != 0 {
+            return Answer::No;
+        }
+        // Decided by the checker: a primitive the type admits.
+        let Some(intrinsics) = self.intrinsic_types(snapshot, project) else {
+            return Answer::Unknown;
+        };
+        for source in intrinsics {
+            solid_kernel::work::tick();
+            match self.call(
+                "isTypeAssignableTo",
+                json!({ "snapshot": snapshot, "project": project, "source": source, "target": id }),
+            ) {
+                Ok(Value::Bool(false)) => {}
+                Ok(Value::Bool(true)) => return Answer::No,
+                _ => return Answer::Unknown,
+            }
+        }
+        let members = if flags & UNION != 0 {
+            let Ok(Value::Array(members)) = self.call(
+                "getTypesOfType",
+                json!({ "snapshot": snapshot, "project": project, "objectId": id }),
+            ) else {
+                return Answer::Unknown;
+            };
+            members
+        } else {
+            vec![ty.clone()]
+        };
+        let mut answer = Answer::Yes;
+        for member in &members {
+            solid_kernel::work::tick();
+            let Some(member_id) = member.get("id").and_then(Value::as_u64) else {
+                return Answer::Unknown;
+            };
+            let flags = member.get("flags").and_then(Value::as_u64).unwrap_or(0);
+            let value = member.get("value");
+            let verdict = if flags & ANY_OR_UNKNOWN != 0 {
+                Answer::No
+            } else if flags & INSTANTIABLE != 0 && flags & UNION == 0 {
+                if depth > 0 {
+                    Answer::No
+                } else {
+                    match self.call(
+                        "getBaseConstraintOfType",
+                        json!({ "snapshot": snapshot, "project": project, "type": member_id }),
+                    ) {
+                        Ok(constraint) if constraint.get("id").is_some() => {
+                            self.never_blank_type(snapshot, project, &constraint, depth + 1)
+                        }
+                        Ok(_) => Answer::No,
+                        Err(_) => Answer::Unknown,
+                    }
+                }
+            } else if flags & STRING_LITERAL != 0 {
+                match value.and_then(Value::as_str) {
+                    Some(text) if !text.is_empty() => Answer::Yes,
+                    Some(_) => Answer::No,
+                    None => Answer::Unknown,
+                }
+            } else if flags & NUMBER_LITERAL != 0 {
+                match value {
+                    // `NaN` and the infinities are strings; only the infinities are truthy.
+                    Some(Value::Number(number)) => {
+                        if number.as_f64().is_some_and(|number| number != 0.0) {
+                            Answer::Yes
+                        } else {
+                            Answer::No
+                        }
+                    }
+                    Some(Value::String(text)) if text.ends_with("Infinity") => Answer::Yes,
+                    Some(_) => Answer::No,
+                    None => Answer::Unknown,
+                }
+            } else if flags & BIGINT_LITERAL != 0 {
+                match value.and_then(Value::as_str) {
+                    Some(text) => {
+                        let digits = text.trim_start_matches('-').trim_end_matches('n');
+                        if !digits.is_empty() && digits.bytes().any(|digit| digit != b'0') {
+                            Answer::Yes
+                        } else {
+                            Answer::No
+                        }
+                    }
+                    None => Answer::Unknown,
+                }
+            } else if flags & !BLANK_FREE == 0 {
+                Answer::Yes
+            } else if flags & (OBJECT | NON_PRIMITIVE) != 0
+                && flags & !(OBJECT | NON_PRIMITIVE) == 0
+            {
+                // An object type: what is assignable to it of `0` or `""` goes through `Number`'s
+                // or `String`'s members, as `number`'s or `string`'s does: decided above.
+                Answer::Yes
+            } else {
+                // `string`, `number`, `bigint`, a computed enum member, a template literal, an
+                // intersection, a nested union: not decided here.
+                Answer::No
+            };
+            match verdict {
+                Answer::No => return Answer::No,
+                Answer::Unknown => answer = Answer::Unknown,
+                Answer::Yes => {}
+            }
+        }
+        answer
     }
 
     /// [`Ask::AcceptsFunction`] of the symbol response at the attribute `name`.
@@ -2719,8 +2989,36 @@ fn any(ty: &Value) -> Answer {
     }
 }
 
+/// The identifier ending at byte `end` of `text` ([`Ask::NeverBlankMember`]'s property name):
+/// none when it is empty or written with an escape.
+fn member_name(text: &str, end: usize) -> Option<&str> {
+    let before = text.get(..end)?;
+    let start = before
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| c == '_' || c == '$' || c.is_alphanumeric())
+        .last()
+        .map(|(at, _)| at)?;
+    let name = &before[start..];
+    (!name.starts_with(|c: char| c.is_ascii_digit()) && !before[..start].ends_with('\\'))
+        .then_some(name)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn member_name_reads_the_identifier_ending_the_span() {
+        let text =
+            "function A(props: P) { return props.open && props.$x_1 && props.\\u0061 && p.1; }";
+        let end = |needle: &str| text.find(needle).unwrap() + needle.len();
+        assert_eq!(member_name(text, end("props.open")), Some("open"));
+        assert_eq!(member_name(text, end("props.$x_1")), Some("$x_1"));
+        assert_eq!(member_name(text, end("\\u0061")), None);
+        assert_eq!(member_name(text, end("p.1")), None);
+        assert_eq!(member_name(text, end("props.open ")), None);
+        assert_eq!(member_name(text, text.len() + 1), None);
+    }
+
     // rule: event-handlers
     #[test]
     fn any_answers() {
