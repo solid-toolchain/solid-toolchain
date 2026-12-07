@@ -281,7 +281,6 @@ conformance/solid/packages/web/test/class-binding.spec.tsx:11:13 solid/no-unused
 conformance/solid/packages/web/test/class-binding.spec.tsx:22:13 solid/no-unused-signal
 conformance/solid/packages/web/test/consistency/c19-claim-reads-snapshot.spec.tsx:339:13 solid/no-unused-signal
 conformance/solid/packages/web/test/dynamic-namespace.spec.tsx:147:13 solid/no-destructure
-conformance/solid/packages/web/test/dynamic-tag.bench.tsx:73:13 solid/no-destructure
 conformance/solid/packages/web/test/effect-dispatched-event-strict-read-4235.spec.tsx:26:9 solid/no-unused-signal
 conformance/solid/packages/web/test/effect-dispatched-event-strict-read-4235.spec.tsx:102:11 solid/no-unused-signal
 conformance/solid/packages/web/test/effect-dispatched-event-strict-read-4235.spec.tsx:119:11 solid/no-unused-signal

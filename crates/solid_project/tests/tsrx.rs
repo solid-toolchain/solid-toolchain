@@ -238,13 +238,13 @@ export function View(props) @{
     );
 }
 
-/// `no-destructure`'s fix, written by the rule as TSX, reaches a `.tsrx` file in TSRX's own
-/// spelling: a shorthand attribute written out, a dynamic tag's closing tag edited with its
-/// opening (`solid_tsrx::spelling`); the result compiles and clears the diagnostic.
+/// `no-destructure` on a `.tsrx` file, through a shorthand attribute and a dynamic tag: the
+/// destructured props are reported, with no fix. A key that follows a signal (`value={name()}`)
+/// gets no parameter fix (#247), and a pattern whose every key is constant is not reported, so
+/// the rule offers its parameter fix in effect never. (Before #247 this test applied that fix
+/// and checked TSRX's spelling of it: `solid_tsrx::spelling`'s shorthands and dynamic tags.)
 #[test]
-fn a_fix_through_a_shorthand_or_a_dynamic_tag_is_spelled_as_tsrx() {
-    // Rendered here, passed a string and a signal's read: the parameter fix needs every
-    // render site seen, each key the same at every read (#192, #195).
+fn a_destructured_parameter_through_a_shorthand_or_a_dynamic_tag_is_reported_without_a_fix() {
     let source = "import { createSignal } from 'solid-js';
 const [name, setName] = createSignal('x');
 export { setName };
@@ -264,28 +264,7 @@ export function Page() @{
         .into_iter()
         .find(|diagnostic| diagnostic.code == "solid/no-destructure")
         .expect("the destructured props");
-    assert_eq!(diagnostic.suggestions.len(), 1, "{diagnostic:?}");
-    let fixed = diagnostic.suggestions[0].apply(source);
-    assert_eq!(
-        fixed,
-        "import { createSignal } from 'solid-js';
-const [name, setName] = createSignal('x');
-export { setName };
-function View(props) @{
-  <{props.as} class=\"x\">
-    <input value={props.value} />
-  </{props.as}>
-}
-export function Page() @{
-  <View as=\"div\" value={name()} />
-}
-"
-    );
-    let checks = Checks::default();
-    let path = "/src/view.tsrx";
-    assert!(solid_compile::transform(&fixed, &tsrx_compile(&checks, path)).is_ok());
-    let p = checked(&[(path, &fixed)]);
-    assert!(reported(&p, path).is_empty(), "{:?}", reported(&p, path));
+    assert_eq!(diagnostic.suggestions.len(), 0, "{diagnostic:?}");
 }
 
 /// A fix that writes a Solid built-in the file does not import (`prefer-for`'s `<For>`) imports
