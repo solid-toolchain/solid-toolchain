@@ -140,7 +140,9 @@
 //!   nothing: a number, a bigint, a boolean, `null`, `undefined`, a `typeof`'s string, an
 //!   arithmetic, bitwise, comparison or unary result, a concatenation of those, a symbol of
 //!   the built-in `Symbol` (`x[Symbol.iterator]`, `Symbol("…")`, `Symbol.for(…)`, where
-//!   [`Builtin::Symbol`] is intact), or a binding only ever holding one (declared alone with an
+//!   [`Builtin::Symbol`] is intact), a `Math` function's result or `Number(…)`'s (R2: a
+//!   number, where [`Builtin::Conversions`] is intact and the module leaves `Math` and its
+//!   members alone, `Scan::math_written`), or a binding only ever holding one (declared alone with an
 //!   initializer, never redeclared, every write `=`, `op=` or `++` given one: a loop's counter,
 //!   `for (let i = 0; i < n; i++) x[i]`); or a choice among such keys (R1: `c ? "a" : "b"`,
 //!   `k || "a"`, `k ?? "a"`, `x && "a"`, each operand that may be its value told: `&&`'s left
@@ -552,6 +554,16 @@ const REFLECTED: &str = "Object Reflect __proto__ prototype";
 /// The timers that run a string as code.
 const EVALUATORS: &str = "setInterval setTimeout";
 /// The calls whose spelled arguments say whether they make code: called only directly.
+/// `Math`'s functions that return a number (or throw), whatever their arguments (R2).
+const MATH_NUMBERS: &str = "abs acos acosh asin asinh atan atan2 atanh cbrt ceil clz32 cos cosh \
+    exp expm1 floor fround hypot imul log log10 log1p log2 max min pow random round sign sin \
+    sinh sqrt tan tanh trunc";
+
+/// What a key [harmless](harmless) relies on (R2): the global `Math` and `Number` are the
+/// built-ins.
+const MATH_USE: u8 = 1;
+const NUMBER_USE: u8 = 2;
+
 const SPELLED_CALLS: &str = "createAttribute createAttributeNS createElement createElementNS \
     setAttribute setAttributeNS toggleAttribute";
 
@@ -809,6 +821,9 @@ impl Intrinsics {
             open_written: false,
             member_reads: FxHashMap::default(),
             exported: FxHashSet::default(),
+            key_uses: 0,
+            patch_uses: 0,
+            math_written: false,
         };
         for symbol in scoping.symbol_ids() {
             for reference in scoping.get_resolved_references(symbol) {
@@ -832,8 +847,10 @@ impl Intrinsics {
             }
         }
         scan.visit_program(program);
+        let mut key_uses = scan.key_uses;
         if !harmless_bindings(
             std::mem::take(&mut scan.keyed),
+            &mut key_uses,
             scoping,
             &scan.declarators,
             &declarators.plain,
@@ -868,8 +885,10 @@ impl Intrinsics {
         }
         // A patch's computed key named nothing only if its bindings hold no string and its
         // symbols are the built-in `Symbol`'s (#333).
+        let mut patch_uses = scan.patch_uses;
         if !harmless_bindings(
             std::mem::take(&mut scan.patch_keyed),
+            &mut patch_uses,
             scoping,
             &scan.declarators,
             &declarators.plain,
@@ -893,6 +912,18 @@ impl Intrinsics {
             if function.is_some_and(|span| scan.uses_this.contains(&span)) {
                 scan.reach();
             }
+        }
+        // R2: a key a `Math` or `Number` call gives is a number only where it is the built-in
+        // (checked last: `Scan::all` and `Scan::patch_any` above may write it).
+        let replaced = |scan: &Scan<'_, '_>, uses: u8| {
+            (uses & MATH_USE != 0 && scan.math_written)
+                || (uses & NUMBER_USE != 0 && scan.found.touched & Builtin::Conversions.bit() != 0)
+        };
+        if replaced(&scan, patch_uses) {
+            scan.patch_any();
+        }
+        if replaced(&scan, key_uses) {
+            scan.opaque();
         }
         scan.found.stringifier = scan.stringifier_written || scan.json_written;
         scan.found
@@ -1035,7 +1066,12 @@ impl<'a> Visit<'a> for Declarators<'_, 'a> {
 /// (#328): a number, a bigint, a boolean, `null`, `undefined` or a `typeof` string, or a
 /// concatenation of those. A binding it reads is pushed on `bindings`, each to be proven so
 /// once the walk knows its writes ([`harmless_bindings`]).
-fn harmless(expression: &Expression<'_>, scoping: &Scoping, bindings: &mut Vec<SymbolId>) -> bool {
+fn harmless(
+    expression: &Expression<'_>,
+    scoping: &Scoping,
+    bindings: &mut Vec<SymbolId>,
+    uses: &mut u8,
+) -> bool {
     solid_kernel::work::tick();
     match expression.get_inner_expression() {
         Expression::NumericLiteral(_)
@@ -1051,23 +1087,23 @@ fn harmless(expression: &Expression<'_>, scoping: &Scoping, bindings: &mut Vec<S
         // every other operator gives a number, a bigint or a boolean.
         Expression::BinaryExpression(binary) => {
             binary.operator != BinaryOperator::Addition
-                || (harmless(&binary.left, scoping, bindings)
-                    && harmless(&binary.right, scoping, bindings))
+                || (harmless(&binary.left, scoping, bindings, uses)
+                    && harmless(&binary.right, scoping, bindings, uses))
         }
         Expression::ConditionalExpression(conditional) => {
-            harmless(&conditional.consequent, scoping, bindings)
-                && harmless(&conditional.alternate, scoping, bindings)
+            harmless(&conditional.consequent, scoping, bindings, uses)
+                && harmless(&conditional.alternate, scoping, bindings, uses)
         }
         // `&&` returns its left side only when falsy: `""`, `0`, `NaN`, `null`, … name nothing.
         Expression::LogicalExpression(logical) => {
             (logical.operator == LogicalOperator::And
-                || harmless(&logical.left, scoping, bindings))
-                && harmless(&logical.right, scoping, bindings)
+                || harmless(&logical.left, scoping, bindings, uses))
+                && harmless(&logical.right, scoping, bindings, uses)
         }
         Expression::SequenceExpression(sequence) => sequence
             .expressions
             .last()
-            .is_some_and(|last| harmless(last, scoping, bindings)),
+            .is_some_and(|last| harmless(last, scoping, bindings, uses)),
         Expression::Identifier(identifier) => {
             match identifier
                 .reference_id
@@ -1081,6 +1117,34 @@ fn harmless(expression: &Expression<'_>, scoping: &Scoping, bindings: &mut Vec<S
                 None => matches!(identifier.name.as_str(), "undefined" | "NaN" | "Infinity"),
             }
         }
+        // R2: a number, where the global `Math` or `Number` is the built-in (the caller's
+        // check, by `uses`): `Math.floor(x)`, `Math.random()`, `Number(s)`. An argument's
+        // conversion may run code or throw; no key is read then.
+        Expression::CallExpression(call) => {
+            let unresolved = |expression: &Expression<'_>, name: &str| {
+                matches!(expression.get_inner_expression(), Expression::Identifier(identifier)
+                    if identifier.name == name
+                        && identifier
+                            .reference_id
+                            .get()
+                            .and_then(|reference| scoping.get_reference(reference).symbol_id())
+                            .is_none())
+            };
+            match call.callee.get_inner_expression() {
+                Expression::StaticMemberExpression(member)
+                    if unresolved(&member.object, "Math")
+                        && listed(MATH_NUMBERS, &member.property.name) =>
+                {
+                    *uses |= MATH_USE;
+                    true
+                }
+                callee if unresolved(callee, "Number") => {
+                    *uses |= NUMBER_USE;
+                    true
+                }
+                _ => false,
+            }
+        }
         _ => false,
     }
 }
@@ -1091,6 +1155,7 @@ fn harmless(expression: &Expression<'_>, scoping: &Scoping, bindings: &mut Vec<S
 /// counter (`for (let i = 0; i < n; i++)`) is.
 fn harmless_bindings(
     bindings: Vec<SymbolId>,
+    uses: &mut u8,
     scoping: &Scoping,
     declarators: &FxHashMap<SymbolId, (VariableDeclarationKind, Option<&Expression<'_>>)>,
     plain: &FxHashMap<SymbolId, (usize, Vec<&Expression<'_>>)>,
@@ -1118,10 +1183,10 @@ fn harmless_bindings(
             .get(&symbol)
             .map_or((0, &[][..]), |(count, values)| (*count, values.as_slice()));
         if writes != count
-            || !harmless(init, scoping, &mut pending)
+            || !harmless(init, scoping, &mut pending, uses)
             || !values
                 .iter()
-                .all(|value| harmless(value, scoping, &mut pending))
+                .all(|value| harmless(value, scoping, &mut pending, uses))
         {
             return false;
         }
@@ -1295,6 +1360,18 @@ struct Scan<'s, 'a> {
     /// The bindings an `export` declaration declares (`export const o = …`): an importer
     /// holds them, with no reference here.
     exported: FxHashSet<SymbolId>,
+    /// The built-ins a read's computed key relies on to name nothing ([`harmless`]'s
+    /// [`MATH_USE`], [`NUMBER_USE`]), its bindings' included once proven.
+    key_uses: u8,
+    /// [`Scan::key_uses`] for a patch's key.
+    patch_uses: u8,
+    /// The global `Math` may not be the built-in, or one of its members may be replaced: it is
+    /// written or deleted, a member named `Math` is written or is a patch's key on any
+    /// receiver (`globalThis.Math = …`, `{ Math }`), a member is written on it (`Math.round =
+    /// …`, `g.Math.round = …`), it is held other than as a member's object (`const M = Math`,
+    /// `Object.assign(Math, …)`, `const { round } = Math`), or a key the module does not spell
+    /// is written ([`Scan::all`]).
+    math_written: bool,
 }
 
 /// A JSX attribute that navigates to its value ([`NAVIGATES`], `xlink:href` too, any case), as
@@ -1540,7 +1617,7 @@ impl<'a> Scan<'_, 'a> {
             return Some(None);
         }
         let mut bindings = Vec::new();
-        if harmless(key, self.scoping, &mut bindings) {
+        if harmless(key, self.scoping, &mut bindings, &mut self.key_uses) {
             self.keyed.extend(bindings);
             return Some(None);
         }
@@ -1761,8 +1838,9 @@ impl<'a> Scan<'_, 'a> {
         // or a function's `toString`.
         self.promise_written = true;
         self.stringifier_written = true;
-        // Or `open` (R5).
+        // Or `open` (R5), or `Math` (R2).
         self.open_written = true;
+        self.math_written = true;
         // A key the module does not spell may be `document`, on the global object.
         self.found.installed = u16::MAX;
     }
@@ -2047,6 +2125,8 @@ impl<'a> Scan<'_, 'a> {
         if self.names(member.object(), "Symbol") {
             self.touch(Builtin::Symbol);
         }
+        // `Math.round = …`, `g.Math.round = …` (R2).
+        self.math_written |= self.names(member.object(), "Math");
         match self.member_name(member).map(JSStr::as_str) {
             Some(Some(name)) => self.write_named(name),
             // A name with a lone surrogate names no built-in.
@@ -2083,6 +2163,7 @@ impl<'a> Scan<'_, 'a> {
         self.stringifier_written |= name == "toString" || name == "valueOf";
         self.json_written |= name == "toJSON";
         self.open_written |= name == "open";
+        self.math_written |= name == "Math";
         if name == "__proto__" {
             self.all();
         }
@@ -2426,6 +2507,7 @@ impl<'a> Scan<'_, 'a> {
             }
         }
         self.promise_written |= name == "Promise";
+        self.math_written |= name == "Math";
     }
 
     /// A patch's key given as a call's argument (`Reflect.set(o, k, f)` on a fresh `o`): a
@@ -2445,6 +2527,7 @@ impl<'a> Scan<'_, 'a> {
             self.touch(group);
         }
         self.promise_written = true;
+        self.math_written = true;
     }
 
     /// What a patch's computed key may name (#333), as [`Scan::computed_key`] tells a read's,
@@ -2478,7 +2561,7 @@ impl<'a> Scan<'_, 'a> {
             return Some(None);
         }
         let mut bindings = Vec::new();
-        if harmless(key, self.scoping, &mut bindings) {
+        if harmless(key, self.scoping, &mut bindings, &mut self.patch_uses) {
             self.patch_keyed.extend(bindings);
             return Some(None);
         }
@@ -2796,6 +2879,11 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         if self.is_global(inner, "location") && !self.places.contains(&span) {
             self.opaque();
         }
+        // `Math` held (`const M = Math`, `Object.assign(Math, …)`, `const { round } = Math`):
+        // its members may be written where the walk does not follow (R2).
+        if self.names(inner, "Math") && !self.places.contains(&span) {
+            self.math_written = true;
+        }
         walk::walk_expression(self, expression);
         // A key built of strings the module spells (`"proto" + "type"`, `` `proto${"type"}` ``),
         // after its parts: each part's text is composed once ([`Scan::concatenated`]).
@@ -2839,6 +2927,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             }
             self.install(name);
             self.promise_written |= name == "Promise";
+            self.math_written |= name == "Math";
             for group in Builtin::ALL {
                 if group.global(name) || (group == Builtin::Listener && handler(name)) {
                     self.touch(group);
@@ -2995,6 +3084,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             match unary.argument.get_inner_expression() {
                 Expression::Identifier(identifier) if self.symbol(identifier).is_none() => {
                     self.install(identifier.name.as_str());
+                    self.math_written |= identifier.name == "Math";
                     for group in Builtin::ALL {
                         if group.global(identifier.name.as_str()) {
                             self.touch(group);
@@ -3517,6 +3607,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             }
             self.install(name);
             self.promise_written |= name == "Promise";
+            self.math_written |= name == "Math";
             self.stringifier_written |= name == "toString" || name == "valueOf";
             self.json_written |= name == "toJSON";
             if name == "__proto__" {

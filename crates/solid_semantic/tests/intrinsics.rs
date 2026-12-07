@@ -3442,3 +3442,105 @@ fn an_open_the_literal_owns() {
         find,
     );
 }
+
+/// R2: a key a `Math` function or `Number(…)` returns is a number, which names no member,
+/// where the module leaves the global `Math` and `Number` the built-ins: each way it may
+/// replace one, or a member of `Math`, stays opaque.
+#[test]
+fn a_math_or_number_key() {
+    for source in [
+        "const v = w[Math.floor(Math.random() * w.length)];",
+        "const v = w[Math.round(x)]; const u = w[Math.max(0, i - 1)]; const t = w[Math.trunc(y)];",
+        "const v = w[Number(s)]; const u = w[Number(o[0]) + 1];",
+        "const i = Math.min(n, 3); const v = w[i];",
+        "let i = Math.ceil(x); i = Math.abs(i); const v = w[i];",
+        "const { [Math.floor(x)]: v } = w;",
+        "const v = w[c ? Math.floor(x) : \"a\"];",
+        "const o = {}; o[Math.floor(x)] = f;",
+        // A member of `Math` read, called, or under `typeof`.
+        "const r = Math.round; const v = w[Math.floor(x)]; typeof Math;",
+    ] {
+        assert!(all_intact(source), "intact expected:\n{source}");
+    }
+    check(
+        &[
+            // Not a `Math` function returning a number.
+            ("const v = w[Math.f(x)];", Opaque),
+            ("const v = w[Math[k](x)];", Opaque),
+            ("const v = w[M.floor(x)];", Opaque),
+            ("const v = w[parseInt(s)];", Opaque),
+            ("const v = w[Number.parseInt(s)];", Opaque),
+            // `Math` or `Number` not the built-in.
+            (
+                "const Math = { floor: () => \"constructor\" }; const v = w[Math.floor(x)];",
+                Opaque,
+            ),
+            ("function f(Math) { return w[Math.floor(x)]; }", Opaque),
+            (
+                "Math = { floor: () => \"constructor\" }; const v = w[Math.floor(x)];",
+                Opaque,
+            ),
+            ("delete Math; const v = w[Math.floor(x)];", Opaque),
+            (
+                "Math.floor = () => \"constructor\"; const v = w[Math.floor(x)];",
+                Opaque,
+            ),
+            ("Math[\"floor\"] = f; const v = w[Math.floor(x)];", Opaque),
+            ("Math.floor ||= f; const v = w[Math.floor(x)];", Opaque),
+            ("delete Math.floor; const v = w[Math.floor(x)];", Opaque),
+            ("globalThis.Math = m; const v = w[Math.floor(x)];", Opaque),
+            ("window.Math = m; const v = w[Math.floor(x)];", Opaque),
+            ("window.Math.floor = f; const v = w[Math.floor(x)];", Opaque),
+            ("g.Math.floor = f; const v = w[Math.floor(x)];", Opaque),
+            (
+                "const M = Math; M.floor = f; const v = w[Math.floor(x)];",
+                Opaque,
+            ),
+            (
+                "const { floor } = Math; const v = w[Math.floor(x)];",
+                Opaque,
+            ),
+            (
+                "let { floor } = Math; floor = f; const v = w[Math.floor(x)];",
+                Opaque,
+            ),
+            (
+                "Object.assign(Math, p); const v = w[Math.floor(x)];",
+                Opaque,
+            ),
+            (
+                "Reflect.set(Math, \"floor\", f); const v = w[Math.floor(x)];",
+                Opaque,
+            ),
+            (
+                "Object.defineProperty(Math, \"floor\", d); const v = w[Math.floor(x)];",
+                Opaque,
+            ),
+            (
+                "assign(globalThis, { Math: m }); const v = w[Math.floor(x)];",
+                Opaque,
+            ),
+            ("g[k] = m; const v = w[Math.floor(x)];", Opaque),
+            (
+                "const i = Math.floor(x); Math.floor = f; const v = w[i];",
+                Opaque,
+            ),
+            ("Number = String; const v = w[Number(s)];", Opaque),
+            (
+                "globalThis.Number = String; const v = w[Number(s)];",
+                Opaque,
+            ),
+            ("const Number = String; const v = w[Number(s)];", Opaque),
+            (
+                "const v = w[Number(s)]; const p = { Number: String };",
+                Opaque,
+            ),
+            // A patch's key so given, `Math` replaced: any name.
+            (
+                "Math.floor = f; const o = {}; o[Math.floor(x)] = g;",
+                Intact(Timer),
+            ),
+        ],
+        find,
+    );
+}
