@@ -30,8 +30,8 @@ use solid_frontend::{FrontEnd, LoadOptions};
 use solid_kernel::{Diagnostic, Edit};
 use solid_semantic::calls::Redirected;
 use solid_semantic::host::{
-    AskImport, AskInitialized, AskPrograms, AskRedirects, Host, Initialized, Known, Platform,
-    RenderConfig, TypeScope,
+    AskHook, AskImport, AskInitialized, AskPrograms, AskRedirects, Host, Initialized, Known,
+    Platform, RenderConfig, TypeScope,
 };
 use solid_summary::{Constant, Fact, Summary, analysis_options, summarize_checked, wants_analysis};
 
@@ -434,6 +434,13 @@ impl<'a> Coverage<'a> {
         }
     }
 
+    /// Ruling UC: whether a plain call of the import reads an exported context hook the
+    /// project provides ([`crate::query::ConstantQuery::provided_hook`]): asked, recorded and
+    /// answered again as a constant is, under its own name ([`crate::query::hook_key`]).
+    pub(crate) fn hook(&self, specifier: &str, name: &str) -> bool {
+        self.answer(specifier, &crate::query::hook_key(name), false) == Some(Fact::Hook)
+    }
+
     /// [`Coverage::constant`] for the import a component tag names: recorded as such
     /// ([`AskedConstant::component`]).
     pub(crate) fn component(&self, specifier: &str, name: &str) -> Option<Fact> {
@@ -614,6 +621,8 @@ fn process_on_stack(
     };
     // Whether an import's binding is initialized where the module reads it (research F1).
     let initialized = |specifier: &str, name: &str| coverage.initialized(specifier, name);
+    // Ruling UC: whether a plain call of an import reads a context hook the project provides.
+    let hook = |specifier: &str, name: &str| coverage.hook(specifier, name);
     // The same, for the import a component tag names (`solid_semantic::in_place`, #134).
     let component = |specifier: &str, name: &str| {
         coverage
@@ -628,6 +637,7 @@ fn process_on_stack(
             ask_import: Some(AskImport(&imported)),
             ask_component: Some(AskImport(&component)),
             ask_initialized: Some(AskInitialized(&initialized)),
+            ask_hook: Some(AskHook(&hook)),
             // The graph's build fact settles `Ask::Loaded` and `Ask::Rendered` after the checks
             // (`crate::rules::settle_imported`).
             answers_loaded: true,
@@ -751,7 +761,7 @@ pub(crate) fn exported(fact: &Fact) -> Option<solid_semantic::values::Exported> 
         Fact::Constant(constant) => Exported::Constant(constant.value()?),
         Fact::InPlace(keys) => Exported::InPlace(keys.clone()),
         Fact::IsServer => Exported::IsServer,
-        Fact::Hoisted | Fact::Evaluated => return None,
+        Fact::Hoisted | Fact::Evaluated | Fact::Hook => return None,
     })
 }
 

@@ -42,9 +42,9 @@ pub use constants::Constant;
 pub use format::DecodeError;
 
 /// The summary format's version, `major.minor` (see the crate documentation for the rules).
-pub const FORMAT_VERSION: &str = "1.5";
+pub const FORMAT_VERSION: &str = "1.6";
 pub const FORMAT_MAJOR: u32 = 1;
-pub const FORMAT_MINOR: u32 = 5;
+pub const FORMAT_MINOR: u32 = 6;
 
 /// What an export is, as far as another module needs to know.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -177,8 +177,28 @@ pub struct Summary {
     snapshot_default: bool,
     /// Sorted.
     hoisted: Vec<String>,
+    /// Ruling UC's exported context hooks ([`Summary::hooks`]), one per hook and context it
+    /// reads, sorted.
+    hooks: Vec<Hook>,
+    /// Ruling UC's provider tags ([`Summary::providers`]), sorted.
+    providers: Vec<Provider>,
     hash: u64,
 }
+
+/// An exported context hook of ruling UC and one context it reads
+/// ([`solid_semantic::hooks::context_hooks`]): its call, in a component's render path beneath
+/// a provider of each of its contexts, completes.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Hook {
+    /// The hook's export name.
+    pub name: String,
+    /// The context's own name in the module.
+    pub context: String,
+    /// The names the module exports the context under, sorted.
+    pub exported: Vec<String>,
+}
+
+pub use solid_semantic::hooks::Provider;
 
 /// What a summary proves of one declared export, as an importer asks it ([`Summary::fact`]):
 /// an exported constant, or the props an exported component inserts in place. An export is
@@ -202,6 +222,13 @@ pub enum Fact {
     /// cycle, over a graph the host proves complete), under a loader that never hands out a
     /// module whose evaluation failed (a premise the importer's checks add: Vite attested).
     Evaluated,
+    /// Ruling UC, an importer's question about a plain call with no argument of the import
+    /// (never a summary's own line): it resolves, through ES modules alone, to an exported
+    /// context hook ([`Summary::hooks`]) of a module that finishes running before any code of
+    /// the importer (as [`Fact::Evaluated`]), whose resolver proves Solid's identity, and a
+    /// provider of each context it reads is rendered somewhere in the project
+    /// (`solid_project::query::ConstantQuery::provided_hook`).
+    Hook,
 }
 
 impl Fact {
@@ -214,6 +241,7 @@ impl Fact {
             Fact::IsServer => "isserver".to_owned(),
             Fact::Hoisted => "hoisted".to_owned(),
             Fact::Evaluated => "evaluated".to_owned(),
+            Fact::Hook => "hook".to_owned(),
             Fact::InPlace(keys) => {
                 let mut out = String::from("inplace");
                 for key in keys {
@@ -231,6 +259,7 @@ impl Fact {
             "isserver" => return Some(Fact::IsServer),
             "hoisted" => return Some(Fact::Hoisted),
             "evaluated" => return Some(Fact::Evaluated),
+            "hook" => return Some(Fact::Hook),
             _ => {}
         }
         match text.strip_prefix("inplace") {
@@ -245,7 +274,9 @@ impl Fact {
     pub fn constant(&self) -> Option<&Constant> {
         match self {
             Fact::Constant(constant) => Some(constant),
-            Fact::InPlace(_) | Fact::IsServer | Fact::Hoisted | Fact::Evaluated => None,
+            Fact::InPlace(_) | Fact::IsServer | Fact::Hoisted | Fact::Evaluated | Fact::Hook => {
+                None
+            }
         }
     }
 }
@@ -277,6 +308,8 @@ impl Summary {
             hidden: false,
             snapshot_default: false,
             hoisted: Vec::new(),
+            hooks: Vec::new(),
+            providers: Vec::new(),
             hash: 0,
         };
         summary.hash = fnv1a64(summary.encode().as_bytes());
@@ -442,6 +475,52 @@ impl Summary {
         self.in_place = in_place;
         self.hash = fnv1a64(self.encode().as_bytes());
         self
+    }
+
+    /// The summary with ruling UC's `hooks` and `providers` ([`solid_semantic::hooks`]): a hook
+    /// whose name is no declared value export is left out. Their lines end the encoding.
+    pub fn with_hooks(
+        mut self,
+        hooks: impl IntoIterator<Item = Hook>,
+        providers: impl IntoIterator<Item = Provider>,
+    ) -> Summary {
+        let mut hooks: Vec<Hook> = hooks
+            .into_iter()
+            .filter(|hook| {
+                self.export(&hook.name).is_some_and(|export| {
+                    matches!(export.binding, Binding::Local(kind) if kind != ExportKind::Type)
+                })
+            })
+            .collect();
+        let mut providers: Vec<Provider> = providers.into_iter().collect();
+        if hooks.is_empty()
+            && providers.is_empty()
+            && self.hooks.is_empty()
+            && self.providers.is_empty()
+        {
+            return self;
+        }
+        hooks.sort_unstable();
+        hooks.dedup();
+        providers.sort_unstable();
+        providers.dedup();
+        self.hooks = hooks;
+        self.providers = providers;
+        self.hash = fnv1a64(self.encode().as_bytes());
+        self
+    }
+
+    /// Ruling UC: the contexts the exported hook `name` reads, when it is a context hook
+    /// ([`Hook`]); empty otherwise.
+    pub fn hooks(&self, name: &str) -> &[Hook] {
+        let start = self.hooks.partition_point(|hook| hook.name.as_str() < name);
+        let end = start + self.hooks[start..].partition_point(|hook| hook.name == name);
+        &self.hooks[start..end]
+    }
+
+    /// Ruling UC: the module's provider tags ([`Provider`]), sorted.
+    pub fn providers(&self) -> &[Provider] {
+        &self.providers
     }
 
     /// The props the declared export `name`, a component, is proven to insert in place

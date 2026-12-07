@@ -221,6 +221,10 @@ pub struct Project<R> {
     /// The names a constant can be read under ([`query::constant_names`]), until a summary
     /// changes: a non-relative import of another name is answered with no alias work.
     constant_names: OnceLock<Arc<FxHashSet<String>>>,
+    /// Ruling UC's provider tags by imported name ([`query::provider_index`]), until a summary
+    /// whose provider tags change empties it ([`Project::propagate`]); built on the first hook
+    /// question.
+    providers: OnceLock<Arc<query::ProviderIndex>>,
     /// By name: the files whose checks read it through a non-relative specifier
     /// ([`FileChecks::constants`], registered by [`Project::reconstant`], which every file
     /// with new checks passes through). Such a file may have no edge to the module that
@@ -235,6 +239,10 @@ pub struct Project<R> {
     /// ([`Project::moved_reach`]); after any other change, every one. A superset: an entry no
     /// longer asking is dropped when processed again, or on a pass that asks every one.
     init_readers: FxHashSet<FileId>,
+    /// The files among them whose checks asked ruling UC's hook question
+    /// (`query::ConstantQuery::provided_hook`): its answer rests on every module's provider
+    /// tags too, so a change of them anywhere asks these again ([`Project::propagate`]).
+    hook_readers: FxHashSet<FileId>,
     /// `query::ConstantQuery::acyclic`'s walk, kept across asks and edits
     /// (`query::Closures`): an initial ask reads what earlier ones closed, and an edit drops the
     /// marks of the files that reach what it changed alone ([`Project::propagate`]).
@@ -313,8 +321,10 @@ impl<R: Resolver> Project<R> {
             fix_loads: std::sync::atomic::AtomicU64::new(0),
             reached: OnceLock::new(),
             constant_names: OnceLock::new(),
+            providers: OnceLock::new(),
             alias_readers: FxHashMap::default(),
             init_readers: FxHashSet::default(),
+            hook_readers: FxHashSet::default(),
             closures: std::sync::Mutex::default(),
             edit_from: None,
             stem_readers: FxHashMap::default(),
@@ -1501,6 +1511,7 @@ impl<R: Resolver> Project<R> {
             summaries: Stored(&self.files),
             names: &self.constant_names,
             closures: &self.closures,
+            providers: &self.providers,
         }
     }
 
@@ -1678,11 +1689,26 @@ impl<R: Resolver> Project<R> {
         // file on disk outside the project may make a specifier name two files).
         let mut files = files.to_vec();
         let listed: FxHashSet<FileId> = files.iter().copied().collect();
+        let asks_hook = |files: &[Option<FileState>], file: FileId| {
+            files
+                .get(file.index())
+                .and_then(|state| state.as_ref()?.checks.as_ref()?.constants.as_ref())
+                .is_some_and(|asked| {
+                    asked
+                        .iter()
+                        .any(|constant| constant.name.starts_with(query::HOOK))
+                })
+        };
         for &file in &files {
             if asks_initialized(&self.files, file) {
                 self.init_readers.insert(file);
             } else {
                 self.init_readers.remove(&file);
+            }
+            if asks_hook(&self.files, file) {
+                self.hook_readers.insert(file);
+            } else {
+                self.hook_readers.remove(&file);
             }
         }
         if matches!(init, Reask::All) {
@@ -1695,18 +1721,28 @@ impl<R: Resolver> Project<R> {
                 solid_kernel::work::tick();
                 asks_initialized(state, file)
             });
+            self.hook_readers.retain(|&file| {
+                solid_kernel::work::tick();
+                asks_hook(state, file)
+            });
         }
         let mut others: Vec<FileId> = match init {
-            Reask::All => self.init_readers.iter().copied().collect(),
+            Reask::All => self
+                .init_readers
+                .iter()
+                .chain(&self.hook_readers)
+                .copied()
+                .collect(),
             Reask::These(reach) => reach
                 .iter()
                 .copied()
-                .filter(|file| self.init_readers.contains(file))
+                .filter(|file| self.init_readers.contains(file) || self.hook_readers.contains(file))
                 .collect(),
             Reask::None => Vec::new(),
         };
         others.retain(|file| !listed.contains(file));
         others.sort_unstable_by_key(|file| file.index());
+        others.dedup();
         files.extend(others);
         let files = &files[..];
         // The files whose recorded answers moved, with the current ones: the same text asks
@@ -1723,7 +1759,8 @@ impl<R: Resolver> Project<R> {
             // can be read under are built on its first non-relative ask, if any.
             let mut query =
                 query::ConstantQuery::with_names(&self.graph, &stored, &self.constant_names)
-                    .sharing_closures(&self.closures);
+                    .sharing_closures(&self.closures)
+                    .with_providers(&self.providers);
             // A component tag's imports (#134), answered alike, but each step that names a
             // module the project does not hold is wanted loaded, relative ones included: a file
             // the host's walk skips (a hidden or ignored directory's) that a component is
@@ -1747,6 +1784,7 @@ impl<R: Resolver> Project<R> {
                                         &self.constant_names,
                                     )
                                     .sharing_closures(&self.closures)
+                                    .with_providers(&self.providers)
                                 })
                             } else {
                                 &mut query
@@ -2166,7 +2204,7 @@ impl<R: Resolver> Project<R> {
         // The files whose import closure the change may move: those reaching a file it changed
         // ([`Project::moved_reach`]), after an edit of one file's text; every one otherwise
         // (every change asks the readers it may move again, so those it cannot move hold).
-        let reach = self.edit_from.take().map(|before| {
+        let mut reach = self.edit_from.take().map(|before| {
             let reach = self.moved_reach(&change);
             let after = self.graph.revision();
             self.closures
@@ -2175,10 +2213,6 @@ impl<R: Resolver> Project<R> {
                 .forget(before, after, reach.iter().copied());
             reach
         });
-        let init = match &reach {
-            Some(reach) => Reask::These(reach),
-            None => Reask::All,
-        };
         // The export names of the summaries this change replaces or drops, old and new: what
         // the files reading one through an alias may have read ([`Project::alias_readers`]).
         let tracking = !self.alias_readers.is_empty();
@@ -2187,6 +2221,10 @@ impl<R: Resolver> Project<R> {
         // project holds them built: [`query::constant_names`]).
         let names_built = self.constant_names.get().is_some();
         let mut summaries_moved = false;
+        // Whether a summary's provider tags moved (only asked while the project holds the
+        // index built: [`query::provider_index`]).
+        let providers_built = self.providers.get().is_some();
+        let mut providers_moved = false;
         if let Some(removed) = change.removed {
             self.set_signal_origins(removed, Vec::new());
         }
@@ -2195,6 +2233,7 @@ impl<R: Resolver> Project<R> {
         {
             if let Some(summary) = slot.as_ref().and_then(|state| state.summary.as_ref()) {
                 summaries_moved |= names_built && !query::name_keys(summary).is_empty();
+                providers_moved |= providers_built && !summary.providers().is_empty();
                 if tracking {
                     moved_names.extend(summary.exports().iter().map(|e| e.name.clone()));
                 }
@@ -2220,11 +2259,19 @@ impl<R: Resolver> Project<R> {
                 Some(summary) if pending && names_built => query::name_keys(summary),
                 _ => Vec::new(),
             };
+            let providers_before = match &state.summary {
+                Some(summary) if pending && providers_built => summary.providers().to_vec(),
+                _ => Vec::new(),
+            };
             let own = refresh(state);
             if own {
                 if names_built {
                     let keys_after = state.summary.as_ref().map(query::name_keys);
                     summaries_moved |= keys_after.unwrap_or_default() != keys_before;
+                }
+                if providers_built {
+                    let after = state.summary.as_ref().map_or(&[][..], |s| s.providers());
+                    providers_moved |= after != providers_before.as_slice();
                 }
                 if tracking {
                     moved_names.extend(before);
@@ -2267,6 +2314,14 @@ impl<R: Resolver> Project<R> {
         if summaries_moved {
             self.constant_names = OnceLock::new();
         }
+        if providers_moved {
+            self.providers = OnceLock::new();
+            // Ruling UC: a provider tag moved, wherever it is; every hook question is asked
+            // again (each rebuilds the index on its first need).
+            if let Some(reach) = &mut reach {
+                reach.extend(self.hook_readers.iter().copied());
+            }
+        }
         // The files that read a moved name through an alias, or a constant through a stem a
         // root's file lies at, which may have no edge to it: asked again too.
         let stems: Vec<String> = change
@@ -2284,6 +2339,10 @@ impl<R: Resolver> Project<R> {
         // Any edit may move which builds load a module, for files the dirty walk does not reach
         // (an entry added, an import kept or dropped far away): computed again on first use.
         self.builds = OnceLock::new();
+        let init = match &reach {
+            Some(reach) => Reask::These(reach),
+            None => Reask::All,
+        };
         self.reconstant(&dirty.files, init);
         for file in self.reconstant(&extra, Reask::None) {
             if !dirty.files.contains(&file) {
@@ -3426,6 +3485,7 @@ struct ConstantAsker<'p, R, S> {
     /// [`Project::closures`]: each ask reads what the earlier ones closed (an importer per
     /// ask, each walking its whole closure afresh, was quadratic over a chain of modules).
     closures: &'p std::sync::Mutex<query::Closures>,
+    providers: &'p OnceLock<Arc<query::ProviderIndex>>,
 }
 
 impl<R: Resolver, S: Summaries> ConstantAsker<'_, R, S> {
@@ -3437,10 +3497,12 @@ impl<R: Resolver, S: Summaries> ConstantAsker<'_, R, S> {
         if !query::relative_specifier(specifier) {
             return query::ConstantQuery::with_names(self.graph, &self.summaries, self.names)
                 .sharing_closures(self.closures)
+                .with_providers(self.providers)
                 .fact(file, specifier, name);
         }
         query::ConstantQuery::new(self.graph, &self.summaries)
             .sharing_closures(self.closures)
+            .with_providers(self.providers)
             .fact(file, specifier, name)
     }
 }

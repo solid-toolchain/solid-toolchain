@@ -678,6 +678,11 @@ pub struct Host<'h> {
     /// answers over its graph and the module summaries ([`Initialized`]); `None` for a host
     /// with neither (a compile).
     pub ask_initialized: Option<AskInitialized<'h>>,
+    /// Ruling UC: whether a plain call with no argument of an import reads an exported context
+    /// hook whose contexts the project provides ([`Host::provided_hook`]): `(specifier, name)`.
+    /// A project host answers over its graph and the module summaries; `None` for a host with
+    /// neither (a compile).
+    pub ask_hook: Option<AskHook<'h>>,
     /// The module is a test runner's, not the project's build's ([`test_module`]): a project
     /// host says so from the file's path; a compile knows its own build.
     pub test_module: bool,
@@ -740,6 +745,16 @@ impl Host<'_> {
     pub fn initialized(&self, specifier: &str, name: &str) -> Option<Initialized> {
         self.ask_initialized
             .and_then(|ask| (ask.0)(specifier, name))
+    }
+
+    /// Ruling UC: whether a plain call with no argument of `import { name } from "specifier"`
+    /// reads an exported context hook ([`Host::ask_hook`]): its module finishes running
+    /// before any of this module's code (as [`Initialized::Evaluated`], whose loader premise
+    /// the checks add), its summary proves its call completes beneath a provider of each
+    /// context it reads (`solid_semantic::hooks`), and a provider of each is rendered in the
+    /// project. `false` without such a host.
+    pub fn provided_hook(&self, specifier: &str, name: &str) -> bool {
+        self.ask_hook.is_some_and(|ask| (ask.0)(specifier, name))
     }
 
     /// The build that runs this module ([`RenderConfig::module_build`]), unknown for a test
@@ -842,6 +857,24 @@ impl PartialEq for AskInitialized<'_> {
 
 impl Eq for AskInitialized<'_> {}
 
+/// A host's answer for ruling UC's hook question ([`Host::ask_hook`]): `(specifier, name)`.
+#[derive(Clone, Copy)]
+pub struct AskHook<'h>(pub &'h dyn Fn(&str, &str) -> bool);
+
+impl std::fmt::Debug for AskHook<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AskHook")
+    }
+}
+
+impl PartialEq for AskHook<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::addr_eq(self.0, other.0)
+    }
+}
+
+impl Eq for AskHook<'_> {}
+
 /// A host's coverage answer, asked on a rule's first use ([`Host::ask_programs`], memoized by
 /// the host).
 #[derive(Clone, Copy)]
@@ -874,6 +907,7 @@ impl Default for Host<'_> {
             ask_import: None,
             ask_component: None,
             ask_initialized: None,
+            ask_hook: None,
             test_module: false,
             compiles: false,
             answers_loaded: false,
