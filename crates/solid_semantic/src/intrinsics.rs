@@ -927,6 +927,7 @@ impl Intrinsics {
             member_objects: FxHashMap::default(),
             self_bound: FxHashMap::default(),
             bound_receivers: Vec::new(),
+            target_member_read: false,
             script_globals: FxHashSet::default(),
             head_declarations: FxHashSet::default(),
         };
@@ -939,15 +940,22 @@ impl Intrinsics {
                 }
             }
             // A classic script's top-level `var self` (`window`, `globalThis`, …) declares
-            // nothing new: the name is the global object's property (#342).
+            // nothing new: the name is the global object's property (#342). So does a function
+            // a block of sloppy code declares (Annex B's `var`: `if (c) { function self() {} }`
+            // leaves `self` the window until the block runs), and, taken for one, a top-level
+            // function (review of #342). The code routes' names too (`var setTimeout;
+            // setTimeout(s)` runs `s`).
+            let name = scoping.symbol_name(symbol);
             if scan.script
                 && scoping.symbol_scope_id(symbol) == scoping.root_scope_id()
                 && scoping
                     .symbol_flags(symbol)
-                    .contains(SymbolFlags::FunctionScopedVariable)
-                && (listed(GLOBAL_ROUTES, scoping.symbol_name(symbol))
-                    || scoping.symbol_name(symbol) == "location"
-                    || handler(scoping.symbol_name(symbol)))
+                    .intersects(SymbolFlags::FunctionScopedVariable | SymbolFlags::Function)
+                && (listed(GLOBAL_ROUTES, name)
+                    || listed(EVALUATORS, name)
+                    || name == "importScripts"
+                    || name == "location"
+                    || handler(name))
             {
                 scan.script_globals.insert(symbol);
             }
@@ -1030,6 +1038,13 @@ impl Intrinsics {
             if function.is_some_and(|span| scan.uses_this.contains(&span)) {
                 scan.reach();
             }
+        }
+        // An `EventTarget` method's member read, where the module writes a prototype a getter
+        // returning its receiver may sit on (`Function.prototype.me`, review of #342).
+        if scan.target_member_read
+            && scan.found.touched & (Builtin::FunctionProto.bit() | Builtin::ObjectProto.bit()) != 0
+        {
+            scan.reach();
         }
         // An `EventTarget` method bound to its own object's binding, never written (#342).
         for symbol in std::mem::take(&mut scan.bound_receivers) {
@@ -1591,6 +1606,9 @@ struct Scan<'s, 'a> {
     /// [`Scan::self_bound`]'s bindings an `EventTarget` method was held for: written, the
     /// receiver may be another value (`null`: the global object).
     bound_receivers: Vec<SymbolId>,
+    /// An `EventTarget` method's member read (`x.when._h`): a getter the module installs on
+    /// `Function.prototype` or `Object.prototype` may return the method itself.
+    target_member_read: bool,
     /// A possible classic script's top-level `var`s named like a global object or a route
     /// to it ([`GLOBAL_ROUTES`]): the global object's own property, not a binding of the
     /// module (#342: `var self; self` is the window; `var window = x` keeps the unforgeable
@@ -2778,19 +2796,21 @@ impl<'a> Scan<'_, 'a> {
         // An `EventTarget` method held (`const f = document.addEventListener`, `.call`, an
         // argument, `Reflect.get(el, "addEventListener")`): called unbound, it is the global
         // object's (#342). Not one only tested (`if (el.addEventListener)`, R3), written, read
-        // through a member other than `call`, `apply` or `bind` (`x.when._h(…)`), or given its
-        // own object, a binding never written, as the receiver (`el.removeEventListener.bind(el,
-        // …)`: `el` was dereferenced, so it is no `null`).
+        // through a member other than `call`, `apply`, `bind` or `valueOf` (`x.when._h(…)`; the
+        // method's own `valueOf` returns it), or given its own object, a binding never written,
+        // as the receiver (`el.removeEventListener.bind(el, …)`: `el` was dereferenced, so it is
+        // no `null`). A member read relies on the prototypes: one the module writes may be a
+        // getter returning its receiver (checked once the walk is done).
         if !called
             && listed(TARGET_METHODS, name)
             && self.quiet_of(span).is_none()
             && !self.members_written.contains(&span)
             && !self.targets.contains(&span)
-            && self.member_objects.get(&span) != Some(&false)
         {
-            match self.self_bound.get(&span) {
-                Some(&symbol) => self.bound_receivers.push(symbol),
-                None => self.reach(),
+            match (self.member_objects.get(&span), self.self_bound.get(&span)) {
+                (Some(false), _) => self.target_member_read = true,
+                (_, Some(&symbol)) => self.bound_receivers.push(symbol),
+                (_, None) => self.reach(),
             }
         }
         self.mention(name);
@@ -3693,7 +3713,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         if object.is_member_expression() {
             self.member_objects.insert(
                 object.span(),
-                listed("apply bind call", &member.property.name),
+                listed("apply bind call valueOf", &member.property.name),
             );
         }
         if self.is_prototype(object)
@@ -4256,6 +4276,15 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
 
     fn visit_tagged_template_expression(&mut self, tagged: &TaggedTemplateExpression<'a>) {
         self.tagged.insert(tagged.quasi.span);
+        // `` document.open`/a${n}${f}` `` calls `open` with three arguments: it returns a
+        // window (review of #342).
+        if let Some(member) = tagged.tag.get_inner_expression().as_member_expression()
+            && tagged.quasi.expressions.len() >= 2
+            && !self.dropped_statements.contains(&tagged.span)
+            && self.told_names(member).iter().any(|name| name == "open")
+        {
+            self.open_window(Some(member.object()));
+        }
         walk::walk_tagged_template_expression(self, tagged);
     }
 
@@ -4267,6 +4296,18 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 self.functions.insert(symbol);
             }
             self.function_spans.insert(symbol, function.span);
+            // A classic script's function named like a window handler is the window's
+            // (jsdom 26 calls `function onresize(e) {}`, and Annex B's assignment runs the
+            // setter); named `location`, it navigates to its text (review of #342).
+            if self.script_globals.contains(&symbol) {
+                let name = self.scoping.symbol_name(symbol);
+                if handler(name) {
+                    self.touch(Builtin::Listener);
+                    self.handlers.push(Ok(function.span));
+                } else if name == "location" {
+                    self.opaque();
+                }
+            }
         }
         if self.params_see(&function.params) {
             self.sees_call.insert(function.span);

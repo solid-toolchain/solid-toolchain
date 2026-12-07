@@ -4244,6 +4244,17 @@ fn an_event_target_method_held() {
             ("const f = el[c ? \"addEventListener\" : \"x\"];", Opaque),
             ("el.addEventListener`x`;", Opaque),
             ("const f = el.addEventListener || noop;", Opaque),
+            // Review of #342: a function's `valueOf` returns it; a getter the module installs
+            // on a prototype may return its receiver.
+            (
+                "const f = document.addEventListener.valueOf();\nf(\"x\", h);",
+                Opaque,
+            ),
+            ("const f = el.dispatchEvent?.valueOf;", Opaque),
+            (
+                "Object.defineProperty(Function.prototype, \"me\", { get() { return this; } });\nconst f = el.addEventListener.me;",
+                Opaque,
+            ),
         ],
         find,
     );
@@ -4321,6 +4332,8 @@ fn an_open_given_three_arguments() {
                 "const w = await document.open(\"/a\", \"_self\", \"\");",
                 Opaque,
             ),
+            // Review of #342: a tagged template with two substitutions gives three arguments.
+            ("const w = document.open`/a${b}${c}`;", Opaque),
         ],
         find,
     );
@@ -4359,6 +4372,8 @@ fn an_open_given_three_arguments() {
         "document.open(\"/a\", \"_self\", \"\");",
         "const d = document.open();",
         "const d = document.open(\"text/html\", \"\");",
+        "document.open`/a${b}${c}`;",
+        "const w = document.open`/a${b}`;",
         "const o = { open(a, b, c) { return a; } };\nconst w = o.open(\"/a\", \"_self\", \"\");",
     ]);
 }
@@ -4446,6 +4461,17 @@ fn a_classic_script_var_of_the_global_object() {
             ("for (var location in o);", Opaque),
             ("var location;\nlocation = u;", Opaque),
             ("var location;\ng(location);", Opaque),
+            // Review of #342: the code routes' names, a block's function (Annex B's `var`
+            // leaves the global as it is until the block runs: jsdom 26), and a function named
+            // like a window handler (jsdom 26 calls a top-level `function onresize(e) {}`).
+            ("var setTimeout;\nsetTimeout(s);", Opaque),
+            ("var importScripts;\nimportScripts(u);", Opaque),
+            ("if (c) { function self() {} }\ng(self);", Opaque),
+            ("if (c) { function eval() {} }\neval(s);", Opaque),
+            ("{ function onresize(e) { g(e); } }", Opaque),
+            ("function onmessage(e) { g(e.source); }", Opaque),
+            ("function onload() { done(); }", Intact(Listener)),
+            ("{ function location() {} }", Opaque),
         ],
         script,
     );
@@ -4457,6 +4483,8 @@ fn a_classic_script_var_of_the_global_object() {
         "var selfish;\ng(selfish);",
         "var location = \"/a\";",
         "function f() { var onload = h; var location = u; return [onload, location]; }",
+        "function f() { if (c) { function self() {} } return self; }",
+        "function setup() {}\nsetup();",
     ]
     .into_iter()
     .filter(|source| {
