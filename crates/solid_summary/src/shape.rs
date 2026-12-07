@@ -43,12 +43,19 @@ pub struct Shape {
 /// The shape of `program`, the module at `path`.
 pub fn shape(program: &Program<'_>, path: &str) -> Shape {
     let mut scan = Scan::default();
-    // A byte scan first: a module that spells none of the words (and escapes no identifier)
-    // needs no walk.
+    // A byte scan first: a module that spells none of the words, escapes no identifier, and
+    // writes `import` only as a declaration's keyword (never followed by `(`, `.` or a
+    // comment: no `import()`, no `import.meta`) needs no walk.
     let text = program.source_text;
-    if ["require", "module", "exports", "import", "\\u"]
-        .iter()
-        .any(|word| text.contains(word))
+    if text.contains("\\u")
+        || ["require", "module", "exports"]
+            .iter()
+            .any(|word| spells_reference(text, word))
+        || text.match_indices("import").any(|(at, word)| {
+            text[at + word.len()..]
+                .trim_start()
+                .starts_with(['(', '.', '/'])
+        })
     {
         scan.visit_program(program);
     }
@@ -130,6 +137,23 @@ pub fn shape(program: &Program<'_>, path: &str) -> Shape {
         snapshot_default,
         hoisted,
     }
+}
+
+/// Whether `text` spells `word` where it may be a reference: a whole identifier (no identifier
+/// character on either side) that is no member name (not after a lone `.`; a spread's `...`
+/// counts). Over-approximated: in a comment or a string too.
+fn spells_reference(text: &str, word: &str) -> bool {
+    let bytes = text.as_bytes();
+    let identifier =
+        |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$' || byte >= 0x80;
+    text.match_indices(word).any(|(at, _)| {
+        let end = at + word.len();
+        let before = at.checked_sub(1).map(|index| bytes[index]);
+        let member = before == Some(b'.') && (at < 2 || bytes[at - 2] != b'.');
+        !before.is_some_and(identifier)
+            && !member
+            && !bytes.get(end).copied().is_some_and(identifier)
+    })
 }
 
 #[derive(Default)]

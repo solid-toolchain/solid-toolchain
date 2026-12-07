@@ -1063,6 +1063,24 @@ fn shape_lines() {
             "hoisted h"
         ]
     );
+    // The byte scan that spares the walk: a member named so, a longer word, a stylesheet's
+    // name are no reference; a spread, a shorthand property, `import (…)`, `import .meta` are.
+    assert_eq!(
+        lines(
+            "import \"./a.module.css\";\nexport const c = [x.module, x?.exports, modules, required];\n",
+            "/m.js"
+        ),
+        ["esm"]
+    );
+    for source in [
+        "export const c = [...module];\n",
+        "export const c = { exports };\n",
+        "export const c = () => import (\"./a.js\" + x);\n",
+        "export const c = import .meta[x];\n",
+        "export const c = /* */ require;\n",
+    ] {
+        assert_ne!(lines(source, "/m.js"), ["esm"], "{source}");
+    }
     // `export default f` is the module's own binding, set when the statement runs.
     assert_eq!(
         lines("function f() {}\nexport default f;\n", "/m.js"),

@@ -316,11 +316,26 @@ impl Summary {
             .collect();
         hoisted.sort_unstable();
         hoisted.dedup();
+        let fresh = !self.esm
+            && !self.hidden
+            && !self.snapshot_default
+            && self.hoisted.is_empty()
+            && self.constants.is_empty()
+            && self.in_place.is_empty();
         self.esm = shape.esm;
         self.hidden = shape.hidden;
         self.snapshot_default = shape.snapshot_default;
         self.hoisted = hoisted;
-        self.hash = fnv1a64(self.encode().as_bytes());
+        if fresh {
+            // The shape's lines end the encoding (no `const` or `inplace` line yet), and
+            // FNV-1a's state is its hash: the hash goes on over them alone.
+            let mut lines = String::new();
+            self.encode_shape(&mut lines);
+            self.hash = fnv1a64_from(self.hash, lines.as_bytes());
+        } else {
+            self.hash = fnv1a64(self.encode().as_bytes());
+        }
+        debug_assert_eq!(self.hash, fnv1a64(self.encode().as_bytes()));
         self
     }
 

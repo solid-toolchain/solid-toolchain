@@ -109,6 +109,23 @@ impl Summary {
             escape(&mut out, name);
             out.push('\n');
         }
+        self.encode_shape(&mut out);
+        self.encode_constants(&mut out);
+        for (name, keys) in &self.in_place {
+            for key in keys {
+                out.push_str("inplace ");
+                escape(&mut out, name);
+                out.push(' ');
+                escape(&mut out, key);
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    /// The shape's lines ([`Summary::with_shape`]), which only the `const` and `inplace` lines
+    /// follow.
+    pub(crate) fn encode_shape(&self, out: &mut String) {
         for (flag, set) in [
             ("esm", self.esm),
             ("hidden", self.hidden),
@@ -121,20 +138,9 @@ impl Summary {
         }
         for name in &self.hoisted {
             out.push_str("hoisted ");
-            escape(&mut out, name);
+            escape(out, name);
             out.push('\n');
         }
-        self.encode_constants(&mut out);
-        for (name, keys) in &self.in_place {
-            for key in keys {
-                out.push_str("inplace ");
-                escape(&mut out, name);
-                out.push(' ');
-                escape(&mut out, key);
-                out.push('\n');
-            }
-        }
-        out
     }
 
     /// The `const` lines, which only the `inplace` lines follow.

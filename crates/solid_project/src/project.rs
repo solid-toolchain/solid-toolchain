@@ -228,6 +228,11 @@ pub struct Project<R> {
     /// summary that gains, changes or loses the name asks them again ([`Project::propagate`]).
     /// A superset: an entry no longer read costs a lookup.
     alias_readers: FxHashMap<String, FxHashSet<FileId>>,
+    /// The files whose checks asked whether an import's binding is initialized
+    /// (`query::ConstantQuery::initialized`, registered by [`Project::reconstant`]): the
+    /// answer rests on the graph past the importer, so every change asks them again. A
+    /// superset: an entry no longer asking is dropped on the next pass.
+    init_readers: FxHashSet<FileId>,
     /// By stem (the path a relative specifier or an alias target names, its module extension
     /// stripped): the files reading a constant through it. A file created or removed there
     /// (`c.js` beside `c.ts`, a `c/index.ts`, a `c/package.json`) may make the specifier name
@@ -298,6 +303,7 @@ impl<R: Resolver> Project<R> {
             reached: OnceLock::new(),
             constant_names: OnceLock::new(),
             alias_readers: FxHashMap::default(),
+            init_readers: FxHashSet::default(),
             stem_readers: FxHashMap::default(),
             provisional: std::sync::atomic::AtomicBool::new(false),
             bundler_aliases: None,
@@ -1638,25 +1644,38 @@ impl<R: Resolver> Project<R> {
         // Whether an import's binding is initialized (`query::ConstantQuery::initialized`)
         // rests on the graph past the importer, not on its imports' summaries alone: an edit
         // anywhere may close an import cycle through it, or hide an import of a module it
-        // reaches. Every file whose checks asked one is asked again, wherever the change was.
+        // reaches. Every file whose checks asked one is asked again, wherever the change was
+        // (registered here: every file with new checks passes through).
+        let asks_initialized = |files: &[Option<FileState>], file: FileId| {
+            files
+                .get(file.index())
+                .and_then(|state| state.as_ref()?.checks.as_ref()?.constants.as_ref())
+                .is_some_and(|asked| {
+                    asked
+                        .iter()
+                        .any(|constant| constant.name.starts_with(query::INITIALIZED))
+                })
+        };
         let mut files = files.to_vec();
         let listed: FxHashSet<FileId> = files.iter().copied().collect();
-        for (index, state) in self.files.iter().enumerate() {
-            solid_kernel::work::tick();
-            let file = FileId(index as u32);
-            if !listed.contains(&file)
-                && state
-                    .as_ref()
-                    .and_then(|state| state.checks.as_ref()?.constants.as_ref())
-                    .is_some_and(|asked| {
-                        asked
-                            .iter()
-                            .any(|constant| constant.name.starts_with(query::INITIALIZED))
-                    })
-            {
-                files.push(file);
+        for &file in &files {
+            if asks_initialized(&self.files, file) {
+                self.init_readers.insert(file);
             }
         }
+        let state = &self.files;
+        self.init_readers.retain(|&file| {
+            solid_kernel::work::tick();
+            asks_initialized(state, file)
+        });
+        let mut others: Vec<FileId> = self
+            .init_readers
+            .iter()
+            .copied()
+            .filter(|file| !listed.contains(file))
+            .collect();
+        others.sort_unstable_by_key(|file| file.index());
+        files.extend(others);
         let files = &files[..];
         // The files whose recorded answers moved, with the current ones: the same text asks
         // the same imports again, so they are answered here, on this thread (the graph is not
