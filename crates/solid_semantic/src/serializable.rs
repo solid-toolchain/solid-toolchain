@@ -12,9 +12,10 @@
 //! no spread); an object literal whose every property is a plain data property (`a: v`, `a`,
 //! a literal key but `__proto__`, no method, getter, setter, spread or computed key) with an
 //! accepted value; `&&`/`||`/`??` (either side), `? :` (either branch), `,` (the last),
-//! parentheses and TypeScript wrappers over accepted values. Any other identifier is the
-//! caller's `leaf` to answer (a bare identifier at the top may be a Promise: the caller's to
-//! refuse).
+//! parentheses and TypeScript wrappers over accepted values. Any other identifier, and any
+//! call, is the caller's `leaf` to answer (a bare identifier at the top may be a Promise, a call
+//! may return anything: the caller's to refuse); [`closed_literal`] is what a caller may accept
+//! for a `const` it proves holds its initializer.
 //!
 //! **A string at the top** goes out as a `text/plain` body the client reads as UTF-8, which
 //! drops a leading U+FEFF and replaces a lone surrogate with U+FFFD (nested, JSON or seroval
@@ -30,7 +31,8 @@
 //! assignment, a class (its static `toString`), an object literal, `new`, a tagged template,
 //! `this`, `await`, a spread.
 //!
-//! **Not accepted** (unknown, or rejected): functions, classes, calls, `new`, members, `this`,
+//! **Not accepted** (unknown, or rejected): functions, classes, calls but the `leaf`'s, `new`,
+//! members, `this`,
 //! `await`, `yield`, tagged templates, regular expressions, assignments, JSX: a value the syntax
 //! does not settle may be a function, a symbol, or an object holding one.
 
@@ -39,12 +41,13 @@ use oxc_semantic::Scoping;
 use oxc_str::JSStr;
 
 /// Whether `expression` always evaluates to a value the server-function runtime encodes, with
-/// each identifier but the unbound `undefined`/`NaN`/`Infinity` answered by `leaf`. A worklist
-/// over the parts that become the value: no recursion on nesting.
+/// each identifier but the unbound `undefined`/`NaN`/`Infinity`, and each call, answered by
+/// `leaf` (given the identifier or the call expression). A worklist over the parts that become
+/// the value: no recursion on nesting.
 pub fn serializable<'e, 'a: 'e>(
     expression: &'e Expression<'a>,
     scoping: &Scoping,
-    mut leaf: impl FnMut(&'e IdentifierReference<'a>) -> bool,
+    mut leaf: impl FnMut(&'e Expression<'a>) -> bool,
 ) -> bool {
     // Each part, and whether it is the value itself (not inside an array or object).
     let mut work = vec![(expression, true)];
@@ -69,7 +72,12 @@ pub fn serializable<'e, 'a: 'e>(
                     && identifier.reference_id.get().is_some_and(|reference| {
                         scoping.get_reference(reference).symbol_id().is_none()
                     });
-                if !global && !leaf(identifier) {
+                if !global && !leaf(expression) {
+                    return false;
+                }
+            }
+            Expression::CallExpression(_) => {
+                if !leaf(expression) {
                     return false;
                 }
             }
@@ -120,6 +128,16 @@ pub fn serializable<'e, 'a: 'e>(
         }
     }
     true
+}
+
+/// Whether `init`, the initializer of a `const` that holds it, is a primitive literal
+/// (`crate::module_closed`'s: a string, a number, a boolean, `null`, a big integer, a template
+/// with no substitution, through parentheses and TypeScript's wrappers) that also reads back
+/// whole at the top (no lone surrogate, no leading U+FEFF): its every read then gives a value
+/// the runtime encodes, at the top or nested, alone or as a part of a string (where it is read
+/// as the residual: possibly empty, never a lone surrogate nor a leading U+FEFF of its own).
+pub fn closed_literal(init: &Expression<'_>) -> bool {
+    crate::module_closed::literal(init) && reads_back(init)
 }
 
 /// Whether a string at the top reads back the same as UTF-8 (the module documentation): its
