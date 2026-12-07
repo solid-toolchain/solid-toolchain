@@ -76,7 +76,6 @@ fn controls_stay_intact() {
         "export const App = (props) => <button onClick={() => props.go()} class=\"b\"><a href=\"/home\">{props.label}</a></button>;",
         "const first = [1][0]; const k = \"count\"; const read = () => store[k]; for (let i = 0; i < n; i++) store[i];",
         "function walk(parent, top) { return parent && top; } const node = { parent: null, top: 0 };",
-        "const cache = {}; export const put = (k, v) => { cache[k] = v; };",
         "const merged = Object.assign({}, a, b); const keys = Object.keys(merged); Object.freeze(merged);",
         "const slice = Array.prototype.slice.call(list, 1); const has = Object.prototype.hasOwnProperty.call(o, \"k\");",
         "import { lazy } from \"solid-js\"; export const Page = lazy(() => import(\"./Page\"));",
@@ -613,7 +612,12 @@ fn every_private_decline_is_not_intact() {
             ),
             Intact(Timer),
         ),
-        (timer("window.setTimeout(() => setOpen(true));"), Opaque),
+        // `window.setTimeout(…)` is the bare global's call (W1, `a_global_object_read_is_the_
+        // bare_global`); the global object held still declines.
+        (
+            timer("const w = window; w.setTimeout(() => setOpen(true));"),
+            Opaque,
+        ),
         (
             timer("const h = setTimeout(() => setOpen(true)); clearTimeout(h);"),
             Intact(Timer),
@@ -1300,7 +1304,8 @@ fn a_const_string_key_is_spelled() {
         // Recall: the name touches no group (the twin's `let` may hold anything).
         (
             "const key = \"count\"; export const f = (state) => { state[key] = 1; };",
-            "let key = \"count\"; export const f = (state) => { state[key] = 1; };",
+            // A `let` never written holds its initializer: it folds, as a read's key does.
+            "let key = \"count\"; key = k; export const f = (state) => { state[key] = 1; };",
         ),
         (
             "export const f = (state) => { state[key] = 1; }; const key = `count`;",
@@ -1344,14 +1349,16 @@ fn a_const_string_key_is_spelled() {
                 "const key = \"count\"; export function f(state) { var key = g(); state[key] = 1; }",
                 Every,
             ),
-            // A `const` holding anything else.
-            ("const k = \"co\" + \"unt\"; s[k] = 1;", Every),
+            // A `const` holding anything else (a concatenation folds: its name, #333).
+            ("const k = \"constr\" + \"uctor\"; s[k] = 1;", Opaque),
+            ("const k = \"ma\" + \"p\"; s[k] = 1;", Intact(ArrayProto)),
             ("const k = g(); s[k] = 1;", Every),
         ],
         find,
     );
     for source in [
         "const k = \"mop\"; x[k] = f;",
+        "const k = \"co\" + \"unt\"; s[k] = 1;",
         "const k = \"constructer\"; const F = f[k];",
         "const k = \"getAttribute\"; el[k](\"onclick\", s);",
         "const k = \"hreg\"; a[k] = u;",
@@ -2125,14 +2132,13 @@ fn typeof_and_inert_attributes() {
         format!("export const C = () => <Box><div CLASS={{{long}}} /></Box>;"),
         "export const C = () => <div class={typeof window} />;".to_owned(),
         "const kind = typeof window; export const C = () => <div class={kind} />;".to_owned(),
+        // A global-object read is the bare global (W1): `typeof Array`.
+        "const kind = typeof window.Array;".to_owned(),
     ] {
         assert!(all_intact(&source), "intact expected:\n{source}");
     }
     let rows: Vec<String> = [
         // The global object reached past `typeof`, or alongside it.
-        "if (typeof window !== \"undefined\") window.Array.prototype[Symbol.iterator] = f;"
-            .to_owned(),
-        "const kind = typeof window.Array;".to_owned(),
         "const w = typeof window !== \"undefined\" ? window : null;".to_owned(),
         "const kind = typeof window; const w = window;".to_owned(),
         "if (typeof setTimeout === \"function\") setTimeout(code, 0);".to_owned(),
@@ -2158,12 +2164,19 @@ fn typeof_and_inert_attributes() {
     .into();
     let rows: Vec<(&str, Not)> = rows.iter().map(|row| (row.as_str(), Opaque)).collect();
     check(&rows, find);
-    // A timer's name in a folded string still names the timer (route 6).
+    // A timer's name in a folded string still names the timer (route 6); a global-object read
+    // is the bare global (W1), whose prototype written past `typeof` is every group's.
     check(
-        &[(
-            "export const C = () => <div class={\"setTim\" + \"eout\"} />;",
-            Intact(Timer),
-        )],
+        &[
+            (
+                "export const C = () => <div class={\"setTim\" + \"eout\"} />;",
+                Intact(Timer),
+            ),
+            (
+                "if (typeof window !== \"undefined\") window.Array.prototype[Symbol.iterator] = f;",
+                Every,
+            ),
+        ],
         find,
     );
 }
@@ -2478,7 +2491,8 @@ fn the_object_prototype_group() {
                 "import { run } from \"./run\"; run(`Object.setPrototypeOf(o, p)`);",
                 Intact(ObjectProto),
             ),
-            ("window.Object.prototype.keyed = 1;", Opaque),
+            // `window.Object` is the statics reached (W1 keeps it): every group.
+            ("window.Object.prototype.keyed = 1;", Every),
             ("({}).constructor.prototype.keyed = 1;", Opaque),
             ("o[k] = 1;", Every),
         ],
@@ -2789,9 +2803,10 @@ fn keys_the_module_cannot_tell() {
         "const n = 3; w[n]; const k = \"count\"; w[k]; w[\"na\" + \"me\"]; w[`id`];",
         "const it = w[Symbol.iterator]; const s = w[Symbol(\"a\")]; const f = w[Symbol.for(\"a\")];",
         "const { [0]: a, [Symbol.iterator]: it } = w;",
-        // A write is route 5's (a fresh literal's key leaves the built-ins).
-        "const o = {}; o[k] = v; const p = {}; delete p[k];",
-        "const o = {}; o[k] += 1; o[k]++;",
+        // A write is route 5's (a fresh literal's key leaves the built-ins); a key deleted
+        // puts nothing (a key put is a patch: #333, `a_patch_key_the_module_cannot_tell`).
+        "const p = {}; delete p[k];",
+        "const o = {}; let i = 0; o[i] += 1; o[i]++; for (let j = 0; j < n; j++) o[j] = v;",
         // A spelled reflection, an enumerator of a literal.
         "Reflect.get(o, \"count\"); Object.getOwnPropertyDescriptor(o, \"a\");",
         "Object.values({ a: 1 }); Object.entries([1, 2]); Object.keys(w);",
@@ -2837,4 +2852,374 @@ fn the_proxy_group() {
     let found =
         find("const p = new Proxy({}, {}); const r = Proxy.revocable({}, {}); typeof Proxy;");
     assert!(!found.opaque() && Builtin::ALL.iter().all(|&group| found.intact(group)));
+}
+
+/// Every group intact and the module not opaque, for each source.
+fn intact_twins(sources: &[&str]) {
+    let failures: Vec<&str> = sources
+        .iter()
+        .copied()
+        .filter(|source| !all_intact(source))
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "every group intact expected:\n{}",
+        failures.join("\n\n")
+    );
+}
+
+/// #341: four routes to the global object F4 answered intact (design-f4-window-css §6), and
+/// two found on the way (a `delete` through an optional chain, a callee named by a folded key).
+/// Each with twins a token apart that stay intact.
+#[test]
+fn pre_existing_routes_to_the_global_object() {
+    check(
+        &[
+            // G1: a timer calls its callback with the global object as `this`.
+            (
+                "export function f() { setTimeout(function () { this.Promise.resolve = () => 0; }, 0); }",
+                Opaque,
+            ),
+            ("setInterval(function () { const w = this; }, 9);", Opaque),
+            ("g.setTimeout(function () { this.x; });", Opaque),
+            ("function tick() { this.x; }\nsetTimeout(tick);", Opaque),
+            (
+                "const tick = function () { return () => this.x; };\nsetTimeout(tick, 1);",
+                Opaque,
+            ),
+            ("setTimeout(async function* () { yield this; });", Opaque),
+            ("setTimeout(function () { class A { x = this; } });", Opaque),
+            // G2: the current event, and Firefox's aliases of the window.
+            (
+                "export function f() { return event.currentTarget; }",
+                Opaque,
+            ),
+            ("content.Promise.resolve = () => 0;", Opaque),
+            ("const w = _content;", Opaque),
+            // G3: a member of a member named `Promise` or `Symbol`, on any receiver.
+            (
+                "export function f(g) { g.Promise.resolve = () => 0; }",
+                Intact(Timer),
+            ),
+            (
+                "export function f(g) { const P = g.Promise; P.resolve = f; }",
+                Intact(Timer),
+            ),
+            (
+                "export function f(g) { const P = g?.Promise; }",
+                Intact(Timer),
+            ),
+            ("g[\"Promise\"].resolve = 1;", Intact(Timer)),
+            ("g[\"Pro\" + \"mise\"].all = 1;", Intact(Timer)),
+            (
+                "export function f(g) { g.Symbol.for = f; }",
+                Intact(Builtin::Symbol),
+            ),
+            ("const S = g.Symbol; S.for = f;", Intact(Builtin::Symbol)),
+            // G4: an ambient binding is the global.
+            // (W1 then reads `window.Promise` as the global `Promise`: Timer's.)
+            (
+                "declare const window: any;\nwindow.Promise.resolve = () => 0;",
+                Intact(Timer),
+            ),
+            (
+                "declare const window: any;\nexport const w = () => window;",
+                Opaque,
+            ),
+            ("declare var self: any;\nconst w = self;", Opaque),
+            // Found on the way: `delete` through an optional chain; a callee's folded name.
+            ("delete g?.then;", Intact(Timer)),
+            ("delete (g as any)?.addEventListener;", Intact(Listener)),
+            ("g[\"set\" + \"Timeout\"](\"tick()\");", Opaque),
+            ("g[`set${\"Interval\"}`](s, 9);", Opaque),
+        ],
+        find,
+    );
+    intact_twins(&[
+        // G1: an arrow's `this` is its function's; a nested function's own; other timers.
+        "setTimeout(() => this, 0);",
+        "setTimeout(function () { function g() { this.x; } }, 0);",
+        "setTimeout(function () { const o = { m() { return this; } }; }, 0);",
+        "function tick() {}\nsetTimeout(tick);\nclass A { m() { this.x; } }",
+        "const tick = () => {};\nsetTimeout(tick);\nfunction other() { this.x; }",
+        "requestAnimationFrame(function () { this.x; });",
+        "queueMicrotask(function () { this.x; });",
+        "el.addEventListener(\"click\", function () { this.x; });",
+        // G2: a binding named so.
+        "export function f(event) { return event.currentTarget; }",
+        "export function f() { const content = 1; return content; }",
+        // G3: read, called, constructed, `instanceof`.
+        "export function f(g) { return g.Promise.resolve(1); }",
+        "export function f(g) { return new g.Promise((r) => r(1)); }",
+        "export function f(g, x) { return x instanceof g.Promise; }",
+        "export function f(g) { return g.Promise(); }",
+        "export function f(g) { return [g.Symbol.iterator, g.Symbol(\"x\")]; }",
+        "export function f(g) { g.promise.resolve = 1; g.Promises.x = 1; }",
+        // G4: a binding with a declaration that is not ambient.
+        "declare var w: any;\nvar w = {};\nw.x;",
+        "declare function f(): void;\nfunction f() {}\nf();",
+        "function f() {}\nsetTimeout(f);",
+        // The twins of the found ones.
+        "delete g?.x;",
+        "g[\"set\" + \"Timeout\"](() => {});",
+    ]);
+    // G4 for the DOM globals: an ambient `document` written is the global written.
+    assert!(!find("declare let document: any;\ndocument = d;").dom_global_intact("document"));
+    assert!(find("let document: any;\ndocument = d;").dom_global_intact("document"));
+}
+
+/// #333: a patch's computed key the module cannot tell (an object literal's, a class member's,
+/// a fresh literal's written member) may be any of route 4's names; a key it folds to is that
+/// name. A written member's folded name keeps its read checks (`innerHTML`, `href`).
+#[test]
+fn a_patch_key_the_module_cannot_tell() {
+    check(
+        &[
+            ("export const p = { [k]: f };", Intact(Timer)),
+            ("export const p = { [k]: f };", Intact(Listener)),
+            ("export const p = { [k]: f };", Intact(Builtin::Conversions)),
+            ("export const p = { [k]: f };", Intact(Builtin::Error)),
+            ("class A { static [k] = f; }", Intact(Timer)),
+            ("class A { [k]() {} }", Intact(Listener)),
+            ("const o = { get [k]() { return f; } };", Intact(Timer)),
+            ("const o = { [g()]: f };", Intact(Timer)),
+            ("const o = { [`on${e}`]: f };", Intact(Timer)),
+            ("const o = { [\"set\" + \"Timeout\"]: f };", Intact(Timer)),
+            (
+                "const o = { [`add${\"EventListener\"}`]: f };",
+                Intact(Listener),
+            ),
+            ("let i = 0; i = s; const o = { [i]: f };", Intact(Timer)),
+            ("const j = s; const o = { [j]: f };", Intact(Timer)),
+            (
+                "const S = Symbol;\nconst o = { [Symbol.iterator]: f };",
+                Intact(Timer),
+            ),
+            ("const o = { [Symbol.for(\"x\")]: f };", Intact(Timer)),
+            ("const o = {};\no[k] = f;", Intact(Timer)),
+            ("const o = {};\no[k] = f;", Intact(Listener)),
+            ("const a = [];\na[k] = f;", Intact(Timer)),
+            (
+                "const o = {};\no[\"set\" + \"Timeout\"] = f;",
+                Intact(Timer),
+            ),
+            ("({})[k] = f;", Intact(Timer)),
+            // A dictionary written by a parameter's key: a patch an unseen copier may put on
+            // the global object (it was a control before #333).
+            (
+                "const cache = {}; export const put = (k, v) => { cache[k] = v; };",
+                Intact(Timer),
+            ),
+            // The same write through a key writer or a definer on a fresh literal (review).
+            (
+                "const o = {}; Reflect.set(o, k, f); patch(o);",
+                Intact(Timer),
+            ),
+            (
+                "const o = {}; Object.defineProperty(o, k, { value: f });",
+                Intact(Listener),
+            ),
+            (
+                "const o = {}; Reflect.defineProperty(o, k, d);",
+                Intact(Timer),
+            ),
+            ("const o = {}; o.__defineGetter__(k, f);", Intact(Timer)),
+            (
+                "const o = {}; Reflect.set(o, \"stringify\", f);",
+                Intact(Builtin::Conversions),
+            ),
+            ("const o = {}; o[k] += 1;", Intact(Timer)),
+            ("const o = {}; o[k]++;", Intact(Timer)),
+            ("const o = {}; [o[k]] = f;", Intact(Timer)),
+            // A folded written member keeps its name's checks.
+            ("o[\"inner\" + \"HTML\"] = s;", Opaque),
+            ("a[\"hr\" + \"ef\"] = u;", Opaque),
+            ("a[`text${\"Content\"}`] = u;", Opaque),
+            (
+                "g[\"Pro\" + \"mise\"] = P;\nnew Promise((r) => setTimeout(r));",
+                Opaque,
+            ),
+        ],
+        find,
+    );
+    intact_twins(&[
+        "const o = { [0]: f, [1 + 1]: g, [`data-${k}`]: v, [\"aria-\" + k]: w, [-1]: x };",
+        "const o = { [Symbol.iterator]() {} };",
+        "class A { [Symbol.iterator]() {} static [Symbol.hasInstance]() {} }",
+        "for (let i = 0; i < n; i++) { const o = { [i]: f }; }",
+        "const o = {};\nfor (let i = 0; i < n; i++) o[i] = f;\ndelete o[k];",
+        "const o = {};\no[\"da\" + \"ta\"] = f;",
+        "const o = { [\"a\" + \"b\"]: f, [`x-${k}`]: g };",
+        "const o = { [typeof k]: f, [k === 1 ? 0 : 1]: g };",
+        "const { [0]: first } = xs;",
+        "const o = {}; Reflect.set(o, `data-${k}`, f); Object.defineProperty(o, 0, d);",
+        "const o = {}; Reflect.deleteProperty(o, k); o.__defineGetter__(\"x\", f);",
+    ]);
+}
+
+/// W1 (design-f4-window-css §1): a spelled read on the unshadowed global object is the bare
+/// global it names. Its rows, and every UNSOUND variant of §7 (1 to 4) pinned: the bare-name
+/// equivalence (`window.Promise.resolve = …` is Timer's), no alias or `defaultView` value, the
+/// deny list, no write position (logical assignments too). Beyond the design: the name must be
+/// an identifier (`window["0"]` and a named frame are child windows), and the accessor lookups
+/// are denied (`window.__lookupGetter__("self")()` is the window).
+#[test]
+fn a_global_object_read_is_the_bare_global() {
+    intact_twins(&[
+        "export function f() { window.setTimeout(() => f(), 0); }",
+        "const w = window.innerWidth;",
+        "const m = window.matchMedia(q).matches;",
+        "window.getComputedStyle(el);",
+        "window.scrollTo(0, 0);",
+        "globalThis.fetch(u);",
+        "const d = (globalThis as any).SolidDevtools$$;",
+        "const w = window?.innerWidth;",
+        "const w = window[\"innerWidth\"];",
+        "const w = window[\"inner\" + \"Width\"];",
+        "const w = window!.innerWidth; const s = self.innerHeight; const g = global.process;",
+        "const w = (window).innerWidth; const v = (window satisfies any).visualViewport;",
+        "declare const window: any;\nconst w = window.innerWidth;",
+        "const p = window.Promise.resolve(1).then(f);",
+        "export const sleep = (ms) => new window.Promise((r) => window.setTimeout(r, ms));",
+        "export const is = (x) => x instanceof window.Promise;",
+        "const s = window.Symbol(\"x\"); const i = window.Symbol.iterator;",
+        "const t = typeof window.x; const n = window.navigator.userAgent;",
+        "const h = window.location.href; const p = window.location.pathname;",
+        "window.requestAnimationFrame(step); window.queueMicrotask(() => {}); function step() {}",
+        "const r = window.document.body.getBoundingClientRect();",
+        "const c = window.Array.isArray(xs); const m = window.Math.max(1, 2);",
+    ]);
+    check(
+        &[
+            // Opaque: a timer held, or given a value that may be a string.
+            (
+                "export function f(cb) { window.setTimeout(cb, 0); }",
+                Opaque,
+            ),
+            ("const t = window.setTimeout;", Opaque),
+            ("const { setTimeout: s } = window;", Opaque),
+            ("window.setTimeout(\"tick()\");", Opaque),
+            ("window[\"set\" + \"Timeout\"](\"tick()\");", Opaque),
+            // §7.1: the bare-name equivalence, not an allowlist alone.
+            ("const P = window.Promise;", Intact(Timer)),
+            ("window.Promise.resolve = f;", Intact(Timer)),
+            ("const P = window.Promise; P.resolve = f;", Intact(Timer)),
+            ("const P = window?.Promise; P.all = f;", Intact(Timer)),
+            ("const P = (globalThis as any).Promise;", Intact(Timer)),
+            ("window.clearTimeout(id);", Intact(Timer)),
+            ("window.Symbol.for = f;", Intact(Builtin::Symbol)),
+            (
+                "const S = globalThis.Symbol; S.for = f;",
+                Intact(Builtin::Symbol),
+            ),
+            ("window.Array.prototype.map = f;", Every),
+            ("const A = window.Array; A.prototype.x = 1;", Every),
+            ("const p = window.Array.prototype;", Every),
+            ("window.Object.assign({}, {});", Every),
+            (
+                "window.Object.defineProperty(window.Array.prototype, \"map\", d);",
+                Every,
+            ),
+            ("const r = window.Reflect;", Every),
+            ("window.MutationObserver;", Intact(Dom)),
+            ("class X extends window.HTMLElement {}", Intact(Dom)),
+            ("window.customElements.define(\"x-a\", X);", Intact(Dom)),
+            // §7.2: no alias, no `defaultView` value.
+            (
+                "const w = el.ownerDocument.defaultView ?? window; w.Promise.resolve = 1;",
+                Opaque,
+            ),
+            ("const w = window; w.innerWidth;", Opaque),
+            ("const w = window || self;", Opaque),
+            // §7.3: the deny list, the routes, the listeners.
+            ("window.valueOf();", Opaque),
+            ("window.event.currentTarget;", Opaque),
+            ("window.content;", Opaque),
+            ("window._content;", Opaque),
+            ("window.self.Array;", Opaque),
+            ("window.window.x;", Opaque),
+            ("globalThis.globalThis.x;", Opaque),
+            ("window.top;", Opaque),
+            ("window.parent.x;", Opaque),
+            ("window.frames;", Opaque),
+            ("window.opener;", Opaque),
+            ("window.open(u);", Opaque),
+            ("window.constructor;", Opaque),
+            ("window.eval(s);", Opaque),
+            ("window.Function(s);", Opaque),
+            ("window.addEventListener(\"resize\", f);", Opaque),
+            ("window.removeEventListener(\"resize\", f);", Opaque),
+            ("window.dispatchEvent(e);", Opaque),
+            (
+                "window[\"add\" + \"EventListener\"](\"resize\", f);",
+                Opaque,
+            ),
+            ("window.__lookupGetter__(\"self\")();", Opaque),
+            ("window.__lookupSetter__(\"x\");", Opaque),
+            ("window.__defineGetter__(\"x\", f);", Opaque),
+            // The Observable API's listener (Chrome 135): its events' `currentTarget`.
+            (
+                "window.when(\"resize\").subscribe((e) => g(e.currentTarget));",
+                Opaque,
+            ),
+            ("const w = self.when;", Opaque),
+            ("when(\"message\");", Opaque),
+            // Another window's member read is no global-object read (review: `top` is not one
+            // of W1's objects).
+            ("top.innerWidth;", Opaque),
+            ("parent.Promise;", Opaque),
+            ("frames.x;", Opaque),
+            ("opener.x;", Opaque),
+            // Not an identifier: a child window by index or by a frame's name.
+            ("window[\"0\"].parent;", Opaque),
+            ("window[0];", Opaque),
+            ("window[\"my-frame\"];", Opaque),
+            // §7.4: every write position, logical assignments included.
+            ("window.x = 1;", Opaque),
+            ("window.x ||= 1;", Opaque),
+            ("window.x &&= 1;", Opaque),
+            ("window.x ??= 1;", Opaque),
+            ("window.x += 1;", Opaque),
+            ("delete window.x;", Opaque),
+            ("delete window?.x;", Opaque),
+            ("window.x++;", Opaque),
+            ("--window.x;", Opaque),
+            ("[window.x] = a;", Opaque),
+            ("[window.x = 1] = a;", Opaque),
+            ("[...window.x] = a;", Opaque),
+            ("({ a: window.x } = o);", Opaque),
+            ("({ ...window.x } = o);", Opaque),
+            ("for (window.x of xs);", Opaque),
+            ("for (window.x in o);", Opaque),
+            ("(window as any).x = 1;", Opaque),
+            ("window.x! = 1;", Opaque),
+            ("(window.x) = 1;", Opaque),
+            ("window[\"x\"] = 1;", Opaque),
+            // The global object as a value.
+            ("export const w = () => window;", Opaque),
+            ("g(window);", Opaque),
+            ("Object.assign(window, {});", Opaque),
+            ("const has = \"x\" in window;", Opaque),
+            ("(0, window).x;", Opaque),
+            ("const w = window as any;", Opaque),
+            ("const { innerWidth } = window;", Opaque),
+            // A navigation, code from a string, a key the module cannot tell.
+            ("window.location = s;", Opaque),
+            ("window.location.assign(u);", Opaque),
+            ("window.location.href = u;", Opaque),
+            ("const l = window.location;", Opaque),
+            ("const l = window.document.location;", Opaque),
+            ("window.document.write(s);", Opaque),
+            ("window[k];", Opaque),
+            // A timer's `this` (G1) through a member.
+            ("window.setTimeout(function () { this.x; });", Opaque),
+            // Shadowed: the module's own `window` is no global object (its members are
+            // unseen values'); its `self` too.
+            (
+                "function f(self) { self.Promise.resolve = 1; }",
+                Intact(Timer),
+            ),
+        ],
+        find,
+    );
 }

@@ -188,7 +188,10 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   (`const d = Object.defineProperty`, `.call`, `.bind`), holds `Object`, `Reflect` or a
   built-in prototype as a value, or (timers) names a canceller or writes or holds `Promise`, or
   (the DOM) names an observer or a custom element, or (`Symbol`) writes a member of the global
-  `Symbol` or holds it; a computed key that is a `const` string counts as the name it spells.
+  `Symbol` or holds it (a member named `Promise` or `Symbol` on any receiver too, #341); a
+  computed key that is a `const` string, or folds to one, counts as the name it spells; a
+  patch's computed key it cannot tell (`{ [k]: f }`, a fresh `o[k] = f`) may name a timer or a
+  listener (#333). An ambient `declare` binding is the global (#341).
   `opaque()` (nothing intact): the module reads a key it cannot tell (#328: a computed member
   read or destructuring key that folds to no string it spells and to no value naming nothing,
   such as a number, a loop's counter or a built-in symbol; `Reflect.get`; `Object.values`,
@@ -196,7 +199,10 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   (`attributes`, `getAttributeNode`, `toggleAttribute` of an `on…` name, `nodeValue` written),
   calls a member `open` with a URL it does not tell, or
   reaches the global object (`globalThis`, `window`, `defaultView`, `Function`, `eval`,
-  `.constructor`, sloppy `this`, `with`, ...; a destructuring key counts as a member), or runs
+  `event`, `.constructor`, sloppy `this`, a timer callback's `this`, `with`, ...; a
+  destructuring key counts as a member; but a spelled member read on `window`, `self`,
+  `globalThis` or `global` is the bare global it names, W1: `window.setTimeout(f)`, unless
+  written, a route, a listener or `valueOf`), or runs
   code from a string (markup sinks, a string handler, an `on…` attribute value the compiler
   folds into the markup or `setAttribute` writes, `setTimeout` held other than as a direct
   callee or given anything but a function it proves (a `new Promise` resolver included), a

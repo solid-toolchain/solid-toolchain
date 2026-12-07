@@ -5073,6 +5073,9 @@ pub fn plain_object(object: &ObjectExpression<'_>) -> bool {
             PropertyKey::StaticNumericLiteral(_) => true,
             _ => false,
         },
-        _ => false,
+        // A getter, a setter or a method (oxc's own kind of property, #333): a getter runs
+        // when read.
+        ObjectPropertyKind::MethodProperty(_) => false,
+        ObjectPropertyKind::SpreadProperty(_) => false,
     })
 }

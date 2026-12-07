@@ -20,9 +20,15 @@
 //!    `e.view.setTimeout = …`, `el.onclick = …`).
 //! 4. **A member defined by a subclass**: a class with an `extends` clause that defines one of
 //!    those names (`class A extends Array { map() {} }`); a timer's or listener's name as any
-//!    object key (`{ setTimeout: … }`, a patch for `Object.assign`).
+//!    object key (`{ setTimeout: … }`, a patch for `Object.assign`). A computed key the module
+//!    cannot tell is any of those names (#333): an object's or a class member's (`{ [k]: f }`,
+//!    `class { static [k] = f }`), or a fresh literal's written member (`const o = {}; o[k] =
+//!    f`; a `delete` puts nothing). Told are the keys [`Intrinsics::opaque`]'s list tells, and a
+//!    text with a character no name has (`` `data-${k}` ``, `"aria-" + k`); a binding or a
+//!    symbol that may not name nothing there makes the key any.
 //! 5. **Every group at once**: a computed member written with a key the module does not spell
-//!    (`o[k] = …`; not a number literal), `Object.assign`, `Object.defineProperty(ies)`,
+//!    or fold to a string (`o[k] = …`; not a number literal; `o["set" + "Timeout"] = …` is that
+//!    name's, route 3, and the name's checks below), `Object.assign`, `Object.defineProperty(ies)`,
 //!    `Object.setPrototypeOf`, `Reflect.set`, `Reflect.defineProperty`,
 //!    `Reflect.deleteProperty`, `Reflect.setPrototypeOf`, `__defineGetter__`/`__defineSetter__`,
 //!    each on anything but a fresh literal (an object or array literal, or a `const` initialized
@@ -62,7 +68,9 @@
 //!    a timer's name in a string; `Promise` written or shadowed, a member of it written
 //!    (`Promise.resolve = …`), `Promise` held other than called, constructed, read through
 //!    `.name` or as `instanceof`'s right side (`const P = Promise`), or `then`/`catch`/`finally`
-//!    written (the microtask queue and the timers interleave).
+//!    written (the microtask queue and the timers interleave). A member named `Promise` on any
+//!    receiver counts as the global (`g.Promise.resolve = …`, `const P = g.Promise`: `g` may
+//!    be an alias of the global object, #341 G3).
 //! 7. **The DOM only**: an observer named anywhere (`MutationObserver`, any `…Observer`, as a
 //!    global, a member, an import's name or in a string); a custom element (a tag with `-`, an `is` attribute,
 //!    `<slot>` or `slot`, `customElements`, `createElement` of a name with `-` or with options,
@@ -70,7 +78,10 @@
 //!    extending a DOM global).
 //! 8. **`Symbol` only**: a member of the global `Symbol` written (`Symbol.for = …`; the
 //!    well-known symbols are not writable), or `Symbol` held other than called or read through
-//!    `.name` (`const S = Symbol`).
+//!    `.name` (`const S = Symbol`); a member named `Symbol` on any receiver too (#341, G3).
+//!
+//! **A global** is an unresolved reference, or one that resolves only to ambient `declare`s
+//! (`declare const window: any`: TypeScript emits nothing for it, #341 G4), for every route.
 //!
 //! 9. **The conversions, `Object.prototype` and the errors** take routes 1 to 5 by their names
 //!    ([`CONVERSIONS`] and `stringify`, [`OBJECT_PROTO_MEMBERS`], [`ERRORS`],
@@ -140,7 +151,19 @@
 //!   `entries` or `getOwnPropertyDescriptors` of anything but an object or array literal with
 //!   no spread written in place (`Object.values(document)[0]` is `location`).
 //! - **The global object**: an unresolved `globalThis`, `window`, `self`, `top`, `parent`,
-//!   `frames`, `opener`, `open`, `global`, `Function` or `eval`; the global object's own
+//!   `frames`, `opener`, `open`, `global`, `Function`, `eval`, `event` (its `currentTarget`
+//!   during a dispatch on the window), `content` or `_content` (Firefox's aliases of the
+//!   window, #341 G2); `this` in a function (not an arrow, an arrow of it too) given to
+//!   `setTimeout` or `setInterval`, as a global or a member, written in place or a binding
+//!   (HTML's timers call it with the global object as `this`, #341 G1); but not `window`,
+//!   `self`, `globalThis` or `global` read only for one spelled member (W1,
+//!   [`Scan::global_read`]: `window.setTimeout(f)`, `(globalThis as any).fetch`,
+//!   `window?.["innerWidth"]`), which counts as the bare global it names for every route above
+//!   (`window.Promise.resolve = …` is Timer's, `const l = window.location` a navigation held):
+//!   unless written in any position (`window.x ||= 1`), named by no identifier
+//!   (`window["0"]`, a frame's name: a child window), or named like a route, a listener
+//!   (`currentTarget`), `valueOf` (the global object), `event`, `content` or an accessor's
+//!   lookup or definer; the global object's own
 //!   `addEventListener`, `removeEventListener` or `dispatchEvent` read unqualified (its
 //!   listener's `currentTarget`), a global `on…` handler written; a member `defaultView`,
 //!   `view` (`UIEvent.view`), `contentWindow`, `opener`, `composedPath`, `constructor` (the
@@ -261,7 +284,7 @@ use std::cell::RefCell;
 use oxc_ast::StaticPropertyName;
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
-use oxc_semantic::Scoping;
+use oxc_semantic::{Scoping, SymbolFlags};
 use oxc_span::{GetSpan, Span};
 use oxc_str::JSStr;
 use oxc_syntax::scope::ScopeFlags;
@@ -461,12 +484,25 @@ const DOM_MEMBERS: &str = "adoptNode after append appendChild attachShadow befor
     insertAdjacentElement insertAdjacentText insertBefore observe prepend remove \
     removeAttribute removeChild replaceChild replaceChildren replaceWith setAttribute \
     setAttributeNS toggleAttribute";
-/// Unresolved globals that are, or hand out, the global object or `Function`.
-const GLOBAL_ROUTES: &str =
-    "Function eval frames global globalThis open opener parent self top window";
+/// Unresolved globals that are, or hand out, the global object or `Function`: `event` is the
+/// current event, whose `currentTarget` is the global object during a dispatch on it; `content`
+/// and `_content` are Firefox's legacy aliases of the window (#341, G2).
+const GLOBAL_ROUTES: &str = "Function _content content eval event frames global globalThis open \
+    opener parent self top window";
 /// Members that are, or hand out, a window or `Function`.
 const MEMBER_ROUTES: &str = "Function composedPath constructor contentWindow defaultView eval \
     getFunction getThis opener prepareStackTrace view";
+/// The unresolved globals that are the global object itself: a spelled member read on one is
+/// the bare global (W1, [`Scan::global_read`]).
+const GLOBAL_OBJECTS: &str = "global globalThis self window";
+/// The members of the global object whose read is not the bare global's, beyond the routes
+/// and the listeners ([`Scan::global_read`]): `valueOf` returns the global object;
+/// `__lookupGetter__`/`__lookupSetter__` look up the global object's own accessors (`self`'s
+/// getter, called, returns it: WebIDL takes an `undefined` receiver for the global object) and
+/// the definers write it; `when` (the Observable API's `EventTarget.prototype.when`, Chrome
+/// 135) listens as `addEventListener` does: its events' `currentTarget` is the global object.
+const GLOBAL_DENIED: &str =
+    "__defineGetter__ __defineSetter__ __lookupGetter__ __lookupSetter__ valueOf when";
 /// The routes of [`GLOBAL_ROUTES`] and [`MEMBER_ROUTES`] that run code from a string (the others
 /// only reach the global object).
 const CODE_ROUTES: &str = "Function constructor eval getFunction";
@@ -513,6 +549,28 @@ const SPELLED_CALLS: &str = "createAttribute createAttributeNS createElement cre
 
 fn listed(table: &str, name: &str) -> bool {
     table.split_ascii_whitespace().any(|word| word == name)
+}
+
+/// A binding every declaration of which is an ambient `declare` (`declare const window: any`,
+/// `declare function f(): void` twice): TypeScript emits none of them, so a reference to it is the
+/// global's at run time (#341, G4). One declaration that is not ambient (`declare var w; var w =
+/// 1`, an overload's implementation) makes it the module's.
+fn ambient(scoping: &Scoping, symbol: SymbolId) -> bool {
+    scoping.symbol_flags(symbol).contains(SymbolFlags::Ambient)
+        && scoping
+            .symbol_redeclarations(symbol)
+            .iter()
+            .all(|redeclaration| redeclaration.flags.contains(SymbolFlags::Ambient))
+}
+
+/// The binding `identifier` resolves to at run time: `None` for a global, an ambient one
+/// ([`ambient`]) too.
+fn resolved(scoping: &Scoping, identifier: &IdentifierReference<'_>) -> Option<SymbolId> {
+    identifier
+        .reference_id
+        .get()
+        .and_then(|reference| scoping.get_reference(reference).symbol_id())
+        .filter(|&symbol| !ambient(scoping, symbol))
 }
 
 /// An `on…` handler property (`onclick`; not a component's `onClick`).
@@ -695,6 +753,7 @@ impl Intrinsics {
             scoping,
             found: FxHashMap::default(),
             plain: FxHashMap::default(),
+            written: FxHashSet::default(),
         };
         declarators.visit_program(program);
         let mut scan = Scan {
@@ -730,6 +789,14 @@ impl Intrinsics {
             native: false,
             element: false,
             scripted: false,
+            owners: Vec::new(),
+            uses_this: FxHashSet::default(),
+            function_spans: FxHashMap::default(),
+            timer_this: Vec::new(),
+            patch_keyed: Vec::new(),
+            patch_symbol: false,
+            members_written: std::mem::take(&mut declarators.written),
+            held_objects: FxHashSet::default(),
         };
         for symbol in scoping.symbol_ids() {
             for reference in scoping.get_resolved_references(symbol) {
@@ -787,6 +854,28 @@ impl Intrinsics {
         if scan.symbol_keyed && scan.found.touched & Builtin::Symbol.bit() != 0 {
             scan.opaque();
         }
+        // A patch's computed key named nothing only if its bindings hold no string and its
+        // symbols are the built-in `Symbol`'s (#333).
+        if !harmless_bindings(
+            std::mem::take(&mut scan.patch_keyed),
+            scoping,
+            &scan.declarators,
+            &declarators.plain,
+        ) || (scan.patch_symbol && scan.found.touched & Builtin::Symbol.bit() != 0)
+        {
+            scan.patch_any();
+        }
+        // A function a timer is given whose own `this` it reads: the timer calls it with the
+        // global object (#341, G1).
+        for callback in std::mem::take(&mut scan.timer_this) {
+            let function = match callback {
+                Ok(span) => Some(span),
+                Err(symbol) => scan.function_spans.get(&symbol).copied(),
+            };
+            if function.is_some_and(|span| scan.uses_this.contains(&span)) {
+                scan.reach();
+            }
+        }
         scan.found.stringifier = scan.stringifier_written || scan.json_written;
         scan.found
     }
@@ -840,6 +929,10 @@ struct Declarators<'s, 'a> {
     /// `x++`), and the right sides whose value it may then hold (`=`, a logical assignment's,
     /// `+=`'s; another arithmetic operator's result is a number whatever its operands).
     plain: FxHashMap<SymbolId, (usize, Vec<&'a Expression<'a>>)>,
+    /// The members in a write position, by span (through TypeScript's wrappers): an assignment's
+    /// target (any operator, logical ones too; in a pattern, a `for … in/of` head), an update's,
+    /// a `delete`'s operand (through an optional chain): no global-object read (W1).
+    written: FxHashSet<Span>,
 }
 
 impl<'a> Declarators<'_, 'a> {
@@ -862,6 +955,22 @@ impl<'a> Declarators<'_, 'a> {
 }
 
 impl<'a> Visit<'a> for Declarators<'_, 'a> {
+    fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+        if let Some(member) = target_member(target) {
+            self.written.insert(member.span());
+        }
+        walk::walk_simple_assignment_target(self, target);
+    }
+
+    fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
+        if unary.operator == UnaryOperator::Delete
+            && let Some(member) = unchained_member(&unary.argument)
+        {
+            self.written.insert(member.span());
+        }
+        walk::walk_unary_expression(self, unary);
+    }
+
     fn enter_node(&mut self, kind: oxc_ast::AstKind<'a>) {
         solid_kernel::work::tick();
         match kind {
@@ -1134,6 +1243,28 @@ struct Scan<'s, 'a> {
     /// The attributes being visited are an SVG `<animate>`'s or `<set>`'s of `href`
     /// ([`Scan::attribute_value`]).
     animated: bool,
+    /// The functions (not arrows) being visited, innermost last, by span: whose `this` a
+    /// `this` reads.
+    owners: Vec<Span>,
+    /// The functions (not arrows) whose own `this` is read, by span: in their body or an arrow
+    /// of it.
+    uses_this: FxHashSet<Span>,
+    /// Each function declaration's, and each `const` initialized with a function expression's,
+    /// function, by span.
+    function_spans: FxHashMap<SymbolId, Span>,
+    /// The callbacks given to `setTimeout` or `setInterval` (a global or a member), each a
+    /// function written in place (`Ok`, by span) or a binding (`Err`): HTML's timers call it
+    /// with the global object as `this` (#341, G1).
+    timer_this: Vec<Result<Span, SymbolId>>,
+    /// The bindings a patch's computed key reads ([`Scan::patch_key`]), each to be proven
+    /// [harmless](harmless_bindings): else the key may name anything.
+    patch_keyed: Vec<SymbolId>,
+    /// A patch's computed key is a symbol: `Symbol` must be intact.
+    patch_symbol: bool,
+    /// The members in a write position ([`Declarators::written`]).
+    members_written: FxHashSet<Span>,
+    /// The global objects (`window`, …) read only for such a member, by span: not reached.
+    held_objects: FxHashSet<Span>,
 }
 
 /// A JSX attribute that navigates to its value ([`NAVIGATES`], `xlink:href` too, any case), as
@@ -1177,6 +1308,32 @@ fn leading_text<'t>(expression: &'t Expression<'_>) -> Option<&'t str> {
             }
             _ => return None,
         }
+    }
+}
+
+/// Whether every string `expression` may give holds a character that is not an identifier's
+/// (`` `data-${k}` ``, `"aria-" + k`): a concatenation (`+`) one of whose operands, through
+/// nested concatenations, is a string literal or a template with such a character in its text,
+/// or such a template. The result holds that text, so it names no built-in (#333).
+fn names_no_identifier(expression: &Expression<'_>) -> bool {
+    solid_kernel::work::tick();
+    let marked = |text: &str| {
+        text.chars()
+            .any(|c| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+    };
+    match expression.get_inner_expression() {
+        Expression::StringLiteral(literal) => literal.value.as_str().is_some_and(marked),
+        Expression::TemplateLiteral(template) => template.quasis.iter().any(|quasi| {
+            quasi
+                .value
+                .cooked
+                .and_then(|cooked| cooked.as_str())
+                .is_some_and(marked)
+        }),
+        Expression::BinaryExpression(binary) if binary.operator == BinaryOperator::Addition => {
+            names_no_identifier(&binary.left) || names_no_identifier(&binary.right)
+        }
+        _ => false,
     }
 }
 
@@ -1227,6 +1384,45 @@ impl<'a> Scan<'_, 'a> {
             }
             _ => None,
         })
+    }
+
+    /// A computed key's name where the module spells or folds it to one string (a [spelled
+    /// key](Scan::spelled_key), `x["constr" + "uctor"]`, `` x[`set${"Timeout"}`] ``).
+    fn told_key(&self, key: &Expression<'a>) -> Option<String> {
+        if let Some(name) = self.spelled_key(key) {
+            return name.as_str().map(str::to_owned);
+        }
+        let mut budget = FOLD_BUDGET;
+        match self.fold(key.get_inner_expression(), &mut budget) {
+            Some(Folded::Text(text)) if text.raw.whole => Some(text.raw.head),
+            _ => None,
+        }
+    }
+
+    /// A member's name: static, or a computed key the module spells or folds to one string
+    /// ([`Scan::told_key`]).
+    fn told_name(&self, member: &MemberExpression<'a>) -> Option<String> {
+        if let Some(name) = member.static_property_name() {
+            return name.as_str().map(str::to_owned);
+        }
+        match member {
+            MemberExpression::ComputedMemberExpression(computed) => {
+                self.told_key(&computed.expression)
+            }
+            _ => None,
+        }
+    }
+
+    /// `expression` is the unresolved global `name`, or a member so named on any receiver
+    /// (`g.Promise`, `g?.["Symbol"]`): an alias of the global object's (#341, G3).
+    fn names(&self, expression: &Expression<'a>, name: &str) -> bool {
+        self.is_global(expression, name)
+            || unchained_member(expression).is_some_and(|member| {
+                match member.static_property_name() {
+                    Some(static_name) => static_name.as_str() == Some(name),
+                    None => self.told_name(member).as_deref() == Some(name),
+                }
+            })
     }
 
     /// A property key's name: static, or a [spelled key](Scan::spelled_key).
@@ -1488,18 +1684,95 @@ impl<'a> Scan<'_, 'a> {
         }
     }
 
-    /// The binding `identifier` resolves to; `None` for a global.
+    /// The binding `identifier` resolves to; `None` for a global, an ambient binding's too
+    /// ([`resolved`]).
     fn symbol(&self, identifier: &IdentifierReference<'_>) -> Option<SymbolId> {
-        identifier
-            .reference_id
-            .get()
-            .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
+        resolved(self.scoping, identifier)
     }
 
-    /// `expression` is the unresolved global `name`.
-    fn is_global(&self, expression: &Expression<'_>, name: &str) -> bool {
-        matches!(expression.get_inner_expression(), Expression::Identifier(identifier)
-            if identifier.name == name && self.symbol(identifier).is_none())
+    /// `expression` is the unresolved global `name`, or a read of that name on the global
+    /// object ([`Scan::global_read`]: `window.Promise`, `(globalThis as any)?.["Symbol"]`).
+    fn is_global(&self, expression: &Expression<'a>, name: &str) -> bool {
+        match expression.get_inner_expression() {
+            Expression::Identifier(identifier) => {
+                identifier.name == name && self.symbol(identifier).is_none()
+            }
+            expression => unchained_member(expression)
+                .is_some_and(|member| self.global_read(member).as_deref() == Some(name)),
+        }
+    }
+
+    /// The unresolved global `expression` names: an identifier's, or a global-object read's.
+    fn global_name(&self, expression: &Expression<'a>) -> Option<String> {
+        match expression.get_inner_expression() {
+            Expression::Identifier(identifier) if self.symbol(identifier).is_none() => {
+                Some(identifier.name.to_string())
+            }
+            expression => unchained_member(expression).and_then(|member| self.global_read(member)),
+        }
+    }
+
+    /// W1: a member read on the unshadowed global object that is the bare global it names
+    /// (`window.setTimeout`, `globalThis["fetch"]`, `(window as any)?.innerWidth`), its name.
+    /// The object is an unresolved (or ambient) `window`, `self`, `globalThis` or `global`,
+    /// through parentheses and TypeScript's wrappers; the member is in no write position
+    /// ([`Declarators::written`]); its name is spelled or folded ([`Scan::told_name`]), an
+    /// identifier (`window["0"]` and `window["my-frame"]` are child windows no bare name
+    /// reaches), and none of the routes ([`GLOBAL_ROUTES`], [`MEMBER_ROUTES`], [`CODE_ROUTES`]),
+    /// the listeners nor [`GLOBAL_DENIED`]: the global environment's object record reads that
+    /// property for the bare name, and only the receiver differs, which the global object's
+    /// own operations take for an `undefined` one (WebIDL), ECMAScript's functions ignore, and
+    /// `Object.prototype`'s methods other than the denied return primitives of.
+    fn global_read(&self, member: &MemberExpression<'a>) -> Option<String> {
+        if matches!(member, MemberExpression::PrivateFieldExpression(_)) {
+            return None;
+        }
+        self.global_object_read(member.object(), member.span(), || self.told_name(member))
+    }
+
+    /// [`Scan::global_read`] of the member at `span` on `object`, `name` its told name.
+    fn global_object_read(
+        &self,
+        object: &Expression<'a>,
+        span: Span,
+        name: impl FnOnce() -> Option<String>,
+    ) -> Option<String> {
+        let Expression::Identifier(object) = object.get_inner_expression() else {
+            return None;
+        };
+        if !listed(GLOBAL_OBJECTS, &object.name)
+            || self.symbol(object).is_some()
+            || self.members_written.contains(&span)
+        {
+            return None;
+        }
+        let name = name()?;
+        let identifier = name
+            .chars()
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_' || first == '$')
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
+        let denied = [
+            GLOBAL_ROUTES,
+            MEMBER_ROUTES,
+            CODE_ROUTES,
+            LISTENERS,
+            GLOBAL_DENIED,
+        ]
+        .iter()
+        .any(|table| listed(table, &name));
+        (identifier && !denied).then_some(name)
+    }
+
+    /// A global-object read visited (on `object`, `read` whether it is one): its object is
+    /// not reached ([`Scan::held_objects`]).
+    fn global_member(&mut self, object: &Expression<'a>, read: bool) {
+        if read {
+            self.held_objects
+                .insert(object.get_inner_expression().span());
+        }
     }
 
     /// A built-in prototype as a value: `G.prototype` (`G` a global), `x.__proto__`,
@@ -1535,15 +1808,16 @@ impl<'a> Scan<'_, 'a> {
     /// `prototype` on a global.
     fn prototype_member(&self, object: &Expression<'a>, name: Option<&str>) -> bool {
         name == Some("__proto__")
-            || (name == Some("prototype")
-                && matches!(object.get_inner_expression(),
-                        Expression::Identifier(identifier) if self.symbol(identifier).is_none()))
+            || (name == Some("prototype") && self.global_name(object).is_some())
     }
 
     /// `object.prototype` is the module's own: `object` is a class or a function the module
     /// declares, never written nor redeclared (`class A {}`, `function F() {}`), or a global
     /// ([`Scan::prototype_member`]: a built-in's, followed).
     fn own_prototype(&self, object: &Expression<'a>) -> bool {
+        if self.global_name(object).is_some() {
+            return true;
+        }
         let Expression::Identifier(identifier) = object.get_inner_expression() else {
             return false;
         };
@@ -1654,8 +1928,8 @@ impl<'a> Scan<'_, 'a> {
         }
     }
 
-    /// A member written, updated or deleted (routes 3, 5, 6 and code writes).
-    fn write(&mut self, member: &MemberExpression<'a>) {
+    /// A member written, updated or deleted (`delete`; routes 3, 5, 6 and code writes).
+    fn write(&mut self, member: &MemberExpression<'a>, delete: bool) {
         if let MemberExpression::ComputedMemberExpression(computed) = member
             && matches!(computed.expression, Expression::NumericLiteral(_))
         {
@@ -1664,40 +1938,58 @@ impl<'a> Scan<'_, 'a> {
         if self.is_prototype(member.object()) {
             self.all();
         }
-        if self.is_global(member.object(), "Promise") {
+        // A member of `Promise` or `Symbol` written (`Promise.resolve = …`), on any receiver
+        // (`g.Promise.resolve = …`, `g` an alias of the global object: #341, G3).
+        if self.names(member.object(), "Promise") {
             self.touch(Builtin::Timer);
         }
-        if self.is_global(member.object(), "Symbol") {
+        if self.names(member.object(), "Symbol") {
             self.touch(Builtin::Symbol);
         }
         match self.member_name(member).map(JSStr::as_str) {
-            Some(Some(name)) => {
-                for group in Builtin::ALL {
-                    if group.member(name) {
-                        self.touch(group);
-                    }
-                }
-                self.install(name);
-                // On any receiver: an alias of the global object (`import g from "global"`).
-                self.promise_written |= name == "Promise";
-                self.stringifier_written |= name == "toString" || name == "valueOf";
-                self.json_written |= name == "toJSON";
-                if name == "__proto__" {
-                    self.all();
-                }
-                if listed(CODE_WRITES, name) {
-                    self.opaque();
-                }
-            }
+            Some(Some(name)) => self.write_named(name),
             // A name with a lone surrogate names no built-in.
             Some(None) => {}
             None => {
-                if !matches!(member, MemberExpression::PrivateFieldExpression(_))
-                    && !self.fresh(Some(member.object()))
-                {
+                let MemberExpression::ComputedMemberExpression(computed) = member else {
+                    return;
+                };
+                // A key the module folds to is its name (`o["set" + "Timeout"] = f`).
+                if let Some(name) = self.told_key(&computed.expression) {
+                    self.write_named(&name);
+                } else if !self.fresh(Some(member.object())) {
                     self.all();
+                } else if !delete {
+                    // A fresh literal written by a key the module cannot tell is a patch
+                    // (`const o = {}; o[k] = f`, as `{ [k]: f }` is: #333); a key deleted
+                    // puts nothing.
+                    match self.patch_key(&computed.expression) {
+                        Some(Some(name)) => self.patch_name(&name),
+                        Some(None) => {}
+                        None => self.patch_any(),
+                    }
                 }
             }
+        }
+    }
+
+    /// A member written by its name, on any receiver (route 3).
+    fn write_named(&mut self, name: &str) {
+        for group in Builtin::ALL {
+            if group.member(name) {
+                self.touch(group);
+            }
+        }
+        self.install(name);
+        // On any receiver: an alias of the global object (`import g from "global"`).
+        self.promise_written |= name == "Promise";
+        self.stringifier_written |= name == "toString" || name == "valueOf";
+        self.json_written |= name == "toJSON";
+        if name == "__proto__" {
+            self.all();
+        }
+        if listed(CODE_WRITES, name) {
+            self.opaque();
         }
     }
 
@@ -1768,15 +2060,22 @@ impl<'a> Scan<'_, 'a> {
     }
 
     /// A timer's first argument: a function, an arrow, or a binding checked once the walk
-    /// knows the module's functions; anything else may be a string, run as code.
+    /// knows the module's functions; anything else may be a string, run as code. A function's
+    /// `this` is the global object ([`Scan::timer_this`]).
     fn callback(&mut self, call: &CallExpression<'_>) {
         let Some(first) = call.arguments.first() else {
             return;
         };
         match first.as_expression().map(Expression::get_inner_expression) {
-            Some(Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)) => {}
+            Some(Expression::ArrowFunctionExpression(_)) => {}
+            Some(Expression::FunctionExpression(function)) => {
+                self.timer_this.push(Ok(function.span));
+            }
             Some(Expression::Identifier(identifier)) => match self.symbol(identifier) {
-                Some(symbol) => self.code.push(symbol),
+                Some(symbol) => {
+                    self.code.push(symbol);
+                    self.timer_this.push(Err(symbol));
+                }
                 None => self.opaque(),
             },
             _ => self.opaque(),
@@ -1941,6 +2240,7 @@ impl<'a> Scan<'_, 'a> {
     /// evaluating timer, a call whose arguments are checked ([`SPELLED_CALLS`]) or a navigation
     /// held as a value instead of called.
     fn named(&mut self, span: Span, object: &Expression<'a>, name: &str) {
+        // `window.Object` too: the statics reached, as on any receiver (W1 keeps it).
         self.statics_reached(name);
         let called = self.callees.contains(&span);
         let statics = self.is_global(object, "Object") || self.is_global(object, "Reflect");
@@ -2008,6 +2308,92 @@ impl<'a> Scan<'_, 'a> {
         }
     }
 
+    /// A patch's key named `name` (route 4: `{ setTimeout: … }`, `o.setTimeout = …` on a fresh
+    /// `o`): an unseen copier may put it on the global object.
+    fn patch_name(&mut self, name: &str) {
+        for group in [
+            Builtin::Timer,
+            Builtin::Listener,
+            Builtin::Conversions,
+            Builtin::Error,
+        ] {
+            // The conversions' and the errors' members too (`{ stringify }`,
+            // `{ captureStackTrace }`).
+            let named = match group {
+                Builtin::Conversions | Builtin::Error => group.member(name),
+                _ => group.global(name),
+            };
+            if named {
+                self.touch(group);
+            }
+        }
+        self.promise_written |= name == "Promise";
+    }
+
+    /// A patch's key given as a call's argument (`Reflect.set(o, k, f)` on a fresh `o`): a
+    /// spread or a missing one may be any name.
+    fn patch_argument(&mut self, key: Option<&Argument<'a>>) {
+        match key
+            .and_then(Argument::as_expression)
+            .map(|key| self.patch_key(key))
+        {
+            Some(Some(Some(name))) => self.patch_name(&name),
+            Some(Some(None)) => {}
+            _ => self.patch_any(),
+        }
+    }
+
+    /// A patch's key the module cannot tell (#333): it may name any of route 4's names.
+    fn patch_any(&mut self) {
+        for group in [
+            Builtin::Timer,
+            Builtin::Listener,
+            Builtin::Conversions,
+            Builtin::Error,
+        ] {
+            self.touch(group);
+        }
+        self.promise_written = true;
+    }
+
+    /// What a patch's computed key may name (#333), as [`Scan::computed_key`] tells a read's,
+    /// but a key whose binding is not proven [harmless](harmless_bindings) or whose symbol may
+    /// not be the built-in's is [`Scan::patch_any`], not opaque: `Some(Some(name))` a name the
+    /// module spells or folds to, `Some(None)` none (a number, a boolean, a text with a
+    /// character no name has: `` `data-${k}` ``), `None` any.
+    fn patch_key(&mut self, key: &Expression<'a>) -> Option<Option<String>> {
+        if let Some(name) = self.told_key(key) {
+            return Some(Some(name));
+        }
+        let mut budget = FOLD_BUDGET;
+        if let Some(Folded::Number(_) | Folded::Flag(_) | Folded::Nullish) =
+            self.fold(key.get_inner_expression(), &mut budget)
+        {
+            return Some(None);
+        }
+        if names_no_identifier(key) {
+            return Some(None);
+        }
+        let symbol = match key.get_inner_expression() {
+            Expression::StaticMemberExpression(member) => {
+                listed(WELL_KNOWN_SYMBOLS, &member.property.name)
+                    && self.is_global(&member.object, "Symbol")
+            }
+            Expression::CallExpression(call) => self.is_global(&call.callee, "Symbol"),
+            _ => false,
+        };
+        if symbol {
+            self.patch_symbol = true;
+            return Some(None);
+        }
+        let mut bindings = Vec::new();
+        if harmless(key, self.scoping, &mut bindings) {
+            self.patch_keyed.extend(bindings);
+            return Some(None);
+        }
+        None
+    }
+
     /// A key of a destructuring pattern, spelled or computed: a computed one the module
     /// cannot tell may name anything (`const { [k]: w } = document`, #328).
     fn pattern_key(&mut self, key: &PropertyKey<'a>) {
@@ -2060,7 +2446,8 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             self.all();
         }
         let span = inner.span();
-        if self.is_global(inner, "Promise")
+        // `Promise` held (`const P = Promise`, `const P = g.Promise`: #341, G3).
+        if self.names(inner, "Promise")
             && !self.consumed.contains(&span)
             && !self.callees.contains(&span)
             && !self.constructed.contains(&span)
@@ -2068,7 +2455,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             self.touch(Builtin::Timer);
         }
         // `Symbol` held (`const S = Symbol; S.for = …`): but called or read through `.name`.
-        if self.is_global(inner, "Symbol")
+        if self.names(inner, "Symbol")
             && !self.consumed.contains(&span)
             && !self.callees.contains(&span)
         {
@@ -2094,7 +2481,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             return;
         };
         let reference = self.scoping.get_reference(reference);
-        if reference.symbol_id().is_some() || !reference.is_value() {
+        if self.symbol(identifier).is_some() || !reference.is_value() {
             return;
         }
         let name = identifier.name.as_str();
@@ -2106,7 +2493,11 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             || (listed(EVALUATORS, name) && !self.callees.contains(&identifier.span))
         {
             self.opaque();
-        } else if listed(GLOBAL_ROUTES, name) || listed(LISTENERS, name) {
+        } else if (listed(GLOBAL_ROUTES, name) && !self.held_objects.contains(&identifier.span))
+            || listed(LISTENERS, name)
+            // The global object's `when` (Observable API): a listener, as `addEventListener`.
+            || name == "when"
+        {
             self.reach();
         }
         self.mention(name);
@@ -2129,12 +2520,18 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         if self.is_prototype(object)
             || self.is_global(object, "Object")
             || self.is_global(object, "Reflect")
-            || self.is_global(object, "Promise")
-            || self.is_global(object, "Symbol")
+            || self.names(object, "Promise")
+            || self.names(object, "Symbol")
         {
             self.consumed.insert(object.span());
         }
         self.places.insert(object.span());
+        let read = self
+            .global_object_read(&member.object, member.span, || {
+                Some(member.property.name.to_string())
+            })
+            .is_some();
+        self.global_member(&member.object, read);
         self.named(member.span, object, member.property.name.as_str());
         walk::walk_static_member_expression(self, member);
     }
@@ -2153,6 +2550,15 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 .insert(member.expression.get_inner_expression().span());
         }
         self.places.insert(object.span());
+        let read = self
+            .global_object_read(&member.object, member.span, || {
+                match member.static_property_name() {
+                    Some(name) => name.as_str().map(str::to_owned),
+                    None => self.told_key(&member.expression),
+                }
+            })
+            .is_some();
+        self.global_member(&member.object, read);
         if let Some(name) = member.static_property_name() {
             if let Some(name) = name.as_str() {
                 self.named(member.span, object, name);
@@ -2166,8 +2572,10 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 Some(None) => {}
                 None => self.opaque(),
             }
-        } else if let Some(name) = self.spelled_key(&member.expression).and_then(JSStr::as_str) {
-            self.named(member.span, object, name);
+        } else if let Some(name) = self.told_key(&member.expression) {
+            // A written member's folded name is its name ([`Scan::write`]): `o["inner" +
+            // "HTML"] = s` is `o.innerHTML = s`.
+            self.named(member.span, object, &name);
         }
         walk::walk_computed_member_expression(self, member);
     }
@@ -2180,21 +2588,21 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             if !self.logical.contains(&member.span()) {
                 self.targets.insert(member.span());
             }
-            self.write(member);
+            self.write(member, false);
         }
         // A navigation, in every write position (a pattern, a loop's head, an update, a
         // compound assignment), to anything but a string the module spells.
         let navigation = match target {
             SimpleAssignmentTarget::AssignmentTargetIdentifier(identifier) => {
                 (self.symbol(identifier).is_none())
-                    .then(|| (identifier.span, identifier.name.as_str()))
+                    .then(|| (identifier.span, identifier.name.to_string()))
             }
             target => target_member(target)
-                .and_then(|member| Some((member.span(), self.member_name(member)?.as_str()?))),
+                .and_then(|member| Some((member.span(), self.told_name(member)?))),
         };
-        if let Some((span, name)) = navigation
+        if let Some((span, name)) = &navigation
             && listed(NAVIGATES, name)
-            && !self.spelled_targets.contains(&span)
+            && !self.spelled_targets.contains(span)
         {
             self.opaque();
         }
@@ -2258,10 +2666,11 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                         }
                     }
                 }
+                // `delete g?.setTimeout` deletes as `delete g.setTimeout` does.
                 argument => {
-                    if let Some(member) = argument.as_member_expression() {
+                    if let Some(member) = unchained_member(argument) {
                         self.targets.insert(member.span());
-                        self.write(member);
+                        self.write(member, true);
                     }
                 }
             }
@@ -2272,14 +2681,16 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         let callee = call.callee.get_inner_expression();
         self.callees.insert(callee.span());
+        // A member's name folded too (`g["set" + "Timeout"]("…")` runs its string as
+        // `g.setTimeout("…")` does).
+        let told = callee
+            .as_member_expression()
+            .and_then(|member| self.told_name(member));
         let name = match callee {
             Expression::Identifier(identifier) if self.symbol(identifier).is_none() => {
                 Some(identifier.name.as_str())
             }
-            callee => callee
-                .as_member_expression()
-                .and_then(|member| self.member_name(member))
-                .and_then(JSStr::as_str),
+            _ => told.as_deref(),
         };
         let receiver = callee.as_member_expression().map(MemberExpression::object);
         // A prototype's own method called on it (`Array.prototype.push(f)`,
@@ -2341,11 +2752,16 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             Some(name) if statics && listed(KEY_WRITERS, name) => {
                 if !self.fresh(call.arguments.first().and_then(Argument::as_expression)) {
                     self.all();
+                } else if name == "set" || name == "defineProperty" {
+                    // A fresh literal given a key: a patch, as `o[k] = f` is (#333).
+                    self.patch_argument(call.arguments.get(1));
                 }
             }
             Some("__defineGetter__" | "__defineSetter__") => {
                 if !self.fresh(receiver) {
                     self.all();
+                } else {
+                    self.patch_argument(call.arguments.first());
                 }
             }
             Some(
@@ -2439,8 +2855,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         }
         // `x instanceof Promise` reads `Promise[Symbol.hasInstance]` and `Promise.prototype`:
         // `Promise` is not held.
-        if binary.operator == BinaryOperator::Instanceof && self.is_global(&binary.right, "Promise")
-        {
+        if binary.operator == BinaryOperator::Instanceof && self.names(&binary.right, "Promise") {
             self.consumed
                 .insert(binary.right.get_inner_expression().span());
         }
@@ -2449,12 +2864,16 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
 
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
         if function.r#type == FunctionType::FunctionDeclaration
-            && function.body.is_some()
             && let Some(symbol) = function.id.as_ref().and_then(|id| id.symbol_id.get())
         {
-            self.functions.insert(symbol);
+            if function.body.is_some() {
+                self.functions.insert(symbol);
+            }
+            self.function_spans.insert(symbol, function.span);
         }
+        self.owners.push(function.span);
         walk::walk_function(self, function, flags);
+        self.owners.pop();
     }
 
     fn visit_binding_property(&mut self, property: &BindingProperty<'a>) {
@@ -2498,10 +2917,12 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 Some(Expression::ArrayExpression(_)) if constant => {
                     self.fresh.insert(symbol, true);
                 }
-                Some(
-                    Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_),
-                ) if constant => {
+                Some(Expression::ArrowFunctionExpression(_)) if constant => {
                     self.functions.insert(symbol);
+                }
+                Some(Expression::FunctionExpression(function)) if constant => {
+                    self.functions.insert(symbol);
+                    self.function_spans.insert(symbol, function.span);
                 }
                 _ => {}
             }
@@ -2555,6 +2976,11 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     fn visit_this_expression(&mut self, _: &ThisExpression) {
         if self.script {
             self.reach();
+        }
+        // The innermost function's own `this` (an arrow's is its function's). A class field's
+        // initializer is counted for the function around the class: more, not less.
+        if let Some(&owner) = self.owners.last() {
+            self.uses_this.insert(owner);
         }
     }
 
@@ -2642,23 +3068,21 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         if let PropertyKey::StaticIdentifier(identifier) = key {
             self.reflected(identifier.span, identifier.name.as_str());
         }
-        if let Some(name) = self.key_name(key)
-            && let Some(name) = name.as_str()
-        {
-            for group in [
-                Builtin::Timer,
-                Builtin::Listener,
-                Builtin::Conversions,
-                Builtin::Error,
-            ] {
-                // The conversions' and the errors' members too (`{ stringify }`,
-                // `{ captureStackTrace }`).
-                let named = match group {
-                    Builtin::Conversions | Builtin::Error => group.member(name),
-                    _ => group.global(name),
-                };
-                if named {
-                    self.touch(group);
+        match self.key_name(key) {
+            Some(name) => {
+                if let Some(name) = name.as_str() {
+                    self.patch_name(name);
+                }
+            }
+            // A computed key the module cannot tell may be any of those names (`{ [k]: f }`,
+            // `class { static [k] = f }`, #333).
+            None => {
+                if let Some(expression) = key.as_expression() {
+                    match self.patch_key(expression) {
+                        Some(Some(name)) => self.patch_name(&name),
+                        Some(None) => {}
+                        None => self.patch_any(),
+                    }
                 }
             }
         }
@@ -2708,9 +3132,9 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
 
     fn visit_class(&mut self, class: &Class<'a>) {
         if let Some(heritage) = &class.heritage {
-            if let Expression::Identifier(identifier) = heritage.expression.get_inner_expression()
-                && self.symbol(identifier).is_none()
-                && Builtin::Dom.global(identifier.name.as_str())
+            if self
+                .global_name(&heritage.expression)
+                .is_some_and(|name| Builtin::Dom.global(&name))
             {
                 self.touch(Builtin::Dom);
             }
