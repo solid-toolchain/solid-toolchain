@@ -148,7 +148,13 @@
 //!   `k || "a"`, `k ?? "a"`, `x && "a"`, each operand that may be its value told: `&&`'s left
 //!   is its value only when falsy), which names each candidate, through every route a name
 //!   takes (a call's by its callee's name, `Promise` and `Symbol` on any receiver; W1 takes a
-//!   single name). Not told: a parameter (`(k) => o[k]`), a call's
+//!   single name); or (R6) a `for … of` loop's variable, never written nor redeclared, over
+//!   an array literal of strings the module spells (and numbers), in place or a `const` that
+//!   keeps them (never written, redeclared or exported; every reference a loop's right side, a
+//!   spread, an element read or a member of [`KEEPS`]: not `push` nor `map`, whose callback
+//!   gets the array, nor a key the module cannot tell), where [`Builtin::ArrayProto`]
+//!   is intact (the loop runs the array's iterator): each of those strings. Not told: a
+//!   parameter (`(k) => o[k]`), a call's
 //!   result, a `for … in` key, an import, a TypeScript assertion (`k as "a" | "b"`). But
 //!   (R3) a read whose value is only converted, compared, tested or dropped hands what it
 //!   reads to nothing, whatever its key ([`Scan::quiet`]): an operand of `!`, `typeof`,
@@ -843,6 +849,11 @@ impl Intrinsics {
             quiet_uses: 0,
             tagged: FxHashSet::default(),
             tested_receivers: Vec::new(),
+            loop_keys: FxHashMap::default(),
+            iterated: FxHashMap::default(),
+            kept_reads: FxHashMap::default(),
+            loop_arrays: Vec::new(),
+            looped: false,
         };
         for symbol in scoping.symbol_ids() {
             for reference in scoping.get_resolved_references(symbol) {
@@ -931,6 +942,15 @@ impl Intrinsics {
             if function.is_some_and(|span| scan.uses_this.contains(&span)) {
                 scan.reach();
             }
+        }
+        // R6: a loop's array keeps the strings it was taken for, iterated by the built-in.
+        for symbol in std::mem::take(&mut scan.loop_arrays) {
+            if !scan.kept_array(symbol) {
+                scan.opaque();
+            }
+        }
+        if scan.looped && scan.found.touched & Builtin::ArrayProto.bit() != 0 {
+            scan.opaque();
         }
         // R3b: a filter's receiver taken for a real array is one.
         for symbol in std::mem::take(&mut scan.tested_receivers) {
@@ -1423,6 +1443,21 @@ struct Scan<'s, 'a> {
     /// The bindings R3b takes for real arrays (a filter's receiver): each must be
     /// [one](Scan::real_binding) once the walk is done.
     tested_receivers: Vec<SymbolId>,
+    /// R6: each `for … of` loop's variable over an array of strings the module spells, with
+    /// those strings and the array's binding (`None`: a literal in place).
+    loop_keys: FxHashMap<SymbolId, (Vec<String>, Option<SymbolId>)>,
+    /// R6: each binding's references that are a `for … of`'s right side or spread (`[...K]`,
+    /// `f(...K)`, `{ ...K }`: its elements read, the array not handed out).
+    iterated: FxHashMap<SymbolId, usize>,
+    /// R6: each binding's member reads that write no element and hand the array to no
+    /// callback ([`KEEPS`], or an element).
+    kept_reads: FxHashMap<SymbolId, usize>,
+    /// R6: the arrays whose strings a computed key was taken for: each must
+    /// [keep them](Scan::kept_array) once the walk is done.
+    loop_arrays: Vec<SymbolId>,
+    /// R6: a computed key was taken for a loop's strings: [`Builtin::ArrayProto`] (the
+    /// array's iterator) must be intact.
+    looped: bool,
 }
 
 /// [`Scan::quiet`]: a value converted by the global `String`, `Number` or `Boolean`
@@ -1433,6 +1468,11 @@ const QUIET_TESTED: u8 = 2;
 /// An operand that is plainly quiet: a test, a comparison, an operator's conversion, a
 /// statement's dropped value.
 const QUIET: u8 = 0;
+
+/// The array members that leave its elements as they are and hand the array to no callback
+/// (R6): `pop`, `shift`, `sort` and `reverse` keep only its own elements.
+const KEEPS: &str = "at concat entries flat includes indexOf join keys lastIndexOf length pop \
+    reverse shift slice sort toLocaleString toReversed toSorted toSpliced toString values with";
 
 /// The array methods that only test their callback's result (R3b).
 const TESTERS: &str = "every filter find findIndex findLast findLastIndex some";
@@ -1636,6 +1676,13 @@ impl<'a> Scan<'_, 'a> {
     /// [`Scan::computed_key`], its names pushed on `names`: whether every value is told.
     fn key_names(&mut self, key: &Expression<'a>, names: &mut Vec<String>) -> bool {
         solid_kernel::work::tick();
+        // R6: a loop's variable over strings the module spells is each of them.
+        if let Some((strings, array)) = self.loop_strings(key).cloned() {
+            names.extend(strings);
+            self.loop_arrays.extend(array);
+            self.looped = true;
+            return true;
+        }
         if let Some(name) = self.one_key(key) {
             names.extend(name);
             return true;
@@ -1723,6 +1770,10 @@ impl<'a> Scan<'_, 'a> {
     /// [`Scan::told_names`]' strings of a key, pushed on `names`.
     fn candidate_names(&self, key: &Expression<'a>, names: &mut Vec<String>) {
         solid_kernel::work::tick();
+        if let Some((strings, _)) = self.loop_strings(key) {
+            names.extend(strings.iter().cloned());
+            return;
+        }
         if let Some(name) = self.told_key(key) {
             names.push(name);
             return;
@@ -2660,6 +2711,15 @@ impl<'a> Scan<'_, 'a> {
     /// [`Scan::patch`]: each name `key` may be is patched; whether every value is told.
     fn patch_names(&mut self, key: &Expression<'a>) -> bool {
         solid_kernel::work::tick();
+        // R6: a loop's variable over strings the module spells.
+        if let Some((strings, array)) = self.loop_strings(key).cloned() {
+            for name in &strings {
+                self.patch_name(name);
+            }
+            self.loop_arrays.extend(array);
+            self.looped = true;
+            return true;
+        }
         match self.patch_key(key) {
             Some(Some(name)) => {
                 self.patch_name(&name);
@@ -2679,6 +2739,64 @@ impl<'a> Scan<'_, 'a> {
             }
             _ => false,
         }
+    }
+
+    /// R6: `key` is a `for … of` loop's variable, never written nor redeclared, over an array
+    /// of strings the module spells: those strings, and the array's binding.
+    fn loop_strings(&self, key: &Expression<'a>) -> Option<&(Vec<String>, Option<SymbolId>)> {
+        let Expression::Identifier(identifier) = key.get_inner_expression() else {
+            return None;
+        };
+        let symbol = self.symbol(identifier)?;
+        if self.written.contains(&symbol) || !self.scoping.symbol_redeclarations(symbol).is_empty()
+        {
+            return None;
+        }
+        self.loop_keys.get(&symbol)
+    }
+
+    /// R6: the strings of an array literal whose every element is a string the module spells
+    /// (a literal, a template with no substitution) or a number (no name).
+    fn spelled_strings(expression: &Expression<'_>) -> Option<Vec<String>> {
+        let Expression::ArrayExpression(array) = expression.get_inner_expression() else {
+            return None;
+        };
+        let mut strings = Vec::new();
+        for element in &array.elements {
+            solid_kernel::work::tick();
+            match element
+                .as_expression()
+                .map(Expression::get_inner_expression)
+            {
+                Some(Expression::StringLiteral(literal)) => {
+                    strings.push(literal.value.as_str()?.to_owned());
+                }
+                Some(Expression::TemplateLiteral(template)) => {
+                    strings.push(template.single_quasi()?.as_str()?.to_owned());
+                }
+                Some(Expression::NumericLiteral(_)) => {}
+                _ => return None,
+            }
+        }
+        Some(strings)
+    }
+
+    /// R6: `symbol`, a `const` array of [spelled strings](Scan::spelled_strings), still holds
+    /// only them: never written, redeclared or exported, every reference a `for … of`'s right
+    /// side, spread, or a member read that writes no element and hands it to no callback
+    /// ([`KEEPS`]): it never escapes.
+    fn kept_array(&self, symbol: SymbolId) -> bool {
+        let references = self
+            .scoping
+            .get_resolved_references(symbol)
+            .inspect(|_| solid_kernel::work::tick())
+            .count();
+        self.scoping.symbol_redeclarations(symbol).is_empty()
+            && !self.written.contains(&symbol)
+            && !self.exported.contains(&symbol)
+            && self.iterated.get(&symbol).copied().unwrap_or(0)
+                + self.kept_reads.get(&symbol).copied().unwrap_or(0)
+                == references
     }
 
     /// R3: `expression`'s value is only converted, compared, tested or dropped there, relying
@@ -2852,12 +2970,18 @@ impl<'a> Scan<'_, 'a> {
 
     /// A member read on `object` (`member` its span): counted for `object`'s binding
     /// ([`Scan::member_reads`]).
-    fn member_read(&mut self, object: &Expression<'a>, member: Span) {
+    fn member_read(&mut self, object: &Expression<'a>, member: Span, name: Option<&str>) {
         if let Expression::Identifier(identifier) = object
             && let Some(symbol) = self.symbol(identifier)
             && !self.members_written.contains(&member)
         {
             *self.member_reads.entry(symbol).or_default() += 1;
+            // R6: a read that writes no element and hands the array to no callback (`map`'s
+            // gets it as its third argument): an element (`""`: a key that names nothing), or
+            // a member of [`KEEPS`] (a computed one's key may be `push`).
+            if name.is_some_and(|name| name.is_empty() || listed(KEEPS, name)) {
+                *self.kept_reads.entry(symbol).or_default() += 1;
+            }
         }
     }
 
@@ -3132,7 +3256,7 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             self.consumed.insert(object.span());
         }
         self.places.insert(object.span());
-        self.member_read(object, member.span);
+        self.member_read(object, member.span, Some(member.property.name.as_str()));
         let read = self
             .global_object_read(&member.object, member.span, || {
                 Some(member.property.name.to_string())
@@ -3157,7 +3281,29 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 .insert(member.expression.get_inner_expression().span());
         }
         self.places.insert(object.span());
-        self.member_read(object, member.span);
+        let told = match member.static_property_name() {
+            Some(name) => name.as_str().map(str::to_owned),
+            None => {
+                let mut names = Vec::new();
+                self.candidate_names(&member.expression, &mut names);
+                // A key that names nothing (`KEYS[i]`) writes no element; one not told may
+                // be `push`.
+                let mut bindings = Vec::new();
+                let mut uses = 0;
+                if names.is_empty()
+                    && (self.plainly_told(&member.expression)
+                        || harmless(&member.expression, self.scoping, &mut bindings, &mut uses)
+                            && bindings.is_empty())
+                {
+                    Some(String::new())
+                } else if names.len() == 1 && self.told_key(&member.expression).is_some() {
+                    names.pop()
+                } else {
+                    None
+                }
+            }
+        };
+        self.member_read(object, member.span, told.as_deref());
         let read = self
             .global_object_read(&member.object, member.span, || {
                 match member.static_property_name() {
@@ -3523,6 +3669,45 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
     fn visit_switch_statement(&mut self, statement: &SwitchStatement<'a>) {
         self.quiet(&statement.discriminant, (QUIET, 0));
         walk::walk_switch_statement(self, statement);
+    }
+
+    fn visit_for_of_statement(&mut self, statement: &ForOfStatement<'a>) {
+        // R6: `for (const k of ["a", "b"])`, `for (const k of KEYS)`: `k` is each string.
+        if !statement.r#await
+            && let ForStatementLeft::VariableDeclaration(declaration) = &statement.left
+            && let [declarator] = declaration.declarations.as_slice()
+            && let BindingPattern::BindingIdentifier(binding) = &declarator.id
+            && let Some(variable) = binding.symbol_id.get()
+        {
+            let right = statement.right.get_inner_expression();
+            let found = match right {
+                Expression::Identifier(identifier) => self.symbol(identifier).and_then(|array| {
+                    let &(VariableDeclarationKind::Const, Some(init)) =
+                        self.declarators.get(&array)?
+                    else {
+                        return None;
+                    };
+                    Some((Self::spelled_strings(init)?, Some(array)))
+                }),
+                right => Self::spelled_strings(right).map(|strings| (strings, None)),
+            };
+            if let Some((strings, array)) = found {
+                if let Some(array) = array {
+                    *self.iterated.entry(array).or_default() += 1;
+                }
+                self.loop_keys.insert(variable, (strings, array));
+            }
+        }
+        walk::walk_for_of_statement(self, statement);
+    }
+
+    fn visit_spread_element(&mut self, spread: &SpreadElement<'a>) {
+        if let Expression::Identifier(identifier) = spread.argument.get_inner_expression()
+            && let Some(symbol) = self.symbol(identifier)
+        {
+            *self.iterated.entry(symbol).or_default() += 1;
+        }
+        walk::walk_spread_element(self, spread);
     }
 
     fn visit_tagged_template_expression(&mut self, tagged: &TaggedTemplateExpression<'a>) {

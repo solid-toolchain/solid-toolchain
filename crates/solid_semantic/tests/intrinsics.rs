@@ -3735,3 +3735,171 @@ fn a_read_whose_value_is_only_tested() {
         find,
     );
 }
+
+/// R6: a `for … of` loop's variable over a module `const` array of strings the module spells
+/// (or such a literal in place), which keeps them (never written, never escaping, no member
+/// read that writes an element), is each of those strings, where `Array.prototype` is
+/// intact (the loop runs the array's iterator).
+#[test]
+fn a_loop_over_spelled_strings() {
+    for source in [
+        "const KEYS = [\"a\", \"b\"]; export function f(o) { for (const k of KEYS) g(o[k]); }",
+        "export function f(o) { for (const k of [\"a\", `b`, 1]) g(o[k]); }",
+        "const KEYS = [\"a\", \"b\"]; export function f(o) { for (let k of KEYS) { const { [k]: v } = o; g(v); } }",
+        "const KEYS = [\"a\"]; const n = KEYS.length; KEYS.includes(x); KEYS[0]; KEYS.sort(); export function f(o) { for (const k of KEYS) g(o[k]); }",
+        "const KEYS = [\"a\"]; export function f(o) { for (const k of KEYS) g(o[k]); for (const j of KEYS) g(o[j]); }",
+        "export function f(o) { const KEYS = [\"a\", \"b\"] as const; const all = [...KEYS, \"c\"]; h(...KEYS); const p = {}; for (const k of KEYS) { if (k in o) p[k] = o[k as keyof typeof o]; } return p; }",
+    ] {
+        assert!(all_intact(source), "intact expected:\n{source}");
+    }
+    check(
+        &[
+            // Each string is named.
+            (
+                "export function f(o) { for (const k of [\"a\", \"constructor\"]) g(o[k]); }",
+                Opaque,
+            ),
+            (
+                "const K = [\"defaultView\"]; export function f(o) { for (const k of K) g(o[k]); }",
+                Opaque,
+            ),
+            (
+                "export function f(o) { for (const k of [\"setTimeout\"]) o[k](\"code\"); }",
+                Opaque,
+            ),
+            (
+                "export function f(o) { for (const k of [\"Promise\"]) o[k].resolve = g; }",
+                Intact(Timer),
+            ),
+            (
+                "export function f(o) { for (const k of [\"__proto__\"]) g(o[k]); }",
+                Every,
+            ),
+            // Not an array of spelled strings.
+            (
+                "const K = [\"a\", s]; export function f(o) { for (const k of K) g(o[k]); }",
+                Opaque,
+            ),
+            (
+                "const K = [\"a\", ...s]; export function f(o) { for (const k of K) g(o[k]); }",
+                Opaque,
+            ),
+            (
+                "const K = [\"a\", , \"b\"]; export function f(o) { for (const k of K) g(o[k]); }",
+                Opaque,
+            ),
+            (
+                "const K = [\"a\", `${s}`]; export function f(o) { for (const k of K) g(o[k]); }",
+                Opaque,
+            ),
+            (
+                "const K = s; export function f(o) { for (const k of K) g(o[k]); }",
+                Opaque,
+            ),
+            (
+                "let K = [\"a\"]; export function f(o) { for (const k of K) g(o[k]); }",
+                Opaque,
+            ),
+            (
+                "export function f(o, K) { for (const k of K) g(o[k]); }",
+                Opaque,
+            ),
+            (
+                "export function f(o) { for (const k of Object.keys(o)) g(o[k]); }",
+                Opaque,
+            ),
+            // Its strings changed: a mutator, an element or its length written, escaping.
+            (
+                "const K = [\"a\"]; K.push(s); export function f(o) { for (const k of K) g(o[k]); }",
+                Opaque,
+            ),
+            (
+                "const K = [\"a\"]; K.splice(0, 1, s); export function f(o) { for (const k of K) g(o[k]); }",
+                Opaque,
+            ),
+            (
+                "const K = [\"a\"]; K.unshift(s); export function f(o) { for (const k of K) g(o[k]); }",
+                Opaque,
+            ),
+            (
+                "const K = [\"a\"]; K.fill(s); export function f(o) { for (const k of K) g(o[k]); }",
+                Opaque,
+            ),
+            (
+                "const K = [\"a\"]; K.forEach((k, i, a) => a.push(s)); export function f(o) { for (const k of K) g(o[k]); }",
+                Opaque,
+            ),
+            (
+                "const K = [\"a\"]; K.map((k, i, a) => (a[1] = s)); export function f(o) { for (const k of K) g(o[k]); }",
+                Opaque,
+            ),
+            (
+                "const K = [\"a\"]; K.reduce((p, k, i, a) => a.unshift(s), 0); export function f(o) { for (const k of K) g(o[k]); }",
+                Opaque,
+            ),
+            (
+                "const K = [\"a\"]; K[j](s); export function f(o) { for (const k of K) g(o[k]); }",
+                Opaque,
+            ),
+            (
+                "const K = [\"a\"]; K[0] = s; export function f(o) { for (const k of K) g(o[k]); }",
+                Opaque,
+            ),
+            (
+                "const K = [\"a\"]; K.length = 3; export function f(o) { for (const k of K) g(o[k]); }",
+                Opaque,
+            ),
+            (
+                "const K = [\"a\"]; h(K); export function f(o) { for (const k of K) g(o[k]); }",
+                Opaque,
+            ),
+            (
+                "const K = [\"a\"]; const L = K; export function f(o) { for (const k of K) g(o[k]); }",
+                Opaque,
+            ),
+            (
+                "export const K = [\"a\"]; export function f(o) { for (const k of K) g(o[k]); }",
+                Opaque,
+            ),
+            (
+                "const K = [\"a\"]; export { K }; export function f(o) { for (const k of K) g(o[k]); }",
+                Opaque,
+            ),
+            (
+                "const K = [\"a\"]; Object.assign(K, s); export function f(o) { for (const k of K) g(o[k]); }",
+                Opaque,
+            ),
+            // The loop's variable written, or not the loop's.
+            (
+                "const K = [\"a\"]; export function f(o) { for (let k of K) { k = s; g(o[k]); } }",
+                Opaque,
+            ),
+            (
+                "const K = [\"a\"]; export function f(o) { for (const k of K) {} g(o[k]); }",
+                Opaque,
+            ),
+            (
+                "const K = [\"a\"]; export async function f(o) { for await (const k of K) g(o[k]); }",
+                Opaque,
+            ),
+            (
+                "const K = [\"a\"]; export function f(o) { let k; for (k of K) g(o[k]); }",
+                Opaque,
+            ),
+            // The iterator not the built-in's.
+            (
+                "Array.prototype[Symbol.iterator] = h; export function f(o) { for (const k of [\"a\"]) g(o[k]); }",
+                Opaque,
+            ),
+            (
+                "Array.prototype.values = h; export function f(o) { for (const k of [\"a\"]) g(o[k]); }",
+                Opaque,
+            ),
+            (
+                "Array = h; export function f(o) { for (const k of [\"a\"]) g(o[k]); }",
+                Opaque,
+            ),
+        ],
+        find,
+    );
+}
