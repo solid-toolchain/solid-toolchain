@@ -26,9 +26,11 @@
 //! Conservative throughout: a name spelled `require` anywhere (a local, a property key
 //! shorthand) counts.
 
+use memchr::memmem::Finder;
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use rustc_hash::FxHashSet;
+use std::sync::LazyLock;
 
 /// The module's shape (module documentation).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -46,13 +48,15 @@ pub fn shape(program: &Program<'_>, path: &str) -> Shape {
     // A byte scan first: a module that spells none of the words, escapes no identifier, and
     // writes `import` only as a declaration's keyword (never followed by `(`, `.` or a
     // comment: no `import()`, no `import.meta`) needs no walk.
+    // Searchers built once (`memmem`, SIMD): every module's summary runs these.
     let text = program.source_text;
-    if text.contains("\\u")
-        || ["require", "module", "exports"]
-            .iter()
+    let [escape, require, module, exports, import] = &*FINDERS;
+    if escape.find(text.as_bytes()).is_some()
+        || [require, module, exports]
+            .into_iter()
             .any(|word| spells_reference(text, word))
-        || text.match_indices("import").any(|(at, word)| {
-            text[at + word.len()..]
+        || import.find_iter(text.as_bytes()).any(|at| {
+            text[at + import.needle().len()..]
                 .trim_start()
                 .starts_with(['(', '.', '/'])
         })
@@ -139,15 +143,19 @@ pub fn shape(program: &Program<'_>, path: &str) -> Shape {
     }
 }
 
+/// [`shape`]'s byte scan: `\\u`, `require`, `module`, `exports`, `import`.
+static FINDERS: LazyLock<[Finder<'static>; 5]> =
+    LazyLock::new(|| ["\\u", "require", "module", "exports", "import"].map(Finder::new));
+
 /// Whether `text` spells `word` where it may be a reference: a whole identifier (no identifier
 /// character on either side) that is no member name (not after a lone `.`; a spread's `...`
 /// counts). Over-approximated: in a comment or a string too.
-fn spells_reference(text: &str, word: &str) -> bool {
+fn spells_reference(text: &str, word: &Finder<'_>) -> bool {
     let bytes = text.as_bytes();
     let identifier =
         |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$' || byte >= 0x80;
-    text.match_indices(word).any(|(at, _)| {
-        let end = at + word.len();
+    word.find_iter(bytes).any(|at| {
+        let end = at + word.needle().len();
         let before = at.checked_sub(1).map(|index| bytes[index]);
         let member = before == Some(b'.') && (at < 2 || bytes[at - 2] != b'.');
         !before.is_some_and(identifier)

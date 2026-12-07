@@ -2453,6 +2453,7 @@ version = "0.0.0"
 name = "solid_summary"
 version = "0.0.0"
 dependencies = [
+ "memchr",
  "oxc_allocator 0.161.0",
  "oxc_ast 0.161.0",
  "oxc_ast_visit 0.161.0",

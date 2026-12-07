@@ -2166,8 +2166,20 @@ impl<R: Resolver> Project<R> {
         // The files whose import closure the change may move: those reaching a file it changed
         // ([`Project::moved_reach`]), after an edit of one file's text; every one otherwise
         // (every change asks the readers it may move again, so those it cannot move hold).
+        // With no init reader and no walk kept (a project none of whose checks asked yet: every
+        // file of a first load), the reach would select nothing: not walked.
         let reach = self.edit_from.take().map(|before| {
-            let reach = self.moved_reach(&change);
+            let kept = !self.init_readers.is_empty()
+                || !self
+                    .closures
+                    .get_mut()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_empty();
+            let reach = if kept {
+                self.moved_reach(&change)
+            } else {
+                FxHashSet::default()
+            };
             let after = self.graph.revision();
             self.closures
                 .get_mut()

@@ -1111,6 +1111,11 @@ impl Closures {
         }
     }
 
+    /// Whether no file is marked (nothing for [`Closures::forget`] to drop).
+    pub fn is_empty(&self) -> bool {
+        self.closure.marks.is_empty()
+    }
+
     /// Forgets every file's mark.
     pub fn clear(&mut self) {
         self.revision = None;
