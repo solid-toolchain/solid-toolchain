@@ -664,6 +664,11 @@ fn value_kinds_for_returns() {
         ("", "[Number(n), Boolean(n), String(n, n)]", true),
         ("", "JSON.stringify({ a: [1] }, null, 2)", true),
         ("", "JSON.stringify(undefined)", true),
+        // `String(…)` at the top is a string the client reads back: its argument's text as a
+        // substitution's (a leading U+FEFF is dropped); nested, escaped.
+        ("", "String(\"\\u{FEFF}x\")", false),
+        ("", "`${String([\"\\u{FEFF}x\"])}`", false),
+        ("", "[String(\"\\u{FEFF}x\")]", true),
         // Parentheses around the callee are the same call.
         ("", "(String)(1)", true),
         // Twins: a binding of the name, the global written (F4), `new`, an optional call or

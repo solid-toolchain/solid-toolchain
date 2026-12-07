@@ -76,8 +76,9 @@ pub fn serializable<'e, 'a: 'e>(
                     return false;
                 }
             }
+            // A call at the top may be a string (`String(…)`): read back as one.
             Expression::CallExpression(_) => {
-                if !leaf(expression) {
+                if !leaf(expression) || top && !reads_back(expression) {
                     return false;
                 }
             }
@@ -253,6 +254,16 @@ fn reads_back(expression: &Expression<'_>) -> bool {
             | Expression::UnaryExpression(_)
             | Expression::UpdateExpression(_)
             | Expression::BinaryExpression(_) => start = false,
+            // `String(x)` (a conversion a caller may accept) is `x`'s text: its first argument
+            // is read as a substitution is (`String("\u{FEFF}x")` as `${"\u{FEFF}x"}`), whatever
+            // the name is bound to (that only refuses more); a spread is not read.
+            Expression::CallExpression(call) if matches!(&call.callee, Expression::Identifier(callee) if callee.name == "String") => {
+                match call.arguments.first().map(Argument::as_expression) {
+                    None => {}
+                    Some(None) => return false,
+                    Some(Some(argument)) => work.push(Item::Part(argument)),
+                }
+            }
             // The residual: a binding, a call or a member may hold any string, empty too (`start`
             // stays).
             Expression::Identifier(_)
