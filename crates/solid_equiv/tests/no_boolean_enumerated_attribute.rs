@@ -185,6 +185,39 @@ const PROBES: &[Probe] = &[
         Agree::Unasserted,
         false,
     ),
+    // Recall round: in an imported component's JSX children or props (`Dynamic`, which
+    // renders them), a lowered `<Show>`'s body and a conditional's branch: the element's own
+    // template, cloned as written wherever the component places it.
+    probe(
+        "<div><Dynamic component=\"section\"><b id=\"t\" draggable>x</b></Dynamic></div>",
+        true,
+        Agree::No,
+        false,
+    ),
+    probe(
+        "<div><Dynamic component=\"section\" children={<img id=\"t\" draggable={false} />} /></div>",
+        false,
+        Agree::No,
+        false,
+    ),
+    probe(
+        "<div><Show when={YES}><b id=\"t\" draggable>x</b></Show></div>",
+        true,
+        Agree::No,
+        false,
+    ),
+    probe(
+        "<div>{YES && <b id=\"t\" draggable>x</b>}</div>",
+        true,
+        Agree::No,
+        false,
+    ),
+    probe(
+        "<div><Dynamic component=\"section\"><b id=\"t\" draggable=\"true\">x</b></Dynamic></div>",
+        true,
+        Agree::Yes,
+        false,
+    ),
     // The states agree: not reported.
     probe(
         "<div id=\"t\" draggable={false} />",
@@ -273,7 +306,7 @@ const PROBES: &[Probe] = &[
     ),
 ];
 
-const HEADER: &str = "// @ts-nocheck\nimport { Dynamic, isServer, renderToString } from \"@solidjs/web\";\nconst YES = true;\nconst NO = false;\n";
+const HEADER: &str = "// @ts-nocheck\nimport { Dynamic, isServer, renderToString } from \"@solidjs/web\";\nimport { Show } from \"solid-js\";\nconst YES = true;\nconst NO = false;\n";
 
 /// The probe as the builds run it: `App`, then each build's reading (`m`).
 fn module(probe: &Probe) -> String {
@@ -363,13 +396,17 @@ const ENVIRONMENTS: [(&str, &str); 2] = [("production", "ours"), ("development",
 /// Each probe's readings per environment: every mark of the client, hydratable and server
 /// builds, and the errors.
 fn builds() -> Vec<Vec<String>> {
+    builds_of(PROBES.iter().map(module).collect(), "draggable")
+}
+
+/// [`builds`] of `sources`, keyed `{name}/{index}`.
+fn builds_of(sources: Vec<String>, name: &str) -> Vec<Vec<String>> {
     let mut input = Vec::new();
-    for (index, probe) in PROBES.iter().enumerate() {
-        let source = module(probe);
+    for (index, source) in sources.iter().enumerate() {
         for (env, side) in ENVIRONMENTS {
             let backend = Backend::parse(side).unwrap();
-            let key = format!("draggable/{index}");
-            let compile = |mode: Mode| match backend.compile(&key, "probe.tsx", &source, mode) {
+            let key = format!("{name}/{index}");
+            let compile = |mode: Mode| match backend.compile(&key, "probe.tsx", source, mode) {
                 Ok(code) => code,
                 Err(error) => format!("throw new Error({:?});", format!("compile: {error}")),
             };
@@ -576,5 +613,104 @@ fn hydration_keeps_the_server_s_state() {
         }
     }
     eprintln!("draggable hydration: {checked} readings checked");
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// #85 item 1: `autocorrect={false}` (reported where no form owner decides it) against Solid
+/// 2.0.4: every build removes the attribute (the client's content attribute, the server's
+/// markup), whose used state is then On for an element that inherits nothing (HTML, "used
+/// autocorrection state"; jsdom has no `autocorrect` IDL attribute to read it back), and `true`
+/// prints `""`, its empty value default, On. The rule reports exactly the probes marked so.
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn autocorrect_prints_what_the_rule_says() {
+    // (JSX, the attribute's printed value, reported).
+    let probes: [(&str, Option<&str>, bool); 6] = [
+        (
+            "<div id=\"t\" contenteditable autocorrect={false}>x</div>",
+            None,
+            true,
+        ),
+        (
+            "<div><Dynamic component=\"section\"><p id=\"t\" autocorrect={NO}>x</p></Dynamic></div>",
+            None,
+            true,
+        ),
+        ("<div id=\"t\" autocorrect={true}>x</div>", Some(""), false),
+        (
+            "<div id=\"t\" autocorrect=\"off\">x</div>",
+            Some("off"),
+            false,
+        ),
+        (
+            "<div><input id=\"t\" autocorrect={false} /></div>",
+            None,
+            false,
+        ),
+        (
+            "<div><textarea id=\"t\" autocorrect={false} /></div>",
+            None,
+            false,
+        ),
+    ];
+    let module = |jsx: &str| {
+        format!(
+            "{HEADER}declare function m(name: string): void;\nexport const App = () => {jsx};\nif (isServer) m(\"html \" + renderToString(App));\nelse {{\n  const root: any = App();\n  const el = root.id === \"t\" ? root : root.querySelector(\"#t\");\n  m(el ? \"dom \" + JSON.stringify([el.getAttribute(\"autocorrect\")]) : \"dom absent\");\n}}\n"
+        )
+    };
+    let readings = builds_of(
+        probes.iter().map(|(jsx, ..)| module(jsx)).collect(),
+        "autocorrect",
+    );
+    let mut failures = Vec::new();
+    for (index, (jsx, printed, reports)) in probes.iter().enumerate() {
+        if reported(&module(jsx), Known::Known(false)) != *reports {
+            failures.push(format!("{jsx}: reported {}", !reports));
+        }
+        let lines = readings[2 * index..2 * index + 2].concat();
+        let mut seen = 0;
+        for line in &lines {
+            let Some((_, reading)) = line.split_once(": ") else {
+                failures.push(format!("{jsx}: {line}"));
+                continue;
+            };
+            if line.contains(" errors: ") {
+                failures.push(format!("{jsx}: {line}"));
+                continue;
+            }
+            let value: Option<String> = if let Some(html) = reading.strip_prefix("html ") {
+                let Some(at) = html.find("id=\"t\"") else {
+                    failures.push(format!("{jsx}: no target: {line}"));
+                    continue;
+                };
+                let start = html[..at].rfind('<').unwrap();
+                let end = at + html[at..].find('>').unwrap();
+                html[start + 1..end]
+                    .split_whitespace()
+                    .skip(1)
+                    .find_map(|part| {
+                        let part = part.trim_end_matches('/');
+                        match part.split_once('=') {
+                            Some(("autocorrect", text)) => Some(text.trim_matches('"').to_owned()),
+                            None if part == "autocorrect" => Some(String::new()),
+                            _ => None,
+                        }
+                    })
+            } else if let Some(json) = reading.strip_prefix("dom ") {
+                let [value]: [Option<String>; 1] = serde_json::from_str(json).unwrap();
+                value
+            } else {
+                failures.push(format!("{jsx}: {line}"));
+                continue;
+            };
+            seen += 1;
+            if value.as_deref() != *printed {
+                failures.push(format!("{jsx}: {line}"));
+            }
+        }
+        if seen != 6 {
+            failures.push(format!("{jsx}: not built everywhere: {lines:?}"));
+        }
+    }
     assert!(failures.is_empty(), "{failures:#?}");
 }

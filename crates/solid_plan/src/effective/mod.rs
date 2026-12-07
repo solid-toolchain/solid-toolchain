@@ -318,6 +318,9 @@ struct ElementFacts {
     rendered: Option<bool>,
     /// `rendered` before the premise on user code at mount ([`RenderFacts::built_as_written`]).
     built: Option<bool>,
+    /// `built` within the element's own template, wherever that template is placed
+    /// ([`RenderFacts::built_where_placed`]).
+    placed: Option<bool>,
     /// The namespace the parser creates it in ([`RenderFacts::namespace`]).
     namespace: Option<Namespace>,
 }
@@ -337,6 +340,9 @@ enum Select {
 struct Context {
     emitted: Option<bool>,
     rendered: Option<bool>,
+    /// `rendered` within the template being walked, wherever it is placed: a nested root's,
+    /// or a component's child or prop ([`RenderFacts::built_where_placed`]).
+    placed: Option<bool>,
     template_root: bool,
     adopted: bool,
     /// Inside a `<template>`: its children are inert, and a client's walk to them is not
@@ -551,6 +557,22 @@ impl RenderFacts {
             .and_then(|element| element.built)
     }
 
+    /// [`RenderFacts::built_as_written`] within the element's own template, wherever the
+    /// template is placed: a nested root's (a conditional's branch, a lowered `<Show>`'s body)
+    /// or a component's JSX child or prop, which the component (imported or not) may render
+    /// anywhere, or not at all, is read from its own root down, as a top-level root is. The
+    /// client clones such a template as written and the component inserts the clone through
+    /// the DOM, which never reparses it; whether it is ever placed is not answered (as for any
+    /// root). Everything else decides it as there (the parser's drops within the template, an
+    /// ancestor's content writer, the family's foreign content or client property writes, a
+    /// document shell); only on a fresh client. `Some(true)` wherever `built_as_written` is.
+    pub fn built_where_placed(&self, plans: &Plans, node: NodeId, mode: Mode) -> Option<bool> {
+        self.mode(plans, mode)
+            .elements
+            .get(&node)
+            .and_then(|element| element.placed)
+    }
+
     /// The namespace the HTML parser creates the planned native element at `node` in, in
     /// `mode` (`solid_html::namespace`): on a fresh client (`Mode::Dom`, a universal renderer's)
     /// its template's, from the root's wrapper (`solid_html::xml_wrapper`, its static `xmlns`)
@@ -688,6 +710,7 @@ impl RenderFacts {
             let context = Context {
                 emitted,
                 rendered,
+                placed: own_template(emitted),
                 template_root: true,
                 adopted: false,
                 inert: false,
@@ -736,6 +759,7 @@ impl RenderFacts {
                 let scan = &scans[element.family];
                 if scan.broken || scan.tree {
                     element.built = element.built.filter(|built| !built);
+                    element.placed = element.placed.filter(|placed| !placed);
                 }
                 if scan.mounted || scan.broken || scan.tree {
                     element.rendered = element.rendered.filter(|rendered| !rendered);
@@ -848,22 +872,28 @@ impl RenderFacts {
                             .attributes
                             .iter()
                             .any(|attribute| fact::content_name(&attribute.name)));
-                let (emitted, rendered) = if incompatible {
-                    (None, None)
+                let (emitted, rendered, placed) = if incompatible {
+                    (None, None, None)
                 } else if unclaimed {
                     (
                         context.emitted,
                         context.rendered.filter(|rendered| !rendered),
+                        context.placed.filter(|placed| !placed),
                     )
                 } else {
-                    (context.emitted, context.rendered)
+                    (context.emitted, context.rendered, context.placed)
                 };
                 // What a hydrating client adopts is the server's: whether the client output
                 // holds its code (a static server-only root holds none) is not claimed.
-                let public = if placement.adopted && mode == Mode::DomHydratable {
-                    (None, None)
+                let (public, public_placed) = if placement.adopted && mode == Mode::DomHydratable {
+                    ((None, None), None)
                 } else {
-                    (emitted, rendered)
+                    ((emitted, rendered), placed)
+                };
+                let public_placed = if markup {
+                    public_placed.filter(|placed| !placed)
+                } else {
+                    public_placed
                 };
                 // The server's markup is parsed where it is written: a root's markup into
                 // whatever element a caller inserts it in (a block closes a `p` around it, an
@@ -983,6 +1013,11 @@ impl RenderFacts {
                         _ if rendered == Some(true) && retained && !boundary && kept => Some(true),
                         _ => None,
                     };
+                    let child_placed = match child_emitted {
+                        Some(false) => Some(false),
+                        _ if placed == Some(true) && retained && !boundary && kept => Some(true),
+                        _ => None,
+                    };
                     let child_foreign = foreign && !fact::integration_point(tag);
                     let child_namespace = match child {
                         PlanNode::Element(child) => child_namespace(namespace, tag, &child.tag),
@@ -1002,6 +1037,7 @@ impl RenderFacts {
                     let context = Context {
                         emitted: child_emitted,
                         rendered: child_rendered,
+                        placed: child_placed,
                         template_root: false,
                         adopted: placement.adopted,
                         inert: context.inert || tag == "template",
@@ -1032,6 +1068,7 @@ impl RenderFacts {
                         emitted: public_emitted,
                         rendered: public_rendered,
                         built: public_rendered,
+                        placed: public_placed,
                         namespace,
                     },
                 );
@@ -1043,6 +1080,8 @@ impl RenderFacts {
                 // A component decides what it does with its children.
                 let context = Context {
                     rendered: context.emitted.filter(|emitted| !emitted),
+                    // Each JSX child or prop of a component is a template of its own.
+                    placed: own_template(context.emitted),
                     template_root: true,
                     adopted: false,
                     select: Select::None,
@@ -1306,6 +1345,12 @@ fn component_props(plans: &Plans) -> FxHashMap<NodeId, ComponentProps> {
 /// on the element it creates, and a component may forward an `innerHTML` or an `is` to one (see
 /// `RenderFacts::scan_element`).
 #[inline(never)]
+/// [`Context::placed`] at the start of a template of its own: built as written there unless
+/// the mode does not emit it.
+fn own_template(emitted: Option<bool>) -> Option<bool> {
+    Some(emitted != Some(false))
+}
+
 fn scan_component(component: &crate::Component, mode: Mode, scan: &mut Scan<'_>) {
     if matches!(mode, Mode::Ssr | Mode::SsrHydratable | Mode::DomHydratable)
         && writes_raw(component)
