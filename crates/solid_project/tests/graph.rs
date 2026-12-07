@@ -79,6 +79,59 @@ fn scans_every_specifier_kind() {
     assert!(scan_imports(&allocator, "/src/x.tsrx", "").is_err());
 }
 
+/// The byte scan gating the walk for dynamic imports skips the top-level import declarations
+/// (no `import(…)` sits in one): a dynamic import before, between or after them is found, a
+/// comment or a line break before its parenthesis too; a comment in a declaration is no gate.
+#[test]
+fn finds_dynamic_imports_around_declarations() {
+    let allocator = oxc_allocator::Allocator::default();
+    let dynamic = |source: &str| -> Vec<String> {
+        scan_imports(&allocator, "/src/x.tsx", source)
+            .unwrap()
+            .into_iter()
+            .filter(|record| record.kind == ImportKind::Dynamic)
+            .map(|record| record.specifier)
+            .collect()
+    };
+    for (source, found) in [
+        (
+            "const a = import(\"./a\");\nimport b from \"./b\";\n",
+            &["./a"][..],
+        ),
+        (
+            "import a from \"./a\";\nconst b = import(\"./b\");\nimport c from \"./c\";\n",
+            &["./b"],
+        ),
+        (
+            "import a from \"./a\";\nimport c from \"./c\";\nconst b = import(\"./b\");\n",
+            &["./b"],
+        ),
+        (
+            "import a from \"./a\";\nconst b = import /* c */ (\"./b\");\n",
+            &["./b"],
+        ),
+        (
+            "import a from \"./a\";\nconst b = import\n  (\"./b\");\n",
+            &["./b"],
+        ),
+        (
+            "import a from \"./a\"; const b = import(\"./b\"); import c from \"./c\";",
+            &["./b"],
+        ),
+        (
+            "import /* c */ a from \"./a\";\nimport(\"./b\");\n",
+            &["./b"],
+        ),
+        (
+            "import /* c */ a from \"./a\";\nimport \"./import(\";\n",
+            &[],
+        ),
+        ("import a from \"./a\";\n", &[]),
+    ] {
+        assert_eq!(dynamic(source), found, "{source}");
+    }
+}
+
 #[test]
 fn resolves_relative_specifiers() {
     let mut graph = graph();
