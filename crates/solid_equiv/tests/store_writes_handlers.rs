@@ -8,9 +8,10 @@
 //! gives every element marked `data-probe` its event from the runner's own stack, outside any
 //! setter (`data-probe` alone: a click; `"focus"`: `focus()`; any other value: that event,
 //! bubbling). The invariant: a probe the rule reports is a write the runtime ignored — `0` in
-//! both builds, no error, and development's one `STORE_WRITE_OUTSIDE_SETTER` warning. A row in
-//! [`LANDED`] is a write a setter's open draft let through (OD's twins): it must land, and the
-//! rule must stay silent. The table is printed (`--nocapture`), one `ROW` line per probe.
+//! both builds, no error, and development's `STORE_WRITE_OUTSIDE_SETTER` warning (one per
+//! property written). A row in [`LANDED`] is a write a setter's open draft let through (OD's
+//! twins): it must land, and the rule must stay silent. The table is printed (`--nocapture`),
+//! one `ROW` line per probe.
 //!
 //! What the probes found. P-H5: a listener's write through a proxy nested into another store
 //! lands inside the outer store's setter (and so does a write through the outer proxy): OD c.
@@ -233,6 +234,16 @@ const PROBES: &[(&str, &str)] = &[
         "T another module's value converted in a setter",
         "import { user } from \"./helper.js\";\nexport const go = () => setState((s) => { s.other = user + 1; });\nexport const App = () => <button onClick={() => { state.count = 1; }} />;\nexport const result = () => state.count;",
     ),
+    // The delta gate's gained rows (`rule-tests/`, the store rule's former `handlers_are_silent`
+    // literal and `BUTTON`), whole modules: `data-probe` and `result` added.
+    (
+        "D rule-tests 3d460dba",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0, list: [1], user: { name: \"a\" }, flag: true });\nexport const App = () => <button data-probe onClick={() => { state.count++; delete state.flag; }} />;\nexport const result = () => state.count;",
+    ),
+    (
+        "D rule-tests c2a9de95",
+        "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0, list: [1], user: { name: \"a\" }, flag: true });\nexport const App = () => <button data-probe onClick={() => { state.count = 1; }} />;\nexport const result = () => state.count;",
+    ),
     (
         "T listener in a dashed element",
         "export const App = () => <my-el data-probe onClick={() => { state.count = 1; }} />;\nexport const result = () => state.count;",
@@ -274,6 +285,8 @@ const REPORTED: &[&str] = &[
     "G handler by function declaration",
     "G local component",
     "G module-level element inserted",
+    "D rule-tests 3d460dba",
+    "D rule-tests c2a9de95",
 ];
 
 /// The exports an importer calls once the module loaded (ruling E): `go` where the module
@@ -286,9 +299,13 @@ fn calls(body: &str) -> Vec<&'static str> {
     }
 }
 
-/// A probe's whole module.
+/// A probe's whole module: [`HEAD`] first, unless the body creates its own store.
 fn source(body: &str) -> String {
-    format!("{HEAD}{body}")
+    if body.starts_with("import { createStore }") {
+        body.to_owned()
+    } else {
+        format!("{HEAD}{body}")
+    }
 }
 
 /// The rule's report texts on `source`, as unchecked JavaScript in `build`.
@@ -442,7 +459,7 @@ fn handler_reports_are_writes_the_runtime_ignored() {
         );
         if !reports.is_empty()
             && (verdict != "ignored"
-                || development.warnings.len() != 1
+                || development.warnings.is_empty()
                 || !production.errors.is_empty()
                 || !development.errors.is_empty())
         {

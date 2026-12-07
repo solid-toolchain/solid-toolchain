@@ -203,6 +203,11 @@ pub(super) fn vouched(cx: &CheckCx<'_, '_>, found: &[(Span, SymbolId)]) -> Optio
         })
         .collect();
     let proxies: FxHashSet<SymbolId> = held.iter().map(|&(_, store)| store).collect();
+    // The held writes' proxies by listener function: one lookup per candidate.
+    let mut held_in: FxHashMap<FnId, Vec<SymbolId>> = FxHashMap::default();
+    for &(function, proxy) in &held {
+        held_in.entry(function).or_default().push(proxy);
+    }
     let native =
         |tag: &str| !cx.options.universal_tag(tag) && !cx.render_config().may_be_universal(tag);
     let mut scan = Scan {
@@ -287,12 +292,10 @@ pub(super) fn vouched(cx: &CheckCx<'_, '_>, found: &[(Span, SymbolId)]) -> Optio
             continue;
         }
         let mut admitted = false;
-        for &(function, proxy) in &held {
-            if function == candidate.function
-                && closed.contains(&proxy)
-                && (!passed(proxy) || (!reach && candidate.placed))
-            {
-                writes.insert((function, proxy));
+        for &proxy in held_in.get(&candidate.function).into_iter().flatten() {
+            solid_kernel::work::tick();
+            if closed.contains(&proxy) && (!passed(proxy) || (!reach && candidate.placed)) {
+                writes.insert((candidate.function, proxy));
                 admitted = true;
             }
         }

@@ -2,9 +2,10 @@ use super::*;
 
 pub(super) static CONSTRUCTS: &[Construct] = &[
     // `solid/no-store-mutation-outside-setter`: one store written in many native handlers (each
-    // write form, a draft write and a write in a nested callback beside them; handlers are not
-    // reported), and many stores, each written in its own timer callback and handler: one walk
-    // of the module, and a binary search and constant-time lookups per write.
+    // write form, a draft write and a write in a nested callback beside them; a listener's write
+    // reported where no draft can be open, ruling HI + OD), and many stores, each written in its
+    // own timer callback and handler: one walk of the module, the listener path's two walks,
+    // and a binary search and constant-time lookups per write and per listener.
     construct!("store-writes-handlers", Siblings, Unchecked, |n| format!(
         "import {{ createStore }} from \"solid-js\";\nconst [state, setState] = createStore({{ count: 0, flag: true, list: [] }});\nexport const App = () => <>{}</>;",
         items(n, "\n", |i| match i % 4 {
