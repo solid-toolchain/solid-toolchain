@@ -21,6 +21,7 @@ mod guards;
 mod host;
 mod imports;
 mod intrinsics;
+mod listeners;
 mod literal_consts;
 mod modes;
 mod origins;
@@ -67,6 +68,7 @@ pub struct Shared {
     imports: imports::Cells,
     literal_consts: literal_consts::Cells,
     modes: modes::Cells,
+    listeners: listeners::Cells,
     dead: dead::Cells,
     changes: changes::Cells,
     unread: unread::Cells,

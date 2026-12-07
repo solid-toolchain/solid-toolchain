@@ -10,7 +10,8 @@
 //! `@ts-nocheck` file; nor with no type layer (the fast facts: the fragment alone).
 //!
 //! Each row shows the report's text and its number of suggestions: `(2)` with the `<Show>`
-//! fix, `(1)` with the fragment alone.
+//! fix, `(1)` with the fragment alone, `(0)` where the rule withholds every fix. A write is in
+//! a handler of an event only a user fires (#345: any other may run as the render settles).
 
 use std::path::{Path, PathBuf};
 
@@ -24,8 +25,9 @@ struct Row {
     name: &'static str,
     extension: &'static str,
     text: &'static str,
-    /// Granted: the `<Show>` fix with the type layer.
-    granted: bool,
+    /// The suggestions with the type layer: `2` granted (the `<Show>` fix), `1` the fragment
+    /// alone, `0` none (the rule withholds every fix).
+    fixes: usize,
 }
 
 const ROWS: &[Row] = &[
@@ -33,278 +35,279 @@ const ROWS: &[Row] = &[
         name: "prop_boolean",
         extension: "tsx",
         text: "export function A(props: { open: boolean }) {\n  return props.open && <dialog />;\n}\n",
-        granted: true,
+        fixes: 2,
     },
     Row {
         name: "prop_optional_boolean",
         extension: "tsx",
         text: "export function A(props: { open?: boolean | null }) {\n  return props.open && <dialog />;\n}\n",
-        granted: true,
+        fixes: 2,
     },
     Row {
         name: "prop_literals",
         extension: "tsx",
         text: "export function A(props: { mode: \"a\" | \"b\" | 1 | 2n | true }) {\n  return props.mode && <dialog />;\n}\n",
-        granted: true,
+        fixes: 2,
     },
     Row {
         name: "prop_constrained",
         extension: "tsx",
         text: "export function A<T extends boolean>(props: { open: T }) {\n  return props.open && <dialog />;\n}\n",
-        granted: true,
+        fixes: 2,
     },
     Row {
         name: "prop_interface",
         extension: "tsx",
         text: "interface Props { open: boolean }\nexport function A(props: Props) {\n  return props.open && <dialog />;\n}\n",
-        granted: true,
+        fixes: 2,
     },
     Row {
         name: "signal_boolean",
         extension: "tsx",
-        text: "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  return open() && <input type=\"checkbox\" onInput={(e) => setOpen(e.currentTarget.checked)} onClick={() => setOpen((v) => !v)} />;\n}\n",
-        granted: true,
+        text: "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  return open() && <input type=\"checkbox\" onKeyUp={(e) => setOpen(e.currentTarget.checked)} onClick={() => setOpen((v) => !v)} />;\n}\n",
+        fixes: 2,
     },
     // The twins.
     Row {
         name: "prop_any",
         extension: "tsx",
         text: "export function A(props: { open: any }) {\n  return props.open && <dialog />;\n}\n",
-        granted: false,
+        fixes: 1,
     },
     Row {
         name: "prop_unknown",
         extension: "tsx",
         text: "export function A(props: { open: unknown }) {\n  return props.open && <dialog />;\n}\n",
-        granted: false,
+        fixes: 1,
     },
     Row {
         name: "prop_number",
         extension: "tsx",
         text: "export function A(props: { open: number }) {\n  return props.open && <dialog />;\n}\n",
-        granted: false,
+        fixes: 1,
     },
     Row {
         name: "prop_string",
         extension: "tsx",
         text: "export function A(props: { open: string }) {\n  return props.open && <dialog />;\n}\n",
-        granted: false,
+        fixes: 1,
     },
     Row {
         name: "prop_empty_object",
         extension: "tsx",
         text: "export function A(props: { open: {} }) {\n  return props.open && <dialog />;\n}\n",
-        granted: false,
+        fixes: 1,
     },
     Row {
         name: "prop_object",
         extension: "tsx",
         text: "export function A(props: { open: Object }) {\n  return props.open && <dialog />;\n}\n",
-        granted: false,
+        fixes: 1,
     },
     Row {
         name: "prop_structural",
         extension: "tsx",
         text: "export function A(props: { open: { toFixed(): string } }) {\n  return props.open && <dialog />;\n}\n",
-        granted: false,
+        fixes: 1,
     },
     Row {
         name: "prop_enum",
         extension: "tsx",
         text: "enum Mode { Off, On }\nexport function A(props: { open: Mode }) {\n  return props.open && <dialog />;\n}\n",
-        granted: false,
+        fixes: 1,
     },
     Row {
         name: "prop_zero_literal",
         extension: "tsx",
         text: "export function A(props: { open: 0 | 1 }) {\n  return props.open && <dialog />;\n}\n",
-        granted: false,
+        fixes: 1,
     },
     Row {
         name: "prop_empty_literal",
         extension: "tsx",
         text: "export function A(props: { open: \"\" | \"a\" }) {\n  return props.open && <dialog />;\n}\n",
-        granted: false,
+        fixes: 1,
     },
     Row {
         name: "prop_bigint_zero",
         extension: "tsx",
         text: "export function A(props: { open: 0n | 1n }) {\n  return props.open && <dialog />;\n}\n",
-        granted: false,
+        fixes: 1,
     },
     Row {
         name: "prop_unconstrained",
         extension: "tsx",
         text: "export function A<T>(props: { open: T }) {\n  return props.open && <dialog />;\n}\n",
-        granted: false,
+        fixes: 1,
     },
     Row {
         name: "prop_declared",
         extension: "tsx",
         text: "import type { Props } from \"./props\";\nexport function A(props: Props) {\n  return props.open && <dialog />;\n}\n",
-        granted: false,
+        fixes: 1,
     },
     Row {
         name: "prop_cast",
         extension: "tsx",
         text: "export function A(props: { open: unknown }) {\n  return (props.open as boolean) && <dialog />;\n}\n",
-        granted: false,
+        fixes: 1,
     },
     Row {
         name: "prop_guarded",
         extension: "tsx",
         text: "function assertOn(v: unknown): asserts v is boolean {}\nexport function A(props: { open: number | boolean }) {\n  assertOn(props.open);\n  return props.open && <dialog />;\n}\n",
-        granted: false,
+        fixes: 1,
     },
     Row {
         name: "prop_nocheck",
         extension: "tsx",
         text: "// @ts-nocheck\nexport function A(props: { open: boolean }) {\n  return props.open && <dialog />;\n}\n",
-        granted: false,
+        fixes: 1,
     },
     Row {
         name: "prop_unchecked_js",
         extension: "jsx",
         text: "/** @param {{ open: boolean }} props */\nexport function A(props) {\n  return props.open && <dialog />;\n}\n",
-        granted: false,
+        fixes: 1,
     },
     Row {
         name: "signal_any",
         extension: "tsx",
-        text: "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  return open() && <dialog onClose={() => setOpen(JSON.parse(\"0\"))} />;\n}\n",
-        granted: false,
+        text: "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  return open() && <dialog onDblClick={() => setOpen(JSON.parse(\"0\"))} />;\n}\n",
+        fixes: 1,
     },
     Row {
         name: "signal_cast",
         extension: "tsx",
-        text: "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  return open() && <dialog onClose={() => setOpen(0 as unknown as boolean)} />;\n}\n",
-        granted: false,
+        text: "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  return open() && <dialog onDblClick={() => setOpen(0 as unknown as boolean)} />;\n}\n",
+        fixes: 1,
     },
     Row {
         name: "signal_non_null",
         extension: "tsx",
-        text: "import { createSignal } from \"solid-js\";\nexport function A(props: { v?: boolean }) {\n  const [open, setOpen] = createSignal<boolean>(false);\n  return open() && <dialog onClose={() => setOpen(props.v!)} />;\n}\n",
-        granted: false,
+        text: "import { createSignal } from \"solid-js\";\nexport function A(props: { v?: boolean }) {\n  const [open, setOpen] = createSignal<boolean>(false);\n  return open() && <dialog onDblClick={() => setOpen(props.v!)} />;\n}\n",
+        fixes: 1,
     },
     Row {
         name: "signal_guarded",
         extension: "tsx",
-        text: "import { createSignal } from \"solid-js\";\nfunction isOn(v: unknown): v is boolean { return v !== 1; }\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  const w: unknown = 0;\n  return open() && <dialog onClose={() => { if (isOn(w)) setOpen(w); }} />;\n}\n",
-        granted: false,
+        text: "import { createSignal } from \"solid-js\";\nfunction isOn(v: unknown): v is boolean { return v !== 1; }\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  const w: unknown = 0;\n  return open() && <dialog onDblClick={() => { if (isOn(w)) setOpen(w); }} />;\n}\n",
+        fixes: 1,
     },
     Row {
         name: "signal_ignored",
         extension: "tsx",
-        text: "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  const zero = 0;\n  return open() && <dialog onClose={() => {\n    // @ts-ignore\n    setOpen(zero);\n  }} />;\n}\n",
-        granted: false,
+        text: "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  const zero = 0;\n  return open() && <dialog onDblClick={() => {\n    // @ts-ignore\n    setOpen(zero);\n  }} />;\n}\n",
+        fixes: 1,
     },
     // The cast is in the `const`'s initializer: `flag` is typed `boolean`, and holds `0`.
     Row {
         name: "signal_const_cast",
         extension: "tsx",
-        text: "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  const flag = JSON.parse(\"0\") as boolean;\n  return open() && <dialog onClose={() => setOpen(flag)} />;\n}\n",
-        granted: false,
+        text: "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  const flag = JSON.parse(\"0\") as boolean;\n  return open() && <dialog onDblClick={() => setOpen(flag)} />;\n}\n",
+        fixes: 1,
     },
     Row {
         name: "signal_const",
         extension: "tsx",
-        text: "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  const flag = 2 > 1;\n  return open() && <dialog onClose={() => setOpen(flag)} />;\n}\n",
-        granted: true,
+        text: "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  const flag = 2 > 1;\n  return open() && <dialog onDblClick={() => setOpen(flag)} />;\n}\n",
+        fixes: 2,
     },
     Row {
         name: "signal_number",
         extension: "tsx",
-        text: "import { createSignal } from \"solid-js\";\nexport function A(props: { n: number }) {\n  const [open, setOpen] = createSignal(1);\n  return open() && <dialog onClose={() => setOpen(props.n)} />;\n}\n",
-        granted: false,
+        text: "import { createSignal } from \"solid-js\";\nexport function A(props: { n: number }) {\n  const [open, setOpen] = createSignal(1);\n  return open() && <dialog onDblClick={() => setOpen(props.n)} />;\n}\n",
+        fixes: 1,
     },
     // Review B1: a parameter's default, or a later parameter, is the function's own value.
     Row {
         name: "atk_updater_default",
         extension: "tsx",
-        text: "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>();\n  return open() && <dialog onClose={() => setOpen((v = JSON.parse(\"0\")) => v)} />;\n}\n",
-        granted: false,
+        text: "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>();\n  return open() && <dialog onDblClick={() => setOpen((v = JSON.parse(\"0\")) => v)} />;\n}\n",
+        fixes: 1,
     },
     Row {
         name: "atk_updater_second",
         extension: "tsx",
-        text: "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  return open() && <dialog onClose={() => setOpen((v, x: boolean = JSON.parse(\"0\")) => x)} />;\n}\n",
-        granted: false,
+        text: "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  return open() && <dialog onDblClick={() => setOpen((v, x: boolean = JSON.parse(\"0\")) => x)} />;\n}\n",
+        fixes: 1,
     },
     Row {
         name: "atk_handler_extra",
         extension: "tsx",
-        text: "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  return open() && <dialog onClose={(e, extra: boolean = JSON.parse(\"0\")) => setOpen(extra)} />;\n}\n",
-        granted: false,
+        text: "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  return open() && <dialog onDblClick={(e, extra: boolean = JSON.parse(\"0\")) => setOpen(extra)} />;\n}\n",
+        fixes: 1,
     },
     // Review B2: an import's producer is another module's (a `let` reassigned, a suppression, covariance).
     Row {
         name: "atk_import_let",
         extension: "tsx",
-        text: "import { createSignal } from \"solid-js\";\nimport { flag } from \"./lib_let\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  return open() && <dialog onClose={() => setOpen(flag)} />;\n}\n",
-        granted: false,
+        text: "import { createSignal } from \"solid-js\";\nimport { flag } from \"./lib_let\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  return open() && <dialog onDblClick={() => setOpen(flag)} />;\n}\n",
+        fixes: 1,
     },
     Row {
         name: "atk_import_ignore",
         extension: "tsx",
-        text: "import { createSignal } from \"solid-js\";\nimport { zero } from \"./lib_ignore\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  return open() && <dialog onClose={() => setOpen(zero)} />;\n}\n",
-        granted: false,
+        text: "import { createSignal } from \"solid-js\";\nimport { zero } from \"./lib_ignore\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  return open() && <dialog onDblClick={() => setOpen(zero)} />;\n}\n",
+        fixes: 1,
     },
     Row {
         name: "atk_import_covariant",
         extension: "tsx",
-        text: "import { createSignal } from \"solid-js\";\nimport { get } from \"./lib_covariant\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  return open() && <dialog onClose={() => setOpen(get())} />;\n}\n",
-        granted: false,
+        text: "import { createSignal } from \"solid-js\";\nimport { get } from \"./lib_covariant\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  return open() && <dialog onDblClick={() => setOpen(get())} />;\n}\n",
+        fixes: 1,
     },
-    // Review B3: an exported signal: an importer may write it.
+    // Review B3: an exported signal: an importer may write it, before the first render
+    // settles too (#345: no fix at all).
     Row {
         name: "atk_exported_setter",
         extension: "tsx",
         text: "import { createSignal } from \"solid-js\";\nexport const [open, setOpen] = createSignal(true);\nexport function A() {\n  return open() && <dialog />;\n}\n",
-        granted: false,
+        fixes: 0,
     },
     // Review B4: narrowed where read, re-read on every change: the declared type decides.
     Row {
         name: "atk_narrow_typeof",
         extension: "tsx",
         text: "export function A(props: { open: boolean | number }) {\n  if (typeof props.open === \"number\") return null;\n  return props.open && <dialog />;\n}\n",
-        granted: false,
+        fixes: 1,
     },
     Row {
         name: "atk_narrow_eq",
         extension: "tsx",
         text: "export function A(props: { open: 0 | true }) {\n  if (props.open === 0) return null;\n  return props.open && <dialog />;\n}\n",
-        granted: false,
+        fixes: 1,
     },
     Row {
         name: "atk_narrow_discriminant",
         extension: "tsx",
         text: "export function A(props: { kind: \"a\"; open: true } | { kind: \"b\"; open: 0 }) {\n  if (props.kind === \"b\") return null;\n  return props.open && <dialog />;\n}\n",
-        granted: false,
+        fixes: 1,
     },
     // Their twins: the declared type grants; a handler's or updater's first parameter, no default; a module's signal.
     Row {
         name: "grant_narrow_declared",
         extension: "tsx",
         text: "export function A(props: { open: boolean }) {\n  if (props.open === false) return null;\n  return props.open && <dialog />;\n}\n",
-        granted: true,
+        fixes: 2,
     },
     Row {
         name: "grant_handler_first",
         extension: "tsx",
-        text: "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  return open() && <input onInput={(e, _x?: number) => setOpen(e.currentTarget.checked)} />;\n}\n",
-        granted: true,
+        text: "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  return open() && <input onKeyUp={(e, _x?: number) => setOpen(e.currentTarget.checked)} />;\n}\n",
+        fixes: 2,
     },
     Row {
         name: "grant_updater_first",
         extension: "tsx",
-        text: "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  return open() && <dialog onClose={() => setOpen((v) => v)} />;\n}\n",
-        granted: true,
+        text: "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  return open() && <dialog onDblClick={() => setOpen((v) => v)} />;\n}\n",
+        fixes: 2,
     },
     Row {
         name: "grant_module_signal",
         extension: "tsx",
-        text: "import { createSignal } from \"solid-js\";\nconst [open, setOpen] = createSignal<boolean>(false);\nexport function A() {\n  return open() && <input onInput={(e) => setOpen(e.currentTarget.checked)} />;\n}\n",
-        granted: true,
+        text: "import { createSignal } from \"solid-js\";\nconst [open, setOpen] = createSignal<boolean>(false);\nexport function A() {\n  return open() && <input onKeyUp={(e) => setOpen(e.currentTarget.checked)} />;\n}\n",
+        fixes: 2,
     },
 ];
 
@@ -435,7 +438,7 @@ fn show_offered_only_where_the_type_grants() {
     for (row, (path, text)) in ROWS.iter().zip(&files) {
         // No type layer: the fragment alone (T0).
         let fast = finals(shown(&project, path, text), text);
-        let expected = vec![format!("{} (1)", report(text))];
+        let expected = vec![format!("{} ({})", report(text), row.fixes.min(1))];
         if fast != expected {
             wrong.push(format!(
                 "{}: fast facts {fast:?}, expected {expected:?}",
@@ -450,11 +453,7 @@ fn show_offered_only_where_the_type_grants() {
     project.apply_types(&batch, reply);
     for (row, (path, text)) in ROWS.iter().zip(&files) {
         let typed = finals(shown(&project, path, text), text);
-        let expected = vec![format!(
-            "{} ({})",
-            report(text),
-            if row.granted { 2 } else { 1 }
-        )];
+        let expected = vec![format!("{} ({})", report(text), row.fixes)];
         if typed != expected {
             wrong.push(format!(
                 "{}: typed {typed:?}, expected {expected:?}",

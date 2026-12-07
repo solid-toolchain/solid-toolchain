@@ -1564,13 +1564,13 @@ fn a_branch_the_test_never_takes_is_not_reported() {
 /// after it is the only one, and its fix leaves the dead `if` as it was (it still never runs).
 #[test]
 fn a_return_never_taken_leaves_the_guard_fix() {
-    let source = "import { createSignal } from 'solid-js';\nconst [a, setA] = createSignal(false);\nfunction never() { setA(true); }\nconst [b, setB] = createSignal(false);\nexport const flip = () => setB(true);\nexport function App() {\n  if (a()) return <s>dead</s>;\n  if (b()) return <i>x</i>;\n  return <b>no</b>;\n}";
+    let source = "import { createSignal } from 'solid-js';\nconst [a, setA] = createSignal(false);\nfunction never() { setA(true); }\nconst [b, setB] = createSignal(false);\nexport const Flip = () => <button onClick={() => setB(true)} />;\nexport function App() {\n  if (a()) return <s>dead</s>;\n  if (b()) return <i>x</i>;\n  return <b>no</b>;\n}";
     let diagnostics = check(RULE, source);
     assert_eq!(spans(source, &diagnostics), ["return <i>x</i>;"]);
     assert_eq!(diagnostics[0].suggestions.len(), 2);
     assert_eq!(
         fixed_by(RULE, source, &diagnostics[0], 1),
-        "import { createSignal } from 'solid-js';\nconst [a, setA] = createSignal(false);\nfunction never() { setA(true); }\nconst [b, setB] = createSignal(false);\nexport const flip = () => setB(true);\nexport function App() {\n  if (a()) return <s>dead</s>;\n  return <>{b() ? <i>x</i> : <b>no</b>}</>;\n}"
+        "import { createSignal } from 'solid-js';\nconst [a, setA] = createSignal(false);\nfunction never() { setA(true); }\nconst [b, setB] = createSignal(false);\nexport const Flip = () => <button onClick={() => setB(true)} />;\nexport function App() {\n  if (a()) return <s>dead</s>;\n  return <>{b() ? <i>x</i> : <b>no</b>}</>;\n}"
     );
 }
 
@@ -1958,8 +1958,9 @@ fn a_read_whose_value_a_sequence_discards_is_no_evidence() {
 /// stands, with no fix: the guard and the final conditional alike, whether the timer is the
 /// component's, the module's, under a flag, or reaches the setter through functions it calls.
 /// A test made of plain signals' reads asks only their setters (#343): a timer writing another
-/// signal keeps both fixes there. A write only an export, a listener or nothing runs keeps both
-/// fixes, and so does a timer writing the literal a signal holds.
+/// signal keeps both fixes there. A write only a listener or nothing runs keeps both fixes, and
+/// so does a timer writing the literal a signal holds; an exported writer or setter withholds
+/// them (#345: an importer may call it before `render()`).
 #[test]
 fn a_timer_write_withholds_the_fixes() {
     let guard = "  if (s()) return <i>yes</i>;\n  return <b>no</b>;";
@@ -2003,25 +2004,36 @@ fn a_timer_write_withholds_the_fixes() {
         ),
         // Another signal's timer write: the test reads `s` alone (#343).
         (
-            "const [s, setS] = createSignal(false);\nexport const flip = () => setS(true);\nconst [o, setO] = createSignal(0);\nsetTimeout(() => setO(1));",
+            "const [s, setS] = createSignal(false);\nexport const Flip = () => <button onClick={() => setS(true)} />;\nconst [o, setO] = createSignal(0);\nsetTimeout(() => setO(1));",
             "",
             2,
         ),
         // Twins: no write the first render settles with.
         (
-            "const [s, setS] = createSignal(false);\nexport const flip = () => setS(true);",
+            "const [s, setS] = createSignal(false);\nexport const Flip = () => <button onClick={() => setS(true)} />;",
             "",
             2,
         ),
         (
-            "const [s, setS] = createSignal(false);\nexport const flip = () => setS(true);\nconst [o, setO] = createSignal(0);\nsetTimeout(() => setO(0));",
+            "const [s, setS] = createSignal(false);\nexport const Flip = () => <button onClick={() => setS(true)} />;\nconst [o, setO] = createSignal(0);\nsetTimeout(() => setO(0));",
             "",
             2,
+        ),
+        // An exported writer or setter (#345): an importer may call it before `render()`.
+        (
+            "const [s, setS] = createSignal(false);\nexport const flip = () => setS(true);",
+            "",
+            0,
+        ),
+        (
+            "const [s, setS] = createSignal(false);\nexport { setS };",
+            "",
+            0,
         ),
         // A timer only a function nothing calls registers: the write never runs
         // (`CheckCx::dead`, #343).
         (
-            "const [s, setS] = createSignal(false);\nexport const flip = () => setS(true);\nfunction never() { setTimeout(() => setS(true)); }",
+            "const [s, setS] = createSignal(false);\nexport const Flip = () => <button onClick={() => setS(true)} />;\nfunction never() { setTimeout(() => setS(true)); }",
             "",
             2,
         ),
@@ -2044,9 +2056,10 @@ fn a_timer_write_withholds_the_fixes() {
 /// fixes: either half of an effect, a render effect's apply half, a memo's compute function,
 /// `onSettled`, the component's own run, the module body, an exported writer the module
 /// calls, a root's effect, a ref, an inserted child, a component's setup, a callback or a
-/// setter given to a component's props. An `onCleanup` callback, a listener, a function
-/// nothing runs and code the constants never run keep them, and so does an exported writer nothing in the module calls (what an
-/// importer does is not followed). A test of plain signals asks only their setters
+/// setter given to a component's props, and (#345) an exported writer or setter in any form:
+/// an importer may call it before `render()`. An `onCleanup` callback, a user's listener no
+/// code dispatches to, a function nothing runs and code the constants never run keep them. A
+/// test of plain signals asks only their setters
 /// (`confined-write.tsx`); one read through a memo asks every setter of the module.
 #[test]
 fn a_write_before_the_render_settles_withholds_the_fixes() {
@@ -2086,15 +2099,29 @@ fn a_write_before_the_render_settles_withholds_the_fixes() {
         ),
         // Twins.
         ("", "onCleanup(() => setS(true));", 2),
-        ("export function flip() { setS(true); }", "", 2),
+        (
+            "export const Flip = () => <button onClick={() => setS(true)} />;",
+            "",
+            2,
+        ),
+        // An exported writer, whatever the module does with it (#345): an importer may call it
+        // before `render()`.
+        ("export function flip() { setS(true); }", "", 0),
+        (
+            "function write() { setS(true); }\nexport const flip = () => write();",
+            "",
+            0,
+        ),
+        ("export default function () { setS(true); }", "", 0),
+        ("export const [t, setT] = [s, setS];", "", 0),
         // A write the constants never run (`CheckCx::dead`), and its live twin.
         (
-            "export function flip() { setS(true); }\nif (false) setS(true);",
+            "export const Flip = () => <button onClick={() => setS(true)} />;\nif (false) setS(true);",
             "",
             2,
         ),
         (
-            "export function flip() { setS(true); }\nif (true) setS(true);",
+            "export const Flip = () => <button onClick={() => setS(true)} />;\nif (true) setS(true);",
             "",
             0,
         ),
@@ -2113,10 +2140,25 @@ fn a_write_before_the_render_settles_withholds_the_fixes() {
             assert_eq!(diagnostics[0].suggestions.len(), shown, "{source}");
         }
     }
-    // An exported setter: what an importer does is not followed either (the final logical's
-    // second fix needs the values a setter writes, which an export does not show).
-    let source = "import { createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nexport { setS };\nexport function App() {\n  if (s()) return <i>yes</i>;\n  return <b>no</b>;\n}";
-    assert_eq!(check(RULE, source)[0].suggestions.len(), 2);
+    // An exported setter, in every export form (#345): an importer may call it before
+    // `render()`. Reported, with no fix.
+    for export in [
+        "export { setS };",
+        "export { setS as set };",
+        "export default setS;",
+        "export const api = { setS };",
+    ] {
+        let source = format!(
+            "import {{ createSignal }} from 'solid-js';\nconst [s, setS] = createSignal(false);\n{export}\nexport function App() {{\n  if (s()) return <i>yes</i>;\n  return <b>no</b>;\n}}"
+        );
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert_eq!(diagnostics[0].suggestions.len(), 0, "{source}");
+    }
+    let source = "import { createSignal } from 'solid-js';\nexport const [s, setS] = createSignal(false);\nexport function App() {\n  if (s()) return <i>yes</i>;\n  return <b>no</b>;\n}";
+    let diagnostics = check(RULE, source);
+    assert_eq!(diagnostics.len(), 1, "{source}");
+    assert_eq!(diagnostics[0].suggestions.len(), 0, "{source}");
     // In the returned JSX, or a component's: a ref, an inserted child, a component's setup, a
     // callback or the setter given to a component's props; a listener keeps both fixes.
     let child = "function Child() { setS(true); return null; }\nfunction Ready(props: any) { props.onReady(true); return null; }";
@@ -2137,7 +2179,7 @@ fn a_write_before_the_render_settles_withholds_the_fixes() {
     }
     // Narrowed to the plain signals the test reads: through a derived accessor, `!`, `===` and
     // a logical; a memo, a call with an argument or a prop reads more: every setter is asked.
-    let module = "import { createMemo, createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nexport const flip = () => setS(true);\nconst [o, setO] = createSignal(0);\nsetTimeout(() => setO(1));\nconst m = createMemo(() => o() > 0);\nexport const is = (v: number) => v;";
+    let module = "import { createMemo, createSignal } from 'solid-js';\nconst [s, setS] = createSignal(false);\nexport const Flip = () => <button onClick={() => setS(true)} />;\nconst [o, setO] = createSignal(0);\nsetTimeout(() => setO(1));\nconst m = createMemo(() => o() > 0);\nexport const is = (v: number) => v;";
     for (test, fixes) in [
         ("s()", 2),
         ("!s()", 2),
@@ -3714,7 +3756,7 @@ fn a_type_grant_offers_show_for_a_prop() {
 
 #[test]
 fn a_type_grant_offers_show_for_a_signal() {
-    let source = "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  return open() && <dialog onClose={() => setOpen(false)} onInput={(e) => setOpen(e.currentTarget.checked)} onClick={() => setOpen((v) => !v)} />;\n}";
+    let source = "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  return open() && <dialog onDblClick={() => setOpen(false)} onKeyUp={(e) => setOpen(e.currentTarget.checked)} onClick={() => setOpen((v) => !v)} />;\n}";
     assert_eq!(
         grant_questions(source).unwrap(),
         [
@@ -3727,7 +3769,7 @@ fn a_type_grant_offers_show_for_a_signal() {
         ]
     );
     // Through a `const` of a `const` of a handler's value.
-    let source = "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  return open() && <input onInput={(e) => { const initial = e.currentTarget.checked; const on = initial; setOpen(on); }} />;\n}";
+    let source = "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal<boolean>(false);\n  return open() && <input onKeyUp={(e) => { const initial = e.currentTarget.checked; const on = initial; setOpen(on); }} />;\n}";
     assert_eq!(
         grant_questions(source).unwrap(),
         [
@@ -3748,9 +3790,9 @@ fn a_type_grant_offers_show_for_a_signal() {
     // A module's signal, not exported; one in an exported arrow; a handler's first parameter
     // beside a later one (no default); an updater's first parameter beside a later one.
     for source in [
-        "import { createSignal } from \"solid-js\";\nconst [open, setOpen] = createSignal<boolean>(false);\nexport function A() { return open() && <input onInput={(e) => setOpen(e.currentTarget.checked)} />; }",
-        "import { createSignal } from \"solid-js\";\nexport const A = () => { const [open, setOpen] = createSignal<boolean>(false); return open() && <input onInput={(e) => setOpen(e.currentTarget.checked)} />; };",
-        "import { createSignal } from \"solid-js\";\nexport function A() { const [open, setOpen] = createSignal<boolean>(false); return open() && <input onInput={(e, _x) => setOpen(e.currentTarget.checked)} onClick={() => setOpen((v, _w) => !v)} />; }",
+        "import { createSignal } from \"solid-js\";\nconst [open, setOpen] = createSignal<boolean>(false);\nexport function A() { return open() && <input onKeyUp={(e) => setOpen(e.currentTarget.checked)} />; }",
+        "import { createSignal } from \"solid-js\";\nexport const A = () => { const [open, setOpen] = createSignal<boolean>(false); return open() && <input onKeyUp={(e) => setOpen(e.currentTarget.checked)} />; };",
+        "import { createSignal } from \"solid-js\";\nexport function A() { const [open, setOpen] = createSignal<boolean>(false); return open() && <input onKeyUp={(e, _x) => setOpen(e.currentTarget.checked)} onClick={() => setOpen((v, _w) => !v)} />; }",
     ] {
         let questions = grant_questions(source).unwrap();
         assert!(
@@ -3759,7 +3801,7 @@ fn a_type_grant_offers_show_for_a_signal() {
         );
     }
     // Written only literals: the facts prove it (`Range::blank`), no grant asked.
-    let source = "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal(false);\n  return open() && <dialog onClose={() => setOpen(true)} />;\n}";
+    let source = "import { createSignal } from \"solid-js\";\nexport function A() {\n  const [open, setOpen] = createSignal(false);\n  return open() && <dialog onDblClick={() => setOpen(true)} />;\n}";
     let diagnostics = check(RULE, source);
     assert_eq!(diagnostics[0].suggestions.len(), 2, "{source}");
 }
@@ -3775,19 +3817,19 @@ fn no_type_grant_where_a_gate_fails() {
         "export function A(props: { open?: boolean }) { return props.open! && <dialog />; }".to_owned(),
         "function assertOn(v: unknown): asserts v is boolean {}\nexport function A(props: { open: unknown }) { assertOn(props.open); return props.open && <dialog />; }".to_owned(),
         "export function A(props: { open: unknown }) { props.isOn(); return props.open && <dialog />; }".to_owned(),
-        format!("{SIGNAL}export function A(props: {{ v: any }}) {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ setOpen(props.v as boolean); }}; return open() && <dialog onClose={{go}} />; }}"),
-        format!("{SIGNAL}export function A(props: {{ v: any }}) {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ setOpen(props.v!); }}; return open() && <dialog onClose={{go}} />; }}"),
-        format!("{SIGNAL}function isOn(v: unknown): v is boolean {{ return true; }}\nexport function A(props: {{ v: unknown }}) {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ if (isOn(props.v)) setOpen(props.v); }}; return open() && <dialog onClose={{go}} />; }}"),
+        format!("{SIGNAL}export function A(props: {{ v: any }}) {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ setOpen(props.v as boolean); }}; return open() && <dialog onDblClick={{go}} />; }}"),
+        format!("{SIGNAL}export function A(props: {{ v: any }}) {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ setOpen(props.v!); }}; return open() && <dialog onDblClick={{go}} />; }}"),
+        format!("{SIGNAL}function isOn(v: unknown): v is boolean {{ return true; }}\nexport function A(props: {{ v: unknown }}) {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ if (isOn(props.v)) setOpen(props.v); }}; return open() && <dialog onDblClick={{go}} />; }}"),
         // T2: a suppression over a producer, or over the value.
-        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ const v: boolean = true;\n  // @ts-ignore\n  setOpen(v);\n }}; return open() && <dialog onClose={{go}} />; }}"),
-        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{\n  // @ts-ignore\n  const v: boolean = 0;\n  setOpen(v);\n }}; return open() && <dialog onClose={{go}} />; }}"),
+        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ const v: boolean = true;\n  // @ts-ignore\n  setOpen(v);\n }}; return open() && <dialog onDblClick={{go}} />; }}"),
+        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{\n  // @ts-ignore\n  const v: boolean = 0;\n  setOpen(v);\n }}; return open() && <dialog onDblClick={{go}} />; }}"),
         // T4 through a `const`: the cast is in its initializer; a `let`, a plain parameter, a
         // local function's return; a handler parameter written over.
-        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ const v = JSON.parse(\"0\") as boolean; setOpen(v); }}; return open() && <dialog onClose={{go}} />; }}"),
-        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ let v = true; setOpen(v); }}; return open() && <dialog onClose={{go}} />; }}"),
-        format!("{SIGNAL}export function A(props: {{ v: boolean }}) {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ setOpen(props.v); }}; return open() && <dialog onClose={{go}} />; }}"),
-        format!("{SIGNAL}function on(): boolean {{ return true; }}\nexport function A() {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ setOpen(on()); }}; return open() && <dialog onClose={{go}} />; }}"),
-        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); return open() && <input onInput={{(e) => {{ e = 0 as any; setOpen(e.currentTarget.checked); }}}} />; }}"),
+        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ const v = JSON.parse(\"0\") as boolean; setOpen(v); }}; return open() && <dialog onDblClick={{go}} />; }}"),
+        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ let v = true; setOpen(v); }}; return open() && <dialog onDblClick={{go}} />; }}"),
+        format!("{SIGNAL}export function A(props: {{ v: boolean }}) {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ setOpen(props.v); }}; return open() && <dialog onDblClick={{go}} />; }}"),
+        format!("{SIGNAL}function on(): boolean {{ return true; }}\nexport function A() {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ setOpen(on()); }}; return open() && <dialog onDblClick={{go}} />; }}"),
+        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); return open() && <input onKeyUp={{(e) => {{ e = 0 as any; setOpen(e.currentTarget.checked); }}}} />; }}"),
         "export function A(props: { open: boolean }) {\n  // @ts-expect-error\n  return props.open && <dialog />; }".to_owned(),
         // T1: `@ts-nocheck`.
         "// @ts-nocheck\nexport function A(props: { open: boolean }) { return props.open && <dialog />; }".to_owned(),
@@ -3796,29 +3838,29 @@ fn no_type_grant_where_a_gate_fails() {
         "declare function keep(p: object): void;\nexport function A(props: { open: boolean }) { keep(props); return props.open && <dialog />; }".to_owned(),
         "export function A(props: { open: boolean }) { props.open = true; return props.open && <dialog />; }".to_owned(),
         // A setter handed off, exported, or given a function; a computed initial value.
-        format!("{SIGNAL}export function A(props: {{ v: boolean }}) {{ const [open, setOpen] = createSignal<boolean>(props.v); return open() && <dialog onClose={{() => setOpen(false)}} />; }}"),
-        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); return open() && <dialog onClose={{() => setOpen(function () {{ return false; }})}} />; }}"),
+        format!("{SIGNAL}export function A(props: {{ v: boolean }}) {{ const [open, setOpen] = createSignal<boolean>(props.v); return open() && <dialog onDblClick={{() => setOpen(false)}} />; }}"),
+        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); return open() && <dialog onDblClick={{() => setOpen(function () {{ return false; }})}} />; }}"),
         // Checklist L's probes. Assertion functions: `asserts x`, an optional call.
         "function check(v: unknown): asserts v {}\nexport function A(props: { open: boolean | number }) { check(props.open); return props.open && <dialog />; }".to_owned(),
         "declare const assertOn: ((v: unknown) => asserts v is boolean) | undefined;\nexport function A(props: { open: unknown }) { assertOn?.(props.open); return props.open && <dialog />; }".to_owned(),
         // Narrowing in `do…while`, a `for` initializer, `for…of` and `for…in` heads.
-        format!("{SIGNAL}declare function isOn(v: unknown): v is boolean;\nexport function A() {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ const v: unknown = 1; do {{ setOpen(v as boolean); }} while (!isOn(v)); }}; return open() && <dialog onClose={{go}} />; }}"),
-        format!("{SIGNAL}declare function isOn(v: unknown): v is boolean;\nexport function A() {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ for (const v: unknown = 1; isOn(v); ) {{ setOpen(v); break; }} }}; return open() && <dialog onClose={{go}} />; }}"),
-        format!("{SIGNAL}export function A(props: {{ list: boolean[] }}) {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ for (const v of props.list) setOpen(v); }}; return open() && <dialog onClose={{go}} />; }}"),
-        format!("{SIGNAL}export function A(props: {{ o: {{ [k: string]: 1 }} }}) {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ for (const k in props.o) setOpen(k === \"a\" ? true : k as any); }}; return open() && <dialog onClose={{go}} />; }}"),
+        format!("{SIGNAL}declare function isOn(v: unknown): v is boolean;\nexport function A() {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ const v: unknown = 1; do {{ setOpen(v as boolean); }} while (!isOn(v)); }}; return open() && <dialog onDblClick={{go}} />; }}"),
+        format!("{SIGNAL}declare function isOn(v: unknown): v is boolean;\nexport function A() {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ for (const v: unknown = 1; isOn(v); ) {{ setOpen(v); break; }} }}; return open() && <dialog onDblClick={{go}} />; }}"),
+        format!("{SIGNAL}export function A(props: {{ list: boolean[] }}) {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ for (const v of props.list) setOpen(v); }}; return open() && <dialog onDblClick={{go}} />; }}"),
+        format!("{SIGNAL}export function A(props: {{ o: {{ [k: string]: 1 }} }}) {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ for (const k in props.o) setOpen(k === \"a\" ? true : k as any); }}; return open() && <dialog onDblClick={{go}} />; }}"),
         // Assignment narrowing, a destructured discriminant, an aliased condition, `typeof` in
         // a type position.
-        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ let v: boolean | number = 0; v = true; setOpen(v); }}; return open() && <dialog onClose={{go}} />; }}"),
+        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ let v: boolean | number = 0; v = true; setOpen(v); }}; return open() && <dialog onDblClick={{go}} />; }}"),
         "export function A(props: { kind: \"a\"; open: boolean } | { kind: \"b\"; open: number }) { const { kind } = props; return props.open && <dialog>{kind === \"a\" && props.open}</dialog>; }".to_owned(),
         "declare function isOn(v: unknown): v is boolean;\nexport function A(props: { open: unknown }) { const ok = isOn(props.open); return props.open && <dialog>{String(ok)}</dialog>; }".to_owned(),
         "export function A(props: { open: boolean }) { type T = typeof props.open; const t: T = true; return props.open && <dialog>{String(t)}</dialog>; }".to_owned(),
         // A producer in unchecked JavaScript or an ambient `declare`, a cast to `any`,
         // `JSON.parse`, a sparse array's element.
-        format!("{SIGNAL}declare const flag: boolean;\nexport function A() {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ setOpen(flag); }}; return open() && <dialog onClose={{go}} />; }}"),
-        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ const v = true; setOpen(v as any); }}; return open() && <dialog onClose={{go}} />; }}"),
-        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ setOpen(JSON.parse(\"0\")); }}; return open() && <dialog onClose={{go}} />; }}"),
-        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ const list: boolean[] = [, true]; setOpen(list[0]); }}; return open() && <dialog onClose={{go}} />; }}"),
-        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ const list: boolean[] = [, true]; setOpen(list.at(0)!); }}; return open() && <dialog onClose={{go}} />; }}"),
+        format!("{SIGNAL}declare const flag: boolean;\nexport function A() {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ setOpen(flag); }}; return open() && <dialog onDblClick={{go}} />; }}"),
+        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ const v = true; setOpen(v as any); }}; return open() && <dialog onDblClick={{go}} />; }}"),
+        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ setOpen(JSON.parse(\"0\")); }}; return open() && <dialog onDblClick={{go}} />; }}"),
+        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ const list: boolean[] = [, true]; setOpen(list[0]); }}; return open() && <dialog onDblClick={{go}} />; }}"),
+        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); const go = () => {{ const list: boolean[] = [, true]; setOpen(list.at(0)!); }}; return open() && <dialog onDblClick={{go}} />; }}"),
         // A props-rooted reference passed to any call in the component's own code: it may be a
         // user-defined guard narrowing the props object (a recall cost, conservative).
         "export function A(props: { open: boolean; n: number }) { return props.open && <b>{String(props.n)}</b>; }".to_owned(),
@@ -3839,35 +3881,46 @@ fn no_type_grant_where_a_gate_fails() {
         "export let A = (props: { open: true }) => { return props.open && <dialog />; };".to_owned(),
         // Review round 2, B7: an annotated first parameter of a handler, a `ref`, an updater.
         format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean | 1>(true); return open() && <button onClick={{(e: MouseEvent & {{ detail: 1 }}) => setOpen(e.detail)}} />; }}"),
-        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); return open() && <dialog onClose={{() => setOpen((v: true) => v)}} />; }}"),
+        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); return open() && <dialog onDblClick={{() => setOpen((v: true) => v)}} />; }}"),
         // Review B1: a parameter with a default, or not the first: the function produces it.
-        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(); return open() && <dialog onClose={{() => setOpen((v = JSON.parse(\"0\")) => v)}} />; }}"),
-        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); return open() && <dialog onClose={{() => setOpen((v, x: boolean = JSON.parse(\"0\")) => x)}} />; }}"),
-        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); return open() && <dialog onClose={{(e, extra: boolean = JSON.parse(\"0\")) => setOpen(extra)}} />; }}"),
-        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); return open() && <dialog onClose={{(e: any = 0) => setOpen(e)}} />; }}"),
-        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); return open() && <input onInput={{function (e, extra: boolean = JSON.parse(\"0\")) {{ setOpen(extra); }}}} />; }}"),
-        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); return open() && <input onInput={{({{ currentTarget }}) => setOpen(currentTarget.checked)}} />; }}"),
+        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(); return open() && <dialog onDblClick={{() => setOpen((v = JSON.parse(\"0\")) => v)}} />; }}"),
+        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); return open() && <dialog onDblClick={{() => setOpen((v, x: boolean = JSON.parse(\"0\")) => x)}} />; }}"),
+        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); return open() && <dialog onDblClick={{(e, extra: boolean = JSON.parse(\"0\")) => setOpen(extra)}} />; }}"),
+        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); return open() && <dialog onDblClick={{(e: any = 0) => setOpen(e)}} />; }}"),
+        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); return open() && <input onKeyUp={{function (e, extra: boolean = JSON.parse(\"0\")) {{ setOpen(extra); }}}} />; }}"),
+        format!("{SIGNAL}export function A() {{ const [open, setOpen] = createSignal<boolean>(false); return open() && <input onKeyUp={{({{ currentTarget }}) => setOpen(currentTarget.checked)}} />; }}"),
         // Review B2: an import, read bare or called (what produces it is another module's).
-        format!("{SIGNAL}import {{ flag }} from \"./lib\";\nexport function A() {{ const [open, setOpen] = createSignal<boolean>(false); return open() && <dialog onClose={{() => setOpen(flag)}} />; }}"),
-        format!("{SIGNAL}import {{ get }} from \"./lib\";\nexport function A() {{ const [open, setOpen] = createSignal<boolean>(false); return open() && <dialog onClose={{() => setOpen(get())}} />; }}"),
-        format!("{SIGNAL}import * as lib from \"./lib\";\nexport function A() {{ const [open, setOpen] = createSignal<boolean>(false); return open() && <dialog onClose={{() => setOpen(lib.flag)}} />; }}"),
-        format!("{SIGNAL}import {{ initial }} from \"./config\";\nexport function A() {{ const [open, setOpen] = createSignal<boolean>(false); const on = initial; return open() && <dialog onClose={{() => setOpen(on)}} />; }}"),
-        // Review B3: the signal's bindings exported, in any form: an importer may write it.
-        format!("{SIGNAL}export const [open, setOpen] = createSignal(true);\nexport function A() {{ return open() && <dialog />; }}"),
-        format!("{SIGNAL}export const [open, setOpen] = createSignal<boolean>(true);\nexport function A() {{ return open() && <input onInput={{(e) => setOpen(e.currentTarget.checked)}} />; }}"),
-        format!("{SIGNAL}const [open, setOpen] = createSignal<boolean>(true);\nexport {{ open }};\nexport function A() {{ return open() && <input onInput={{(e) => setOpen(e.currentTarget.checked)}} />; }}"),
-        format!("{SIGNAL}const [open, setOpen] = createSignal<boolean>(true);\nexport {{ setOpen as set }};\nexport function A() {{ return open() && <input onInput={{(e) => setOpen(e.currentTarget.checked)}} />; }}"),
-        format!("{SIGNAL}const [open, setOpen] = createSignal<boolean>(true);\nexport default open;\nexport function A() {{ return open() && <input onInput={{(e) => setOpen(e.currentTarget.checked)}} />; }}"),
+        format!("{SIGNAL}import {{ flag }} from \"./lib\";\nexport function A() {{ const [open, setOpen] = createSignal<boolean>(false); return open() && <dialog onDblClick={{() => setOpen(flag)}} />; }}"),
+        format!("{SIGNAL}import {{ get }} from \"./lib\";\nexport function A() {{ const [open, setOpen] = createSignal<boolean>(false); return open() && <dialog onDblClick={{() => setOpen(get())}} />; }}"),
+        format!("{SIGNAL}import * as lib from \"./lib\";\nexport function A() {{ const [open, setOpen] = createSignal<boolean>(false); return open() && <dialog onDblClick={{() => setOpen(lib.flag)}} />; }}"),
+        format!("{SIGNAL}import {{ initial }} from \"./config\";\nexport function A() {{ const [open, setOpen] = createSignal<boolean>(false); const on = initial; return open() && <dialog onDblClick={{() => setOpen(on)}} />; }}"),
+        // Review B3: the signal's getter exported (its setter is withheld below, #345).
+        format!(
+            "{SIGNAL}const [open, setOpen] = createSignal<boolean>(true);\nexport {{ open }};\nexport function A() {{ return open() && <input onKeyUp={{(e) => setOpen(e.currentTarget.checked)}} />; }}"
+        ),
+        format!(
+            "{SIGNAL}const [open, setOpen] = createSignal<boolean>(true);\nexport default open;\nexport function A() {{ return open() && <input onKeyUp={{(e) => setOpen(e.currentTarget.checked)}} />; }}"
+        ),
         // An optional chain, a computed member, a derived value: not read.
         "export function A(props: { o?: { open: boolean } }) { return props.o?.open && <dialog />; }".to_owned(),
         "export function A(props: { open: boolean }) { return props[\"open\"] && <dialog />; }".to_owned(),
     ] {
         assert_eq!(grant_questions(&source), None, "{source}");
     }
-    // No fix at all, whatever the type layer says (#343): a component's handler (the component
+    // No fix at all, whatever the type layer says (#343, #345): a component's handler (the component
     // calls it with what it likes, and may call it as it renders); the setter handed off as a
     // value; a `ref` callback (it runs as the component renders).
     for source in [
+        // Review B3: the signal's bindings exported, in any form: an importer may write it before the first render settles (#345).
+        format!(
+            "{SIGNAL}export const [open, setOpen] = createSignal(true);\nexport function A() {{ return open() && <dialog />; }}"
+        ),
+        format!(
+            "{SIGNAL}export const [open, setOpen] = createSignal<boolean>(true);\nexport function A() {{ return open() && <input onKeyUp={{(e) => setOpen(e.currentTarget.checked)}} />; }}"
+        ),
+        format!(
+            "{SIGNAL}const [open, setOpen] = createSignal<boolean>(true);\nexport {{ setOpen as set }};\nexport function A() {{ return open() && <input onKeyUp={{(e) => setOpen(e.currentTarget.checked)}} />; }}"
+        ),
         format!(
             "{SIGNAL}import {{ Box }} from \"./box\";\nexport function A() {{ const [open, setOpen] = createSignal<boolean>(false); return open() && <Box onInput={{(e: {{ on: boolean }}) => setOpen(e.on)}} />; }}"
         ),
@@ -3965,5 +4018,142 @@ fn an_import_equals_alias_runs_the_component() {
             ["return <b>early</b>;"],
             "{source}"
         );
+    }
+}
+
+/// #345: a listener counts as running only after the first render settles where only a user's
+/// input fires its event and no code of the module may dispatch one (`CheckCx::listener_settles`).
+/// The module's own dispatch (a ref's or a microtask's `click()`, `dispatchEvent`, a synthetic
+/// event, `requestSubmit`, `execCommand`, a computed call) and an event the browser fires on its
+/// own (`load`, `error`, `focus` with `autofocus`, `toggle`, `input`/`change` from autofill,
+/// scroll, animation, transition, pointer boundary events) may run it as the render settles:
+/// reported, with no fix (the fix check: `solid_fuzz/fixes/components-return-once-{dispatch,
+/// browser-event}.tsx`). Twins a token apart keep both fixes: a user's event, a `focus()` call,
+/// a dispatch the constants never run, a TypeScript type named `…Event`, a browser-fired
+/// listener that writes nothing.
+#[test]
+fn a_listener_the_render_may_dispatch_to_withholds_the_fixes() {
+    let page = |module: &str, jsx: &str| {
+        format!(
+            "import {{ createSignal }} from 'solid-js';\nconst [s, setS] = createSignal(false);\nconst h = () => setS(true);\nconst g = h;\nfunction write() {{ setS(true); }}\n{module}\nexport function App() {{\n  if (s()) return <i>yes</i>;\n  return {jsx};\n}}"
+        )
+    };
+    let click = "<b onClick={() => setS(true)}>no</b>";
+    for (module, jsx, fixes) in [
+        // The module dispatches.
+        (
+            "",
+            "<b ref={(el) => el.click()} onClick={() => setS(true)}>no</b>",
+            0,
+        ),
+        (
+            "let el!: HTMLElement;\nqueueMicrotask(() => el.click());",
+            click,
+            0,
+        ),
+        (
+            "let el!: HTMLElement;\nqueueMicrotask(() => el?.click());",
+            click,
+            0,
+        ),
+        (
+            "let el!: HTMLElement;\nqueueMicrotask(() => el['click']());",
+            click,
+            0,
+        ),
+        (
+            "let el!: HTMLElement;\nconst k = 'click' as const;\nqueueMicrotask(() => el[k]());",
+            click,
+            0,
+        ),
+        (
+            "let el!: HTMLElement;\nqueueMicrotask(() => { const { click } = el; click.call(el); });",
+            click,
+            0,
+        ),
+        (
+            "let el!: HTMLElement;\nqueueMicrotask(() => HTMLElement.prototype.click.call(el));",
+            click,
+            0,
+        ),
+        (
+            "let el!: HTMLElement;\nqueueMicrotask(() => el.dispatchEvent(new MouseEvent('click', { bubbles: true })));",
+            click,
+            0,
+        ),
+        (
+            "declare function fire(el: Element, e: Event): void;\nlet el!: HTMLElement;\nconst E = MouseEvent;\nqueueMicrotask(() => fire(el, new E('click')));",
+            click,
+            0,
+        ),
+        (
+            "let form!: HTMLFormElement;\nqueueMicrotask(() => form.requestSubmit());",
+            "<form onSubmit={() => setS(true)}>no</form>",
+            0,
+        ),
+        (
+            "queueMicrotask(() => document.execCommand('paste'));",
+            "<b onPaste={() => setS(true)}>no</b>",
+            0,
+        ),
+        // Twins: no dispatch the module may run.
+        ("", click, 2),
+        (
+            "",
+            "<input ref={(el) => el.focus()} onClick={() => setS(true)} />",
+            2,
+        ),
+        ("let el!: HTMLElement;\nif (false) el.click();", click, 2),
+        (
+            "",
+            "<b onClick={(e: MouseEvent) => e.button === 0 && setS(true)}>no</b>",
+            2,
+        ),
+        (
+            "let el!: { clicked: boolean };\nel.clicked = true;",
+            click,
+            2,
+        ),
+        // Events the browser fires on its own, by any name or alias.
+        ("", "<iframe onLoad={() => setS(true)} />", 0),
+        ("", "<img src='data:,' onError={() => setS(true)} />", 0),
+        ("", "<input autofocus onFocus={() => setS(true)} />", 0),
+        ("", "<input onFocusIn={() => setS(true)} />", 0),
+        (
+            "",
+            "<details open onToggle={() => setS(true)}>no</details>",
+            0,
+        ),
+        ("", "<input onInput={() => setS(true)} />", 0),
+        ("", "<input onChange={() => setS(true)} />", 0),
+        ("", "<div onScroll={() => setS(true)}>no</div>", 0),
+        ("", "<div onTransitionEnd={() => setS(true)}>no</div>", 0),
+        ("", "<div onAnimationStart={() => setS(true)}>no</div>", 0),
+        ("", "<div onMouseOver={() => setS(true)}>no</div>", 0),
+        ("", "<div onPointerMove={() => setS(true)}>no</div>", 0),
+        ("", "<video onLoadedData={() => setS(true)} />", 0),
+        ("", "<img on:load={() => setS(true)} />", 0),
+        ("", "<input oncapture:focus={() => setS(true)} />", 0),
+        ("", "<img onLoad={h} />", 0),
+        ("", "<img onLoad={g} />", 0),
+        ("", "<img onLoad={() => write()} />", 0),
+        ("", "<img onLoad={[h, 1]} />", 0),
+        // Twins: a user's event.
+        ("", "<b onKeyDown={() => setS(true)}>no</b>", 2),
+        ("", "<form onSubmit={() => setS(true)}>no</form>", 2),
+        ("", "<b on:click={() => setS(true)}>no</b>", 2),
+        ("", "<b onClick={h}>no</b>", 2),
+        ("", "<b onClick={g}>no</b>", 2),
+        ("", "<b onClick={() => write()}>no</b>", 2),
+        (
+            "",
+            "<b onClick={() => setS(true)}><img onLoad={() => console.log(1)} />no</b>",
+            2,
+        ),
+    ] {
+        let source = page(module, jsx);
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert_eq!(diagnostics[0].suggestions.len(), fixes, "{source}");
     }
 }

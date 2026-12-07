@@ -104,8 +104,10 @@
 //! The report stands: the source it was read from is what to move into JSX.
 //!
 //! No fix where code that may run before the first render settles may write what the test
-//! reads ([`Scan::settle_writes`], #318, #343: a timer, a microtask, an effect, a memo, a ref,
-//! a component's setup, the run itself, the module body, a component's props): the write
+//! reads ([`Scan::settle_writes`], #318, #343, #345: a timer, a microtask, an effect, a memo,
+//! a ref, a component's setup, the run itself, the module body, a component's props, an
+//! exported setter or writer, a listener the module may dispatch to or the browser may fire
+//! on its own): the write
 //! commits at the first flush, after the run read the value, so the fix would change what
 //! that render settles to (the fix check compares that state). A test of plain signals asks
 //! only their setters; any other, every setter of the module. The report stands.
