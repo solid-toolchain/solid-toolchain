@@ -1,4 +1,4 @@
-//! The lint rules (`solidjs_compiler::check`, ARCHITECTURE.md D6) over every JSX input: the
+//! The lint rules (`solidjs_compiler::check`, ARCHITECTURE.md D6) over every JSX and script input: the
 //! in-repo ones (probes, Babel fixtures, pass fixtures, Solid's own tests and examples) and the
 //! fetched corpus when present.
 //!
@@ -14,7 +14,8 @@
 //! `SOLID_DIFF_CHECKS_REPORT=<file>` writes every diagnostic (the corpus's too) to a file, with
 //! its span, message and every suggestion's message and edits: the report the delta gate
 //! (`crates/solid_diff/scripts/delta-gate.sh`) writes on a base and a head and compares.
-//! `SOLID_DIFF_CHECKS_INPUTS=<dir>[:<dir>...]` adds the `.tsx`/`.jsx` files under each directory
+//! `SOLID_DIFF_CHECKS_INPUTS=<dir>[:<dir>...]` adds the JSX and script files (`.tsx`/`.jsx`,
+//! `.ts`/`.js`/`.mts`/`.mjs`/`.cts`/`.cjs`, no `.d.ts`) under each directory
 //! to the report (keyed `<dir's name>/<path>`): reported only, never in the golden nor fixed.
 //! `SOLID_DIFF_CHECKS_ONLY_INPUTS=1` reports those alone (the in-repo inputs and the corpus left
 //! out, and with them the golden and the fixes' checks).
@@ -31,10 +32,12 @@ use solidjs_compiler::{
     CheckOptions, CheckRule, CompileOptions, Diagnostic, Severity, check, check_rules, compile,
 };
 
+/// Every JSX input and every script (`.ts`/`.js`/`.mts`/`.mjs`/`.cts`/`.cjs`, no declaration
+/// file): server functions, stores and hooks live in plain modules (#334).
 fn inputs() -> Vec<Input> {
-    solid_diff::inputs::discover()
+    solid_diff::inputs::discover_checked()
         .into_iter()
-        .filter(|input| input.kind == InputKind::Jsx)
+        .filter(|input| input.kind != InputKind::Tsrx)
         .collect()
 }
 
@@ -237,7 +240,8 @@ fn report_entry(report: &mut String, key: &str, source: &str, diagnostic: &Diagn
     }
 }
 
-/// The `.tsx`/`.jsx` files under each directory of `SOLID_DIFF_CHECKS_INPUTS`, sorted, each
+/// The JSX and script files (no declaration file) under each directory of
+/// `SOLID_DIFF_CHECKS_INPUTS`, sorted, each
 /// with its key (`<dir's name>/<path under it>`).
 fn extra_inputs() -> Vec<(String, Input)> {
     fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -245,9 +249,13 @@ fn extra_inputs() -> Vec<(String, Input)> {
             let path = entry.path();
             if path.is_dir() {
                 walk(&path, out);
-            } else if path
-                .extension()
-                .is_some_and(|extension| extension == "tsx" || extension == "jsx")
+            } else if path.extension().is_some_and(|extension| {
+                extension == "tsx"
+                    || extension == "jsx"
+                    || solid_diff::inputs::SCRIPT_EXTENSIONS
+                        .iter()
+                        .any(|script| extension == *script)
+            }) && !solid_diff::inputs::is_declaration(&path.to_string_lossy())
             {
                 out.push(path);
             }
@@ -455,7 +463,18 @@ fn transform_is_the_same_with_checks() {
                 let (rules, rest): (Vec<_>, Vec<_>) =
                     with.diagnostics.into_iter().partition(is_rule);
                 assert_eq!(plain.diagnostics, rest, "{}", input.key());
-                let expected = rule_diagnostics(&input.source, &options).unwrap_or_default();
+                // A directive on a method is the server-function pass's own error: a compile
+                // leaves it to the pass, only a check-only host renames it
+                // (docs/rules/valid-use-server.md; `CheckCx::host_compiles`). No JSX input had
+                // one before the scripts were checked (#334).
+                let expected: Vec<_> = rule_diagnostics(&input.source, &options)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|diagnostic| {
+                        !(diagnostic.code == "solid/valid-use-server"
+                            && diagnostic.message.contains("has no effect on a method"))
+                    })
+                    .collect();
                 assert_eq!(rules, expected, "{}", input.key());
                 checked += 1;
             }

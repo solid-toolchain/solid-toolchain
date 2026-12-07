@@ -61,8 +61,9 @@ crates/solid_diff/scripts/delta-gate.sh --no-client-host      # the compile pass
 
 - **Inputs** (`--only`, default all four):
   - `corpus`: the fetched corpus (`node packages/compiler/scripts/corpus.mjs fetch`; the main
-    worktree's when this checkout has none);
-  - `fixtures`: the in-repo inputs `inputs::discover` reads, every string literal of both
+    worktree's when this checkout has none): its JSX and script modules (`.ts`/`.js`/`.mts`/
+    `.mjs`/`.cts`/`.cjs`, no declaration file; `inputs::discover_checked`, #334);
+  - `fixtures`: the in-repo inputs `inputs::discover_checked` reads, every string literal of both
     sides' `crates/solid_check/tests` (as `solid_fuzz::fixes::rule_test_cases` reads them: as
     TSX, as TSX under `// @ts-nocheck`, as JSX), with each literal that is a `format!`
     template over its test file's string constants (`format!("{STORE}…")`) also expanded
