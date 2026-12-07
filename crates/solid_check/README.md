@@ -183,6 +183,23 @@ what guarantees a check is read-only.
   by its own function", not "escapes" (a nested function's caller may catch it); `None` above
   the depth gate. One walk on
   first use, ranges, binary search (`solid_semantic::caught`). No rule reads it yet.
+- `CheckCx::never_delivered(attribute)` (`cx/delivery.rs`, fact M2): whether the user agent
+  can never deliver the event of a handler attribute on a native element, in every client
+  build the host makes: `solid_semantic::delivery`'s candidates (a `click` on a disabled
+  control, its own `disabled` or a `fieldset`'s; a user-interaction event under an `inert`, the
+  handler's subtree known with no `area`, `dialog` or `popover` and, for `click`, nothing a
+  label, implicit submission or an access key clicks; or in JSX nothing mounts; the element's
+  JSX root placed, never handed to code that may append to it, mount a portal into it or
+  fullscreen a descendant) where the render facts hold the `disabled` or `inert` final in the
+  template markup, on HTML-namespace elements, and (for an ancestor's attribute or a discarded
+  root) the element in its root's tree, on the fresh DOM client (a hydrating client's adopted
+  markup answers no tree; a template the lent layout refuses withholds them); F4 intact for
+  listeners and the DOM; no code of the module reaching an element (`Delivery::reached`);
+  other modules' code does not touch this module's elements (ruling U-dom, a
+  `requestFullscreen` from there included). Never `hidden`, a dynamic `disabled`, a spread
+  element, or a universal renderer. One walk on first use, two binary searches per question.
+  `solid_equiv`'s `delivery` runs each basis and its twin under jsdom. No rule reads it yet
+  (fact M1 will).
 - `fix::remove_property(module, properties, index, plain)`: an object literal's property with
   the comma that separates it (its own comma when it has one, else the one before it unless a
   comment stands between, which then stays as a trailing comma), under the same comment

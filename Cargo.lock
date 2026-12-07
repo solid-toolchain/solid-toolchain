@@ -2210,6 +2210,7 @@ dependencies = [
  "rustc-hash",
  "serde_json",
  "solid_check",
+ "solid_compile",
  "solid_diff",
  "solid_html",
  "solid_kernel",

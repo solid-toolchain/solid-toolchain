@@ -10,6 +10,7 @@ mod comments;
 mod component_props;
 mod components;
 mod dead;
+mod delivery;
 mod depth;
 mod effects;
 mod escapes;
@@ -96,6 +97,7 @@ pub struct Shared {
     update_reach: update_reach::Cells,
     caught: caught::Cells,
     server_dom: server_dom::Cells,
+    delivery: delivery::Cells,
 }
 
 impl Shared {
