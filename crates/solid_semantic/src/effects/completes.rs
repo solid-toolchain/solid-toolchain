@@ -467,6 +467,10 @@ pub struct Attests {
     /// or dynamic renderer's), where a props-blind component's tag may complete
     /// ([`Hazard::Component`], fact M6's piece P3a).
     pub components: bool,
+    /// The DOM's output (`generate` `dom` or the web's: not the server's, a universal or a
+    /// dynamic renderer's), where the client build's templates are the ones fact M6 records
+    /// ([`Completion::dom`]: M14 W-b).
+    pub dom: bool,
 }
 
 /// What `createComponent` relies on to call a component at once ([`Completion::renders`]) (Solid 2.0.4's client build:
@@ -613,6 +617,8 @@ pub struct Completion {
     blames: RefCell<FxHashMap<(Builds, u8, FnId), Blame>>,
     /// [`Completion::unique_ids`].
     unique_ids: bool,
+    /// [`Completion::dom`].
+    dom: bool,
     /// Every place the renderer defers ([`Completion::deferred`]'s, the nested ones kept), in
     /// source order (outer first among those starting together), each with the start of the
     /// component tag's name whose props and children it is (`None`: a native element's or a
@@ -909,6 +915,7 @@ impl Completion {
         let Attests {
             meta_env,
             components,
+            dom,
         } = attests;
         let count = calls.functions().len();
         let mut items = Items {
@@ -953,6 +960,7 @@ impl Completion {
                 blame: std::cell::Cell::new(Blame::None),
                 blames: RefCell::default(),
                 unique_ids: false,
+                dom,
                 nested: Vec::new(),
                 wakes: FxHashMap::default(),
                 tag_getters: FxHashMap::default(),
@@ -1407,6 +1415,12 @@ impl Completion {
     pub fn with_unique_ids(mut self, fresh: bool) -> Self {
         self.unique_ids = fresh;
         self
+    }
+
+    /// Whether the host attests the DOM's output ([`Attests::dom`]): the client build's
+    /// templates are those fact M6 records ([`Oracle::template`]; M14 W-b reads it).
+    pub fn dom(&self) -> bool {
+        self.dom
     }
 
     /// Whether `createUniqueId()` completes normally in the client build

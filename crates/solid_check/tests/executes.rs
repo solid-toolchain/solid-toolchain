@@ -2324,6 +2324,90 @@ fn children_reads_wake_their_tags() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// M14 W-b: a local component whose `props.children` read is a child insert of a template of
+/// its own code (`<div>{props.children}</div>`) runs its tag's children there, in the client
+/// build where the host attests the DOM's output: the template's root is created where it is
+/// written, every other part of the template is proven (fact M6, P1), and the insert reads the
+/// value in a render effect computed at creation. Nothing is claimed in the server build.
+/// `solid_equiv`'s `executes` runs the same shapes.
+const INSERTS: &[(&str, &str, &[&str])] = &[
+    (
+        "a wrapper inserting props.children in its template runs its child (client)",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction KidD() { void \"@d\"; return null; }\nfunction Wrap(props) { return <div>{props.children}</div>; }\nfunction Deep(props) { return <section><p class=\"x\">t</p><span>{props.children}</span></section>; }\nfunction Kept(props) { const v = <div>{props.children}</div>; return null; }\nfunction Mixed(props) { return <div>a<b />{props.children}c</div>; }\nexport function P() { return <Wrap><Kid /></Wrap>; }\nexport function Q() { return <Deep><KidB /></Deep>; }\nexport function R() { return <Kept><KidC /></Kept>; }\nexport function S() { return <Mixed><KidD /></Mixed>; }",
+        &["a P U", "b P U", "c P U", "d P U"],
+    ),
+    (
+        "twin: another part of the template may throw, before or after the hole",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction KidD() { void \"@d\"; return null; }\nfunction boom() { throw new Error(); }\nfunction A(props) { return <div>{boom()}{props.children}</div>; }\nfunction B(props) { return <div class={boom()}>{props.children}</div>; }\nfunction C(props) { return <div>{props.children}{boom()}</div>; }\nfunction D(props) { return <div><span>{props.x.y}</span>{props.children}</div>; }\nexport function P() { return <A><Kid /></A>; }\nexport function Q() { return <B><KidB /></B>; }\nexport function R() { return <C><KidC /></C>; }\nexport function S() { return <D><KidD /></D>; }",
+        &["a U U", "b U U", "c U U", "d U U"],
+    ),
+    (
+        "twin: a ref, a spread, a use: directive, a custom element in the template",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction KidD() { void \"@d\"; return null; }\nconst o = {};\nfunction A(props) { let r; return <div ref={r}>{props.children}</div>; }\nfunction B(props) { return <div {...o}>{props.children}</div>; }\nfunction C(props) { return <div use:tip={1}>{props.children}</div>; }\nfunction D(props) { return <my-el>{props.children}</my-el>; }\nexport function P() { return <A><Kid /></A>; }\nexport function Q() { return <B><KidB /></B>; }\nexport function R() { return <C><KidC /></C>; }\nexport function S() { return <D><KidD /></D>; }",
+        &["a U U", "b U U", "c U U", "d U U"],
+    ),
+    (
+        "twin: a hole not created (a condition, a thunk, a component's children, a step before it throws)",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction KidD() { void \"@d\"; return null; }\nfunction Box(props) { return null; }\nfunction A(props) { return props.on && <div>{props.children}</div>; }\nfunction B(props) { return () => <div>{props.children}</div>; }\nfunction C(props) { return <Box><div>{props.children}</div></Box>; }\nfunction D(props) { null.x; return <div>{props.children}</div>; }\nexport function P() { return <A on={true}><Kid /></A>; }\nexport function Q() { return <B><KidB /></B>; }\nexport function R() { return <C><KidC /></C>; }\nexport function S() { return <D><KidD /></D>; }",
+        &["a U U", "b U U", "c U U", "d U U"],
+    ),
+    (
+        "twin: not the whole hole, an attribute, a nested template",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction KidD() { void \"@d\"; return null; }\nfunction A(props) { return <div>{props.children ?? null}</div>; }\nfunction B(props) { return <div>{[props.children]}</div>; }\nfunction C(props) { return <div title={props.children} />; }\nfunction D(props) { return <div>{<span>{props.children}</span>}</div>; }\nexport function P() { return <A><Kid /></A>; }\nexport function Q() { return <B><KidB /></B>; }\nexport function R() { return <C><KidC /></C>; }\nexport function S() { return <D><KidD /></D>; }",
+        &["a U U", "b U U", "c U U", "d U U"],
+    ),
+    (
+        "a fragment's sibling written against the template's root runs before it: proven only where it completes",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction KidD() { void \"@d\"; return null; }\nfunction Th() { throw new Error(); }\nfunction Reads(props) { return props.x; }\nfunction Ok() { return <i />; }\nfunction A(props) { return <><Th /><div>{props.children}</div></>; }\nfunction B(props) { return <><Reads x={null.x} /><div>{props.children}</div></>; }\nfunction C(props) { return <><Ok /><div>{props.children}</div></>; }\nfunction D(props) { return <><p /><div>{props.children}</div></>; }\nexport function P() { return <A><Kid /></A>; }\nexport function Q() { return <B><KidB /></B>; }\nexport function R() { return <C><KidC /></C>; }\nexport function S() { return <D><KidD /></D>; }",
+        &["a U U", "b U U", "c P U", "d P U"],
+    ),
+    (
+        "a component sibling before the hole: proven only where P3a proves its tag",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction KidD() { void \"@d\"; return null; }\nfunction Ok() { return <i />; }\nfunction Reads(props) { return props.x; }\nfunction A(props) { return <div><Ok />{props.children}</div>; }\nfunction B(props) { return <div><Reads x={null.x} />{props.children}</div>; }\nexport function P() { return <A><Kid /></A>; }\nexport function Q() { return <B><KidB /></B>; }",
+        &["a P U", "b U U", "c U U", "d U U"],
+    ),
+    (
+        "a template reading a binding of the function holding the tag (proven on the chain that entered the wrapper), or a module binding",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction KidD() { void \"@d\"; return null; }\nconst K = \"x\";\nfunction Mod(props) { return <div class={K === \"x\" ? \"a\" : \"b\"}>{props.children}</div>; }\nexport function P() { const k = \"x\"; function Wrap(props) { return <div class={k === \"x\" ? \"a\" : \"b\"}>{props.children}</div>; } return <section><Wrap><Kid /></Wrap>{1}</section>; }\nexport function Q() { return <Mod><KidD /></Mod>; }",
+        &["a P U", "b U U", "c U U", "d P U"],
+    ),
+    (
+        "twin: the binding in its temporal dead zone on the entering chain",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction KidD() { void \"@d\"; return null; }\nexport function P() { function Wrap(props) { return <div class={k === \"x\" ? \"a\" : \"b\"}>{props.children}</div>; } const early = <Wrap><Kid /></Wrap>; const k = \"x\"; return <Wrap><KidB /></Wrap>; }",
+        &["a U U", "b U U", "c U U", "d U U"],
+    ),
+    (
+        "a template proven on no chain holds for every tag",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction KidD() { void \"@d\"; return null; }\nfunction Wrap(props) { return <div class=\"k\">{props.children}</div>; }\nexport function P() { return <Wrap><Kid /></Wrap>; }\nexport function Q() { return <div><Wrap><KidB /></Wrap></div>; }\nexport function R() { const v = <Wrap><KidC /></Wrap>; return null; }",
+        &["a P U", "b P U", "c P U", "d U U"],
+    ),
+    (
+        "twin: also called directly, exported, given a children attribute or a spread",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction KidD() { void \"@d\"; return null; }\nconst o = {};\nfunction A(props) { return <div>{props.children}</div>; }\nexport function B(props) { return <div>{props.children}</div>; }\nfunction C(props) { return <div>{props.children}</div>; }\nfunction D(props) { return <div>{props.children}</div>; }\nexport function P() { A({ children: 1 }); return <A><Kid /></A>; }\nexport function Q() { return <B><KidB /></B>; }\nexport function R() { return <C children={1}><KidC /></C>; }\nexport function S() { return <D {...o}><KidD /></D>; }",
+        &["a U U", "b U U", "c U U", "d U U"],
+    ),
+];
+
+#[test]
+fn inserted_children_reads_wake_their_tags() {
+    let mut failures = Vec::new();
+    for (name, body, expected) in INSERTS {
+        let found = answers_under(body, Some(OutputMode::Dom));
+        if found != *expected {
+            failures.push(format!("{name}: {found:?}, expected {expected:?}"));
+        }
+    }
+    // Only where the host attests the DOM's output.
+    let (_, body, _) = INSERTS[0];
+    for output in [None, Some(OutputMode::Ssr)] {
+        let found = answers_under(body, output.clone());
+        if found.iter().any(|answer| answer.contains(" P")) {
+            failures.push(format!("{output:?}: {found:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// M14 K-Show: a `<Show>` of `solid-js` whose only `when` is a truthy literal (and at most a
 /// boolean `keyed`) runs its children at its tag and calls a function child whose `length` is
 /// not 0, on a chain where Solid may create its memos. `solid_equiv`'s `executes` runs the same
