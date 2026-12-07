@@ -414,6 +414,8 @@ pub struct Chains {
     eager: Vec<Option<Runs>>,
     /// Entered and not yet spread from, in order.
     pending: Vec<FnId>,
+    /// Every function entered, in order ([`Chains::enter_timers`]' worklist).
+    order: Vec<FnId>,
     /// The entry each reached function's chain starts from.
     entry: Vec<Option<Entry>>,
     /// Every function entered, in order (W-a: [`Wake`] reads the ones it waits on).
@@ -470,6 +472,7 @@ impl Chains {
             first: vec![None; count],
             eager: vec![None; count],
             pending: Vec::new(),
+            order: Vec::new(),
             entry: vec![None; count],
             entered: Vec::new(),
             steps: (0..count).map(|_| OnceCell::new()).collect(),
@@ -539,6 +542,7 @@ impl Chains {
         self.first[function.index()] = first;
         self.eager[function.index()] = eager;
         self.pending.push(function);
+        self.order.push(function);
     }
 
     /// Follows every site `accept` admits from the entered functions, depth first (a stack, in
@@ -738,6 +742,7 @@ impl Chains {
     /// the registrations F1-T proves return ([`Completion::registrations`]) whose call runs
     /// and returns where it is written, as [`Entry::Timer`] chains from the call, then follows
     /// them as `accept` admits; again, until none is left, for a registration a callback holds.
+    /// Each registration is read once, when its function is reached: linear in them.
     /// Nothing outside the client build, nor where the caller did not vouch that the event loop
     /// gets to a registered callback ([`Completion::vouch_event_loop`]).
     pub fn enter_timers(
@@ -772,49 +777,56 @@ impl Chains {
         if ask.builds != Builds::Client || !completion.event_loop() {
             return;
         }
-        let mut left: Vec<&Registration> = completion
-            .registrations()
-            .iter()
-            .filter(|registration| registration.fires)
-            .collect();
+        // Each function's registrations, in source order; a function's are read once it is
+        // reached (in the order the chains reach them), so each registration is read once.
+        let mut held: FxHashMap<FnId, Vec<&Registration>> = FxHashMap::default();
+        for registration in completion.registrations() {
+            if registration.fires {
+                held.entry(calls.enclosing(registration.call.start))
+                    .or_default()
+                    .push(registration);
+            }
+        }
+        let mut next = 0;
         loop {
-            let count = left.len();
-            left.retain(|registration| {
-                solid_kernel::work::tick();
-                let (callback, call) = (registration.callback, registration.call);
-                let holder = calls.enclosing(call.start);
-                if !self.reached(holder) {
-                    return true;
+            while let Some(&holder) = self.order.get(next) {
+                next += 1;
+                let Some(registrations) = held.remove(&holder) else {
+                    continue;
+                };
+                for registration in registrations {
+                    solid_kernel::work::tick();
+                    let (callback, call) = (registration.callback, registration.call);
+                    let info = calls.get(callback);
+                    // The registration's own step returns (F1-T), with everything before it.
+                    let returns = self
+                        .first_at(completion, holder, call)
+                        .is_none_or(|runs| !before(runs.span, call) && runs.span != call);
+                    if !self.reached(callback)
+                        && info.kind == FunctionKind::Function
+                        && !info.deferred
+                        && !info.derived
+                        && !completion.lazy(callback)
+                        && returns
+                        && !completion.looped(calls, call.start)
+                        && !completion.reordered(call)
+                        && !completion.deferred(call)
+                        && !completion.erased(call)
+                        && (oracle.reach)(call) == Run::Runs
+                    {
+                        self.enter_as(
+                            callback,
+                            Some((holder, call.start)),
+                            Entry::Timer,
+                            completion,
+                            oracle,
+                            ask,
+                        );
+                    }
                 }
-                let info = calls.get(callback);
-                // The registration's own step returns (F1-T), with everything before it.
-                let returns = self
-                    .first_at(completion, holder, call)
-                    .is_none_or(|runs| !before(runs.span, call) && runs.span != call);
-                if !self.reached(callback)
-                    && info.kind == FunctionKind::Function
-                    && !info.deferred
-                    && !info.derived
-                    && !completion.lazy(callback)
-                    && returns
-                    && !completion.looped(calls, call.start)
-                    && !completion.reordered(call)
-                    && !completion.deferred(call)
-                    && !completion.erased(call)
-                    && (oracle.reach)(call) == Run::Runs
-                {
-                    self.enter_as(
-                        callback,
-                        Some((holder, call.start)),
-                        Entry::Timer,
-                        completion,
-                        oracle,
-                        ask,
-                    );
-                }
-                false
-            });
-            if left.len() == count {
+            }
+            // What the entered callbacks reach, and its registrations in turn.
+            if self.pending.is_empty() {
                 break;
             }
             self.spread_woken(
