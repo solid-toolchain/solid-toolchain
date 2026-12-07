@@ -389,6 +389,22 @@ const CASES: &[(&str, &str, &[&str])] = &[
         "export function App() { const [s] = createSignal(0, { __proto__: { get equals() { throw 0; } } }); void \"@a\"; return <p />; }",
         &["a U U"],
     ),
+    // S1 of the imports-init design: `createSignal(undefined | literal, { ownedWrite })`.
+    (
+        "F1-S1 past createSignal(undefined, { ownedWrite: true })",
+        "export function App() { const [v, setV] = createSignal<string>(undefined, { ownedWrite: true }); void \"@a\"; createSignal(undefined); void \"@b\"; createSignal(0, { 'ownedWrite': false }); void \"@c\"; return <p />; }",
+        &["a P P", "b P P", "c P P"],
+    ),
+    (
+        "F1-S1 twins: a getter, a spread, a binding, another key, a non-literal value",
+        "export function App(props) { createSignal(undefined, { get ownedWrite() { return true; } }); void \"@a\"; return <p />; }\nexport function B(props) { createSignal(undefined, { ...props }); void \"@b\"; return <p />; }\nexport function C(props) { createSignal(undefined, props.options); void \"@c\"; return <p />; }\nexport function D() { createSignal(undefined, { ownedWrite: true, equals: false }); void \"@d\"; return <p />; }\nexport function E(props) { createSignal(undefined, { ownedWrite: !!props.w }); void \"@e\"; return <p />; }\nexport function F() { createSignal(undefined, { ['ownedWrite']: true }); void \"@f\"; return <p />; }",
+        &["a U U", "b U U", "c U U", "d U U", "e U U", "f U U"],
+    ),
+    (
+        "F1-S1 twins: a shadowed undefined, an undefined parameter, three arguments",
+        "export function App() { var undefined = () => 1; createSignal(undefined, { ownedWrite: true }); void \"@a\"; return <p />; }\nexport function B(undefined) { createSignal(undefined, { ownedWrite: true }); void \"@b\"; return <p />; }\nexport function C() { createSignal(0, { ownedWrite: true }, 1); void \"@c\"; return <p />; }",
+        &["a U U", "b U U", "c U U"],
+    ),
     (
         "S2 a lazy memo",
         "export function App() { createMemo(() => { void \"@a\"; return 1; }, { lazy: true }); return <p />; }",
