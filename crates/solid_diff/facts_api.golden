@@ -1,3 +1,4 @@
+children-attribute-bare-after.tsx	facts-api	c7988408bd85e50f
 dom-attrs-events.tsx	facts-api	0e3b9df7d4f39c26
 dom-attrs-lone-surrogate.tsx	facts-api	7bd53e2fb155436d
 dom-attrs-named-runtime.tsx	facts-api	450c9c8644d3927b
@@ -253,6 +254,7 @@ ssr-root-value-root.tsx	facts-api	9a8e0bc7b90ff99b
 ssr-select-several-values-runtime.tsx	facts-api	78a69ad2c59d205c
 ssr-select-written-values.tsx	facts-api	6258168df4fd179a
 ssr-selects.tsx	facts-api	7fabb18f837aba8a
+ssr-spread-ref-jsx.tsx	facts-api	b5f21b7d018fb359
 ssr-spreads.tsx	facts-api	69698a1ce395aa8a
 ssr-static-attributes.tsx	facts-api	bc2b930955f27e8c
 ssr-static-invalid-svg.tsx	facts-api	f795f701e4eb0748

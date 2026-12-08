@@ -1887,6 +1887,147 @@ fn unrendered_children_are_not_reported() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// #355: a native element renders the last valued `children` attribute as its child when it has
+/// no JSX children, in every build: a URL there lands as a child's does. One it does not render
+/// (beside JSX children, shadowed by a later one) is dropped unevaluated, as is a component only
+/// it renders. Where the builds disagree, or a content property may replace or reset it, silent.
+#[test]
+fn a_children_attribute_lands_where_rendered() {
+    const SPAN: &str = r#"href="javascript:x""#;
+    const TO: &str = r#"to="javascript:x""#;
+    const A: &str = r#"<a href="javascript:x">x</a>"#;
+    const LINK: &str = "function Link(props) { return <a href={props.to}>x</a>; }\n";
+    let cases: Vec<(String, &[&str])> = vec![
+        // Rendered: the last valued one, on an element without JSX children.
+        (
+            format!("export const App = () => <main children={{{A}}} />;"),
+            &[SPAN],
+        ),
+        (
+            format!("export const App = () => <main children={{null}} children={{{A}}} />;"),
+            &[SPAN],
+        ),
+        (
+            format!("export const App = () => <main title=\"t\" children={{{A}}} />;"),
+            &[SPAN],
+        ),
+        (
+            format!("export const App = () => <main children={{<p children={{{A}}} />}} />;"),
+            &[SPAN],
+        ),
+        (
+            format!("export const App = () => <main children={{true ? {A} : null}} />;"),
+            &[SPAN],
+        ),
+        (
+            format!("const L = () => {A};\nexport const App = () => <main children={{<L />}} />;"),
+            &[SPAN],
+        ),
+        (
+            format!(
+                "{LINK}export const App = () => <main children={{<Link to=\"javascript:x\" />}} />;"
+            ),
+            &[TO],
+        ),
+        (
+            format!(
+                "{LINK}export const App = () => <main>{{<Link to=\"javascript:x\" />}}</main>;"
+            ),
+            &[TO],
+        ),
+        // Dropped by every build.
+        (
+            format!("export const App = () => <main children={{{A}}}>real</main>;"),
+            &[],
+        ),
+        (
+            format!("export const App = () => <main children={{{A}}} children={{null}} />;"),
+            &[],
+        ),
+        (
+            format!("export const App = () => <main children={{(void 0, {A})}}>real</main>;"),
+            &[],
+        ),
+        (
+            format!(
+                "const L = () => {A};\nexport const App = () => <main children={{<L />}}>real</main>;"
+            ),
+            &[],
+        ),
+        (
+            format!(
+                "{LINK}export const App = () => <main children={{<Link to=\"javascript:x\" />}}>real</main>;"
+            ),
+            &[],
+        ),
+        // Not proven: children that render nothing (official 2.0.3 drops the attribute), a
+        // bare `children` after it (the builds disagree), a content property that
+        // replaces or resets it, a void element's and a textarea's, a spread, a component's.
+        (
+            format!("export const App = () => <main children={{{A}}}>{{/* c */}}</main>;"),
+            &[],
+        ),
+        (
+            format!("export const App = () => <main children={{{A}}}>\n</main>;"),
+            &[],
+        ),
+        (
+            format!("export const App = () => <main children={{{A}}} children />;"),
+            &[],
+        ),
+        (
+            format!("export const App = () => <main children={{{A}}} textContent=\"t\" />;"),
+            &[],
+        ),
+        (
+            format!("export const App = () => <main innerHTML=\"t\" children={{{A}}} />;"),
+            &[],
+        ),
+        (
+            format!("export const App = () => <main children={{{A}}} prop:innerText=\"t\" />;"),
+            &[],
+        ),
+        (
+            format!("export const App = () => <br children={{{A}}} />;"),
+            &[],
+        ),
+        (
+            format!("export const App = () => <textarea children={{{A}}} />;"),
+            &[],
+        ),
+        (
+            format!("export const App = (p) => <main {{...p}} children={{{A}}} />;"),
+            &[],
+        ),
+        (
+            format!(
+                "import {{ W }} from \"./w\";\nexport const App = () => <W children={{{A}}} />;"
+            ),
+            &[],
+        ),
+        (
+            "export const App = () => <main children=\"s\" />;".to_owned(),
+            &[],
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (source, expected) in &cases {
+        // A forwarded site is judged against the component's props type: TypeScript's (#80).
+        let setups: &[&Setup] = if source.starts_with(LINK) {
+            &[&JSX]
+        } else {
+            &[&JSX, &TSX]
+        };
+        for setup in setups {
+            let found = reported(setup, source);
+            if found != *expected {
+                failures.push(format!("expected {expected:?}, found {found:?}: {source}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// #282: a void element's children are dropped unevaluated in the DOM and SSR builds: a sink
 /// in them builds nothing there (its `children` attribute alike).
 #[test]

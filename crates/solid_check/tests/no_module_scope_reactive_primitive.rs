@@ -367,7 +367,7 @@ fn a_prop_every_site_passes_as_one_constant() {
 #[test]
 fn rendered_by_a_server_tag() {
     let state = format!(
-        "{SIGNAL}import {{ isServer }} from \"@solidjs/web\";\nimport {{ Show }} from \"solid-js\";\nconst [a, setA] = createSignal(0);\nfunction Child(props) {{ setA(props.v); return <p />; }}\n"
+        "{SIGNAL}import {{ isServer }} from \"@solidjs/web\";\nimport {{ Show }} from \"solid-js\";\nconst [a, setA] = createSignal(0);\nfunction ok() {{ return 1; }}\nfunction Child(props) {{ setA(props.v); return <p />; }}\n"
     );
     for app in [
         // Exported: another module renders it (not followed).
@@ -379,8 +379,31 @@ fn rendered_by_a_server_tag() {
         "export const App = (props) => <div>{isServer ? null : <Child v={props.v} />}</div>;",
         "export const App = (props) => <button onClick={() => <Child v={props.v} />} />;",
         "export const App = (props) => <Show when={props.on}><Child v={props.v} /></Show>;",
+        // A native element's `ref` beside a spread whose evaluation calls nothing: the server
+        // drops it with the JSX in it (official 2.0.3 and the Babel plugin alike).
+        "export const App = (props) => <div {...props} ref={<Child v={props.v} />} />;",
+        "export const App = (props) => <div ref={<Child v={props.v} />} {...props} />;",
+        "export const App = (props) => <div {...props} ref={props.on ? <Child v={props.v} /> : undefined} />;",
+        // One that calls something the server keeps (`ssrElement`'s last argument, run after
+        // the spread's attributes), but #276: the spread, and a call of a prop (`props.f` may
+        // be absent: a throw, `Child` never runs; official 2.0.3 under 2.0.4, solid_equiv), are
+        // steps before the tag no fact proves complete. Silent; the spread a recall loss.
+        "export const App = (props) => <div {...props} ref={(props.f(), <Child v={props.v} />)} />;",
+        "export const App = (props) => <div {...props} ref={(ok(), <Child v={props.v} />)} />;",
+        "export const App = (props) => <div ref={(props.f(), <Child v={props.v} />)} />;",
     ] {
         silent(&format!("{state}{app}\n"));
+    }
+    // The server evaluates one without a spread, or one that calls something proven to return.
+    for app in [
+        "export const App = (props) => <div ref={<Child v={props.v} />} />;",
+        "export const App = (props) => <div ref={(ok(), <Child v={props.v} />)} />;",
+    ] {
+        assert_eq!(
+            reported(&format!("{state}{app}\n")),
+            ["createSignal(0)"],
+            "{app}"
+        );
     }
 }
 

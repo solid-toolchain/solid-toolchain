@@ -137,7 +137,8 @@
 //! Reported unless the facts prove the element is never built ([`CheckCx::dead`]: a path the
 //! build folds away, Solid's control flow with a literal condition, code after a certain
 //! throw, a function never called, a slot a local component never reads, an empty array's
-//! callback). Not "proven to run": an `innerHTML` in a component that may be rendered is the
+//! callback, a native element's `children` attribute it does not render, #355, a component's
+//! `ref` no build applies). Not "proven to run": an `innerHTML` in a component that may be rendered is the
 //! sink. The conflict and `prop:innerHTML` (a client property) are what the browser writes, so
 //! they are silent where the client build never builds the element; `innerHTML`'s dangerous
 //! value, text written as HTML and React's form reach the server's markup too, so they are

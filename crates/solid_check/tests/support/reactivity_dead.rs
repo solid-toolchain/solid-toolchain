@@ -320,6 +320,41 @@ pub const DEAD_FORMS: &[(Form, Form)] = &[
             ..FORM
         },
     ),
+    // #355: in a native element's `children` attribute it does not render (beside JSX
+    // children, or shadowed by a later one), which every build drops unevaluated: `C` rendered
+    // only there, or the use there. The twin is the attribute the element renders.
+    (
+        Form {
+            app: "<div children={TAG}>real</div>",
+            ..FORM
+        },
+        Form {
+            app: "<div children={TAG} />",
+            ..FORM
+        },
+    ),
+    (
+        Form {
+            app: "<div children={TAG} children=\"s\" />",
+            ..FORM
+        },
+        Form {
+            app: "<div children=\"s\" children={TAG} />",
+            ..FORM
+        },
+    ),
+    (
+        Form {
+            kinds: "WSE",
+            inner: "<b children={USE}>real</b>",
+            ..FORM
+        },
+        Form {
+            kinds: "WSE",
+            inner: "<b children={USE} />",
+            ..FORM
+        },
+    ),
 ];
 
 /// The site in a handler whose event is never delivered (fact M2, #259 S4), each beside its

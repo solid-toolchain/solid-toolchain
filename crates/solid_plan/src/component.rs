@@ -6,6 +6,7 @@ use oxc_ast_visit::Visit;
 use oxc_span::{GetSpan, Span};
 use solid_semantic::Shadowing;
 use solid_semantic::jsx::{component_child_kept, is_component_tag};
+pub use solid_semantic::jsx::{component_ref_target, guarded_ref_member};
 
 use crate::build::{Builder, is_condition_shape, is_plain_zero_arg_call};
 use crate::text::{decode_html_entities, trim_jsx_text};
@@ -16,18 +17,6 @@ use crate::{
 use solid_semantic::entities::decode_jsx_attribute_entities;
 
 // no-unassigned-vars:begin
-/// A component's `ref` value as the compiler applies it: through `as`, `!` and `satisfies`.
-pub fn component_ref_target<'b, 'a>(mut expression: &'b Expression<'a>) -> &'b Expression<'a> {
-    loop {
-        expression = match expression {
-            Expression::TSAsExpression(inner) => &inner.expression,
-            Expression::TSNonNullExpression(inner) => &inner.expression,
-            Expression::TSSatisfiesExpression(inner) => &inner.expression,
-            _ => return expression,
-        };
-    }
-}
-
 /// A native (or universal) element's `ref` value as the compiler applies it: through `!` and
 /// `as`, not `satisfies` (`ref={el satisfies T}` is applied when callable, never assigned).
 pub fn element_ref_target<'b, 'a>(mut expression: &'b Expression<'a>) -> &'b Expression<'a> {
@@ -60,31 +49,6 @@ pub fn assigned_ref<'b, 'a>(
     }
 }
 // no-unassigned-vars:end
-
-/// The member of a component ref `a?.b`, or `a?.b!` (oxc keeps the `!` inside the chain): the
-/// one optional chain with an assignment, `!!a && (a.b = r$)`.
-pub fn guarded_ref_member<'b, 'a>(
-    chain: &'b ChainExpression<'a>,
-) -> Option<&'b oxc_allocator::Box<'a, StaticMemberExpression<'a>>> {
-    let mut expression = match &chain.expression {
-        ChainElement::StaticMemberExpression(member) => return guarded(member),
-        ChainElement::TSNonNullExpression(inner) => &inner.expression,
-        _ => return None,
-    };
-    loop {
-        expression = match expression {
-            Expression::TSNonNullExpression(inner) => &inner.expression,
-            Expression::StaticMemberExpression(member) => return guarded(member),
-            _ => return None,
-        };
-    }
-}
-
-fn guarded<'b, 'a>(
-    member: &'b oxc_allocator::Box<'a, StaticMemberExpression<'a>>,
-) -> Option<&'b oxc_allocator::Box<'a, StaticMemberExpression<'a>>> {
-    (member.optional && matches!(member.object, Expression::Identifier(_))).then_some(member)
-}
 
 impl Builder<'_, '_> {
     /// An element of either kind; `in_dom` when the nearest native element around it in its
@@ -331,6 +295,16 @@ impl Builder<'_, '_> {
             // (`solid/ref-optional-target`).
             _ => ComponentRef::Dropped,
         };
+        // The facts read the same drop (`solid_semantic::jsx::component_ref_dropped`; an
+        // optional chain other than `a?.b` is the precheck's error, never claimed there).
+        debug_assert!(
+            (kind == ComponentRef::Dropped)
+                == solid_semantic::jsx::component_ref_dropped(expression)
+                || matches!(
+                    component_ref_target(expression),
+                    Expression::ChainExpression(_)
+                )
+        );
         Ok(Some(PropEntry::Ref {
             span,
             value: ExprRef(expression.node_id()),

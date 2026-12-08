@@ -36,6 +36,17 @@
 //!   functions it only exports never run there (`Modes::load`, the converse of ruling L),
 //!   where nothing can read its bindings once its body fails (`CheckCx::sealed`: Vite
 //!   attested, Solid's own renderer, and no import cycle, `solid_semantic::imports::acyclic`).
+//! - **A `children` attribute no build renders** (#355, `solid_semantic::jsx`'s
+//!   `unrendered_children_attributes`, read with literal control flow): on a native element
+//!   without a spread, one beside JSX children that render something, or shadowed by a later
+//!   valued one. The compiler drops its value unevaluated in every output mode, as official
+//!   2.0.3 does; a component only it renders never runs either (the call graph).
+//! - **A component's `ref` no build applies** (`solid_semantic::jsx`'s
+//!   `dropped_component_refs`, read with literal control flow): one that is no ref target (not
+//!   a function, an array, a call, `this`, an identifier or a member: `ref={<b />}`,
+//!   `ref={c ? a : b}`), which every build drops unevaluated, as official 2.0.3 and the Babel
+//!   plugin do. (Beside a spread, a native element's `ref` that calls nothing is dropped by the
+//!   server build alone, `server_dropped_refs`: dead there only.)
 //! - **Slots a local component never reads** (D3, `Dead::unread`, [`CheckCx::prop_unread`]):
 //!   at a render site of a component whose code names every key of its props object it may
 //!   read (no parameter, an object pattern with static keys, or a parameter whose every use is
