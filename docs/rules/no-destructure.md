@@ -46,6 +46,71 @@ the array that renders it (S9). A component a module only exports, in a module w
 load, unless nothing can read the module's bindings once it fails (Vite attested with Solid's
 own renderer, and no import cycle: the module-load paragraph of `no-innerhtml.md`).
 
+## Reads made once in setup (#389)
+
+The report says the destructuring reads each prop once, when the component runs. Where the
+component reads each local once too, right then, the report is true and changes nothing:
+`props.key` read at the same moment returns what the local holds. Owner decision (#389, after
+the corpus audit's ark `hotkeys-options.test.tsx:10`): no report there.
+
+```tsx
+const Form = ({ onPlain, onModifier }) => {
+  useHotkeys({ commands: [{ id: "p", action: onPlain }, { id: "m", action: onModifier }] });
+  return <input />;
+};                                                   // not reported
+function Counter({ initial }) { const [n] = createSignal(initial); /* … */ }   // not reported
+```
+
+**The criterion** (`crates/solid_check/src/rules/setup_reads.rs`). The question is only *when*
+each read runs, not where its value goes: a value handed to a call that keeps it is the value
+`props.key` returned at that moment either way. So the rule walks the component's code in
+evaluation order from just after the destructuring (the body's start for the parameter; the
+next declarator, then the next statements, for `const { a } = props` at the body's top level),
+through steps that run no code but the engine's own: a binding's read (not a global's: it may be
+a getter of the global object), a literal (an object literal with plain keys, no spread, no
+method or accessor, no `__proto__`; an array literal with no spread), a function created (a read
+inside it is not reached), a branch's test and its branches, `===`, `!==`, `!`, `void`,
+`typeof`, a declaration binding a plain name, and a call's callee (a binding) and arguments.
+It stops at the first step that may run other code: the call itself, a member read, a
+conversion (a template's part, `+`, `<`…), an assignment, JSX (a child component's code), a
+loop, an `if`, `await`, a pattern bound by a declaration (getters, iterators), a `return`. The
+pattern is not reported when every local:
+
+- is read at most once (two reads of `props.key` may return two objects where the local is
+  one), and never written;
+- is read only where the walk reaches before it stops, as a call's callee or argument (inside
+  an object or array literal too).
+
+Every key of the pattern is a plain local at a static key: no nested pattern, no rest (a
+snapshot object later code may read member by member, where `omit(props, …)` tracks). A default
+runs while the pattern binds, between two getters' reads: it must be one of the steps above and
+read no local of the pattern (`= 1`, `= () => {}`). Not a generator (its body runs after the
+parameter binds) nor an async function, and not in an opaque module (`Values::opaque`: a classic
+script or an `eval`, where `with` may turn a binding's read into a getter's).
+
+**Why only a call's arguments.** A read bound or computed into a local
+(`const label = name`, `const x = a ? 1 : 2`) runs once in setup too, but its property-access
+twin (`const label = props.name`) is what `solid/reactivity` reports where JSX shows it ("holds
+the prop's value when the component ran"). That rule does not see a destructured local as a
+prop, so the destructuring stays this rule's report.
+
+**The intervening write.** Between the destructuring and the read, a call may change what the
+parent's getter returns: `<Child label={BOX.v} />` with `bump()` writing `BOX.v` before
+`keep(label)`. The local holds `"before"`, `props.label` would read `"after"`: the walk stops at
+`bump()`, and the pattern stays reported. A signal's setter stops it the same way.
+
+**Premises.** A prop's getter that the destructuring runs changes nothing another getter of the
+same pattern reads (the rule's stance for an unused local already: the destructuring runs its
+getter, `props.key` would not). An import binding's read runs no code (a bundler's namespace
+object returns the binding).
+
+**Checked at runtime.** `crates/solid_equiv/tests/no_destructure.rs`
+(`setup_only_reads_render_the_same`): the corpus shape, a signal's initial value and the body
+form render and log the same as their property-access twins, before and after the parent's
+signal changes, in the client DOM, SSR, hydratable SSR and hydration; the intervening-write twin
+differs on the first render in each and stays reported. The rule's twins a step apart are
+`reads_only_in_setup_are_not_reported` in `crates/solid_check/tests/no_destructure.rs`.
+
 ## Fixes withheld where an object above a local is handed on (#181)
 
 The member fix moves a read from the destructuring, which runs once when the component runs, to
