@@ -81,7 +81,9 @@
 //!    receiver counts as the global (`g.Promise.resolve = …`, `const P = g.Promise`: `g` may
 //!    be an alias of the global object, #341 G3).
 //! 7. **The DOM only**: an observer named anywhere (`MutationObserver`, any `…Observer`, as a
-//!    global, a member, an import's name or in a string); a custom element (a tag with `-`, an `is` attribute,
+//!    global, a member, an import's name or in a string); a legacy mutation event's name in a
+//!    string or a JSX `on:` attribute (`DOMAttrModified`, `DOMNodeInserted`, ...: its listener
+//!    sees the DOM's writes synchronously, in order, with nothing patched; #350 review); a custom element (a tag with `-`, an `is` attribute,
 //!    `<slot>` or `slot`, `customElements`, `createElement` of a name with `-` or with options,
 //!    `component="x-foo"`, `component={"x-foo"}` or a template with no substitution, a class
 //!    extending a DOM global).
@@ -867,7 +869,7 @@ fn found(raw: &str, plain: &str) -> u8 {
     {
         found |= LISTENER_NAME;
     }
-    if raw.contains("Observer") {
+    if raw.contains("Observer") || mutation_event(raw) {
         found |= OBSERVER_NAME;
     }
     if ["prototype", "Prototype", "__proto__"]
@@ -877,6 +879,24 @@ fn found(raw: &str, plain: &str) -> u8 {
         found |= PROTOTYPE_NAME;
     }
     found
+}
+
+/// Whether `text` holds a legacy mutation event's name (`DOMAttrModified`, `DOMNodeInserted`,
+/// ...): its listener sees the DOM's writes synchronously and in order with no built-in
+/// replaced, an observer as a `MutationObserver` is (route 7; #350 review).
+fn mutation_event(text: &str) -> bool {
+    text.contains("DOM")
+        && [
+            "DOMAttrModified",
+            "DOMAttributeNameChanged",
+            "DOMCharacterDataModified",
+            "DOMElementNameChanged",
+            "DOMNodeInserted",
+            "DOMNodeRemoved",
+            "DOMSubtreeModified",
+        ]
+        .iter()
+        .any(|name| text.contains(name))
 }
 
 /// The characters a string's ends keep: more than the longest name [`found`] looks for
@@ -6230,7 +6250,8 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             Some(value) => self.attribute_value(namespace, name, value),
             None => {}
         }
-        if name == "is" || name == "slot" {
+        // `on:DOMNodeInserted={f}`: a mutation event's listener, an observer (route 7).
+        if name == "is" || name == "slot" || (namespace == Some("on") && mutation_event(name)) {
             self.touch(Builtin::Dom);
         }
         // `prop:X={v}` compiles to `el.X = v`: a member write like route 3's (review of F4,

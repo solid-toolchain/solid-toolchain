@@ -1897,6 +1897,17 @@ fn a_built_in_the_module_patches_withholds_the_member_fix() {
         "new MutationObserver(() => {}).observe(document, { attributes: true, subtree: true });\n",
         // The global object reached: any of them may be patched.
         "globalThis[\"Ele\" + \"ment\"].prototype.setAttribute = () => {};\n",
+        // Review of #350: reflection, another prototype, the insertion methods.
+        "Reflect.set(Element.prototype, \"setAttribute\", () => {});\n",
+        "HTMLElement.prototype.setAttribute = () => {};\n",
+        "Node.prototype.insertBefore = () => {};\n",
+        "Node.prototype.appendChild = () => {};\n",
+        "Object.defineProperty(document, \"body\", { get() { return null; } });\n",
+        // Observed with nothing patched: a custom element's callback, a mutation event's
+        // listener (synchronous, in order: `DOMAttrModified` sees `title` after `data-a`).
+        "customElements.define(\"x-a\", class extends HTMLElement { attributeChangedCallback() {} });\n",
+        "document.addEventListener(\"DOMAttrModified\", (e) => console.log(e.attrName));\n",
+        "document.addEventListener(\"DOMNodeInserted\", (e) => console.log(e.target.nodeName));\n",
     ] {
         assert_eq!(fixes(patch), [0], "{patch}");
     }
