@@ -303,6 +303,31 @@ const PROBES: &[Probe] = &[
         true,
         Agree::Unasserted,
         false,
+    ), // The same in any case: the HTML parser lowercases tag names (#374 follow-up; a raw text
+    // element's in any case is refused by the compilers' validation: `solid_check`'s tests).
+    probe(
+        "<div><sELECT><div id=\"t\" draggable /></sELECT></div>",
+        true,
+        Agree::Unasserted,
+        false,
+    ),
+    probe(
+        "<div><select><oPTION><div id=\"t\" draggable /></oPTION></select></div>",
+        true,
+        Agree::Unasserted,
+        false,
+    ),
+    probe(
+        "<div><nOSCRIPT><div id=\"t\" draggable /></nOSCRIPT></div>",
+        true,
+        Agree::Unasserted,
+        false,
+    ),
+    probe(
+        "<div><tEMPLATE><div id=\"t\" draggable /></tEMPLATE></div>",
+        true,
+        Agree::Unasserted,
+        false,
     ),
 ];
 

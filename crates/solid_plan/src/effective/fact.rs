@@ -665,7 +665,7 @@ fn confine(element: &Element, effective: &mut Effective, placement: Placement) {
                 "innerHTML" | "textContent"
             ) && writes_content(&effective.attributes[index])
                 && !solid_html::is_void_element(tag)
-                && !matches!(tag, "template" | "noscript" | "textarea")
+                && !one_of(tag, &["template", "noscript", "textarea"])
                 // The server escapes text in a raw-text element (`xmp`, `iframe`…), which the
                 // parser does not decode; `script` and `style` it writes raw.
                 && !(effective.mode.server() && raw_text(tag))
@@ -997,19 +997,28 @@ fn nonempty_content(attribute: &EffectiveAttr) -> bool {
 /// Whether the parser reads `tag`'s content as raw or escapable raw text (in any namespace,
 /// which is not tracked).
 pub(super) fn raw_text(tag: &str) -> bool {
-    matches!(
+    one_of(
         tag,
-        "script"
-            | "style"
-            | "textarea"
-            | "title"
-            | "xmp"
-            | "iframe"
-            | "noembed"
-            | "noframes"
-            | "plaintext"
-            | "noscript"
+        &[
+            "script",
+            "style",
+            "textarea",
+            "title",
+            "xmp",
+            "iframe",
+            "noembed",
+            "noframes",
+            "plaintext",
+            "noscript",
+        ],
     )
+}
+
+/// Whether the tag name `tag`, as written, is one of `list` (lowercase) to the HTML parser,
+/// whose tokenizer lowercases every tag name (`<tEXTAREA>` is a `textarea`; in foreign content
+/// too, before SVG's own names are adjusted).
+pub(super) fn one_of(tag: &str, list: &[&str]) -> bool {
+    list.iter().any(|item| tag.eq_ignore_ascii_case(item))
 }
 
 /// Whether the HTML parser keeps a `child` element written in a `parent` as an element child
@@ -1021,15 +1030,22 @@ pub(super) fn raw_text(tag: &str) -> bool {
 /// start tag closes an `option` it is written directly in, and a ruby part's (`rb`, `rp`, `rt`,
 /// `rtc`) may pop either from under a `ruby` (`solid_html::namespace::child_namespace`).
 pub(super) fn parser_keeps(parent: &str, child: &str, select_open: bool) -> bool {
-    let ruby_part = matches!(child, "rb" | "rp" | "rt" | "rtc");
-    match parent {
-        "option" if select_open => false,
-        "option" => !matches!(child, "option" | "optgroup") && !ruby_part,
-        _ if raw_text(parent) => false,
-        "select" => matches!(child, "option" | "optgroup" | "hr"),
-        "optgroup" if select_open => child == "option",
-        "optgroup" => !ruby_part,
-        _ => true,
+    let ruby_part = one_of(child, &["rb", "rp", "rt", "rtc"]);
+    let select_family = one_of(child, &["option", "optgroup"]);
+    if parent.eq_ignore_ascii_case("option") {
+        !select_open && !select_family && !ruby_part
+    } else if raw_text(parent) {
+        false
+    } else if parent.eq_ignore_ascii_case("select") {
+        select_family || child.eq_ignore_ascii_case("hr")
+    } else if parent.eq_ignore_ascii_case("optgroup") {
+        if select_open {
+            child.eq_ignore_ascii_case("option")
+        } else {
+            !ruby_part
+        }
+    } else {
+        true
     }
 }
 

@@ -126,7 +126,9 @@ impl Reasons {
     /// The parser does not build the family as written: an HTML element in SVG or MathML
     /// content outside an integration point (a breakout tag: `<svg><div>` closes the `svg`), or
     /// a void element there, written with no end tag (`<svg><input><a>` makes the `a` the
-    /// `input`'s child). On a client (a template, or what a hydrating client adopts).
+    /// `input`'s child). On a client (a template, or what a hydrating client adopts); in the
+    /// server's markup, for a breakout tag (a void element there only reparents what follows,
+    /// in the same namespace).
     pub const MARKUP_FOREIGN: Reasons = Reasons(1 << 15);
     /// Any of the three causes the markup may not parse as written ([`Reasons::MARKUP_RAW`],
     /// [`Reasons::MARKUP_ATTRIBUTE`], [`Reasons::MARKUP_FOREIGN`]): a mask for

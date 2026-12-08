@@ -68,7 +68,7 @@
 //!   (`ssrStyleProperties`) and the string is static text, and JSX in an attribute value of
 //!   the family, which the server writes raw inside the quotes while it is static, is
 //!   stringified (`[object Object]`) once it is not (the fix check's fuzzing found it); and
-//!   `MARKUP_FOREIGN` on a client, where the parser does not build the family as written. Raw
+//!   `MARKUP_FOREIGN`, where the parser does not build the family as written. Raw
 //!   server HTML elsewhere in the module (`MARKUP_RAW`: an `innerHTML`, a `<script>`, a
 //!   `<Dynamic>`) does not refuse it (#69 item 4): the fix holds only where the two forms
 //!   print the same bytes in the server's markup (the printed text, below), so whatever that
@@ -394,8 +394,8 @@ impl Check for StyleProp {
         // The string's object form is written apart from the markup on the server (a runtime
         // `ssrStyleProperties`, where the string is static text): not where JSX in an attribute
         // value of the family, written raw inside the quotes while static, is stringified once
-        // dynamic (`MARKUP_ATTRIBUTE`), nor where the client's parser does not build the family
-        // as written (`MARKUP_FOREIGN`). Raw server HTML elsewhere in the module
+        // dynamic (`MARKUP_ATTRIBUTE`), nor where the parser does not build the family as
+        // written (`MARKUP_FOREIGN`). Raw server HTML elsewhere in the module
         // (`MARKUP_RAW`) parses the same around both forms, which print the same bytes. Nor
         // beside a spread.
         let unfixable = reasons.intersects(

@@ -1868,8 +1868,9 @@ const Inner = () => <select><O /></select>;"#,
     ),
     // A void tag stays open in foreign content (the `<a>` is its child), a breakout tag
     // leaves it (the `<a>` is HTML's): the client's family is not built as written, so the
-    // client is not judged; the server's markup holds the URL, reported where the host says a
-    // server renders (as here; unchanged by #374).
+    // client is not judged. After a void tag, the server's markup holds the URL in the same
+    // namespace, reported where the host says a server renders (as here); after a breakout
+    // tag, the server's family is not built as written either (#374 follow-up): a miss.
     (
         r#"const Inner = () => <div><svg><input /><a href="javascript:void(0)">x</a></svg></div>;"#,
         1,
@@ -1878,9 +1879,89 @@ const Inner = () => <select><O /></select>;"#,
     ),
     (
         r#"const Inner = () => <div><svg><b /><a href="javascript:void(0)">x</a></svg></div>;"#,
-        1,
+        0,
         [false, true, true],
         false,
+    ), // A breakout tag (in any case, `font` with `color` too) pops the foreign content in the
+    // server's markup as on the client: what follows is HTML's (an HTML `textarea` or `title`,
+    // whose `<a>` is text). Reported on the server before.
+    // The HTML parser lowercases every tag name: `sVG` opens SVG content (an SVG `iframe`
+    // has no URL sink), `pLAINTEXT` and `tEXTAREA` read the rest as text, a `fORM` in a form
+    // (or a `form` in a `fORM`) makes no element.
+    (
+        r#"const Inner = () => <div><svg><fONT color="red" /><textarea><a href="javascript:void(0)">x</a></textarea></svg></div>;"#,
+        0,
+        [false, false, false],
+        false,
+    ),
+    (
+        r#"const Inner = () => <div><svg><font color="red" /><textarea><a href="javascript:void(0)">x</a></textarea></svg></div>;"#,
+        0,
+        [false, false, false],
+        false,
+    ),
+    (
+        r#"const Inner = () => <div><svg><b /><textarea><a href="javascript:void(0)">x</a></textarea></svg></div>;"#,
+        0,
+        [false, false, false],
+        false,
+    ),
+    (
+        r#"const Inner = () => <div><svg><dIV /><title><a href="javascript:void(0)">x</a></title></svg></div>;"#,
+        0,
+        [false, false, false],
+        false,
+    ),
+    (
+        r#"const Inner = () => <div><sVG><b /><textarea><a href="javascript:void(0)">x</a></textarea></sVG></div>;"#,
+        0,
+        [false, false, false],
+        false,
+    ),
+    (
+        r#"const Inner = () => <sVG><iframe src="javascript:void(0)" /></sVG>;"#,
+        0,
+        [false, false, false],
+        false,
+    ),
+    (
+        r#"const Inner = () => <div><pLAINTEXT /><a href="javascript:void(0)">x</a></div>;"#,
+        0,
+        [false, false, false],
+        false,
+    ),
+    (
+        r#"const Inner = () => <div><tEXTAREA><a href="javascript:void(0)">x</a></tEXTAREA></div>;"#,
+        0,
+        [false, false, false],
+        false,
+    ),
+    (
+        r#"const Inner = () => <div><form><fORM action="javascript:void(0)" /></form></div>;"#,
+        0,
+        [false, false, false],
+        false,
+    ),
+    (
+        r#"const Inner = () => <div><fORM><form action="javascript:void(0)" /></fORM></div>;"#,
+        0,
+        [false, false, false],
+        false,
+    ),
+    // A template rooted at `sVG` is SVG too (`root_namespace`): its `<a>` is SVG's, whose
+    // `href` and XLink `xlink:href` are the sink (the report the follow-up added for the
+    // XLink spelling, as `<svg>` has it).
+    (
+        r#"const Inner = () => <sVG><a href="javascript:void(0)">x</a></sVG>;"#,
+        1,
+        [true, true, true],
+        true,
+    ),
+    (
+        r#"const Inner = () => <sVG><a xlink:href="javascript:void(0)">x</a></sVG>;"#,
+        1,
+        [true, true, true],
+        true,
     ),
 ];
 

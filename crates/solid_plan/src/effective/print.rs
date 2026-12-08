@@ -891,19 +891,12 @@ pub fn ordinary_content(tag: &str) -> bool {
     !super::fact::raw_text(tag)
         && !solid_html::is_void_element(tag)
         && !tag.contains('-')
-        && !matches!(
+        && !super::fact::one_of(
             tag,
-            "table"
-                | "thead"
-                | "tbody"
-                | "tfoot"
-                | "tr"
-                | "colgroup"
-                | "select"
-                | "frameset"
-                | "template"
-                | "html"
-                | "head"
+            &[
+                "table", "thead", "tbody", "tfoot", "tr", "colgroup", "select", "frameset",
+                "template", "html", "head",
+            ],
         )
 }
 

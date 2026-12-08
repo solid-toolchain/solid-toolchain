@@ -929,9 +929,11 @@ fn whether_innerhtml_leaves_other_content() {
 
 /// `MARKUP` is three reasons (C8, #69 item 4): raw server HTML anywhere in the module
 /// (`MARKUP_RAW`), JSX in an attribute value of the family (`MARKUP_ATTRIBUTE`), both in the
-/// markup modes only, and an HTML element in foreign content (`MARKUP_FOREIGN`), on a client
-/// only. Each is set alone for its cause, in the modes that keep it, and `MARKUP` is their
-/// mask.
+/// markup modes only, and an HTML element in foreign content (`MARKUP_FOREIGN`), in every web
+/// mode (a breakout pops the foreign content in the server's markup too), or a void element
+/// there, on a client only (the server's markup only reparents what follows it, in the same
+/// namespace). Each is set alone for its cause, in the modes that keep it, and `MARKUP` is
+/// their mask.
 #[test]
 fn markup_is_three_reasons_each_in_its_modes() {
     let markup_modes = &[Mode::DomHydratable, Mode::Ssr, Mode::SsrHydratable][..];
@@ -950,12 +952,12 @@ fn markup_is_three_reasons_each_in_its_modes() {
             Reasons::MARKUP_ATTRIBUTE,
             markup_modes,
         ),
-        // An HTML element in SVG content: on a client.
+        // An HTML element in SVG content, in any case (#374 follow-up: the server's too).
         (
             r#"const v = <svg><div title="a" /></svg>;"#,
             title(),
             Reasons::MARKUP_FOREIGN,
-            &[Mode::Dom, Mode::DomHydratable][..],
+            &WEB[..],
         ),
     ] {
         for mode in WEB {
@@ -971,6 +973,29 @@ fn markup_is_three_reasons_each_in_its_modes() {
                 modes.contains(&mode),
                 "{source} {mode:?}"
             );
+        }
+    }
+    // A breakout tag in any case, the server's too; a void element there: on a client.
+    for (source, tag, modes) in [
+        (
+            r#"const v = <svg><dIV title="a" /></svg>;"#,
+            "dIV",
+            &WEB[..],
+        ),
+        (
+            r#"const v = <svg><input title="a" /></svg>;"#,
+            "input",
+            &[Mode::Dom, Mode::DomHydratable][..],
+        ),
+    ] {
+        for mode in WEB {
+            let (.., reasons) = ask_tag(source, tag, mode, Sink::attribute("title", tag));
+            let expected = if modes.contains(&mode) {
+                Reasons::MARKUP_FOREIGN
+            } else {
+                Reasons::NONE
+            };
+            assert_eq!(reasons, expected, "{source} {mode:?}");
         }
     }
     assert_eq!(

@@ -604,9 +604,9 @@ impl RenderFacts {
     /// tag (inside an HTML `textarea`, `script`, `style`, `title`, `select`, `noscript`,
     /// `iframe`, ...; an `option` or `optgroup` where a `select` may be open around it, as in
     /// the server's markup, where a caller may write it in one, and an `option` or `optgroup`
-    /// start tag directly in an `option`; a `form` in an HTML `form` of the same template), and
-    /// for a
-    /// node that is not a planned element. The premise is the root's markup parsed as written,
+    /// start tag directly in an `option`; a `form` in an HTML `form` of the same template; each
+    /// tag name in any case, which the tokenizer lowercases), and for a node that is not a
+    /// planned element. The premise is the root's markup parsed as written,
     /// as for every other answer of these facts: whether the tree is built so (an HTML element
     /// in foreign content breaks out of it) is [`Reasons::MARKUP_FOREIGN`] and the family's facts.
     pub fn namespace(&self, plans: &Plans, node: NodeId, mode: Mode) -> Option<Namespace> {
@@ -860,7 +860,8 @@ impl RenderFacts {
                 // Universal facts of an element planned for another renderer are unknown.
                 let incompatible = mode == Mode::Universal && !element.universal;
                 let foreign = context.foreign
-                    || matches!(tag, "svg" | "math")
+                    || tag.eq_ignore_ascii_case("svg")
+                    || tag.eq_ignore_ascii_case("math")
                     || (context.template_root && solid_html::xml_wrapper(tag, None).is_some());
                 // A DOM template is parsed in its wrapper; the server's markup (and what a
                 // hydrating client adopts) where a caller writes it, which the module does not
@@ -875,7 +876,9 @@ impl RenderFacts {
                     context.namespace
                 };
                 let namespace = namespace.filter(|namespace| {
-                    !(context.in_form && *namespace == Namespace::Html && tag == "form")
+                    !(context.in_form
+                        && *namespace == Namespace::Html
+                        && tag.eq_ignore_ascii_case("form"))
                 });
                 if context.emitted != Some(false) && !incompatible {
                     self.scan_element(element, &effective, mode, context, scan);
@@ -898,17 +901,18 @@ impl RenderFacts {
                 // client walks into a template's inert content and fails), a void element
                 // given content, or an element an attribute may replace (`outerHTML`,
                 // `outerText`, in any spelling).
-                let unclaimed = matches!(tag, "html" | "head" | "body" | "template" | "noscript")
-                    || element.spread.is_some()
-                    || effective
-                        .attributes
-                        .iter()
-                        .any(|attribute| fact::replaces_element(&attribute.name))
-                    || (solid_html::is_void_element(tag)
-                        && effective
+                let unclaimed =
+                    fact::one_of(tag, &["html", "head", "body", "template", "noscript"])
+                        || element.spread.is_some()
+                        || effective
                             .attributes
                             .iter()
-                            .any(|attribute| fact::content_name(&attribute.name)));
+                            .any(|attribute| fact::replaces_element(&attribute.name))
+                        || (solid_html::is_void_element(tag)
+                            && effective
+                                .attributes
+                                .iter()
+                                .any(|attribute| fact::content_name(&attribute.name)));
                 let (emitted, rendered, placed) = if incompatible {
                     (None, None, None)
                 } else if unclaimed {
@@ -1056,7 +1060,7 @@ impl RenderFacts {
                     // its content render for sure: not inside a template's inert content, a
                     // `<noscript>` (text to a browser with scripting) or what is adopted.
                     let boundary =
-                        matches!(tag, "template" | "noscript" | "html" | "head" | "body")
+                        fact::one_of(tag, &["template", "noscript", "html", "head", "body"])
                             || placement.adopted;
                     // Nor what the HTML parser does not keep as an element child.
                     let kept = match child {
@@ -1100,12 +1104,13 @@ impl RenderFacts {
                         insertable: insertable && !child_foreign,
                         template_root: false,
                         adopted: placement.adopted,
-                        inert: context.inert || tag == "template",
+                        inert: context.inert || tag.eq_ignore_ascii_case("template"),
                         select,
                         foreign: child_foreign,
                         namespace: child_namespace,
                         in_form: context.in_form
-                            || (tag == "form" && namespace == Some(Namespace::Html)),
+                            || (tag.eq_ignore_ascii_case("form")
+                                && namespace == Some(Namespace::Html)),
                         in_select: context.in_select || tag.eq_ignore_ascii_case("select"),
                         refused_unemitted: matches!(mode, Mode::Dom | Mode::DomHydratable)
                             && !incompatible
@@ -1330,19 +1335,25 @@ impl RenderFacts {
         // a breakout tag, which leaves the content for HTML (a `font` with `color`, `face` or
         // `size` too, in any case: the tokenizer lowers `fONT`), and builds it as written where
         // its end tag is: not a void element's, which the compilers write without one
-        // (`<svg><input><a>` makes the `a` the `input`'s child). Any other tag is SVG's or MathML's own element, known or not
-        // (`<svg><plaintext></plaintext>` is no raw text there: the tokenizer's state changes
-        // only at an HTML element), and the compilers write its text escaped.
-        if mode != Mode::Universal
-            && context.foreign
-            && (tag.eq_ignore_ascii_case("font")
-                || solid_html::namespace::breaks_out(tag)
-                || solid_html::is_void_element(tag))
-        {
-            if client {
+        // (`<svg><input><a>` makes the `a` the `input`'s child). Any other tag is SVG's or
+        // MathML's own element, known or not (`<svg><plaintext></plaintext>` is no raw text
+        // there: the tokenizer's state changes only at an HTML element), and the compilers
+        // write its text escaped.
+        //
+        // A breakout pops the foreign elements: what follows it in the markup is parsed as
+        // HTML where the facts answer SVG's or MathML's (`<svg><b></b><textarea><a>`: an HTML
+        // `textarea`, whose `<a>` is text). The server's markup is no different: the family is
+        // not built as written there either. A void element only reparents what follows it in
+        // the server's markup, in the same namespace (its tree is not known).
+        if mode != Mode::Universal && context.foreign {
+            if tag.eq_ignore_ascii_case("font") || solid_html::namespace::breaks_out(tag) {
                 scan.broken = true;
-            } else {
-                scan.tree = true;
+            } else if solid_html::is_void_element(tag) {
+                if client {
+                    scan.broken = true;
+                } else {
+                    scan.tree = true;
+                }
             }
         }
     }
