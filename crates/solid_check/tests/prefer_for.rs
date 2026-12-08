@@ -2004,3 +2004,120 @@ fn no_type_grant_where_the_module_touches_the_props_list() {
         [1, 1]
     );
 }
+
+/// Review of #386: what the module itself writes through its data stays seen when the walk
+/// reaches a record past a method's or a built-in's result (`items.at(0)`, `items.find(f)`,
+/// `items.filter(f).forEach(…)`, `items.slice()[0]`, `items.entries()`), through a `for … of`
+/// variable, a local alias (`const first = items[0]`, `const [first] = items`, `const c =
+/// conf`), any name a callback given the list binds (`reduce`'s item, `toSorted`'s, a default),
+/// or exported as a record (`export const first = items[0]`, `export default items[0]`): a
+/// getter given to a record, a store's member stored in one, still reported. Left to the
+/// premise (code the data is handed to): a call's argument, a returned value, `new Proxy`,
+/// `Array.prototype.forEach.call`, an array literal holding it.
+#[test]
+fn module_data_written_through_aliases_stays_reported() {
+    let prelude = "import { createSignal, createStore } from 'solid-js';\nconst [t, setT] = createSignal(0);\nexport const bump = () => setT(1);\nconst [st] = createStore({ row: { lines: 2 } });\n";
+    let inner = "(item) => <ul>{Array.from({ length: item.lines }).map(() => <li />)}</ul>";
+    let conf = "[1, ...(conf.s === 'a' ? [2] : [])].map(() => <li />)";
+    let sources = [
+        (
+            "const items = [{ lines: 2 }];\nfor (const x of items) Object.defineProperty(x, 'lines', { get: () => t() });",
+            inner,
+        ),
+        (
+            "const items = [{ lines: 2 }];\nfor (const x of items) x.lines = st.row;",
+            inner,
+        ),
+        (
+            "const items = [{ lines: 2 }];\nlet x;\nfor (x of items);",
+            inner,
+        ),
+        (
+            "const items = [{ lines: 2 }];\nObject.defineProperty(items.find(() => true), 'lines', { get: () => t() });",
+            inner,
+        ),
+        (
+            "const items = [{ lines: 2 }];\nitems.at(0).lines = st.row;",
+            inner,
+        ),
+        (
+            "const items = [{ lines: 2 }];\n(items?.at(0)).lines = st.row;",
+            inner,
+        ),
+        (
+            "const items = [{ lines: 2 }];\nitems.filter(() => true).forEach((x) => { x.lines = st.row; });",
+            inner,
+        ),
+        (
+            "const items = [{ lines: 2 }];\nObject.values(items).forEach((x) => { x.lines = st.row; });",
+            inner,
+        ),
+        (
+            "const items = [{ lines: 2 }];\nconst first = items[0];\nfirst.lines = st.row;",
+            inner,
+        ),
+        (
+            "const items = [{ lines: 2 }];\nconst [first] = items;\nObject.defineProperty(first, 'lines', { get: () => t() });",
+            inner,
+        ),
+        (
+            "const items = [{ lines: 2 }];\nexport const first = items[0];",
+            inner,
+        ),
+        (
+            "const items = [{ lines: 2 }];\nexport const all = items;",
+            inner,
+        ),
+        (
+            "const items = [{ lines: 2 }];\nexport default items[0];",
+            inner,
+        ),
+        (
+            "const items = [{ lines: 2 }];\nitems.slice()[0].lines = st.row;",
+            inner,
+        ),
+        (
+            "const items = [{ lines: 2 }];\nitems.reduce((acc, x) => { x.lines = st.row; return acc; }, 0);",
+            inner,
+        ),
+        (
+            "const items = [{ lines: 2 }];\nitems.toSorted((a) => { a.lines = st.row; return 0; });",
+            inner,
+        ),
+        (
+            "const items = [{ lines: 2 }];\nitems.forEach((a = 1) => { a.lines = st.row; });",
+            inner,
+        ),
+        (
+            "const items = [{ box: { lines: 2 } }];\nitems.forEach(({ box }) => { box.lines = st.row; });",
+            inner,
+        ),
+        (
+            "const items = [{ lines: 2 }];\nitems.entries().next().value[1].lines = st.row;",
+            inner,
+        ),
+        (
+            "const conf = { s: 'a', f: () => 1 };\nconst c = conf;\nconst d = c;\nObject.defineProperty(d, 's', { get: () => t() });",
+            conf,
+        ),
+        (
+            "const conf = { s: 'a', f: () => 1 };\nexport const c = conf;",
+            conf,
+        ),
+    ];
+    for (declaration, child) in sources {
+        let child = if child == inner {
+            format!("items.map({inner})")
+        } else {
+            child.to_owned()
+        };
+        let source = format!(
+            "{prelude}{declaration}\nexport function App() {{ return <div><b>{{t()}}</b>{{{child}}}</div>; }}"
+        );
+        let reported = spans(&source, &check(RULE, &source));
+        assert!(
+            reported.iter().any(|span| span.contains("=> <li")),
+            "{source}\n{reported:?}"
+        );
+    }
+}
