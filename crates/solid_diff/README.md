@@ -168,7 +168,13 @@ crates/solid_diff/scripts/delta-gate.sh --only typed           # the typed corpu
     host reports stays out of this pass: style-prop (the host does not know the output mode),
     3 no-destructure rows (W4, the unattested static marker) and 1
     no-write-in-pure-computation row (D1): those are the `compile` pass's to measure. A side
-    without `tools/types/solid_typed` turns the pass off, with a warning. The pass checks the
+    without `tools/types/solid_typed` turns the pass off, with a warning (a head without it
+    whose base has it stops the gate: the pass would vanish unseen); a side whose build fails
+    stops it. A kept project copy has Solid linked again on each run, and Solid's packages are
+    part of the reports' fingerprint. The verdict section checks the pass itself on the head
+    alone (a base equal to the head hides nothing): it fails when the head reports none of the
+    ledger's typed-only rows (`typed pass only` in the note: the type layer resolved nothing),
+    or leaves a checkout `(unchecked)` that the base checked. The pass checks the
     corpus in about a second per side; its cost is the two builds of tsrs (about 3 minutes cold
     on a laptop; the second side rebuilds only the touched crates). The workflow runs it in a
     job of its own, in parallel with the others (`tests/typed_pass.rs` holds the conversion).
@@ -246,7 +252,9 @@ crates/solid_diff/scripts/delta-gate.sh --only typed           # the typed corpu
     gained, a lost `TRUE` recall lost;
   - the rows the head's ledger removes or gives another verdict, against the base's (the gate
     reads the head's ledger: a change that edits it shows it next to what it gains);
-  - every report the ledger forbids.
+  - every report the ledger forbids;
+  - with the typed pass: how many of the ledger's typed-only rows each side reports, the
+    checkouts the head left unchecked, and the pass's own failures (above).
 
   The gate exits 3 when a pass gains a report at a `FALSE` site, or a report with no verdict
   in a rule that has `FALSE` rows. The workflow writes its summary and artifact first, then

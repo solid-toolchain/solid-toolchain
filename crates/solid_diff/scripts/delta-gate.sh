@@ -237,6 +237,11 @@ main() {
   # The typed pass builds each side's tools/types: a side without it has no typed build.
   local typed_manifest=tools/types/solid_typed/Cargo.toml
   if [ "$typed" = 1 ]; then
+    # A head that drops the types workspace the base has would turn the pass off unseen.
+    if git cat-file -e "$base_sha:$typed_manifest" 2>/dev/null && ! git cat-file -e "$head_sha:$typed_manifest" 2>/dev/null; then
+      echo "delta gate: the base has $typed_manifest and the head (${head_sha:0:12}) does not: the typed pass cannot compare them (--only without typed to skip it)" >&2
+      return 1
+    fi
     for side in base head; do
       if [ "$side" = base ]; then sha=$base_sha; else sha=$head_sha; fi
       if ! git cat-file -e "$sha:$typed_manifest" 2>/dev/null; then
@@ -312,6 +317,10 @@ main() {
     if [ "$typed" = 1 ]; then
       shasum < "$here/delta-gate.mjs"
       shasum < "$typed_sources"
+      # The Solid packages linked into the projects (a reinstall that moves them).
+      for pkg in solid-js @solidjs/web @solidjs/signals; do
+        (cd "$solid_modules/$pkg" && pwd -P && shasum < package.json)
+      done
     fi
     (cd "$inputs" && find . -type f | LC_ALL=C sort | xargs shasum)
     shasum < "$reporter"
@@ -320,7 +329,7 @@ main() {
       (cd "$projects" && find . -type f | LC_ALL=C sort | xargs shasum)
       ls "$store"
     fi
-    if has corpus && [ -n "$corpus" ]; then (cd "$corpus" && ls -d ./*/.corpus-complete 2>/dev/null); fi
+    if { has corpus || [ "$typed" = 1 ]; } && [ -n "$corpus" ]; then (cd "$corpus" && ls -d ./*/.corpus-complete 2>/dev/null); fi
   } | shasum | cut -c1-16)
   mkdir -p "$dir/reports"
 
@@ -528,7 +537,7 @@ main() {
     echo "delta gate: the corpus verdicts: $out.verdicts.md ($out.verdicts.tsv)" >&2
   fi
   if [ "$verdict_status" != 0 ]; then
-    echo "delta gate: FAILED: the head gains a corpus report the verdict ledger forbids (\`### Corpus verdicts\` above)" >&2
+    echo "delta gate: FAILED: the head gains a corpus report the verdict ledger forbids, or the typed pass fails its own check (\`### Corpus verdicts\` above)" >&2
   fi
   return "$verdict_status"
 }

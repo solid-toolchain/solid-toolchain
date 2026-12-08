@@ -484,6 +484,9 @@ function typedProjects(args) {
     const to = path.join(out, name);
     const done = path.join(to, ".git", "typed-project");
     if (fs.existsSync(done)) {
+      // Linked again: a reinstall may have moved the packages a kept copy points at (a dangling
+      // link leaves Solid's types unresolved on both sides).
+      linkSolid(to, modules);
       kept++;
       continue;
     }
@@ -492,17 +495,27 @@ function typedProjects(args) {
       recursive: true,
       filter: source => ![".git", "node_modules"].includes(path.basename(source)) || source === from
     });
-    for (const pkg of ["solid-js", "@solidjs/web", "@solidjs/signals"]) {
-      const link = path.join(to, "node_modules", pkg);
-      fs.mkdirSync(path.dirname(link), { recursive: true });
-      fs.symlinkSync(fs.realpathSync(path.join(modules, pkg)), link, "dir");
-    }
+    linkSolid(to, modules);
     fs.mkdirSync(path.join(to, ".git"), { recursive: true });
     fs.writeFileSync(done, "");
     made++;
   }
   console.error(`delta gate typed projects: ${made} made, ${kept} kept, in ${out}`);
   return 0;
+}
+
+// Links Solid's three packages from `modules` into the project `to`'s `node_modules`.
+function linkSolid(to, modules) {
+  for (const pkg of ["solid-js", "@solidjs/web", "@solidjs/signals"]) {
+    const link = path.join(to, "node_modules", pkg);
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    try {
+      fs.unlinkSync(link);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    fs.symlinkSync(fs.realpathSync(path.join(modules, pkg)), link, "dir");
+  }
 }
 
 // `typed <solid-check> <projects> <report> --sources <sources.json>`:
@@ -1130,7 +1143,33 @@ function verdictSection(ledgerFile, corpus, passes, rules, outPrefix, baseLedger
   // Per pass, the base's corpus reports the ledger has no row for (a pseudo-rule's line, such as
   // the typed pass's `(unchecked-files)`, left out): what a pass reports that no audit judged.
   const unaudited = [];
+  // The typed pass's own health, checked on the head alone (a base equal to the head hides
+  // nothing here): a project the head could not check that the base did, and none of the
+  // ledger's typed-only rows (`typed pass only` in the note: reports only the type layer makes)
+  // reported, which means the type layer resolved nothing (Solid's types unlinked, a broken
+  // build that still runs). Either fails the gate.
+  const broken = [];
+  const typedNotes = [];
   for (const [pass, baseReport, headReport] of passes) {
+    if (pass === "typed-project") {
+      const unchecked = report =>
+        new Map(parseReport(report).filter(e => e.rule === "(unchecked)").map(e => [e.file.slice(CORPUS_PREFIX.length), e.message]));
+      const [before, after] = [unchecked(baseReport), unchecked(headReport)];
+      for (const [project, why] of after) {
+        if (!before.has(project)) broken.push(`${project}: the head's solid-check could not check it, the base's did (${why})`);
+      }
+      if (after.size) typedNotes.push(`The head's typed pass left ${after.size} project(s) unchecked: ${[...after.keys()].join(", ")}.`);
+      const typedOnly = [...ledger.byKey].filter(([, row]) => row.note.startsWith("typed pass only") && wanted(row.rule));
+      if (typedOnly.length) {
+        const headSites = counts(parseReport(headReport));
+        const baseSites = counts(parseReport(baseReport));
+        const found = sites => typedOnly.reduce((n, [key, row]) => n + Math.min(row.count, sites.get(key)?.length ?? 0), 0);
+        const total = typedOnly.reduce((n, [, row]) => n + row.count, 0);
+        const [b, h] = [found(baseSites), found(headSites)];
+        typedNotes.push(`The ledger's typed-only rows (reports only the type layer makes) found by the typed pass: base ${b} of ${total}, head ${h} of ${total}.`);
+        if (h === 0) broken.push(`the head's typed pass reports none of the ledger's ${total} typed-only row(s): its type layer resolved nothing (Solid's types unlinked, a broken typed build), or a corpus bump moved every row (re-anchor them)`);
+      }
+    }
     const base = counts(parseReport(baseReport));
     const head = counts(parseReport(headReport));
     let none = 0;
@@ -1186,6 +1225,7 @@ function verdictSection(ledgerFile, corpus, passes, rules, outPrefix, baseLedger
     "",
     `The base's corpus reports with no ledger row, per pass: ${unaudited.join(", ")}.`
   );
+  for (const note of typedNotes) out.push("", note);
   if (coverage.stale.length) {
     out.push(
       "",
@@ -1229,8 +1269,12 @@ function verdictSection(ledgerFile, corpus, passes, rules, outPrefix, baseLedger
     out.push(`The verdict gate FAILS: ${failures.reduce((n, f) => n + f.gained, 0)} report(s) gained where the ledger forbids it:`, "");
     for (const f of failures) out.push(`- ${f.rule} (${f.pass}) +${f.gained} at ${f.at}: ${f.why}`);
   } else out.push("The verdict gate passes: no report gained at a FALSE site, and none unaudited in a rule with FALSE rows.");
+  if (broken.length) {
+    out.push("", "The typed pass FAILS its own check (it would compare nothing):", "");
+    for (const b of broken) out.push(`- ${b}`);
+  }
   print();
-  return failures.length ? VERDICT_FAILURE : 0;
+  return failures.length || broken.length ? VERDICT_FAILURE : 0;
 }
 
 process.exitCode = main(process.argv.slice(2));
