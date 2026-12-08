@@ -14,7 +14,7 @@
 use oxc_ast::{AstKind, ast::*};
 use oxc_ast_visit::Visit;
 use oxc_semantic::Scoping;
-use oxc_span::GetSpan;
+use oxc_span::{GetSpan, Span};
 use oxc_syntax::{node::NodeId, symbol::SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_syntax::Module;
@@ -59,8 +59,8 @@ pub struct JsxFacts {
     /// Whether a template of the module's native elements may be one the HTML parser rebuilds
     /// (`solid_html::validate::Nesting`, over the JSX tree).
     may_restructure: bool,
-    /// Whether a comment sits where a static marker is read ([`JsxFacts::may_be_marked`]).
-    may_be_marked: bool,
+    /// The first comment found where a static marker is read ([`JsxFacts::marker_comment`]).
+    marker_comment: Option<Span>,
 }
 
 /// The nodes whose subtrees hold JSX, each with the last node of its subtree that holds JSX;
@@ -124,7 +124,14 @@ impl JsxFacts {
     /// some `staticMarker` that comment is the marker; where it is `false`, the module means
     /// the same under every marker. A superset of the analysis's own marker tests (W4).
     pub fn may_be_marked(&self) -> bool {
-        self.may_be_marked
+        self.marker_comment.is_some()
+    }
+
+    /// The comment that makes [`JsxFacts::may_be_marked`] hold: the first, in tree order, the
+    /// analysis would compare with a marker (a run's first comment, `Module::is_marked`). What
+    /// a host names when the build's marker is not attested (W4).
+    pub fn marker_comment(&self) -> Option<Span> {
+        self.marker_comment
     }
 
     pub fn len(&self) -> usize {
@@ -279,14 +286,15 @@ struct Collector<'m, 'a> {
 impl<'a> Visit<'a> for Collector<'_, 'a> {
     fn enter_node(&mut self, kind: AstKind<'a>) {
         solid_kernel::work::tick();
-        if !self.facts.may_be_marked && self.commented {
-            self.facts.may_be_marked = match kind {
+        if self.facts.marker_comment.is_none() && self.commented {
+            let module = self.module;
+            self.facts.marker_comment = match kind {
                 AstKind::JSXExpressionContainer(container) => container
                     .expression
                     .as_expression()
-                    .is_some_and(|expression| self.module.comment_before(expression.span().start)),
-                AstKind::JSXElement(element) => self.module.comment_before(element.span.start),
-                AstKind::JSXFragment(fragment) => self.module.comment_before(fragment.span.start),
+                    .and_then(|expression| module.marker_comment_before(expression.span().start)),
+                AstKind::JSXElement(element) => module.marker_comment_before(element.span.start),
+                AstKind::JSXFragment(fragment) => module.marker_comment_before(fragment.span.start),
                 // A property's value in an object written (through parentheses) as an
                 // attribute's whole value (`style={{ color: /*m*/ v }}`, #323: the compiler reads
                 // the marker on a split `style` or `class` object's values, and the analysis
@@ -296,29 +304,28 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
                     Some(JSXAttributeValue::ExpressionContainer(container)) => container
                         .expression
                         .as_expression()
-                        .is_some_and(|expression| match expression.without_parentheses() {
-                            Expression::ObjectExpression(object) => {
-                                object.properties.iter().any(|property| {
-                                    matches!(property, ObjectPropertyKind::ObjectProperty(property)
-                                        if self.module.comment_before(property.value.span().start))
-                                })
-                            }
-                            _ => false,
+                        .and_then(|expression| match expression.without_parentheses() {
+                            Expression::ObjectExpression(object) => object
+                                .properties
+                                .iter()
+                                .find_map(|property| match property {
+                                    ObjectPropertyKind::ObjectProperty(property) => {
+                                        module.marker_comment_before(property.value.span().start)
+                                    }
+                                    _ => None,
+                                }),
+                            _ => None,
                         }),
-                    _ => false,
+                    _ => None,
                 },
                 // `{/*m*/ ...value}`, and `{.../*m*/ value}` (the argument's leading comment).
-                AstKind::JSXSpreadAttribute(spread) => {
-                    self.module
-                        .opens_with_comment(spread.span.start + 1, spread.argument.span().start)
-                        || self.module.comment_before(spread.argument.span().start)
-                }
-                AstKind::JSXSpreadChild(spread) => {
-                    self.module
-                        .opens_with_comment(spread.span.start + 1, spread.expression.span().start)
-                        || self.module.comment_before(spread.expression.span().start)
-                }
-                _ => false,
+                AstKind::JSXSpreadAttribute(spread) => module
+                    .opening_comment(spread.span.start + 1, spread.argument.span().start)
+                    .or_else(|| module.marker_comment_before(spread.argument.span().start)),
+                AstKind::JSXSpreadChild(spread) => module
+                    .opening_comment(spread.span.start + 1, spread.expression.span().start)
+                    .or_else(|| module.marker_comment_before(spread.expression.span().start)),
+                _ => None,
             };
         }
         match kind {
