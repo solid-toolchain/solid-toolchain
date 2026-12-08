@@ -5,7 +5,8 @@
 //   `SOLID_EQUIV_BUNDLE_CACHE` names; `off` turns the disk cache off), keyed by everything that
 //   decides the output: the options (code, platform, format, conditions, define, nodePaths, ...),
 //   the virtual files, esbuild's version, the lockfile and the installed Solid packages, and
-//   checked against the contents of every file it read outside `node_modules`;
+//   checked against the contents of every file it read (the installed packages' included: a
+//   file edited or patched in place under `node_modules` leaves the lockfile as it was);
 // - with `shared: true`, leaves Solid's runtime out of the probe's bundle (#360). Each import of
 //   `solid-js`, `@solidjs/web` or `@solidjs/signals` (any of their entries, from the probe or from
 //   a package it bundles) is resolved by esbuild as usual, with the probe's own platform,
@@ -56,8 +57,6 @@ const RUNTIME_DIRS = ["solid-js", "@solidjs/web", "@solidjs/signals"].map(packag
 const RUNTIME_SPECIFIER = /^(?:solid-js|@solidjs\/(?:web|signals))(?:\/.*)?$/;
 const inRuntime = (file) => RUNTIME_DIRS.some((dir) => file.startsWith(dir + path.sep));
 
-const nodeModules = path.join(repoDir, "node_modules") + path.sep;
-
 // What every key includes besides the build's own inputs.
 const ENVIRONMENT = sha(
   JSON.stringify({
@@ -79,17 +78,12 @@ if (process.env.SOLID_EQUIV_BUNDLE_STATS) {
   process.on("exit", () => process.stderr.write(`solid-equiv bundles: ${JSON.stringify(stats)}\n`));
 }
 
-// The files a build read that its key does not cover: outside the installed packages (covered by
-// the lockfile), not virtual (covered by the options).
-// A metafile's files (not virtual), absolute.
+// A metafile's files (not virtual: those the options cover), absolute: what a bundle on disk is
+// checked against.
 const realInputs = (metafile, base) =>
   Object.keys(metafile.inputs)
     .filter((input) => input !== "<stdin>" && !/^[a-z-]+:/.test(input))
     .map((input) => path.resolve(base, input));
-
-function checkedInputs(metafile, base) {
-  return realInputs(metafile, base).filter((file) => !file.startsWith(nodeModules));
-}
 
 function fileHash(file) {
   try {
@@ -124,7 +118,7 @@ async function memoized(kind, key, make) {
     stats.built++;
     if (file) {
       try {
-        const inputs = checkedInputs(metafile, base).map((input) => [input, fileHash(input)]);
+        const inputs = realInputs(metafile, base).map((input) => [input, fileHash(input)]);
         fs.mkdirSync(path.dirname(file), { recursive: true });
         const temporary = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}`;
         fs.writeFileSync(temporary, JSON.stringify({ inputs, value }));

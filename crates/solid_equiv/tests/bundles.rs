@@ -240,3 +240,67 @@ m(typeof Feature + " " + typeof renderToString);
             .contains("No matching export")
     );
 }
+
+/// A bundle on disk is served only while every file it read is unchanged, the installed packages'
+/// files included (an edited `node_modules/solid-js`, a package patched in place): the cache
+/// never serves the bundle of a file as it was. A package of its own, under the repository's
+/// `node_modules` (where the installed packages live), found through `nodePaths`.
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn an_edited_installed_file_is_bundled_again() {
+    let repo = runner_dir().join("../../..").canonicalize().unwrap();
+    let modules = repo
+        .join("node_modules")
+        .join(format!(".solid-equiv-bundles-test-{}", std::process::id()));
+    let package = modules.join("equiv-cache-probe");
+    std::fs::create_dir_all(&package).unwrap();
+    struct Remove(std::path::PathBuf);
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _remove = Remove(modules.clone());
+    let cache = modules.join("cache");
+    std::fs::write(
+        package.join("package.json"),
+        r#"{ "name": "equiv-cache-probe", "main": "index.js" }"#,
+    )
+    .unwrap();
+    // Each build in a process of its own: the disk cache, not the process's memory.
+    let bundle = || {
+        let script = format!(
+            r#"require({runner}).build({{
+  stdin: {{ contents: 'import {{ v }} from "equiv-cache-probe"; console.log(v);', resolveDir: {dir}, loader: "js" }},
+  bundle: true, format: "cjs", platform: "node", write: false, logLevel: "silent", nodePaths: [{dir}]
+}}).then((text) => process.stdout.write(text));"#,
+            runner = json!(runner_dir().join("bundle.cjs")),
+            dir = json!(modules),
+        );
+        let output = std::process::Command::new("node")
+            .arg("-e")
+            .arg(script)
+            .env("SOLID_EQUIV_BUNDLE_CACHE", &cache)
+            .env("SOLID_EQUIV_BUNDLE_STATS", "1")
+            .output()
+            .expect("node");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    std::fs::write(package.join("index.js"), "export const v = 'first';\n").unwrap();
+    let (first, _) = bundle();
+    assert!(first.contains("'first'") || first.contains("\"first\""), "{first}");
+    let (again, stats) = bundle();
+    assert_eq!(again, first);
+    assert!(stats.contains(r#""disk":1"#), "the cache is used: {stats}");
+    std::fs::write(package.join("index.js"), "export const v = 'second';\n").unwrap();
+    let (edited, _) = bundle();
+    assert!(edited.contains("second"), "a stale bundle: {edited}");
+}
