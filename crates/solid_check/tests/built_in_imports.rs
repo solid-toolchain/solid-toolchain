@@ -62,12 +62,16 @@ fn imported_under_another_name_writes_that_name() {
     );
     let imports = "import { For as Each } from 'solid-js';\n";
     let source = format!(
-        "{imports}export function A(props) {{ return <ul>{{Array.from(props.rows).map((n) => <li>{{n}}</li>)}}</ul>; }}"
+        "{imports}export function A(props) {{ return <ul>{{Array.from(props.rows).map((n) => <li>{{typeof n === \"number\" && n}}</li>)}}</ul>; }}"
     );
+    // Under a host attesting no hydration: a prop's list is not proven the same in both
+    // builds (#232 (c)).
+    let diagnostics = check_spa(PREFER_FOR, &source);
+    assert_eq!(diagnostics.len(), 1, "{source}");
     assert_eq!(
-        first_fix(PREFER_FOR, &source),
+        diagnostics[0].suggestions[0].apply(&source),
         format!(
-            "{imports}export function A(props) {{ return <ul><Each each={{Array.from(props.rows)}}>{{(n) => <li>{{n}}</li>}}</Each></ul>; }}"
+            "{imports}export function A(props) {{ return <ul><Each each={{Array.from(props.rows)}}>{{(n) => <li>{{typeof n === \"number\" && n}}</li>}}</Each></ul>; }}"
         )
     );
     // An alias spelled as an element (`<show>`) is no component: `Show` is imported as well.
@@ -253,8 +257,9 @@ fn switch_and_match_share_one_import() {
 
 #[test]
 fn two_fixes_add_the_same_edit() {
-    let source = "import { a } from './a';\nexport function A(props) { return <div><ul>{Array.from(props.a).map((x) => <li>{x}</li>)}</ul><ol>{Array.from(props.b).map((x) => <li>{x}</li>)}</ol></div>; }";
-    let diagnostics = check(PREFER_FOR, source);
+    let source = "import { a } from './a';\nexport function A(props) { return <div><ul>{Array.from(props.a).map((x) => <li>{typeof x === \"string\" && x}</li>)}</ul><ol>{Array.from(props.b).map((x) => <li>{typeof x === \"string\" && x}</li>)}</ol></div>; }";
+    // Under a host attesting no hydration (props' lists, #232 (c)).
+    let diagnostics = check_spa(PREFER_FOR, source);
     assert_eq!(diagnostics.len(), 2);
     let import = |diagnostic: &Diagnostic| diagnostic.suggestions[0].edits[0].clone();
     assert_eq!(import(&diagnostics[0]), import(&diagnostics[1]));

@@ -64,6 +64,16 @@ fn run_under(
     )
 }
 
+/// Reported, with no fix: the fix-offer gate (#232 part A) withholds it where the module
+/// visibly replaces or observes a built-in, or may run code from a string (fact F4). Each
+/// caller names the reason F4 finds.
+fn withheld(source: &str) {
+    let source = unchecked(source);
+    let diagnostics = check(RULE, &source);
+    assert_eq!(diagnostics.len(), 1, "{source}");
+    assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+}
+
 fn renamed(source: &str) -> String {
     fixed(RULE, &unchecked(source))
         .strip_prefix(NOCHECK)
@@ -90,11 +100,6 @@ fn a_function_written_as_an_attribute() {
             "function go() {}\nconst a = <input oninput={go} />;",
             "function go() {}\nconst a = <input onInput={go} />;",
         ),
-        // Solid's bound form.
-        (
-            "const a = <div onmousedown={[(id, e) => pick(id, e), 1]} />;",
-            "const a = <div onMouseDown={[(id, e) => pick(id, e), 1]} />;",
-        ),
         // The declared spelling, or the event capitalized.
         (
             "const a = <div ondblclick={() => {}} />;",
@@ -104,11 +109,7 @@ fn a_function_written_as_an_attribute() {
             "const a = <div ondoubleclick={() => {}} />;",
             "const a = <div onDblClick={() => {}} />;",
         ),
-        // A custom element, an SVG element, an object literal spread: the same attribute.
-        (
-            "const a = <my-el onselect={() => {}} />;",
-            "const a = <my-el onSelect={() => {}} />;",
-        ),
+        // An SVG element, an object literal spread: the same attribute.
         (
             "const a = <circle onclick={() => {}} />;",
             "const a = <circle onClick={() => {}} />;",
@@ -120,6 +121,11 @@ fn a_function_written_as_an_attribute() {
     ] {
         assert_eq!(renamed(source), expected, "{source}");
     }
+    // The fix-offer gate (#232 part A): Solid's bound form written as an attribute is an
+    // array, whose string `setAttribute` runs as an inline handler (F4: code from a string);
+    // a custom element touches the DOM group (it may observe its attributes).
+    withheld("const a = <div onmousedown={[(id, e) => pick(id, e), 1]} />;");
+    withheld("const a = <my-el onselect={() => {}} />;");
     let source = unchecked("const a = <div onclick={() => go()} />;");
     let diagnostics = check(RULE, &source);
     assert_eq!(spans(&source, &diagnostics), ["onclick={() => go()}"]);
@@ -265,11 +271,10 @@ fn react_spellings() {
     let diagnostics = check(RULE, &source);
     assert_eq!(diagnostics.len(), 1);
     assert!(diagnostics[0].suggestions.is_empty());
-    // A constant with a spread is bound as a listener: the attribute's name is the fix.
-    assert_eq!(
-        renamed(r#"const a = <div {...{ id: "x" }} onDoubleClick="go()" />;"#),
-        r#"const a = <div {...{ id: "x" }} ondoubleclick="go()" />;"#
-    );
+    // A constant with a spread is bound as a listener: the attribute's name would be the
+    // fix, withheld by the fix-offer gate (#232 part A): F4 takes a string on an `on…`
+    // attribute for code.
+    withheld(r#"const a = <div {...{ id: "x" }} onDoubleClick="go()" />;"#);
     for source in [
         "const a = <div onClickCapture={() => {}} />;",
         "const a = <div onMouseDownCapture={handlers.down} />;",
@@ -297,17 +302,13 @@ fn react_spellings() {
 
 #[test]
 fn a_constant_bound_as_a_listener_with_a_spread() {
-    for (source, expected) in [
-        (
-            r#"const a = <div {...{ id: "x" }} onClick="go()" />;"#,
-            r#"const a = <div {...{ id: "x" }} onclick="go()" />;"#,
-        ),
-        (
-            "const a = <div {...{ id: \"x\" }} onClick={5} />;",
-            "const a = <div {...{ id: \"x\" }} onclick={5} />;",
-        ),
+    // The rename to the inline handler attribute is withheld by the fix-offer gate (#232
+    // part A): F4 takes a string, or a constant folded under an `on…` name, for code.
+    for source in [
+        r#"const a = <div {...{ id: "x" }} onClick="go()" />;"#,
+        "const a = <div {...{ id: \"x\" }} onClick={5} />;",
     ] {
-        assert_eq!(renamed(source), expected, "{source}");
+        withheld(source);
     }
     // Reported without a fix: a spread the rule cannot see (it may carry the handler), a
     // name that is no declared event.
@@ -594,11 +595,9 @@ fn no_fix_with_a_spread_that_may_carry_the_handler() {
         RULE,
         &unchecked(r#"const a = <div onClick="track()" {...{ onClick: go }} />;"#),
     );
-    // Only object literal spreads: the rename is safe.
-    assert_eq!(
-        renamed(r#"const a = <div {...{ id: "x" }} onClick="go()" />;"#),
-        r#"const a = <div {...{ id: "x" }} onclick="go()" />;"#
-    );
+    // Only object literal spreads: the rename would be safe, but the fix-offer gate (#232
+    // part A) withholds it: F4 takes the string on an `on…` attribute for code.
+    withheld(r#"const a = <div {...{ id: "x" }} onClick="go()" />;"#);
 }
 
 /// Review L4: Solid binds `onBegin`/`onEnd`/`onRepeat` to `begin`/`end`/`repeat`, while SVG

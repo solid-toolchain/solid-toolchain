@@ -150,6 +150,81 @@ fn quoted_content_properties_use_the_decoded_jsx_string() {
     );
 }
 
+/// #232's spelled-in-place forms (a number, `{"…"}`, `` {`…`} ``) take #361's narrower sink
+/// (childless, no spread, `children` or `is`) and a JavaScript escape in them stays opaque: the
+/// expression's value is what every compiler writes (review of the #232/#361 rebase).
+#[test]
+fn spelled_in_place_forms_take_the_narrow_sink() {
+    check(
+        &[
+            (
+                r#"export const App = () => <p innerHTML={"text"}><b>child</b></p>;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <p innerHTML={5}>x</p>;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <p textContent={`text`} children="child" />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <p is="custom-p" innerHTML={"text"} />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <p is="custom-p" innerHTML={-1} />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = (props) => <p {...props} innerHTML={`text`} />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = (props) => <p {...props} textContent={2} />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <script textContent={"code"} />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <STYLE innerHTML={1} />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <p innerHTML={`\x3cimg src=x onerror=f()\x3e`} />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <p innerHTML={`\u{3c}b`} />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <p innerHTML={"\\x3cb"} />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <p innerHTML={`\\x3cb`} />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <p textContent={"&lt;b"} />;"#,
+                Opaque,
+            ),
+        ],
+        find,
+    );
+    // The wrapper narrows only its own opening tag: a childless sink inside it stays a sink.
+    assert!(all_intact(
+        r#"export const App = () => <div title="t"><p innerHTML={"text"} /></div>;"#
+    ));
+    assert!(all_intact(
+        r#"export const App = () => <p title={<i />} innerHTML={`text`} />;"#
+    ));
+}
+
 /// Every route of the module documentation, each alone.
 #[test]
 fn every_route_gives_not_intact() {
@@ -5811,5 +5886,77 @@ fn a_mutation_event_is_an_observer() {
             "document.addEventListener(\"DOMContentLoaded\", f);",
             "export const A = () => <div on:click={f}><p /></div>;",
         ],
+    );
+}
+
+/// #232 part A: `innerHTML` or `textContent` spelled in place as text with no `<` and no `&`, on
+/// a native element whose content is not code (not `script`, not `style`), writes that text and
+/// nothing else: no code. Anything else stays opaque: a value not spelled in place, markup, a
+/// character reference (it may decode to `<`), a `<script>` or `<style>`, a custom element, a
+/// component's prop, `prop:innerHTML`, `outerHTML`.
+#[test]
+fn markup_free_text_in_innerhtml_is_no_code() {
+    for source in [
+        "export const A = () => <p innerHTML=\"Hello\" />;",
+        "export const A = () => <p innerHTML={\"Hello\"} />;",
+        "export const A = () => <p innerHTML={`Hello world`} />;",
+        "export const A = () => <div innerHTML=\"a > b\" />;",
+        "export const A = () => <p textContent=\"Hi\" />;",
+        "export const A = () => <p innerHTML={5} />;",
+        "export const A = () => <p innerHTML={(1e21)} />;",
+        "export const A = () => <p innerHTML={-1.5} />;",
+        "export const A = () => <p textContent={\"Hi\"} />;",
+        "export const A = () => <template innerHTML=\"x\" />;",
+    ] {
+        assert!(all_intact(source), "every group intact expected:\n{source}");
+    }
+    check(
+        &[
+            (
+                "export const A = () => <p innerHTML=\"<b>x</b>\" />;",
+                Opaque,
+            ),
+            ("export const A = () => <p innerHTML=\"&lt;b>\" />;", Opaque),
+            (
+                "export const A = () => <p innerHTML={\"&lt;img>\"} />;",
+                Opaque,
+            ),
+            ("export const A = () => <p innerHTML={html} />;", Opaque),
+            ("export const A = () => <p innerHTML={5n} />;", Opaque),
+            (
+                "const t = \"Hello\"; export const A = () => <p innerHTML={t} />;",
+                Opaque,
+            ),
+            ("export const A = () => <p innerHTML={`a${b}`} />;", Opaque),
+            (
+                "export const A = () => <style innerHTML=\"p{}\" />;",
+                Opaque,
+            ),
+            (
+                "export const A = () => <style textContent=\"x\" />;",
+                Opaque,
+            ),
+            ("export const A = () => <x-a innerHTML=\"x\" />;", Opaque),
+            ("export const A = () => <A innerHTML=\"x\" />;", Opaque),
+            ("export const A = () => <p prop:innerHTML=\"x\" />;", Opaque),
+            ("export const A = () => <p outerHTML=\"x\" />;", Opaque),
+            ("export const A = () => <p innerhtml=\"x\" />;", Opaque),
+            (
+                "export const A = () => <p {...{ innerHTML: \"x\" }} />;",
+                Opaque,
+            ),
+            ("export const A = () => <p textContent={t} />;", Opaque),
+            // Review (opus-232): Solid's compiler emits a JSX attribute's string as a JS
+            // string, so a backslash escape in it decodes there (`_el$.innerHTML = "<img …>"`).
+            (
+                "export const A = () => <p innerHTML=\"\\x3cimg src=x onerror=alert(1)\\x3e\" />;",
+                Opaque,
+            ),
+            (
+                "export const A = () => <p innerHTML=\"\\u003cb\\u003ex\" />;",
+                Opaque,
+            ),
+        ],
+        find,
     );
 }

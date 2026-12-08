@@ -123,6 +123,35 @@ pub trait Check: Sync {
     fn call(&self, cx: &mut CheckCx<'_, '_>, call: &CallExpression<'_>) {
         let _ = (cx, call);
     }
+    /// What the rule's fixes do to the compiled output, which decides whether the fix-offer
+    /// gate ([`CheckCx::push`]) withholds them where the module visibly replaces or observes a
+    /// built-in ([`FixOutput::Changes`], the default: a rule that says nothing is gated).
+    fn fix_output(&self) -> FixOutput {
+        FixOutput::Changes
+    }
+}
+
+/// What a rule's fixes do to the compiled output ([`Check::fix_output`]).
+///
+/// The fix-offer gate (#232 part A, #350): a fix whose compiled output differs runs other
+/// built-ins, or the same ones in another order, at the first render (`.map` → `<For>` stops
+/// calling `Array.prototype.map` and pushes other runtime work; `onclick` → `onClick` swaps a
+/// `setAttribute` for a delegated listener; `innerHTML` → `textContent` calls another setter).
+/// A patch or observer the module makes sees that (`Element.prototype.setAttribute`,
+/// `Array.prototype.push`, a `MutationObserver`), so such a fix is offered only where fact F4
+/// finds every group intact ([`CheckCx::builtins_intact`]). The report always stays. The gate
+/// is checked in one place, where a case is recorded, so no rule can forget it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FixOutput {
+    /// The fixed module compiles to other code: its fixes are withheld unless
+    /// [`CheckCx::builtins_intact`].
+    Changes,
+    /// The fixed module compiles to the same code (a self-closed element without children is
+    /// the element with its closing tag): nothing to withhold.
+    Same,
+    /// The reported module does not load (an import that does not link): there is no
+    /// behaviour of it to keep, and the fix is not gated on F4.
+    NotLoaded,
 }
 
 /// Which hooks of a [`Check`] the shared walk calls.
@@ -370,6 +399,8 @@ pub struct CheckCx<'c, 'a> {
     /// The invoked functions with the entries the rule opts in to ([`CheckCx::opt_in`]):
     /// what [`CheckCx::push`] asks instead of [`CheckCx::executes`] once set.
     opted: Option<solid_semantic::executes::Executes>,
+    /// The rule's [`Check::fix_output`]: whether the fix-offer gate applies to its cases.
+    fix_output: FixOutput,
     out: &'c mut Checked,
 }
 
@@ -433,7 +464,27 @@ impl<'c, 'a> CheckCx<'c, 'a> {
     /// there ([`CheckCx::executes`]: `Exec::Proven`; for [`Case::ReportedAt`], at the node it
     /// names); a case left to the host's questions keeps only its diagnostics that do (none
     /// left: no case).
-    pub(crate) fn push(&mut self, case: Case) {
+    ///
+    /// It is also the fix-offer gate (#232 part A, [`FixOutput`]): where the rule's fixes
+    /// change the compiled output and the module visibly replaces or observes a built-in
+    /// ([`CheckCx::builtins_intact`] false), every suggestion is withheld; the report stays.
+    pub(crate) fn push(&mut self, mut case: Case) {
+        let diagnostics: Vec<&mut Diagnostic> = match &mut case {
+            Case::Reported(diagnostic) | Case::ReportedAt(diagnostic, _) => vec![diagnostic],
+            Case::Asked {
+                yes, no, unknown, ..
+            } => yes.iter_mut().chain(no).chain(unknown).collect(),
+        };
+        // F4 is asked only of a case that offers a fix.
+        if diagnostics
+            .iter()
+            .any(|diagnostic| !diagnostic.suggestions.is_empty())
+            && self.withholds_fixes()
+        {
+            for diagnostic in diagnostics {
+                diagnostic.suggestions.clear();
+            }
+        }
         match case {
             Case::Reported(diagnostic) => {
                 if self.runs(diagnostic.span) {
@@ -464,6 +515,12 @@ impl<'c, 'a> CheckCx<'c, 'a> {
                     .push(Pending::new(questions, yes, no, unknown));
             }
         }
+    }
+
+    /// Whether the fix-offer gate withholds this rule's fixes in this module ([`FixOutput`]):
+    /// they change the compiled output, and some F4 group is not intact.
+    pub(crate) fn withholds_fixes(&self) -> bool {
+        self.fix_output == FixOutput::Changes && !self.builtins_intact()
     }
 
     /// The node at `span` may be reported: the rule filters on no build, or it runs in that
@@ -1169,6 +1226,7 @@ fn context<'c, 'a>(
             setting.check.needs().executes_build()
         },
         opted: None,
+        fix_output: setting.check.fix_output(),
         out,
     }
 }

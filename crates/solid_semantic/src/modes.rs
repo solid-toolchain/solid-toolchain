@@ -1034,14 +1034,25 @@ fn flatten(mut intervals: Vec<(u32, u32, u32, Reach)>) -> Modes {
 }
 
 /// Whether the module reads its environment at all (see the module documentation).
-fn reads_environment(program: &Program<'_>, scoping: &Scoping, imports: &Imports) -> bool {
-    imports.iter().any(|(_, import)| {
-        is_solid_module(&import.source) && (import.imported == "isServer" || import.is_namespace())
-    }) || scoping
-        .root_unresolved_references()
-        .keys()
-        .any(|name| HOST_GLOBALS.binary_search(&name.as_str()).is_ok())
+pub fn reads_environment(program: &Program<'_>, scoping: &Scoping, imports: &Imports) -> bool {
+    imports.iter().any(|(_, import)| environment_import(import))
+        || scoping
+            .root_unresolved_references()
+            .keys()
+            .any(|name| host_global(name))
         || program.source_text.contains("import.meta")
+}
+
+/// Whether an import is one [`reads_environment`] counts: `isServer` from one of Solid's
+/// modules, or a namespace of one (its `isServer` member).
+pub fn environment_import(import: &Import) -> bool {
+    is_solid_module(&import.source) && (import.imported == "isServer" || import.is_namespace())
+}
+
+/// Whether a global's name is one [`reads_environment`] counts (`HOST_GLOBALS`: `window`,
+/// `fetch`, `Symbol`, ...).
+pub fn host_global(name: &str) -> bool {
+    HOST_GLOBALS.binary_search(&name).is_ok()
 }
 
 /// Whether a read of the module is bound per build: `isServer` from [`IS_SERVER_MODULE`] (by
