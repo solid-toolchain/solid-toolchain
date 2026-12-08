@@ -346,7 +346,7 @@
 //!   `ssr` so, or given any hole; their markup's text as the HTML parser decodes its
 //!   character references too, #348: `href=java&#x73;cript:…`), or one held other than as a
 //!   direct callee, or a namespace of the module held other than read for a member that is
-//!   no helper, called or destructured (#348: `run(web)`, `export { web }`);
+//!   no helper, called, destructured or inspected by `typeof` (#348: `run(web)`, `export { web }`);
 //!   `Object.assign`'s literal source where A1 does not apply, on anything but
 //!   a fresh literal, with a code key (a getter's too: `{ get innerHTML() {…} }`), a
 //!   navigation's or `protocol`'s not given a spelled string (#348).
@@ -354,7 +354,8 @@
 //!   `import()`ed, or given to any call (`require("vm")`, `module.require`, `createRequire(u)`'s
 //!   require, `process.getBuiltinModule`); a global `require` or `getBuiltinModule` given a
 //!   specifier the module does not spell; a member `_compile` (`Module#_compile` runs its
-//!   string): opaque for the groups, as the global object reached is; the DOM globals
+//!   string), unless it resolves to an inline literal's own method: opaque for the groups,
+//!   as the global object reached is; the DOM globals
 //!   are judged by the strings the module spells, as for any evaluator.
 //!
 //! **The DOM globals** ([`Intrinsics::dom_global_intact`], gaps-server-rules E): whether the
@@ -2552,9 +2553,9 @@ struct Scan<'s, 'a> {
     web_namespaces: FxHashSet<SymbolId>,
     web_calls: FxHashMap<SymbolId, usize>,
     /// #348: how many references of each namespace read a member other than a helper held
-    /// (`web.render`, `web.spread(…)`, `web.isServer`) or are destructured (`const { spread }
-    /// = web`): any other holds the namespace (`run(web)`, `export { web }`), its helpers with
-    /// it, as a helper held is.
+    /// (`web.render`, `web.spread(…)`, `web.isServer`), are destructured (`const { spread }
+    /// = web`), or are inspected by `typeof`. Other uses hold the namespace and its helpers
+    /// (`run(web)`, `export { web }`).
     web_namespace_uses: FxHashMap<SymbolId, usize>,
     /// #348: the bindings that may hold a member `open` ([`Declarators::open_held`]).
     open_held: FxHashSet<SymbolId>,
@@ -2619,6 +2620,8 @@ struct Scan<'s, 'a> {
 /// method tests ([`Builtin::ArrayProto`] intact).
 const QUIET_CONVERTED: u8 = 1;
 const QUIET_TESTED: u8 = 2;
+/// The operand of `typeof` or `!`: no coercion hook can receive its value.
+const QUIET_TYPE_OR_BOOL: u8 = 4;
 /// An operand that is plainly quiet: a test, a comparison, an operator's conversion, a
 /// statement's dropped value.
 const QUIET: u8 = 0;
@@ -4231,14 +4234,17 @@ impl<'a> Scan<'_, 'a> {
         // `window.Object` too: the statics reached, as on any receiver (W1 keeps it).
         self.statics_reached(name);
         let called = self.callees.contains(&span);
-        // #348: the global `document`'s `open` held other than called, through `.call` or
-        // `.apply` (judged as the call), or as a holder's value (followed): passed on
-        // (`run(document.open, u)`), another function may call it with a URL and three
-        // arguments (`window.open`'s), which runs a `javascript:` one.
+        // #348: the global `document`'s `open` passed on (`run(document.open, u)`): another
+        // function may call it with a URL and three arguments (`window.open`'s), which runs
+        // a `javascript:` one. Direct calls, `.call` and `.apply` are judged as calls, and
+        // bindings are followed. `typeof` and `!` use the value without passing it on.
         if name == "open"
             && !called
             && self.member_objects.get(&span) != Some(&true)
             && !self.open_inits.contains(&span)
+            && !self
+                .quiet_of(span)
+                .is_some_and(|(uses, _)| uses & QUIET_TYPE_OR_BOOL != 0)
             && self.is_global(object, "document")
         {
             self.reach();
@@ -4300,6 +4306,19 @@ impl<'a> Scan<'_, 'a> {
                 (_, Some(&symbol)) => self.bound_receivers.push(symbol),
                 (_, None) => self.reach(),
             }
+        }
+        // A final ordinary method on an inline literal wins over its prototype and any
+        // earlier properties. Other receivers may expose Node's Module#_compile.
+        if name == "_compile"
+            && let Expression::ObjectExpression(literal) = object.get_inner_expression()
+            && let Some(ObjectPropertyKind::MethodProperty(method)) = literal.properties.last()
+            && method.kind == ObjectMethodKind::Method
+            && method
+                .key
+                .static_name()
+                .is_some_and(|key| key == "_compile")
+        {
+            return;
         }
         self.mention(name);
     }
@@ -5849,8 +5868,12 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
 
     fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
         // R3: `!`, `typeof`, `void`, `-`, `+`, `~` convert or drop their operand.
-        if unary.operator != UnaryOperator::Delete {
-            self.quiet(&unary.argument, (QUIET, 0));
+        match unary.operator {
+            UnaryOperator::Typeof | UnaryOperator::LogicalNot => {
+                self.quiet(&unary.argument, (QUIET_TYPE_OR_BOOL, 0));
+            }
+            UnaryOperator::Delete => {}
+            _ => self.quiet(&unary.argument, (QUIET, 0)),
         }
         // `typeof G` of a global reads the binding only to name its type (an unresolvable one
         // is `"undefined"`, no throw): it calls nothing and hands out nothing, so `G` is not
@@ -5861,9 +5884,14 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         // `with` statement's scope is opaque by itself.
         if unary.operator == UnaryOperator::Typeof
             && let Expression::Identifier(identifier) = unary.argument.get_inner_expression()
-            && self.symbol(identifier).is_none()
         {
-            return;
+            let Some(symbol) = self.symbol(identifier) else {
+                return;
+            };
+            // A namespace import only inspected by `typeof` is not passed on.
+            if self.web_namespaces.contains(&symbol) {
+                *self.web_namespace_uses.entry(symbol).or_default() += 1;
+            }
         }
         if unary.operator == UnaryOperator::Delete {
             match unary.argument.get_inner_expression() {

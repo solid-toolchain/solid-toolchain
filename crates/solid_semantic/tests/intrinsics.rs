@@ -5935,6 +5935,71 @@ fn follow_ups_of_348() {
     ]);
 }
 
+#[test]
+fn solid_web_namespace_typeof_does_not_pass_it_on() {
+    intact_twins(&[
+        "import * as web from \"@solidjs/web\"; export const t = typeof web;",
+        "import * as web from \"solid-js/web\"; export const t = typeof (web as object);",
+    ]);
+    check(
+        &[(
+            "import * as web from \"@solidjs/web\"; export const t = [typeof web, web];",
+            Opaque,
+        )],
+        find,
+    );
+}
+
+#[test]
+fn document_open_test_does_not_pass_it_on() {
+    intact_twins(&[
+        "export const t = typeof document.open;",
+        "export const t = !!document.open;",
+        "export const t = typeof document[\"open\"];",
+    ]);
+    check(
+        &[
+            (
+                "export const t = [typeof document.open, document.open];",
+                Opaque,
+            ),
+            ("export const t = +document.open;", Opaque),
+            ("export const t = typeof document.open.valueOf();", Opaque),
+        ],
+        find,
+    );
+}
+
+#[test]
+fn own_compile_method_on_an_inline_literal() {
+    intact_twins(&[
+        "export const f = () => ({ _compile() {} })._compile();",
+        "export const f = () => ({ _compile() {} })[\"_compile\"]();",
+        "export class A { _compile() {} }",
+    ]);
+    check(
+        &[
+            (
+                "export const f = (p, s) => ({ __proto__: p })._compile(s);",
+                Opaque,
+            ),
+            (
+                "export const f = (p, s) => ({ _compile() {}, ...p })._compile(s);",
+                Opaque,
+            ),
+            (
+                "export const f = (p, s) => ({ get _compile() { return p.f; } })._compile(s);",
+                Opaque,
+            ),
+            (
+                "export class A { _compile() {} run(s) { this._compile(s); } }",
+                Opaque,
+            ),
+        ],
+        find,
+    );
+}
+
 /// Review of #348: a `let` literal's later keys, and every key written on a spread literal
 /// judged as the spread writes it (Solid 2.0.4's `assignProp`: `prop:X` is `node[X] = v`,
 /// `xlink:href` a navigating attribute); a namespace of Solid's web module read for a JSX
@@ -5961,4 +6026,86 @@ fn review_of_348() {
         "import * as web from \"@solidjs/web\"; export type R = typeof web.render;",
         "import * as web from \"@solidjs/web\"; export const f = (x: typeof web) => x;",
     ]);
+}
+
+/// Review of the F4 precision follow-ups: an exemption reaches only the shape it names. A
+/// namespace or `document.open` nested in a `typeof` or `!` operand that passes it on stays
+/// held, and an inline literal's final method exempts `_compile` only when that method is
+/// `_compile` itself.
+#[test]
+fn review_of_f4_precision() {
+    intact_twins(&[
+        "import * as web from \"@solidjs/web\"; export const t = `${typeof web}`;",
+        "export const t = !(c ? document.open : 0);",
+        "export const t = !(c || document.open);",
+        "export const t = !(0, document.open);",
+        "export const t = !document?.open;",
+        "export const f = (p, s) => ({ ...p, __proto__: p, _compile() {} })._compile(s);",
+        "export const f = (s) => ({ [\"_compile\"]() {} })?._compile(s);",
+    ]);
+    check(
+        &[
+            (
+                "import * as web from \"@solidjs/web\"; export const t = typeof web === \"object\" && run(web);",
+                Opaque,
+            ),
+            (
+                "import * as web from \"@solidjs/web\"; export const t = `${typeof web}${web}`;",
+                Opaque,
+            ),
+            (
+                "import * as web from \"@solidjs/web\"; export const t = typeof run(web);",
+                Opaque,
+            ),
+            (
+                "import * as web from \"@solidjs/web\"; export const t = typeof (x = web);",
+                Opaque,
+            ),
+            (
+                "import * as web from \"@solidjs/web\"; export const t = typeof (c ? web : 0);",
+                Opaque,
+            ),
+            (
+                "let x; export const t = !!(x = document.open); x(u, 1, 2);",
+                Opaque,
+            ),
+            (
+                "export const t = !!document.open.call(document, u, 1, 2);",
+                Opaque,
+            ),
+            ("export const t = !document?.open(u, 1, 2);", Opaque),
+            ("export const t = !((x) => x)(document.open);", Opaque),
+            (
+                "export const t = typeof (c ? document.open : run(document.open));",
+                Opaque,
+            ),
+            ("export const t = void document.open;", Opaque),
+            ("export const f = (s) => ({ f() {} })._compile(s);", Opaque),
+            (
+                "export const f = (p, s) => ({ _compile() {}, _compile: p })._compile(s);",
+                Opaque,
+            ),
+            (
+                "export const f = (p, s) => ({ _compile() {}, __proto__: p })._compile(s);",
+                Opaque,
+            ),
+            (
+                "export const f = (p, s) => ({ set _compile(v) {} })._compile(s);",
+                Opaque,
+            ),
+            (
+                "export const f = (p, s) => ({ _compile: p })._compile(s);",
+                Opaque,
+            ),
+            (
+                "export const f = (p, s) => ({ __proto__: p, _compile(s) { return super._compile(s); } })._compile(s);",
+                Opaque,
+            ),
+            (
+                "export const f = (p, s) => Object.assign({ _compile() {} }, p)._compile(s);",
+                Opaque,
+            ),
+        ],
+        find,
+    );
 }
