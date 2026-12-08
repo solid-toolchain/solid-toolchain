@@ -163,6 +163,11 @@ dynamic-show.tsx	facts-api	892dc2c6e5c1542d
 dynamic-this.tsx	facts-api	bb54de829c412cbc
 dynamic-universal-holds-dom.tsx	facts-api	53de32b8922ea2eb
 facts-show-when-declared-const.tsx	facts-api	7e0c7a882d37b7fc
+helper-collision-global.tsx	facts-api	5af6073aec162a65
+helper-collision-import.tsx	facts-api	bca804a1e901471b
+helper-collision-local.tsx	facts-api	93fa7f31460cbc63
+helper-collision-top.tsx	facts-api	7de2e118192d26e7
+helper-collision-variables.tsx	facts-api	6faa61d0eddcd890
 lazy-edges.tsx	facts-api	ed88bcedd6620718
 print-parenthesized-operands.tsx	facts-api	463f435a756667e9
 refresh-context-only.jsx	facts-api	06f92be9fdfaa7d4

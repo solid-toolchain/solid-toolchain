@@ -7,7 +7,7 @@ pub mod names;
 pub mod stack;
 pub mod work;
 
-pub use names::{Import, Imports, Names};
+pub use names::{HelperRenames, Import, Imports, Names, helper, helper_local};
 pub use oxc_span::{SourceType, Span};
 
 /// One source file.

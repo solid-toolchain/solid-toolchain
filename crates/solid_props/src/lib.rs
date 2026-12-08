@@ -77,20 +77,18 @@ pub fn callable_test<'a>(ast: &AstBuilder<'a>, span: Span, id: &str) -> Expressi
     Expression::new_logical_expression(span, typeof_ref, LogicalOperator::Or, is_array, ast)
 }
 
-/// `_$applyRef(id, r$)`.
+/// `_$applyRef(id, r$)`, `apply` the helper's reference (its local may be renamed, issue #359).
 #[inline]
-pub fn apply_ref<'a>(ast: &AstBuilder<'a>, span: Span, id: &str) -> Expression<'a> {
+pub fn apply_ref<'a>(
+    ast: &AstBuilder<'a>,
+    span: Span,
+    apply: Expression<'a>,
+    id: &str,
+) -> Expression<'a> {
     let mut arguments = ArenaVec::with_capacity_in(2, ast);
     arguments.push(Argument::from(identifier(ast, span, id)));
     arguments.push(Argument::from(identifier(ast, span, "r$")));
-    Expression::new_call_expression(
-        span,
-        identifier(ast, span, "_$applyRef"),
-        None,
-        arguments,
-        false,
-        ast,
-    )
+    Expression::new_call_expression(span, apply, None, arguments, false, ast)
 }
 
 #[inline]
