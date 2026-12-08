@@ -431,10 +431,11 @@ impl<'a: 'n, 'n, 'f> Remover<'_, 'n, 'f, 'a> {
             }
             BindingPattern::ArrayPattern(array) => {
                 for element in array.elements.iter_mut() {
-                    if let Some(pattern) = element
+                    if let Some(pattern) = element.as_binding_pattern_mut()
                         && self.prune_pattern(pattern)
                     {
-                        let removed = element.take().expect("checked above");
+                        let hole = ArrayPatternElement::new_elision(SPAN, self.ast);
+                        let removed = std::mem::replace(element, hole).into_binding_pattern();
                         self.account().visit_binding_pattern(&removed);
                         self.changed = true;
                     }
@@ -447,7 +448,7 @@ impl<'a: 'n, 'n, 'f> Remover<'_, 'n, 'f, 'a> {
                     self.changed = true;
                 }
                 // A removed element leaves a hole when later ones remain; trailing holes go.
-                while matches!(array.elements.last(), Some(None)) {
+                while matches!(array.elements.last(), Some(ArrayPatternElement::Elision(_))) {
                     array.elements.pop();
                 }
                 array.elements.is_empty() && array.rest.is_none()

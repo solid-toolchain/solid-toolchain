@@ -1354,12 +1354,12 @@ impl<'a> Walk<'_> {
                 {
                     return;
                 }
-                let binding = |element: Option<&Option<BindingPattern<'a>>>| match element {
-                    Some(Some(BindingPattern::BindingIdentifier(identifier))) => {
+                let binding = |element: Option<&ArrayPatternElement<'a>>| match element {
+                    Some(ArrayPatternElement::BindingIdentifier(identifier)) => {
                         identifier.symbol_id.get().map(Some)
                     }
-                    None | Some(None) => Some(None),
-                    Some(Some(_)) => None,
+                    None | Some(ArrayPatternElement::Elision(_)) => Some(None),
+                    Some(_) => None,
                 };
                 let (Some(Some(accessor)), Some(setter)) = (
                     binding(pattern.elements.first()),

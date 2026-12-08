@@ -459,7 +459,11 @@ fn bound_names<'a>(pattern: &BindingPattern<'a>, f: &mut impl FnMut(&BindingIden
             }
         }
         BindingPattern::ArrayPattern(array) => {
-            for element in array.elements.iter().flatten() {
+            for element in array
+                .elements
+                .iter()
+                .filter_map(ArrayPatternElement::as_binding_pattern)
+            {
                 bound_names(element, f);
             }
             if let Some(rest) = &array.rest {

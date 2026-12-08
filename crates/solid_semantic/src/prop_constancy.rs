@@ -2614,10 +2614,12 @@ impl Tags<'_> {
                 (Some(true), [parameter]) => match &parameter.pattern {
                     BindingPattern::ArrayPattern(entry) if entry.rest.is_none() => {
                         match entry.elements.as_slice() {
-                            [key, Some(value)]
-                                if key.as_ref().is_none_or(|key| item(key).is_some()) =>
+                            [key, value]
+                                if key
+                                    .as_binding_pattern()
+                                    .is_none_or(|key| item(key).is_some()) =>
                             {
-                                item(value)
+                                value.as_binding_pattern().and_then(item)
                             }
                             _ => None,
                         }

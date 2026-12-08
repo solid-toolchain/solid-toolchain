@@ -1630,7 +1630,11 @@ impl HandOffs<'_> {
                     self.handed
                         .extend(holds.iter().map(|holds| holds.path.clone()));
                     let closed = close(&holds);
-                    for element in array.elements.iter().flatten() {
+                    for element in array
+                        .elements
+                        .iter()
+                        .filter_map(ArrayPatternElement::as_binding_pattern)
+                    {
                         stack.push((element, closed.clone()));
                     }
                     if let Some(rest) = &array.rest {

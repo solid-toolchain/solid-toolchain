@@ -648,7 +648,7 @@ impl<'a> Visit<'a> for Walk<'_, '_, 'a> {
     fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
         match &declarator.id {
             BindingPattern::ArrayPattern(pattern) => {
-                if let Some(Some(BindingPattern::BindingIdentifier(setter))) =
+                if let Some(ArrayPatternElement::BindingIdentifier(setter)) =
                     pattern.elements.get(1)
                     && let Some(symbol) = setter.symbol_id.get()
                 {

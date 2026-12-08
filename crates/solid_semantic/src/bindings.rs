@@ -569,7 +569,11 @@ fn binding_identifiers<'n, 'a>(
             }
         }
         BindingPattern::ArrayPattern(array) => {
-            for element in array.elements.iter().flatten() {
+            for element in array
+                .elements
+                .iter()
+                .filter_map(ArrayPatternElement::as_binding_pattern)
+            {
                 binding_identifiers(element, out);
             }
             if let Some(rest) = &array.rest {

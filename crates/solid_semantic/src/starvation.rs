@@ -1525,7 +1525,7 @@ impl Walk<'_> {
                 .arguments
                 .iter()
                 .all(|argument| argument.as_expression().is_some_and(inert))
-            && let Some(Some(BindingPattern::BindingIdentifier(setter))) = pattern.elements.get(1)
+            && let Some(ArrayPatternElement::BindingIdentifier(setter)) = pattern.elements.get(1)
             && let Some(symbol) = setter.symbol_id.get()
         {
             self.graph.writers.insert(symbol);

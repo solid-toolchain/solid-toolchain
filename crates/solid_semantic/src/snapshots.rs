@@ -1899,7 +1899,11 @@ impl Walk<'_> {
             BindingPattern::ArrayPattern(pattern) => {
                 // Read through the iterator: what a local holds is no member read.
                 if self.reads_source(init) {
-                    for element in pattern.elements.iter().flatten() {
+                    for element in pattern
+                        .elements
+                        .iter()
+                        .filter_map(ArrayPatternElement::as_binding_pattern)
+                    {
                         if let BindingPattern::BindingIdentifier(local) = element
                             && let Some(symbol) = local.symbol_id.get()
                         {
