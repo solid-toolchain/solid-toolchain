@@ -546,7 +546,7 @@ fn hydration_keeps_the_server_s_state() {
     let config = Config {
         a: &ours,
         b: &ours,
-        threads: 8,
+        threads: 4,
         save_a: None,
         normalize_keys: false,
         fix_check: None,

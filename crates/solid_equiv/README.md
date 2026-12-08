@@ -31,7 +31,7 @@ Harness (dev-only). Above `solid_diff`; nothing depends on it.
 - Binary `solid-equiv` (`src/main.rs`): `--a`/`--b <side>` (`ours`, `official:<dir>`,
   `saved:<dir>`, each with `+<option>=<value>` overrides), `--official <dir>` (= `--b
   official:<dir>`), `--set conformance,probes,corpus,pairs` (default `conformance,probes`),
-  `--filter`, `--corpus-stride`, `--threads`, `--save <dir>` (writes side A's outputs),
+  `--filter`, `--corpus-stride`, `--threads` (default 4), `--save <dir>` (writes side A's outputs),
   `--normalize-keys`, `--report`, `--tsv`, `--show`, `--dump` (every run's log), `--no-fail`,
   `--expected <file>` (the differences must be exactly the file's) with `--record-expected`.
 - Data: `official-expected.tsv`, this compiler's known behaviour differences from the official
@@ -59,7 +59,10 @@ Rust builds each **case**: the entry module and the modules its relative imports
 both sides in four modes (`dom`, `dom` + `hydratable`, `ssr`, `ssr` + `hydratable`: the
 `solid-diff` tasks `jsx/dom`, `jsx/dom-hydratable`, `jsx/ssr`, `jsx/ssr-hydratable`).
 Scripts load as written. A pool of Node workers (`runner/worker.cjs`, one per thread, a 20 s
-limit per case) runs the case and answers with its differences.
+limit per case) runs the case and answers with its differences. `SOLID_EQUIV_THREADS=<n>` sets
+every run's worker count (the CLI's `--threads` and the tests' own counts included), and
+esbuild's service in each Node process runs on two cores unless `GOMAXPROCS` is set: knobs for a
+machine several runs share.
 
 Each **run** is one side's graph in one environment, against a fresh instance of the runtime:
 the published production builds, bundled once per environment by esbuild (the client gets the

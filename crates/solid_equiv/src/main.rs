@@ -48,9 +48,11 @@ fn parse_args() -> Result<Args, String> {
         sets: vec![Set::Conformance, Set::Probes],
         filter: None,
         corpus_stride: 1,
+        // Four workers (CI's count): each is a Node process with its own esbuild service, and
+        // several runs often share the machine. `SOLID_EQUIV_THREADS` overrides any count.
         threads: std::thread::available_parallelism()
             .map_or(4, |n| n.get())
-            .min(8),
+            .min(4),
         save: None,
         normalize_keys: false,
         report: None,
@@ -127,7 +129,7 @@ fn main() -> ExitCode {
         a.label,
         b.label,
         cases.len(),
-        args.threads
+        solid_equiv::worker_count(args.threads)
     );
     let started = Instant::now();
     let config = Config {

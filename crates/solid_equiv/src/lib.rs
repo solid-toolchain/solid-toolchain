@@ -333,7 +333,23 @@ impl Drop for Worker {
     }
 }
 
-/// Runs every case on a pool of `config.threads` Node workers; results in input order.
+/// The environment variable that sets every run's worker count ([`worker_count`]).
+pub const THREADS_VAR: &str = "SOLID_EQUIV_THREADS";
+
+/// The Node workers a run asking for `requested` starts: `SOLID_EQUIV_THREADS` when set (a
+/// positive number), over any count a test or `--threads` asks for, so a shared machine can
+/// lighten every run at once; otherwise `requested` (at least one).
+pub fn worker_count(requested: usize) -> usize {
+    std::env::var(THREADS_VAR)
+        .ok()
+        .and_then(|threads| threads.trim().parse::<usize>().ok())
+        .filter(|&threads| threads > 0)
+        .unwrap_or(requested)
+        .max(1)
+}
+
+/// Runs every case on a pool of [`worker_count`]`(config.threads)` Node workers; results in
+/// input order.
 pub fn run(cases: &[CaseInput], config: &Config) -> Vec<CaseResult> {
     run_in(cases, config, Build::Production)
 }
@@ -348,8 +364,9 @@ pub fn run_in(cases: &[CaseInput], config: &Config, build: Build) -> Vec<CaseRes
     if let Some(dir) = &config.save_a {
         std::fs::create_dir_all(dir).expect("create the --save directory");
     }
+    let threads = worker_count(config.threads);
     std::thread::scope(|scope| {
-        for _ in 0..config.threads.max(1).min(cases.len().max(1)) {
+        for _ in 0..threads.min(cases.len().max(1)) {
             scope.spawn(|| {
                 let mut worker = Worker::spawn(build);
                 loop {
