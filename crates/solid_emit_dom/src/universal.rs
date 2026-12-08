@@ -406,10 +406,15 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
                 self.native_spread(element, spread, &id, &mut refs, &mut writes, &mut slots)?;
             }
             None => {
-                for slot in &element.attrs {
+                let promoted = solid_plan::effective::dom::promoted_children(element);
+                for (index, slot) in element.attrs.iter().enumerate() {
                     // A `children` attribute is never a prop: the last one is the element's
-                    // child when it has no JSX children (planned there).
+                    // child when it has no JSX children (planned there); another one renders
+                    // nothing, with the roots in it (#353).
                     if matches!(slot, AttrSlot::Children(_)) {
+                        if Some(index) != promoted {
+                            crate::attrs::slot_source(slot, &mut |node| self.drop_source(node));
+                        }
                         continue;
                     }
                     match self.attribute(slot, &id)? {
@@ -574,6 +579,15 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
         let mut sources = Vec::new();
         let mut running = Vec::new();
         let mut first = false;
+        // The `children` attribute the plan promoted to the element's child (its container).
+        let promoted = match element.children.first() {
+            Some(PlanNode::Insert(child))
+                if element.children_source == solid_plan::ChildrenSource::ChildrenAttribute =>
+            {
+                Some(child.span)
+            }
+            _ => None,
+        };
         // Only refs stay attributes beside a spread; they take their place in source order.
         let mut attrs = element
             .attrs
@@ -692,6 +706,16 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
             // Static before the first spread: never a prop (the plan makes it the element's
             // child when it has no JSX children).
             if key == "children" {
+                // Another one renders nothing: dropped, with the roots in it (#353).
+                if let SpreadEntry::Prop {
+                    value: SpreadValue::Expression { value, .. },
+                    ..
+                } = entry
+                    && !promoted
+                        .is_some_and(|child| span.start <= child.start && child.end <= span.end)
+                {
+                    self.drop_source(value.0);
+                }
                 continue;
             }
             self.request("setProp");
