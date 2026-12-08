@@ -42,7 +42,11 @@ computed key or at `__proto__`, or as a destructuring or loop target; a mutating
 (`push`, `sort`, `splice`, …); a member `Object.prototype` gives (`valueOf`, `__proto__`,
 `__defineGetter__`); a chain of it given to `Object.defineProperty` or any method of `Object` or
 `Reflect` but `keys`, `values` and `entries`; a callback taking the array itself (a third
-parameter, a rest, a `function` reading `arguments`). A plain object's member is only compared
+parameter, a rest, a `function` reading `arguments`). The walk follows the data past a method's or a
+built-in's result (`items.at(0)`, `items.filter(f)`, `Object.values(conf)`), into a `for … of`
+variable, a local alias (`const first = items[0]`, `const c = conf`) and any name a callback given
+it binds: a write or a getter through these declines it too, and so does exporting a record or
+an alias. A plain object's member is only compared
 or tested: converted (`Array.from({ length: auth.n })`, `auth.n > 1`) or read deeper, it stays
 reported. Where the premise fails, the cost is a missed report, never a wrong one.
 
