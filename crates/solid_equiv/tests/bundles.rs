@@ -296,7 +296,10 @@ fn an_edited_installed_file_is_bundled_again() {
     };
     std::fs::write(package.join("index.js"), "export const v = 'first';\n").unwrap();
     let (first, _) = bundle();
-    assert!(first.contains("'first'") || first.contains("\"first\""), "{first}");
+    assert!(
+        first.contains("'first'") || first.contains("\"first\""),
+        "{first}"
+    );
     let (again, stats) = bundle();
     assert_eq!(again, first);
     assert!(stats.contains(r#""disk":1"#), "the cache is used: {stats}");
