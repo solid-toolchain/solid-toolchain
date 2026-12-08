@@ -35,8 +35,11 @@
 // fetched corpus), a last section, `### Corpus verdicts`, reads every corpus report lost or
 // gained against the ledger of audited verdicts: per rule and pass, how many FALSE, TRUE,
 // TRUE-P, UNSURE and unaudited reports were lost and gained (`<out prefix>.verdicts.tsv`). It
-// exits 1 when a pass gains a report at a site the ledger marks FALSE, or gains a report the
-// ledger has no verdict for in a rule that has FALSE rows; nothing else fails it.
+// exits 3 (VERDICT_FAILURE; any other failure exits 1 or 2) when a pass gains a report at a site
+// the ledger marks FALSE, or gains a report the ledger has no verdict for in a rule that has
+// FALSE rows; nothing else fails it. With `--base-verdicts <ledger>` (the base's), the section
+// also lists the rows the head's ledger removes or gives another verdict: the gate reads the
+// head's ledger, so a change that edits it is named next to what it gains.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -691,7 +694,7 @@ function diff(args) {
   // The corpus verdict ledger (#391): last, over every pass that checked the corpus.
   if (options.verdicts && sets.has("corpus")) {
     const passes = [...reports, ...hydration].filter(([, , , within]) => within.has("corpus"));
-    return verdictSection(options.verdicts[0], options.corpus?.[0], passes, rules, outPrefix);
+    return verdictSection(options.verdicts[0], options.corpus?.[0], passes, rules, outPrefix, options["base-verdicts"]?.[0]);
   }
   return 0;
 }
@@ -790,6 +793,8 @@ const VERDICTS = ["FALSE", "TRUE", "TRUE-P", "UNSURE"];
 const FIX_VERDICTS = ["", "SAFE", "UNSAFE"];
 const LEDGER_COLUMNS = ["rule", "file", "anchor", "verdict", "fix", "cause", "note"];
 const VERDICT_HEADING = "### Corpus verdicts";
+// The exit status of a gain the ledger forbids, told apart from a failure of the script itself.
+const VERDICT_FAILURE = 3;
 
 const ANCHOR_LENGTH = 160;
 const anchorOf = text => Array.from(text.trim().replace(/\s+/g, " ")).slice(0, ANCHOR_LENGTH).join("").trimEnd();
@@ -866,9 +871,9 @@ function siteOf(entry, corpus, texts) {
 
 // The verdict section: each pass's corpus reports lost and gained, by key (a multiset: a report
 // that moves along its line is lost and gained at one key, and nets out), read against the
-// ledger. Returns the gate's exit status: 1 when a pass gains a FALSE site's report, or an
-// unaudited report of a rule with FALSE rows.
-function verdictSection(ledgerFile, corpus, passes, rules, outPrefix) {
+// ledger. Returns the gate's exit status: VERDICT_FAILURE (3) when a pass gains a FALSE site's
+// report, or an unaudited report of a rule with FALSE rows.
+function verdictSection(ledgerFile, corpus, passes, rules, outPrefix, baseLedgerFile) {
   const out = ["", `${VERDICT_HEADING} (packages/compiler/corpus/verdicts.tsv)`, ""];
   const print = () => {
     fs.writeFileSync(`${outPrefix}.verdicts.md`, out.slice(1).join("\n") + "\n");
@@ -881,6 +886,27 @@ function verdictSection(ledgerFile, corpus, passes, rules, outPrefix) {
   }
   const ledger = readLedger(ledgerFile);
   const wanted = rule => rules.size === 0 || rules.has(rule);
+  // The base's ledger against the head's: the rows a change removes or gives another verdict.
+  const edits = [];
+  let baseLedger = null;
+  if (baseLedgerFile) {
+    try {
+      baseLedger = readLedger(baseLedgerFile);
+    } catch (error) {
+      // The base's ledger only names edits: one this script cannot read does not stop the gate.
+      out.push(`The base's ledger does not read (${error.message}): the head's is not compared with it.`, "");
+    }
+  }
+  if (baseLedger) {
+    for (const [key, row] of baseLedger.byKey) {
+      if (!wanted(row.rule)) continue;
+      const now = ledger.byKey.get(key);
+      const site = `${row.rule} \`${row.file}\` \`${row.anchor}\``;
+      if (!now) edits.push(`${site}: ${row.verdict} ×${row.count} removed`);
+      else if (now.verdict !== row.verdict) edits.push(`${site}: ${row.verdict} → ${now.verdict}`);
+      else if (now.count < row.count) edits.push(`${site}: ${row.verdict} ×${row.count} → ×${now.count}`);
+    }
+  }
   const texts = new Map();
   const counts = entries => {
     const map = new Map();
@@ -955,6 +981,11 @@ function verdictSection(ledgerFile, corpus, passes, rules, outPrefix) {
     for (const s of coverage.stale.slice(0, 20)) out.push(`- ${s}`);
     if (coverage.stale.length > 20) out.push(`- … ${coverage.stale.length - 20} more`);
   }
+  if (edits.length) {
+    out.push("", `The head's ledger removes or changes ${edits.length} row(s) of the base's (check each against its evidence):`, "");
+    for (const e of edits.slice(0, 40)) out.push(`- ${e}`);
+    if (edits.length > 40) out.push(`- … ${edits.length - 40} more`);
+  }
   const table = [...lines.values()].sort((a, b) => order(a.rule, b.rule) || PASSES.indexOf(a.pass) - PASSES.indexOf(b.pass));
   const columns = [...KINDS.map(k => `${k} lost`), ...KINDS.map(k => `${k} gained`)];
   const cells = l => [...KINDS.map(k => l.lost[k]), ...KINDS.map(k => l.gained[k])];
@@ -985,7 +1016,7 @@ function verdictSection(ledgerFile, corpus, passes, rules, outPrefix) {
     for (const f of failures) out.push(`- ${f.rule} (${f.pass}) +${f.gained} at ${f.at}: ${f.why}`);
   } else out.push("The verdict gate passes: no report gained at a FALSE site, and none unaudited in a rule with FALSE rows.");
   print();
-  return failures.length ? 1 : 0;
+  return failures.length ? VERDICT_FAILURE : 0;
 }
 
 process.exitCode = main(process.argv.slice(2));
