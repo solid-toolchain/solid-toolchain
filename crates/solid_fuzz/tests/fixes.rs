@@ -1437,6 +1437,17 @@ fn a_list_in_children_inserted_in_place_renders_the_same_through_for() {
 /// children in place; the runtime half compiles and runs both modules (DOM, SSR, hydration).
 /// `files`: the modules beside the entry; the entry is `app.tsx`.
 fn cross_module(name: &str, files: &[(&str, &str)]) -> (Case, Option<Offer>) {
+    cross_module_under(name, files, solid_semantic::host::Known::Known(false))
+}
+
+/// [`cross_module`] with the project's `hydratable` as given: a list read from props may be a
+/// different list on the server than on the client, so under hydration that is not attested
+/// off, the fix is withheld (#232).
+fn cross_module_under(
+    name: &str,
+    files: &[(&str, &str)],
+    hydratable: solid_semantic::host::Known<bool>,
+) -> (Case, Option<Offer>) {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join("in-place-134")
         .join(name);
@@ -1462,6 +1473,10 @@ fn cross_module(name: &str, files: &[(&str, &str)]) -> (Case, Option<Offer>) {
             solid_compile::check::rule("solid/prefer-for").expect("the rule"),
             solid_kernel::Severity::Warning,
         )],
+        render: solid_semantic::host::RenderConfig {
+            hydratable,
+            ..solid_semantic::host::RenderConfig::default()
+        },
         ..solid_project::Checks::default()
     };
     let mut project =
@@ -1572,6 +1587,9 @@ fn a_list_in_an_imported_component_inserted_in_place_renders_the_same_through_fo
     ] {
         let (case, offer) = cross_module(name, &files);
         let offer = offer.unwrap_or_else(|| panic!("{name}: no fix offered"));
+        // Under unknown hydration the same list is withheld: the server's may differ (#232).
+        let (_, unknown) = cross_module_under(name, &files, solid_semantic::host::Known::Unknown);
+        assert!(unknown.is_none(), "{name}: offered with hydration unknown");
         assert_eq!(offer.fix, "Render the list with <For>");
         if let Some(failure) = runtime(&case, &offer) {
             panic!("{name}\n{}", failure.describe());
