@@ -252,6 +252,8 @@ dom-static-values.tsx	dom	6c8687efc08f6771
 dom-static-values.tsx	dom/static-marker	6c8687efc08f6771
 dom-static-walk-ids.tsx	dom	cad9304d01162508
 dom-static-walk-ids.tsx	dom/static-marker	cad9304d01162508
+dom-template-content-walk.tsx	dom	787c65ca8f984ee8
+dom-template-content-walk.tsx	dom/static-marker	787c65ca8f984ee8
 dom-textarea-boolean.tsx	dom	6f34fdde98da49da
 dom-textarea-boolean.tsx	dom/static-marker	6f34fdde98da49da
 dom-textarea-children.tsx	dom	0ef9336a3ff5e544

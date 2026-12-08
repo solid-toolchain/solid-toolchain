@@ -149,6 +149,18 @@ changed inputs until the next release brings them in through the normal re-vendo
   plugin (`@solidjs/babel-plugin` 2.0.3, `lower-show`) emits the same `memo(() => !!when)`
   ternary. Nothing to report or allowlist; pinned by the pairs `show-halt-effect-order` and
   `show-truthy-swap` (`crates/solid_equiv/README.md`).
+- **An element inside `<template>` crashes the client build** (#286, 2026-12-08). The HTML parser
+  puts a `<template>` element's children in its inert `content`, so the walk the compiler emits
+  into them (`_el$.firstChild`) finds `null`, and the first property set, insert or event
+  binding on such an element throws (`Cannot set properties of null (setting 'innerHTML')`,
+  `… 'textContent'`); a hydrating client fails at the flush (`Cannot read properties of null
+  (reading 'nodeName')`). SSR renders the markup. Upstream emits the same walk byte for byte:
+  `@solidjs/babel-plugin` 2.0.3 and 2.0.4 and `@solidjs/compiler` 2.0.3 and 2.0.4, and
+  solid-equiv finds 0 differences against both official compilers on Solid 2.0.4 (the same
+  throws, in every scenario). This compiler matches it; a fix would be upstream's (walk
+  `.content` instead). Pinned by the probe `crates/solid_diff/probes/dom-template-content-walk.tsx`
+  (snapshot and the official solid-equiv run) and the parity case "elements inside a template
+  element" (`packages/compiler/__tests__/parity-probes.test.js`).
 
 ## Recorded result
 

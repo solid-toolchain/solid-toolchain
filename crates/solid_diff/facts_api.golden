@@ -131,6 +131,7 @@ dom-static-unicode.tsx	facts-api	68a20c8d37fa3aae
 dom-static-values-scoping.tsx	facts-api	7f80774aae6ee8ca
 dom-static-values.tsx	facts-api	6c17f0e9a1ead30e
 dom-static-walk-ids.tsx	facts-api	c1c8b4cf048c1adb
+dom-template-content-walk.tsx	facts-api	bbc556621db21af5
 dom-textarea-boolean.tsx	facts-api	86ef08918781a68b
 dom-textarea-children.tsx	facts-api	36dc78af4fac8af7
 dom-textarea-literal.tsx	facts-api	b22baabf74c0d97e
