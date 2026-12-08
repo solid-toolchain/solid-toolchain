@@ -2963,7 +2963,7 @@ fn removed_api_end_to_end() {
 /// its children gets no fix. Every other result is the same as without the load.
 #[test]
 fn a_component_from_a_skipped_directory_is_proven_on_demand() {
-    let app = "import { Container, Peek } from \"../.storybook/ui/index.js\";\nexport const App = (props: { list: string[] }) => (\n  <main>\n    <Container>{Array.from(props.list).map((item) => <b>{item}</b>)}</Container>\n    <Peek>{Array.from(props.list).map((item) => <i>{item}</i>)}</Peek>\n  </main>\n);\n";
+    let app = "import { Container, Peek } from \"../.storybook/ui/index.js\";\nexport const App = (props: { list: string[] }) => (\n  <main>\n    <Container>{Array.from(props.list).map((item) => <b>-</b>)}</Container>\n    <Peek>{Array.from(props.list).map((item) => <i>-</i>)}</Peek>\n  </main>\n);\n";
     let dir = layout(
         "in-place-hidden",
         &[
@@ -2976,6 +2976,13 @@ fn a_component_from_a_skipped_directory_is_proven_on_demand() {
                 "import type { JSX } from \"solid-js\";\nexport const Container = (props: { children: JSX.Element }) => <div class=\"c\">{props.children}</div>;\nexport const Peek = (props: { children: unknown }) => <div title={String(props.children)} />;\nexport const Unused = (props: { items: number[] }) => <ul>{props.items.map((x) => <li>{x}</li>)}</ul>;\n",
             ),
             ("src/app.tsx", app),
+            // A list read from props may be another on the server: without this, the fix is
+            // withheld under hydration (#232); so is one whose rows show an item not proven a
+            // primitive (the rows here show none).
+            (
+                "solid-check.json",
+                "{ \"render\": { \"hydratable\": false } }\n",
+            ),
         ],
     );
     for cache in [&["--no-cache"][..], &[]] {

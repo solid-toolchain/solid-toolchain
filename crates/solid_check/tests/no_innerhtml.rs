@@ -1108,7 +1108,8 @@ fn code_that_never_runs_is_not_reported() {
         ("export const App = (props) => { let v = \"none\"; const f = () => { null.x; v = SINK; }; try { f(); } catch {} return <main>{v}</main>; };".into(), [false; 5]),
         ("export const App = (props) => { let v = \"none\"; const f = () => { void null; v = SINK; }; try { f(); } catch {} return <main>{v}</main>; };".into(), [true; 5]),
         // An empty array's callback (D4) needs `Array.prototype` intact (F4). The plain
-        // JSX string and React's inert attribute leave it intact.
+        // JSX string, React's inert attribute and markup-free text spelled in place (#232
+        // part A) leave it intact; markup or a value not spelled in place may run code.
         ("export const App = (props) => <main>{[].map(() => SINK)}</main>;".into(), [true, true, true, false, false]),
         ("export const App = (props) => <main>{[1].map(() => SINK)}</main>;".into(), [true; 5]),
         ("const W = (p) => <p />;\nexport const App = (props) => <main><W>{SINK}</W></main>;".into(), [false; 5]),
@@ -1412,8 +1413,18 @@ const FIXED: &[&str] = &[
     "export const A = () => <td innerHTML={`cell`} />;\n",
     "export const A = (props) => <p id={props.id} innerHTML={-1.5} />;\n",
     "export const A = () => <svg innerHTML=\"text\" />;\n",
-    "const T = \"plain\";\nexport const A = () => <h1 innerHTML={T} class=\"t\" />;\n",
 ];
+
+/// The fix-offer gate (#232 part A): F4 takes only markup-free text or a number spelled in
+/// place in `innerHTML` for no code; a binding's value (`innerHTML={T}`) leaves the module
+/// opaque, and the fix is withheld (the report stays).
+#[test]
+fn a_binding_in_innerhtml_withholds_the_fix() {
+    let source = "const T = \"plain\";\nexport const A = () => <h1 innerHTML={T} class=\"t\" />;\n";
+    let diagnostics = run(&JSX, source);
+    assert_eq!(diagnostics.len(), 1, "{source}: {diagnostics:#?}");
+    assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+}
 
 #[test]
 fn every_fix_applies_once() {

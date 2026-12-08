@@ -51,6 +51,23 @@ pub const BUILT_INS: [&str; 10] = [
     "For", "Show", "Switch", "Match", "Loading", "Reveal", "Portal", "Repeat", "Dynamic", "Errored",
 ];
 
+/// [`dom_render`] with a host attesting that the output hydrates nothing (`hydratable: false`):
+/// for a fix's shape apart from what the server's build and the client's may render apart
+/// (`solid/prefer-for`'s #232 (c), tested under [`check`]'s unknown hydration).
+#[allow(dead_code)]
+pub fn spa_render() -> RenderConfig {
+    RenderConfig {
+        hydratable: Known::Known(false),
+        ..dom_render()
+    }
+}
+
+/// [`check`] under [`spa_render`].
+#[allow(dead_code)]
+pub fn check_spa(rule: &str, source: &str) -> Vec<Diagnostic> {
+    check_under(rule, source, false, SourceType::tsx(), &spa_render())
+}
+
 pub fn check(rule: &str, source: &str) -> Vec<Diagnostic> {
     check_with(rule, source, false)
 }
@@ -175,11 +192,22 @@ pub fn check_typed_as(
     dialect: SourceType,
     answer: impl Fn(solid_check::types::Ask, &str) -> solid_check::types::Answer,
 ) -> (Vec<Diagnostic>, Vec<solid_check::types::Pending>) {
+    check_typed_under(rule, source, dialect, dom_render(), answer)
+}
+
+/// [`check_typed_as`] under the host render configuration `render`.
+#[allow(dead_code)]
+pub fn check_typed_under(
+    rule: &str,
+    source: &str,
+    dialect: SourceType,
+    render: RenderConfig,
+    answer: impl Fn(solid_check::types::Ask, &str) -> solid_check::types::Answer,
+) -> (Vec<Diagnostic>, Vec<solid_check::types::Pending>) {
     let allocator = Allocator::default();
     let module = solid_syntax::parse_source(&allocator, source, dialect)
         .unwrap_or_else(|error| panic!("{}: {source}", error.message));
     let built_ins: Vec<String> = BUILT_INS.iter().map(|name| (*name).to_owned()).collect();
-    let render = dom_render();
     let options = AnalysisOptions {
         built_ins: &built_ins,
         host: Host {

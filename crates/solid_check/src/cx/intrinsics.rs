@@ -39,7 +39,8 @@ impl CheckCx<'_, '_> {
     /// with no prop changing: a patch the module makes sees it (#350:
     /// `Element.prototype.setAttribute` sees `title` set after `data-a`,
     /// `Array.prototype.push` counts the calls the effect adds). Such fixes are withheld where
-    /// this is `false`. Which built-ins Solid's runtime calls in the code a fix adds is not
+    /// this is `false`, by the fix-offer gate (`FixOutput`, `CheckCx::push`, #232 part A) for
+    /// every rule whose fixes change the compiled output. Which built-ins Solid's runtime calls in the code a fix adds is not
     /// enumerated here: any group touched withholds them. A patch in another module is not
     /// seen (#350's part 2, the premise awaits a ruling).
     pub fn builtins_intact(&self) -> bool {

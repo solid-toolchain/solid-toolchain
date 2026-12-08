@@ -28,6 +28,19 @@ const GREETING = `export function Greeting({ name }: { name: string }) {
 const FILES: Record<string, string> = {
   'src/List.tsx': LIST,
   'src/Greeting.tsx': GREETING,
+  // #232: a list both builds make the same (a signal written in a handler only), rows showing
+  // primitives: the fix even under hydration (docs/rules/prefer-for.md).
+  'src/Rows.tsx': `import { createSignal } from 'solid-js';
+export function Rows() {
+  const [rows, setRows] = createSignal(['a', 'b']);
+  return (
+    <>
+      <button onClick={() => setRows([...rows(), 'c'])} />
+      <ul>{[...rows()].map((x) => <li title={typeof x === 'string' ? x : ''}>-</li>)}</ul>
+    </>
+  );
+}
+`,
   'src/Clean.tsx': `export function Clean(props: { name: string }) {\n  return <p>{props.name}</p>;\n}\n`,
   // The asset URL becomes an import ahead of the compile: positions map back.
   'src/Logo.tsx': `export function Logo(props: { items: string[] }) {
@@ -147,10 +160,20 @@ describe('checks in dev', () => {
 
   it('reports a fix when the rule has one', async () => {
     const warnings = await dev({ checks: { 'solid/prefer-for': 'warn' } }, async (server) => {
-      await server.environments.client.transformRequest('/src/List.tsx');
+      await server.environments.client.transformRequest('/src/Rows.tsx');
     });
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toMatch(/\(solid\/prefer-for\)\n {2}Fix: .*For/);
+  });
+
+  it('withholds the fix where the facts cannot prove it keeps the rows (#232)', async () => {
+    // A prop's list, the server's maybe another, and items not proven primitives.
+    const warnings = await dev({ checks: { 'solid/prefer-for': 'warn' } }, async (server) => {
+      await server.environments.client.transformRequest('/src/List.tsx');
+    });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('(solid/prefer-for)');
+    expect(warnings[0]).not.toContain('Fix:');
   });
 
   it('reports again for a new version of the file', async () => {

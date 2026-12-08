@@ -455,7 +455,8 @@ fn returned_read(expression: &Expression<'_>) -> Option<(Span, bool)> {
 ///   handler written in place on an element of that template (a tag of [`FOLLOWED`]; a
 ///   `button`'s `type` absent or `"button"`),
 ///   whose tag F1 proves created (its handler set with it) and whose owner lives on (M6 P2), that neither it nor an ancestor of the template makes inert
-///   (`disabled`, `inert`, `hidden`, `popover`, a `ref`, a spread, a namespaced attribute; only
+///   (`disabled`, `inert`, `hidden`, `popover`, a `ref`, a spread, a namespaced attribute; an
+///   ancestor's content property: `innerHTML`, `textContent`, `innerText`, `children`; only
 ///   tags of [`FOLLOWED`] on the way), in a module whose own code reaches no element and leaves the listeners and the DOM
 ///   intact ([`CheckCx::may_reach_elements`]: shape 6's `ref` with a capture listener). A
 ///   premise: a user can click a button the page shows (no page style hides it).
@@ -594,6 +595,7 @@ fn walk_shown(cx: &CheckCx<'_, '_>, element: &JSXElement<'_>, clean: bool, shown
         return;
     }
     let mut clean = clean;
+    let mut emptied = false;
     let mut click = None;
     let mut typed = true;
     let mut clicks = 0;
@@ -613,6 +615,16 @@ fn walk_shown(cx: &CheckCx<'_, '_>, element: &JSXElement<'_>, clean: bool, shown
             .any(|blocked| name.eq_ignore_ascii_case(blocked))
         {
             clean = false;
+        }
+        // A content property (`innerHTML`, `textContent`, `innerText`, `children`) replaces
+        // what the element holds: a read or a handler inside may never show; the element
+        // itself still does. This was F4's to silence while any such attribute made the module
+        // opaque; markup-free text no longer does (#232 part A).
+        if ["innerhtml", "textcontent", "innertext", "children"]
+            .iter()
+            .any(|content| name.eq_ignore_ascii_case(content))
+        {
+            emptied = true;
         }
         if name.eq_ignore_ascii_case("type") {
             typed = matches!(
@@ -653,7 +665,7 @@ fn walk_shown(cx: &CheckCx<'_, '_>, element: &JSXElement<'_>, clean: bool, shown
         cx,
         &element.children,
         Some((element.node_id(), opening.name.span())),
-        clean,
+        clean && !emptied,
         shown,
     );
 }

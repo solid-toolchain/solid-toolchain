@@ -204,13 +204,27 @@ fn prefer_for_invalid() {
             "invalid[{index}]: {source}"
         );
         // Over a dense array made in place: a rest parameter (6) cannot be `<For>`'s child; an
-        // index (7) is read as its accessor.
+        // index (7) is read as its accessor. A row that inserts `d.text` (0 to 4), not proven a
+        // primitive, keeps no fix (#232 (b): a function there is called on every run of
+        // `.map`, once under `<For>`).
+        // Under a host attesting no hydration: `props.data` is not proven the same in both
+        // builds (#232 (c)).
         let dense = source.replace("props.data", "[...props.data]");
+        let typed = |source: &str| {
+            check_typed_under(
+                "solid/prefer-for",
+                source,
+                solid_kernel::SourceType::tsx(),
+                spa_render(),
+                |_, _| Answer::Yes,
+            )
+            .0
+        };
         let found = typed(&dense);
         assert_eq!(found.len(), 1, "invalid[{index}]: {dense}");
         assert_eq!(
             found[0].suggestions.len(),
-            usize::from(index != 6),
+            usize::from(index == 5 || index == 7),
             "invalid[{index}]: {dense}"
         );
         for suggestion in &found[0].suggestions {

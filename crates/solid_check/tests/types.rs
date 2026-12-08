@@ -111,8 +111,18 @@ fn prefer_for_reports_only_in_a_checked_module() {
     let found = check_typed_as(PREFER_FOR, jsx, solid_kernel::SourceType::jsx(), unchecked).0;
     assert!(found.is_empty(), "{found:#?}");
     // A list the facts prove a dense array needs no type answer: fixed anywhere.
-    let literal = "// @ts-nocheck\nexport const L = (props) => <ul>{[props.a, props.b].map((x) => <li>{x}</li>)}</ul>;\n";
-    assert_eq!(shown(&check_typed(PREFER_FOR, literal, yes).0), [1]);
+    let literal = "// @ts-nocheck\nexport const L = (props) => <ul>{[props.a, props.b].map((x) => <li>{typeof x === \"string\" && x}</li>)}</ul>;\n";
+    // Under a host attesting no hydration: props are not proven the same in both builds
+    // (#232 (c)).
+    let spa = check_typed_under(
+        PREFER_FOR,
+        literal,
+        solid_kernel::SourceType::tsx(),
+        spa_render(),
+        yes,
+    );
+    assert_eq!(shown(&spa.0), [1]);
+    assert_eq!(shown(&check_typed(PREFER_FOR, literal, yes).0), [0]);
 }
 
 /// #171, round 2 and 3 reviews: a declared `string[]` proves no array that runs, nor a dense
@@ -297,7 +307,7 @@ fn prefer_for_asks_nothing_about_a_known_array() {
             "Array.from",
         ),
         (
-            "function L(props) { return <ul>{[props.a, props.b].map((x) => <li>{x}</li>)}</ul>; }",
+            "function L(props) { return <ul>{[props.a, props.b].map((x) => <li>{typeof x === \"string\" && x}</li>)}</ul>; }",
             "a literal of reads",
         ),
         (
@@ -334,8 +344,15 @@ fn prefer_for_asks_about_what_the_facts_do_not_know() {
 fn prefer_for_function_arguments_from_scopes() {
     // A `function` callback reading its own `arguments` gets no fix (`.map`'s third argument);
     // the word elsewhere (a string, a nested function's own) does not stop it.
+    // Under a host attesting no hydration (props' lists, #232 (c)).
     let fixed = |source: &str| {
-        let (diagnostics, _) = check_typed(PREFER_FOR, source, |_, _| Answer::Yes);
+        let (diagnostics, _) = check_typed_under(
+            PREFER_FOR,
+            source,
+            solid_kernel::SourceType::tsx(),
+            spa_render(),
+            |_, _| Answer::Yes,
+        );
         assert_eq!(diagnostics.len(), 1, "{source}");
         !diagnostics[0].suggestions.is_empty()
     };
@@ -343,10 +360,10 @@ fn prefer_for_function_arguments_from_scopes() {
         "function L(props) { return <ul>{[...props.items].map(function (x) { return <li>{arguments.length}</li>; })}</ul>; }"
     ));
     assert!(fixed(
-        "export function L(props) { return <ul>{[...props.items].map(function (x) { return <li title=\"arguments\">{x}</li>; })}</ul>; }"
+        "export function L(props) { return <ul>{[...props.items].map(function (x) { return <li title=\"arguments\">{typeof x === \"string\" && x}</li>; })}</ul>; }"
     ));
     assert!(fixed(
-        "export function L(props) { return <ul>{[...props.items].map(function (x) { return <li onClick={function () { return arguments; }}>{x}</li>; })}</ul>; }"
+        "export function L(props) { return <ul>{[...props.items].map(function (x) { return <li onClick={function () { return arguments; }}>{typeof x === \"string\" && x}</li>; })}</ul>; }"
     ));
 }
 

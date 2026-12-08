@@ -24,7 +24,7 @@ mod jsx;
 use oxc_ast::ast::JSXElement;
 use solid_semantic::Needs;
 
-use crate::{Check, CheckCx, Visits};
+use crate::{Check, CheckCx, FixOutput, Visits};
 
 pub struct RemovedApi;
 
@@ -32,6 +32,12 @@ pub(crate) const RULE: crate::RuleMeta =
     crate::RuleMeta::new(&RemovedApi, crate::Presets::v2(2, 2));
 
 impl Check for RemovedApi {
+    /// Its fixes rename an import that does not link: the module does not load as written
+    /// (the fix-offer gate, #232 part A).
+    fn fix_output(&self) -> FixOutput {
+        FixOutput::NotLoaded
+    }
+
     fn rule(&self) -> &'static str {
         "solid/removed-api"
     }
