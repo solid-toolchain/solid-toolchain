@@ -714,3 +714,492 @@ fn autocorrect_prints_what_the_rule_says() {
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+// #376: the actual SSR-to-client boundary, including a read before the client App runs.
+// "Claimed" uses Solid's completed WeakSet. Merely finding the original node still attached
+// would also pass if hydration skipped the subtree entirely.
+const HYDRATION_OBSERVER: &str = r#"
+import { DEV, Errored, For, Hydration, Loading, Match, NoHydration, Show, Switch, createMemo, createSignal, lazy } from "solid-js";
+import { Dynamic, isServer } from "@solidjs/web";
+import { log } from "solid-equiv";
+
+const observeClick = label => e => log("click " + JSON.stringify([
+  label, e.currentTarget.dataset.probe, e.currentTarget.getAttribute("draggable")
+]));
+const targets = () => [...document.querySelectorAll("[data-probe]")];
+const read = nodes => nodes.map(el => {
+  const autocorrect = el.hasAttribute("contenteditable");
+  const text = el.getAttribute(autocorrect ? "autocorrect" : "draggable");
+  // jsdom implements draggable's IDL getter. For the standalone contenteditable div,
+  // the used autocorrection state is On unless the keyword is "off" (jsdom has no IDL getter).
+  return [el.dataset.probe, el.localName, text, autocorrect ? text !== "off" : el.draggable];
+});
+export const App = () => {
+  log("build " + JSON.stringify([isServer, Boolean(DEV)]));
+  if (!isServer) {
+    const before = targets();
+    const claimed = globalThis._$HY?.completed;
+    const parent = document.querySelector("[data-probe-parent]");
+    log("before " + JSON.stringify(read(before)));
+    setTimeout(() => {
+      const after = targets();
+      log("after " + JSON.stringify(read(after)));
+      if (parent) log("parent " + JSON.stringify(claimed?.has(parent) ?? false));
+      log("identity " + JSON.stringify(after.map(el => [
+        before.indexOf(el), claimed?.has(el) ?? false
+      ])));
+    });
+  }
+  return <Inner />;
+};
+"#;
+
+const HYDRATION_SHAPES: &[(&str, &str)] = &[
+    (
+        "plain",
+        r#"const Inner = () => <div data-probe="target" draggable />;"#,
+    ),
+    (
+        "static-siblings",
+        r#"const Inner = () => <main data-probe-parent><div draggable="true" /><div data-probe="target" draggable /></main>;"#,
+    ),
+    (
+        "img-false",
+        r#"const Inner = () => <img data-probe="target" draggable={false} />;"#,
+    ),
+    (
+        "autocorrect-false",
+        r#"const Inner = () => <div contenteditable data-probe="target" autocorrect={false} />;"#,
+    ),
+    (
+        "same-ternary",
+        r#"const Inner = () => <main>{true ? <div data-probe="target" draggable /> : <div draggable="true" />}</main>;"#,
+    ),
+    (
+        "same-show",
+        r#"const Inner = () => <Show when={true}><div data-probe="target" draggable /></Show>;"#,
+    ),
+    (
+        "same-and",
+        r#"const Inner = () => <main>{true && <div data-probe="target" draggable />}</main>;"#,
+    ),
+    (
+        "same-node-different-text",
+        r#"const Inner = () => <div data-probe="target" draggable={isServer ? "true" : true} />;"#,
+    ),
+    (
+        "swapped-sibling",
+        r#"const Inner = () => <main><i />{isServer ? <div data-probe="server" draggable="true" /> : <div data-probe="client" draggable onClick={observeClick("client")} />}</main>;"#,
+    ),
+    (
+        "split-entry",
+        r#"const Inner = () => <div data-probe="client" draggable />;"#,
+    ),
+    (
+        "and-siblings",
+        r#"const Inner = () => <main>{isServer && <div data-probe="server" draggable="true" />}{!isServer && <div data-probe="client" draggable />}</main>;"#,
+    ),
+    (
+        "show-fallback",
+        r#"const Inner = () => <Show when={!isServer} fallback={<div data-probe="server" draggable="true" />}><div data-probe="client" draggable /></Show>;"#,
+    ),
+    (
+        "switch-match",
+        r#"const Inner = () => <Switch><Match when={isServer}><div data-probe="server" draggable="true" /></Match><Match when={!isServer}><div data-probe="client" draggable /></Match></Switch>;"#,
+    ),
+    (
+        "for-fixed",
+        r#"const Inner = () => <For each={["first", "second"]}>{row => <div data-probe={row} draggable />}</For>;"#,
+    ),
+    (
+        "for-keyed-reordered",
+        r#"
+const Inner = () => <For each={isServer ? [false, true] : [true, false]} keyed={true}>{row =>
+  row ? <div data-probe="boolean" draggable onClick={observeClick("boolean")} /> : <div data-probe="keyword" draggable="true" onClick={observeClick("keyword")} />
+}</For>;"#,
+    ),
+    (
+        "for-index-reordered",
+        r#"
+const Inner = () => <For each={isServer ? [false, true] : [true, false]} keyed={false}>{row =>
+  row() ? <div data-probe="boolean" draggable onClick={observeClick("boolean")} /> : <div data-probe="keyword" draggable="true" onClick={observeClick("keyword")} />
+}</For>;"#,
+    ),
+    (
+        "dynamic-component",
+        r#"
+const Keyword = () => <div data-probe="server" draggable="true" />;
+const BooleanValue = () => <div data-probe="client" draggable />;
+const Inner = () => <Dynamic component={isServer ? Keyword : BooleanValue} />;"#,
+    ),
+    (
+        "loading-ready",
+        r#"const Inner = () => <Loading fallback={<div draggable="true" />}><div data-probe="target" draggable /></Loading>;"#,
+    ),
+    (
+        "loading-pending",
+        r#"
+const Content = () => {
+  const data = createMemo(() => isServer ? new Promise(() => {}) : "ready");
+  return <div data-probe="client" draggable>{data()}</div>;
+};
+const Inner = () => <Loading fallback={<div data-probe="server" draggable="true" />}><Content /></Loading>;"#,
+    ),
+    (
+        "dev-branch",
+        r#"
+const Inner = () => isServer && DEV
+  ? <div data-probe="server" draggable="true" />
+  : <div data-probe="target" draggable />;"#,
+    ),
+    (
+        "errored-fallback",
+        r#"
+const Content = () => {
+  if (isServer) throw new Error("server branch");
+  return <div data-probe="client" draggable />;
+};
+const Inner = () => <Errored fallback={error => {
+  log("fallback " + JSON.stringify(error().message));
+  return <div data-probe="server" draggable="true" />;
+}}><Content /></Errored>;"#,
+    ),
+    (
+        "no-hydration",
+        r#"const Inner = () => <main><NoHydration><div data-probe="target" draggable /></NoHydration></main>;"#,
+    ),
+    (
+        "island",
+        r#"
+const Island = () => <div data-probe="target" draggable />;
+const Inner = () => isServer ? <NoHydration><Hydration id=""><Island /></Hydration></NoHydration> : <Island />;"#,
+    ),
+    (
+        "island-scope-mismatch",
+        r#"
+const Island = () => <div data-probe="target" draggable />;
+const Inner = () => isServer ? <NoHydration><Hydration id="island"><Island /></Hydration></NoHydration> : <Island />;"#,
+    ),
+    (
+        "children-forwarded",
+        r#"
+const Forward = props => <main>{props.children}</main>;
+const Inner = () => <Forward><div data-probe="target" draggable /></Forward>;"#,
+    ),
+    (
+        "children-replaced",
+        r#"
+const Slot = props => <main>{isServer ? <div data-probe="server" draggable="true" /> : props.children}</main>;
+const Inner = () => <Slot children={<div data-probe="client" draggable />} />;"#,
+    ),
+    (
+        "spread",
+        r#"
+const Inner = () => {
+  const [changed, change] = createSignal(false);
+  return <div data-probe="target" draggable
+    {...{ get draggable() { return isServer ? "true" : changed() ? "false" : true; } }}
+    onClick={() => {
+      change(true);
+      setTimeout(() => log("updated " + JSON.stringify(read(targets()))));
+    }} />;
+};"#,
+    ),
+    (
+        "ref",
+        r#"
+const Inner = () => <div data-probe="target" draggable ref={el => el.setAttribute("draggable", "true")} />;"#,
+    ),
+    (
+        "prop-namespace",
+        r#"
+const Inner = () => <div data-probe="target" draggable prop:draggable={true} />;"#,
+    ),
+    (
+        "lazy-no-manifest",
+        r#"
+const Component = lazy(() => Promise.resolve({ default: () => <div data-probe="client" draggable /> }));
+const Inner = () => <Errored fallback={error => {
+  log("fallback " + JSON.stringify(error().message));
+  return <div data-probe="server" draggable="true" />;
+}}><Loading fallback={<div data-probe="loading" draggable="true" />}><Component /></Loading></Errored>;"#,
+    ),
+];
+
+type AttributeReading = (&'static str, &'static str, Option<&'static str>, bool);
+type Click = (&'static str, &'static str, &'static str);
+type Identity = (i32, bool);
+
+const EMPTY: AttributeReading = ("target", "div", Some(""), false);
+const TRUE: AttributeReading = ("target", "div", Some("true"), true);
+const CLIENT: AttributeReading = ("client", "div", Some(""), false);
+const SERVER: AttributeReading = ("server", "div", Some("true"), true);
+const KEYWORD_ROW: AttributeReading = ("keyword", "div", Some("true"), true);
+const BOOLEAN_ROW: AttributeReading = ("boolean", "div", Some(""), false);
+const CLAIMED: &[Identity] = &[(0, true)];
+const RETAINED: &[Identity] = &[(0, false)];
+const REPLACED: &[Identity] = &[(-1, false)];
+const TWO_CLAIMED: &[Identity] = &[(0, true), (1, true)];
+
+struct HydrationExpectation {
+    fresh: &'static [AttributeReading],
+    server: &'static [AttributeReading],
+    hydrated: &'static [AttributeReading],
+    identity: &'static [Identity],
+    clicks: &'static [Click],
+    updated: &'static [AttributeReading],
+    expected_silent: bool,
+}
+
+fn same(
+    readings: &'static [AttributeReading],
+    identity: &'static [Identity],
+) -> HydrationExpectation {
+    HydrationExpectation {
+        fresh: readings,
+        server: readings,
+        hydrated: readings,
+        identity,
+        clicks: &[],
+        updated: &[],
+        expected_silent: false,
+    }
+}
+
+fn expected_silent(
+    fresh: &'static [AttributeReading],
+    server: &'static [AttributeReading],
+    hydrated: &'static [AttributeReading],
+    identity: &'static [Identity],
+) -> HydrationExpectation {
+    HydrationExpectation {
+        fresh,
+        server,
+        hydrated,
+        identity,
+        expected_silent: true,
+        ..same(server, identity)
+    }
+}
+
+fn hydration_expectation(name: &str, dev: bool) -> HydrationExpectation {
+    match name {
+        "plain" | "same-ternary" | "same-and" | "same-show" | "loading-ready"
+        | "children-forwarded" | "island" => same(&[EMPTY], CLAIMED),
+        // The static child travels with its claimed parent template and lacks a separate key.
+        "static-siblings" => same(&[EMPTY], RETAINED),
+        "img-false" => same(&[("target", "img", None, true)], CLAIMED),
+        "autocorrect-false" => same(&[("target", "div", None, true)], CLAIMED),
+        "for-fixed" => same(
+            &[
+                ("first", "div", Some(""), false),
+                ("second", "div", Some(""), false),
+            ],
+            TWO_CLAIMED,
+        ),
+        // A production-only check would mistake this for a build-independent branch.
+        "dev-branch" => expected_silent(
+            &[EMPTY],
+            if dev { &[SERVER] } else { &[EMPTY] },
+            if dev { &[SERVER] } else { &[EMPTY] },
+            CLAIMED,
+        ),
+        "swapped-sibling" => HydrationExpectation {
+            clicks: &[("client", "server", "true")],
+            ..expected_silent(&[CLIENT], &[SERVER], &[SERVER], CLAIMED)
+        },
+        "and-siblings" | "show-fallback" | "switch-match" | "dynamic-component"
+        | "children-replaced" | "split-entry" => {
+            expected_silent(&[CLIENT], &[SERVER], &[SERVER], CLAIMED)
+        }
+        "for-keyed-reordered" | "for-index-reordered" => HydrationExpectation {
+            clicks: &[("boolean", "keyword", "true"), ("keyword", "boolean", "")],
+            ..expected_silent(
+                &[BOOLEAN_ROW, KEYWORD_ROW],
+                &[KEYWORD_ROW, BOOLEAN_ROW],
+                &[KEYWORD_ROW, BOOLEAN_ROW],
+                TWO_CLAIMED,
+            )
+        },
+        "same-node-different-text" => expected_silent(&[EMPTY], &[TRUE], &[TRUE], CLAIMED),
+        "spread" => HydrationExpectation {
+            updated: &[("target", "div", Some("false"), false)],
+            ..expected_silent(&[EMPTY], &[TRUE], &[TRUE], CLAIMED)
+        },
+        "ref" | "prop-namespace" => expected_silent(&[TRUE], &[EMPTY], &[TRUE], CLAIMED),
+        "loading-pending" | "errored-fallback" => {
+            expected_silent(&[CLIENT], &[SERVER], &[SERVER], RETAINED)
+        }
+        "no-hydration" | "island-scope-mismatch" => {
+            expected_silent(&[EMPTY], &[EMPTY], &[EMPTY], RETAINED)
+        }
+        "lazy-no-manifest" => expected_silent(&[CLIENT], &[SERVER], &[CLIENT], REPLACED),
+        _ => panic!("no expectation for {name}"),
+    }
+}
+
+type Logs = serde_json::Map<String, serde_json::Value>;
+
+fn run_lines<'a>(logs: &'a Logs, run: &str) -> Result<Vec<&'a str>, String> {
+    let (_, entries) = logs
+        .iter()
+        .find(|(name, _)| name.starts_with(run))
+        .ok_or_else(|| format!("missing run {run}"))?;
+    Ok(entries
+        .as_array()
+        .expect("run log")
+        .iter()
+        .map(|entry| entry.as_str().expect("log line"))
+        .collect())
+}
+
+fn check_log(lines: &[&str], label: &str, expected: serde_json::Value) -> Result<(), String> {
+    let prefix = format!("order log {label} ");
+    let readings = lines
+        .iter()
+        .filter_map(|line| line.strip_prefix(&prefix))
+        .map(serde_json::from_str::<serde_json::Value>)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("{label}: {error}"))?;
+    if serde_json::json!(readings) == expected {
+        Ok(())
+    } else {
+        Err(format!("{label}: read {readings:?}, expected {expected}"))
+    }
+}
+
+fn check_hydration_twin(logs: &Logs, name: &str, dev: bool) -> Result<(), String> {
+    use serde_json::json;
+
+    for entries in logs.values() {
+        let lines = entries.as_array().expect("run log");
+        if let Some(error) = lines
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .find(|line| line.starts_with("error "))
+        {
+            return Err(error.to_owned());
+        }
+    }
+    let expected = hydration_expectation(name, dev);
+    let ssr = run_lines(logs, "server a:ssrH #")?;
+    let fresh = run_lines(logs, "client a:dom #")?;
+    let hydrating = run_lines(logs, "hydrate a:domH (html given) #7")?;
+    check_log(&ssr, "build", json!([[true, dev]]))?;
+    let error = match name {
+        "errored-fallback" => Some("server branch"),
+        "lazy-no-manifest" => Some(
+            "lazy() called but no asset manifest is set. Pass a manifest option to renderToStream/renderToString.",
+        ),
+        _ => None,
+    };
+    if let Some(error) = error {
+        let message = if dev { error } else { "Internal Server Error" };
+        check_log(&ssr, "fallback", json!([message]))?;
+    }
+    check_log(&fresh, "build", json!([[false, dev]]))?;
+    check_log(&fresh, "before", json!([[]]))?;
+    check_log(&fresh, "after", json!([expected.fresh]))?;
+    check_log(&hydrating, "build", json!([[false, dev]]))?;
+    check_log(&hydrating, "before", json!([expected.server]))?;
+    check_log(&hydrating, "after", json!([expected.hydrated]))?;
+    check_log(&hydrating, "identity", json!([expected.identity]))?;
+    if name == "static-siblings" {
+        check_log(&hydrating, "parent", json!([true]))?;
+    }
+    check_log(&hydrating, "click", json!(expected.clicks))?;
+    let updates = if expected.updated.is_empty() {
+        json!([])
+    } else {
+        json!([expected.updated])
+    };
+    check_log(&hydrating, "updated", updates)
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn hydration_twins_attest_candidate_shapes() {
+    use solid_equiv::{Build, run_in};
+
+    let cases: Vec<_> = HYDRATION_SHAPES
+        .iter()
+        .map(|(name, body)| {
+            let mut case = CaseInput::single(Input {
+                path: format!("draggable-hydration/{name}.tsx").into(),
+                filename: format!("{name}.tsx"),
+                source: format!("// @ts-nocheck\n{HYDRATION_OBSERVER}\n{body}"),
+                kind: InputKind::Jsx,
+            });
+            // Model a resolver selecting different entry sources. Use real SSR/hydration
+            // for the resulting pair, without asking the runner to stub an unknown import.
+            if *name == "split-entry" {
+                let mut server = case.entry.clone();
+                server.source = format!(
+                    "{HYDRATION_OBSERVER}\nconst Inner = () => <div data-probe=\"server\" draggable=\"true\" />;"
+                );
+                case.variants = Some([[None, Some(server.clone())], [None, Some(server)]]);
+            }
+            case
+        })
+        .collect();
+
+    for (case, (name, _)) in cases.iter().zip(HYDRATION_SHAPES) {
+        if hydration_expectation(name, true).expected_silent {
+            for hydratable in [Known::Known(true), Known::Unknown] {
+                assert!(
+                    !reported(&case.entry.source, hydratable),
+                    "{name}: expected silence when hydration is possible"
+                );
+            }
+        }
+    }
+    let mut failures = Vec::new();
+    for (build, backend) in [
+        (Build::Production, "ours+dev=false"),
+        (Build::Development, "ours+dev=true"),
+    ] {
+        let ours = Backend::parse(backend).unwrap();
+        let config = Config {
+            a: &ours,
+            b: &ours,
+            threads: 4,
+            save_a: None,
+            normalize_keys: false,
+            fix_check: None,
+            dump: true,
+            progress: false,
+        };
+        let results = run_in(&cases, &config, build);
+        assert_eq!(results.len(), HYDRATION_SHAPES.len());
+        for (result, (name, _)) in results.iter().zip(HYDRATION_SHAPES) {
+            assert!(result.equal(), "{name} {build:?}: {result:?}");
+            let logs = result
+                .logs
+                .as_ref()
+                .expect("logs")
+                .as_object()
+                .expect("runs");
+            if let Err(error) =
+                check_hydration_twin(logs, name, matches!(build, Build::Development))
+            {
+                failures.push(format!("{name} {build:?}: {error}"));
+            }
+        }
+
+        // This shape has no runtime twin: Solid 2 rejects explicit attr: on native JSX.
+        let attr = r#"export const App = () => <div draggable attr:draggable="true" />;"#;
+        for mode in [
+            Mode::Dom,
+            Mode::DomHydratable,
+            Mode::Ssr,
+            Mode::SsrHydratable,
+        ] {
+            let outcome = ours.compile("attr-namespace", "attr-namespace.tsx", attr, mode);
+            if !matches!(&outcome, Err(error) if error.contains("`attr:draggable` on <div> uses the `attr:` namespace, which was removed in Solid 2.0"))
+            {
+                failures.push(format!("attr-namespace {build:?} {mode:?}: {outcome:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
