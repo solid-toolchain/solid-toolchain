@@ -1333,7 +1333,8 @@ impl RenderFacts {
         }
         // In foreign content, the tree builder makes a foreign element of every start tag but
         // a breakout tag, which leaves the content for HTML (a `font` with `color`, `face` or
-        // `size` too, in any case: the tokenizer lowers `fONT`), and builds it as written where
+        // `size` too, in any case: the tokenizer lowers `fONT` and its attribute names; see
+        // [`font_may_break_out`]), and builds it as written where
         // its end tag is: not a void element's, which the compilers write without one
         // (`<svg><input><a>` makes the `a` the `input`'s child). Any other tag is SVG's or
         // MathML's own element, known or not (`<svg><plaintext></plaintext>` is no raw text
@@ -1346,7 +1347,9 @@ impl RenderFacts {
         // not built as written there either. A void element only reparents what follows it in
         // the server's markup, in the same namespace (its tree is not known).
         if mode != Mode::Universal && context.foreign {
-            if tag.eq_ignore_ascii_case("font") || solid_html::namespace::breaks_out(tag) {
+            if (tag.eq_ignore_ascii_case("font") && font_may_break_out(element))
+                || solid_html::namespace::breaks_out(tag)
+            {
                 scan.broken = true;
             } else if solid_html::is_void_element(tag) {
                 if client {
@@ -1357,6 +1360,31 @@ impl RenderFacts {
             }
         }
     }
+}
+
+/// Whether a `font` start tag in foreign content may leave it for HTML: the tree builder breaks
+/// out at a `font` with a `color`, `face` or `size` attribute, in any case (the tokenizer lowers
+/// attribute names), and builds any other `font` as SVG's or MathML's own element. The client's
+/// template leaves out what is written at runtime and the server's markup writes it (`color={c}`
+/// is `<font>` in one and `<font color="…">` in the other; a spread's keys are not known at
+/// all), so only a `font` with no spread and no attribute of such a name in any form (an
+/// inline, a runtime write, an event, a removed `namespace:name`, any namespace prefix) is known
+/// to stay foreign in both; every other may break out in either.
+fn font_may_break_out(element: &Element) -> bool {
+    let breaks = |name: &str| {
+        let local = name.rsplit(':').next().unwrap_or(name);
+        ["color", "face", "size"]
+            .iter()
+            .any(|attribute| local.eq_ignore_ascii_case(attribute))
+    };
+    element.spread.is_some()
+        || element.attrs.iter().any(|slot| match slot {
+            crate::AttrSlot::Inline { name, .. }
+            | crate::AttrSlot::Write { name, .. }
+            | crate::AttrSlot::Event { name, .. } => breaks(name),
+            crate::AttrSlot::Children(_) | crate::AttrSlot::Ref(_) => false,
+        })
+        || element.removed.iter().any(|removed| breaks(&removed.key))
 }
 
 /// Every planned native element, by node: one walk over the roots, with a stack of its own.

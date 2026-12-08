@@ -542,7 +542,9 @@ impl Walk {
                 JSXChild::ExpressionContainer(container) => {
                     // A literal a server writes escaped, except directly in a `<script>` or
                     // a `<style>`, wherever that element is (raw text: both compilers write it
-                    // as it is, `<title><b><script></title></script>`).
+                    // as it is, `<title><b><script></title></script>`). Spelled in lower case
+                    // only: both write a literal in a `sCRIPT` or `sTYLE` escaped, as in any
+                    // other element (`a_literal_in_a_script_in_another_case_is_escaped`).
                     let escaped = !matches!(native(element), Some("script" | "style"));
                     match container.expression.as_expression() {
                         Some(expression) if escaped && escaped_literal(expression) => {}

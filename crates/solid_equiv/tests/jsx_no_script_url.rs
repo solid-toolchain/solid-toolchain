@@ -1963,6 +1963,42 @@ const Inner = () => <select><O /></select>;"#,
         [true, true, true],
         true,
     ),
+    // A `font` in foreign content breaks out only with a `color`, `face` or `size` attribute
+    // (any case): any other is SVG's own element, and the `<a>` after it an SVG link.
+    (
+        r#"const Inner = () => <div><svg><font /><a href="javascript:void(0)">x</a></svg></div>;"#,
+        1,
+        [true, true, true],
+        true,
+    ),
+    (
+        r#"const Inner = () => <div><svg><fONT id="f" /><a href="javascript:void(0)">x</a></svg></div>;"#,
+        1,
+        [true, true, true],
+        true,
+    ),
+    (
+        r#"const Inner = () => <div><math><font /><mi><a href="javascript:void(0)">x</a></mi></math></div>;"#,
+        1,
+        [true, true, true],
+        true,
+    ),
+    // Misses: a breakout `font` pops the SVG, and in the server's markup the `<a>` is HTML's,
+    // a sink all the same (the fresh client's template, built as it breaks out, loses it); a
+    // `color` written at runtime is absent from the client's template and in the server's
+    // markup (a breakout in one only). The family's flag silences both (follow-up).
+    (
+        r#"const Inner = () => <div><svg><font COLOR="red" /><a href="javascript:void(0)">x</a></svg></div>;"#,
+        0,
+        [false, true, true],
+        true,
+    ),
+    (
+        r#"const Inner = () => <div><svg><font color={String("red")} /><a href="javascript:void(0)">x</a></svg></div>;"#,
+        0,
+        [true, true, true],
+        true,
+    ),
 ];
 
 /// [`SELECT_FAMILY_AND_FOREIGN`] against Solid 2.0.4, compiled by this compiler (production and

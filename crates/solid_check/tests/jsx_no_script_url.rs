@@ -3128,6 +3128,112 @@ fn server_markup_after_a_breakout_is_not_reported() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// #374 follow-up 1 (`solid_equiv/tests/jsx_no_script_url.rs`, `SELECT_FAMILY_AND_FOREIGN`):
+/// the tree builder breaks out of foreign content at a `font` only with a `color`, `face` or
+/// `size` attribute (any case). Any other `font` is SVG's or MathML's own element, and what
+/// follows it is built as written: the `<a>` after it is an SVG link, a sink, on a fresh client,
+/// in the server's markup and on a hydrating client. A `font` whose such attribute the client's
+/// template and the server's markup may not agree on (a runtime write, a spread) is a breakout
+/// in either: silent.
+#[test]
+fn a_font_breaks_out_only_by_its_attributes() {
+    const SPAN: &str = r#"href="javascript:x""#;
+    let server = RenderConfig {
+        server_render: Known::Known(true),
+        ..dom_render()
+    };
+    let hydrating = RenderConfig {
+        hydratable: Known::Known(true),
+        ..server.clone()
+    };
+    let mut failures = Vec::new();
+    let mut expect = |source: &str, expected: &[&str]| {
+        for render in [None, Some(&server), Some(&hydrating)] {
+            for setup in [&JSX, &TSX] {
+                let found = run_under(setup, render, source);
+                if spans(source, &found) != expected {
+                    let setup = if std::ptr::eq(setup, &JSX) {
+                        "jsx"
+                    } else {
+                        "tsx"
+                    };
+                    let render = render.map_or("client", |render| {
+                        if std::ptr::eq(render, &hydrating) {
+                            "hydrating"
+                        } else {
+                            "server"
+                        }
+                    });
+                    failures.push(format!(
+                        "expected {expected:?} ({setup}, {render}): {source}"
+                    ));
+                }
+            }
+        }
+    };
+    for source in [
+        "export const A = () => <div><svg><font /><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = () => <div><svg><fONT /><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = () => <div><svg><font id=\"f\" /><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = () => <div><svg><font>t</font><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = () => <div><svg><g><font /></g><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = () => <div><math><font /><mi><a href=\"javascript:x\" /></mi></math></div>;",
+    ] {
+        expect(source, &[SPAN]);
+    }
+    for source in [
+        "export const A = () => <div><svg><font color=\"red\" /><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = () => <div><svg><font COLOR=\"red\" /><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = () => <div><svg><fONT fAcE=\"x\" /><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = () => <div><svg><font size=\"1\" /><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = () => <div><svg><font size /><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = () => <div><svg><font size={1} /><a href=\"javascript:x\" /></svg></div>;",
+        // Written at runtime: absent from the client's template, in the server's markup.
+        "export const A = (p) => <div><svg><font color={p.c} /><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = (p) => <div><svg><font color={undefined} /><a href=\"javascript:x\" /></svg></div>;",
+        // A spread's keys are not known; a namespaced form.
+        "export const A = (p) => <div><svg><font {...p} /><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = (p) => <div><svg><font prop:color={p.c} /><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = () => <div><math><font face=\"x\" /><mi><a href=\"javascript:x\" /></mi></math></div>;",
+    ] {
+        expect(source, &[]);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// #374 follow-up 3: both compilers write a literal raw only directly in a `script` or `style`
+/// spelled in lower case; in `sCRIPT` or `sTYLE` they escape it, as in any other element (ours
+/// and the official 2.0.3, SSR and hydratable SSR: `<sCRIPT>&lt;/title></sCRIPT>`). So
+/// `inserted_into_text`'s `escaped` matches the tag case-sensitively: a literal `</title>` in
+/// a `sCRIPT` inside a `title` does not end the title's text. (The case cannot change a report
+/// today: a `script` in any case, or a `style` with content, already leaves the server's markup
+/// unknown, the render facts' raw server HTML. This pins it if that ever narrows.)
+#[test]
+fn a_literal_in_a_script_in_another_case_is_escaped() {
+    let server = RenderConfig {
+        server_render: Known::Known(true),
+        ..dom_render()
+    };
+    let hydrating = RenderConfig {
+        hydratable: Known::Known(true),
+        ..server.clone()
+    };
+    let mut failures = Vec::new();
+    for tag in ["script", "sCRIPT", "style", "sTYLE"] {
+        let source = format!(
+            "export const A = () => <div><title><b><{tag}>{{\"</title>\"}}</{tag}>{{<i><a href=\"javascript:x\" /></i>}}</b></title></div>;"
+        );
+        for render in [None, Some(&server), Some(&hydrating)] {
+            for setup in [&JSX, &TSX] {
+                if !run_under(setup, render, &source).is_empty() {
+                    failures.push(format!("expected silent ({render:?}): {source}"));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// #374 follow-up: the HTML parser lowercases tag names (an element's tag starts lowercase in
 /// JSX, and the compilers write it as written): `sVG` opens SVG (an SVG `iframe` has no URL
 /// sink), `pLAINTEXT`, `tEXTAREA` and `tITLE` read their content as text, a `fORM` in a form (or
@@ -3190,6 +3296,62 @@ fn a_tag_name_in_any_case_is_the_parser_s() {
         for render in [None, Some(&server), Some(&hydrating)] {
             if spans(source, &run_under(&JSX, render, source)) != [span] {
                 failures.push(format!("expected reported: {source}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Review of #374 follow-up 1: the tree builder compares a `font`'s attribute names after the
+/// tokenizer lowers ASCII only (Chromium and parse5 agree): `ſize`, `fontSize` and `color:x` are
+/// not `size`/`color`, so the `font` stays foreign and the `<a>` after it is a sink. A name that
+/// may be written as `color` some other way (any `prefix:color`, a removed form, a spread, even
+/// of a known object) stays a breakout: silent. The compilers add no attribute of these names
+/// (`$ServerOnly`, `class`/`style`, `ref`, an event, `textContent`, `children`: probed against
+/// the official 2.0.3 plugin, DOM, SSR, hydratable).
+#[test]
+fn a_font_attribute_name_breaks_out_only_as_written() {
+    let server = RenderConfig {
+        server_render: Known::Known(true),
+        ..dom_render()
+    };
+    let hydrating = RenderConfig {
+        hydratable: Known::Known(true),
+        ..server.clone()
+    };
+    let mut failures = Vec::new();
+    let reported = [
+        "export const A = () => <div><svg><font ſize=\"1\" /><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = () => <div><svg><font fontSize=\"1\" /><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = () => <div><svg><font color:x=\"1\" /><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = () => <div><svg><font $ServerOnly /><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = (p) => <div><svg><font class={p.c} style={p.s} /><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = (p) => <div><svg><font onColor={p.f} /><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = () => <div><svg><font oncolor=\"x\" /><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = (p) => <div><svg><font textContent={p.t} /><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = () => <div><svg><font children=\"x\" /><a href=\"javascript:x\" /></svg></div>;",
+    ];
+    let silent = [
+        "export const A = () => <div><svg><font x:color=\"1\" /><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = () => <div><svg><font {...{}} /><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = () => <div><svg><font {...{ color: \"r\" }} /><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = (p) => <div><svg><font bool:color={p.b} /><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = (p) => <div><svg><font attr:face={p.b} /><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = (p) => <div><svg><font use:size={p.b} /><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = () => <div><svg><font><font color=\"r\" /></font><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = () => <div><svg><font><b /></font><a href=\"javascript:x\" /></svg></div>;",
+    ];
+    for (sources, expected) in [(&reported[..], 1), (&silent[..], 0)] {
+        for source in sources {
+            for render in [None, Some(&server), Some(&hydrating)] {
+                for setup in [&JSX, &TSX] {
+                    let found = run_under(setup, render, source).len();
+                    if found != expected {
+                        failures.push(format!(
+                            "expected {expected}, found {found} ({render:?}): {source}"
+                        ));
+                    }
+                }
             }
         }
     }
