@@ -911,6 +911,168 @@ fn decode_markup(markup: &str) -> String {
     decoded
 }
 
+/// The elements whose text the HTML tokenizer reads raw (RAWTEXT, RCDATA, script data,
+/// PLAINTEXT) up to their own end tag.
+const RAW_TEXT_ELEMENTS: &[&str] = &[
+    "script",
+    "style",
+    "textarea",
+    "title",
+    "xmp",
+    "iframe",
+    "noembed",
+    "noframes",
+    "noscript",
+    "plaintext",
+];
+
+/// Whether the HTML tokenizer ends `markup` in the data state (review of #348): not inside a
+/// tag or an attribute's value, a comment, a CDATA section or a raw text element. Solid's
+/// server `ssr` given one argument emits its first string as another `ssr`'s hole, the markup
+/// after it appended: a string that ends elsewhere lets that markup complete it
+/// (`<a href="java&#x` then `73;cript:go()">`), or turns the text after it into tags. False
+/// wherever unsure: any `<![CDATA[`, a raw text element whose text holds a `<` (inside
+/// `<svg>` it is markup, and a script's `<!--` escapes its end tag), a tag never closed. Also
+/// false for any `<svg>` or `<math>` start tag (review of f68e4d867: an open one keeps the
+/// markup after it foreign, where a `<style>`'s text is tags, so compiled JSX's raw
+/// `<style>{"<img src=x onerror=go()>"}</style>` runs, Chromium 159) and `<plaintext>` (it
+/// never ends).
+fn markup_ends_in_data(markup: &str) -> bool {
+    solid_kernel::work::add(markup.len());
+    let bytes = markup.as_bytes();
+    let space = |b: u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0c);
+    let mut at = 0;
+    while let Some(found) = markup[at..].find('<') {
+        let open = at + found;
+        let rest = &markup[open + 1..];
+        if let Some(body) = rest.strip_prefix("!--") {
+            // `<!-->` and `<!--->` close at once; else the first `-->` or `--!>` (one pass
+            // forward: no search to the end per comment).
+            let close = if body.starts_with('>') {
+                Some(1)
+            } else if body.starts_with("->") {
+                Some(2)
+            } else {
+                comment_end(body)
+            };
+            let Some(close) = close else { return false };
+            at = open + 4 + close;
+            continue;
+        }
+        if rest.starts_with("![CDATA[") {
+            return false;
+        }
+        let end_tag = rest.starts_with('/');
+        let name_at = open + 1 + usize::from(end_tag);
+        match bytes.get(name_at) {
+            None => return false,
+            Some(b) if b.is_ascii_alphabetic() => {}
+            // `<!…>`, `<?…>`, `</ …>`: a bogus comment, up to the first `>`.
+            Some(_) if rest.starts_with(['!', '?']) || end_tag => {
+                let Some(close) = markup[name_at..].find('>') else {
+                    return false;
+                };
+                at = name_at + close + 1;
+                continue;
+            }
+            // A `<` that opens nothing is text.
+            Some(_) => {
+                at = open + 1;
+                continue;
+            }
+        }
+        let mut index = name_at;
+        while index < bytes.len() && !space(bytes[index]) && !matches!(bytes[index], b'/' | b'>') {
+            index += 1;
+        }
+        let name = markup[name_at..index].to_ascii_lowercase();
+        if !end_tag && matches!(name.as_str(), "svg" | "math" | "plaintext") {
+            return false;
+        }
+        // The attributes, up to the `>` that closes the tag.
+        loop {
+            while index < bytes.len() && (space(bytes[index]) || bytes[index] == b'/') {
+                index += 1;
+            }
+            match bytes.get(index) {
+                None => return false,
+                Some(b'>') => break,
+                Some(_) => {}
+            }
+            // A name: its first character whatever it is (`=` too), then up to a space, `/`,
+            // `>` or `=`.
+            index += 1;
+            while index < bytes.len()
+                && !space(bytes[index])
+                && !matches!(bytes[index], b'/' | b'>' | b'=')
+            {
+                index += 1;
+            }
+            while index < bytes.len() && space(bytes[index]) {
+                index += 1;
+            }
+            if bytes.get(index) != Some(&b'=') {
+                continue;
+            }
+            index += 1;
+            while index < bytes.len() && space(bytes[index]) {
+                index += 1;
+            }
+            match bytes.get(index) {
+                None => return false,
+                Some(&quote @ (b'"' | b'\'')) => {
+                    let Some(close) = bytes[index + 1..].iter().position(|&b| b == quote) else {
+                        return false;
+                    };
+                    index += close + 2;
+                }
+                Some(b'>') => {}
+                Some(_) => {
+                    while index < bytes.len() && !space(bytes[index]) && bytes[index] != b'>' {
+                        index += 1;
+                    }
+                }
+            }
+        }
+        at = index + 1;
+        if !end_tag && RAW_TEXT_ELEMENTS.contains(&name.as_str()) {
+            // Its text, with no `<` but its end tag's: `</name` and a space, `/` or `>`.
+            let Some(close) = markup[at..].find('<') else {
+                return false;
+            };
+            let tag = &markup[at + close..];
+            let matches = tag.get(2..2 + name.len()).is_some_and(|spelled| {
+                tag.starts_with("</") && spelled.eq_ignore_ascii_case(&name)
+            }) && tag
+                .as_bytes()
+                .get(2 + name.len())
+                .is_some_and(|&b| space(b) || matches!(b, b'/' | b'>'));
+            if !matches {
+                return false;
+            }
+            at += close;
+        }
+    }
+    true
+}
+
+/// Where a comment's text `body` ends, past its `-->` or `--!>` (the first one).
+fn comment_end(body: &str) -> Option<usize> {
+    let mut from = 0;
+    while let Some(found) = body[from..].find("--") {
+        let dashes = from + found;
+        let after = &body[dashes + 2..];
+        if after.starts_with('>') {
+            return Some(dashes + 3);
+        }
+        if after.starts_with("!>") {
+            return Some(dashes + 4);
+        }
+        from = dashes + 1;
+    }
+    None
+}
+
 /// Whether markup holds an inline handler: an attribute named `on` and letters, any case
 /// (`<img onerror=go()>`, `<a/onclick="…">`), taken wherever it may be one (after white
 /// space, a `/` or a quote).
@@ -4873,13 +5035,14 @@ impl<'a> Scan<'_, 'a> {
             "setAttributeNS" => self.set_attribute(call, 2),
             "ssrAttribute" | "ssrElementAttribute" => self.set_attribute(call, 0),
             // `ssr(strings, ...holes)` joins its holes into the markup raw: any hole, or a
-            // string the module does not spell or that holds an inline handler, is code
+            // string the module does not spell, that holds an inline handler, or that ends
+            // other than in the data state ([`markup_ends_in_data`]), is code
             // (`ssr("<!DOCTYPE html>")`: markup the module spells).
             "ssr" => {
                 let spelled = match argument(0).map(Expression::get_inner_expression) {
                     Some(markup) if let Some(text) = Self::spelled_text(markup) => {
                         self.markup_references(text);
-                        !inline_markup_handler(text)
+                        !inline_markup_handler(text) && markup_ends_in_data(text)
                     }
                     Some(Expression::ArrayExpression(strings)) => {
                         strings.elements.iter().all(|string| {
@@ -4888,7 +5051,7 @@ impl<'a> Scan<'_, 'a> {
                                 .and_then(Self::spelled_text)
                                 .is_some_and(|text| {
                                     self.markup_references(text);
-                                    !inline_markup_handler(text)
+                                    !inline_markup_handler(text) && markup_ends_in_data(text)
                                 })
                         })
                     }
