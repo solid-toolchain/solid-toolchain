@@ -107,30 +107,58 @@ fn namespaces() {
         root_namespace("a", Some("http://www.w3.org/2000/svg")),
         Namespace::Svg
     );
-    assert_eq!(child_namespace(html, "div", "svg"), svg);
-    assert_eq!(child_namespace(html, "div", "a"), html);
-    assert_eq!(child_namespace(svg, "svg", "a"), svg);
-    assert_eq!(child_namespace(svg, "svg", "iframe"), svg);
+    assert_eq!(child_namespace(html, "div", "svg", false), svg);
+    assert_eq!(child_namespace(html, "div", "a", false), html);
+    assert_eq!(child_namespace(svg, "svg", "a", false), svg);
+    assert_eq!(child_namespace(svg, "svg", "iframe", false), svg);
     // Breakout tags and integration points.
-    assert_eq!(child_namespace(svg, "g", "img"), html);
-    assert_eq!(child_namespace(svg, "g", "div"), html);
-    assert_eq!(child_namespace(svg, "foreignObject", "a"), html);
-    assert_eq!(child_namespace(svg, "foreignObject", "svg"), svg);
-    assert_eq!(child_namespace(svg, "g", "font"), None);
-    assert_eq!(child_namespace(math, "mi", "a"), html);
-    assert_eq!(child_namespace(math, "mrow", "a"), math);
-    assert_eq!(child_namespace(math, "annotation-xml", "a"), None);
+    assert_eq!(child_namespace(svg, "g", "img", false), html);
+    assert_eq!(child_namespace(svg, "g", "div", false), html);
+    assert_eq!(child_namespace(svg, "foreignObject", "a", false), html);
+    assert_eq!(child_namespace(svg, "foreignObject", "svg", false), svg);
+    assert_eq!(child_namespace(svg, "g", "font", false), None);
+    assert_eq!(child_namespace(math, "mi", "a", false), html);
+    assert_eq!(child_namespace(math, "mrow", "a", false), math);
+    assert_eq!(child_namespace(math, "annotation-xml", "a", false), None);
     // No element made there.
     for parent in [
-        "textarea", "script", "style", "title", "select", "option", "noscript", "iframe",
+        "textarea", "script", "style", "title", "select", "noscript", "iframe",
     ] {
-        assert_eq!(child_namespace(html, parent, "a"), None, "{parent}");
+        assert_eq!(child_namespace(html, parent, "a", false), None, "{parent}");
     }
     // An unknown parent (a root of the server's markup): only a breakout tag is decided.
-    assert_eq!(child_namespace(None, "", "div"), html);
-    assert_eq!(child_namespace(None, "", "a"), None);
-    assert_eq!(child_namespace(None, "", "iframe"), None);
-    assert_eq!(child_namespace(None, "textarea", "div"), None);
+    assert_eq!(child_namespace(None, "", "div", false), html);
+    assert_eq!(child_namespace(None, "", "a", false), None);
+    assert_eq!(child_namespace(None, "", "iframe", false), None);
+    assert_eq!(child_namespace(None, "textarea", "div", false), None);
+    // The select's family: ordinary elements where no `select` may be open (but an `option` or
+    // `optgroup` start tag closes the `option` it is written in), no element where one may be
+    // (the parsers disagree there).
+    assert_eq!(child_namespace(html, "option", "a", false), html);
+    assert_eq!(child_namespace(html, "option", "svg", false), svg);
+    assert_eq!(child_namespace(html, "optgroup", "a", false), html);
+    assert_eq!(child_namespace(html, "optgroup", "option", false), html);
+    assert_eq!(child_namespace(html, "option", "option", false), None);
+    assert_eq!(child_namespace(html, "option", "optgroup", false), None);
+    for (parent, tag) in [("option", "a"), ("option", "div"), ("optgroup", "a")] {
+        assert_eq!(
+            child_namespace(html, parent, tag, true),
+            None,
+            "{parent} {tag}"
+        );
+        assert_eq!(
+            child_namespace(None, parent, tag, true),
+            None,
+            "{parent} {tag}"
+        );
+    }
+    assert_eq!(child_namespace(None, "option", "div", false), html);
+    assert_eq!(child_namespace(None, "option", "a", false), None);
+    // SVG's `option`, `select` and `plaintext` are SVG's own elements.
+    assert_eq!(child_namespace(svg, "option", "a", true), svg);
+    assert_eq!(child_namespace(svg, "select", "a", true), svg);
+    assert_eq!(child_namespace(svg, "svg", "plaintext", false), svg);
+    assert_eq!(child_namespace(svg, "plaintext", "a", false), svg);
 }
 
 #[test]

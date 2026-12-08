@@ -116,9 +116,21 @@ hydrated DOM; ours in production and development, the official compiler):
   (`<div><plaintext /><a …/></div>`): the rest of the template's markup is text in every
   build. Inserted into an element before it, the client appends a real element: reported.
 
-Missed besides (recall, not this tier): an `<option>` outside a `<select>`, whose element
-children the namespace facts leave unknown (`parser_keeps` treats every `option` as a
-select's); SVG's `plaintext` followed by an SVG `<a href>`.
+Reported since #374, each held to the runtime in `solid_equiv` (`SELECT_FAMILY_AND_FOREIGN`:
+fresh DOM, server markup, hydrated DOM; ours in production and development, the official
+compiler) and to Chromium's and parse5's parsers:
+
+- an element in an `<option>` or `<optgroup>` where no `select` may be open around it
+  (`<div><option><a …/></option></div>`, a component returning `<option><a …/></option>`, even
+  one a `<select>` renders: the client parses its template alone). Where one may be (an
+  ancestor `select` in the template; the server's markup, which a caller may write in one),
+  the customizable select's parser keeps it and the older "in select" mode drops it: not
+  judged. An `option` or `optgroup` start tag directly in an `option` closes it: not judged;
+- an element in foreign content after a tag that is neither a breakout tag nor a void element:
+  SVG's own `plaintext`, `iframe`, `option`, `select`, `textarea`, `template` or an unknown
+  name (`<svg><plaintext /><a …/></svg>`), which the tree builder makes an SVG element of and
+  the compilers close (a void tag, written with no end tag, stays open and takes what follows:
+  not judged on the client).
 
 The known start (`Values::prefix`) is new too: the constants' answer for a string whose start
 is known when the rest is not (a template's quasis and known substitutions up to the first

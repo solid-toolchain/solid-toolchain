@@ -437,6 +437,24 @@ const PROBES: &[Probe] = &[
         &["conflict"],
         Differ(true),
     ),
+    // #374: an `option` or `optgroup` where no `select` may be open around it keeps its
+    // elements; inside a `select` the parsers disagree (parse5 drops the `<div>`: here both
+    // sides agree on nothing), not judged.
+    probe(
+        "<option><div innerHTML=\"<b>x</b>\">c</div></option>",
+        &["conflict"],
+        Differ(true),
+    ),
+    probe(
+        "<div><optgroup><p innerHTML=\"<b>x</b>\">c</p></optgroup></div>",
+        &["conflict"],
+        Differ(true),
+    ),
+    probe(
+        "<select><option><div innerHTML=\"<b>x</b>\">c</div></option></select>",
+        &[],
+        Differ(false),
+    ),
     // A `ref` on the element may write the content itself (review of #73, blocker 2): not
     // proven to differ, a recorded miss where it writes nothing.
     probe(

@@ -99,7 +99,8 @@
 //! `null` or `undefined`, never a number, whose text JavaScript computes; both in the
 //! children's grammar, in an element of a short list of ordinary ones, and not the same
 //! text), where the element is built as an HTML element where it is written (not inside a
-//! `<select>` or an `<option>`) and no client `ref` or directive on it may write the content
+//! `<select>`, nor an `<option>` a `select` may be open around) and no client `ref` or
+//! directive on it may write the content
 //! itself. Anything else is silent, the contents may agree: a value from elsewhere, an
 //! expression child or a component (the browser inserts it beside `innerHTML`), nested or
 //! attributed markup, another spelling of the same markup, `<table>`, `<pre>` (whose leading
@@ -461,7 +462,8 @@ fn conflict(cx: &mut CheckCx<'_, '_>, element: &JSXElement<'_>, tag: &str, found
         return;
     }
     // The parser makes an HTML element of the tag where the template writes it: not inside a
-    // `<select>` or an `<option>`, which drop the tags of what they hold, nor in foreign content.
+    // `<select>`, nor an `<option>` a `select` may be open around, which drop the tags of what
+    // they hold, nor in foreign content.
     if render.namespace(node, Mode::Dom) != Some(Namespace::Html) {
         return;
     }

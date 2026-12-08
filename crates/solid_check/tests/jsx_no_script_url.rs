@@ -2287,12 +2287,89 @@ fn an_element_after_plaintext_is_not_reported() {
     ] {
         expect(source, &[SPAN]);
     }
-    // SVG's `plaintext` is an element like any other: the facts give it no HTML namespace (the
-    // `<a>` after it is SVG's; not reported, a pre-existing miss of the rule's).
-    expect(
+    // SVG's `plaintext` is SVG's own element (#374): the tokenizer reads no plain text after
+    // it, and the `<a>` after it is SVG's, whose `href` the client's template holds.
+    for source in [
         "export const A = () => <div><svg><plaintext /><a href=\"javascript:x\" /></svg></div>;",
-        &[],
-    );
+        "export const A = () => <svg><plaintext /><a href=\"javascript:x\" /></svg>;",
+        "export const A = () => <div><svg><plaintext>t</plaintext><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = () => <div><svg><g><plaintext /></g><a href=\"javascript:x\" /></svg></div>;",
+    ] {
+        expect(source, &[SPAN]);
+    }
+    // Still silent here (no server render attested): a void tag the compilers write with no
+    // end tag stays open in foreign content (the `<a>` becomes its child), a breakout tag
+    // leaves it (the `<a>` is HTML's): the parser does not build the client's family as
+    // written (`MARKUP_FOREIGN`). The server's markup holds the URL, reported where the host
+    // says a server renders (`solid_equiv`'s `SELECT_FAMILY_AND_FOREIGN`).
+    for source in [
+        "export const A = () => <div><svg><input /><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = () => <div><svg><b /><a href=\"javascript:x\" /></svg></div>;",
+    ] {
+        expect(source, &[]);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// #374 (`solid_equiv/tests/jsx_no_script_url.rs`, `SELECT_FAMILY`): where no `select` may be
+/// open around it, an `option` (and an `optgroup`) is an ordinary element to the HTML parser,
+/// which keeps its children: the client's template holds the `<a>`. Where one may be (an
+/// ancestor in the template; on the server, a caller's around the root), the parsers disagree
+/// (the customizable select's keeps it, the older "in select" mode drops it): not judged.
+#[test]
+fn an_option_outside_a_select_keeps_its_elements() {
+    const SPAN: &str = r#"href="javascript:x""#;
+    let hydrating = RenderConfig {
+        hydratable: Known::Known(true),
+        ..dom_render()
+    };
+    let mut failures = Vec::new();
+    let mut expect = |source: &str, expected: &[&str]| {
+        for setup in [&JSX, &TSX] {
+            if reported(setup, source) != expected {
+                failures.push(format!("expected {expected:?}: {source}"));
+            }
+        }
+        if run_under(&JSX, Some(&hydrating), source).len() != expected.len() {
+            failures.push(format!("hydrating, expected {expected:?}: {source}"));
+        }
+    };
+    for source in [
+        "export const A = () => <div><option><a href=\"javascript:x\" /></option></div>;",
+        "export const A = () => <option><a href=\"javascript:x\" /></option>;",
+        "export const A = () => <option><b><a href=\"javascript:x\" /></b></option>;",
+        "export const A = () => <datalist><option><a href=\"javascript:x\" /></option></datalist>;",
+        "export const A = () => <div><optgroup><option><a href=\"javascript:x\" /></option></optgroup></div>;",
+        "export const A = () => <optgroup><a href=\"javascript:x\" /></optgroup>;",
+        "export const A = () => <div><option><svg><a href=\"javascript:x\" /></svg></option></div>;",
+        "export const A = () => <svg><foreignObject><option><a href=\"javascript:x\" /></option></foreignObject></svg>;",
+        // The same on the client alone: its template is parsed in a `<template>`.
+        "import { isServer } from \"@solidjs/web\";\nexport const A = () => (isServer ? null : <option><i><a href=\"javascript:x\" /></i></option>);",
+        // Its template is parsed alone, then inserted into the `select`.
+        "const O = () => <option><a href=\"javascript:x\" /></option>;\nexport const A = () => <select><O /></select>;",
+        "export const A = () => <select>{<option><a href=\"javascript:x\" /></option>}</select>;",
+    ] {
+        expect(source, &[SPAN]);
+    }
+    for source in [
+        // A `select` open around it in the template.
+        "export const A = () => <select><option><a href=\"javascript:x\" /></option></select>;",
+        "export const A = () => <select><optgroup><option><a href=\"javascript:x\" /></option></optgroup></select>;",
+        "export const A = () => <select><div><option><a href=\"javascript:x\" /></option></div></select>;",
+        "export const A = () => <select><optgroup><a href=\"javascript:x\" /></optgroup></select>;",
+        "export const A = () => <div><select><b /></select><select><option><i><a href=\"javascript:x\" /></i></option></select></div>;",
+        // The server's markup alone (`isServer`): a caller may write the root in a `select`,
+        // even below a breakout tag in the option.
+        "import { isServer } from \"@solidjs/web\";\nexport const A = () => (isServer ? <option><i><a href=\"javascript:x\" /></i></option> : null);",
+        "import { isServer } from \"@solidjs/web\";\nexport const A = () => (isServer ? <div><option><i><a href=\"javascript:x\" /></i></option></div> : null);",
+        // An `option` or `optgroup` start tag closes the `option` it is written in.
+        "export const A = () => <option><option><a href=\"javascript:x\" /></option></option>;",
+        "export const A = () => <option><optgroup><a href=\"javascript:x\" /></optgroup></option>;",
+        // Raw text, an inert template's content.
+        "export const A = () => <title><option><a href=\"javascript:x\" /></option></title>;",
+    ] {
+        expect(source, &[]);
+    }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 

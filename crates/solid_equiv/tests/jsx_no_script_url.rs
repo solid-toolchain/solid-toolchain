@@ -1897,11 +1897,11 @@ const Inner = () => <div><plaintext><i><C />{<b><a href="javascript:void(0)">x</
         r#"const Inner = () => <div><plaintext />{<a href="javascript:void(0)">x</a>}</div>;"#,
         Reported(1),
     ),
-    // SVG's `plaintext` is an element like any other: the `<a>` after it is SVG's. A miss
-    // (pre-existing, not judged here).
+    // SVG's `plaintext` is SVG's own element: the `<a>` after it is SVG's (#374; per run in
+    // `SELECT_FAMILY_AND_FOREIGN`).
     probe(
         r#"const Inner = () => <div><svg><plaintext /><a href="javascript:void(0)">x</a></svg></div>;"#,
-        Missed,
+        Reported(1),
     ),
     probe(
         r#"const Inner = () => <><plaintext /><a href="javascript:void(0)">x</a></>;"#,
@@ -2014,6 +2014,292 @@ fn a_template_inserted_into_raw_text_holds_to_the_runtime() {
             if held.iter().any(|held| *held) != matches!(expect, Reported(_) | Missed) {
                 failures.push(format!(
                     "{label}: {probe}: a `javascript:` URL in the DOM, the server's markup, the hydrated DOM: {held:?}, the probe says {expect:?}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// #374: an `option` or `optgroup` where no `select` may be open around it, and SVG's own
+/// `plaintext` (and other tags of no breakout in foreign content). Each probe with what the
+/// rule reports and, per run, whether it holds a `javascript:` URL in a URL sink: the fresh DOM
+/// after mount, the server's markup as the parser builds it, the hydrated DOM. jsdom's parser
+/// (parse5 7) has the older "in select" insertion mode, which drops an option's elements; the
+/// customizable select's parser (Chromium) keeps them, so a `select` open around an option
+/// leaves the parsers in disagreement: the rule judges neither (the server's markup always,
+/// where a caller may write a root in a `select`).
+const SELECT_FAMILY_AND_FOREIGN: &[(&str, usize, [bool; 3], bool)] = &[
+    (
+        r#"const Inner = () => <div><option><a href="javascript:void(0)">x</a></option></div>;"#,
+        1,
+        [true, true, true],
+        true,
+    ),
+    (
+        r#"const Inner = () => <option><a href="javascript:void(0)">x</a></option>;"#,
+        1,
+        [true, true, true],
+        true,
+    ),
+    (
+        r#"const Inner = () => <option><b><a href="javascript:void(0)">x</a></b></option>;"#,
+        1,
+        [true, true, true],
+        true,
+    ),
+    (
+        r#"const Inner = () => <datalist><option><a href="javascript:void(0)">x</a></option></datalist>;"#,
+        1,
+        [true, true, true],
+        true,
+    ),
+    (
+        r#"const Inner = () => <div><optgroup><option><a href="javascript:void(0)">x</a></option></optgroup></div>;"#,
+        1,
+        [true, true, true],
+        true,
+    ),
+    (
+        r#"const Inner = () => <optgroup><a href="javascript:void(0)">x</a></optgroup>;"#,
+        1,
+        [true, true, true],
+        true,
+    ),
+    (
+        r#"const Inner = () => <div><option><svg><a href="javascript:void(0)">x</a></svg></option></div>;"#,
+        1,
+        [true, true, true],
+        true,
+    ),
+    (
+        r#"const Inner = () => <svg><foreignObject><option><a href="javascript:void(0)">x</a></option></foreignObject></svg>;"#,
+        1,
+        [true, true, true],
+        true,
+    ),
+    // Its own template is parsed alone and inserted into the `select`: the fresh DOM holds it.
+    // The server's markup is parsed in the `select` (dropped by parse5, kept by Chromium).
+    (
+        r#"const O = () => <option><a href="javascript:void(0)">x</a></option>;
+const Inner = () => <select><O /></select>;"#,
+        1,
+        [true, false, false],
+        true,
+    ),
+    (
+        r#"const Inner = () => <select>{<option><a href="javascript:void(0)">x</a></option>}</select>;"#,
+        1,
+        [true, false, false],
+        true,
+    ),
+    // Silent: a `select` open around it (parse5 drops the `<a>`; Chromium keeps it, a miss
+    // there), an `option` start tag closing the option it is written in (the template's root
+    // is the first, empty option; the server's markup holds the `<a>` in the second: a miss),
+    // raw text.
+    (
+        r#"const Inner = () => <select><option><a href="javascript:void(0)">x</a></option></select>;"#,
+        0,
+        [false, false, false],
+        false,
+    ),
+    (
+        r#"const Inner = () => <select><optgroup><option><a href="javascript:void(0)">x</a></option></optgroup></select>;"#,
+        0,
+        [false, false, false],
+        false,
+    ),
+    (
+        r#"const Inner = () => <option><option><a href="javascript:void(0)">x</a></option></option>;"#,
+        0,
+        [false, true, true],
+        false,
+    ),
+    (
+        r#"const Inner = () => <div><title><option><a href="javascript:void(0)">x</a></option></title></div>;"#,
+        0,
+        [false, false, false],
+        false,
+    ),
+    // SVG's `plaintext`: no plain text follows it.
+    (
+        r#"const Inner = () => <div><svg><plaintext /><a href="javascript:void(0)">x</a></svg></div>;"#,
+        1,
+        [true, true, true],
+        true,
+    ),
+    (
+        r#"const Inner = () => <svg><plaintext /><a href="javascript:void(0)">x</a></svg>;"#,
+        1,
+        [true, true, true],
+        true,
+    ),
+    (
+        r#"const Inner = () => <div><svg><plaintext>t &lt;b&gt;</plaintext><a href="javascript:void(0)">x</a></svg></div>;"#,
+        1,
+        [true, true, true],
+        true,
+    ),
+    (
+        r#"const Inner = () => <div><svg><g><plaintext /></g><a href="javascript:void(0)">x</a></svg></div>;"#,
+        1,
+        [true, true, true],
+        true,
+    ),
+    // Any other tag is SVG's own element, whatever HTML does with its name (raw text, an
+    // inert template, the select's family, a `noscript`).
+    (
+        r#"const Inner = () => <div><svg><iframe /><a href="javascript:void(0)">x</a></svg></div>;"#,
+        1,
+        [true, true, true],
+        true,
+    ),
+    (
+        r#"const Inner = () => <div><svg><foo /><a href="javascript:void(0)">x</a></svg></div>;"#,
+        1,
+        [true, true, true],
+        true,
+    ),
+    (
+        r#"const Inner = () => <div><svg><option><a href="javascript:void(0)">x</a></option></svg></div>;"#,
+        1,
+        [true, true, true],
+        true,
+    ),
+    (
+        r#"const Inner = () => <div><svg><select><a href="javascript:void(0)">x</a></select></svg></div>;"#,
+        1,
+        [true, true, true],
+        true,
+    ),
+    (
+        r#"const Inner = () => <div><svg><textarea value="t" /><a href="javascript:void(0)">x</a></svg></div>;"#,
+        1,
+        [true, true, true],
+        true,
+    ),
+    (
+        r#"const Inner = () => <div><svg><template><a href="javascript:void(0)">x</a></template></svg></div>;"#,
+        1,
+        [true, true, true],
+        true,
+    ),
+    // Reported before #374 (from the server's markup): the DOM transform renders none of a
+    // `noscript`'s children, in any namespace.
+    (
+        r#"const Inner = () => <div><svg><noscript><a href="javascript:void(0)">x</a></noscript></svg></div>;"#,
+        1,
+        [false, true, true],
+        false,
+    ),
+    // A void tag stays open in foreign content (the `<a>` is its child), a breakout tag
+    // leaves it (the `<a>` is HTML's): the client's family is not built as written, so the
+    // client is not judged; the server's markup holds the URL, reported where the host says a
+    // server renders (as here; unchanged by #374).
+    (
+        r#"const Inner = () => <div><svg><input /><a href="javascript:void(0)">x</a></svg></div>;"#,
+        1,
+        [true, true, true],
+        false,
+    ),
+    (
+        r#"const Inner = () => <div><svg><b /><a href="javascript:void(0)">x</a></svg></div>;"#,
+        1,
+        [false, true, true],
+        false,
+    ),
+];
+
+/// [`SELECT_FAMILY_AND_FOREIGN`] against Solid 2.0.4, compiled by this compiler (production and
+/// development builds) and by the official `@solidjs/compiler` 2.0.3, each with `validate:
+/// false` (both refuse a template the parser restructures, `<select><option><a>`), and by this
+/// compiler with its default `validate` for every probe whose last field says it compiles so
+/// (each report #374 adds: the build ships).
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn the_select_family_and_foreign_plaintext_hold_to_the_runtime() {
+    let sources: Vec<String> = SELECT_FAMILY_AND_FOREIGN
+        .iter()
+        .map(|(source, _, _, _)| format!("// @ts-nocheck\n{source}\n{HARNESS}"))
+        .collect();
+    let mut failures = Vec::new();
+    for ((probe, expected, _, _), source) in SELECT_FAMILY_AND_FOREIGN.iter().zip(&sources) {
+        let found = rule(source, false).len();
+        if found != *expected {
+            failures.push(format!(
+                "{probe}: the rule reports {found}, the probe says {expected}"
+            ));
+        }
+    }
+    let installed = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../node_modules/.pnpm/@solidjs+compiler@2.0.3/node_modules");
+    let official = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("official-2.0.3");
+    let link = official.join("node_modules");
+    if !link.exists() {
+        std::fs::create_dir_all(&official).unwrap();
+        std::os::unix::fs::symlink(installed.canonicalize().unwrap(), &link).unwrap();
+    }
+    let backends = [
+        (
+            Backend::parse("ours+validate=false").unwrap(),
+            Build::Production,
+            false,
+        ),
+        (
+            Backend::parse("ours+validate=false+dev=true").unwrap(),
+            Build::Development,
+            false,
+        ),
+        (
+            Backend::parse(&format!("official:{}+validate=false", official.display())).unwrap(),
+            Build::Production,
+            false,
+        ),
+        (Backend::parse("ours").unwrap(), Build::Production, true),
+    ];
+    let cases: Vec<CaseInput> = sources
+        .iter()
+        .enumerate()
+        .map(|(at, source)| CaseInput::single(input(&format!("select-family-{at}"), source)))
+        .collect();
+    for (backend, build, validated) in &backends {
+        let config = Config {
+            a: backend,
+            b: backend,
+            threads: 2,
+            save_a: None,
+            normalize_keys: false,
+            fix_check: None,
+            dump: true,
+            progress: false,
+        };
+        for ((probe, _, expected, validates), result) in SELECT_FAMILY_AND_FOREIGN
+            .iter()
+            .zip(run_in(&cases, &config, *build))
+        {
+            if *validated && !validates {
+                continue;
+            }
+            let label = &backend.label;
+            if result.crashed() {
+                failures.push(format!("{label}: {probe}: crashed: {:?}", result.crash));
+                continue;
+            }
+            let held = result.logs.as_ref().and_then(|logs| {
+                Some([
+                    scans(logs, "client a:dom", "after")?,
+                    scans(logs, "hydrate a:domH", "before")?,
+                    scans(logs, "hydrate a:domH", "after")?,
+                ])
+            });
+            let Some(held) = held else {
+                failures.push(format!("{label}: {probe}: no scan: {:?}", result.logs));
+                continue;
+            };
+            let held = held.map(|scan| holds_script_url(&scan));
+            if held != *expected {
+                failures.push(format!(
+                    "{label}: {probe}: a `javascript:` URL in the DOM, the server's markup, the hydrated DOM: {held:?}, the probe says {expected:?}"
                 ));
             }
         }
