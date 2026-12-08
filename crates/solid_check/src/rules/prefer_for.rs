@@ -7,7 +7,10 @@
 //! marks it) and holds JSX (a map to strings creates no elements), and the list is not a plain
 //! list ([`plain_list`]: a literal of constants, `["sm", "md"].map(...)`, or a `const`
 //! holding one, `SIZES.map(...)`; a fresh array the built-ins make from values that read
-//! nothing, `Array.from({ length: 5 })`, `[...Array(3)]`, `Object.keys(CONFIG)`): evaluating it
+//! nothing, `Array.from({ length: 5 })`, `[...Array(3)]`, `Object.keys(CONFIG)`; #386, under a
+//! premise for silence only, the module's own data literals and their rows, handed on or not,
+//! `Array.from({ length: item.lines })` inside `ITEMS.map((item) => …)`, a relative namespace
+//! import's entries, a spread a plain object's member chooses): evaluating it
 //! subscribes to nothing, and re-running is never triggered by its mutation (a plain array is
 //! no reactive source), so Solid 2.0.4 runs each row of such a `.map` once, as `<For>` does
 //! (audit 3, item 9): there is nothing `<For>` keeps. Where the callback's own reads re-run
@@ -377,15 +380,35 @@ fn re_evaluated_with_jsx(cx: &CheckCx<'_, '_>, expression: &Expression<'_>) -> b
 ///   array literal (`Origins::literal_object`: an ordinary object, whose own keys are
 ///   enumerated without running code); a value read from a member of a literal list's row
 ///   ([`row_read`]: `Array.from({ length: item.lines })` inside `ITEMS.map((item) => …)`);
-/// - a `const` array literal only `.map` callbacks reach ([`literal_list`], `as const` too);
-/// - a `const` snapshot of a plain signal ([`signal_snapshot`]: silence, see there).
+/// - a `const` array literal, or another fresh array the built-ins make there
+///   (`["a", "b"].map((label) => ({ label }))`), only `.map` callbacks reach ([`literal_list`],
+///   `as const` too);
+/// - a `const` snapshot of a plain signal ([`signal_snapshot`]: silence, see there);
+/// - #386, silence only: the module's own data ([`held`]: a `const` holding a data literal of
+///   primitives, a row of one, a member chain of either, `section.children ?? []`), iterated or
+///   given to `Array.from`/`Object.keys/values/entries`, or whose members fill such a list
+///   (`Array.from({ length: item.lines })`, `[...Array(item.lines)]`); a namespace import of a
+///   relative module given to `Object.keys/values/entries` ([`namespace`]); a list chosen by a
+///   conditional or a logical operator whose test reads nothing ([`reads_nothing`]:
+///   `...(auth.status === "loggedOut" ? [login] : [])`, `auth` a plain object of the module),
+///   each list it may give being plain. Under `CheckCx::module_data`'s premise: no code makes
+///   the module's own literals reactive (a component, a hook or an importer handed them
+///   installs no accessor and stores no reactive value in them); what the module itself does
+///   through the binding or its rows is checked.
 ///
 /// The realm's built-ins are intact (the evaluation fact's premise). One walk of the list.
 fn plain_list(cx: &CheckCx<'_, '_>, array: &Expression<'_>) -> bool {
     use solid_semantic::origins::{BuiltArray, Origins};
     let scoping = &cx.facts.scoping;
     let origins = cx.origins();
-    let item = |node: &Expression<'_>| cx.reruns(node).is_no() || row_read(cx, node);
+    // A value stored (an element, an argument of `Array(…)`): it reads nothing. A value
+    // converted (`Array.from({ length: v })`): it is besides a primitive or a data literal.
+    let item = |node: &Expression<'_>| {
+        cx.reruns(node).is_no() || row_read(cx, node) || reads_nothing(cx, node)
+    };
+    let datum = |node: &Expression<'_>| {
+        cx.reruns(node).is_no() || row_read(cx, node) || held(cx, node) == Some(Held::Data)
+    };
     let mut work = vec![array];
     while let Some(list) = work.pop() {
         solid_kernel::work::tick();
@@ -395,8 +418,34 @@ fn plain_list(cx: &CheckCx<'_, '_>, array: &Expression<'_>) -> bool {
             || (origins.is_array(scoping, list) && cx.reruns(list).never_changes())
             || signal_snapshot(cx, list)
             || literal_list(cx, list)
+            || data_list(cx, list)
         {
             continue;
+        }
+        // A list chosen by a test that reads nothing (`...(auth.status === "out" ? [a] : [])`,
+        // #386): each list it may give.
+        match super::unwrap_ts(list) {
+            Expression::ConditionalExpression(conditional) => {
+                if !reads_nothing(cx, &conditional.test) {
+                    return false;
+                }
+                work.push(&conditional.consequent);
+                work.push(&conditional.alternate);
+                continue;
+            }
+            Expression::LogicalExpression(logical) => {
+                // `a && list` gives `a` only when it is falsy (no list: spreading it throws).
+                if logical.operator == LogicalOperator::And {
+                    if !reads_nothing(cx, &logical.left) {
+                        return false;
+                    }
+                } else {
+                    work.push(&logical.left);
+                }
+                work.push(&logical.right);
+                continue;
+            }
+            _ => {}
         }
         let built = Origins::built_array(scoping, list);
         match built {
@@ -425,6 +474,11 @@ fn plain_list(cx: &CheckCx<'_, '_>, array: &Expression<'_>) -> bool {
             }
             Some(BuiltArray::Keys(arguments) | BuiltArray::Read(arguments)) => {
                 let keys = matches!(built, Some(BuiltArray::Keys(_)));
+                // `Object.keys/values/entries`, not `Array.from` (which reads a `length`).
+                let of_object = matches!(super::unwrap_ts(list),
+                    Expression::CallExpression(call) if matches!(&call.callee,
+                        Expression::StaticMemberExpression(member) if matches!(&member.object,
+                            Expression::Identifier(object) if object.name == "Object")));
                 let [argument] = arguments else {
                     return false;
                 };
@@ -438,7 +492,7 @@ fn plain_list(cx: &CheckCx<'_, '_>, array: &Expression<'_>) -> bool {
                         let values = || {
                             object.properties.iter().all(|property| match property {
                                 ObjectPropertyKind::ObjectProperty(property) => {
-                                    item(&property.value)
+                                    datum(&property.value)
                                 }
                                 _ => false,
                             })
@@ -457,6 +511,11 @@ fn plain_list(cx: &CheckCx<'_, '_>, array: &Expression<'_>) -> bool {
                                 .get()
                                 .and_then(|reference| scoping.get_reference(reference).symbol_id())
                                 .is_some_and(|symbol| origins.literal_object(symbol)) => {}
+                    // A namespace object: its own keys and values run no code (#386).
+                    Expression::Identifier(identifier)
+                        if of_object && namespace(cx, identifier) => {}
+                    // The module's own data: data properties of ordinary objects (#386).
+                    _ if data_list(cx, source) => {}
                     _ => work.push(source),
                 }
             }
@@ -515,6 +574,192 @@ fn row_read(cx: &CheckCx<'_, '_>, node: &Expression<'_>) -> bool {
             .get()
             .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
             .is_some_and(|symbol| cx.literal_row(symbol))
+}
+
+/// What a value read from the module's own data is (#386; silence only, never a fix:
+/// [`CheckCx::module_data`]'s premise).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Held {
+    /// Read without running code or subscribing, and a primitive, a data literal of
+    /// primitives, or a member the intact built-ins give: converting it, iterating it or
+    /// reading its members runs no user code and subscribes to nothing.
+    Data,
+    /// Read without running code or subscribing (a plain object's member,
+    /// [`CheckCx::plain_object`]): whatever it holds, which may only be compared (`===`) or
+    /// tested.
+    Read,
+}
+
+/// What `node` reads, when it reads the module's own data ([`Held`]): a primitive literal, a
+/// data literal of primitives written there (`?? []`); a binding of the module's data
+/// ([`CheckCx::module_data`]: a `const` holding a data literal of primitives, or a row of one,
+/// `item` in `items.map((item) => …)`); a member chain of static keys of such data (not a member
+/// `Object.prototype` gives, `item.lines`, `section.children`); a member of a plain object
+/// (`auth.status`, [`Held::Read`]); a logical operator or a conditional of these (a conditional's
+/// test reading nothing, [`reads_nothing`]). Nothing in an opaque module or past the depth gate.
+fn held(cx: &CheckCx<'_, '_>, node: &Expression<'_>) -> Option<Held> {
+    if cx.depth().is_err() || cx.calls().opaque() {
+        return None;
+    }
+    held_in(cx, node)
+}
+
+fn held_in(cx: &CheckCx<'_, '_>, node: &Expression<'_>) -> Option<Held> {
+    solid_kernel::work::tick();
+    let least = |a: Held, b: Held| if a == b { a } else { Held::Read };
+    match super::unwrap_ts(node) {
+        Expression::NumericLiteral(_)
+        | Expression::StringLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_)
+        | Expression::BigIntLiteral(_) => Some(Held::Data),
+        Expression::TemplateLiteral(template) if template.expressions.is_empty() => {
+            Some(Held::Data)
+        }
+        literal @ (Expression::ArrayExpression(_) | Expression::ObjectExpression(_)) => {
+            cx.data_literal(literal).then_some(Held::Data)
+        }
+        Expression::Identifier(identifier) => symbol_of(cx, identifier)
+            .is_some_and(|symbol| cx.module_data(symbol))
+            .then_some(Held::Data),
+        Expression::StaticMemberExpression(member) => {
+            member_held(cx, &member.object, member.property.name.as_str())
+        }
+        Expression::ChainExpression(chain) => match &chain.expression {
+            ChainElement::StaticMemberExpression(member) => {
+                member_held(cx, &member.object, member.property.name.as_str())
+            }
+            _ => None,
+        },
+        Expression::LogicalExpression(logical) => Some(least(
+            held_in(cx, &logical.left)?,
+            held_in(cx, &logical.right)?,
+        )),
+        Expression::ConditionalExpression(conditional) => {
+            if !reads_nothing(cx, &conditional.test) {
+                return None;
+            }
+            Some(least(
+                held_in(cx, &conditional.consequent)?,
+                held_in(cx, &conditional.alternate)?,
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// [`held`] of `object.key`: the module's data's member is data; a plain object's is read.
+fn member_held(cx: &CheckCx<'_, '_>, object: &Expression<'_>, key: &str) -> Option<Held> {
+    if OBJECT_PROTOTYPE.contains(&key) {
+        return None;
+    }
+    if held_in(cx, object) == Some(Held::Data) {
+        return Some(Held::Data);
+    }
+    match super::unwrap_ts(object) {
+        Expression::Identifier(identifier) => symbol_of(cx, identifier)
+            .is_some_and(|symbol| cx.plain_object(symbol))
+            .then_some(Held::Read),
+        _ => None,
+    }
+}
+
+/// `Object.prototype`'s members: what they give is the object itself, its prototype, `Object`
+/// or a function that changes it, not the module's data.
+const OBJECT_PROTOTYPE: [&str; 12] = [
+    "__proto__",
+    "__defineGetter__",
+    "__defineSetter__",
+    "__lookupGetter__",
+    "__lookupSetter__",
+    "constructor",
+    "hasOwnProperty",
+    "isPrototypeOf",
+    "propertyIsEnumerable",
+    "toLocaleString",
+    "toString",
+    "valueOf",
+];
+
+/// Whether evaluating `node` reads nothing reactive and runs no code (#386; silence only):
+/// the evaluation fact's `Reruns::No`, a value [`held`] from the module's own data, or a
+/// strict (in)equality, a `!`, a logical operator or a conditional of such values (none of
+/// which converts by user code: `===` compares, `!` and a test convert to a boolean).
+fn reads_nothing(cx: &CheckCx<'_, '_>, node: &Expression<'_>) -> bool {
+    solid_kernel::work::tick();
+    if cx.reruns(node).is_no() {
+        return true;
+    }
+    if cx.depth().is_err() {
+        return false;
+    }
+    // An operator's arms ask each operand once (they hold whatever [`held`] would of the whole):
+    // one walk of the expression.
+    match super::unwrap_ts(node) {
+        Expression::BinaryExpression(binary)
+            if matches!(
+                binary.operator,
+                BinaryOperator::StrictEquality | BinaryOperator::StrictInequality
+            ) =>
+        {
+            reads_nothing(cx, &binary.left) && reads_nothing(cx, &binary.right)
+        }
+        Expression::UnaryExpression(unary) if unary.operator == UnaryOperator::LogicalNot => {
+            reads_nothing(cx, &unary.argument)
+        }
+        Expression::LogicalExpression(logical) => {
+            reads_nothing(cx, &logical.left) && reads_nothing(cx, &logical.right)
+        }
+        Expression::ConditionalExpression(conditional) => {
+            reads_nothing(cx, &conditional.test)
+                && reads_nothing(cx, &conditional.consequent)
+                && reads_nothing(cx, &conditional.alternate)
+        }
+        _ => held(cx, node).is_some(),
+    }
+}
+
+/// Whether `list` is a binding or a member chain of the module's own data ([`held`]): an array
+/// (or object) iterated or enumerated without running code. Asked of names and chains only, so
+/// the list's walk ([`plain_list`]) asks each operator and literal once itself.
+fn data_list(cx: &CheckCx<'_, '_>, list: &Expression<'_>) -> bool {
+    matches!(
+        super::unwrap_ts(list),
+        Expression::Identifier(_)
+            | Expression::StaticMemberExpression(_)
+            | Expression::ChainExpression(_)
+    ) && held(cx, list) == Some(Held::Data)
+}
+
+/// Whether `identifier` names a namespace import of a relative module, not CommonJS by its
+/// extension (`import * as platform from "../src/index.js"`, #386): a module namespace object,
+/// whose own keys are the module's exports and whose values are its bindings, read without
+/// running code (a bundler's emulation reads the binding in a getter of its own) and never a
+/// reactive source. Premise: the module is an ES module (a CommonJS module's `module.exports`,
+/// which a bundler's interop reads through, is outside; a `.cjs` or `.cts` one declines).
+fn namespace(cx: &CheckCx<'_, '_>, identifier: &IdentifierReference<'_>) -> bool {
+    // `with` may resolve the name to a member of its object.
+    if cx.calls().opaque() {
+        return false;
+    }
+    symbol_of(cx, identifier)
+        .and_then(|symbol| cx.imports().get(symbol))
+        .is_some_and(|import| {
+            let source = import.source.split(['?', '#']).next().unwrap_or_default();
+            let lower = source.to_ascii_lowercase();
+            import.is_namespace()
+                && (source.starts_with("./") || source.starts_with("../"))
+                && !lower.ends_with(".cjs")
+                && !lower.ends_with(".cts")
+        })
+}
+
+/// The symbol a reference resolves to.
+fn symbol_of(cx: &CheckCx<'_, '_>, identifier: &IdentifierReference<'_>) -> Option<SymbolId> {
+    identifier
+        .reference_id
+        .get()
+        .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
 }
 
 /// An object literal of data properties only: static keys (not `__proto__`), no getter,
