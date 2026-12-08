@@ -1665,9 +1665,9 @@ on up to 4 threads, loads into `Project::with_checks`, and prints `path:line:col
 rule` lines or one JSON object (`--format json`, with byte offsets and suggestions). Rules come
 from `solid-check.json` (`rules`, `builtIns`, `staticMarker`) or `--rule id=off|warn|error`;
 exit 1 on an error (or a warning with `--deny-warnings`), 2 on a usage error. `--watch` feeds
-`notify` events (batched within 30 ms) into the same store and prints only the files of the
-edit's dirty set whose printed results changed; `--timings` prints the load and each edit's
-time in the store and in total.
+`notify` events (batched until 30 ms of quiet, 250 ms at most) into the same store and prints
+only the files of the edit's dirty set whose printed results changed; `--timings` prints the
+load and each edit's time in the store and in total.
 
 *Measured* (Apple silicon, 14 cores, release, best of 3; the machine shared with other builds,
 load average 5–9).
