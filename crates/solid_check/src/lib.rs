@@ -469,20 +469,31 @@ impl<'c, 'a> CheckCx<'c, 'a> {
     /// change the compiled output and the module visibly replaces or observes a built-in
     /// ([`CheckCx::builtins_intact`] false), every suggestion is withheld; the report stays.
     pub(crate) fn push(&mut self, mut case: Case) {
-        let diagnostics: Vec<&mut Diagnostic> = match &mut case {
-            Case::Reported(diagnostic) | Case::ReportedAt(diagnostic, _) => vec![diagnostic],
+        // F4 is asked only of a case that offers a fix.
+        let offers = match &case {
+            Case::Reported(diagnostic) | Case::ReportedAt(diagnostic, _) => {
+                !diagnostic.suggestions.is_empty()
+            }
             Case::Asked {
                 yes, no, unknown, ..
-            } => yes.iter_mut().chain(no).chain(unknown).collect(),
+            } => yes
+                .iter()
+                .chain(no)
+                .chain(unknown)
+                .any(|diagnostic| !diagnostic.suggestions.is_empty()),
         };
-        // F4 is asked only of a case that offers a fix.
-        if diagnostics
-            .iter()
-            .any(|diagnostic| !diagnostic.suggestions.is_empty())
-            && self.withholds_fixes()
-        {
-            for diagnostic in diagnostics {
-                diagnostic.suggestions.clear();
+        if offers && self.withholds_fixes() {
+            match &mut case {
+                Case::Reported(diagnostic) | Case::ReportedAt(diagnostic, _) => {
+                    diagnostic.suggestions.clear();
+                }
+                Case::Asked {
+                    yes, no, unknown, ..
+                } => {
+                    for diagnostic in yes.iter_mut().chain(no).chain(unknown) {
+                        diagnostic.suggestions.clear();
+                    }
+                }
             }
         }
         match case {
