@@ -45,7 +45,11 @@
 //!   template's namespace is its root's wrapper's, down through each parent; the server's
 //!   markup is parsed where a caller writes it, so only an element under a root whose own tag
 //!   decides it (a breakout tag such as `div`) has one there. Where the parser makes no element
-//!   (inside a `textarea`, a `select`, a nested `form`), nothing.
+//!   (inside a `textarea`, a `select`, a nested `form`), nothing; nor in an `option` or an
+//!   `optgroup` where a `select` may be open around it (in the template, or a caller's around
+//!   the server's markup: the customizable select's parser keeps its elements, the older ones
+//!   drop them). An `option` outside one keeps its elements (#374), as SVG's own `plaintext`
+//!   is no plain text.
 //! - **The final writer** (the writers fact, FACTS2 W, [`Render::writers`]): the attribute is the
 //!   sink's winner in that mode, and nothing else on the element may write the sink: no spread,
 //!   no other spelling or property of it, nothing the platform rewrites, a markup the parser

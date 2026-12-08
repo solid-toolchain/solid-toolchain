@@ -363,6 +363,12 @@ struct Context {
     namespace: Option<Namespace>,
     /// Inside an HTML `form`: the parser makes no element of a nested `form` start tag.
     in_form: bool,
+    /// A `select` may be open around the element: an ancestor in its template is a `select` (of
+    /// any namespace), or the template is the server's markup, which a caller may write in a
+    /// `select` (a component returning an `<option>`). The parsers then disagree on an
+    /// `option`'s or `optgroup`'s children (`solid_html::namespace::child_namespace`); a DOM
+    /// template is parsed alone, in a `<template>`.
+    in_select: bool,
     /// In a DOM mode, below a `<noscript>` the mode emits, through native elements alone: the
     /// DOM transform renders none of a `<noscript>`'s children, and still refuses a removed
     /// form anywhere in its template root's native subtree before it lays anything out
@@ -595,8 +601,11 @@ impl RenderFacts {
     /// whose own tag decides it whatever it is written in (a breakout tag: HTML), and nothing
     /// below a root that does not. `None` when not decided that way (`font` in foreign
     /// content, children of `annotation-xml`), where the parser makes no element of the start
-    /// tag (inside an HTML `textarea`, `script`, `style`, `title`, `select`, `option`,
-    /// `noscript`, `iframe`, ...; a `form` in an HTML `form` of the same template), and for a
+    /// tag (inside an HTML `textarea`, `script`, `style`, `title`, `select`, `noscript`,
+    /// `iframe`, ...; an `option` or `optgroup` where a `select` may be open around it, as in
+    /// the server's markup, where a caller may write it in one, and an `option` or `optgroup`
+    /// start tag directly in an `option`; a `form` in an HTML `form` of the same template), and
+    /// for a
     /// node that is not a planned element. The premise is the root's markup parsed as written,
     /// as for every other answer of these facts: whether the tree is built so (an HTML element
     /// in foreign content breaks out of it) is [`Reasons::MARKUP_FOREIGN`] and the family's facts.
@@ -743,6 +752,7 @@ impl RenderFacts {
                 foreign: false,
                 namespace: None,
                 in_form: false,
+                in_select: markup,
                 refused_unemitted: false,
             };
             let scan = &mut scans[family];
@@ -830,6 +840,7 @@ impl RenderFacts {
                 let markup = matches!(mode, Mode::Ssr | Mode::SsrHydratable | Mode::DomHydratable);
                 let placement = Placement {
                     template_root: context.template_root,
+                    outside_select: !context.in_select,
                     adopted: context.adopted
                         || (mode == Mode::DomHydratable
                             && context.template_root
@@ -856,7 +867,7 @@ impl RenderFacts {
                 // see: only a breakout tag is decided there.
                 let namespace = if context.template_root {
                     if markup {
-                        child_namespace(None, "", tag)
+                        child_namespace(None, "", tag, context.in_select)
                     } else {
                         Some(root_namespace(tag, element.xmlns.as_deref()))
                     }
@@ -1049,7 +1060,9 @@ impl RenderFacts {
                             || placement.adopted;
                     // Nor what the HTML parser does not keep as an element child.
                     let kept = match child {
-                        PlanNode::Element(child) => fact::parser_keeps(tag, &child.tag),
+                        PlanNode::Element(child) => {
+                            fact::parser_keeps(tag, &child.tag, context.in_select)
+                        }
                         _ => true,
                     };
                     let child_rendered = match child_emitted {
@@ -1064,7 +1077,9 @@ impl RenderFacts {
                     };
                     let child_foreign = foreign && !fact::integration_point(tag);
                     let child_namespace = match child {
-                        PlanNode::Element(child) => child_namespace(namespace, tag, &child.tag),
+                        PlanNode::Element(child) => {
+                            child_namespace(namespace, tag, &child.tag, context.in_select)
+                        }
                         _ => None,
                     };
                     // A server writes an insert's or a component's markup into the parent's
@@ -1091,6 +1106,7 @@ impl RenderFacts {
                         namespace: child_namespace,
                         in_form: context.in_form
                             || (tag == "form" && namespace == Some(Namespace::Html)),
+                        in_select: context.in_select || tag.eq_ignore_ascii_case("select"),
                         refused_unemitted: matches!(mode, Mode::Dom | Mode::DomHydratable)
                             && !incompatible
                             && matches!(child, PlanNode::Element(_))
@@ -1310,15 +1326,18 @@ impl RenderFacts {
         {
             scan.tree = true;
         }
-        // An HTML element in foreign content: the parser breaks out of it (a `font` with
-        // `color`, `face` or `size` too).
+        // In foreign content, the tree builder makes a foreign element of every start tag but
+        // a breakout tag, which leaves the content for HTML (a `font` with `color`, `face` or
+        // `size` too, in any case: the tokenizer lowers `fONT`), and builds it as written where
+        // its end tag is: not a void element's, which the compilers write without one
+        // (`<svg><input><a>` makes the `a` the `input`'s child). Any other tag is SVG's or MathML's own element, known or not
+        // (`<svg><plaintext></plaintext>` is no raw text there: the tokenizer's state changes
+        // only at an HTML element), and the compilers write its text escaped.
         if mode != Mode::Universal
             && context.foreign
-            && (tag == "font"
-                || !(solid_html::is_svg_element(tag)
-                    || solid_html::is_mathml_element(tag)
-                    // SVG elements the lists leave out, which the parser keeps.
-                    || matches!(tag, "a" | "title" | "style" | "script")))
+            && (tag.eq_ignore_ascii_case("font")
+                || solid_html::namespace::breaks_out(tag)
+                || solid_html::is_void_element(tag))
         {
             if client {
                 scan.broken = true;

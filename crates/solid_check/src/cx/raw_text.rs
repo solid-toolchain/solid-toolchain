@@ -82,11 +82,9 @@
 //! A hydrating client asks both: it renders fresh as the DOM does, and adopts the server's
 //! markup.
 //!
-//! Not claimed (#367, documented misses): a component or insert whose markup ends `P`'s text
+//! Not claimed (#367, documented miss): a component or insert whose markup ends `P`'s text
 //! before a root the server's markup does not decide (proving a component's markup holds
-//! `</P` needs a fact on its output); an `<option>` outside a `<select>`, whose children the
-//! namespace facts give no namespace (`parser_keeps`); both would add reports, another PR's
-//! tier.
+//! `</P` needs a fact on its output); it would add reports, another PR's tier.
 //!
 //! Cost: nothing until asked; on the first ask, one walk of the module, each JSX element
 //! entered once, each template held in a raw text element's content scanned once more for its

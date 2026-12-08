@@ -124,8 +124,9 @@ impl Reasons {
     /// writes raw inside the quotes (where a `"` ends the value). In the markup modes only.
     pub const MARKUP_ATTRIBUTE: Reasons = Reasons(1 << 13);
     /// The parser does not build the family as written: an HTML element in SVG or MathML
-    /// content outside an integration point (`<svg><div>` closes the `svg`). On a client (a
-    /// template, or what a hydrating client adopts).
+    /// content outside an integration point (a breakout tag: `<svg><div>` closes the `svg`), or
+    /// a void element there, written with no end tag (`<svg><input><a>` makes the `a` the
+    /// `input`'s child). On a client (a template, or what a hydrating client adopts).
     pub const MARKUP_FOREIGN: Reasons = Reasons(1 << 15);
     /// Any of the three causes the markup may not parse as written ([`Reasons::MARKUP_RAW`],
     /// [`Reasons::MARKUP_ATTRIBUTE`], [`Reasons::MARKUP_FOREIGN`]): a mask for
