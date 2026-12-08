@@ -1511,6 +1511,27 @@ fn no_fix_where_a_row_tells_negative_zero_apart() {
         assert_eq!(typed.len(), 1, "{source}: {typed:#?}");
         assert_eq!(typed[0].suggestions.len(), 1, "{source}: {typed:#?}");
     }
+    // Nested divisions by the index: each identifier is checked once, as the walk reaches it.
+    let chain = |n: usize| {
+        let divisions = (0..n).fold("i".to_owned(), |inner, _| format!("(i + 1) / ({inner})"));
+        format!(
+            "export function List(props: {{ items: number[] }}) {{\n  return <ul>{{Array.from(props.items).map((n, i) => <li title={{n}}>{{{divisions}}}</li>)}}</ul>;\n}}\n"
+        )
+    };
+    let measure = |source: &String| {
+        check_typed_under(
+            RULE,
+            source,
+            solid_kernel::SourceType::tsx(),
+            spa_render(),
+            |_, _| Answer::Yes,
+        )
+        .0[0]
+            .suggestions
+            .len()
+    };
+    assert_eq!(measure(&chain(3)), 1);
+    support::scaling::assert_linear("nested divisions by the index", 64, chain, measure);
 }
 
 /// The grant reads the array the props member holds as its type declares it; the module may

@@ -1220,6 +1220,7 @@ impl<'c, 'x, 'y> Proof<'c, 'x, 'y> {
         let mut code = RowCode {
             prims: self.prims(),
             callback: self.callback,
+            dividing: 0,
             ok: true,
         };
         code.visit_expression(expression);
@@ -1758,46 +1759,9 @@ struct RowCode<'c, 'x, 'y> {
     prims: Prims<'c, 'x, 'y>,
     /// The callback: a binding declared in it may hold the item.
     callback: Span,
+    /// Inside an operand of `/` or `**`.
+    dividing: usize,
     ok: bool,
-}
-
-impl RowCode<'_, '_, '_> {
-    /// Whether `expression` reads a binding the callback declares, other than the index.
-    fn reads_callback_binding(&self, expression: &Expression<'_>) -> bool {
-        struct Reads<'s> {
-            scoping: &'s oxc_semantic::Scoping,
-            callback: Span,
-            index: Option<SymbolId>,
-            found: bool,
-        }
-        impl<'a> Visit<'a> for Reads<'_> {
-            fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
-                solid_kernel::work::tick();
-                let Some(symbol) = identifier
-                    .reference_id
-                    .get()
-                    .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
-                else {
-                    return;
-                };
-                let declared = self.scoping.symbol_span(symbol);
-                if Some(symbol) != self.index
-                    && self.callback.start <= declared.start
-                    && declared.end <= self.callback.end
-                {
-                    self.found = true;
-                }
-            }
-        }
-        let mut reads = Reads {
-            scoping: &self.prims.cx.facts.scoping,
-            callback: self.callback,
-            index: self.prims.index,
-            found: false,
-        };
-        reads.visit_expression(expression);
-        reads.found
-    }
 }
 
 impl<'a> Visit<'a> for RowCode<'_, '_, '_> {
@@ -1862,15 +1826,43 @@ impl<'a> Visit<'a> for RowCode<'_, '_, '_> {
         }
     }
 
+    /// A binding the callback declares, other than the index (the item, an alias of it), read
+    /// in an operand of `/` or `**`.
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        if self.dividing == 0 {
+            return;
+        }
+        let scoping = &self.prims.cx.facts.scoping;
+        let Some(symbol) = identifier
+            .reference_id
+            .get()
+            .and_then(|reference| scoping.get_reference(reference).symbol_id())
+        else {
+            return;
+        };
+        let declared = scoping.symbol_span(symbol);
+        if Some(symbol) != self.prims.index
+            && self.callback.start <= declared.start
+            && declared.end <= self.callback.end
+        {
+            self.ok = false;
+        }
+    }
+
     fn visit_binary_expression(&mut self, binary: &BinaryExpression<'a>) {
         match binary.operator {
             BinaryOperator::StrictEquality | BinaryOperator::StrictInequality => {}
             BinaryOperator::In | BinaryOperator::Instanceof => self.ok = false,
-            BinaryOperator::Division | BinaryOperator::Exponential
-                if self.reads_callback_binding(&binary.left)
-                    || self.reads_callback_binding(&binary.right) =>
-            {
-                self.ok = false;
+            BinaryOperator::Division | BinaryOperator::Exponential => {
+                if !(self.prims.primitive(&binary.left) && self.prims.primitive(&binary.right)) {
+                    self.ok = false;
+                }
+                // Its operands' identifiers are checked as the walk reaches them
+                // (`visit_identifier_reference`).
+                self.dividing += 1;
+                walk::walk_binary_expression(self, binary);
+                self.dividing -= 1;
+                return;
             }
             _ => {
                 if !(self.prims.primitive(&binary.left) && self.prims.primitive(&binary.right)) {
