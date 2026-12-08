@@ -484,6 +484,37 @@ export const App = () => <div><icons.Close size={16} /><icons.Close size={t()} /
         reported: true,
         crossed: &[],
     },
+    // #385 (audit R1, devtools icons.tsx): a lookup tag, `const C = icons[k]; <C … />`, of a
+    // `const` object whose every use is a lookup or gives its keys; the tag passes a `.map`
+    // callback's parameter (plain).
+    Probe {
+        name: "lookup-tag-plain",
+        rule: "solid/no-destructure",
+        once: r#"const Close = ({ id }) => <svg id={`c_${id}`} />;
+const icons = { Close, Open: Close, Dot: ({ id }) => <i id={id} /> };
+export const App = () => <div>{Object.keys(icons).map((name) => { const C = icons[name]; return <C id={name} />; })}{t()}</div>;
+"#,
+        live: r#"const Close = (p) => <svg id={`c_${p.id}`} />;
+const icons = { Close, Open: Close, Dot: (p) => <i id={p.id} /> };
+export const App = () => <div>{Object.keys(icons).map((name) => { const C = icons[name]; return <C id={name} />; })}{t()}</div>;
+"#,
+        reported: false,
+        crossed: &[],
+    },
+    Probe {
+        name: "lookup-tag-expression",
+        rule: "solid/no-destructure",
+        once: r#"const Close = ({ id }) => <svg id={`c_${id}`} />;
+const icons = { Close };
+export const App = () => <div>{Object.keys(icons).map((name) => { const C = icons[name]; return <C id={`${name}${t()}`} />; })}</div>;
+"#,
+        live: r#"const Close = (p) => <svg id={`c_${p.id}`} />;
+const icons = { Close };
+export const App = () => <div>{Object.keys(icons).map((name) => { const C = icons[name]; return <C id={`${name}${t()}`} />; })}</div>;
+"#,
+        reported: true,
+        crossed: &[],
+    },
     Probe {
         name: "spread-const-object",
         rule: "solid/reactivity",

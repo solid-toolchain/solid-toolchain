@@ -12,7 +12,8 @@
 //!   from, or a prop (the props premise: a component's props, what `merge`/`omit` derive from
 //!   them, and their aliases, `const p = props`, may change; not where every read the snapshot
 //!   makes is a prop constant at every render site, `CheckCx::snapshot_constant`: a component
-//!   only this module's tags (or member tags of a `const` object), direct calls with an object
+//!   only this module's tags (or member tags of a `const` object, or lookup tags `const C =
+//!   o[k]; <C />` of a private one), direct calls with an object
 //!   literal of constants and row callbacks over a `const` array of such literals run, each
 //!   site passing a constant, a value the compiler writes as
 //!   a plain data property (a keyed `<For>` item, a `<Show keyed>` parameter, a forwarded
