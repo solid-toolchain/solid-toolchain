@@ -1,7 +1,7 @@
-//! `--watch`: the loaded project, fed by file-system notifications. Each batch of changes (events
-//! within 30 ms of each other) goes through `Project::update`/`remove`, whose dirty set (after
-//! the summary cutoff) names the only files whose results can have changed; of those, the files
-//! whose printed results did change are printed.
+//! `--watch`: the loaded project, fed by file-system notifications. Batches gather events until
+//! 30 ms of quiet or 250 ms of activity. Each batch goes through `Project::update`/`remove`, whose
+//! dirty set (after the summary cutoff) names the only files whose results can have changed; of
+//! those, the files whose printed results did change are printed.
 //!
 //! A `package.json`, `tsconfig*.json` or `jsconfig*.json` edit, or one of a file a config
 //! `extends` whatever its name, re-resolves the imports that read it (`Project::invalidate`); one
@@ -137,6 +137,9 @@ pub fn run(
         let Ok(first) = receiver.recv() else {
             return Ok(());
         };
+        // Activity elsewhere on a watched ancestor can keep events coming indefinitely.
+        // Give this batch a deadline even if the queue never goes quiet.
+        let deadline = Instant::now() + Duration::from_millis(250);
         // What the coverage read outside the root, compared while the batch gathers: the update
         // waits for it and answers as of the batch's start, unless that start is older than the
         // refresh window (then it compares again: `Resolver::refresh_programs`).
@@ -247,15 +250,22 @@ pub fn run(
         let (created, gone) = take(first);
         let mut created: BTreeSet<PathBuf> = created.into_iter().collect();
         let mut gone: BTreeSet<PathBuf> = gone.into_iter().collect();
-        while let Ok(event) = receiver.recv_timeout(Duration::from_millis(30)) {
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            let Ok(event) = receiver.recv_timeout(left.min(Duration::from_millis(30))) else {
+                break;
+            };
             let (more_created, more_gone) = take(event);
             created.extend(more_created);
             gone.extend(more_gone);
         }
         // A directory created or moved in: its files, read from the disk, go through as if
         // each had its own event, which may not have come (`solid_project::directory_files`).
-        // Read after the batch's quiet, by when the watcher watches it: what is written there
-        // later comes as its own events, and one heard twice is read the same.
+        // A later write comes as its own event once the watcher watches the directory; a
+        // file heard twice is read the same.
         let mut read: Vec<PathBuf> = Vec::new();
         for path in created {
             if read.iter().any(|dir| path.starts_with(dir))

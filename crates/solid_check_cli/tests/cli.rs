@@ -878,7 +878,6 @@ fn watch_follows_an_edit_to_an_extended_base() {
     let watch = Watch::typed(&dir, &["--rule", "solid/no-invalid-server-capture=warn"]);
     // Strict: TypeScript's TS2683, not reported.
     watch.started("0 errors, 0 warnings");
-    std::thread::sleep(std::time::Duration::from_millis(300));
     let base = std::fs::read_to_string(dir.join("config/base.json")).unwrap();
     std::fs::write(
         dir.join("config/base.json"),
@@ -938,10 +937,8 @@ fn watch_reloads_the_configuration() {
     let _ = std::fs::remove_dir_all(&outside);
     std::fs::create_dir_all(&outside).unwrap();
 
-    // No fixed delay between edits (#156: one was too short under load): each edit waits for
-    // what the watcher prints once it handled it, the report it changed or, where no report
-    // changes, the `--timings` line naming the configuration it reloaded. A write the watcher
-    // has not seen yet is written again (a stream that just started may miss an event).
+    // An edit is acknowledged by its report or, when a reload changes no report,
+    // by the `--timings` line naming the configuration it reloaded.
     let rule = "solid/no-destructure";
 
     // Without a file: `solid/v2-strict`, an error.
@@ -995,16 +992,13 @@ fn watch_reloads_the_configuration() {
         "{seen:#?}"
     );
     // The reload changes no report: its notice is the `--timings` line naming the file.
-    watch.after(
-        || {
-            std::fs::write(
-                &config,
-                r#"{ "extends": "solid/v2", "rules": { "solid/reactivity": "error" } }"#,
-            )
-            .unwrap()
-        },
-        "lint.json",
-    );
+    std::fs::write(
+        &config,
+        r#"{ "extends": "solid/v2", "rules": { "solid/reactivity": "error" } }"#,
+    )
+    .unwrap();
+    let config = std::fs::canonicalize(config).unwrap();
+    watch.until_timing(config.to_str().unwrap());
     std::fs::write(
         dir.join("src/greeting.tsx"),
         "export const Greeting = (props) => { const name = props.name; return <h1>{name}</h1>; };\n",
@@ -1016,6 +1010,49 @@ fn watch_reloads_the_configuration() {
 
     std::fs::remove_dir_all(dir).unwrap();
     std::fs::remove_dir_all(outside).unwrap();
+}
+
+/// A watched ancestor can stay busy while an edit inside the project needs to be reported.
+#[test]
+fn watch_reports_an_edit_during_ancestor_activity() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let dir = layout(
+        "watch-ancestor-activity",
+        &[(
+            "project/greeting.tsx",
+            "export const Greeting = ({ name }) => <h1>{name}</h1>;\n",
+        )],
+    );
+    let root = dir.join("project");
+    let watch = Watch::start(&root, &[]);
+    watch.started("solid/no-destructure");
+    std::thread::scope(|scope| {
+        let (stop, stopped) = mpsc::channel::<()>();
+        let (first_event, started) = mpsc::sync_channel(0);
+        let noise = dir.join("activity.txt");
+        scope.spawn(move || {
+            std::fs::write(&noise, "outside the project").unwrap();
+            first_event.send(()).unwrap();
+            while let Err(mpsc::RecvTimeoutError::Timeout) =
+                stopped.recv_timeout(Duration::from_millis(1))
+            {
+                std::fs::remove_file(&noise).unwrap();
+                std::fs::write(&noise, "outside the project").unwrap();
+            }
+        });
+        started.recv().unwrap();
+        std::fs::write(
+            root.join("greeting.tsx"),
+            "export const Greeting = (props) => <h1>{props.name}</h1>;\n",
+        )
+        .unwrap();
+        watch.until("greeting.tsx: no problems");
+        drop(stop);
+    });
+    drop(watch);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// The child's stdout and stderr lines, as they come.
@@ -1034,97 +1071,85 @@ impl Watch {
     }
     fn spawn(dir: &Path, mode: &[&str], args: &[&str]) -> Watch {
         use std::io::BufRead;
-        let mut child = Command::new(env!("CARGO_BIN_EXE_solid-check"))
+
+        // Preserve write order across both streams so a readiness or timing line
+        // follows the reports it acknowledges.
+        let (output, writer) = std::io::pipe().unwrap();
+        let child = Command::new(env!("CARGO_BIN_EXE_solid-check"))
             .arg(dir)
             .args(["--watch", "--no-cache"])
             .args(mode)
             .args(args)
             .env("SOLID_CHECK_CACHE_DIR", cache_dir())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
+            .stdout(writer.try_clone().unwrap())
+            .stderr(writer)
             .spawn()
             .unwrap();
         let (sender, lines) = std::sync::mpsc::channel();
-        let out = child.stdout.take().unwrap();
-        let err = child.stderr.take().unwrap();
-        let to = sender.clone();
         std::thread::spawn(move || {
-            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
-                let _ = to.send(line);
-            }
-        });
-        std::thread::spawn(move || {
-            for line in std::io::BufReader::new(err).lines().map_while(Result::ok) {
-                let _ = sender.send(format!("stderr: {line}"));
+            for line in std::io::BufReader::new(output)
+                .lines()
+                .map_while(Result::ok)
+            {
+                if sender.send(line).is_err() {
+                    break;
+                }
             }
         });
         Watch { child, lines }
     }
+
     /// Waits for a line containing `text`; the lines seen meanwhile.
     fn until(&self, text: &str) -> Vec<String> {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        self.read_until(text, |line| line.contains(text))
+    }
+
+    /// Waits for a completed batch that handled `path` among its edits or removals.
+    fn until_timing(&self, path: &str) -> Vec<String> {
+        self.read_until(&format!("timings for {path}"), |line| {
+            line.strip_prefix("timings: ")
+                .and_then(|line| line.split_once(" ("))
+                .is_some_and(|(paths, _)| paths.split(", ").any(|name| name == path))
+        })
+    }
+
+    fn read_until(&self, expected: &str, matches: impl Fn(&str) -> bool) -> Vec<String> {
+        use std::sync::mpsc::RecvTimeoutError;
+        use std::time::{Duration, Instant};
+
+        let deadline = Instant::now() + Duration::from_secs(120);
         let mut seen = Vec::new();
-        while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
             match self.lines.recv_timeout(left) {
                 Ok(line) => {
-                    let done = line.contains(text);
+                    let done = matches(&line);
                     seen.push(line);
                     if done {
                         return seen;
                     }
                 }
-                Err(_) => break,
-            }
-        }
-        panic!("no line with `{text}` in {seen:#?}");
-    }
-    /// Runs `edit`, then waits for a line containing `text`, running `edit` again each few
-    /// seconds while none came (an event the watcher missed), within a generous deadline; the
-    /// lines seen meanwhile. For an edit that can be repeated.
-    fn after(&self, edit: impl Fn(), text: &str) -> Vec<String> {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-        let mut seen = Vec::new();
-        while std::time::Instant::now() < deadline {
-            edit();
-            let retry = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while let Some(left) = retry.checked_duration_since(std::time::Instant::now()) {
-                match self.lines.recv_timeout(left) {
-                    Ok(line) => {
-                        let done = line.contains(text);
-                        seen.push(line);
-                        if done {
-                            return seen;
-                        }
-                    }
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                        panic!("the watcher exited before `{text}`: {seen:#?}")
-                    }
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => {
+                    panic!("the watcher exited before `{expected}`: {seen:#?}")
                 }
             }
         }
-        panic!("no line with `{text}` in {seen:#?}");
+        panic!("no line with `{expected}` in {seen:#?}");
     }
-    /// Waits for the start: the first report and `watching`, in either order (one is on
-    /// stdout, the other on stderr, read by two threads); the lines seen meanwhile.
+
+    /// Makes one edit and waits for the watcher to report its effect.
+    fn after(&self, edit: impl FnOnce(), text: &str) -> Vec<String> {
+        edit();
+        self.until(text)
+    }
+
+    /// The CLI prints this after its initial report and after registering all watches.
     fn started(&self, report: &str) -> Vec<String> {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        let (mut reported, mut watching) = (false, false);
-        let mut seen = Vec::new();
-        while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
-            match self.lines.recv_timeout(left) {
-                Ok(line) => {
-                    reported |= line.contains(report);
-                    watching |= line.contains("watching");
-                    seen.push(line);
-                    if reported && watching {
-                        return seen;
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-        panic!("no start (`{report}` and `watching`) in {seen:#?}");
+        let seen = self.read_until("solid-check: watching", |line| {
+            line.starts_with("solid-check: watching ")
+        });
+        assert!(seen.iter().any(|line| line.contains(report)), "{seen:#?}");
+        seen
     }
 }
 impl Drop for Watch {
@@ -1322,7 +1347,6 @@ fn an_archive_with_no_repository_is_noted_and_lifted_by_git_init() {
 /// a config extends under another name (`base.json`), and a config created after the start.
 #[test]
 fn watch_follows_the_coverage_configs() {
-    let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
     let dir = layout(
         "watch-coverage",
         &[
@@ -1338,7 +1362,6 @@ fn watch_follows_the_coverage_configs() {
     );
     let watch = Watch::start(&dir, &[]);
     watch.started("no-unassigned-vars");
-    pause();
     // `base.json` turns `checkJs` on: `src/a.js` is checked, `lib/b.js` may be.
     std::fs::write(
         dir.join("base.json"),
@@ -1346,7 +1369,6 @@ fn watch_follows_the_coverage_configs() {
     )
     .unwrap();
     watch.until("lib/b.js: no problems");
-    pause();
     std::fs::write(
         dir.join("base.json"),
         r#"{ "compilerOptions": { "allowJs": true } }"#,
@@ -1357,7 +1379,6 @@ fn watch_follows_the_coverage_configs() {
         seen.iter().any(|line| line.contains("lib/b.js")),
         "{seen:#?}"
     );
-    pause();
     // A config created after the start, of a name the start's walk did not list.
     std::fs::write(
         dir.join("tsconfig.lib.json"),
@@ -1365,11 +1386,9 @@ fn watch_follows_the_coverage_configs() {
     )
     .unwrap();
     watch.until("lib/b.js: no problems");
-    pause();
     // Removed, then created again by renaming a temporary file (an atomic save, rev2-pr38).
     std::fs::remove_file(dir.join("tsconfig.lib.json")).unwrap();
     watch.until("no-unassigned-vars");
-    pause();
     std::fs::write(
         dir.join("tsconfig.app.json.tmp"),
         r#"{ "compilerOptions": { "checkJs": true }, "include": ["lib"] }"#,
@@ -1392,7 +1411,6 @@ fn watch_follows_the_coverage_configs() {
 #[cfg(feature = "types")]
 #[test]
 fn watch_publishes_a_config_edit_s_answers() {
-    let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
     let config = |strict: bool| {
         format!(
             r#"{{ "compilerOptions": {{ "strict": {strict}, "noEmit": true }}, "include": ["src"] }}"#
@@ -1419,7 +1437,6 @@ fn watch_publishes_a_config_edit_s_answers() {
         "{seen:#?}"
     );
     for strict in [false, true, false, true] {
-        pause();
         std::fs::write(dir.join("tsconfig.json"), config(strict)).unwrap();
         if strict {
             watch.until("src/server.ts: no problems");
@@ -2431,7 +2448,6 @@ fn accessor_as_prop_through_a_redirected_solid() {
 /// rechecks the files whose Solid specifiers it moves.
 #[test]
 fn watch_follows_a_redirected_solid() {
-    let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
     let paths = r#"{ "compilerOptions": { "allowJs": true, "checkJs": false, "paths": { "solid-js": ["./compat.js"] } } }"#;
     let plain = r#"{ "compilerOptions": { "allowJs": true, "checkJs": false } }"#;
     let dir = effect_project(
@@ -2445,10 +2461,8 @@ fn watch_follows_a_redirected_solid() {
     );
     let watch = Watch::start(&dir, &[]);
     watch.started("no-single-arg-create-effect");
-    pause();
     std::fs::write(dir.join("tsconfig.json"), paths).unwrap();
     watch.until("src/main.jsx: no problems");
-    pause();
     std::fs::write(dir.join("tsconfig.json"), plain).unwrap();
     let seen = watch.until("no-single-arg-create-effect");
     assert!(
@@ -2626,7 +2640,6 @@ fn watch_follows_a_sibling_of_a_constant_s_module() {
 /// prints that file again, though its text and its own edges did not change.
 #[test]
 fn watch_republishes_a_file_whose_build_moved() {
-    let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
     let used = "// @ts-nocheck\nimport { h } from './h.js';\nh();\n";
     let dir = layout(
         "watch-build-fact",
@@ -2655,14 +2668,12 @@ fn watch_republishes_a_file_whose_build_moved() {
             .any(|line| line.contains("h.js") && line.contains(EFFECT_RULE)),
         "{seen:#?}"
     );
-    pause();
     std::fs::write(
         dir.join("src/main.js"),
         "// @ts-nocheck\nimport { h } from './h.js';\nvoid 0;\n",
     )
     .unwrap();
     watch.until("h.js: no problems");
-    pause();
     std::fs::write(dir.join("src/main.js"), used).unwrap();
     let seen = watch.until(EFFECT_RULE);
     assert!(seen.last().unwrap().contains("h.js"), "{seen:#?}");
@@ -2760,7 +2771,6 @@ fn vite_s_root_from_the_scripts() {
 /// and a public file created that shadows the page's script, are printed again.
 #[test]
 fn watch_follows_the_page_and_the_public_directory() {
-    let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
     let probe =
         "// @ts-nocheck\nimport { createEffect } from 'solid-js';\ncreateEffect(() => 0);\n";
     let dir = layout(
@@ -2787,7 +2797,6 @@ fn watch_follows_the_page_and_the_public_directory() {
             .any(|line| line.contains("main.js") && line.contains(EFFECT_RULE)),
         "{seen:#?}"
     );
-    pause();
     std::fs::write(
         dir.join("index.html"),
         r#"<script type="module" src="/src/other.js"></script>"#,
@@ -2802,7 +2811,6 @@ fn watch_follows_the_page_and_the_public_directory() {
     {
         watch.until("main.js: no problems");
     }
-    pause();
     std::fs::create_dir_all(dir.join("public/src")).unwrap();
     std::fs::write(dir.join("public/src/other.js"), "console.log(1);\n").unwrap();
     watch.until("other.js: no problems");
@@ -3242,7 +3250,6 @@ fn attested_project(name: &str, plugin: Option<&str>, extra: &[(&str, &str)]) ->
 /// rule's options).
 #[test]
 fn watch_follows_a_rule_s_options() {
-    let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
     let config = |html: &str| {
         format!(
             r#"{{ "rules": {{ "solid/self-closing-comp": ["warn", {{ "html": "{html}" }}] }} }}"#
@@ -3259,7 +3266,6 @@ fn watch_follows_a_rule_s_options() {
     );
     let watch = Watch::start(&dir, &[]);
     watch.started("solid/self-closing-comp");
-    pause();
     std::fs::write(dir.join("solid-check.json"), config("none")).unwrap();
     let seen = watch.until("App.jsx: no problems");
     assert!(
@@ -3268,7 +3274,6 @@ fn watch_follows_a_rule_s_options() {
             .any(|line| line.contains("solid/self-closing-comp")),
         "{seen:#?}"
     );
-    pause();
     std::fs::write(dir.join("solid-check.json"), config("all")).unwrap();
     watch.until("solid/self-closing-comp");
     drop(watch);
@@ -3279,11 +3284,9 @@ fn watch_follows_a_rule_s_options() {
 /// moves nothing checks nothing again; only what is edited is.
 #[test]
 fn watch_rechecks_nothing_a_reload_leaves_as_it_was() {
-    let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
     let dir = attested_project("h1-watch-cost", Some("solid()"), &[]);
     let watch = Watch::start(&dir, &["--timings"]);
     watch.started("solid/style-prop");
-    pause();
     std::fs::create_dir_all(dir.join("dist/assets")).unwrap();
     std::fs::write(dir.join("dist/assets/a.txt"), "x\n").unwrap();
     std::fs::write(
@@ -3291,7 +3294,7 @@ fn watch_rechecks_nothing_a_reload_leaves_as_it_was() {
         r#"{ "type": "module", "private": true, "scripts": { "dev": "vite" } }"#,
     )
     .unwrap();
-    pause();
+    let mut seen = watch.until_timing("package.json");
     std::fs::write(
         dir.join("src/fns.js"),
         format!("{ATTESTED_FNS}export const more = 1;\n"),
@@ -3299,10 +3302,10 @@ fn watch_rechecks_nothing_a_reload_leaves_as_it_was() {
     .unwrap();
     // Every batch until the edit's: no reload (`solid-check.json`), nothing but the edited
     // file checked.
-    let seen = watch.until("src/fns.js (");
+    seen.extend(watch.until_timing("src/fns.js"));
     let timings: Vec<_> = seen
         .iter()
-        .filter(|line| line.starts_with("stderr: timings:"))
+        .filter(|line| line.starts_with("timings:"))
         .collect();
     assert!(timings.last().unwrap().contains(" 1 dirty"), "{seen:#?}");
     for line in &timings {
@@ -3748,52 +3751,44 @@ fn a_vite_config_attests_what_solid_compiles() {
 /// the second app's directory removed.
 #[test]
 fn watch_reads_a_directory_created_or_moved_in() {
-    let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
     let dir = attested_project("h1-watch-dirs", Some("solid()"), &[]);
     let watch = Watch::start(&dir, &["--timings"]);
     watch.started("solid/style-prop");
-    pause();
     std::fs::create_dir_all(dir.join("web/app")).unwrap();
     std::fs::write(dir.join("web/app/vite.config.ts"), "export default {};\n").unwrap();
     watch.until("App.jsx: no problems");
-    pause();
     std::fs::remove_dir_all(dir.join("web")).unwrap();
     let seen = watch.until("solid/style-prop");
     assert!(seen.last().unwrap().contains("App.jsx"), "{seen:#?}");
     // Moved in from beside the root: one event, for the directory.
-    pause();
     let staging = dir.with_extension("staging");
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(staging.join("site/src")).unwrap();
     std::fs::write(staging.join("site/vite.config.ts"), "export default {};\n").unwrap();
     std::fs::write(staging.join("site/src/Other.jsx"), ATTESTED_APP).unwrap();
     std::fs::rename(staging.join("site"), dir.join("site")).unwrap();
-    // The component moved in is loaded and checked: its batch's timings name it (on stderr,
-    // read apart from the report: either may come first).
-    let seen = watch.until("src/Other.jsx");
+    // The component moved in is loaded and checked: its batch's timings name it.
+    let seen = watch.until_timing("site/src/Other.jsx");
     if !seen
         .iter()
         .any(|line| line.contains("App.jsx: no problems"))
     {
         watch.until("App.jsx: no problems");
     }
-    pause();
     std::fs::remove_dir_all(dir.join("site")).unwrap();
     let seen = watch.until("solid/style-prop");
     assert!(seen.last().unwrap().contains("App.jsx"), "{seen:#?}");
     // A second app hidden from the walk as it is created: nothing withdrawn before the edit
     // after it.
-    pause();
     std::fs::write(dir.join(".gitignore"), "web/\n").unwrap();
     std::fs::create_dir_all(dir.join("web")).unwrap();
     std::fs::write(dir.join("web/vite.config.ts"), "export default {};\n").unwrap();
-    pause();
     std::fs::write(
         dir.join("src/fns.js"),
         format!("{ATTESTED_FNS}export const more = 1;\n"),
     )
     .unwrap();
-    let seen = watch.until("src/fns.js (");
+    let seen = watch.until_timing("src/fns.js");
     assert!(
         !seen
             .iter()
@@ -3809,7 +3804,6 @@ fn watch_reads_a_directory_created_or_moved_in() {
 /// config proved, and removing it brings it back.
 #[test]
 fn watch_follows_a_second_vite_app() {
-    let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
     let dir = attested_project("h1-watch", Some("solid()"), &[]);
     let watch = Watch::start(&dir, &[]);
     let seen = watch.started("solid/style-prop");
@@ -3817,7 +3811,6 @@ fn watch_follows_a_second_vite_app() {
         seen.iter().any(|line| line.contains("solid/style-prop")),
         "{seen:#?}"
     );
-    pause();
     std::fs::create_dir_all(dir.join("web")).unwrap();
     std::fs::write(dir.join("web/vite.config.ts"), "export default {};\n").unwrap();
     let seen = watch.until("App.jsx: no problems");
@@ -3825,15 +3818,12 @@ fn watch_follows_a_second_vite_app() {
         !seen.iter().any(|line| line.contains("solid/style-prop")),
         "{seen:#?}"
     );
-    pause();
     std::fs::remove_file(dir.join("web/vite.config.ts")).unwrap();
     let seen = watch.until("solid/style-prop");
     assert!(seen.last().unwrap().contains("App.jsx"), "{seen:#?}");
     // An ignore file moves which configs the walk sees: one hiding the second app's.
-    pause();
     std::fs::write(dir.join("web/vite.config.ts"), "export default {};\n").unwrap();
     watch.until("App.jsx: no problems");
-    pause();
     std::fs::write(dir.join(".gitignore"), "web/\n").unwrap();
     let seen = watch.until("solid/style-prop");
     assert!(seen.last().unwrap().contains("App.jsx"), "{seen:#?}");
@@ -3911,7 +3901,6 @@ fn watch_follows_the_dom_attestation() {
     let dir = dom_project("dom-watch", DOM_PLAIN, DOM_ATTESTED);
     let watch = Watch::start(&dir, &DOM_RULE[..2]);
     watch.started("no-browser-globals-in-server-function");
-    std::thread::sleep(std::time::Duration::from_millis(300));
     watch.after(
         || {
             std::fs::write(
@@ -3922,12 +3911,10 @@ fn watch_follows_the_dom_attestation() {
         },
         "src/a.js: no problems",
     );
-    std::thread::sleep(std::time::Duration::from_millis(300));
     watch.after(
         || std::fs::write(dir.join("solid-check.json"), DOM_ATTESTED).unwrap(),
         "no-browser-globals-in-server-function",
     );
-    std::thread::sleep(std::time::Duration::from_millis(300));
     watch.after(
         || {
             std::fs::write(
