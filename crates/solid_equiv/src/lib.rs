@@ -198,6 +198,9 @@ pub const TIMED_OUT: &str = "never finished: timed out (a synchronous loop that 
 /// yields grows until the heap limit).
 pub const OUT_OF_MEMORY: &str = "never finished: out of memory (a loop that never yields?)";
 
+/// The cores each esbuild service may use (`GOMAXPROCS`) unless the caller set it.
+const ESBUILD_CORES: &str = "2";
+
 struct Worker {
     child: Child,
     stdin: BufWriter<ChildStdin>,
@@ -220,7 +223,14 @@ pub enum Build {
 
 impl Worker {
     fn spawn(build: Build) -> Worker {
-        let mut child = Command::new("node")
+        let mut command = Command::new("node");
+        // esbuild's service (a Go process the worker starts) runs on every core by default;
+        // each worker has its own. `runner/paths.cjs` sets the same default for the runners
+        // the tests start directly.
+        if std::env::var_os("GOMAXPROCS").is_none() {
+            command.env("GOMAXPROCS", ESBUILD_CORES);
+        }
+        let mut child = command
             .arg("--max-old-space-size=1024")
             .arg(runner_dir().join("worker.cjs"))
             .env(
