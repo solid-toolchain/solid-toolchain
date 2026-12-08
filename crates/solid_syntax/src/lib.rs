@@ -132,6 +132,23 @@ impl<'a> Module<'a> {
     /// separated only by whitespace and `(`, ending at `position`, whose first comment's text
     /// (delimiters and surrounding whitespace removed) equals `marker`.
     pub fn is_marked(&self, position: u32, marker: &str) -> bool {
+        self.marker_comment_before(position)
+            .is_some_and(|span| comment_text(self.source, span) == marker)
+    }
+
+    /// Whether a run of comments ends right before `position` (only whitespace and `(` between),
+    /// whatever its text: where [`Module::is_marked`] reads a marker, one that some
+    /// `staticMarker` makes the marker.
+    pub fn comment_before(&self, position: u32) -> bool {
+        let comments = self.comments();
+        let index = comments.partition_point(|comment| comment.span.end <= position);
+        index > 0 && self.gap_is_trivia(comments[index - 1].span.end, position)
+    }
+
+    /// The first comment of the run that ends right before `position` (only whitespace and `(`
+    /// between): the one [`Module::is_marked`] compares with a marker. `Some` exactly where
+    /// [`Module::comment_before`] holds.
+    pub fn marker_comment_before(&self, position: u32) -> Option<Span> {
         let comments = self.comments();
         let mut index = comments.partition_point(|comment| comment.span.end <= position);
         let mut boundary = position;
@@ -145,29 +162,29 @@ impl<'a> Module<'a> {
             boundary = comment.span.start;
             index -= 1;
         }
-        first.is_some_and(|span| comment_text(self.source, span) == marker)
-    }
-
-    /// Whether a run of comments ends right before `position` (only whitespace and `(` between),
-    /// whatever its text: where [`Module::is_marked`] reads a marker, one that some
-    /// `staticMarker` makes the marker.
-    pub fn comment_before(&self, position: u32) -> bool {
-        let comments = self.comments();
-        let index = comments.partition_point(|comment| comment.span.end <= position);
-        index > 0 && self.gap_is_trivia(comments[index - 1].span.end, position)
+        first
     }
 
     /// Whether the first thing after `start`, whitespace aside, is a comment that ends before
     /// `end`, whatever its text ([`Module::opens_with_marker`] under some `staticMarker`).
     pub fn opens_with_comment(&self, start: u32, end: u32) -> bool {
+        self.opening_comment(start, end).is_some()
+    }
+
+    /// The comment [`Module::opens_with_comment`] finds: the first thing after `start`,
+    /// whitespace aside, ending before `end`.
+    pub fn opening_comment(&self, start: u32, end: u32) -> Option<Span> {
         let comments = self.comments();
         let index = comments.partition_point(|comment| comment.span.start < start);
-        comments.get(index).is_some_and(|comment| {
-            comment.span.end <= end
-                && self.source[start as usize..comment.span.start as usize]
-                    .chars()
-                    .all(is_js_whitespace)
-        })
+        comments
+            .get(index)
+            .filter(|comment| {
+                comment.span.end <= end
+                    && self.source[start as usize..comment.span.start as usize]
+                        .chars()
+                        .all(is_js_whitespace)
+            })
+            .map(|comment| comment.span)
     }
 
     /// Whether the first thing after `start`, whitespace aside, is a comment that ends before

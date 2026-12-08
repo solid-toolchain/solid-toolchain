@@ -21,6 +21,7 @@
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
+use oxc_span::Span;
 use solid_semantic::{AnalysisOptions, Facts};
 use solid_syntax::Module;
 
@@ -30,8 +31,9 @@ pub enum Unattested {
     #[default]
     /// Both attested, or neither may change the module: every rule runs.
     No,
-    /// A comment may be the marker: only the rules that read nothing it decides run.
-    Marker,
+    /// A comment may be the marker: only the rules that read nothing it decides run. The
+    /// span is the first such comment (`JsxFacts::marker_comment`), which a host names.
+    Marker(Span),
     /// An unbound tag may or may not be a built-in: no rule runs.
     BuiltIns,
 }
@@ -56,8 +58,8 @@ pub(crate) fn unattested(
         }
     }
     let marker = render.static_marker.known().map(String::as_str) != Some(options.static_marker);
-    if marker && facts.jsx().may_be_marked() {
-        return Unattested::Marker;
+    if marker && let Some(comment) = facts.jsx().marker_comment() {
+        return Unattested::Marker(comment);
     }
     Unattested::No
 }
@@ -115,4 +117,30 @@ impl<'a> Visit<'a> for Scan<'_> {
         }
         walk::walk_jsx_opening_element(self, element);
     }
+}
+
+/// Longest excerpt of a comment [`marker_excerpt`] gives, in characters.
+const EXCERPT: usize = 60;
+
+/// The comment at `span` in `text` as a host names it (W4): its source, whitespace runs folded
+/// to one space, cut to [`EXCERPT`] characters with `…`; `None` when `span` does not hold a
+/// comment of `text` (out of range, or a front end's text it is not in).
+pub fn marker_excerpt(text: &str, span: Span) -> Option<String> {
+    let raw = text.get(span.start as usize..span.end as usize)?;
+    if !(raw.starts_with("//") || raw.starts_with("/*")) {
+        return None;
+    }
+    let folded = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(match folded.char_indices().nth(EXCERPT) {
+        Some((cut, _)) => format!("{}…", folded[..cut].trim_end()),
+        None => folded,
+    })
+}
+
+/// What a host says of a module the marker left to the rules that read syntax alone: why, and
+/// how to attest it. `excerpt` is [`marker_excerpt`]'s.
+pub fn marker_reason(excerpt: &str) -> String {
+    format!(
+        "only the rules that read syntax alone ran: `{excerpt}` sits where Solid reads a static marker, so the module means what the build's `staticMarker` says, which nothing attests (state it as \"staticMarker\" in solid-check.json, or let a Vite config solid-check reads whole pass it: see the README, \"Attest your build\")"
+    )
 }

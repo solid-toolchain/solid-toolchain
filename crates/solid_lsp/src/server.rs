@@ -1422,12 +1422,27 @@ impl Server {
         // log, once per file.
         if in_scope
             && let Some(file) = self.project.graph().file(path)
-            && self.project.unattested(file) != solid_project::Unattested::No
+            && let unattested = self.project.unattested(file)
+            && unattested != solid_project::Unattested::No
             && self.logged_unchecked.insert(path.to_owned())
         {
-            eprintln!(
-                "solid-lsp: {path} not checked: a comment where Solid reads a static marker, or an unbound component tag, means what the build's `staticMarker` or `builtIns` says, which nothing attests (state them in solid-check.json)"
-            );
+            // The marker's case names the comment that may be the marker (W4).
+            if let solid_project::Unattested::Marker(comment) = unattested
+                && let Some(text) = self.project.text(file)
+                && let Some(excerpt) = solid_project::marker_excerpt(text, comment)
+            {
+                let (line, column) =
+                    solid_kernel::location::Lines::new(text).line_column(text, comment.start);
+                eprintln!(
+                    "solid-lsp: {path}:{line}:{} not checked: {}",
+                    column + 1,
+                    solid_project::marker_reason(&excerpt)
+                );
+            } else {
+                eprintln!(
+                    "solid-lsp: {path} not checked: a comment where Solid reads a static marker, or an unbound component tag, means what the build's `staticMarker` or `builtIns` says, which nothing attests (state them in solid-check.json)"
+                );
+            }
         }
         let changed = match self.published.get(path) {
             Some(previous) => *previous != diagnostics,

@@ -39,7 +39,7 @@ use crate::scan::{ImportKind, ImportRecord};
 use crate::store::{Checks, FileChecks, Parsed};
 
 /// The encoding's version: bumped whenever [`encode`] changes (or [`Digest`]).
-pub const FORMAT: u32 = 16;
+pub const FORMAT: u32 = 17;
 
 /// The toolchain's build: a hash of the sources of the crates a file's results depend on and of
 /// `Cargo.lock`, computed by `build.rs`. Two builds from the same sources share entries (the
@@ -447,11 +447,14 @@ pub(crate) fn encode(path: &str, digest: Digest, parsed: &Parsed) -> Vec<u8> {
         Some(checks) => {
             out.u8(1);
             out.u8(u8::from(checks.analyzed));
-            out.u8(match checks.unattested {
-                solid_check::Unattested::No => 0,
-                solid_check::Unattested::Marker => 1,
-                solid_check::Unattested::BuiltIns => 2,
-            });
+            match checks.unattested {
+                solid_check::Unattested::No => out.u8(0),
+                solid_check::Unattested::Marker(comment) => {
+                    out.u8(1);
+                    out.span(comment);
+                }
+                solid_check::Unattested::BuiltIns => out.u8(2),
+            }
             out.diagnostics(&checks.local_definite);
             out.pending(&checks.pending);
             out.pending(&checks.import_pending);
@@ -608,7 +611,7 @@ pub(crate) fn decode(
             };
             let unattested = match input.u8()? {
                 0 => solid_check::Unattested::No,
-                1 => solid_check::Unattested::Marker,
+                1 => solid_check::Unattested::Marker(input.span()?),
                 2 => solid_check::Unattested::BuiltIns,
                 _ => return None,
             };
