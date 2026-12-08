@@ -176,9 +176,12 @@ configured, as the table shows, so the message makes no claim about the server's
 
 ## Results
 
-- **Corpus** (5,384 files, 56 hold the directive): 3 reports, all true, all in solid-start's
-  `apps/tests`:
-  - `return typeof getServerFunctionMeta()?.id`;
+- **Corpus** (the delta gate's compile pass): 7 reports, all true (ledger), all in
+  solid-start's `apps/tests`:
+  - `return typeof getServerFunctionMeta()?.id`, function-level (`server-function-meta-nested.tsx`)
+    and module-level (`functions/use-server-function-meta.ts`, RASF-1);
+  - `return isServer` (`solid-js/web`), function-level (`is-server-nested.tsx`,
+    `use-is-server-with-anon-default-export.ts`) and module-level (`functions/use-is-server.ts`);
   - `return false` after a loop;
   - `return false` in a `catch`.
 
