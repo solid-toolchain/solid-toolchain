@@ -1,0 +1,16 @@
+# Review of #384: components-return-once's fragment fix (b) moves `view.el`, a module-local
+# getter that calls a component, into the fragment's tracked computation, so the signal the
+# component reads re-runs it (B shows x:true and logs twice; the cross hydrations follow from
+# that). The branch offered this fix; the rule now withholds it
+# (`review_384_user_code_in_reads`).
+client	console
+client	dom
+hydrate A→B vs A/A	dom
+hydrate A→B vs A/A	hydration
+hydrate B/B vs A/A	console
+hydrate B/B vs A/A	dom
+hydrate B→A vs A/A	console
+hydrate B→A vs A/A	error
+hydrate B→A vs A/A	order
+ssr-hydratable	html
+ssr-hydratable	html-bytes

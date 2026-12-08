@@ -4601,7 +4601,9 @@ fn a_called_branch_gets_no_moving_fix() {
             "return props.on ? <b ref={el} onClick={() => render()} /> : <i />;",
             2,
         ),
-        ("return props.on ? <ns.div {...o} /> : <i />;", 2),
+        // `ns` is an import: its `div` may be a getter of that module (review of #384).
+        ("return props.on ? <ns.div {...o} /> : <i />;", 0),
+        ("return props.on ? <props.ns.div {...o} /> : <i />;", 2),
         // The spread reads what the condition narrows: the fragment alone.
         ("return props.on ? <Comp {...props} /> : <i />;", 1),
         ("return props.on && <b>{props.label}</b>;", 1),
@@ -4623,5 +4625,100 @@ fn a_called_branch_gets_no_moving_fix() {
                 .map(|s| &s.message)
                 .collect::<Vec<_>>()
         );
+    }
+}
+
+/// Review of #384: a branch whose evaluation runs the module's code through a member read of an
+/// object other than the props or a store (a getter), a conversion (`toString`, `valueOf`) or a
+/// member tag gets no moving fix (`crates/solid_equiv/pairs/review-cro-getter-branch`).
+#[test]
+fn review_384_user_code_in_reads() {
+    // The pair's own source: a module-local getter that calls a component.
+    let source = include_str!("../../solid_equiv/pairs/review-cro-getter-branch/a.tsx");
+    let diagnostics = check(RULE, source);
+    assert_eq!(diagnostics.len(), 1, "{source}");
+    assert!(
+        diagnostics[0].suggestions.is_empty(),
+        "{:?}",
+        diagnostics[0]
+    );
+    let declarations = "import { createSignal, createMemo } from 'solid-js';\nimport { render, Comp, ns, o, imp } from './x';\nconst [s] = createSignal(0);\nconst local = { get x() { return render(); }, toString() { return render(); }, valueOf() { return render(); }, get Tag() { render(); return Comp; } };\nclass K { get x() { return render(); } }\nconst k = new K();";
+    let mut wrong = Vec::new();
+    for (body, fixes) in [
+        ("return props.on ? local.x : <i />;", 0),
+        ("return props.on ? `${local}` : <i />;", 0),
+        ("return props.on ? local + 1 : <i />;", 0),
+        ("return props.on ? k.x : <i />;", 0),
+        ("return props.on ? imp.x : <i />;", 0),
+        ("return props.on ? <local.Tag /> : <i />;", 0),
+        ("return props.on ? <imp.Tag /> : <i />;", 0),
+        // A lone spread is the props object as it is: its getters run in `Comp`, untracked.
+        ("return props.on ? <Comp {...local} /> : <i />;", 2),
+        ("return props.on ? local[render()] : <i />;", 0),
+        // A signal's value is an object the module made: its members may be getters.
+        ("return props.on ? s()[0] : <i />;", 0),
+        ("return props.on ? `${props.a}-${s()}` : <i />;", 2),
+        ("return props.on ? props.list[props.i] : <i />;", 0),
+        ("return props.on ? (local.x, <b />) : <i />;", 0),
+        ("return props.on ? <b>{local.x}</b> : <i />;", 2),
+        ("return props.on ? props.a.b : <i />;", 1),
+        ("if (props.on) return local.x;\nreturn <b />;", 0),
+        ("return props.on ? (local.x ? <b /> : <i />) : <u />;", 0),
+        ("return props.on ? [local.x] : <i />;", 0),
+        ("return props.on ? <b title={local.x} /> : <i />;", 2),
+        ("return props.on ? <b ref={local.x} /> : <i />;", 0),
+        ("return props.on ? <b onClick={local.x} /> : <i />;", 0),
+        ("return props.on ? <b onClick={imp.handler} /> : <i />;", 0),
+        // Set where the element is made: `local.toString` runs (the test host attests
+        // `effectWrapper`, so a dynamic value is in its own effect).
+        ("return props.on ? <b class={local} /> : <i />;", 0),
+        (
+            "return props.on ? <b style={{ color: local }} /> : <i />;",
+            0,
+        ),
+        (
+            "return props.on ? <b style={{ color: \"red\", width: 1 }} /> : <i />;",
+            2,
+        ),
+        (
+            "return props.on ? <b class={[\"a\", props.x ? \"b\" : \"\"]} /> : <i />;",
+            2,
+        ),
+    ] {
+        let source = format!("{declarations}\nexport function App(props) {{ {body} }}");
+        let diagnostics = check(RULE, &source);
+        let got = diagnostics.first().map(|d| d.suggestions.len());
+        if diagnostics.len() != 1 || got != Some(fixes) {
+            wrong.push(format!(
+                "{body} => reports {} fixes {got:?} (want {fixes})",
+                diagnostics.len()
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Review of #384: with no `effectWrapper` attested (a default is no attestation), a native
+/// element's dynamic attribute is set where the element is made (ATTACKS "Client template
+/// order"), so a call there runs in the fix's computation: no moving fix. Children are
+/// inserted by the runtime's own effect either way.
+#[test]
+fn review_384_unattested_effect_wrapper() {
+    let declarations = "import { render, Comp } from './x';";
+    let render = RenderConfig {
+        effect_wrapper: solid_semantic::host::Known::Unknown,
+        ..dom_render()
+    };
+    for (body, fixes) in [
+        ("return props.on ? <b title={render()} /> : <i />;", 0),
+        ("return props.on ? <b title={`${render()}`} /> : <i />;", 0),
+        ("return props.on ? <b>{render()}</b> : <i />;", 2),
+        ("return props.on ? <Comp a={render()} /> : <i />;", 2),
+        ("return props.on ? <b title={props.t} /> : <i />;", 2),
+    ] {
+        let source = format!("{declarations}\nexport function App(props) {{ {body} }}");
+        let diagnostics = check_under(RULE, &source, false, SourceType::tsx(), &render);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert_eq!(diagnostics[0].suggestions.len(), fixes, "{source}");
     }
 }
