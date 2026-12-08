@@ -74,12 +74,6 @@
 //!   generator escapes by nothing but its sites. It adds no certain throw: D2's steps, and so
 //!   [`Modes::load`] and ruling L's blockers (`solid_semantic::executes`), are unchanged.
 //!
-//! - **Unmounted templates** ([`CheckCx::unmounted`], apart from [`CheckCx::dead`]): a native
-//!   element whose template has an insert that certainly throws (D2's steps, read at a native
-//!   element's children), where no element of the template may hand its nodes to code. The
-//!   template's code runs up to the throw, so this is no `Never`: a rule asks it only for what
-//!   must reach an output (`jsx-no-script-url`).
-//!
 //! - **Run in an export** ([`CheckCx::runs_in_export`], apart from [`CheckCx::dead`], #316):
 //!   the converse a rule may need in an opaque module, where the claims `eval` may break
 //!   (a binding never written, a function never called, a `const`'s value) are withdrawn and
@@ -101,9 +95,8 @@
 //! - [`CheckCx::dead`], every step above. Read where a `Never` only silences or withholds: the
 //!   rules under ruling M, fact M1's dead writes ([`CheckCx::dead_write`]: a write ruled out
 //!   only makes a signal unchanging, which every reader takes as a reason for silence),
-//!   [`CheckCx::unmounted`], [`CheckCx::dead_load`] (ruling L+ is withheld where it is
-//!   `Never`), the `Runs` claims a `Never` withdraws ([`CheckCx::runs_in_export`], `lands`),
-//!   the finalizers that override (joined with the module's own).
+//!   [`CheckCx::dead_load`] (ruling L+ is withheld where it is `Never`), and the `Runs` claim
+//!   a `Never` withdraws ([`CheckCx::runs_in_export`]).
 //! - [`CheckCx::dead_in_every_build`], only the steps every build keeps: no member read in a
 //!   temporal dead zone (held on the output of the builds tested only: terser and SWC delete
 //!   some, an ES5 target keeps one `var`), and a member read of `null` or `undefined` only where
@@ -232,19 +225,6 @@ impl CheckCx<'_, '_> {
             .as_ref()
     }
 
-    /// Whether the native element at `span` is built in `build` only in a template that is in
-    /// no output there, and whose nodes no code obtains: one of its inserts certainly throws
-    /// (`Modes::unmounted`, "Unmounted templates": `<main><a />{boom()}</main>` with `boom`
-    /// a function that never returns). `false` where no fact proves it. Not dead code: the
-    /// template's other parts run up to the throw.
-    pub fn unmounted(&self, span: Span, build: Build) -> bool {
-        let [client, server] = self.dead_modes().unmounted(span);
-        match build {
-            Build::Client => client,
-            Build::Server => server,
-        }
-    }
-
     /// The reach [`CheckCx::dead`] reads: the mode facts with literal control flow and certain
     /// throws, and
     /// `Never` in a build where the function holding `span` is proven never run there. Only
@@ -369,23 +349,6 @@ impl CheckCx<'_, '_> {
                 Build::Client => client,
                 Build::Server => server,
             }
-    }
-
-    /// The starts of the `try` statements whose finalizer may end other than normally
-    /// (`Modes::finally_overrides`), on the module's mode facts or the dead-code fact's (which
-    /// add the certain throws), sorted: a `return` of its block or handler may then not be its
-    /// function's result (`try { return <a /> } finally { return null }`).
-    pub(crate) fn finally_overriding(&self) -> Vec<u32> {
-        let mut starts: Vec<u32> = self
-            .modes()
-            .overriding()
-            .iter()
-            .chain(self.dead_modes().overriding())
-            .copied()
-            .collect();
-        starts.sort_unstable();
-        starts.dedup();
-        starts
     }
 
     /// Whether the module's body runs to its end in each build, on the dead-code fact's

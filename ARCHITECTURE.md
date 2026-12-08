@@ -524,8 +524,8 @@ fixes (`CheckCx::settle_writes`), its dispatch sites (`CheckCx::dispatches`) and
 starvation window that vouches a timer runs (`CheckCx::vouch_event_loop`). Everything else is
 silencing: ruling M's rules, fact M1's dead writes (`CheckCx::dead_write`: a write ruled out
 only ever makes a signal unchanging, which silences), the template and load answers
-(`CheckCx::unmounted`, `CheckCx::dead_load`), and the `Runs` claims a `Never` can only
-withdraw (`CheckCx::runs_in_export`, `CheckCx::lands`). The strict reading is computed only in
+(`CheckCx::dead_load`), and the `Runs` claim a `Never` can only withdraw
+(`CheckCx::runs_in_export`). The strict reading is computed only in
 a module where the generous one read a premised step (`Modes::premised`); elsewhere the two
 answer the same.
 
@@ -730,11 +730,11 @@ every one tested reported and not reported, every fix applied and re-checked):
   host.
 - `solid/jsx-no-script-url` (security): on a native element a web renderer lays out, a
   `javascript:` URL (the WHATWG parser's scheme) that the element's own attributes leave in a
-  URL sink (`solid_html::url`, by the render facts' namespace per mode) in a build where it
-  lands (#230) and the dead-code fact does not prove never builds it; the value from
+  URL sink (`solid_html::url`, by the render facts' namespace per mode), at source level
+  (#388: the JSX writes it; whether the element is ever built is not asked); the value from
   the compiler's folded text, the printed text of a constant, or the constants' known start
   (`Values::prefix`). No fix; nothing TypeScript rejects; a component's prop only as a string
-  written at the site, forwarded unchanged and unconditionally; not an imported constant.
+  written at the site, forwarded unchanged; not an imported constant.
 - `solid/no-boolean-enumerated-attribute`: a boolean on `draggable` (`true` bare or `{true}`,
   `{false}`; the constants' attribute value, `CheckCx::attribute_value`) on an HTML element by
   the parser's breakout list (`solid_plan::breaks_out`, not a universal tag), where the state
