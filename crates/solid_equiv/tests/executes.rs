@@ -400,6 +400,31 @@ const COMPLETES: &[Probe] = &[
         &["a P P"],
     ),
     (
+        "one-argument createEffect: the client throws (MISSING_EFFECT_FN), the server runs it",
+        "createEffect(() => 1); S(a);",
+        &["a U P"],
+    ),
+    (
+        "one-argument createEffect whose compute throws: rethrown by the server",
+        "createEffect(() => { throw new Error(\"effect\"); }); S(a);",
+        &["a U U"],
+    ),
+    (
+        "one-argument createEffect whose default parameter throws: the server calls fn(undefined)",
+        "createEffect((x = null.y) => 1); S(a);",
+        &["a U U"],
+    ),
+    (
+        "one-argument createEffect whose destructured parameter throws on undefined",
+        "createEffect(({ b }) => 1); S(a);",
+        &["a U U"],
+    ),
+    (
+        "one-argument createEffect given a binding, a generator or a spread",
+        "const f = () => 1;\ncreateEffect(f); createEffect(function* () {}); createEffect(...[() => 1]); S(a);",
+        &["a U U"],
+    ),
+    (
         "createRenderEffect whose halves return",
         "createRenderEffect(() => 1, () => {}); S(a);",
         &["a P P"],

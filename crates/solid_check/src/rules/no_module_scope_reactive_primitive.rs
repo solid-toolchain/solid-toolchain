@@ -45,7 +45,17 @@
 //!   `proven_run`). One of its tags must be proven to run in the server build within its
 //!   holder (not in a foreign component's props), and that holder is an exported function
 //!   (`Unrun::Escapes(Escape::Exported)`): one step, since a component between is not proven
-//!   to run (a dead branch, a handler, a detached cycle). The value
+//!   to run (a dead branch, a handler, a detached cycle). #276: the holder's own code must be
+//!   proven to run through the tag, every step before its end completing normally (`executes`'
+//!   chains: a throw, a throwing helper, `null.x`, a temporal dead zone before it; a sibling
+//!   component tag before it, unless fact M6 proves that component returns (P3a, P3b: a
+//!   props-blind one returning a native element does; one reading the props or printing state
+//!   is not proven, a recall loss); a spread or a marked value on the tag, evaluated as it
+//!   builds the props), and what the write's read of the props runs at the tag (the getter of
+//!   the key `props.k` reads, any getter for another read, the children's for `children`, every
+//!   spread) must be a read of the holder's own props (`props`, `props.k`), a literal, or
+//!   `?:`, `&&`, `||`, `??`, an array or object literal of those (`TagProps`): a getter that
+//!   throws (`v={null.x}`, a call) leaves no write. The value
 //!   written is a parameter or a member read (`CheckCx::value`'s source: a component's props),
 //!   never a constant, a call (`a()`, a helper returning it), a function (an updater may
 //!   return the current value) or anything else the facts do not trace. A read of `props.key`
@@ -81,11 +91,17 @@
 //! survives, to read its argument. Linear: `tests/no_module_scope_reactive_primitive.rs`
 //! (`*_cost_linear_work`).
 
-use oxc_ast::ast::{CallExpression, Expression};
+use oxc_ast::ast::{
+    ArrowFunctionExpression, BindingPattern, CallExpression, Expression, FormalParameters,
+    Function, JSXAttributeItem, JSXAttributeName, JSXAttributeValue, JSXChild, JSXElement,
+    JSXExpression, ObjectPropertyKind,
+};
 use oxc_ast_visit::{Visit, walk};
-use oxc_span::Span;
+use oxc_span::{GetSpan, Span};
 use oxc_syntax::node::NodeId;
-use rustc_hash::FxHashMap;
+use oxc_syntax::scope::ScopeFlags;
+use oxc_syntax::symbol::SymbolId;
+use rustc_hash::{FxHashMap, FxHashSet};
 use solid_semantic::calls::{
     Escape, FnId, Role, Scheduled, SiteKind, SolidPrimitive, Unrun, UseKind, When,
 };
@@ -174,17 +190,48 @@ impl Check for NoModuleScopeReactivePrimitive {
                 }
             }
         }
-        let writes = proven_run(cx, candidates);
+        if candidates.is_empty() {
+            return;
+        }
+        // The tags rendering the candidates' components: their elements and what their props
+        // run ([`TagProps`]), one walk of the module.
+        let mut tags = Tags {
+            cx,
+            sites: candidates
+                .iter()
+                .map(|candidate| (candidate.tag.site, candidate.tag.holder_span))
+                .collect(),
+            holders: candidates
+                .iter()
+                .map(|candidate| candidate.tag.holder_span)
+                .collect(),
+            parameters: FxHashMap::default(),
+            found: FxHashMap::default(),
+        };
+        tags.visit_program(&cx.module.program);
+        let tags = tags.found;
+        let writes = proven_run(cx, candidates, &tags);
         if writes.is_empty() {
             return;
         }
-        let mut varying = Arguments {
+        let mut walk = Arguments {
             cx,
             writes: &writes,
             varying: Vec::new(),
         };
-        varying.visit_program(&cx.module.program);
-        let mut varying = varying.varying;
+        walk.visit_program(&cx.module.program);
+        // #276 (E7, E8): the write's argument reads the component's props, and a getter or a
+        // spread the tag passes there may throw first: kept only where each one the read may
+        // run is the premise's ([`TagProps`]).
+        let mut varying: Vec<(Span, Span)> = walk
+            .varying
+            .into_iter()
+            .filter(|(_, _, site, read)| {
+                tags.get(site)
+                    .is_some_and(|(_, props)| props.premise_only(read))
+            })
+            .map(|(created, holder, ..)| (created, holder))
+            .collect();
         varying.sort_unstable_by_key(|(span, holder)| (span.start, span.end, holder.start));
         varying.dedup_by_key(|(span, _)| *span);
         for (created, holder) in varying {
@@ -199,6 +246,14 @@ impl Check for NoModuleScopeReactivePrimitive {
             }
         }
     }
+}
+
+/// A write [`proven_run`] keeps: the creation it writes, the exported function's span, the tag's.
+#[derive(Clone, Copy)]
+struct Write {
+    created: Span,
+    holder: Span,
+    site: Span,
 }
 
 /// A write every other premise holds for: its call's node, the creation it writes, the tag
@@ -232,14 +287,19 @@ struct Tag {
 /// load, after the signal too: silent), neither `async`, a generator nor in a derived class's
 /// constructor.
 ///
-/// That the export runs to the tag stays the premise's, with M's reach of the tag: not
-/// `CheckCx::executes` at the write, which also judges, before the component runs, every
-/// component tag before its tag (`<Header />` before `<Profile />`: a component may throw), the
-/// component's own props (`v={props.v}`, a getter the compiler
-/// defers) and the write's argument (`props.v`, a member read): every write this rule reports
-/// reads a prop, so it proves none. The props read is the premise's too (a component's props
-/// are the request's data), as it is for the value written.
-fn proven_run(cx: &CheckCx<'_, '_>, candidates: Vec<Candidate>) -> FxHashMap<NodeId, (Span, Span)> {
+/// #276: the export runs through the tag (`Chains::runs_to` at the tag's element: every step
+/// of its own code before the element's end, a sibling component's tag and the values the tag
+/// evaluates at once included). Not `CheckCx::executes` at the write, which also judges the
+/// component's own props (`v={props.v}`, a getter the compiler defers) and the write's
+/// argument (`props.v`, a member read): every write this rule reports reads a prop, so it
+/// would prove none. The getters the read runs are judged after ([`TagProps`]); the holder's
+/// own props read is the premise's (a component's props are the request's data), as it is for
+/// the value written.
+fn proven_run(
+    cx: &CheckCx<'_, '_>,
+    candidates: Vec<Candidate>,
+    tags: &FxHashMap<Span, (Span, TagProps)>,
+) -> FxHashMap<NodeId, Write> {
     let mut writes = FxHashMap::default();
     if candidates.is_empty() {
         return writes;
@@ -270,6 +330,11 @@ fn proven_run(cx: &CheckCx<'_, '_>, candidates: Vec<Candidate>) -> FxHashMap<Nod
             if !entry(holder) || !entry(candidate.component) {
                 continue;
             }
+            // #276: the tag's element, whose values evaluated at once (a spread, a static or
+            // marked value) are steps before its end.
+            let Some(&(element, _)) = tags.get(&site) else {
+                continue;
+            };
             if !chains.reached(holder) {
                 chains.enter(
                     holder,
@@ -289,8 +354,17 @@ fn proven_run(cx: &CheckCx<'_, '_>, candidates: Vec<Candidate>) -> FxHashMap<Nod
                     ask,
                 );
             }
-            if chains.runs_to(calls, completion, candidate.component, candidate.callee) {
-                writes.insert(candidate.call, (candidate.created, holder_span));
+            if chains.runs_to(calls, completion, holder, element)
+                && chains.runs_to(calls, completion, candidate.component, candidate.callee)
+            {
+                writes.insert(
+                    candidate.call,
+                    Write {
+                        created: candidate.created,
+                        holder: holder_span,
+                        site,
+                    },
+                );
             }
         }
     });
@@ -363,24 +437,320 @@ fn written(cx: &CheckCx<'_, '_>, argument: &Expression<'_>) -> Value {
     value
 }
 
+/// What a tag's props run when the component reads them (#276): Solid 2.0.4's builds pass a
+/// dynamic attribute value (and dynamic children) as a getter, run by the component's read, and
+/// a spread as a source the read looks the key up in. Each is the premise's only where it is a
+/// read of the exported holder's own props parameter (`props`, `props.k`, `{...props}`: the
+/// request's data, as the value written is); anything else (`null.x`, a call, a deeper read)
+/// may throw at the read, before the write. Values the tag evaluates at once (a static or
+/// marked one) are steps before the tag, judged by `executes` ([`proven_run`]).
+#[derive(Default)]
+struct TagProps {
+    /// A spread that is not the holder's props: every key's read may run it.
+    spread: bool,
+    /// The keys whose getter is not the premise's (`children` for dynamic children).
+    getters: FxHashSet<String>,
+    /// A getter under a key not read as written (a namespaced name).
+    other: bool,
+    /// What the last attribute of each key passes, for a read past the prop (`props.k.m`).
+    passed: FxHashMap<String, Passed>,
+}
+
+/// What an attribute passes, as far as a member read on it may throw (`props.k.m` on `null`,
+/// `undefined` or an absent key throws before the write: #276).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Passed {
+    /// Reads of the holder's own props only (the request's data, the premise's).
+    Reads,
+    /// Those and literals that are never `null` or `undefined` (a string, a number, a boolean,
+    /// an object or an array literal): one member read on them returns.
+    NotNullish,
+    /// Anything else (`null`, `undefined`, a call...).
+    Other,
+}
+
+impl TagProps {
+    /// Whether `read` (its key, `None`: any key, and its depth) runs only the premise's code,
+    /// and a read past the prop (`props.k.m`, depth 2 and more) is on a value that holds it:
+    /// the premise's reads, or (one member read) a literal that is never nullish.
+    fn premise_only(&self, read: &Read) -> bool {
+        if self.spread || self.other {
+            return false;
+        }
+        let getters = match &read.key {
+            Some(key) => !self.getters.contains(key),
+            None => self.getters.is_empty(),
+        };
+        let past = match read.key.as_ref().map(|key| self.passed.get(key)) {
+            _ if read.depth < 2 => true,
+            Some(Some(Passed::Reads)) => true,
+            Some(Some(Passed::NotNullish)) => read.depth == 2,
+            Some(Some(Passed::Other) | None) | None => false,
+        };
+        getters && past
+    }
+}
+
+/// The read the write's argument makes on the props: its key and its depth.
+struct Read {
+    /// The key `argument` reads first on what it is rooted in (`x.k`, `x.k.m`: `k`), where that
+    /// may be the component's props (a getter runs then); `None` where it may read another (an
+    /// identifier, a computed key, a call), which is then judged as any key.
+    key: Option<String>,
+    /// The member reads from the root (`x.k.m`: 2), each of which throws on a nullish value.
+    depth: usize,
+}
+
+fn read_key(argument: &Expression<'_>) -> Read {
+    let mut node = argument.without_parentheses();
+    let mut key = None;
+    let mut depth = 0;
+    loop {
+        match node {
+            Expression::StaticMemberExpression(member) => {
+                key = Some(member.property.name.to_string());
+                depth += 1;
+                node = member.object.without_parentheses();
+            }
+            Expression::Identifier(_) => return Read { key, depth },
+            _ => return Read { key: None, depth },
+        }
+    }
+}
+
 /// The creations among `writes` written with one argument that can differ between requests
 /// ([`varies`]): one walk of the module.
 struct Arguments<'c, 'w, 'x, 'y> {
     cx: &'c CheckCx<'x, 'y>,
-    writes: &'w FxHashMap<NodeId, (Span, Span)>,
-    varying: Vec<(Span, Span)>,
+    writes: &'w FxHashMap<NodeId, Write>,
+    /// The creation, the holder, the tag and the key the argument reads.
+    varying: Vec<(Span, Span, Span, Read)>,
 }
 
 impl<'a> Visit<'a> for Arguments<'_, '_, '_, '_> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         solid_kernel::work::tick();
-        if let Some(created) = self.writes.get(&call.node_id())
+        if let Some(write) = self.writes.get(&call.node_id())
             && let [argument] = call.arguments.as_slice()
             && let Some(argument) = argument.as_expression()
             && varies(self.cx, argument)
         {
-            self.varying.push(*created);
+            self.varying
+                .push((write.created, write.holder, write.site, read_key(argument)));
         }
         walk::walk_call_expression(self, call);
+    }
+}
+
+/// The candidates' tags (by the name's span: `Calls::sites`), each with its element's span and
+/// what its props run ([`TagProps`]), and their holders' props parameters: one walk.
+struct Tags<'c, 'x, 'y> {
+    cx: &'c CheckCx<'x, 'y>,
+    /// Each candidate's tag, with its holder's span.
+    sites: FxHashMap<Span, Span>,
+    holders: FxHashSet<Span>,
+    /// Each holder's props parameter: a plain identifier with no default, never written.
+    parameters: FxHashMap<Span, SymbolId>,
+    found: FxHashMap<Span, (Span, TagProps)>,
+}
+
+impl Tags<'_, '_, '_> {
+    fn holder(&mut self, span: Span, params: &FormalParameters<'_>) {
+        if !self.holders.contains(&span) {
+            return;
+        }
+        let Some(parameter) = params.items.first() else {
+            return;
+        };
+        let BindingPattern::BindingIdentifier(binding) = &parameter.pattern else {
+            return;
+        };
+        let Some(symbol) = binding.symbol_id.get() else {
+            return;
+        };
+        let written = self
+            .cx
+            .facts
+            .scoping
+            .get_resolved_references(symbol)
+            .any(|reference| reference.is_write());
+        if parameter.initializer.is_none() && !written {
+            self.parameters.insert(span, symbol);
+        }
+    }
+
+    /// Whether evaluating `expression` runs only the premise's code: a read of the holder's
+    /// props parameter `props` (`props`, `props.k`, no `?.`: the request's data), a literal,
+    /// and `?:`, `&&`, `||`, `??`, an array or an object literal (plain keys, no spread, no
+    /// accessor) of those, none of which runs code of its own.
+    fn premise(&self, props: Option<SymbolId>, expression: &Expression<'_>) -> bool {
+        solid_kernel::work::tick();
+        let symbol = |expression: &Expression<'_>| match expression.without_parentheses() {
+            Expression::Identifier(identifier) => identifier
+                .reference_id
+                .get()
+                .and_then(|reference| self.cx.facts.scoping.get_reference(reference).symbol_id()),
+            _ => None,
+        };
+        match expression.without_parentheses() {
+            Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_) => true,
+            Expression::TemplateLiteral(template) => template.expressions.is_empty(),
+            Expression::Identifier(_) => props.is_some() && symbol(expression) == props,
+            Expression::StaticMemberExpression(member) => {
+                !member.optional && props.is_some() && symbol(&member.object) == props
+            }
+            Expression::ConditionalExpression(conditional) => {
+                self.premise(props, &conditional.test)
+                    && self.premise(props, &conditional.consequent)
+                    && self.premise(props, &conditional.alternate)
+            }
+            Expression::LogicalExpression(logical) => {
+                self.premise(props, &logical.left) && self.premise(props, &logical.right)
+            }
+            Expression::ArrayExpression(array) => array.elements.iter().all(|element| {
+                element
+                    .as_expression()
+                    .is_some_and(|element| self.premise(props, element))
+            }),
+            Expression::ObjectExpression(object) => object.properties.iter().all(|property| {
+                matches!(
+                    property,
+                    ObjectPropertyKind::ObjectProperty(property)
+                        if property.key.as_expression().is_none()
+                            && self.premise(props, &property.value)
+                )
+            }),
+            _ => false,
+        }
+    }
+
+    /// What `expression`, passed as an attribute, may hold ([`Passed`]): through `?:` (its
+    /// branches), `&&`, `||` and `??` (each side).
+    fn passed(&self, props: Option<SymbolId>, expression: &Expression<'_>) -> Passed {
+        solid_kernel::work::tick();
+        match expression.without_parentheses() {
+            Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::TemplateLiteral(_)
+            | Expression::ObjectExpression(_)
+            | Expression::ArrayExpression(_) => Passed::NotNullish,
+            expression @ (Expression::Identifier(_) | Expression::StaticMemberExpression(_)) => {
+                if self.premise(props, expression) {
+                    Passed::Reads
+                } else {
+                    Passed::Other
+                }
+            }
+            Expression::ConditionalExpression(conditional) => self
+                .passed(props, &conditional.consequent)
+                .max(self.passed(props, &conditional.alternate)),
+            Expression::LogicalExpression(logical) => self
+                .passed(props, &logical.left)
+                .max(self.passed(props, &logical.right)),
+            _ => Passed::Other,
+        }
+    }
+
+    fn tag(&mut self, element: &JSXElement<'_>) {
+        let name = element.opening_element.name.span();
+        let Some(&holder) = self.sites.get(&name) else {
+            return;
+        };
+        let props = self.parameters.get(&holder).copied();
+        let completion = self.cx.completion();
+        let getter = |span: Span| completion.is_none_or(|completion| completion.getter(span));
+        let mut found = TagProps::default();
+        for attribute in &element.opening_element.attributes {
+            solid_kernel::work::tick();
+            match attribute {
+                JSXAttributeItem::SpreadAttribute(spread) => {
+                    if !matches!(
+                        spread.argument.without_parentheses(),
+                        Expression::Identifier(_)
+                    ) || !self.premise(props, &spread.argument)
+                    {
+                        found.spread = true;
+                    }
+                }
+                JSXAttributeItem::Attribute(attribute) => {
+                    if let JSXAttributeName::Identifier(name) = &attribute.name {
+                        let passed = match &attribute.value {
+                            None | Some(JSXAttributeValue::StringLiteral(_)) => Passed::NotNullish,
+                            Some(JSXAttributeValue::ExpressionContainer(container)) => {
+                                match &container.expression {
+                                    JSXExpression::EmptyExpression(_) => Passed::Other,
+                                    expression => self.passed(props, expression.to_expression()),
+                                }
+                            }
+                            Some(_) => Passed::Other,
+                        };
+                        found.passed.insert(name.name.to_string(), passed);
+                    }
+                    let safe = match &attribute.value {
+                        None | Some(JSXAttributeValue::StringLiteral(_)) => true,
+                        Some(JSXAttributeValue::ExpressionContainer(container)) => {
+                            match &container.expression {
+                                JSXExpression::EmptyExpression(_) => true,
+                                expression => {
+                                    let expression = expression.to_expression();
+                                    !getter(expression.span()) || self.premise(props, expression)
+                                }
+                            }
+                        }
+                        Some(_) => false,
+                    };
+                    if safe {
+                        continue;
+                    }
+                    match &attribute.name {
+                        JSXAttributeName::Identifier(name) => {
+                            found.getters.insert(name.name.to_string());
+                        }
+                        JSXAttributeName::NamespacedName(_) => found.other = true,
+                    }
+                }
+            }
+        }
+        // Dynamic children are the `children` getter; text and static children are values.
+        let children = element.children.iter().any(|child| match child {
+            JSXChild::Text(_) => false,
+            JSXChild::ExpressionContainer(container) => match &container.expression {
+                JSXExpression::EmptyExpression(_) => false,
+                expression => {
+                    let expression = expression.to_expression();
+                    getter(expression.span()) && !self.premise(props, expression)
+                }
+            },
+            other => getter(other.span()),
+        });
+        if children {
+            found.getters.insert("children".to_owned());
+        }
+        // JSX children replace a `children` attribute: not followed past the prop.
+        if !element.children.is_empty() {
+            found.passed.insert("children".to_owned(), Passed::Other);
+        }
+        self.found.insert(name, (element.span, found));
+    }
+}
+
+impl<'a> Visit<'a> for Tags<'_, '_, '_> {
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        self.holder(function.span, &function.params);
+        walk::walk_function(self, function, flags);
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        self.holder(arrow.span, &arrow.params);
+        walk::walk_arrow_function_expression(self, arrow);
+    }
+
+    fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
+        self.tag(element);
+        walk::walk_jsx_element(self, element);
     }
 }
