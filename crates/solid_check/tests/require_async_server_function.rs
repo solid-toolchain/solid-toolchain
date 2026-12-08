@@ -842,7 +842,8 @@ fn value_kinds_for_returns() {
     // directive it is too (RASF-1: the file's exports are the server functions).
     let anonymous = "import { isServer } from \"solid-js/web\";\n\nexport function serverFnWithIsServer() {\n  \"use server\";\n  return isServer;\n}\n\nexport default function () {\n  return null;\n}\n";
     assert_eq!(check_in(RULE, anonymous, false, SourceType::ts()).len(), 1);
-    let module_level = "\"use server\";\n\nimport { isServer } from \"solid-js/web\";\n\nexport function serverFnWithIsServer() {\n  return isServer;\n}\n";
+    // The corpus file verbatim (`functions/use-is-server.ts`).
+    let module_level = "\"use server\";\n\nimport { isServer } from \"solid-js/web\";\nimport { keepAlive } from \"~/utils/keep-alive-util\";\n\nconst serverSecret = \"MyServerSuperSecretUniqueString2\";\n\nexport function serverFnWithIsServer() {\n  keepAlive(serverSecret);\n  return isServer;\n}\n";
     assert_eq!(
         check_in(RULE, module_level, false, SourceType::ts()).len(),
         1
@@ -949,6 +950,19 @@ fn module_level_exports() {
             "\"use server\";\nfunction helper() { return 1; }\nexport function a() { return 2; }\nexport async function b() { return helper(); }",
             vec!["function a() "],
         ),
+        // Every other export proven a function (the server build loads the module): a
+        // wrapped function and an anonymous default export (no sites themselves), an async
+        // export, a function expression traced through an alias.
+        (
+            "\"use server\";\nexport const g = (() => { return 1; }) as any;\nexport default function () { return 2; }\nexport async function h() { return 3; }\nconst k = function () { return 4; };\nexport const j = k;\nexport function f() { return 1; }",
+            vec!["function () ", "function f() "],
+        ),
+        // The pass registers the initializer in place: a later write of the binding does not
+        // change the registered function.
+        (
+            "\"use server\";\nexport let f = () => { return 1; };\nf = async () => 2;",
+            vec!["() => "],
+        ),
     ] {
         assert_eq!(ts(source), expected, "{source}");
     }
@@ -967,6 +981,8 @@ fn module_level_exports() {
         // An expected return type (TypeScript may reject `return 1`).
         "\"use server\";\nexport const f: () => number = () => { return 1; };",
         "\"use server\";\nexport function f(): number { return 1; }",
+        "\"use server\";\nconst g: () => number = () => { return 1; };\nexport const f = g;",
+        "\"use server\";\nexport const f = (() => { return 1; }) satisfies () => number;",
         "\"use server\";\nexport function f(n: number): number;\nexport function f(n: any) { return 1; }",
         // The generated default binding (an anonymous default export): left out, as `export
         // default () => …` at function level.
@@ -974,6 +990,16 @@ fn module_level_exports() {
         // An export that is never a function: the server build throws when it loads the
         // module, so every client call rejects.
         "\"use server\";\nexport const x = 1;\nexport function f() { return 1; }",
+        // An export not proven a function (a call, a `new`, a member, a class, an import's
+        // alias): if it is none, `registerServerReference` throws in the same way.
+        "\"use server\";\nexport const db = createDb();\nexport function f() { return 1; }",
+        "\"use server\";\nexport const m = new Map();\nexport function f() { return 1; }",
+        "\"use server\";\nexport const c = process.env.X;\nexport function f() { return 1; }",
+        "\"use server\";\nexport const c = cond ? () => 1 : 2;\nexport function f() { return 1; }",
+        "\"use server\";\nexport default createDb();\nexport function f() { return 1; }",
+        "\"use server\";\nconst g = createDb();\nexport const h = g;\nexport function f() { return 1; }",
+        "\"use server\";\nexport const q = query(async () => 1, \"q\");\nexport function f() { return 1; }",
+        "\"use server\";\nexport const C = class {};\nexport function f() { return 1; }",
         // The pass rejects the file (a re-export): the compile fails, nothing registers.
         "\"use server\";\nexport { y } from \"./y\";\nexport function f() { return 1; }",
         // Not a directive: a statement comes first.
