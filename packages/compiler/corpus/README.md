@@ -127,3 +127,9 @@ every report of reactivity, components-return-once, prefer-for, style-prop and t
 plus samples of no-destructure (with all 22 of devtools `icons.tsx`), no-unused-signal and
 self-closing-comp. That is 242 rows, 78 of them `FALSE`. The reproducers are on branch
 `audit/corpus-fps` (efcf72e36).
+
+The ledger-complete audit of main 18b3652fb (2026-12-09) gave every corpus report of main a
+row: 185 more (the rest of no-destructure, no-unused-signal and self-closing-comp, and a row for
+each extra report of a key), 427 in all, 93 of them `FALSE`. Its reproducers and runtime pairs
+are on branch `audit/ledger-complete` (`audit/ledger-complete/twins/`,
+`crates/solid_equiv/pairs/audit-*`).
