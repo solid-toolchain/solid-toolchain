@@ -59,8 +59,9 @@ Rust builds each **case**: the entry module and the modules its relative imports
 both sides in four modes (`dom`, `dom` + `hydratable`, `ssr`, `ssr` + `hydratable`: the
 `solid-diff` tasks `jsx/dom`, `jsx/dom-hydratable`, `jsx/ssr`, `jsx/ssr-hydratable`).
 Scripts load as written. A pool of Node workers (`runner/worker.cjs`, one per thread, a 20 s
-limit per case) runs the case and answers with its differences. `SOLID_EQUIV_THREADS=<n>` sets
-every run's worker count (the CLI's `--threads` and the tests' own counts included), and
+limit per case) runs the case and answers with its differences. `SOLID_EQUIV_THREADS=<n>` caps
+every run's worker count (the CLI's `--threads` and the tests' own counts included; a run on
+one worker stays on one), and
 esbuild's service in each Node process runs on two cores unless `GOMAXPROCS` is set: knobs for a
 machine several runs share.
 

@@ -49,7 +49,7 @@ fn parse_args() -> Result<Args, String> {
         filter: None,
         corpus_stride: 1,
         // Four workers (CI's count): each is a Node process with its own esbuild service, and
-        // several runs often share the machine. `SOLID_EQUIV_THREADS` overrides any count.
+        // several runs often share the machine. `SOLID_EQUIV_THREADS` caps any count.
         threads: std::thread::available_parallelism()
             .map_or(4, |n| n.get())
             .min(4),

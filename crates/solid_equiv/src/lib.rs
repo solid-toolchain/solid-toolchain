@@ -336,16 +336,37 @@ impl Drop for Worker {
 /// The environment variable that sets every run's worker count ([`worker_count`]).
 pub const THREADS_VAR: &str = "SOLID_EQUIV_THREADS";
 
-/// The Node workers a run asking for `requested` starts: `SOLID_EQUIV_THREADS` when set (a
-/// positive number), over any count a test or `--threads` asks for, so a shared machine can
-/// lighten every run at once; otherwise `requested` (at least one).
+/// The Node workers a run asking for `requested` starts: at most `SOLID_EQUIV_THREADS` when set
+/// (a positive number), so a shared machine can lighten every run at once (the CLI's `--threads`
+/// and the tests' own counts included); otherwise `requested` (at least one). Never more than
+/// `requested`: a test that runs its cases on one worker (one case's patch must not reach the
+/// next, `tests/runtime.rs`) keeps one.
 pub fn worker_count(requested: usize) -> usize {
-    std::env::var(THREADS_VAR)
-        .ok()
+    workers(requested, std::env::var(THREADS_VAR).ok().as_deref())
+}
+
+fn workers(requested: usize, limit: Option<&str>) -> usize {
+    let requested = requested.max(1);
+    limit
         .and_then(|threads| threads.trim().parse::<usize>().ok())
         .filter(|&threads| threads > 0)
-        .unwrap_or(requested)
-        .max(1)
+        .map_or(requested, |threads| threads.min(requested))
+}
+
+#[cfg(test)]
+mod worker_count_tests {
+    use super::workers;
+
+    #[test]
+    fn the_variable_lowers_a_count_and_never_raises_one() {
+        assert_eq!(workers(8, Some("2")), 2);
+        assert_eq!(workers(4, None), 4);
+        assert_eq!(workers(0, None), 1);
+        assert_eq!(workers(4, Some("0")), 4);
+        assert_eq!(workers(4, Some("x")), 4);
+        // A run on one worker stays on one: its cases share that worker on purpose.
+        assert_eq!(workers(1, Some("4")), 1);
+    }
 }
 
 /// Runs every case on a pool of [`worker_count`]`(config.threads)` Node workers; results in
