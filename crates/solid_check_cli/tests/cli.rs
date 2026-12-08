@@ -3550,6 +3550,50 @@ fn an_unattested_marker_names_its_comment() {
     assert!(!out.contains("not checked"), "{out}");
 }
 
+/// W4's note through the persistent cache (the span the cache keeps, FORMAT 17) and in a CRLF
+/// file: a warm run, which reads the file's text only to name the comment, prints what a cold
+/// one prints, at the comment's line and UTF-16 column as diagnostics count them (a byte column
+/// would say 37).
+#[test]
+fn an_unattested_marker_note_survives_the_cache_and_crlf() {
+    let dir = std::env::temp_dir().join(format!("solid-check-cli-{}-w4-cache", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cache = dir.join(".cache-dir");
+    let source = "import { createSignal } from 'solid-js';\r\nexport function A() {\r\n  const [hover] = createSignal(false);\r\n  return <div data-a=\"\u{1F600}\" title={ // note \u{1F600}\r\n    String(hover())\r\n  } />;\r\n}\r\n";
+    for (path, text) in [GIT, ("src/A.tsx", source)] {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    std::thread::sleep(TICK);
+    let with = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_solid-check"))
+            .arg(&dir)
+            .args(["--no-types"])
+            .args(args)
+            .env("SOLID_CHECK_CACHE_DIR", &cache)
+            .env("SOLID_CHECK_CACHE_RACY_MS", "0")
+            .output()
+            .unwrap();
+        (
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let (cold, _) = with(&["--no-cache"]);
+    assert!(
+        cold.contains("src/A.tsx:4:35  not checked  only the rules that read syntax alone ran: `// note \u{1F600}` sits"),
+        "{cold}"
+    );
+    let (first, err) = with(&["--timings"]);
+    assert_eq!(first, cold);
+    assert!(err.contains("cache written"), "{err}");
+    let (warm, err) = with(&["--timings"]);
+    assert!(err.contains("cache unchanged"), "{err}");
+    assert_eq!(warm, cold);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// H1 end to end: what the project's Vite config proves of Solid's compiles (`--no-types`: the
 /// facts alone) reports what each rule's premise needs, and the same project with the option
 /// absent (no Vite config, one that does not say, one not read whole, a second Vite app) stays
