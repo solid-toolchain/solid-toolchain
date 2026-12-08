@@ -79,8 +79,13 @@ pub fn all_tasks_or_gate(all: bool) -> Vec<Task> {
 pub fn seeds() -> Vec<Input> {
     solid_diff::inputs::discover()
         .into_iter()
-        .filter(|input| input.kind == InputKind::Jsx && input.source.len() <= 4_000)
+        .filter(is_seed)
         .collect()
+}
+
+/// Whether a discovered input is small enough JSX to mutate quickly.
+pub fn is_seed(input: &Input) -> bool {
+    input.kind == InputKind::Jsx && input.source.len() <= 4_000
 }
 
 /// The input of iteration `index`.
