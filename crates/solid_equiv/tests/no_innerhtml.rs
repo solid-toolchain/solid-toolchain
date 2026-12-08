@@ -1820,7 +1820,13 @@ fn node(script: &str, input: &str) -> Vec<u8> {
 #[ignore = "needs Node and `pnpm install`"]
 fn quoted_text_under_both_compilers() {
     // (the element, the rule's kinds, (children, text) under this compiler, under Babel)
-    const PROBES: &[(&str, &[&str], (&str, &str), (&str, &str))] = &[
+    type Quoted = (
+        &'static str,
+        &'static [&'static str],
+        (&'static str, &'static str),
+        (&'static str, &'static str),
+    );
+    const PROBES: &[Quoted] = &[
         (
             r#"<p id="t" innerHTML="\x3cb\x3ex" />"#,
             &[],
