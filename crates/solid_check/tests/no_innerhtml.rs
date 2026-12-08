@@ -1062,9 +1062,9 @@ fn code_that_never_runs_is_not_reported() {
         ("export function used(props) { return SINK; }\nexport const App = (props) => <main />;".into(), [true; 5]),
         ("export const App = (props) => { let v = \"none\"; const f = () => { null.x; v = SINK; }; try { f(); } catch {} return <main>{v}</main>; };".into(), [false; 5]),
         ("export const App = (props) => { let v = \"none\"; const f = () => { void null; v = SINK; }; try { f(); } catch {} return <main>{v}</main>; };".into(), [true; 5]),
-        // An empty array's callback (D4) needs `Array.prototype` intact (F4), which no module
-        // writing `innerHTML` is (markup may run code): only React's form is proven dead.
-        ("export const App = (props) => <main>{[].map(() => SINK)}</main>;".into(), [true, true, true, true, false]),
+        // An empty array's callback (D4) needs `Array.prototype` intact (F4). The plain
+        // JSX string and React's inert attribute leave it intact.
+        ("export const App = (props) => <main>{[].map(() => SINK)}</main>;".into(), [true, true, true, false, false]),
         ("export const App = (props) => <main>{[1].map(() => SINK)}</main>;".into(), [true; 5]),
         ("const W = (p) => <p />;\nexport const App = (props) => <main><W>{SINK}</W></main>;".into(), [false; 5]),
         ("const W = (p) => <p>{p.children}</p>;\nexport const App = (props) => <main><W>{SINK}</W></main>;".into(), [true; 5]),
