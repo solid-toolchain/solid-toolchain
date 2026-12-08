@@ -460,11 +460,132 @@ fn the_ledger_holds_the_typed_pass_rows() {
             .iter()
             .all(|line| line.split('\t').nth(3) == Some("TRUE"))
     );
+    // The typed pass's own check finds them by this note.
+    assert!(typed.iter().all(|line| {
+        line.split('\t')
+            .nth(6)
+            .is_some_and(|note| note.starts_with("typed pass only"))
+    }));
     assert_eq!(
         typed
             .iter()
             .filter(|line| line.starts_with("solid/no-innerhtml\t"))
             .count(),
         10
+    );
+}
+
+/// `delta-gate.mjs diff` over two typed-pass reports alone (`--sets typed`), against `ledger`.
+fn typed_gate(name: &str, base: &str, head: &str, ledger: &str) -> Run {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("verdicts")
+        .join("typed-health")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    let app = dir.join("corpus").join("app@c1");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("a.tsx"), A_TSX).unwrap();
+    std::fs::write(app.join("b.tsx"), B_TSX).unwrap();
+    std::fs::write(dir.join("base.txt"), base).unwrap();
+    std::fs::write(dir.join("head.txt"), head).unwrap();
+    std::fs::write(dir.join("verdicts.tsv"), ledger).unwrap();
+    let output = std::process::Command::new("node")
+        .arg(GATE)
+        .args(["diff", "-", "-"])
+        .arg(dir.join("delta"))
+        .args(["--sets", "typed", "--typed-base"])
+        .arg(dir.join("base.txt"))
+        .arg("--typed-head")
+        .arg(dir.join("head.txt"))
+        .arg("--verdicts")
+        .arg(dir.join("verdicts.tsv"))
+        .arg("--corpus")
+        .arg(dir.join("corpus"))
+        .output()
+        .expect("run node");
+    let stdout = String::from_utf8(output.stdout.clone()).unwrap();
+    Run {
+        output,
+        stdout,
+        dir,
+    }
+}
+
+/// The typed pass's own check, on the head alone, so a base equal to the head hides nothing: a
+/// ledger row only the type layer reports (`typed pass only` in its note) must be reported by
+/// the head (none of them reported: the type layer resolved nothing, and the gate fails even
+/// when the base agrees), and a project the head could not check that the base did fails.
+#[test]
+fn the_typed_pass_fails_when_it_compares_nothing() {
+    let ledger = format!(
+        "{}solid/no-destructure\tapp/b.tsx\texport const C = ({{ c }}\tTRUE\t\t\ttyped pass only: a test row\n",
+        ledger()
+    );
+    let typed_row = entry("c1", "b.tsx", ND, 1, 18, false);
+    let unchecked = format!(
+        "{PREFIX}app@c1:1:1 (unchecked)\n  solid-check failed: exit 101: panic\n  > \n  span 1:1-1:1\n"
+    );
+
+    // Reported on both sides: it passes, and the counts are printed.
+    let ok = typed_gate("ok", &typed_row, &typed_row, &ledger);
+    assert_eq!(status(&ok), Some(0), "{}{}", ok.stdout, stderr(&ok));
+    assert!(
+        ok.stdout
+            .contains("found by the typed pass: base 1 of 1, head 1 of 1."),
+        "{}",
+        ok.stdout
+    );
+
+    // Reported on neither side (base == head): it fails.
+    let vacuous = typed_gate("vacuous", "", "", &ledger);
+    assert_eq!(
+        status(&vacuous),
+        Some(3),
+        "{}{}",
+        vacuous.stdout,
+        stderr(&vacuous)
+    );
+    assert!(
+        vacuous
+            .stdout
+            .contains("The typed pass FAILS its own check")
+            && vacuous
+                .stdout
+                .contains("reports none of the ledger's 1 typed-only row(s)"),
+        "{}",
+        vacuous.stdout
+    );
+
+    // A project the head could not check, the base did: it fails, naming the project.
+    let crashed = typed_gate(
+        "crashed",
+        &typed_row,
+        &format!("{unchecked}{typed_row}"),
+        &ledger,
+    );
+    assert_eq!(
+        status(&crashed),
+        Some(3),
+        "{}{}",
+        crashed.stdout,
+        stderr(&crashed)
+    );
+    assert!(
+        crashed
+            .stdout
+            .contains("- app@c1: the head's solid-check could not check it, the base's did"),
+        "{}",
+        crashed.stdout
+    );
+
+    // Left unchecked on both sides: named, not failed (the base's own state).
+    let both = format!("{unchecked}{typed_row}");
+    let kept = typed_gate("kept-unchecked", &both, &both, &ledger);
+    assert_eq!(status(&kept), Some(0), "{}{}", kept.stdout, stderr(&kept));
+    assert!(
+        kept.stdout
+            .contains("The head's typed pass left 1 project(s) unchecked: app@c1."),
+        "{}",
+        kept.stdout
     );
 }
