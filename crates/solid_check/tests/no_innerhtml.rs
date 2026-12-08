@@ -27,6 +27,8 @@ struct Setup {
     accepted: Option<Answer>,
     /// A project host read the Vite config that compiles the file (`RenderConfig::vite_env`).
     vite: bool,
+    /// The host compiles the module with this compiler after the checks (`Host::compiles`).
+    compiles: bool,
 }
 
 /// A `.jsx` file no TypeScript program checks, compiled for the DOM, no type layer.
@@ -36,6 +38,7 @@ const JSX: Setup = Setup {
     generate: Some(OutputMode::Dom),
     accepted: None,
     vite: false,
+    compiles: false,
 };
 
 /// [`JSX`] where the host attests Vite compiles it.
@@ -48,6 +51,14 @@ const TSX: Setup = Setup {
     generate: Some(OutputMode::Dom),
     accepted: None,
     vite: false,
+    compiles: false,
+};
+
+/// [`JSX`] compiled by this compiler after the checks (a transform with checks): a quoted
+/// attribute's text is what this compiler emits for it.
+const OURS: Setup = Setup {
+    compiles: true,
+    ..JSX
 };
 
 /// A `.tsx` file, the type layer saying TypeScript accepts the attribute.
@@ -79,6 +90,7 @@ fn run(setup: &Setup, source: &str) -> Vec<Diagnostic> {
         host: Host {
             programs: setup.programs,
             render: &render,
+            compiles: setup.compiles,
             ..Host::default()
         },
         ..AnalysisOptions::default()
@@ -963,6 +975,17 @@ fn text_written_as_html() {
     silent(&TSX, "<p innerHTML={5} />");
 }
 
+/// #361: a quoted attribute's text is the compiler's to read. This compiler and the official
+/// `@solidjs/compiler` decode its character references and keep its backslashes; so does
+/// `@solidjs/babel-plugin` 2.0.3 in SSR and wherever the value lands in a template, a spread or
+/// a component's props. In DOM mode Babel prints the attribute's source text as the JavaScript
+/// string of a property it writes (`_el$.innerHTML = "\x3cb\x3ex"`): its escapes are decoded
+/// (`<b>x`, markup) and its references are not (`&#72;ello`, which `innerHTML` reads as
+/// `Hello` and `textContent` writes as written). `@solidjs/vite-plugin` compiles with Babel, and
+/// no host attests which compiler builds the module, unless it is this one (`Host::compiles`).
+/// So where the text holds a backslash or a reference the reports that read its value ("not
+/// HTML", the conflict) are made only under this compiler. Braces hold a JavaScript string,
+/// the same under every compiler.
 #[test]
 fn quoted_attributes_and_javascript_expressions_follow_their_own_string_syntax() {
     for jsx in [
@@ -974,9 +997,22 @@ fn quoted_attributes_and_javascript_expressions_follow_their_own_string_syntax()
         "<p innerHTML=\"a\\\nb\" />",
         r#"<p innerHTML='\"' />"#,
         r#"<p innerHTML="&#92;x3cb>" />"#,
+        r#"<p innerHTML="&#72;ello" />"#,
     ] {
-        reported(&JSX, jsx, &["not-html"]);
+        silent(&JSX, jsx);
+        reported(&OURS, jsx, &["not-html"]);
     }
+    // Under this compiler the fix keeps what the element shows; under Babel's DOM output
+    // `textContent="&#72;ello"` would show the reference as written.
+    let source = module(r#"<p innerHTML="&#72;ello" />"#);
+    assert_eq!(
+        reports(&OURS, &source),
+        [(
+            "not-html",
+            r#"innerHTML="&#72;ello""#.to_owned(),
+            module(r#"<p textContent="&#72;ello" />"#)
+        )],
+    );
     for jsx in [
         r#"<p innerHTML={"\x3cb\x3ex"} />"#,
         r#"<p innerHTML={"\u003cb\u003ex"} />"#,
@@ -984,14 +1020,23 @@ fn quoted_attributes_and_javascript_expressions_follow_their_own_string_syntax()
         r#"<p innerHTML="&lt;b&gt;x" />"#,
     ] {
         silent(&JSX, jsx);
+        silent(&OURS, jsx);
     }
+    // A conflict that holds under this compiler (`\x41` against `A`) but not under Babel's
+    // DOM output, which writes `A`.
+    let conflict = r#"<p innerHTML="\x41">A</p>"#;
+    assert!(!kinds(&JSX, conflict).contains(&"conflict"));
+    assert!(kinds(&OURS, conflict).contains(&"conflict"));
+    let conflict = r#"<p innerHTML="&#65;">B</p>"#;
+    assert!(!kinds(&JSX, conflict).contains(&"conflict"));
+    assert!(kinds(&OURS, conflict).contains(&"conflict"));
 }
 
 #[test]
 fn quoted_attribute_values_are_bounded_after_entity_decoding() {
     let encoded = "&#97;".repeat(2_000);
     let jsx = format!(r#"<p innerHTML="{encoded}" />"#);
-    reported(&JSX, &jsx, &["not-html"]);
+    reported(&OURS, &jsx, &["not-html"]);
 }
 
 #[test]

@@ -3,10 +3,13 @@
 
 use oxc_syntax::xml_entities::XML_ENTITIES;
 
-/// Decodes a quoted JSX attribute's contents as the native compiler does. Character references
-/// are decoded once. Backslashes are ordinary JSX characters and survive JS code generation.
-/// JavaScript escapes in expression containers (such as `value={"\x3c"}`) are handled by the
-/// JavaScript parser before this decoder would be needed.
+/// Decodes a quoted JSX attribute's contents as this compiler and `@solidjs/compiler` do.
+/// Character references are decoded once. Backslashes are ordinary JSX characters and survive
+/// JS code generation. `@solidjs/babel-plugin`'s DOM output differs for a property it assigns
+/// (`innerHTML`, `textContent`, `prop:*`): it prints the source text as a JavaScript string,
+/// escapes decoded and references not (#361); a reader whose claim depends on that text checks
+/// it. JavaScript escapes in expression containers (such as `value={"\x3c"}`) are handled by
+/// the JavaScript parser before this decoder would be needed.
 pub fn decode_jsx_attribute_entities(value: &str) -> String {
     let mut decoded = String::new();
     let mut rest = value;
@@ -52,6 +55,16 @@ fn read_code_point(number: &str) -> Option<(u32, &str)> {
         .unwrap_or(digits.len());
     let code = u32::from_str_radix(&digits[..end], radix).ok()?;
     Some((code, digits[end..].strip_prefix(';')?))
+}
+
+/// Whether `@solidjs/babel-plugin` 2.0.3's DOM output gives a quoted attribute another value
+/// than this compiler where it assigns the attribute as a property (`innerHTML`, `textContent`,
+/// `prop:*`; not a template's attribute, a spread's or a component's prop): it prints the source
+/// text as the property's JavaScript string, so a backslash starts an escape (`\x3c` is `<`)
+/// and a character reference stays as written (`&#58;`). `@solidjs/vite-plugin` compiles with
+/// it, and only a compile by this compiler attests which one builds the module (#361).
+pub fn babel_property_differs(text: &str) -> bool {
+    text.contains('\\') || (text.contains('&') && decode_jsx_attribute_entities(text) != text)
 }
 
 #[cfg(test)]

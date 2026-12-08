@@ -6258,9 +6258,16 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         let decoded = spelled
             .filter(|text| text.contains('&'))
             .map(decode_jsx_attribute_entities);
+        // A backslash is no markup-free text: `@solidjs/babel-plugin`'s DOM output (which
+        // `@solidjs/vite-plugin` compiles with) prints a quoted property's source text as its
+        // JavaScript string, escapes decoded (`innerHTML="\x3cimg onerror=…\x3e"` writes an
+        // `<img>`), while this compiler and `@solidjs/compiler` keep the backslash; no host
+        // attests which builds the module (#232 review, #361). A reference is fine either way:
+        // Babel leaves it for `innerHTML` to read as text.
         let markup_free = self.text_sink
             && namespace.is_none()
             && matches!(name, "innerHTML" | "textContent")
+            && spelled.is_some_and(|text| !text.contains('\\'))
             && decoded
                 .as_deref()
                 .or(spelled)
