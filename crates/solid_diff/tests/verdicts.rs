@@ -4,7 +4,7 @@
 //! so does an unaudited one in a rule with FALSE rows; a lost report prints its verdict's count
 //! (precision gained for FALSE), and nothing else fails it: a lost report, a gained fix, a
 //! report that moves along its line, a TRUE site, a rule without FALSE rows. The checked-in
-//! ledger is read too: it is well formed, and holds the audit's 78 FALSE rows.
+//! ledger is read too: it is well formed, and holds the audit's 78 FALSE rows and #389's.
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -333,13 +333,14 @@ fn a_head_that_edits_the_ledger_is_named() {
 }
 
 /// The checked-in ledger reads (well formed, one verdict per site) and holds the audit's FALSE
-/// rows: reactivity 18, components-return-once 23, no-destructure 22, prefer-for 15.
+/// rows: reactivity 18, components-return-once 23, no-destructure 22, prefer-for 15; and the
+/// setup-only destructure the owner ruled FALSE (#389), no-destructure's 23rd.
 #[test]
 fn the_checked_in_ledger_is_well_formed() {
     let ledger = std::fs::read_to_string(LEDGER).unwrap();
     let run = gate("checked-in", "", "", &ledger, "c1");
     assert_eq!(status(&run), Some(0), "{}{}", run.stdout, stderr(&run));
-    assert!(run.stdout.contains("78 FALSE"), "{}", run.stdout);
+    assert!(run.stdout.contains("79 FALSE"), "{}", run.stdout);
     let mut false_rows = std::collections::BTreeMap::new();
     for line in ledger.lines().filter(|line| !line.starts_with('#')).skip(1) {
         let cells: Vec<&str> = line.split('\t').collect();
@@ -351,7 +352,7 @@ fn the_checked_in_ledger_is_well_formed() {
         false_rows.into_iter().collect::<Vec<_>>(),
         [
             ("solid/components-return-once", 23),
-            ("solid/no-destructure", 22),
+            ("solid/no-destructure", 23),
             ("solid/prefer-for", 15),
             ("solid/reactivity", 18),
         ]
