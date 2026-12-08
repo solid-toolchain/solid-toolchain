@@ -157,7 +157,9 @@ cargo run --release --manifest-path tools/types/Cargo.toml --bin solid-check -- 
   `--rule` and the resolution flags applied over it as at startup: new levels or presets
   recompute every file's results, and a changed `resolve` section re-resolves every import.
   A configuration that does not read (bad JSON, an unknown preset, rule or level, a removed
-  `--config` file) is reported on stderr and the previous one stays.
+  `--config` file) is reported on stderr and the previous one stays. Once every watch is
+  registered, after the first report, stderr says `solid-check: watching <dir>`: an edit
+  made after that line is heard (the tests wait for it before their first edit).
 - Resolution flags (over the config's `resolve`): `--no-resolve` (relative imports only, the
   behavior before `solid_resolve`), `--platform browser|node` (the default `exports`
   conditions: `solid`, the platform's, `import`, `module`, `default`), `--conditions a,b,c`

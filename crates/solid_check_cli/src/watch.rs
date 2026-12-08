@@ -557,6 +557,8 @@ mod tests {
     #[test]
     fn a_batch_ends_though_its_events_never_pause() {
         let (sender, receiver) = mpsc::channel();
+        // The first one before the batch, whatever the noise thread's start (under load).
+        sender.send(()).unwrap();
         let (stop, stopped) = mpsc::channel::<()>();
         let noise = std::thread::spawn(move || {
             let end = Instant::now() + Duration::from_secs(20);
@@ -575,8 +577,8 @@ mod tests {
         assert!(took < Duration::from_secs(10), "{took:?}");
     }
 
-    /// Events within the quiet of each other are one batch, whatever their order; the batch
-    /// ends at the first quiet, before an event after it.
+    /// Events within the quiet of each other are one batch, in their order; the batch ends at
+    /// the first quiet, before an event after it.
     #[test]
     fn a_batch_gathers_until_a_quiet() {
         let (sender, receiver) = mpsc::channel();
