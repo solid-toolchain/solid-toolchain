@@ -92,6 +92,11 @@ gate") reads every corpus report a change loses or gains against it:
   reports were lost and gained: a lost `FALSE` row is precision gained, a lost `TRUE` row is
   recall lost.
 
+Every pass that checks the corpus is read against it: the compile host's passes and the typed
+project pass (`typed-project`, `delta-gate.sh --only typed`: the corpus checked as projects with
+the type layer, a job of its own in the workflow). One ledger serves them all: a key names a
+site, not a pass. The section also counts, per pass, the base's reports that have no row.
+
 Tab-separated, `#` lines are comments, then a header and one row per audited report:
 
 | Column    | What it holds                                                                                   |
@@ -116,7 +121,8 @@ changed its text (re-anchor it).
 
 **Adding a verdict.** The gate's `### Corpus verdicts` section names each report it refuses
 (`<source>@<commit>/<path>:<line>:<column>`). Find the report in the delta gate's artifact
-(`delta-*.tsv`), or in a side's report (`SOLID_DIFF_CHECKS_REPORT`, `crates/solid_diff/tests/checks.rs`).
+(`delta-*.tsv`), or in a side's report (`SOLID_DIFF_CHECKS_REPORT`, `crates/solid_diff/tests/checks.rs`;
+the typed pass's: `<dir>/reports/<commit>-<fingerprint>.typed.txt`).
 Copy the text from the start of its line to the end of its `span`, collapse each run of white
 space to one space, trim it, and keep the first 160 characters. Then add the row with its
 verdict and evidence: a runtime pair in `solid_equiv` for a `FALSE`, as in the audit. The
@@ -133,3 +139,8 @@ row: 185 more (the rest of no-destructure, no-unused-signal and self-closing-com
 each extra report of a key), 427 in all, 93 of them `FALSE`. Its reproducers and runtime pairs
 are on branch `audit/ledger-complete` (`audit/ledger-complete/twins/`,
 `crates/solid_equiv/pairs/audit-*`).
+
+The corpus false-negative audit of main 84021153a (2026-12-09) ran the typed project pass. It
+adds the 15 reports only that pass makes, all `TRUE`: no-innerhtml ×10 (its TS2322 gate needs
+the type layer) and prefer-for ×5 (receivers the type layer grants). Their notes end in
+`(FN audit 84021153a)`; the write-up is `reviews/opus-corpus-fn-audit.md`. 442 rows in all.

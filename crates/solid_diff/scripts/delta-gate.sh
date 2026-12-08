@@ -6,14 +6,14 @@
 # report the verdict ledger forbids (--no-verdicts, below).
 #
 #   crates/solid_diff/scripts/delta-gate.sh [--base <rev>] [--head <rev>]
-#       [--only corpus|fixtures|matrix|projects]... [--rule <id>]... [--dir <dir>]
+#       [--only corpus|fixtures|matrix|projects|typed]... [--rule <id>]... [--dir <dir>]
 #       [--target-dir <dir>] [--corpus <dir>] [--store <dir>] [--debug] [--fresh]
 #       [--no-client-host] [--no-client-host-corpus] [--no-hydration] [--no-hydration-corpus]
-#       [--no-verdicts]
+#       [--no-verdicts] [--typed-projects <dir>]
 #
 # --base   default: `git merge-base HEAD origin/main`.
 # --head   default: HEAD (a commit: commit, or make a WIP commit, first).
-# --only   one set, or several (repeat the flag or a comma list); default all four:
+# --only   one set, or several (repeat the flag or a comma list); default all five:
 #          corpus    the fetched corpus (`node packages/compiler/scripts/corpus.mjs fetch`);
 #          fixtures  the in-repo inputs (Babel fixtures, probes, pass fixtures, conformance/),
 #                    every string literal of both sides' `crates/solid_check/tests` (as TSX, as
@@ -27,6 +27,15 @@
 #                    checked whole by `solid-check` (tests/projects.rs): the `project` pass, the
 #                    one where a project host reads the Vite config, the workspace and
 #                    `solid-check.json` (M4's attested defaults, `hydratable`, M13, ...).
+#          typed     the fetched corpus under the typed project host (the `typed-project`
+#                    pass): each side builds the types workspace's `solid-check` (tools/types,
+#                    `solid_typed`: tsrs in process) and checks every corpus checkout as a
+#                    project of its own (delta-gate.mjs `typed-projects` and `typed`: copied
+#                    without `.git` and `node_modules`, Solid 2.0.4 linked from this checkout's
+#                    `packages/compiler/node_modules`, every shipped rule on). Its reports are
+#                    corpus reports: the type-gated ones (no-innerhtml's TS2322 gate, prefer-for's
+#                    granted receivers) appear in no other pass. The verdict ledger reads them.
+#                    Needs the corpus and `pnpm install`; a side without tools/types turns it off.
 # --rule   only rows of this rule (repeat, or a comma list).
 # --dir    the gate's own directory (default `target/delta-gate` of this checkout): its worktree
 #          (`worktree/`, checked out at each side in turn), its inputs, reports and tables.
@@ -37,6 +46,9 @@
 #          directory as one, and keeps the other's stale artifacts.
 # --corpus the fetched corpus (default `$SOLID_SCALING_CORPUS`, else this checkout's
 #          `packages/compiler/corpus/.cache`, else the main worktree's).
+# --typed-projects  where the typed pass's projects are made, once, and kept across runs
+#          (default `$RUNNER_TEMP`, else the system's temporary directory, `/delta-gate-typed`):
+#          outside any repository, so each project's own `.git` is its root.
 # --store  the pnpm store the projects are installed from (default `$SOLID_DIFF_PROJECTS_STORE`,
 #          else this checkout's `node_modules/.pnpm`, else the main worktree's; `pnpm install
 #          --frozen-lockfile` at the root makes it): without one the projects are left out.
@@ -89,6 +101,8 @@ main() {
   root=$(git -C "$here" rev-parse --show-toplevel)
   local base="" head="HEAD" dir="$root/target/delta-gate" target="" corpus="" store="" profile=--release
   local sets="" rules=() fresh=0 client=1 client_corpus=1 hydration=1 hydration_corpus=1 verdicts=1
+  local typed_projects=${RUNNER_TEMP:-${TMPDIR:-/tmp}}
+  typed_projects="${typed_projects%/}/delta-gate-typed"
   while [ $# -gt 0 ]; do
     case "$1" in
       --base) base=$2; shift 2 ;;
@@ -106,24 +120,25 @@ main() {
       --no-hydration) hydration=0; shift ;;
       --no-hydration-corpus) hydration_corpus=0; shift ;;
       --no-verdicts) verdicts=0; shift ;;
+      --typed-projects) typed_projects=$2; shift 2 ;;
       -h|--help) sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d;s/^# \{0,1\}//'; return 0 ;;
       *) echo "delta-gate.sh: unknown argument $1 (--help)" >&2; return 2 ;;
     esac
   done
-  sets=${sets:-corpus,fixtures,matrix,projects}
+  sets=${sets:-corpus,fixtures,matrix,projects,typed}
   local set
   for set in ${sets//,/ }; do
     case "$set" in
-      corpus|fixtures|matrix|projects) ;;
-      *) echo "delta-gate.sh: --only corpus, fixtures, matrix or projects, not $set" >&2; return 2 ;;
+      corpus|fixtures|matrix|projects|typed) ;;
+      *) echo "delta-gate.sh: --only corpus, fixtures, matrix, projects or typed, not $set" >&2; return 2 ;;
     esac
   done
   has() { [[ ",$sets," == *",$1,"* ]]; }
-  # The checks test's sets (the projects are a test of their own) and the client-host pass's:
-  # every set asked, the corpus unless left out.
+  # The checks test's sets (the projects and the typed pass run apart) and the client-host
+  # pass's: every set asked, the corpus unless left out.
   local check_sets="" client_sets="" hydration_sets=""
   for set in ${sets//,/ }; do
-    if [ "$set" != projects ]; then check_sets="${check_sets:+$check_sets,}$set"; fi
+    if [ "$set" != projects ] && [ "$set" != typed ]; then check_sets="${check_sets:+$check_sets,}$set"; fi
   done
   if [ "$client" = 1 ]; then
     for set in ${check_sets//,/ }; do
@@ -148,7 +163,7 @@ main() {
   target=${target:-$dir/target}
   local worktree="$dir/worktree"
 
-  if has corpus; then
+  if has corpus || has typed; then
     if [ -z "$corpus" ]; then
       corpus=${SOLID_SCALING_CORPUS:-$root/packages/compiler/corpus/.cache}
       if [ ! -d "$corpus" ]; then
@@ -162,6 +177,22 @@ main() {
       corpus=""
     else
       corpus=$(cd "$corpus" && pwd)
+    fi
+  fi
+
+  # The typed pass: the corpus, and Solid 2.0.4's packages to link into its projects.
+  local typed=0 solid_modules="$root/packages/compiler/node_modules"
+  if has typed; then
+    typed=1
+    if [ -z "$corpus" ]; then
+      echo "delta gate: no fetched corpus: the typed pass is left out" >&2
+      typed=0
+    elif [ ! -e "$solid_modules/solid-js/package.json" ]; then
+      echo "delta gate: no $solid_modules/solid-js (\`pnpm install --frozen-lockfile\`): the typed pass is left out" >&2
+      typed=0
+    fi
+    if [ "$typed" = 0 ]; then
+      sets=$(echo ",$sets," | sed 's/,typed,/,/; s/^,//; s/,$//')
     fi
   fi
 
@@ -190,8 +221,8 @@ main() {
   # (#364) keeps its own checks.rs, so its `compile` pass, and the first section, are what
   # `--no-hydration` measures; the hydration passes are off for the run. (One that predates the
   # client-host report too runs this checkout's, below: it has no reporter of that format.)
+  local side sha own
   if [ "$hydration" = 1 ]; then
-    local side sha own
     for side in base head; do
       if [ "$side" = base ]; then sha=$base_sha; else sha=$head_sha; fi
       own=$(git show "$sha:crates/solid_diff/tests/checks.rs" 2>/dev/null) || own=""
@@ -203,7 +234,26 @@ main() {
     done
   fi
 
-  echo "delta gate: base ${base_sha:0:12}, head ${head_sha:0:12}, sets $sets, client-host pass ${client_sets:-off}, hydration passes ${hydration_sets:-off}, in $dir" >&2
+  # The typed pass builds each side's tools/types: a side without it has no typed build.
+  local typed_manifest=tools/types/solid_typed/Cargo.toml
+  if [ "$typed" = 1 ]; then
+    for side in base head; do
+      if [ "$side" = base ]; then sha=$base_sha; else sha=$head_sha; fi
+      if ! git cat-file -e "$sha:$typed_manifest" 2>/dev/null; then
+        echo "delta gate: warning: the $side (${sha:0:12}) has no $typed_manifest: the typed pass is off for this run" >&2
+        typed=0
+      fi
+    done
+    if [ "$typed" = 0 ]; then
+      sets=$(echo ",$sets," | sed 's/,typed,/,/; s/^,//; s/,$//')
+      if [ -z "$sets" ]; then
+        echo "delta gate: nothing left to compare" >&2
+        return 1
+      fi
+    fi
+  fi
+
+  echo "delta gate: base ${base_sha:0:12}, head ${head_sha:0:12}, sets $sets, client-host pass ${client_sets:-off}, hydration passes ${hydration_sets:-off}, typed pass $([ "$typed" = 1 ] && echo on || echo off), in $dir" >&2
 
   # The worktree: created once, then checked out at each side in turn.
   if [ ! -e "$worktree/.git" ]; then
@@ -244,13 +294,25 @@ main() {
   local discovered=1 checks=1
   if ! has corpus && ! has fixtures; then discovered=0; fi
   [ -n "$check_sets" ] || checks=0
+  # The typed pass's projects, once for both sides (and kept across runs), and the head's
+  # sources.json (its `include` prefixes: which files' reports the pass keeps).
+  local typed_target="${target%/}-types" typed_sources="$dir/typed-sources.json"
+  if [ "$typed" = 1 ]; then
+    node "$here/delta-gate.mjs" typed-projects "$corpus" "$typed_projects" --node-modules "$solid_modules"
+    typed_projects=$(cd "$typed_projects" && pwd)
+    git show "$head_sha:packages/compiler/corpus/sources.json" > "$typed_sources"
+  fi
 
   # What a report depends on besides its commit: the inputs, the reporter, the corpus's
   # checkouts, the profile.
   local reporter="$root/crates/solid_diff/tests/checks.rs"
   local fingerprint
   fingerprint=$( {
-    echo "$sets $profile $discovered client:$client:$client_sets hydration:$hydration:$hydration_sets"
+    echo "$sets $profile $discovered client:$client:$client_sets hydration:$hydration:$hydration_sets typed:$typed"
+    if [ "$typed" = 1 ]; then
+      shasum < "$here/delta-gate.mjs"
+      shasum < "$typed_sources"
+    fi
     (cd "$inputs" && find . -type f | LC_ALL=C sort | xargs shasum)
     shasum < "$reporter"
     if [ -n "$projects" ]; then
@@ -262,8 +324,9 @@ main() {
   } | shasum | cut -c1-16)
   mkdir -p "$dir/reports"
 
-  local side sha report client_report project_report unknown_report hydratable_report
+  local report client_report project_report unknown_report hydratable_report typed_report
   local base_report="" head_report="" base_client="" head_client="" base_project="" head_project=""
+  local base_typed="" head_typed=""
   local base_unknown="" head_unknown="" base_hydratable="" head_hydratable=""
   for side in base head; do
     if [ "$side" = base ]; then sha=$base_sha; else sha=$head_sha; fi
@@ -273,17 +336,19 @@ main() {
     project_report="${report%.txt}.project.txt"
     unknown_report="${report%.txt}.hydration-unknown.txt"
     hydratable_report="${report%.txt}.hydratable.txt"
+    typed_report="${report%.txt}.typed.txt"
     if [ "$side" = base ]; then
       base_report=$report; base_client=$client_report; base_project=$project_report
-      base_unknown=$unknown_report; base_hydratable=$hydratable_report
+      base_unknown=$unknown_report; base_hydratable=$hydratable_report; base_typed=$typed_report
     else
       head_report=$report; head_client=$client_report; head_project=$project_report
-      head_unknown=$unknown_report; head_hydratable=$hydratable_report
+      head_unknown=$unknown_report; head_hydratable=$hydratable_report; head_typed=$typed_report
     fi
     if [ "$fresh" = 0 ] && { [ "$checks" = 0 ] || [ -e "$report" ]; } \
       && { [ "$client" = 0 ] || [ -e "$client_report" ]; } \
       && { [ "$hydration" = 0 ] || { [ -e "$unknown_report" ] && [ -e "$hydratable_report" ]; }; } \
-      && { [ -z "$projects" ] || [ -e "$project_report" ]; }; then
+      && { [ -z "$projects" ] || [ -e "$project_report" ]; } \
+      && { [ "$typed" = 0 ] || [ -e "$typed_report" ]; }; then
       echo "delta gate: $side (${sha:0:12}): the report of an earlier run" >&2
       continue
     fi
@@ -327,6 +392,35 @@ main() {
       fi
       mv "$project_report.partial" "$project_report"
       echo "delta gate: $side (${sha:0:12}): the projects in $((SECONDS - started)) s" >&2
+    fi
+    if [ "$typed" = 1 ]; then
+      # The side's own types workspace (its Cargo.lock), in a target directory of its own: the
+      # two workspaces resolve the shared crates' dependencies apart.
+      git -C "$worktree" checkout --quiet --force --detach "$sha"
+      local started=$SECONDS bin
+      if [ -n "$profile" ]; then bin="$typed_target/release/solid-check"; else bin="$typed_target/debug/solid-check"; fi
+      status=0
+      (
+        cd "$worktree"
+        export CARGO_TARGET_DIR="$typed_target"
+        cargo build --locked $profile --manifest-path tools/types/Cargo.toml -p solid_typed --bin solid-check
+      ) >> "$dir/$side.log" 2>&1 || status=$?
+      if [ "$status" != 0 ] || [ ! -x "$bin" ]; then
+        echo "delta gate: the $side (${sha:0:12}) did not build the typed solid-check (exit $status): see $dir/$side.log" >&2
+        tail -n 20 "$dir/$side.log" >&2
+        return 1
+      fi
+      local built=$((SECONDS - started))
+      rm -f "$typed_report.partial"
+      node "$here/delta-gate.mjs" typed "$bin" "$typed_projects" "$typed_report.partial" --sources "$typed_sources" \
+        >> "$dir/$side.log" 2>&1 || status=$?
+      if [ "$status" != 0 ] || [ ! -e "$typed_report.partial" ]; then
+        echo "delta gate: the $side (${sha:0:12}) wrote no typed report (exit $status): see $dir/$side.log" >&2
+        tail -n 20 "$dir/$side.log" >&2
+        return 1
+      fi
+      mv "$typed_report.partial" "$typed_report"
+      echo "delta gate: $side (${sha:0:12}): the typed pass built in $built s, checked the corpus in $((SECONDS - started - built)) s" >&2
     fi
     [ "$checks" = 1 ] || continue
     local checks_rs="$worktree/crates/solid_diff/tests/checks.rs"
@@ -390,6 +484,9 @@ main() {
   if [ -n "$projects" ]; then
     passes+=(--project-base "$base_project" --project-head "$head_project")
   fi
+  if [ "$typed" = 1 ]; then
+    passes+=(--typed-base "$base_typed" --typed-head "$head_typed")
+  fi
   if [ "$hydration" = 1 ] && [ "$checks" = 1 ]; then
     passes+=(--hydration-unknown-base "$base_unknown" --hydration-unknown-head "$head_unknown"
       --hydratable-base "$base_hydratable" --hydratable-head "$head_hydratable"
@@ -397,7 +494,7 @@ main() {
   fi
   if [ "$checks" = 0 ]; then base_report=-; head_report=-; fi
   # The corpus verdict ledger (#391): the head's, else this checkout's.
-  if [ "$verdicts" = 1 ] && has corpus && [ -n "$corpus" ] && [ "$checks" = 1 ]; then
+  if [ "$verdicts" = 1 ] && [ -n "$corpus" ] && { { has corpus && [ "$checks" = 1 ]; } || [ "$typed" = 1 ]; }; then
     local ledger="$dir/verdicts.tsv" ledger_path=packages/compiler/corpus/verdicts.tsv
     if git cat-file -e "$head_sha:$ledger_path" 2>/dev/null; then
       git show "$head_sha:$ledger_path" > "$ledger"

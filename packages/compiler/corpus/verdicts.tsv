@@ -450,3 +450,21 @@ solid/style-prop	solid-start/packages/start/src/shared/dev-toolbar/icons.tsx	sty
 solid/style-prop	solid-start/packages/start/src/shared/dev-toolbar/icons.tsx	style="mask-type:luminance"	TRUE			style preference: a string style; Solid writes it correctly (preference report)
 solid/style-prop	solid-start/packages/start/src/shared/dev-toolbar/icons.tsx	style="mask-type:luminance"	TRUE			style preference: a string style; Solid writes it correctly (preference report)
 solid/style-prop	solid-start/packages/start/src/shared/dev-toolbar/icons.tsx	style="mask-type:luminance"	TRUE			style preference: a string style; Solid writes it correctly (preference report)
+# The corpus false-negative audit of main 84021153a (2026-12-09): the 15 reports only the typed
+# project pass makes (delta-gate.sh `--only typed`; no-innerhtml's TS2322 gate and prefer-for's
+# granted receivers need the type layer), all TRUE. Report: reviews/opus-corpus-fn-audit.md.
+solid/prefer-for	ark-solid/packages/solid/src/components/toc/examples/with-tree-view.tsx	{node.children.map((child, index) => ( <TocTreeNode node={child} indexPath={[...indexPath, index]} /> ))	TRUE			typed pass only: a receiver the type layer grants (FN audit 84021153a)
+solid/no-innerhtml	kobalte/packages/core/src/color-mode/color-mode-script.tsx	innerHTML={scriptSrc()}	TRUE			typed pass only: TS2322 gate needs the type layer (FN audit 84021153a)
+solid/no-innerhtml	solid-start/apps/fixtures/hackernews/src/components/comment.tsx	<div class="text" innerHTML={props.comment.content}	TRUE			typed pass only: TS2322 gate needs the type layer (FN audit 84021153a)
+solid/no-innerhtml	solid-start/apps/fixtures/hackernews/src/routes/users/[id].tsx	<li innerHTML={user()!.about}	TRUE			typed pass only: TS2322 gate needs the type layer (FN audit 84021153a)
+solid/no-innerhtml	solid-start/apps/fixtures/notes/src/components/NoteEditor.tsx	<div class="text-with-markdown" innerHTML={body() ? marked(body()) : ""}	TRUE			typed pass only: TS2322 gate needs the type layer (FN audit 84021153a)
+solid/no-innerhtml	solid-start/apps/fixtures/notes/src/components/SidebarNote.tsx	<p class="sidebar-note-excerpt" innerHTML={props.note.body || `<i>No content</i>`}	TRUE			typed pass only: TS2322 gate needs the type layer (FN audit 84021153a)
+solid/no-innerhtml	solid-start/apps/fixtures/notes/src/routes/notes/[id]/(preview).tsx	<div class="text-with-markdown" innerHTML={note.body}	TRUE			typed pass only: TS2322 gate needs the type layer (FN audit 84021153a)
+solid/no-innerhtml	solid-start/packages/start/src/server/assets/PatchVirtualDevStyles.tsx	return <script nonce={props.nonce} innerHTML={serializedPatch}	TRUE			typed pass only: TS2322 gate needs the type layer (FN audit 84021153a)
+solid/prefer-for	tanstack-solid/e2e/solid-start/basic/src/routes/stream.tsx	{streamData().map((d) => ( <div>{d}</div> ))	TRUE			typed pass only: a receiver the type layer grants (FN audit 84021153a)
+solid/prefer-for	tanstack-solid/e2e/solid-start/streaming-ssr/src/routes/stream.tsx	{streamData().map((chunk, i) => ( <div data-testid={`stream-chunk-${i}`}>{chunk}</div> ))	TRUE			typed pass only: a receiver the type layer grants (FN audit 84021153a)
+solid/prefer-for	tanstack-solid/examples/solid/start-bun/src/routes/demo.start.api-request.tsx	{names().map((name) => ( <li class="bg-white/10 border border-white/20 rounded-lg p-3 backdrop-blur-sm shadow-md"> <span class="text-lg text-white">{name}</span	TRUE			typed pass only: a receiver the type layer grants (FN audit 84021153a)
+solid/no-innerhtml	tanstack-solid/packages/solid-router/src/Asset.tsx	return <script {...attrs} innerHTML={children}	TRUE			typed pass only: TS2322 gate needs the type layer (FN audit 84021153a)
+solid/no-innerhtml	tanstack-solid/packages/solid-router/src/Asset.tsx	return <script {...attrs} innerHTML={children}	TRUE			typed pass only: TS2322 gate needs the type layer (FN audit 84021153a)
+solid/no-innerhtml	tanstack-solid/packages/solid-router/src/ScriptOnce.tsx	innerHTML={children + ';document.currentScript.remove()'}	TRUE			typed pass only: TS2322 gate needs the type layer (FN audit 84021153a)
+solid/prefer-for	tanstack-solid/packages/solid-router/src/ssr/RouterServer.tsx	{tags().map((tag) => ( <Asset {...tag} /> ))	TRUE			typed pass only: a receiver the type layer grants (FN audit 84021153a)

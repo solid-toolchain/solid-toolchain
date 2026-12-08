@@ -11,6 +11,12 @@ name: delta gate (report)
 # rule with FALSE rows (#391); the last section, `### Corpus verdicts`, counts the lost and
 # gained reports per rule by verdict.
 #
+# The typed corpus pass (`typed`: the corpus checked as projects by the types workspace's
+# solid-check, tsrs in process: the only pass where type-gated reports, no-innerhtml's and
+# prefer-for's, appear) runs in a job of its own, in parallel (it builds tsrs on each side): its
+# summary, its verdicts section (the same ledger, the same failure) and its `delta-gate-typed`
+# artifact.
+#
 #   gh workflow run delta-gate.yml --ref <branch>                              # the branch against its merge base with main
 #   gh workflow run delta-gate.yml --ref <branch> -f base=<rev> -f only=matrix -f rule=solid/reactivity
 
@@ -22,7 +28,7 @@ on:
         type: string
         default: ""
       only:
-        description: "a comma list of corpus, fixtures, matrix, projects (default: all four)"
+        description: "a comma list of corpus, fixtures, matrix, projects, typed (default: all five)"
         type: string
         default: ""
       rule:
@@ -48,6 +54,8 @@ defaults:
 jobs:
   report:
     name: delta gate
+    # Not when only the typed pass is asked (its own job, below).
+    if: inputs.only != 'typed'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -79,7 +87,9 @@ jobs:
         run: |
           args=(--dir "$RUNNER_TEMP/delta-gate")
           if [ -n "$BASE" ]; then args+=(--base "$BASE"); fi
-          if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); fi
+          # The typed pass is the `typed` job's.
+          sets=$(echo ",${ONLY:-corpus,fixtures,matrix,projects}," | sed 's/,typed,/,/; s/^,//; s/,$//')
+          args+=(--only "$sets")
           if [ -n "$RULE" ]; then args+=(--rule "$RULE"); fi
           # The gate fails on a corpus report its verdict ledger forbids (#391): the summary and
           # the artifact first, then the step's verdict.
@@ -100,6 +110,64 @@ jobs:
         if: always()
         with:
           name: delta-gate
+          path: |
+            delta-*.tsv
+            delta-*.verdicts.md
+            ${{ runner.temp }}/delta-gate/*.log
+          if-no-files-found: warn
+
+  # The typed corpus pass (delta-gate.sh `--only typed`): each side builds tools/types'
+  # solid-check (tsrs) and checks the corpus as projects with it. Apart from the job above, so
+  # its builds run beside the other passes'.
+  typed:
+    name: delta gate (typed corpus pass)
+    if: inputs.only == '' || contains(format(',{0},', inputs.only), ',typed,')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      # Solid 2.0.4 (packages/compiler/node_modules) is linked into each corpus project.
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/cache@v6
+        with:
+          path: packages/compiler/corpus/.cache
+          key: corpus-${{ hashFiles('packages/compiler/corpus/sources.json') }}
+      - name: Fetch the corpus
+        run: node packages/compiler/scripts/corpus.mjs fetch
+      - name: The typed corpus pass
+        env:
+          BASE: ${{ inputs.base }}
+          RULE: ${{ inputs.rule }}
+        run: |
+          args=(--dir "$RUNNER_TEMP/delta-gate" --only typed)
+          if [ -n "$BASE" ]; then args+=(--base "$BASE"); fi
+          if [ -n "$RULE" ]; then args+=(--rule "$RULE"); fi
+          status=0
+          started=$SECONDS
+          crates/solid_diff/scripts/delta-gate.sh "${args[@]}" > delta.md || status=$?
+          {
+            echo "# Delta gate: typed corpus pass (${GITHUB_SHA::8})"
+            echo
+            echo "The corpus under the typed project host (\`typed-project\`), base and head, in $((SECONDS - started)) s."
+            echo
+            crates/solid_diff/scripts/job-summary.sh delta.md
+          } >> "$GITHUB_STEP_SUMMARY"
+          cp "$RUNNER_TEMP"/delta-gate/delta-*.tsv . || true
+          cp "$RUNNER_TEMP"/delta-gate/delta-*.verdicts.md . 2>/dev/null || true
+          exit "$status"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: delta-gate-typed
           path: |
             delta-*.tsv
             delta-*.verdicts.md
