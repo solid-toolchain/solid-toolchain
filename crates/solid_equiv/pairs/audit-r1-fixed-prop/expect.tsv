@@ -1,0 +1,3 @@
+# AUDIT R1: the snapshot never goes stale (every site passes a per-instance-fixed value); only hydration keys move
+ssr-hydratable	html
+ssr-hydratable	html-bytes

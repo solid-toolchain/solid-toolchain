@@ -1,0 +1,6 @@
+# AUDIT P1: the .map lists read nothing reactive, so <For> changes nothing but its own body (order) and hydration keys
+client	order
+hydrate A→B vs A/A	order
+hydrate B/B vs A/A	order
+ssr-hydratable	html
+ssr-hydratable	html-bytes

@@ -1,0 +1,12 @@
+# AUDIT: main offers this fix; B keeps the stale "Alpha" row after an in-place edit and runs Link's body once (#232 (a)/(b))
+client	console
+client	dom
+client	order
+hydrate A→B vs A/A	console
+hydrate A→B vs A/A	dom
+hydrate A→B vs A/A	order
+hydrate B/B vs A/A	console
+hydrate B/B vs A/A	dom
+hydrate B/B vs A/A	order
+ssr-hydratable	html
+ssr-hydratable	html-bytes

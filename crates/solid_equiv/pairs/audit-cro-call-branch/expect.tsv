@@ -1,0 +1,7 @@
+# AUDIT: the CRO fragment fix re-runs a called branch on a signal its body reads (B shows x:true and logs twice)
+client	console
+client	dom
+hydrate B/B vs A/A	console
+hydrate B/B vs A/A	dom
+ssr-hydratable	html
+ssr-hydratable	html-bytes
