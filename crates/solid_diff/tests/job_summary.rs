@@ -45,7 +45,7 @@ fn summary(name: &str, text: &str) -> String {
 /// The gate's stdout (`delta-gate.mjs diff`) where the base reports, and the head does not,
 /// `rows` diagnostics in the first section and `hydration` in each hydration pass, spread over
 /// `rules` rules: one lost-report row each, and a per-rule summary line per rule (and pass).
-fn gate_output(name: &str, rows: usize, hydration: usize, rules: usize) -> String {
+fn gate_output(name: &str, rows: usize, hydration: usize, rules: usize, message: &str) -> String {
     let dir = dir().join("gate").join(name);
     std::fs::create_dir_all(&dir).unwrap();
     let report = |count: usize| {
@@ -53,9 +53,8 @@ fn gate_output(name: &str, rows: usize, hydration: usize, rules: usize) -> Strin
         for at in 0..count {
             writeln!(
                 text,
-                "fixtures/{at}.tsx:1:1 solid/rule-{}\n  {}\n  > x\n  span 1:1-1:2",
-                at % rules,
-                "m".repeat(120)
+                "fixtures/{at}.tsx:1:1 solid/rule-{}\n  {message}\n  > x\n  span 1:1-1:2",
+                at % rules
             )
             .unwrap();
         }
@@ -131,7 +130,7 @@ rule  set  pass  reports base
         );
     assert_eq!(summary("short", text), expected);
     // The gate's own output, a section with no row and none of its summary's lines moved.
-    let text = gate_output("short-gate", 2, 0, 1);
+    let text = gate_output("short-gate", 2, 0, 1, &"m".repeat(120));
     let whole = summary("short-gate", &text);
     assert_eq!(whole.matches("```text\n").count(), 2, "{whole}");
     assert!(!whole.contains("more line(s)"), "{whole}");
@@ -145,6 +144,15 @@ rule  set  pass  reports base
     assert_eq!(summary("no-summary", text), text);
 }
 
+#[test]
+fn markdown_cells_truncate_at_code_point_boundaries() {
+    let prefix = format!("{}😀", "x".repeat(136));
+    let output = gate_output("cell-over-limit", 1, 0, 1, &format!("{prefix}abcd"));
+    assert!(output.contains(&format!("| {prefix}… | — |")), "{output}");
+    let output = gate_output("cell-at-limit", 1, 0, 1, &format!("{prefix}abc"));
+    assert!(output.contains(&format!("| {prefix}abc | — |")), "{output}");
+}
+
 /// The gate's output with both sections far past their shares (more than a pipe's buffer past
 /// them), and summaries longer than theirs: the step still succeeds (no `head` closing a pipe on
 /// a writer under `pipefail`: exit 141, the artifact's TSVs never copied), and each section
@@ -152,7 +160,7 @@ rule  set  pass  reports base
 /// first 300 lines: a section longer than its share keeps its summary (#370).
 #[test]
 fn long_output_keeps_each_summary_and_succeeds() {
-    let text = gate_output("long-gate", 20_000, 10_000, 400);
+    let text = gate_output("long-gate", 20_000, 10_000, 400, &"m".repeat(120));
     let summary = summary("long", &text);
     let lines: Vec<&str> = summary.lines().collect();
     let starts = |at: usize, prefix: &str| {
