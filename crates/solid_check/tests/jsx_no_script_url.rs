@@ -2088,3 +2088,161 @@ fn a_quoted_prop_text_the_compilers_read_apart_is_not_judged() {
         &[r#"prop:href="javascript:x""#, r#"href="javascript&#58;x""#],
     );
 }
+
+/// The opus-355 review's claim, measured (`solid_equiv/tests/jsx_no_script_url.rs`,
+/// `RAW_TEXT`): a template inserted below an element that a raw text element's content turns
+/// into text (`<title><b>{<a …/>}</b></title>`) is never placed by the client (the insert's
+/// parent is a text node or `null`: `insert` throws) and is text in the server's markup
+/// (`CheckCx::inserted_into_text`). Inserted into the raw text element itself, the client's
+/// `insert` appends a real element: reported. A static child is no element in any build
+/// (already silent).
+#[test]
+fn a_template_inserted_into_raw_text_is_not_reported() {
+    const SPAN: &str = r#"href="javascript:x""#;
+    let hydrating = RenderConfig {
+        hydratable: Known::Known(true),
+        ..dom_render()
+    };
+    let mut failures = Vec::new();
+    let mut expect = |source: &str, expected: &[&str]| {
+        for setup in [&JSX, &TSX] {
+            if reported(setup, source) != expected {
+                failures.push(format!("expected {expected:?}: {source}"));
+            }
+        }
+        if run_under(&JSX, Some(&hydrating), source).len() != expected.len() {
+            failures.push(format!("hydrating, expected {expected:?}: {source}"));
+        }
+    };
+    for tag in [
+        "script",
+        "style",
+        "xmp",
+        "iframe",
+        "noembed",
+        "noframes",
+        "plaintext",
+        "title",
+        "textarea",
+    ] {
+        for shape in [
+            // The insert's parent is in the raw text element's content.
+            "<P><b>{<a href=\"javascript:x\" />}</b></P>",
+            "<P><b><i>{<a href=\"javascript:x\">x</a>}</i></b></P>",
+            "<P>x<b>{(<a href=\"javascript:x\" />)}</b></P>",
+            // A root the server's markup decides (a breakout tag), sealed in the text.
+            "<P><i>{<b><a href=\"javascript:x\" /></b>}</i></P>",
+            "<P><i title=\"t\" hidden>{<p>t<a href=\"javascript:x\" /></p>}</i></P>",
+            // Static children: no element in any build.
+            "<P><a href=\"javascript:x\" /></P>",
+            "<P><b><a href=\"javascript:x\" /></b></P>",
+        ] {
+            let source = format!(
+                "export const A = () => <div>{}</div>;",
+                shape
+                    .replace("<P>", &format!("<{tag}>"))
+                    .replace("</P>", &format!("</{tag}>"))
+            );
+            expect(&source, &[]);
+        }
+        for shape in [
+            // Inserted into the raw text element itself: the client appends an element.
+            "<P>{<a href=\"javascript:x\" />}</P>",
+            "<P>x{<b><a href=\"javascript:x\" /></b>}</P>",
+            "<P>{[<a href=\"javascript:x\" />]}</P>",
+            // Not the whole expression: the value may be handed to code.
+            "<P><b>{[<a href=\"javascript:x\" />]}</b></P>",
+            "<P><b>{true && <a href=\"javascript:x\" />}</b></P>",
+            // A template that hands its nodes to code (a `ref`, a handler, a spread) or holds
+            // more than native elements and text.
+            "<P><b>{<a ref={(el) => document.body.append(el)} href=\"javascript:x\" />}</b></P>",
+            "<P><b>{<i><img onLoad={(e) => document.body.append(e.currentTarget.parentNode)} /><a href=\"javascript:x\" /></i>}</b></P>",
+            "<P><b>{<i {...{}}><a href=\"javascript:x\" /></i>}</b></P>",
+            "<P><b>{<i>{null}<a href=\"javascript:x\" /></i>}</b></P>",
+            // Content written by a `children` attribute: its nodes may hand the template out
+            // (a `ref` whose element's parent is the template's).
+            "<P><b>{<a href=\"javascript:x\" children={<i ref={(el) => queueMicrotask(() => document.body.append(el.parentNode))} />} />}</b></P>",
+            "<P><b>{<i children={<b ref={(el) => queueMicrotask(() => document.body.append(el.parentNode))} />}><a href=\"javascript:x\" /></i>}</b></P>",
+        ] {
+            let source = format!(
+                "export const A = () => <div>{}</div>;",
+                shape
+                    .replace("<P>", &format!("<{tag}>"))
+                    .replace("</P>", &format!("</{tag}>"))
+            );
+            expect(&source, &[SPAN]);
+        }
+    }
+    // The server's markup: something before the template may end the text (an element of the
+    // raw text element's tag, a component's or an insert's markup, an attribute or text that
+    // may hold `</`): a breakout root's element is reported there. A root the markup does not
+    // decide (`<a>` itself) is not. (A module with a `<script>` or a `<style>` leaves the
+    // server's markup unknown already: the render facts' raw server HTML.)
+    for source in [
+        "const C = () => <title />;\nexport const A = () => <div><title><i><C />{<b><a href=\"javascript:x\" /></b>}</i></title></div>;",
+        "export const A = () => <div><title><i><title />{<b><a href=\"javascript:x\" /></b>}</i></title></div>;",
+        "export const A = () => <div><xmp><i>{\"x\"}{<b><a href=\"javascript:x\" /></b>}</i></xmp></div>;",
+        "export const A = () => <div><title><i title={\"t\"}>{<b><a href=\"javascript:x\" /></b>}</i></title></div>;",
+        "export const A = () => <div><title><i title=\"&lt;\">{<b><a href=\"javascript:x\" /></b>}</i></title></div>;",
+        "export const A = () => <div><title>&lt;<i>{<b><a href=\"javascript:x\" /></b>}</i></title></div>;",
+        "export const A = () => <div><title><i>{<b><u title={\"t\"} /><a href=\"javascript:x\" /></b>}</i></title></div>;",
+    ] {
+        expect(source, &[SPAN]);
+    }
+    for source in [
+        // A miss (the runtime twin's): the component's `</title>` ends the text, and the server's
+        // markup then holds an HTML `<a>`, but a root it does not decide is not judged there.
+        "const C = () => <title />;\nexport const A = () => <div><title><i><C />{<a href=\"javascript:x\" />}</i></title></div>;",
+        // The template's element after the attribute: its own start tag is text already.
+        "export const A = () => <div><title><i>{<b><a title={\"t\"} href=\"javascript:x\" /></b>}</i></title></div>;",
+    ] {
+        expect(source, &[]);
+    }
+    // Where the facts give the raw text element no HTML namespace (foreign content, a
+    // `select`), or a parse that depends on scripting (`noscript`), nothing is claimed: a
+    // browser whose `select` parser keeps `<b>` (customizable select) places the element.
+    expect(
+        "export const A = () => <div><select><b>{<a href=\"javascript:x\" />}</b></select></div>;",
+        &[SPAN],
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// [`CheckCx::inserted_into_text`]'s walk is linear: many templates inserted into one raw text
+/// element's content (each sealed, each scanned once), and one template nested deep there.
+#[test]
+fn a_template_inserted_into_raw_text_is_linear() {
+    assert_linear(
+        "jsx-no-script-url, many templates in a title",
+        64,
+        |n| {
+            let mut source = String::from("export const A = () => <div><title>");
+            for index in 0..n {
+                source.push_str(&format!(
+                    "<i title=\"t\">{{<b><a href=\"javascript:{index}\" /></b>}}</i>"
+                ));
+            }
+            source.push_str("</title></div>;\n");
+            source
+        },
+        |source| run(&TSX, source).len(),
+    );
+    // At 4n, below the depth a debug build's test thread overflows at (as outside a title).
+    assert_linear(
+        "jsx-no-script-url, a deep template in a title",
+        16,
+        |n| {
+            let mut source = String::from("export const A = () => <div><title><i>{<b>");
+            for _ in 0..n {
+                source.push_str("<u>");
+            }
+            source.push_str("<a href=\"javascript:x\" />");
+            for _ in 0..n {
+                source.push_str("</u>");
+            }
+            source.push_str("</b>}</i></title></div>;\n");
+            source
+        },
+        |source| run(&TSX, source).len(),
+    );
+}

@@ -184,6 +184,13 @@ what guarantees a check is read-only.
   function passed or stored, an opaque module: no. Takes the built-ins as intact (unlike
   `CheckCx::executes`). One walk of the call graph per question, each function's answer kept
   per build. Read by `jsx-no-script-url`.
+- `CheckCx::inserted_into_text(span, mode)` (`cx/raw_text.rs`, opus-355 review): whether a
+  native element of a template written as a container's whole expression below an element in
+  an HTML raw text element's content (`<title><b>{<a …/>}</b></title>`) is never an element of
+  the document in the mode: the client's `insert` throws on the text node its walk reaches
+  (the template static and handing out no node), the server's markup holds it as text (nothing
+  before it in the raw text element may end the text). One walk of the module on first use.
+  Read by `jsx-no-script-url`.
 - `CheckCx::returned_root(function)` (`cx/returned.rs`, #246): the JSX element or fragment a
   function returns as its last word (an arrow's expression body, or its body's last top-level
   `return`), by the function's start; whether that `return` runs is the caller's. One walk on

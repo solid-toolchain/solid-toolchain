@@ -27,6 +27,7 @@ mod literal_consts;
 mod modes;
 mod origins;
 mod props;
+mod raw_text;
 mod render;
 mod retained;
 mod returned;
@@ -104,6 +105,7 @@ pub struct Shared {
     server_dom: server_dom::Cells,
     delivery: delivery::Cells,
     lands: lands::Cells,
+    raw_text: raw_text::Cells,
     returned: returned::Cells,
 }
 
