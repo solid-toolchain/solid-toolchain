@@ -1,0 +1,91 @@
+# `prefer-for`
+
+A performance rule (`crates/solid_check/src/rules/prefer_for.rs`), eslint-plugin-solid's id,
+`error` in every preset. It reports `{items.map(item => <li />)}` as a JSX child the compiler
+re-evaluates, and offers `<For each={items}>{item => <li />}</For>` where the facts prove the
+rewrite keeps the program's behaviour. Where they do not, the report stays, with the same
+message and no fix.
+
+## The fix's premise: `<For>` keeps each row
+
+`.map` runs the callback again for every item whenever the list changes, and the compiler
+replaces every row's DOM. `<For>` runs it once per item and keeps the row of every item that
+stays. So after an update, a row `<For>` keeps is the **same DOM node**, where `.map` made a new
+one:
+
+- an uncontrolled `<input>` keeps what the user typed, its selection and its focus;
+- a running CSS transition or animation continues;
+- a `ref` keeps pointing to the node it was given (no new `ref` call for a kept row);
+- under hydration, the node the server rendered is kept (`.map` replaces it at the first
+  update).
+
+That difference is **the fix's purpose**, not a behaviour change it introduces: it is what
+the rule reports. The runtime twins (`crates/solid_equiv/tests/prefer_for_fix.rs`) leave out
+exactly this (the runtime's own trace, `order`, and the nodes a hydration reuses,
+`hydration`) and compare everything else: the DOM after each step, the console, every call.
+"A fix never changes behaviour" means: nothing but the rows' identity.
+
+## Where the fix is withheld
+
+Everything else a row shows after an update must be the same under both forms, so the fix is
+withheld wherever the row's code can tell them apart (#146, #232):
+
+- **The callback's shape:** a rest, a third parameter, an index that is a pattern, has a
+  default, is written or is typed, `arguments`, `this` in a `function`, a pattern or default
+  for the item (but names over plain data the list makes).
+- **The callback's own code** runs user code, or reads a binding that may hold another value on
+  the next run (the effects oracle; `.map` runs it again, `<For>` once).
+- **(a) A tracked slot runs user code:** a call that is no Solid accessor nor a pure built-in
+  given primitives, a member read that may run a getter, `new`, a write, a user component, a
+  `ref`.
+- **(b) A slot's value is not proven a primitive** (an object's `toString`, a `using`
+  resource's `Symbol.toPrimitive`): `.map` converts it again on every run.
+- **The receiver** is not a dense array the facts prove made where it is written (`<For>`
+  renders a row for each hole `.map` skips, and nothing over a custom collection).
+- **Inside JSX a user component is handed**, unless the component is proven to insert it in
+  place (the rows are created at another time during hydration, #61).
+- **A module that patches or observes a built-in** (fact F4): `<For>` stops calling
+  `Array.prototype.map` and makes other runtime calls.
+
+### Under hydration (#232 (c))
+
+Unless the host attests `hydratable: false` or that no server render exists, the client
+hydrates rows the server rendered: the client's item at an index adopts the server's row for
+its own item there. `<For>` keeps that row after an update, with the **server's** values;
+`.map` makes it again with the client's. So the fix is withheld unless the facts prove the
+server's build and the client's render the same rows:
+
+- **The module reads its environment** (`isServer` or a namespace of Solid's modules,
+  `import.meta`, a host global such as `window`, `fetch` or `Symbol`) anywhere but inside an
+  event handler written in place on a native element (`<button onClick={() => fetch(…)}>`):
+  such a handler runs on an event, in the client only, after hydration.
+- **The row reads a name the builds may hold apart:** an import other than Solid's, a global
+  (but `undefined`, `NaN`, `Infinity` and the pure built-ins called), or a binding declared
+  outside the callback that is not a value the constants know, a plain signal holding a
+  literal for good, a function, a class or a Solid import. A native element's event handlers
+  aside.
+- **The list's items may differ between the builds.** The receiver (with its own callbacks,
+  `.filter(f)`) may read only literals, values the constants know, Solid's imports, the
+  globals' dense-array makers (`Array.from`, `Array.of`, `Array(…)`, `Object.keys` / `values`
+  / `entries`), plain signals holding a literal for good, and **list signals**: a plain
+  `createSignal` whose first argument passes the same test, and every use of whose setter sits
+  in an event handler written in place on a native element. A prop (`props.rows()`), an import
+  (`createSignal(LIST)`), a local function, or a signal written anywhere else (a timer, an
+  effect, a promise, an export) is not proven: such a write may commit before the hydration in
+  one build and not in the other, whatever value it writes.
+
+```jsx
+// Fix offered under hydration:
+const [rows, setRows] = createSignal(["a", "b"]);
+<button onClick={() => setRows([...rows(), "c"])} />
+<ul>{[...rows()].map((x) => <li title={typeof x === "string" ? x : ""}>-</li>)}</ul>
+
+// Reported without a fix under hydration (with the fix where `hydratable: false`):
+const [rows] = createSignal(LIST);                 // LIST imported
+<ul>{[...props.rows()].map((x) => <li>…</li>)}</ul> // a prop
+setTimeout(() => setRows(["b"]));                  // a write outside a handler
+const key = Symbol("k");                           // an environment read outside a handler
+```
+
+The premise for event handlers is the one the row's own check rests on: an event dispatched
+from code that runs while rendering (a `ref` calling `el.click()`) is not followed.

@@ -19,6 +19,7 @@ mod forwarded;
 mod grants;
 mod guards;
 mod host;
+mod hydration;
 mod imports;
 mod intrinsics;
 mod lands;
@@ -51,6 +52,7 @@ pub use forwarded::Forward;
 pub use grants::Grant;
 pub use guards::{Guards, Place, Stabbed, at_or_before};
 pub use host::Loads;
+pub(crate) use hydration::handler_name;
 pub(crate) use literal_consts::{Leaf, Literal, literal_leaves};
 pub use render::{Render, Unbuilt, Unrendered};
 pub use retained::Unused;
@@ -107,6 +109,7 @@ pub struct Shared {
     lands: lands::Cells,
     raw_text: raw_text::Cells,
     returned: returned::Cells,
+    hydration: hydration::Cells,
 }
 
 impl Shared {

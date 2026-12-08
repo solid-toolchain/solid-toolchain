@@ -78,11 +78,22 @@
 //!   `{item.name}` over `props.items` is reported without a fix.
 //! - **(c) under hydration** (unless the host attests `hydratable: false` or no server render),
 //!   no value may differ between the server's build and the client's: the module reads no
-//!   environment (`solid_semantic::modes::reads_environment`: `isServer`, `import.meta`, a host
-//!   global), and the callback reads no import but Solid's and no global but `undefined`,
-//!   `NaN`, `Infinity` and the pure built-ins called (an imported component may read
-//!   `isServer`), a native element's event handlers aside. `<For>` keeps the hydrated rows
-//!   with the server's value after an update, where `.map` makes them again with the client's.
+//!   environment outside the event handlers written in place on its native elements
+//!   ([`CheckCx::hydration`]: `isServer`, `import.meta`, a host global; such a handler runs on
+//!   an event, in the client, after hydration), and the callback reads no import but Solid's
+//!   and no global but `undefined`, `NaN`, `Infinity` and the pure built-ins called (an
+//!   imported component may read `isServer`), a native element's event handlers aside
+//!   ([`BuildNames`]). Nor may the list's items: the receiver reads only what the callback may
+//!   (no function or class of the module: its own callbacks run), the globals' dense-array
+//!   makers, and list signals ([`list_signal`]: a plain signal seeded alike, written by event
+//!   handlers written in place only); not a prop (`props.rows()`), an import
+//!   (`createSignal(LIST)`), a signal a timer or an effect writes. `<For>` keeps the hydrated
+//!   rows with the server's value after an update, where `.map` makes them again with the
+//!   client's (the client's item at an index adopts the server's row there).
+//!
+//! What the fix does change is its purpose: `<For>` keeps each row's DOM identity (an
+//! uncontrolled input's state, focus, a running transition, a `ref`'s target, a hydrated node)
+//! where `.map` makes the row again (`docs/rules/prefer-for.md`).
 //!
 //! Runtime twins of each: `solid_equiv/tests/prefer_for_fix.rs`. And the fix-offer gate
 //! (`FixOutput`, #232 part A): a module that patches or observes a built-in (fact F4) gets no
@@ -624,13 +635,13 @@ fn callback_for(
         // is kept by `<For>` with the server's value after an update, where `.map` makes it
         // again with the client's.
         let hydrates = hydrates(cx);
-        if hydrates
-            && solid_semantic::modes::reads_environment(
-                &cx.module.program,
-                &cx.facts.scoping,
-                cx.imports(),
-            )
-        {
+        if hydrates && cx.hydration(seed_same_in_both_builds).environment {
+            return None;
+        }
+        // Nor a list whose items may differ between the builds (an import's, a prop's, a
+        // signal seeded or written with one): the client's item at an index adopts the
+        // server's row, `<For>` keeps it, `.map` makes it again with the client's value.
+        if hydrates && !BuildNames::new(cx, array.span(), Names::List).same(array) {
             return None;
         }
         let mut proof = Proof::new(cx, symbol, callback.span());
@@ -919,13 +930,7 @@ impl<'c, 'x, 'y> Proof<'c, 'x, 'y> {
     /// does not bind (`window`, `navigator`, `Date`), but `undefined`, `NaN`, `Infinity` and
     /// the pure built-ins [`pure_built_in`] calls.
     fn same_in_both_builds(&self, callback: &Expression<'_>) -> bool {
-        let mut names = BuildNames {
-            cx: self.cx,
-            callback: callback.span(),
-            same: true,
-        };
-        names.visit_expression(callback);
-        names.same
+        BuildNames::new(self.cx, callback.span(), Names::Row).same(callback)
     }
 
     /// The facts [`primitive`] and [`safe`] read.
@@ -1879,14 +1884,46 @@ impl RowCode<'_, '_, '_> {
 /// (`Calls::held`), a function, a class or a Solid import is taken (review opus-232).
 struct BuildNames<'c, 'x, 'y> {
     cx: &'c CheckCx<'x, 'y>,
-    /// The callback's span: a binding declared inside is the row's own.
+    /// The span walked (the callback, the receiver, a signal's first argument): a binding
+    /// declared inside is its own.
     callback: Span,
+    names: Names,
     same: bool,
 }
 
-impl BuildNames<'_, '_, '_> {
-    /// The binding `identifier` resolves to, when it is declared outside the callback and is
-    /// neither an import (asked apart) nor a function or a class.
+/// What [`BuildNames`] walks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Names {
+    /// The callback: a function or a class it names is taken (its code runs only where the
+    /// row's proof lets a call through: none of a user function's).
+    Row,
+    /// The receiver (#232 (c)): its own callbacks (`.filter(f)`) run, so a function or class
+    /// declared outside is not taken; besides [`Names::Seed`]'s, a dense array's maker
+    /// (`Array.from`, `Array.of`, `Array(…)`, `Object.keys`/`values`/`entries` of the globals)
+    /// and a plain signal [`list_signal`] proves.
+    List,
+    /// A plain signal's first argument ([`seed_same_in_both_builds`]): as [`Names::List`] but
+    /// for other list signals (asked while [`CheckCx::hydration`] is being found).
+    Seed,
+}
+
+impl<'c, 'x, 'y> BuildNames<'c, 'x, 'y> {
+    fn new(cx: &'c CheckCx<'x, 'y>, callback: Span, names: Names) -> Self {
+        Self {
+            cx,
+            callback,
+            names,
+            same: true,
+        }
+    }
+
+    fn same(mut self, expression: &Expression<'_>) -> bool {
+        self.visit_expression(expression);
+        self.same
+    }
+
+    /// The binding `identifier` resolves to, when it is declared outside the walked span and
+    /// is not an import (asked apart), nor, in the callback, a function or a class.
     fn outer(&self, identifier: &IdentifierReference<'_>) -> Option<SymbolId> {
         let scoping = &self.cx.facts.scoping;
         let symbol = scoping
@@ -1895,9 +1932,42 @@ impl BuildNames<'_, '_, '_> {
         let flags = scoping.symbol_flags(symbol);
         let span = scoping.symbol_span(symbol);
         (!flags.is_import()
-            && !flags.intersects(SymbolFlags::Function | SymbolFlags::Class)
+            && !(self.names == Names::Row
+                && flags.intersects(SymbolFlags::Function | SymbolFlags::Class))
             && !(self.callback.start <= span.start && span.end <= self.callback.end))
             .then_some(symbol)
+    }
+}
+
+/// Whether a plain signal's first argument is the same in both builds (#232 (c),
+/// [`CheckCx::hydration`]'s seed test): [`BuildNames`] over it, [`Names::Seed`].
+fn seed_same_in_both_builds(cx: &CheckCx<'_, '_>, seed: &Expression<'_>) -> bool {
+    BuildNames::new(cx, seed.span(), Names::Seed).same(seed)
+}
+
+/// Whether the plain signal `getter` holds the same list in both builds whenever a row the
+/// server rendered is hydrated (#232 (c)): its first argument is the same in both
+/// ([`seed_same_in_both_builds`]), and every use of its setter sits in an event handler written
+/// in place on a native element ([`CheckCx::hydration`]).
+fn list_signal(cx: &CheckCx<'_, '_>, getter: SymbolId) -> bool {
+    cx.calls().plain_signal(getter) && cx.hydration(seed_same_in_both_builds).seeded(getter)
+}
+
+/// Whether `callee` is one of the globals' dense-array makers (`Origins::dense_array`'s):
+/// `Array`, `Array.from`, `Array.of`, `Object.keys`/`values`/`entries`. With every built-in
+/// intact (the fix-offer gate), each makes its array of what it is given and runs no other
+/// code of its own.
+fn array_maker(cx: &CheckCx<'_, '_>, callee: &Expression<'_>) -> bool {
+    match callee.without_parentheses() {
+        Expression::Identifier(name) => name.name == "Array" && unbound(cx, name),
+        Expression::StaticMemberExpression(member) => match &member.object {
+            Expression::Identifier(object) if unbound(cx, object) => matches!(
+                (object.name.as_str(), member.property.name.as_str()),
+                ("Array", "from" | "of") | ("Object", "keys" | "values" | "entries")
+            ),
+            _ => false,
+        },
+        _ => false,
     }
 }
 
@@ -1929,16 +1999,10 @@ impl<'a> Visit<'a> for BuildNames<'_, '_, '_> {
             return;
         }
         for attribute in &opening.attributes {
-            if let JSXAttributeItem::Attribute(attribute) = attribute {
-                let handler = match &attribute.name {
-                    JSXAttributeName::Identifier(name) => {
-                        name.name.len() > 2 && name.name.starts_with("on")
-                    }
-                    JSXAttributeName::NamespacedName(name) => name.namespace.name == "on",
-                };
-                if handler {
-                    continue;
-                }
+            if let JSXAttributeItem::Attribute(attribute) = attribute
+                && crate::cx::handler_name(&attribute.name)
+            {
+                continue;
             }
             self.visit_jsx_attribute_item(attribute);
         }
@@ -1948,9 +2012,19 @@ impl<'a> Visit<'a> for BuildNames<'_, '_, '_> {
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        // A plain signal that holds a literal for good holds it in both builds.
-        if accessor_call(self.cx, call).is_some_and(|getter| self.cx.calls().held(getter).is_some())
-        {
+        // A plain signal that holds a literal for good holds it in both builds; in the
+        // receiver, a list signal seeded alike and written by event handlers only.
+        if accessor_call(self.cx, call).is_some_and(|getter| {
+            self.cx.calls().held(getter).is_some()
+                || (self.names == Names::List && list_signal(self.cx, getter))
+        }) {
+            return;
+        }
+        // A dense array's maker is the same in both builds (the receiver and a seed).
+        if self.names != Names::Row && !call.optional && array_maker(self.cx, &call.callee) {
+            for argument in &call.arguments {
+                self.visit_argument(argument);
+            }
             return;
         }
         // A pure built-in's callee is the same in both builds.

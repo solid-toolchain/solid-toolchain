@@ -207,7 +207,19 @@ fn prefer_for_invalid() {
         // index (7) is read as its accessor. A row that inserts `d.text` (0 to 4), not proven a
         // primitive, keeps no fix (#232 (b): a function there is called on every run of
         // `.map`, once under `<For>`).
+        // Under a host attesting no hydration: `props.data` is not proven the same in both
+        // builds (#232 (c)).
         let dense = source.replace("props.data", "[...props.data]");
+        let typed = |source: &str| {
+            check_typed_under(
+                "solid/prefer-for",
+                source,
+                solid_kernel::SourceType::tsx(),
+                spa_render(),
+                |_, _| Answer::Yes,
+            )
+            .0
+        };
         let found = typed(&dense);
         assert_eq!(found.len(), 1, "invalid[{index}]: {dense}");
         assert_eq!(

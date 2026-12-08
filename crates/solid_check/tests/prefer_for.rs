@@ -5,21 +5,50 @@ use support::*;
 
 const RULE: &str = "solid/prefer-for";
 
+/// [`support::check_spa`] for the rule.
+fn check_spa(source: &str) -> Vec<Diagnostic> {
+    support::check_spa(RULE, source)
+}
+
+/// [`support::fixed`] under [`spa_render`].
+fn fixed_spa(source: &str) -> String {
+    let diagnostics = check_spa(source);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    let fixed = diagnostics[0]
+        .suggestions
+        .first()
+        .unwrap_or_else(|| panic!("no fix: {diagnostics:#?}"))
+        .apply(source);
+    let after = check_spa(&fixed);
+    assert!(
+        after.is_empty(),
+        "the fix left diagnostics:\n{fixed}\n{after:#?}"
+    );
+    fixed
+}
+
 /// The rule with a type layer that answers [`Ask::ArrayMap`] yes, every receiver typed an
-/// array, and [`Ask::Checked`] and [`Ask::Declared`] (asked with it, #171) yes.
+/// array, and [`Ask::Checked`] and [`Ask::Declared`] (asked with it, #171) yes; under [`spa_render`]
+/// (most receivers here are props, which #232 (c) leaves unproven under hydration).
 fn arrays(source: &str) -> Vec<Diagnostic> {
-    check_typed(RULE, source, |ask, _| {
-        assert!(
-            matches!(ask, Ask::ArrayMap | Ask::Checked | Ask::Declared),
-            "{ask:?}"
-        );
-        Answer::Yes
-    })
+    check_typed_under(
+        RULE,
+        source,
+        solid_kernel::SourceType::tsx(),
+        spa_render(),
+        |ask, _| {
+            assert!(
+                matches!(ask, Ask::ArrayMap | Ask::Checked | Ask::Declared),
+                "{ask:?}"
+            );
+            Answer::Yes
+        },
+    )
     .0
 }
 
-/// [`support::fixed`] under [`arrays`]: the only diagnostic's first fix applied, which leaves
-/// nothing to report.
+/// [`support::fixed`] under [`arrays`] (so under [`spa_render`]): the only diagnostic's first fix
+/// applied, which leaves nothing to report.
 fn fixed_array(source: &str) -> String {
     let diagnostics = arrays(source);
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
@@ -292,7 +321,10 @@ fn a_receiver_the_facts_prove_an_array_is_reported_unasked() {
         });
         assert!(pending.is_empty(), "{source}");
         assert_eq!(diagnostics.len(), 1, "{source}");
-        let fixed = fixed(RULE, source);
+        // #232 (c): items no fact proves the same in both builds (a global's call, a prop):
+        // no fix where the output may hydrate.
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+        let fixed = fixed_spa(source);
         assert!(fixed.contains(&format!("<For each={{{each}}}>")), "{fixed}");
     }
 }
@@ -433,14 +465,14 @@ fn proofs_cost_linear_work() {
             "</C>".repeat(n)
         )
     };
-    let measure = |source: &String| check(RULE, source).len();
+    let measure = |source: &String| check_spa(source).len();
     support::scaling::assert_linear("children in place: n components", 64, components, measure);
     support::scaling::assert_linear("children in place: a chain of n", 64, chain, measure);
     support::scaling::assert_linear("children in place: n props read", 64, props, measure);
     support::scaling::assert_linear("children in place: n nested", 32, nested, measure);
     // Each `.map` is reported, and fixed inside a proven component.
     let source = components(3);
-    let diagnostics = check(RULE, &source);
+    let diagnostics = check_spa(&source);
     assert_eq!(diagnostics.len(), 3);
     assert!(
         diagnostics.iter().all(|d| d.suggestions.len() == 1),
@@ -1066,4 +1098,107 @@ fn rows_that_tell_the_forms_apart_keep_the_report_without_a_fix() {
         &render,
     );
     assert_eq!(diagnostics[0].suggestions.len(), 1, "{source}");
+}
+
+/// #232 (c), the list: under hydration the client's item at an index adopts the row the server
+/// rendered for its own item there; `<For>` keeps that row after an update, `.map` makes it
+/// again with the client's value. So the list itself must be the same in both builds: made of
+/// literals, the constants, Solid's imports, the globals' dense-array makers, and plain
+/// signals seeded with such a value and written only by native elements' event handlers
+/// written in place (run on an event, in the client, once the rows are hydrated). A prop, an
+/// import, a signal seeded with one or written elsewhere (a timer, an effect, an export) is
+/// not. Runtime twins: `solid_equiv/tests/prefer_for_fix.rs` (`list-import`, `list-props`,
+/// `list-timer`, and `fix-kept`'s handler write).
+#[test]
+fn under_hydration_the_list_must_be_the_same_in_both_builds() {
+    let row = "(x) => <li>{typeof x === \"string\" && x}</li>";
+    let header = "import { createSignal } from 'solid-js';\n";
+    let withheld = [
+        // The issue's review (R1): a signal seeded with an import, a prop.
+        "import { LIST } from './l';\nconst [rows] = createSignal(LIST);\nexport const a = <ul>{Array.from(rows()).map(ROW)}</ul>;",
+        "export const A = (props) => <ul>{Array.from(props.rows()).map(ROW)}</ul>;",
+        "export const A = (props) => <ul>{[...props.rows].map(ROW)}</ul>;",
+        // Seeded with a binding the constants do not know, or an import inside a literal.
+        "import { LABEL } from './l';\nconst [rows] = createSignal([LABEL]);\nexport const a = <ul>{Array.from(rows()).map(ROW)}</ul>;",
+        "let seed = ['a'];\nconst [rows] = createSignal(seed);\nexport const a = <ul>{Array.from(rows()).map(ROW)}</ul>;",
+        // Written where the write may commit before the hydration in one build only.
+        "const [rows, setRows] = createSignal(['a']);\nsetTimeout(() => setRows(['b']));\nexport const a = <ul>{Array.from(rows()).map(ROW)}</ul>;",
+        "const [rows, setRows] = createSignal(['a']);\nexport { setRows };\nexport const a = <ul>{Array.from(rows()).map(ROW)}</ul>;",
+        "import { load } from './l';\nconst [rows, setRows] = createSignal(['a']);\nload().then(setRows);\nexport const a = <ul>{Array.from(rows()).map(ROW)}</ul>;",
+        // A handler not written in place, or a component's (it may call it while rendering).
+        "const [rows, setRows] = createSignal(['a']);\nconst add = () => setRows(['b']);\nexport const a = <><button onClick={add} /><ul>{Array.from(rows()).map(ROW)}</ul></>;",
+        "import { Button } from './b';\nconst [rows, setRows] = createSignal(['a']);\nexport const a = <><Button onClick={() => setRows(['b'])} /><ul>{Array.from(rows()).map(ROW)}</ul></>;",
+        "const [rows, setRows] = createSignal(['a']);\nexport const a = <><button onClick={(setRows(['b']), () => {})} /><ul>{Array.from(rows()).map(ROW)}</ul></>;",
+        // A receiver's own callback that reads what the builds may hold apart: an import, a
+        // function of the module (its code runs once per `.map` run).
+        "import { keep } from './k';\nconst [rows] = createSignal(['a']);\nexport const a = <ul>{Array.from(rows()).filter(keep).map(ROW)}</ul>;",
+        "import { LABEL } from './l';\nconst [rows] = createSignal(['a']);\nfunction keep(x) { return x !== LABEL; }\nexport const a = <ul>{Array.from(rows()).filter((x) => keep(x)).map(ROW)}</ul>;",
+        "const [rows] = createSignal(['a']);\nexport const a = <ul>{Array.from(rows(), (x) => x + navigator.language).map(ROW)}</ul>;",
+        // The module reads its environment outside a handler (narrowed to handlers only, #232
+        // item 2): a host global anywhere else, `import.meta`, `isServer`, a handler that is not
+        // written in place or is a component's.
+        "const [rows] = createSignal(['a']);\nconst key = Symbol('k');\nexport const a = <ul>{Array.from(rows()).map(ROW)}</ul>;",
+        "const [rows] = createSignal(['a']);\nconst dev = import.meta.env.DEV;\nexport const a = <ul>{Array.from(rows()).map(ROW)}</ul>;",
+        "import { isServer } from 'solid-js/web';\nconst [rows] = createSignal(['a']);\nconst on = isServer;\nexport const a = <ul>{Array.from(rows()).map(ROW)}</ul>;",
+        "const [rows] = createSignal(['a']);\nconst go = () => fetch('/x');\nexport const a = <><button onClick={go} /><ul>{Array.from(rows()).map(ROW)}</ul></>;",
+        "import { Button } from './b';\nconst [rows] = createSignal(['a']);\nexport const a = <><Button onClick={() => fetch('/x')} /><ul>{Array.from(rows()).map(ROW)}</ul></>;",
+        "import * as S from 'solid-js';\nconst [rows] = createSignal(['a']);\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={S.isServer ? 's' : 'c'}>-</li>)}</ul>;",
+    ];
+    let mut offered = Vec::new();
+    for body in withheld {
+        let source = format!("{header}{}", body.replace("ROW", row));
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        if !diagnostics[0].suggestions.is_empty() {
+            offered.push(source.clone());
+        }
+        // Not vacuous: a host attesting no hydration offers the fix there, but where the
+        // row or the gate refuses it for another reason.
+        if !body.contains("isServer") && !body.contains("keep(x)") {
+            assert_eq!(check_spa(&source)[0].suggestions.len(), 1, "{source}");
+        }
+    }
+    assert!(offered.is_empty(), "offered:\n{}", offered.join("\n---\n"));
+    let kept = [
+        // A literal seed, written by native elements' handlers written in place only (an
+        // updater, a nested function, `on:`).
+        "const [rows, setRows] = createSignal(['a', 'b']);\nexport const a = <><button onClick={() => setRows([...rows(), 'c'])} /><ul>{Array.from(rows()).map(ROW)}</ul></>;",
+        "const [rows, setRows] = createSignal([]);\nexport const a = <><button on:click={() => setTimeout(() => setRows((r) => [...r, 'c']))} /><ul>{[...rows()].filter((x) => x !== 'b').map(ROW)}</ul></>;",
+        "const [rows, setRows] = createSignal([{ id: 1 }]);\nexport const a = <><button onClick={function () { setRows([]); }} /><ul>{Object.keys(rows()).map(ROW)}</ul></>;",
+        // A seed of the constants; no setter.
+        "const SEED = 'a';\nconst [rows] = createSignal([SEED, 'b']);\nexport const a = <ul>{Array.from(rows()).map(ROW)}</ul>;",
+        // The environment read in a native element's handler written in place only (#232
+        // item 2): it runs on an event, in the client.
+        "const [rows, setRows] = createSignal(['a']);\nexport const a = <><button onClick={async () => setRows(await (await fetch('/x')).json())} /><ul>{Array.from(rows()).map(ROW)}</ul></>;",
+        "const [rows] = createSignal(['a']);\nexport const a = <ul>{Array.from(rows()).map((x, i) => <li onClick={() => console.log(window.location.href, i)}>{typeof x === \"string\" && x}</li>)}</ul>;",
+    ];
+    for body in kept {
+        let source = format!("{header}{}", body.replace("ROW", row));
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert_eq!(diagnostics[0].suggestions.len(), 1, "{source}");
+    }
+    // One walk of the module: n lists over n signals, each written by its own handler.
+    let lists = |n: usize| {
+        let mut source = String::from(header);
+        let mut jsx = String::new();
+        for i in 0..n {
+            source.push_str(&format!("const [r{i}, s{i}] = createSignal(['a']);\n"));
+            jsx.push_str(&format!(
+                "<button onClick={{() => s{i}(['b'])}} /><ul>{{Array.from(r{i}()).map({row})}}</ul>"
+            ));
+        }
+        source.push_str(&format!("export const a = <>{jsx}</>;\n"));
+        source
+    };
+    let source = lists(3);
+    assert!(
+        check(RULE, &source)
+            .iter()
+            .all(|d| d.suggestions.len() == 1),
+        "{source}"
+    );
+    support::scaling::assert_linear("hydration: n lists", 64, lists, |source: &String| {
+        check(RULE, source).len()
+    });
 }
