@@ -2128,3 +2128,30 @@ fn a_getter_at_a_site_withholds_the_member_fix() {
         }
     }
 }
+
+/// #400 review: a `ref` attribute is not passed as written (the compiler drops an object
+/// literal there, `<Mailbox ref={{ value: v }} />` compiles to `createComponent(Mailbox, {})`,
+/// and wraps a binding in a `ref(r$)` method), and a `children` attribute beside JSX children
+/// is skipped for them. Destructuring `props.ref` throws in the body; the moved read throws at
+/// each use, later (`solid_equiv` pair `no-destructure-member-ref`). No literal path shows
+/// through either: the member fix is withheld.
+#[test]
+fn a_ref_or_overridden_children_literal_withholds_the_member_fix() {
+    let fixes = |key: &str, site: &str| -> Vec<usize> {
+        let source = format!(
+            "let v = 1;\nexport function set(x) {{ v = x; }}\nfunction Mailbox(props) {{\n  const {{ value }} = props.{key};\n  return <p>{{value}}{{value}}</p>;\n}}\nexport const App = () => {site};"
+        );
+        check(RULE, &source)
+            .iter()
+            .map(|diagnostic| diagnostic.suggestions.len())
+            .collect()
+    };
+    assert_eq!(fixes("ref", "<Mailbox ref={{ value: v }} />"), [0]);
+    assert_eq!(fixes("ref", "<Mailbox ref={{ value: v }}>x</Mailbox>"), [0]);
+    // Kept: the same literal at another key.
+    assert_eq!(fixes("inbox", "<Mailbox inbox={{ value: v }} />"), [1]);
+    assert_eq!(
+        fixes("inbox", "<Mailbox inbox={{ value: v }}>x</Mailbox>"),
+        [1]
+    );
+}

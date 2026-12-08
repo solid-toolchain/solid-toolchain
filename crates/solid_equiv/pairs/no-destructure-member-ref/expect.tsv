@@ -1,0 +1,14 @@
+# #400 review: a member fix through `ref`, which the compiler drops (`props.ref` is undefined).
+# Destructured (A), the body throws before it logs; main's fix (B) logs, and the throw moves to
+# the insert (the client DOM keeps the <p>'s template where A has none).
+client	console
+client	dom
+client	error
+hydrate A→B vs A/A	console
+hydrate A→B vs A/A	error
+hydrate B/B vs A/A	console
+hydrate B/B vs A/A	error
+ssr	console
+ssr	error
+ssr-hydratable	console
+ssr-hydratable	error
