@@ -78,7 +78,12 @@ use crate::{CheckCx, ComponentFn};
 #[derive(Default)]
 pub(crate) struct Cells {
     index: OnceCell<Index>,
+    narrowing: OnceCell<Narrowing>,
 }
+
+/// [`Index::narrowing`] by the function each call runs in: the first call's span, and whether
+/// another call (another span) runs there.
+type Narrowing = FxHashMap<SymbolId, FxHashMap<solid_semantic::calls::FnId, (Span, bool)>>;
 
 /// The questions of a grant: offered only where each answers yes.
 pub type Grant = Vec<Question>;
@@ -453,6 +458,31 @@ impl<'a> CheckCx<'_, 'a> {
                 break;
             }
             function = calls.get(id).parent;
+        }
+        if setter.is_none() {
+            // By function, built once: a grant's question costs the depth of `span`'s
+            // functions, not a scan of every call the root is handed.
+            let by_function = self.shared.grants.narrowing.get_or_init(|| {
+                let mut by_function: Narrowing = FxHashMap::default();
+                for (&root, found) in &index.narrowing {
+                    let functions = by_function.entry(root).or_default();
+                    for &(call, _) in found {
+                        functions
+                            .entry(calls.enclosing(call.start))
+                            .and_modify(|(first, more)| *more |= *first != call)
+                            .or_insert((call, false));
+                    }
+                }
+                by_function
+            });
+            return by_function.get(&root).is_some_and(|functions| {
+                enclosing.iter().any(|function| {
+                    solid_kernel::work::tick();
+                    functions
+                        .get(function)
+                        .is_some_and(|&(first, more)| more || first != span)
+                })
+            });
         }
         index.narrowing.get(&root).is_some_and(|found| {
             found.iter().any(|(call, callee)| {
@@ -1044,7 +1074,16 @@ impl<'a> Visit<'a> for Builder<'_> {
                 self.index.updater_parameters.insert(parameter, symbol);
             }
         }
-        for argument in &call.arguments {
+        // The global `Array.from` given one argument copies it: its signature narrows
+        // nothing, and it writes nothing (an intact built-in: the fix-offer gate, F4).
+        let copies = !call.optional
+            && call.arguments.len() == 1
+            && matches!(&call.callee, Expression::StaticMemberExpression(callee)
+                if !callee.optional
+                    && callee.property.name == "from"
+                    && matches!(&callee.object, Expression::Identifier(array)
+                        if array.name == "Array" && self.symbol(array).is_none()));
+        for argument in call.arguments.iter().filter(|_| !copies) {
             let root = match argument {
                 Argument::SpreadElement(spread) => self.root(&spread.argument),
                 _ => argument.as_expression().and_then(|value| self.root(value)),

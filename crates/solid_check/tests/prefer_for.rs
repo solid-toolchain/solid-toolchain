@@ -1426,3 +1426,44 @@ fn a_type_grant_the_facts_refuse_keeps_the_fix_off() {
         assert!(found[0].suggestions.is_empty(), "{source}: {found:#?}");
     }
 }
+
+/// The type grant's gates cost linear work in the number of lists one component's props give
+/// (each `Array.from(props.pN)` is a call handed the props: T4's narrowing calls of one root).
+#[test]
+fn item_grants_cost_linear_work() {
+    let lists = |n: usize| {
+        let maps: String = (0..n)
+            .map(|i| format!("{{Array.from(props.p{i}).map((item) => <li>{{item}}</li>)}}"))
+            .collect();
+        format!(
+            "export function List(props: {{ [k: string]: string[] }}) {{\n  return <ul>{maps}</ul>;\n}}\n"
+        )
+    };
+    let measure = |source: &String| {
+        check_typed_under(
+            RULE,
+            source,
+            solid_kernel::SourceType::tsx(),
+            spa_render(),
+            |_, _| Answer::Yes,
+        )
+        .0
+        .iter()
+        .filter(|found| !found.suggestions.is_empty())
+        .count()
+    };
+    // Calls handed the props in handlers (functions that do not enclose the lists): each
+    // grant's T4 asks of its own functions only.
+    let handlers = |n: usize| {
+        let maps: String = (0..n)
+            .map(|i| format!("<button onClick={{() => use(props.p{i})}} />{{Array.from(props.p{i}).map((item) => <li>{{item}}</li>)}}"))
+            .collect();
+        format!(
+            "export function List(props: {{ [k: string]: string[] }}) {{\n  return <ul>{maps}</ul>;\n}}\n"
+        )
+    };
+    assert_eq!(measure(&lists(3)), 3);
+    assert_eq!(measure(&handlers(3)), 3);
+    support::scaling::assert_linear("item grants: n lists of one props", 64, lists, measure);
+    support::scaling::assert_linear("item grants: n lists, n handlers", 64, handlers, measure);
+}
