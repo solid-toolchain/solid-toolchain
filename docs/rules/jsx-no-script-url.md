@@ -142,12 +142,18 @@ over the question's parts.
 Reported unless the facts prove the element is never built in the build judged
 (`CheckCx::dead`, research D0–D4, asked per build): a path the build folds away (`if (false)`,
 `isServer`), code after `return`, `break` or a certain throw (`null.x`, an IIFE or a local
-function that always throws), a function never called, the parts of `<Show>`, `<Match>` and
+function that always throws, a member read of a binding in its temporal dead zone such as
+`u.x; let u = {}`; not a bare `u;` or `typeof u;`, which Vite's default build deletes), a
+function never called, the parts of `<Show>`, `<Match>` and
 `<For>` with a literal condition that are never read (`<Show when={false}>`, `<For each={[]}>`;
 not a `fallback`), a slot a local component never reads, a module that throws at load where
 nothing can read its exports (only where the host attests Vite compiles it, in no import cycle,
 #312; the conditions in `no-innerhtml`'s docs). Since #230, also silent wherever the element
-is not proven to land (`CheckCx::lands`, the table above). Not "proven to run" in F1's sense
+is not proven to land (`CheckCx::lands`, the table above), and an element returned in the
+block or the handler of a `try` whose `finally` may end otherwise (`return`, `throw`, a jump
+or a certain throw it does not catch, or a loop that may not end: `try { return <a … /> }
+finally { return null }` returns `null`; a `break` of the finalizer's own loop, a dead
+`return` or a caught `throw` ends it normally and the element is reported). Not "proven to run" in F1's sense
 (`CheckCx::executes` cannot vouch for the built-ins in a module that spells a `javascript:`
 URL): an exported component is an entry, whoever renders it. A forwarded site (below) is
 asked at the site. Each dead form

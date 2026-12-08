@@ -8,6 +8,7 @@ use oxc_ast::ast::{
     LogicalOperator, ReturnStatement,
 };
 use oxc_ast_visit::{Visit, walk};
+use oxc_syntax::scope::ScopeFlags;
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_kernel::Span;
 use solid_semantic::calls::{Escape, FnId, FunctionKind, Role, SiteKind};
@@ -197,7 +198,10 @@ impl CheckCx<'_, '_> {
             .lands
             .inserted
             .get_or_init(|| {
-                let mut inserted = Inserted::default();
+                let mut inserted = Inserted {
+                    overriding: self.finally_overriding(),
+                    ..Inserted::default()
+                };
                 inserted.visit_program(&self.module.program);
                 inserted
             })
@@ -292,7 +296,10 @@ impl CheckCx<'_, '_> {
 /// right of `&&` (and either side of `||` and `??`), an array literal's elements, a sequence's
 /// last expression, and a native element's or a fragment's children (never an attribute's
 /// value, nor a component element's props or children, which the component reads as it
-/// decides). Nothing at the module's top level: no renderer inserts it.
+/// decides). Nothing at the module's top level: no renderer inserts it. Nothing returned in
+/// the block or the handler of a `try` (in the function's own code) whose finalizer may end
+/// other than normally (`Modes::finally_overrides`): its ending replaces the `return`'s, so
+/// the element is built and dropped (`try { return <a …/> } finally { return null }`).
 #[derive(Default)]
 pub(crate) struct Inserted {
     starts: FxHashSet<u32>,
@@ -303,6 +310,12 @@ pub(crate) struct Inserted {
     held: FxHashMap<u32, Holder>,
     /// The initializer or assignment being walked.
     holder: Option<Holder>,
+    /// The starts of the `try` statements whose finalizer may end other than normally
+    /// ([`CheckCx::finally_overriding`]), sorted.
+    overriding: Vec<u32>,
+    /// In the block or the handler of such a `try`, in the own code of the function it is
+    /// in: a `return` there may not give the function's result.
+    overridden: bool,
 }
 
 /// What holds an element ([`Inserted::held`]).
@@ -320,10 +333,18 @@ impl Inserted {
             Some(holder) => {
                 self.held.insert(start, holder);
             }
+            None if self.overridden => {}
             None => {
                 self.starts.insert(start);
             }
         }
+    }
+
+    /// `walk` with [`Inserted::overridden`] set to `overridden`, restored after.
+    fn with_overridden(&mut self, overridden: bool, walk: impl FnOnce(&mut Self)) {
+        let outer = std::mem::replace(&mut self.overridden, overridden);
+        walk(self);
+        self.overridden = outer;
     }
 
     fn result(&mut self, expression: &Expression<'_>) {
@@ -375,7 +396,7 @@ impl Inserted {
             Expression::CallExpression(call) => {
                 self.mark(call.span.start);
             }
-            Expression::Identifier(identifier) if self.holder.is_none() => {
+            Expression::Identifier(identifier) if self.holder.is_none() && !self.overridden => {
                 if let Some(reference) = identifier.reference_id.get() {
                     self.reads.insert(reference, identifier.span);
                 }
@@ -468,11 +489,42 @@ impl<'a> Visit<'a> for Inserted {
     }
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
-        if !matches!(arrow.body, ArrowFunctionBody::FunctionBody(_))
-            && let Some(body) = arrow.body.as_expression()
-        {
-            self.result(body);
+        // A function's own `return`s: no `try` around it overrides them.
+        self.with_overridden(false, |inserted| {
+            if !matches!(arrow.body, ArrowFunctionBody::FunctionBody(_))
+                && let Some(body) = arrow.body.as_expression()
+            {
+                inserted.result(body);
+            }
+            walk::walk_arrow_function_expression(inserted, arrow);
+        });
+    }
+
+    fn visit_function(&mut self, function: &oxc_ast::ast::Function<'a>, flags: ScopeFlags) {
+        self.with_overridden(false, |inserted| {
+            walk::walk_function(inserted, function, flags);
+        });
+    }
+
+    fn visit_class(&mut self, class: &oxc_ast::ast::Class<'a>) {
+        self.with_overridden(false, |inserted| walk::walk_class(inserted, class));
+    }
+
+    /// The block and the handler of a `try` whose finalizer may end other than normally
+    /// ([`Modes::finally_overrides`]): its completion overrides theirs, so a `return` there
+    /// may not give the function's result (`try { return <a /> } finally { return null }`).
+    /// The finalizer itself keeps the state around the statement.
+    fn visit_try_statement(&mut self, statement: &oxc_ast::ast::TryStatement<'a>) {
+        let overrides =
+            self.overridden || self.overriding.binary_search(&statement.span.start).is_ok();
+        self.with_overridden(overrides, |inserted| {
+            inserted.visit_block_statement(&statement.block);
+            if let Some(handler) = &statement.handler {
+                inserted.visit_catch_clause(handler);
+            }
+        });
+        if let Some(finalizer) = &statement.finalizer {
+            self.visit_block_statement(finalizer);
         }
-        walk::walk_arrow_function_expression(self, arrow);
     }
 }

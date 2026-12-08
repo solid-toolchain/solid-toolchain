@@ -1803,6 +1803,324 @@ fn code_that_never_runs_is_not_reported() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// A member read of a binding in its temporal dead zone throws in every build before the
+/// element is built (`Modes::find_dead`, "Certain throws"); a `try` whose finalizer may end
+/// other than normally overrides the `return` of its block or handler, so the element built
+/// there is not the function's result (`Modes::finally_overrides`, `CheckCx::lands`). Each
+/// silent shape has a reported twin. `solid_equiv/tests/jsx_no_script_url.rs`
+/// (`a_dead_zone_or_an_overriding_finally_never_lands`) runs them.
+#[test]
+fn a_dead_zone_or_an_overriding_finally_is_not_reported() {
+    const SINK: &str = r#"<a href="javascript:x">x</a>"#;
+    const SPAN: &str = r#"href="javascript:x""#;
+    // (the module, reported).
+    let shapes: Vec<(&str, bool)> = vec![
+        // The temporal dead zone: a member read of a `let`, `const` or class written before
+        // it, in the same function, throws before the element is built.
+        (
+            "export const App = () => { u.x; let u = { x: 1 }; return <main>SINK</main>; };",
+            false,
+        ),
+        (
+            "export const App = () => { typeof u.x; const u = {}; return <main>SINK</main>; };",
+            false,
+        ),
+        (
+            "export const App = () => { u.f(); const u = { f() {} }; return <main>SINK</main>; };",
+            false,
+        ),
+        (
+            "export const App = () => { u[\"x\"]; const u = null; return <main>SINK</main>; };",
+            false,
+        ),
+        (
+            "export const App = () => { u.x; let u; return <main>SINK</main>; };",
+            false,
+        ),
+        (
+            "export const App = () => { switch (1) { case 1: u.x; case 2: let u = {}; } return <main>SINK</main>; };",
+            false,
+        ),
+        (
+            "export const App = () => { l: { u.x; let u = {}; } return <main>SINK</main>; };",
+            false,
+        ),
+        // Twins: the read after the declaration; a bare read or `typeof` of the name (Vite's
+        // default build deletes it, and the element is built); a primitive the build inlines;
+        // a nested function, never called before the declaration; caught; optional; a `var`
+        // or a function declaration (hoisted).
+        (
+            "export const App = () => { let u = { x: 1 }; u.x; return <main>SINK</main>; };",
+            true,
+        ),
+        (
+            "export const App = () => { u; let u = {}; return <main>SINK</main>; };",
+            true,
+        ),
+        (
+            "export const App = () => { typeof u; let u = {}; return <main>SINK</main>; };",
+            true,
+        ),
+        (
+            "export const App = () => { u.length; const u = \"abc\"; return <main>SINK</main>; };",
+            true,
+        ),
+        (
+            "export const App = () => { const g = () => u.x; let u = {}; g(); return <main>SINK</main>; };",
+            true,
+        ),
+        (
+            "export const App = () => { try { u.x; let u = {}; } catch {} return <main>SINK</main>; };",
+            true,
+        ),
+        (
+            "export const App = () => { u?.x; let u = {}; return <main>SINK</main>; };",
+            true,
+        ),
+        (
+            "export const App = () => { u.x; var u = {}; return <main>SINK</main>; };",
+            true,
+        ),
+        (
+            "export const App = () => { g.x; function g() {} return <main>SINK</main>; };",
+            true,
+        ),
+        // Values a minifier folds into the read (SWC's: an array, a function; terser's: a
+        // class declaration), a `delete` (SWC's).
+        (
+            "export const App = () => { K.name; class K {} return <main>SINK</main>; };",
+            true,
+        ),
+        (
+            "export const App = () => { g.name; const g = () => 1; return <main>SINK</main>; };",
+            true,
+        ),
+        (
+            "export const App = () => { u.length; const u = []; return <main>SINK</main>; };",
+            true,
+        ),
+        (
+            "export const App = () => { delete u.x; const u = {}; return <main>SINK</main>; };",
+            true,
+        ),
+        // A finalizer that returns, throws, jumps out, may return, or certainly throws:
+        // the `return` of the block or the handler is overridden.
+        (
+            "export const App = () => { try { return <main>SINK</main>; } finally { return null; } };",
+            false,
+        ),
+        (
+            "export const App = () => { try { return <main>SINK</main>; } finally { throw 0; } };",
+            false,
+        ),
+        (
+            "export const App = (p) => { try { return <main>SINK</main>; } finally { if (p.x) return null; } };",
+            false,
+        ),
+        (
+            "export const App = () => { try { return <main>SINK</main>; } finally { null.x; } };",
+            false,
+        ),
+        (
+            "export const App = () => { try { return <main>SINK</main>; } finally { u.x; let u = {}; } };",
+            false,
+        ),
+        (
+            "export const App = () => { for (;;) { try { return <main>SINK</main>; } finally { break; } } return null; };",
+            false,
+        ),
+        (
+            "export const App = () => { l: try { return <main>SINK</main>; } finally { break l; } return null; };",
+            false,
+        ),
+        (
+            "export const App = () => { try { try { return <main>SINK</main>; } finally {} } finally { return null; } };",
+            false,
+        ),
+        (
+            "export const App = () => { try { throw 0; } catch { return <main>SINK</main>; } finally { return null; } };",
+            false,
+        ),
+        (
+            "export const App = () => { const v = <main>SINK</main>; try { return v; } finally { return null; } };",
+            false,
+        ),
+        (
+            "const Inner = () => <main>SINK</main>;\nexport const App = () => { try { return <Inner />; } finally { return null; } };",
+            false,
+        ),
+        // Twins: a finalizer that ends normally (empty, a statement, a function it only
+        // creates, a `return` in a function of its own), a `catch` that returns, the
+        // finalizer's own `return`, a function of its own in the block.
+        (
+            "export const App = () => { try { return <main>SINK</main>; } finally {} };",
+            true,
+        ),
+        (
+            "export const App = () => { try { return <main>SINK</main>; } finally { void 0; } };",
+            true,
+        ),
+        (
+            "export const App = () => { try { return <main>SINK</main>; } finally { const g = () => { return null; }; } };",
+            true,
+        ),
+        (
+            "export const App = () => { try { return <main>SINK</main>; } catch { return null; } };",
+            true,
+        ),
+        (
+            "export const App = () => { try { void 0; } finally { return <main>SINK</main>; } };",
+            true,
+        ),
+        (
+            "export const App = () => { const v = <main>SINK</main>; try { return v; } finally {} };",
+            true,
+        ),
+        (
+            "const Inner = () => { try { return <main>SINK</main>; } finally {} };\nexport const App = () => <Inner />;",
+            true,
+        ),
+        (
+            "export const App = () => { try { return (() => <main>SINK</main>)(); } finally {} };",
+            true,
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (shape, live) in &shapes {
+        let source = format!("{}\n", shape.replace("SINK", SINK));
+        let expected: &[&str] = if *live { &[SPAN] } else { &[] };
+        for setup in [&JSX, &TSX] {
+            if reported(setup, &source) != expected {
+                failures.push(format!("expected {expected:?}: {source}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A finalizer that always ends normally does not override the `return` of its block: a
+/// `break` or `continue` of its own loop, label or `switch`, a `return` or `throw` that never
+/// runs, a `throw` (or a certain throw) a `try` of its own catches (`Modes::finally_overrides`).
+/// Each has a silent twin: the jump leaves the finalizer, the `return` may run, the `throw` is
+/// not caught (in the `catch`, the `finally` of a `try` inside, or past a `catch` pattern that
+/// throws again), a loop that may not end. `solid_equiv/tests/jsx_no_script_url.rs`
+/// (`a_dead_zone_or_an_overriding_finally_never_lands`) runs some.
+#[test]
+fn a_finally_that_ends_normally_is_reported() {
+    const SINK: &str = r#"<a href="javascript:x">x</a>"#;
+    const SPAN: &str = r#"href="javascript:x""#;
+    const TRY: &str = "try { return <main>SINK</main>; } finally";
+    // (the finalizer's code, the code around the `try` (`T` for it), reported).
+    let shapes: &[(&str, &str, bool)] = &[
+        ("for (const i of [1]) { break; }", "T", true),
+        ("for (const i of [1]) { continue; }", "T", true),
+        ("l: { break l; }", "T", true),
+        (
+            "l: for (const i of [1]) { for (const j of [1]) { break l; } }",
+            "T",
+            true,
+        ),
+        ("switch (1) { case 1: break; }", "T", true),
+        ("if (false) return null;", "T", true),
+        ("if (false) throw 0;", "T", true),
+        ("while (false) {}", "T", true),
+        ("try { throw 0; } catch {}", "T", true),
+        ("try { throw 0; } catch (e) { void e; }", "T", true),
+        ("try { null.x; } catch {}", "T", true),
+        ("try { (() => { throw 0; })(); } catch {}", "T", true),
+        ("try { try { throw 0; } finally {} } catch {}", "T", true),
+        ("const g = () => { throw 0; };", "T", true),
+        ("globalThis.f?.();", "T", true),
+        // A `throw` the finalizer's own `try` catches, from its `catch` or its `finally`, a
+        // loop left by its own `break` (review probes, 2026-12-08).
+        (
+            "try { try { throw 0; } catch { throw 1; } } catch {}",
+            "T",
+            true,
+        ),
+        (
+            "try { try { throw 0; } finally { throw 1; } } catch {}",
+            "T",
+            true,
+        ),
+        ("do { break; } while (true);", "T", true),
+        ("if (0.1 + 0.2 === 0.3) return null;", "T", true),
+        // Twins.
+        ("for (const i of [1]) { return null; }", "T", false),
+        (
+            "for (const i of [1]) { break l; }",
+            "l: { T } return null;",
+            false,
+        ),
+        (
+            "for (const i of [1]) { continue m; }",
+            "m: for (const k of [1]) { T } return null;",
+            false,
+        ),
+        (
+            "switch (1) { case 1: break l; }",
+            "l: { T } return null;",
+            false,
+        ),
+        ("if (globalThis.x) return null;", "T", false),
+        ("if (globalThis.x) throw 0;", "T", false),
+        ("while (globalThis.x) {}", "T", false),
+        ("while (true) {}", "T", false),
+        ("for (;;) { break; }", "T", false),
+        ("try { throw 0; } catch { throw 1; }", "T", false),
+        ("try { throw null; } catch ({ a }) { void a; }", "T", false),
+        ("try { void 0; } finally { throw 0; }", "T", false),
+        ("try { void 0; } catch {} finally { throw 0; }", "T", false),
+        ("try { return null; } catch {}", "T", false),
+        ("null.x;", "T", false),
+        ("(() => { throw 0; })();", "T", false),
+        // A class static block runs where the class is defined; a `continue` in a `switch`
+        // leaves it for the loop around; a return the server build may run; a loop left only
+        // through a conditional `break`; a `catch` pattern's default (review probes, 2026-12-08).
+        ("class A { static { throw 0; } }", "T", false),
+        (
+            "switch (1) { case 1: continue; }",
+            "for (const k of [1]) { T } return null;",
+            false,
+        ),
+        (
+            "if (typeof window === \"undefined\") return null;",
+            "T",
+            false,
+        ),
+        ("while (true) { if (globalThis.x) break; }", "T", false),
+        (
+            "do { if (globalThis.x) continue; break; } while (true);",
+            "T",
+            false,
+        ),
+        (
+            "l: { try { break l; } finally { return null; } }",
+            "T",
+            false,
+        ),
+        (
+            "try { throw {}; } catch ({ a = null.x }) { void a; }",
+            "T",
+            false,
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (finalizer, around, live) in shapes {
+        let statement = format!("{TRY} {{ {finalizer} }}");
+        let body = around.replace('T', &statement);
+        let shape = format!("export const App = () => {{ {body} }};");
+        let source = format!("{}\n", shape.replace("SINK", SINK));
+        let expected: &[&str] = if *live { &[SPAN] } else { &[] };
+        for setup in [&JSX, &TSX] {
+            if reported(setup, &source) != expected {
+                failures.push(format!("expected {expected:?}: {source}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// #230: reported only where the element lands, with no condition the build leaves undecided
 /// between it and an entry (the module body, an export): a component's props and children
 /// (Solid's or a foreign wrapper's, which may drop them), a callback, a function passed or

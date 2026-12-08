@@ -1017,6 +1017,74 @@ const Inner = () => <main><For each={[1]}>{() => <div><a href="javascript:void(0
         r#"const Inner = () => { const f = () => { void null; return <div><a href="javascript:void(0)">x</a></div>; }; try { return <main>{f()}</main>; } catch {} return <main />; };"#,
         Reported(1),
     ),
+    // D2, a member read of a binding in its temporal dead zone (the test's own pins:
+    // `solid_check/tests/jsx_no_script_url.rs`, `a_dead_zone_or_an_overriding_finally_is_not_reported`).
+    probe(
+        r#"const Inner = () => { try { u.x; let u = { x: 1 }; return <main><div><a href="javascript:void(0)">x</a></div></main>; } catch {} return <main />; };"#,
+        Safe,
+    ),
+    probe(
+        r#"const Inner = () => { try { let u = { x: 1 }; u.x; return <main><div><a href="javascript:void(0)">x</a></div></main>; } catch {} return <main />; };"#,
+        Reported(1),
+    ),
+    probe(
+        r#"const Inner = () => { try { typeof K.name; const K = null; return <main><div><a href="javascript:void(0)">x</a></div></main>; } catch {} return <main />; };"#,
+        Safe,
+    ),
+    probe(
+        r#"const Inner = () => { try { switch (1) { case 1: u.x; case 2: let u = {}; } return <main><div><a href="javascript:void(0)">x</a></div></main>; } catch {} return <main />; };"#,
+        Safe,
+    ),
+    probe(
+        r#"const Inner = () => { try { const g = () => u.x; let u = {}; g(); return <main><div><a href="javascript:void(0)">x</a></div></main>; } catch {} return <main />; };"#,
+        Reported(1),
+    ),
+    // A finalizer that returns, throws or may return overrides the block's `return`: the
+    // element is built, never the component's result.
+    probe(
+        r#"const Inner = () => { try { return <main><div><a href="javascript:void(0)">x</a></div></main>; } finally { return <main />; } };"#,
+        Safe,
+    ),
+    probe(
+        r#"const Inner = () => { try { return <main><div><a href="javascript:void(0)">x</a></div></main>; } finally {} };"#,
+        Reported(1),
+    ),
+    probe(
+        r#"const Inner = () => { try { try { return <main><div><a href="javascript:void(0)">x</a></div></main>; } finally { throw 0; } } catch {} return <main />; };"#,
+        Safe,
+    ),
+    probe(
+        r#"const Inner = () => { const v = <main><div><a href="javascript:void(0)">x</a></div></main>; try { return v; } finally { if (globalThis.document !== null) return <main />; } };"#,
+        Safe,
+    ),
+    probe(
+        r#"const Inner = () => { try { return <main><div><a href="javascript:void(0)">x</a></div></main>; } catch { return <main />; } };"#,
+        Reported(1),
+    ),
+    // A finalizer that always ends normally (a `break` of its own loop or label, a dead
+    // `return`, a `throw` it catches) leaves the block's `return` the result (the test's own
+    // pins: `solid_check/tests/jsx_no_script_url.rs`, `a_finally_that_ends_normally_is_reported`);
+    // a `catch` pattern that throws again does not.
+    probe(
+        r#"const Inner = () => { try { try { return <main><div><a href="javascript:void(0)">x</a></div></main>; } finally { for (const i of [1]) { break; } } } catch {} return <main />; };"#,
+        Reported(1),
+    ),
+    probe(
+        r#"const Inner = () => { try { try { return <main><div><a href="javascript:void(0)">x</a></div></main>; } finally { l: { break l; } } } catch {} return <main />; };"#,
+        Reported(1),
+    ),
+    probe(
+        r#"const Inner = () => { try { try { return <main><div><a href="javascript:void(0)">x</a></div></main>; } finally { if (false) return <main />; } } catch {} return <main />; };"#,
+        Reported(1),
+    ),
+    probe(
+        r#"const Inner = () => { try { try { return <main><div><a href="javascript:void(0)">x</a></div></main>; } finally { try { throw 0; } catch {} } } catch {} return <main />; };"#,
+        Reported(1),
+    ),
+    probe(
+        r#"const Inner = () => { try { try { return <main><div><a href="javascript:void(0)">x</a></div></main>; } finally { try { throw null; } catch ({ a }) { void a; } } } catch {} return <main />; };"#,
+        Safe,
+    ),
     // An insert of the same template that always throws (D2's call, read at a native
     // element's child): with no boundary above, the client's render effect throws out of the
     // template's code (with one, it routes the throw there and the boundary shows its

@@ -332,6 +332,60 @@ fn cases() -> Vec<(&'static str, String, Vec<&'static str>)> {
         ("delete null.x", helper("delete null.x; void \"@a\";"), vec!["a D D"]),
         ("twin TDZ in a namespace", "namespace N { x; void \"@a\"; export const x = 1; }\nexport function App() { return <p />; }".to_owned(), vec!["a - -"]),
         ("twin TDZ at the module's scope", "x; void \"@a\"; let x = 1;\nexport function App() { return <p />; }".to_owned(), vec!["a - -"]),
+        // A member read of a binding in its temporal dead zone, written before the binding in
+        // the code of the function whose scope holds it: every build keeps it (Vite's default
+        // and esbuild's minifiers keep a property read; a top-level binding a bundler lowers
+        // to `var` is `undefined` there, and its member read throws as well), and no optimizer
+        // folds the binding's value into it (none, `null`, an object, an array, a function, a
+        // class).
+        ("TDZ member read", helper("x.y; void \"@a\"; let x = { y: 1 };"), vec!["a D D"]),
+        ("TDZ computed member read", helper("x[\"y\"]; void \"@a\"; const x = { y: 1 };"), vec!["a D D"]),
+        ("TDZ member read under typeof", helper("typeof x.y; void \"@a\"; const x = {};"), vec!["a D D"]),
+        ("TDZ method call", helper("x.y(); void \"@a\"; const x = { y() {} };"), vec!["a D D"]),
+        ("TDZ member read of a let with none", helper("x.y; void \"@a\"; let x;"), vec!["a D D"]),
+        ("TDZ member read of null", helper("x.y; void \"@a\"; const x = null;"), vec!["a D D"]),
+        ("TDZ member read in a block", helper("{ x.y; void \"@a\"; const x = {}; } void \"@b\";"), vec!["a D D", "b D D"]),
+        ("TDZ member read in a labelled block", helper("l: { x.y; void \"@a\"; let x = {}; }"), vec!["a D D"]),
+        ("TDZ member read in a switch case before the declaring case", helper("switch (1) { case 1: x.y; void \"@a\"; case 2: let x = {}; }"), vec!["a D D"]),
+        // A binding declared in a loop: TypeScript's or Babel's ES5 output keeps one `var`
+        // across the iterations, so the second one reads the first one's object.
+        ("twin TDZ member read in a loop's body", helper("for (const i of [1, 2]) { x.y; void \"@a\"; let x = {}; }"), vec!["a - -"]),
+        ("twin TDZ member read in a loop, skipped the first time", helper("for (const i of [0, 1]) { if (i) { x.y; void \"@a\"; } let x = {}; }"), vec!["a - -"]),
+        ("twin TDZ member read in a while loop", helper("let i = 0; while (i < 2) { if (i++) { x.y; void \"@a\"; } let x = {}; }"), vec!["a - -"]),
+        ("twin TDZ member read in a for loop's switch", helper("for (let i = 0; i < 2; i++) { switch (i) { case 1: x.y; void \"@a\"; } const x = {}; }"), vec!["a - -"]),
+        ("TDZ member read in a loop of a binding declared after it", helper("for (const i of [1]) { x.y; void \"@a\"; } const x = {};"), vec!["a D D"]),
+        ("TDZ member read at the module's scope", "x.y; void \"@a\"; let x = {};\nexport function App() { return <p />; }".to_owned(), vec!["a D D"]),
+        // Twins: an initializer a minifier inlines (Vite's default build turns
+        // `w.length; const w = "abc"` into nothing), a read after the declaration, in a nested
+        // function (it throws only where called before the declaration), optional, of a
+        // `var` or a function declaration (hoisted), caught, in a namespace (lowered to a
+        // property its other blocks may set).
+        ("twin TDZ member read of a primitive", helper("x.length; void \"@a\"; const x = \"abc\";"), vec!["a - -"]),
+        ("twin TDZ member read of a number", helper("x.y; void \"@a\"; const x = 1;"), vec!["a - -"]),
+        // SWC's minifier deletes a member read of an array, a function or an arrow, and
+        // `delete` of a member of an object; terser's (default options) any member read of a
+        // class declaration (held on their output, 2026-12-08).
+        ("twin TDZ member read of an array", helper("x.length; void \"@a\"; const x = [1];"), vec!["a - -"]),
+        ("twin TDZ member read of a function", helper("g.name; void \"@a\"; const g = () => 1;"), vec!["a - -"]),
+        ("twin TDZ member read of a function expression", helper("g.name; void \"@a\"; const g = function () {};"), vec!["a - -"]),
+        ("twin TDZ member read of a class", helper("K.name; void \"@a\"; class K {}"), vec!["a - -"]),
+        ("twin TDZ member read of a class expression", helper("K.name; void \"@a\"; const K = class {};"), vec!["a - -"]),
+        ("twin TDZ member read under delete", helper("delete x.y; void \"@a\"; const x = {};"), vec!["a - -"]),
+        ("twin TDZ member read deep under delete", helper("delete x.y.z; void \"@a\"; const x = {};"), vec!["a - -"]),
+        ("twin TDZ member read of an alias", helper("const w = {}; { x.y; void \"@a\"; const x = w; }"), vec!["a - -"]),
+        ("twin member read after the declaration", helper("let x = { y: 1 }; x.y; void \"@a\";"), vec!["a - -"]),
+        ("twin TDZ member read in a nested function", helper("const g = () => x.y; void \"@a\"; let x = {};"), vec!["a - -"]),
+        ("twin TDZ member read in a nested function called before", helper("const g = () => x.y; g(); void \"@a\"; let x = {};"), vec!["a - -"]),
+        ("twin TDZ optional member read", helper("x?.y; void \"@a\"; let x = {};"), vec!["a - -"]),
+        ("twin member read of a var before it", helper("x.y; void \"@a\"; var x = {};"), vec!["a - -"]),
+        ("twin member read of a function declaration before it", helper("g.y; void \"@a\"; function g() {}"), vec!["a - -"]),
+        ("twin TDZ member read caught", helper("try { x.y; let x = {}; } catch {} void \"@a\";"), vec!["a - -"]),
+        ("twin TDZ member read in an arm", helper("if (Math.random() > 2) { x.y; } void \"@a\"; let x = {};"), vec!["a - -"]),
+        ("twin TDZ member read in a later case", helper("switch (Math.random()) { case 0: let x = {}; break; case 1: x.y; void \"@a\"; }"), vec!["a - -"]),
+        ("twin TDZ member read in a class field", helper("class C { z = x.y; } void \"@a\"; const x = {};"), vec!["a - -"]),
+        ("twin TDZ member read in a parameter default naming the body's binding", "const x = { y: 1 };\nfunction f(a = (x.y, (() => { void \"@a\"; })())) { let x = {}; return a; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a - -"]),
+        ("twin TDZ member read in an arrow's parameter default", "const x = { y: 1 };\nconst f = (a = x.y) => { void \"@a\"; let x = {}; return a; };\nexport function App() { f(); return <p />; }".to_owned(), vec!["a - -"]),
+        ("twin TDZ member read of a binding in an outer function", "function f() { const g = () => { x.y; void \"@a\"; }; const x = {}; g(); }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a - -"]),
         ("throwing helper", "const boom = () => { throw new Error(\"boom\"); };\nfunction f() { boom(); void \"@a\"; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a D D"]),
         ("throwing helper declared after", "function f() { boom(); void \"@a\"; }\nfunction boom() { null.x; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a D D"]),
         ("throwing helper, an expression body", "const boom = () => null.x;\nfunction f() { boom(); void \"@a\"; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a D D"]),
@@ -680,6 +734,9 @@ fn dead_null_reads_follow_the_optimizer() {
         helper("void null.x; void \"@a\";"),
         helper("typeof null.x; void \"@a\";"),
         "export function App() { void \"@a\"; return <p />; }\nnull.x;".to_owned(),
+        // A member read in a temporal dead zone rests on the same premise.
+        helper("x.y; void \"@a\"; let x = {};"),
+        helper("x.y; void \"@a\"; const x = null;"),
     ];
     let mut failures = Vec::new();
     for body in &bodies {
