@@ -188,10 +188,9 @@ fn without_removed_forms(source: &str) -> String {
 
 /// Where the compile refuses a removed form, `check()` reports it (with every other refusal of
 /// the module); where it compiles, `check()` reports nothing. A module the backend refuses for
-/// another reason once the forms are gone (`solid/internal` on the JSX of a spread element's
-/// `children` on the server) is outside the verdicts'
-/// contract (`solid_plan::effective`: the compile succeeds in that mode): the rule may stay
-/// silent there, never report where the compile succeeds.
+/// another reason once the forms are gone would be outside the verdicts' contract
+/// (`solid_plan::effective`: the compile succeeds in that mode): the rule may stay silent
+/// there, never report where the compile succeeds. None is left in the table.
 #[test]
 fn check_reports_where_the_compile_refuses() {
     let built_ins = solid_compile::default_built_ins();
@@ -235,10 +234,10 @@ fn check_reports_where_the_compile_refuses() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
     assert!(refused >= 60, "{refused}");
-    // The server's spread `children` (× 2). A void element's JSX children compile since #282,
-    // and the JSX of a `children` attribute the element does not render since #353: dropped,
-    // with the roots in them, in DOM and SSR alike (as the official compiler drops them).
-    assert_eq!(otherwise, 2, "{otherwise}");
+    // A void element's JSX children compile since #282, and the JSX of a `children` attribute
+    // the element does not render (a server spread's too) since #353: dropped, with the roots
+    // in them, in DOM and SSR alike (as the official compiler drops them).
+    assert_eq!(otherwise, 0, "{otherwise}");
 }
 
 /// A compile owns its refusal: with the rule on, at any level, the compile fails with its own
@@ -321,6 +320,84 @@ fn an_unrendered_children_attributes_jsx_is_dropped() {
             let output = output.unwrap_or_else(|error| panic!("{name}: {error:?}\n{shape}"));
             assert!(
                 !output.code.contains("mark"),
+                "{name}: {shape}\n{}",
+                output.code
+            );
+        }
+    }
+}
+
+/// #353 (review): the server's spread omits a `children` beside JSX children, a `prop:` and an
+/// event handler; JSX in them is dropped with the roots in it, as the official
+/// compiler drops it (`_$ssrElement("div", p, …)`). The server failed on it with
+/// `solid/internal` before.
+#[test]
+fn a_server_spreads_omitted_props_jsx_is_dropped() {
+    let built_ins = solid_compile::default_built_ins();
+    let elements: Vec<String> = ELEMENTS.iter().map(|tag| (*tag).to_owned()).collect();
+    let shapes = [
+        "<div {...p} children={<mark />}>ok</div>",
+        "<div children={<mark>{x()}</mark>} {...p}>{y()}</div>",
+        "<div {...p} children={<mark />}>{a()}<b children={<mark />}>x</b></div>",
+        "<div {...p} prop:x={<mark />} />",
+        "<div {...p} onClick={<mark />} />",
+        "<br {...p} prop:x={<mark classList={{ a: 1 }} />} />",
+    ];
+    for shape in shapes {
+        let source = format!("// @ts-nocheck\nexport const a = {shape};\n");
+        for (name, generate) in generates(&elements) {
+            if !matches!(name, "ssr" | "ssr-hydratable") {
+                continue;
+            }
+            let output = transform(&source, &options(generate, &built_ins))
+                .unwrap_or_else(|error| panic!("{name}: {error:?}\n{shape}"));
+            assert!(
+                !output.code.contains("mark"),
+                "{name}: {shape}\n{}",
+                output.code
+            );
+        }
+    }
+}
+
+/// #353 (review): beside a spread, the universal transform renders the last static `children`
+/// attribute before it only when the element has no JSX children; any other static one before
+/// the spread is dropped with the roots in it, as the official compiler drops it. A dynamic one,
+/// or one after the spread, is a spread prop, written.
+#[test]
+fn a_universal_spreads_unrendered_children_jsx_is_dropped() {
+    let built_ins = solid_compile::default_built_ins();
+    let elements: Vec<String> = ELEMENTS.iter().map(|tag| (*tag).to_owned()).collect();
+    // (shape, whether the output writes `mark`).
+    let shapes = [
+        ("<view children={<mark />} {...p}>ok</view>", false),
+        (
+            "<view children={<mark>{x()}</mark>} {...p}>{y()}</view>",
+            true,
+        ),
+        (
+            "<view children={<mark />} children={<i />} {...p} />",
+            false,
+        ),
+        (
+            "<view children={<mark classList={{ a: 1 }} />} children=\"s\" {...p} />",
+            false,
+        ),
+        ("<view children={<i />} children={<mark />} {...p} />", true),
+        ("<view {...p} children={<mark />}>ok</view>", true),
+        ("<view children={<mark>{x()}</mark>} {...p} />", true),
+    ];
+    for (shape, written) in shapes {
+        let source = format!("// @ts-nocheck\nexport const a = {shape};\n");
+        for (name, generate) in generates(&elements) {
+            if name != "universal" {
+                continue;
+            }
+            let output = transform(&source, &options(generate, &built_ins))
+                .unwrap_or_else(|error| panic!("{name}: {error:?}\n{shape}"));
+            assert_eq!(
+                output.code.contains("mark"),
+                written,
                 "{name}: {shape}\n{}",
                 output.code
             );

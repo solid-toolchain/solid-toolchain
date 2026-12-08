@@ -579,6 +579,15 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
         let mut sources = Vec::new();
         let mut running = Vec::new();
         let mut first = false;
+        // The `children` attribute the plan promoted to the element's child (its container).
+        let promoted = match element.children.first() {
+            Some(PlanNode::Insert(child))
+                if element.children_source == solid_plan::ChildrenSource::ChildrenAttribute =>
+            {
+                Some(child.span)
+            }
+            _ => None,
+        };
         // Only refs stay attributes beside a spread; they take their place in source order.
         let mut attrs = element
             .attrs
@@ -697,6 +706,16 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
             // Static before the first spread: never a prop (the plan makes it the element's
             // child when it has no JSX children).
             if key == "children" {
+                // Another one renders nothing: dropped, with the roots in it (#353).
+                if let SpreadEntry::Prop {
+                    value: SpreadValue::Expression { value, .. },
+                    ..
+                } = entry
+                    && !promoted
+                        .is_some_and(|child| span.start <= child.start && child.end <= span.end)
+                {
+                    self.drop_source(value.0);
+                }
                 continue;
             }
             self.request("setProp");

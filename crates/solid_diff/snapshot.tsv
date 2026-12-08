@@ -1118,6 +1118,7 @@ config/refresh-jsx	crates/solid_diff/probes/server-fn-broadcast.tsx	af64724c8602
 config/refresh-jsx	crates/solid_diff/probes/server-fn-names.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/server-fn-ts-jsx.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/source-names-prefixes.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
+config/refresh-jsx	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/ssr-attrs-objects.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/ssr-attrs-runtime.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/ssr-child-properties.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
@@ -2861,6 +2862,7 @@ jsx/dom	crates/solid_diff/probes/server-fn-broadcast.tsx	d31e499e19a222a1 - - - 
 jsx/dom	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dom	crates/solid_diff/probes/server-fn-ts-jsx.tsx	0592148c00620152 - - - - -
 jsx/dom	crates/solid_diff/probes/source-names-prefixes.tsx	05cfa8cbf938fa5c - - - - -
+jsx/dom	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	421f354589765550 - - - - -
 jsx/dom	crates/solid_diff/probes/ssr-attrs-objects.tsx	e5419416de666b8d - - - - -
 jsx/dom	crates/solid_diff/probes/ssr-attrs-runtime.tsx	513b6fc2c106ebf5 - - - - -
 jsx/dom	crates/solid_diff/probes/ssr-child-properties.tsx	714dd8c58c2bc450 - - - - -
@@ -4203,6 +4205,7 @@ jsx/dom-hydratable	crates/solid_diff/probes/server-fn-broadcast.tsx	42a60e0333c4
 jsx/dom-hydratable	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/server-fn-ts-jsx.tsx	4c727ab495b60a90 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/source-names-prefixes.tsx	fb654f1e79f1d800 - - - - -
+jsx/dom-hydratable	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	cf966606c3560627 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/ssr-attrs-objects.tsx	48c5bb1cbb4b940b - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/ssr-attrs-runtime.tsx	137b28635d2e04b2 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/ssr-child-properties.tsx	6119b8d98043cbfc - - - - -
@@ -5545,6 +5548,7 @@ jsx/dom-hydratable-dev	crates/solid_diff/probes/server-fn-broadcast.tsx	42a60e03
 jsx/dom-hydratable-dev	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/server-fn-ts-jsx.tsx	9028a5772ff5daf1 - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/source-names-prefixes.tsx	8df6e8427171d1ed - - - - -
+jsx/dom-hydratable-dev	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	7b0ca48fdc6e9736 - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-attrs-objects.tsx	fa54b91a1cfc984c - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-attrs-runtime.tsx	4e2c0830b0934ca4 - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-child-properties.tsx	0d3fb78593b13cee - - - - -
@@ -6887,6 +6891,7 @@ jsx/dom/built-ins	crates/solid_diff/probes/server-fn-broadcast.tsx	d31e499e19a22
 jsx/dom/built-ins	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/server-fn-ts-jsx.tsx	0592148c00620152 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/source-names-prefixes.tsx	05cfa8cbf938fa5c - - - - -
+jsx/dom/built-ins	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	421f354589765550 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/ssr-attrs-objects.tsx	e5419416de666b8d - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/ssr-attrs-runtime.tsx	513b6fc2c106ebf5 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/ssr-child-properties.tsx	714dd8c58c2bc450 - - - - -
@@ -8229,6 +8234,7 @@ jsx/dom/delegated-events	crates/solid_diff/probes/server-fn-broadcast.tsx	d31e49
 jsx/dom/delegated-events	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/server-fn-ts-jsx.tsx	0592148c00620152 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/source-names-prefixes.tsx	05cfa8cbf938fa5c - - - - -
+jsx/dom/delegated-events	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	421f354589765550 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/ssr-attrs-objects.tsx	e5419416de666b8d - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/ssr-attrs-runtime.tsx	513b6fc2c106ebf5 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/ssr-child-properties.tsx	714dd8c58c2bc450 - - - - -
@@ -9571,6 +9577,7 @@ jsx/dom/dev	crates/solid_diff/probes/server-fn-broadcast.tsx	d31e499e19a222a1 - 
 jsx/dom/dev	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/server-fn-ts-jsx.tsx	1d4e588b367ea485 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/source-names-prefixes.tsx	4f5b5a2c15c5a02d - - - - -
+jsx/dom/dev	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	3427cd333e155f0e - - - - -
 jsx/dom/dev	crates/solid_diff/probes/ssr-attrs-objects.tsx	9129812f9ffe0b32 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/ssr-attrs-runtime.tsx	066c2a41092735cd - - - - -
 jsx/dom/dev	crates/solid_diff/probes/ssr-child-properties.tsx	70db7ee86ac444df - - - - -
@@ -10913,6 +10920,7 @@ jsx/dom/effect-wrapper-named	crates/solid_diff/probes/server-fn-broadcast.tsx	d3
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/server-fn-ts-jsx.tsx	0592148c00620152 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/source-names-prefixes.tsx	05cfa8cbf938fa5c - - - - -
+jsx/dom/effect-wrapper-named	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	421f354589765550 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-attrs-objects.tsx	5adc047cd1533fc1 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-attrs-runtime.tsx	04f478194d579fcf - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-child-properties.tsx	023d0eebc5ec05f6 - - - - -
@@ -12255,6 +12263,7 @@ jsx/dom/effect-wrapper-off	crates/solid_diff/probes/server-fn-broadcast.tsx	d31e
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/server-fn-ts-jsx.tsx	0592148c00620152 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/source-names-prefixes.tsx	05cfa8cbf938fa5c - - - - -
+jsx/dom/effect-wrapper-off	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	421f354589765550 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-attrs-objects.tsx	6ee016fd87931bad - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-attrs-runtime.tsx	7e8a03da7cbc26e2 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-child-properties.tsx	5842c6a714c77960 - - - - -
@@ -13597,6 +13606,7 @@ jsx/dom/hoist-props-off	crates/solid_diff/probes/server-fn-broadcast.tsx	d31e499
 jsx/dom/hoist-props-off	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/server-fn-ts-jsx.tsx	0592148c00620152 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/source-names-prefixes.tsx	05cfa8cbf938fa5c - - - - -
+jsx/dom/hoist-props-off	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	421f354589765550 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-attrs-objects.tsx	e5419416de666b8d - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-attrs-runtime.tsx	513b6fc2c106ebf5 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-child-properties.tsx	714dd8c58c2bc450 - - - - -
@@ -14939,6 +14949,7 @@ jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/server-fn-broadcast.tsx	6
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/server-fn-ts-jsx.tsx	bab8f7443f934697 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/source-names-prefixes.tsx	146f8098a17d27a1 - - - - -
+jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	5035e1a7077dd4cd - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-attrs-objects.tsx	ec12aff85fb15463 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-attrs-runtime.tsx	9a75e3079ecde85d - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-child-properties.tsx	646f060c7ecaa2f0 - - - - -
@@ -16281,6 +16292,7 @@ jsx/dom/lower-show-off	crates/solid_diff/probes/server-fn-broadcast.tsx	d31e499e
 jsx/dom/lower-show-off	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/server-fn-ts-jsx.tsx	0592148c00620152 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/source-names-prefixes.tsx	05cfa8cbf938fa5c - - - - -
+jsx/dom/lower-show-off	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	421f354589765550 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-attrs-objects.tsx	e5419416de666b8d - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-attrs-runtime.tsx	513b6fc2c106ebf5 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-child-properties.tsx	714dd8c58c2bc450 - - - - -
@@ -17623,6 +17635,7 @@ jsx/dom/memo-wrapper-named	crates/solid_diff/probes/server-fn-broadcast.tsx	d31e
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/server-fn-ts-jsx.tsx	0592148c00620152 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/source-names-prefixes.tsx	05cfa8cbf938fa5c - - - - -
+jsx/dom/memo-wrapper-named	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	421f354589765550 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-attrs-objects.tsx	e5419416de666b8d - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-attrs-runtime.tsx	513b6fc2c106ebf5 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-child-properties.tsx	aa763b1f10a84bea - - - - -
@@ -18965,6 +18978,7 @@ jsx/dom/memo-wrapper-off	crates/solid_diff/probes/server-fn-broadcast.tsx	d31e49
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/server-fn-ts-jsx.tsx	0592148c00620152 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/source-names-prefixes.tsx	05cfa8cbf938fa5c - - - - -
+jsx/dom/memo-wrapper-off	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	421f354589765550 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-attrs-objects.tsx	e5419416de666b8d - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-attrs-runtime.tsx	513b6fc2c106ebf5 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-child-properties.tsx	081ea6f258c7d856 - - - - -
@@ -20307,6 +20321,7 @@ jsx/dom/module-name	crates/solid_diff/probes/server-fn-broadcast.tsx	f94e9b32af6
 jsx/dom/module-name	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/server-fn-ts-jsx.tsx	11c14c2b77338e6a - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/source-names-prefixes.tsx	a96250e62f75d914 - - - - -
+jsx/dom/module-name	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	7bbc6d71dd276f50 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/ssr-attrs-objects.tsx	7ef156dc1148cadd - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/ssr-attrs-runtime.tsx	7330ebe75a69fd25 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/ssr-child-properties.tsx	cc0d68360acb70e8 - - - - -
@@ -21649,6 +21664,7 @@ jsx/dom/no-context-custom-elements	crates/solid_diff/probes/server-fn-broadcast.
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/server-fn-ts-jsx.tsx	0592148c00620152 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/source-names-prefixes.tsx	05cfa8cbf938fa5c - - - - -
+jsx/dom/no-context-custom-elements	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	421f354589765550 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-attrs-objects.tsx	e5419416de666b8d - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-attrs-runtime.tsx	513b6fc2c106ebf5 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-child-properties.tsx	714dd8c58c2bc450 - - - - -
@@ -22991,6 +23007,7 @@ jsx/dom/no-delegate-events	crates/solid_diff/probes/server-fn-broadcast.tsx	d31e
 jsx/dom/no-delegate-events	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/server-fn-ts-jsx.tsx	ada731ed0b6b2e79 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/source-names-prefixes.tsx	b200a8151dacd00f - - - - -
+jsx/dom/no-delegate-events	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	421f354589765550 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-attrs-objects.tsx	e5419416de666b8d - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-attrs-runtime.tsx	513b6fc2c106ebf5 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-child-properties.tsx	714dd8c58c2bc450 - - - - -
@@ -24333,6 +24350,7 @@ jsx/dom/no-inline-styles	crates/solid_diff/probes/server-fn-broadcast.tsx	d31e49
 jsx/dom/no-inline-styles	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/server-fn-ts-jsx.tsx	0592148c00620152 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/source-names-prefixes.tsx	05cfa8cbf938fa5c - - - - -
+jsx/dom/no-inline-styles	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	421f354589765550 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-attrs-objects.tsx	bf2e2313ce9851f7 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-attrs-runtime.tsx	ff504205194cd4a9 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-child-properties.tsx	714dd8c58c2bc450 - - - - -
@@ -25675,6 +25693,7 @@ jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/server-fn-broadcast.tsx	d3
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/server-fn-ts-jsx.tsx	0592148c00620152 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/source-names-prefixes.tsx	05cfa8cbf938fa5c - - - - -
+jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	421f354589765550 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-attrs-objects.tsx	e5419416de666b8d - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-attrs-runtime.tsx	513b6fc2c106ebf5 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-child-properties.tsx	28c8a9680d6406d3 - - - - -
@@ -27017,6 +27036,7 @@ jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/server-fn-broadcast.
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/server-fn-ts-jsx.tsx	0592148c00620152 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/source-names-prefixes.tsx	05cfa8cbf938fa5c - - - - -
+jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	421f354589765550 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-attrs-objects.tsx	e5419416de666b8d - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-attrs-runtime.tsx	513b6fc2c106ebf5 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-child-properties.tsx	714dd8c58c2bc450 - - - - -
@@ -28359,6 +28379,7 @@ jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/server-fn-broadcast.ts
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/server-fn-ts-jsx.tsx	0592148c00620152 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/source-names-prefixes.tsx	05cfa8cbf938fa5c - - - - -
+jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	421f354589765550 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-attrs-objects.tsx	e5419416de666b8d - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-attrs-runtime.tsx	513b6fc2c106ebf5 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-child-properties.tsx	714dd8c58c2bc450 - - - - -
@@ -29701,6 +29722,7 @@ jsx/dom/omit-quotes-off	crates/solid_diff/probes/server-fn-broadcast.tsx	d31e499
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/server-fn-ts-jsx.tsx	0592148c00620152 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/source-names-prefixes.tsx	05cfa8cbf938fa5c - - - - -
+jsx/dom/omit-quotes-off	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	421f354589765550 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-attrs-objects.tsx	9518cb511575e457 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-attrs-runtime.tsx	e55ad9243642caf5 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-child-properties.tsx	714dd8c58c2bc450 - - - - -
@@ -31043,6 +31065,7 @@ jsx/dom/require-import-source	crates/solid_diff/probes/server-fn-broadcast.tsx	1
 jsx/dom/require-import-source	crates/solid_diff/probes/server-fn-names.tsx	a609a7cde05ee4aa - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/server-fn-ts-jsx.tsx	ebee440dbe829445 - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/source-names-prefixes.tsx	26c70190279a77ce - - - - -
+jsx/dom/require-import-source	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	61cb0a83e1c3940d - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/ssr-attrs-objects.tsx	bb3e2a729e256390 - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/ssr-attrs-runtime.tsx	09f836babb3d4d78 - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/ssr-child-properties.tsx	a08df89a454b69c5 - - - - -
@@ -32385,6 +32408,7 @@ jsx/dom/source-map	crates/solid_diff/probes/server-fn-broadcast.tsx	d31e499e19a2
 jsx/dom/source-map	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 c51f78e297ec75c4 - - - -
 jsx/dom/source-map	crates/solid_diff/probes/server-fn-ts-jsx.tsx	0592148c00620152 02e941b74b0e294f - - - -
 jsx/dom/source-map	crates/solid_diff/probes/source-names-prefixes.tsx	05cfa8cbf938fa5c 6a7baeacd3db6b5d - - - -
+jsx/dom/source-map	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	421f354589765550 7ec3eb4cea0bce1b - - - -
 jsx/dom/source-map	crates/solid_diff/probes/ssr-attrs-objects.tsx	e5419416de666b8d cab3281809a80889 - - - -
 jsx/dom/source-map	crates/solid_diff/probes/ssr-attrs-runtime.tsx	513b6fc2c106ebf5 49764d8f4298f6aa - - - -
 jsx/dom/source-map	crates/solid_diff/probes/ssr-child-properties.tsx	714dd8c58c2bc450 fb230db6c4f12182 - - - -
@@ -33727,6 +33751,7 @@ jsx/dom/source-names	crates/solid_diff/probes/server-fn-broadcast.tsx	d31e499e19
 jsx/dom/source-names	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/server-fn-ts-jsx.tsx	1d4e588b367ea485 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/source-names-prefixes.tsx	4f5b5a2c15c5a02d - - - - -
+jsx/dom/source-names	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	3427cd333e155f0e - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/ssr-attrs-objects.tsx	9129812f9ffe0b32 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/ssr-attrs-runtime.tsx	8e0f71439ac0919e - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/ssr-child-properties.tsx	70db7ee86ac444df - - - - -
@@ -35069,6 +35094,7 @@ jsx/dom/static-marker	crates/solid_diff/probes/server-fn-broadcast.tsx	d31e499e1
 jsx/dom/static-marker	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/server-fn-ts-jsx.tsx	0592148c00620152 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/source-names-prefixes.tsx	05cfa8cbf938fa5c - - - - -
+jsx/dom/static-marker	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	421f354589765550 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/ssr-attrs-objects.tsx	e5419416de666b8d - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/ssr-attrs-runtime.tsx	e93c81ae6ecf45bc - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/ssr-child-properties.tsx	714dd8c58c2bc450 - - - - -
@@ -36411,6 +36437,7 @@ jsx/dom/syntax-jsx	crates/solid_diff/probes/server-fn-broadcast.tsx	d31e499e19a2
 jsx/dom/syntax-jsx	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/server-fn-ts-jsx.tsx	0592148c00620152 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/source-names-prefixes.tsx	05cfa8cbf938fa5c - - - - -
+jsx/dom/syntax-jsx	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	421f354589765550 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-attrs-objects.tsx	e5419416de666b8d - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-attrs-runtime.tsx	513b6fc2c106ebf5 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-child-properties.tsx	714dd8c58c2bc450 - - - - -
@@ -37753,6 +37780,7 @@ jsx/dom/validate-off	crates/solid_diff/probes/server-fn-broadcast.tsx	d31e499e19
 jsx/dom/validate-off	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/server-fn-ts-jsx.tsx	0592148c00620152 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/source-names-prefixes.tsx	05cfa8cbf938fa5c - - - - -
+jsx/dom/validate-off	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	421f354589765550 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/ssr-attrs-objects.tsx	e5419416de666b8d - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/ssr-attrs-runtime.tsx	513b6fc2c106ebf5 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/ssr-child-properties.tsx	714dd8c58c2bc450 - - - - -
@@ -39095,6 +39123,7 @@ jsx/dynamic	crates/solid_diff/probes/server-fn-broadcast.tsx	d31e499e19a222a1 - 
 jsx/dynamic	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dynamic	crates/solid_diff/probes/server-fn-ts-jsx.tsx	0592148c00620152 - - - - -
 jsx/dynamic	crates/solid_diff/probes/source-names-prefixes.tsx	05cfa8cbf938fa5c - - - - -
+jsx/dynamic	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	421f354589765550 - - - - -
 jsx/dynamic	crates/solid_diff/probes/ssr-attrs-objects.tsx	276b4115cc04b936 - - - - -
 jsx/dynamic	crates/solid_diff/probes/ssr-attrs-runtime.tsx	123b00d96f8d48a8 - - - - -
 jsx/dynamic	crates/solid_diff/probes/ssr-child-properties.tsx	f07a0c0b8a8e3750 - - - - -
@@ -40437,6 +40466,7 @@ jsx/dynamic-hydratable	crates/solid_diff/probes/server-fn-broadcast.tsx	42a60e03
 jsx/dynamic-hydratable	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/server-fn-ts-jsx.tsx	4c727ab495b60a90 - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/source-names-prefixes.tsx	fb654f1e79f1d800 - - - - -
+jsx/dynamic-hydratable	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	cf966606c3560627 - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-attrs-objects.tsx	f81de2aad5c0f860 - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-attrs-runtime.tsx	240695b99736c2fc - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-child-properties.tsx	a919684d133557a3 - - - - -
@@ -41779,6 +41809,7 @@ jsx/dynamic-hydratable-dev	crates/solid_diff/probes/server-fn-broadcast.tsx	42a6
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/server-fn-ts-jsx.tsx	9028a5772ff5daf1 - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/source-names-prefixes.tsx	8df6e8427171d1ed - - - - -
+jsx/dynamic-hydratable-dev	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	7b0ca48fdc6e9736 - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-attrs-objects.tsx	232161d6543b3be3 - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-attrs-runtime.tsx	ad5762311d7aeb36 - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-child-properties.tsx	700bc3ae694ff0cb - - - - -
@@ -43121,6 +43152,7 @@ jsx/dynamic/dev	crates/solid_diff/probes/server-fn-broadcast.tsx	d31e499e19a222a
 jsx/dynamic/dev	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/server-fn-ts-jsx.tsx	1d4e588b367ea485 - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/source-names-prefixes.tsx	4f5b5a2c15c5a02d - - - - -
+jsx/dynamic/dev	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	3427cd333e155f0e - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/ssr-attrs-objects.tsx	6f107966db629c45 - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/ssr-attrs-runtime.tsx	5cb5045d4b3dc543 - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/ssr-child-properties.tsx	98ebbfe1e5181257 - - - - -
@@ -44463,6 +44495,7 @@ jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/server-fn-broadcast.tsx	035
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/server-fn-ts-jsx.tsx	adbfeccdb2b466bc - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/source-names-prefixes.tsx	2acea6496801eaed - - - - -
+jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	331b82ee86dac7bb - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-attrs-objects.tsx	dcca6a9fc31971f1 - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-attrs-runtime.tsx	e45d00afa122b75c - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-child-properties.tsx	ead2eb2bbd7cd3b9 - - - - -
@@ -45805,6 +45838,7 @@ jsx/dynamic/renderer-module-default	crates/solid_diff/probes/server-fn-broadcast
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/server-fn-ts-jsx.tsx	5c071b98a734bf1b - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/source-names-prefixes.tsx	fb3f53156151b5ad - - - - -
+jsx/dynamic/renderer-module-default	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	5e1df70de4e73811 - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-attrs-objects.tsx	0881ea693cacae57 - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-attrs-runtime.tsx	fcebfdd12e298e1f - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-child-properties.tsx	b5f99a80ba80bf47 - - - - -
@@ -47147,6 +47181,7 @@ jsx/dynamic/source-map	crates/solid_diff/probes/server-fn-broadcast.tsx	d31e499e
 jsx/dynamic/source-map	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 c51f78e297ec75c4 - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/server-fn-ts-jsx.tsx	0592148c00620152 02e941b74b0e294f - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/source-names-prefixes.tsx	05cfa8cbf938fa5c 6a7baeacd3db6b5d - - - -
+jsx/dynamic/source-map	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	421f354589765550 7ec3eb4cea0bce1b - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/ssr-attrs-objects.tsx	276b4115cc04b936 cab3281809a80889 - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/ssr-attrs-runtime.tsx	123b00d96f8d48a8 49764d8f4298f6aa - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/ssr-child-properties.tsx	f07a0c0b8a8e3750 e916b44b5f041ffe - - - -
@@ -48489,6 +48524,7 @@ jsx/ssr	crates/solid_diff/probes/server-fn-broadcast.tsx	65b7395e1b219bdc - - - 
 jsx/ssr	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/ssr	crates/solid_diff/probes/server-fn-ts-jsx.tsx	530a3012767d3608 - - - - -
 jsx/ssr	crates/solid_diff/probes/source-names-prefixes.tsx	ad577c2c3d308375 - - - - -
+jsx/ssr	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	7819b47e9dc65337 - - - - -
 jsx/ssr	crates/solid_diff/probes/ssr-attrs-objects.tsx	fda987bd9298e20a - - - - -
 jsx/ssr	crates/solid_diff/probes/ssr-attrs-runtime.tsx	f4a61cae890ffee8 - - - - -
 jsx/ssr	crates/solid_diff/probes/ssr-child-properties.tsx	92a814b82168cd5f - - - - -
@@ -49831,6 +49867,7 @@ jsx/ssr-hydratable	crates/solid_diff/probes/server-fn-broadcast.tsx	41ee5640f021
 jsx/ssr-hydratable	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/server-fn-ts-jsx.tsx	64489f5b0936471f - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/source-names-prefixes.tsx	185020f929487480 - - - - -
+jsx/ssr-hydratable	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	2071c161dba0c4f0 - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/ssr-attrs-objects.tsx	14ee08b83339eded - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/ssr-attrs-runtime.tsx	da48fcd005975f80 - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/ssr-child-properties.tsx	0813200ddfdf2cbe - - - - -
@@ -51173,6 +51210,7 @@ jsx/ssr-hydratable/source-map	crates/solid_diff/probes/server-fn-broadcast.tsx	4
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 c51f78e297ec75c4 - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/server-fn-ts-jsx.tsx	64489f5b0936471f e406aefc72fa13b5 - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/source-names-prefixes.tsx	185020f929487480 43111697db46d1a6 - - - -
+jsx/ssr-hydratable/source-map	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	2071c161dba0c4f0 844aab25cc2bf16a - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/ssr-attrs-objects.tsx	14ee08b83339eded a8caa09f966a4c8b - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/ssr-attrs-runtime.tsx	da48fcd005975f80 b24235d775f41f9f - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/ssr-child-properties.tsx	0813200ddfdf2cbe 315f0615e08be1c8 - - - -
@@ -52515,6 +52553,7 @@ jsx/ssr/dev	crates/solid_diff/probes/server-fn-broadcast.tsx	65b7395e1b219bdc - 
 jsx/ssr/dev	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/server-fn-ts-jsx.tsx	530a3012767d3608 - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/source-names-prefixes.tsx	ad577c2c3d308375 - - - - -
+jsx/ssr/dev	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	7819b47e9dc65337 - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/ssr-attrs-objects.tsx	fda987bd9298e20a - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/ssr-attrs-runtime.tsx	f4a61cae890ffee8 - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/ssr-child-properties.tsx	65a792335b236e8c - - - - -
@@ -53857,6 +53896,7 @@ jsx/ssr/hoist-props-off	crates/solid_diff/probes/server-fn-broadcast.tsx	65b7395
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/server-fn-ts-jsx.tsx	530a3012767d3608 - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/source-names-prefixes.tsx	ad577c2c3d308375 - - - - -
+jsx/ssr/hoist-props-off	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	7819b47e9dc65337 - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/ssr-attrs-objects.tsx	fda987bd9298e20a - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/ssr-attrs-runtime.tsx	f4a61cae890ffee8 - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/ssr-child-properties.tsx	f97e1edae5590629 - - - - -
@@ -55199,6 +55239,7 @@ jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/server-fn-broadcast.
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 c51f78e297ec75c4 - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/server-fn-ts-jsx.tsx	530a3012767d3608 32915cac239df385 - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/source-names-prefixes.tsx	ad577c2c3d308375 8b6bf7025d9cecd2 - - - -
+jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	7819b47e9dc65337 a4a5987f984ea640 - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/ssr-attrs-objects.tsx	fda987bd9298e20a f6316a27a3fe33eb - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/ssr-attrs-runtime.tsx	f4a61cae890ffee8 54e4f265e4b023c9 - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/ssr-child-properties.tsx	f97e1edae5590629 988b5141021fa60e - - - -
@@ -56541,6 +56582,7 @@ jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/server-fn-broadcas
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/server-fn-ts-jsx.tsx	530a3012767d3608 - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/source-names-prefixes.tsx	ad577c2c3d308375 - - - - -
+jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	7819b47e9dc65337 - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/ssr-attrs-objects.tsx	fda987bd9298e20a - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/ssr-attrs-runtime.tsx	f4a61cae890ffee8 - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/ssr-child-properties.tsx	f93157b06ecde938 - - - - -
@@ -57883,6 +57925,7 @@ jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/server-fn-broadcast.tsx	65
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/server-fn-ts-jsx.tsx	530a3012767d3608 - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/source-names-prefixes.tsx	ad577c2c3d308375 - - - - -
+jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	7819b47e9dc65337 - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/ssr-attrs-objects.tsx	fda987bd9298e20a - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/ssr-attrs-runtime.tsx	f4a61cae890ffee8 - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/ssr-child-properties.tsx	6840e98fca5166a2 - - - - -
@@ -59225,6 +59268,7 @@ jsx/ssr/source-map	crates/solid_diff/probes/server-fn-broadcast.tsx	65b7395e1b21
 jsx/ssr/source-map	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 c51f78e297ec75c4 - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/server-fn-ts-jsx.tsx	530a3012767d3608 32915cac239df385 - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/source-names-prefixes.tsx	ad577c2c3d308375 8b6bf7025d9cecd2 - - - -
+jsx/ssr/source-map	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	7819b47e9dc65337 a4a5987f984ea640 - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/ssr-attrs-objects.tsx	fda987bd9298e20a f6316a27a3fe33eb - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/ssr-attrs-runtime.tsx	f4a61cae890ffee8 54e4f265e4b023c9 - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/ssr-child-properties.tsx	92a814b82168cd5f 99d5a7ab7a8bb4ae - - - -
@@ -60567,6 +60611,7 @@ jsx/ssr/source-names	crates/solid_diff/probes/server-fn-broadcast.tsx	65b7395e1b
 jsx/ssr/source-names	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/server-fn-ts-jsx.tsx	530a3012767d3608 - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/source-names-prefixes.tsx	ad577c2c3d308375 - - - - -
+jsx/ssr/source-names	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	7819b47e9dc65337 - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/ssr-attrs-objects.tsx	fda987bd9298e20a - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/ssr-attrs-runtime.tsx	f4a61cae890ffee8 - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/ssr-child-properties.tsx	65a792335b236e8c - - - - -
@@ -61909,6 +61954,7 @@ jsx/universal	crates/solid_diff/probes/server-fn-broadcast.tsx	0352e83e38c35fd5 
 jsx/universal	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/universal	crates/solid_diff/probes/server-fn-ts-jsx.tsx	adbfeccdb2b466bc - - - - -
 jsx/universal	crates/solid_diff/probes/source-names-prefixes.tsx	2acea6496801eaed - - - - -
+jsx/universal	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	331b82ee86dac7bb - - - - -
 jsx/universal	crates/solid_diff/probes/ssr-attrs-objects.tsx	dcca6a9fc31971f1 - - - - -
 jsx/universal	crates/solid_diff/probes/ssr-attrs-runtime.tsx	e45d00afa122b75c - - - - -
 jsx/universal	crates/solid_diff/probes/ssr-child-properties.tsx	ead2eb2bbd7cd3b9 - - - - -
@@ -63251,6 +63297,7 @@ jsx/universal/built-ins	crates/solid_diff/probes/server-fn-broadcast.tsx	0352e83
 jsx/universal/built-ins	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/server-fn-ts-jsx.tsx	adbfeccdb2b466bc - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/source-names-prefixes.tsx	2acea6496801eaed - - - - -
+jsx/universal/built-ins	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	331b82ee86dac7bb - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/ssr-attrs-objects.tsx	dcca6a9fc31971f1 - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/ssr-attrs-runtime.tsx	e45d00afa122b75c - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/ssr-child-properties.tsx	ead2eb2bbd7cd3b9 - - - - -
@@ -64593,6 +64640,7 @@ jsx/universal/effect-wrapper-named	crates/solid_diff/probes/server-fn-broadcast.
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/server-fn-ts-jsx.tsx	adbfeccdb2b466bc - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/source-names-prefixes.tsx	2acea6496801eaed - - - - -
+jsx/universal/effect-wrapper-named	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	331b82ee86dac7bb - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-attrs-objects.tsx	5e8b516691d2dbb7 - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-attrs-runtime.tsx	7ce49d02e818f1a4 - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-child-properties.tsx	25e3ee464eb34e81 - - - - -
@@ -65935,6 +65983,7 @@ jsx/universal/effect-wrapper-off	crates/solid_diff/probes/server-fn-broadcast.ts
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/server-fn-ts-jsx.tsx	adbfeccdb2b466bc - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/source-names-prefixes.tsx	2acea6496801eaed - - - - -
+jsx/universal/effect-wrapper-off	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	331b82ee86dac7bb - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-attrs-objects.tsx	44fe4f9ab6af2e93 - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-attrs-runtime.tsx	4a29cad26d8d669e - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-child-properties.tsx	945c0b3770361bc5 - - - - -
@@ -67277,6 +67326,7 @@ jsx/universal/lower-show-off	crates/solid_diff/probes/server-fn-broadcast.tsx	03
 jsx/universal/lower-show-off	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/server-fn-ts-jsx.tsx	adbfeccdb2b466bc - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/source-names-prefixes.tsx	2acea6496801eaed - - - - -
+jsx/universal/lower-show-off	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	331b82ee86dac7bb - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-attrs-objects.tsx	dcca6a9fc31971f1 - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-attrs-runtime.tsx	e45d00afa122b75c - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-child-properties.tsx	ead2eb2bbd7cd3b9 - - - - -
@@ -68619,6 +68669,7 @@ jsx/universal/memo-wrapper-named	crates/solid_diff/probes/server-fn-broadcast.ts
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/server-fn-ts-jsx.tsx	adbfeccdb2b466bc - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/source-names-prefixes.tsx	2acea6496801eaed - - - - -
+jsx/universal/memo-wrapper-named	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	331b82ee86dac7bb - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-attrs-objects.tsx	dcca6a9fc31971f1 - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-attrs-runtime.tsx	e45d00afa122b75c - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-child-properties.tsx	74fde8a6c984934b - - - - -
@@ -69961,6 +70012,7 @@ jsx/universal/memo-wrapper-off	crates/solid_diff/probes/server-fn-broadcast.tsx	
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/server-fn-ts-jsx.tsx	adbfeccdb2b466bc - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/source-names-prefixes.tsx	2acea6496801eaed - - - - -
+jsx/universal/memo-wrapper-off	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	331b82ee86dac7bb - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-attrs-objects.tsx	dcca6a9fc31971f1 - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-attrs-runtime.tsx	e45d00afa122b75c - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-child-properties.tsx	3a8da80e476e6c94 - - - - -
@@ -71303,6 +71355,7 @@ jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/server-fn-broadcast.
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/server-fn-ts-jsx.tsx	adbfeccdb2b466bc - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/source-names-prefixes.tsx	2acea6496801eaed - - - - -
+jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	331b82ee86dac7bb - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-attrs-objects.tsx	dcca6a9fc31971f1 - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-attrs-runtime.tsx	e45d00afa122b75c - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-child-properties.tsx	987cf48e266e6a7b - - - - -
@@ -72645,6 +72698,7 @@ jsx/universal/source-map	crates/solid_diff/probes/server-fn-broadcast.tsx	a31b60
 jsx/universal/source-map	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 c51f78e297ec75c4 - - - -
 jsx/universal/source-map	crates/solid_diff/probes/server-fn-ts-jsx.tsx	40683a053b81e756 47d742a963fdb3ad - - - -
 jsx/universal/source-map	crates/solid_diff/probes/source-names-prefixes.tsx	dc7577642492dab7 de49f1c649e28150 - - - -
+jsx/universal/source-map	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	70475d1b01bbda2d b3acdaacbe3b9371 - - - -
 jsx/universal/source-map	crates/solid_diff/probes/ssr-attrs-objects.tsx	9682fd90c95d3070 49c979bf74ef6828 - - - -
 jsx/universal/source-map	crates/solid_diff/probes/ssr-attrs-runtime.tsx	641926adeded666e 707561719f0762bf - - - -
 jsx/universal/source-map	crates/solid_diff/probes/ssr-child-properties.tsx	b42db071d98e6589 dfd406ce83cccc35 - - - -
@@ -73987,6 +74041,7 @@ jsx/universal/static-marker	crates/solid_diff/probes/server-fn-broadcast.tsx	035
 jsx/universal/static-marker	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/server-fn-ts-jsx.tsx	adbfeccdb2b466bc - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/source-names-prefixes.tsx	2acea6496801eaed - - - - -
+jsx/universal/static-marker	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	331b82ee86dac7bb - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/ssr-attrs-objects.tsx	dcca6a9fc31971f1 - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/ssr-attrs-runtime.tsx	2d8340ea6264e5b7 - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/ssr-child-properties.tsx	ead2eb2bbd7cd3b9 - - - - -
@@ -75329,6 +75384,7 @@ jsx/unsupported-generate	crates/solid_diff/probes/server-fn-broadcast.tsx	af6472
 jsx/unsupported-generate	crates/solid_diff/probes/server-fn-names.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/server-fn-ts-jsx.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/source-names-prefixes.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
+jsx/unsupported-generate	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/ssr-attrs-objects.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/ssr-attrs-runtime.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/ssr-child-properties.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
@@ -76811,6 +76867,7 @@ lazy	crates/solid_diff/probes/source-names-parse-error.ts	af64724c8602eb6e - - -
 lazy	crates/solid_diff/probes/source-names-prefixes.tsx	26c70190279a77ce - - - - -
 lazy	crates/solid_diff/probes/source-names-primitives.ts	075f68652f77a562 - - - - -
 lazy	crates/solid_diff/probes/source-names-untouched.ts	e43e6717f46cac91 - - - - -
+lazy	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	61cb0a83e1c3940d - - - - -
 lazy	crates/solid_diff/probes/ssr-attrs-objects.tsx	bb3e2a729e256390 - - - - -
 lazy	crates/solid_diff/probes/ssr-attrs-runtime.tsx	09f836babb3d4d78 - - - - -
 lazy	crates/solid_diff/probes/ssr-child-properties.tsx	a08df89a454b69c5 - - - - -
@@ -78319,6 +78376,7 @@ lazy/source-map	crates/solid_diff/probes/source-names-parse-error.ts	af64724c860
 lazy/source-map	crates/solid_diff/probes/source-names-prefixes.tsx	26c70190279a77ce - - - - -
 lazy/source-map	crates/solid_diff/probes/source-names-primitives.ts	075f68652f77a562 - - - - -
 lazy/source-map	crates/solid_diff/probes/source-names-untouched.ts	e43e6717f46cac91 - - - - -
+lazy/source-map	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	61cb0a83e1c3940d - - - - -
 lazy/source-map	crates/solid_diff/probes/ssr-attrs-objects.tsx	bb3e2a729e256390 - - - - -
 lazy/source-map	crates/solid_diff/probes/ssr-attrs-runtime.tsx	09f836babb3d4d78 - - - - -
 lazy/source-map	crates/solid_diff/probes/ssr-child-properties.tsx	a08df89a454b69c5 - - - - -
@@ -79649,6 +79707,7 @@ refresh/esm	crates/solid_diff/probes/server-fn-broadcast.tsx	af64724c8602eb6e - 
 refresh/esm	crates/solid_diff/probes/server-fn-names.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/server-fn-ts-jsx.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/source-names-prefixes.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
+refresh/esm	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/ssr-attrs-objects.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/ssr-attrs-runtime.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/ssr-child-properties.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
@@ -80910,6 +80969,7 @@ refresh/no-filename	crates/solid_diff/probes/server-fn-broadcast.tsx	120a7cd2229
 refresh/no-filename	crates/solid_diff/probes/server-fn-names.tsx	a609a7cde05ee4aa - - - - -
 refresh/no-filename	crates/solid_diff/probes/server-fn-ts-jsx.tsx	1ca40faeeca45384 7289ca5a1786d6e0 - - - -
 refresh/no-filename	crates/solid_diff/probes/source-names-prefixes.tsx	ab4ead53ebda9f90 b2cfb9e6a22686f2 - - - -
+refresh/no-filename	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	61cb0a83e1c3940d - - - - -
 refresh/no-filename	crates/solid_diff/probes/ssr-attrs-objects.tsx	bb3e2a729e256390 - - - - -
 refresh/no-filename	crates/solid_diff/probes/ssr-attrs-runtime.tsx	09f836babb3d4d78 - - - - -
 refresh/no-filename	crates/solid_diff/probes/ssr-child-properties.tsx	a84b141e16636446 b918f85bd099e129 - - - -
@@ -82171,6 +82231,7 @@ refresh/no-fix-render	crates/solid_diff/probes/server-fn-broadcast.tsx	120a7cd22
 refresh/no-fix-render	crates/solid_diff/probes/server-fn-names.tsx	a609a7cde05ee4aa - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/server-fn-ts-jsx.tsx	36389440de990470 - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/source-names-prefixes.tsx	a59f7e9384bb1c84 - - - - -
+refresh/no-fix-render	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	61cb0a83e1c3940d - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/ssr-attrs-objects.tsx	bb3e2a729e256390 - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/ssr-attrs-runtime.tsx	09f836babb3d4d78 - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/ssr-child-properties.tsx	343208c0980202aa - - - - -
@@ -83432,6 +83493,7 @@ refresh/not-granular	crates/solid_diff/probes/server-fn-broadcast.tsx	120a7cd222
 refresh/not-granular	crates/solid_diff/probes/server-fn-names.tsx	a609a7cde05ee4aa - - - - -
 refresh/not-granular	crates/solid_diff/probes/server-fn-ts-jsx.tsx	f8510f13ed3b6630 - - - - -
 refresh/not-granular	crates/solid_diff/probes/source-names-prefixes.tsx	cbc218c53c4f0469 - - - - -
+refresh/not-granular	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	61cb0a83e1c3940d - - - - -
 refresh/not-granular	crates/solid_diff/probes/ssr-attrs-objects.tsx	bb3e2a729e256390 - - - - -
 refresh/not-granular	crates/solid_diff/probes/ssr-attrs-runtime.tsx	09f836babb3d4d78 - - - - -
 refresh/not-granular	crates/solid_diff/probes/ssr-child-properties.tsx	15a820ff07f43ec3 - - - - -
@@ -84693,6 +84755,7 @@ refresh/source-map	crates/solid_diff/probes/server-fn-broadcast.tsx	120a7cd2229b
 refresh/source-map	crates/solid_diff/probes/server-fn-names.tsx	a609a7cde05ee4aa - - - - -
 refresh/source-map	crates/solid_diff/probes/server-fn-ts-jsx.tsx	36389440de990470 20a6aa3d7a737159 - - - -
 refresh/source-map	crates/solid_diff/probes/source-names-prefixes.tsx	a59f7e9384bb1c84 8da0c06f03ddf61d - - - -
+refresh/source-map	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	61cb0a83e1c3940d - - - - -
 refresh/source-map	crates/solid_diff/probes/ssr-attrs-objects.tsx	bb3e2a729e256390 - - - - -
 refresh/source-map	crates/solid_diff/probes/ssr-attrs-runtime.tsx	09f836babb3d4d78 - - - - -
 refresh/source-map	crates/solid_diff/probes/ssr-child-properties.tsx	343208c0980202aa ecf186d4f87d0f41 - - - -
@@ -85954,6 +86017,7 @@ refresh/standard	crates/solid_diff/probes/server-fn-broadcast.tsx	120a7cd2229b10
 refresh/standard	crates/solid_diff/probes/server-fn-names.tsx	a609a7cde05ee4aa - - - - -
 refresh/standard	crates/solid_diff/probes/server-fn-ts-jsx.tsx	36389440de990470 - - - - -
 refresh/standard	crates/solid_diff/probes/source-names-prefixes.tsx	a59f7e9384bb1c84 - - - - -
+refresh/standard	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	61cb0a83e1c3940d - - - - -
 refresh/standard	crates/solid_diff/probes/ssr-attrs-objects.tsx	bb3e2a729e256390 - - - - -
 refresh/standard	crates/solid_diff/probes/ssr-attrs-runtime.tsx	09f836babb3d4d78 - - - - -
 refresh/standard	crates/solid_diff/probes/ssr-child-properties.tsx	343208c0980202aa - - - - -
@@ -87215,6 +87279,7 @@ refresh/vite	crates/solid_diff/probes/server-fn-broadcast.tsx	120a7cd2229b101a -
 refresh/vite	crates/solid_diff/probes/server-fn-names.tsx	a609a7cde05ee4aa - - - - -
 refresh/vite	crates/solid_diff/probes/server-fn-ts-jsx.tsx	bc74e12a197a4125 - - - - -
 refresh/vite	crates/solid_diff/probes/source-names-prefixes.tsx	1c4262da95a515d1 - - - - -
+refresh/vite	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	61cb0a83e1c3940d - - - - -
 refresh/vite	crates/solid_diff/probes/ssr-attrs-objects.tsx	bb3e2a729e256390 - - - - -
 refresh/vite	crates/solid_diff/probes/ssr-attrs-runtime.tsx	09f836babb3d4d78 - - - - -
 refresh/vite	crates/solid_diff/probes/ssr-child-properties.tsx	b6f8e0296cbbd1a3 - - - - -
@@ -88476,6 +88541,7 @@ refresh/webpack5	crates/solid_diff/probes/server-fn-broadcast.tsx	af64724c8602eb
 refresh/webpack5	crates/solid_diff/probes/server-fn-names.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/server-fn-ts-jsx.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/source-names-prefixes.tsx	af64724c8602eb6e - - - - 150908041c060664
+refresh/webpack5	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/ssr-attrs-objects.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/ssr-attrs-runtime.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/ssr-child-properties.tsx	af64724c8602eb6e - - - - 150908041c060664
@@ -90913,6 +90979,7 @@ source-names	crates/solid_diff/probes/source-names-parse-error.ts	af64724c8602eb
 source-names	crates/solid_diff/probes/source-names-prefixes.tsx	e3c36ce89b5bc103 - - - - -
 source-names	crates/solid_diff/probes/source-names-primitives.ts	b2a57f0d4fa4c192 - - - - -
 source-names	crates/solid_diff/probes/source-names-untouched.ts	e43e6717f46cac91 - - - - -
+source-names	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	61cb0a83e1c3940d - - - - -
 source-names	crates/solid_diff/probes/ssr-attrs-objects.tsx	bb3e2a729e256390 - - - - -
 source-names	crates/solid_diff/probes/ssr-attrs-runtime.tsx	09f836babb3d4d78 - - - - -
 source-names	crates/solid_diff/probes/ssr-child-properties.tsx	a08df89a454b69c5 - - - - -
@@ -92340,6 +92407,7 @@ source-names/cwd-root	crates/solid_diff/probes/source-names-parse-error.ts	af647
 source-names/cwd-root	crates/solid_diff/probes/source-names-prefixes.tsx	e3c36ce89b5bc103 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/source-names-primitives.ts	b2a57f0d4fa4c192 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/source-names-untouched.ts	e43e6717f46cac91 - - - - -
+source-names/cwd-root	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	61cb0a83e1c3940d - - - - -
 source-names/cwd-root	crates/solid_diff/probes/ssr-attrs-objects.tsx	bb3e2a729e256390 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/ssr-attrs-runtime.tsx	09f836babb3d4d78 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/ssr-child-properties.tsx	a08df89a454b69c5 - - - - -
@@ -93767,6 +93835,7 @@ source-names/no-filename	crates/solid_diff/probes/source-names-parse-error.ts	af
 source-names/no-filename	crates/solid_diff/probes/source-names-prefixes.tsx	4389f5d994c02dab - - - - -
 source-names/no-filename	crates/solid_diff/probes/source-names-primitives.ts	af64724c8602eb6e - - - - 0889337d670bf1d5
 source-names/no-filename	crates/solid_diff/probes/source-names-untouched.ts	e43e6717f46cac91 - - - - -
+source-names/no-filename	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	61cb0a83e1c3940d - - - - -
 source-names/no-filename	crates/solid_diff/probes/ssr-attrs-objects.tsx	bb3e2a729e256390 - - - - -
 source-names/no-filename	crates/solid_diff/probes/ssr-attrs-runtime.tsx	09f836babb3d4d78 - - - - -
 source-names/no-filename	crates/solid_diff/probes/ssr-child-properties.tsx	a08df89a454b69c5 - - - - -
@@ -95194,6 +95263,7 @@ source-names/no-locations	crates/solid_diff/probes/source-names-parse-error.ts	a
 source-names/no-locations	crates/solid_diff/probes/source-names-prefixes.tsx	4389f5d994c02dab - - - - -
 source-names/no-locations	crates/solid_diff/probes/source-names-primitives.ts	981cc55aa20495a5 - - - - -
 source-names/no-locations	crates/solid_diff/probes/source-names-untouched.ts	e43e6717f46cac91 - - - - -
+source-names/no-locations	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	61cb0a83e1c3940d - - - - -
 source-names/no-locations	crates/solid_diff/probes/ssr-attrs-objects.tsx	bb3e2a729e256390 - - - - -
 source-names/no-locations	crates/solid_diff/probes/ssr-attrs-runtime.tsx	09f836babb3d4d78 - - - - -
 source-names/no-locations	crates/solid_diff/probes/ssr-child-properties.tsx	a08df89a454b69c5 - - - - -
@@ -96621,6 +96691,7 @@ source-names/source-map	crates/solid_diff/probes/source-names-parse-error.ts	af6
 source-names/source-map	crates/solid_diff/probes/source-names-prefixes.tsx	e3c36ce89b5bc103 cb92ee5e2fdfa868 - - - -
 source-names/source-map	crates/solid_diff/probes/source-names-primitives.ts	b2a57f0d4fa4c192 26a6690a22e7372e - - - -
 source-names/source-map	crates/solid_diff/probes/source-names-untouched.ts	e43e6717f46cac91 - - - - -
+source-names/source-map	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	61cb0a83e1c3940d - - - - -
 source-names/source-map	crates/solid_diff/probes/ssr-attrs-objects.tsx	bb3e2a729e256390 - - - - -
 source-names/source-map	crates/solid_diff/probes/ssr-attrs-runtime.tsx	09f836babb3d4d78 - - - - -
 source-names/source-map	crates/solid_diff/probes/ssr-child-properties.tsx	a08df89a454b69c5 - - - - -
@@ -98027,6 +98098,7 @@ vite/client-dev	crates/solid_diff/probes/server-fn-broadcast.tsx	42a60e0333c4850
 vite/client-dev	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 23af18cf4f94c2f4 - - - -
 vite/client-dev	crates/solid_diff/probes/server-fn-ts-jsx.tsx	407d4775e9d3480f fb3e6aa7da80e68e - - - -
 vite/client-dev	crates/solid_diff/probes/source-names-prefixes.tsx	ba240f4e4f66bd49 26884429e96b053e - - - -
+vite/client-dev	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	7b0ca48fdc6e9736 65590dd54987990c - - - -
 vite/client-dev	crates/solid_diff/probes/ssr-attrs-objects.tsx	fa54b91a1cfc984c 04cdae98d54debb6 - - - -
 vite/client-dev	crates/solid_diff/probes/ssr-attrs-runtime.tsx	4e2c0830b0934ca4 4dae81763de19e72 - - - -
 vite/client-dev	crates/solid_diff/probes/ssr-child-properties.tsx	e3aadc8317b1ba6e 929f9f73feb426a5 - - - -
@@ -99369,6 +99441,7 @@ vite/ssr	crates/solid_diff/probes/server-fn-broadcast.tsx	41ee5640f021afd7 7fb18
 vite/ssr	crates/solid_diff/probes/server-fn-names.tsx	85586bbb4c13eec9 5c855061df93e2ec - - - -
 vite/ssr	crates/solid_diff/probes/server-fn-ts-jsx.tsx	64489f5b0936471f e5f5e37f2a16189d - - - -
 vite/ssr	crates/solid_diff/probes/source-names-prefixes.tsx	185020f929487480 8c63c7a502b6272e - - - -
+vite/ssr	crates/solid_diff/probes/spread-children-attribute-unrendered-jsx.tsx	2071c161dba0c4f0 61a8ec9976a9cb22 - - - -
 vite/ssr	crates/solid_diff/probes/ssr-attrs-objects.tsx	14ee08b83339eded 093b20eb1dbb19a3 - - - -
 vite/ssr	crates/solid_diff/probes/ssr-attrs-runtime.tsx	da48fcd005975f80 e38fe3accd41bc27 - - - -
 vite/ssr	crates/solid_diff/probes/ssr-child-properties.tsx	0813200ddfdf2cbe f7b73c4e35b23120 - - - -

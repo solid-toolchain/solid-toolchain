@@ -53,7 +53,10 @@ impl<'p> Lowering<'_, '_, '_, '_, 'p> {
                 | AttrSlot::Children(_)
                 | AttrSlot::Event { .. } => None,
             })
-            .collect();
+            .collect::<Vec<_>>();
+        for value in &refs {
+            self.keep_source(value.0);
+        }
         let tail = (!keys.is_empty()).then(|| (self.skip(keys), parts));
         Ok(SpreadLayout {
             element,
@@ -135,6 +138,11 @@ impl<'p> Lowering<'_, '_, '_, '_, 'p> {
                         name,
                         element.flags.has_jsx_children,
                     ) {
+                        // Rendered nothing: dropped, with the roots in it (#353); a ref that
+                        // runs setup is kept (`spread_element`).
+                        if let SpreadValue::Expression { value, .. } = value {
+                            self.drop_source(value.0);
+                        }
                         continue;
                     }
                     (name.as_str(), *span, value)

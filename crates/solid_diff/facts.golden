@@ -384,6 +384,8 @@ server-fn-ts-jsx.tsx	dom	c81688403c629021
 server-fn-ts-jsx.tsx	dom/static-marker	c81688403c629021
 source-names-prefixes.tsx	dom	ed48e7f155d019b6
 source-names-prefixes.tsx	dom/static-marker	ed48e7f155d019b6
+spread-children-attribute-unrendered-jsx.tsx	dom	76558c5a35560392
+spread-children-attribute-unrendered-jsx.tsx	dom/static-marker	76558c5a35560392
 ssr-attrs-objects.tsx	dom	2c32b94d4ae3a063
 ssr-attrs-objects.tsx	dom/static-marker	2c32b94d4ae3a063
 ssr-attrs-runtime.tsx	dom	65346b5ec793d480
