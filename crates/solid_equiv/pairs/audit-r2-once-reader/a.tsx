@@ -1,5 +1,5 @@
 // AUDIT R2 (GenericHydrate.tsx:360): the snapshot goes to a module-local component that reads it
-// once, in onSettled. Reading the prop there instead (B) shows nothing different after an update.
+// once, in onSettled: equal to the read in place (B) only because it is created before the update.
 import { createSignal, onSettled, type JSX } from "solid-js";
 function Boundary(props: { id: string; children: JSX.Element }) {
   onSettled(() => console.log("hydrated", props.id));
