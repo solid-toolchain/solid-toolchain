@@ -1780,8 +1780,16 @@ impl Tags<'_> {
                                 Some(expression) => {
                                     let plain = self.plain(expression, true, true);
                                     // Behind a getter, a literal is built again at each read,
-                                    // and every value in it evaluated then (#400).
-                                    if plain {
+                                    // and every value in it evaluated then (#400). Nor is a
+                                    // `ref` passed as written (the compiler drops a literal
+                                    // there, or wraps a binding in a `ref(r$)` method: the
+                                    // moved read finds `undefined` or a function), nor a
+                                    // `children` attribute beside children (the compiler skips
+                                    // it for theirs): no path shows through them.
+                                    if plain
+                                        && key != "ref"
+                                        && !(key == "children" && !element.children.is_empty())
+                                    {
                                         literal_paths(key, expression, &mut summary.literals);
                                     }
                                     self.found(key, expression, plain, span)
