@@ -1,0 +1,10 @@
+# #384 (audit CRO-F1, tanstack solid-start-client Hydrate.tsx:71): components-return-once's
+# fragment fix (b) moves the called branch `props.when._h(props)` into the fragment's tracked
+# computation, so the signal its body reads re-runs it (B shows x:true and logs twice). Main
+# offered this fix; the rule now withholds it (`a_called_branch_gets_no_moving_fix`).
+client	console
+client	dom
+hydrate B/B vs A/A	console
+hydrate B/B vs A/A	dom
+ssr-hydratable	html
+ssr-hydratable	html-bytes
