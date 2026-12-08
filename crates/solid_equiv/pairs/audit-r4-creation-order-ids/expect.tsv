@@ -1,0 +1,14 @@
+# Review of audit R4 (opus-r4): a component before the {children} insert runs before the child
+# with props.children (B), after it destructured (A): createUniqueId ids swap.
+client	dom
+client	order
+hydrate A→B vs A/A	error
+hydrate A→B vs A/A	order
+hydrate B/B vs A/A	dom
+hydrate B/B vs A/A	order
+hydrate B→A vs A/A	dom
+hydrate B→A vs A/A	hydration
+ssr	html
+ssr	html-bytes
+ssr-hydratable	html
+ssr-hydratable	html-bytes
