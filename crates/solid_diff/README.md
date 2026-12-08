@@ -51,7 +51,8 @@ solid_diff`. The gate: `cargo run -p solid_diff --release`.
 
 `scripts/delta-gate.sh` prints every diagnostic and every suggestion that changes between a
 base and a head (IMPLEMENTER-CHECKLIST J). Every PR that changes a fact or a fix lists its rows,
-each with a runtime verdict, in its body. It reports and never fails on a change. It is not a
+each with a runtime verdict, in its body. It reports, and fails on one kind of change only: a
+corpus report the verdict ledger forbids (**Corpus verdicts**, below). It is not a
 required check; `.github/workflows/delta-gate.yml` runs it by hand.
 
 ```sh
@@ -196,6 +197,24 @@ crates/solid_diff/scripts/delta-gate.sh --no-client-host --no-hydration  # the c
 - **Why here.** The reporter is this crate's checks test, and its in-repo inputs are this
   crate's discovery. The base and head checkout follows `crates/solid_scaling/scripts/corpus-gate.sh`,
   which measures cost rather than diagnostics.
+- **Corpus verdicts** (#391; `--no-verdicts` leaves them out). When the corpus is checked, the
+  last section, `### Corpus verdicts`, reads every corpus report lost or gained against the
+  head's `packages/compiler/corpus/verdicts.tsv`, or this checkout's when the head has none.
+  That ledger is the audited verdict per report; its format and how to add a row are in
+  `packages/compiler/corpus/README.md`, "Verdicts". Reports are counted by site (rule, file
+  without the source's commit, anchor text), as a multiset, so a report that moves along its
+  line nets out. The section prints:
+  - how many ledger rows the base reports (one it does not was fixed, or a corpus bump moved
+    its text);
+  - per rule and pass, how many `FALSE`, `TRUE`, `TRUE-P`, `UNSURE` and unaudited reports were
+    lost and gained (`<dir>/delta-<base>-<head>.verdicts.tsv`): a lost `FALSE` is precision
+    gained, a lost `TRUE` recall lost;
+  - every report the ledger forbids.
+
+  The gate exits 1 when a pass gains a report at a `FALSE` site, or a report with no verdict
+  in a rule that has `FALSE` rows. The workflow writes its summary and artifact first, then
+  fails the job. A lost report, a fix, a changed message or span, and a gain at an audited
+  non-`FALSE` site or in a rule without `FALSE` rows never fail it (`tests/verdicts.rs`).
 - **A row's verdict** (research-recurring-failures.md 2.1):
   - a lost report must be runtime-equal in `solid_equiv`, or it is a blocker;
   - a gained report must be stale at runtime, and the brief must name it as intended;

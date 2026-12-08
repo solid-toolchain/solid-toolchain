@@ -1,0 +1,285 @@
+//! The delta gate's corpus verdict ledger (#391; `scripts/delta-gate.mjs`'s `verdictSection`,
+//! `packages/compiler/corpus/verdicts.tsv`): `delta-gate.mjs diff --verdicts --corpus` over
+//! hand-written reports of a two-file corpus. A gained report at a FALSE site fails the gate, and
+//! so does an unaudited one in a rule with FALSE rows; a lost report prints its verdict's count
+//! (precision gained for FALSE), and nothing else fails it: a lost report, a gained fix, a
+//! report that moves along its line, a TRUE site, a rule without FALSE rows. The checked-in
+//! ledger is read too: it is well formed, and holds the audit's 78 FALSE rows.
+
+use std::path::{Path, PathBuf};
+use std::process::Output;
+
+const GATE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/delta-gate.mjs");
+const LEDGER: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../packages/compiler/corpus/verdicts.tsv"
+);
+const PREFIX: &str = "packages/compiler/corpus/.cache/";
+
+/// The corpus: `app@<commit>/a.tsx`, whose third line holds a FALSE site (`const A = ({ id }`)
+/// and a fifth a TRUE one; `app@<commit>/b.tsx`, unaudited.
+const A_TSX: &str = "import { x } from \"x\";\n\nconst A = ({ id }) => <i id={id} />;\n\nconst B = ({ on }) => <b onClick={on} />;\n";
+const B_TSX: &str = "export const C = ({ c }) => <u>{c}</u>;\n";
+
+const HEADER: &str = "rule\tfile\tanchor\tverdict\tfix\tcause\tnote\n";
+/// The ledger: `A`'s destructure FALSE, `B`'s TRUE, and a style rule with TRUE rows only.
+fn ledger() -> String {
+    format!(
+        "# a comment\n{HEADER}\
+         solid/no-destructure\tapp/a.tsx\tconst A = ({{ id }}\tFALSE\t\tR1\tfixed per instance\n\
+         solid/no-destructure\tapp/a.tsx\tconst B = ({{ on }}\tTRUE\t\t\tcalled in a handler\n\
+         solid/style-prop\tapp/a.tsx\tconst B = ({{ on }}\tTRUE\tSAFE\t\tstyle\n"
+    )
+}
+
+/// One report entry at `line:column` to the end of `{ … }` on that line, in `commit`'s copy.
+fn entry(commit: &str, file: &str, rule: &str, line: usize, column: usize, fix: bool) -> String {
+    let text = if file == "a.tsx" { A_TSX } else { B_TSX };
+    let source = text.lines().nth(line - 1).unwrap();
+    let end = source.find('}').unwrap() + 2;
+    let mut out = format!(
+        "{PREFIX}app@{commit}/{file}:{line}:{column} {rule}\n  a message\n  > {}\n  span {line}:{column}-{line}:{end}\n",
+        &source[column - 1..end - 1]
+    );
+    if fix {
+        out.push_str(&format!(
+            "  fix a fix\n    edit {line}:{column}-{line}:{end} \"x\"\n"
+        ));
+    }
+    out
+}
+
+struct Run {
+    output: Output,
+    stdout: String,
+    dir: PathBuf,
+}
+
+/// `delta-gate.mjs diff` over `base` and `head` (compile pass), the corpus at commit `commit`.
+fn gate(name: &str, base: &str, head: &str, ledger: &str, commit: &str) -> Run {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("verdicts")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    let corpus = dir.join("corpus");
+    let app = corpus.join(format!("app@{commit}"));
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("a.tsx"), A_TSX).unwrap();
+    std::fs::write(app.join("b.tsx"), B_TSX).unwrap();
+    std::fs::write(dir.join("base.txt"), base).unwrap();
+    std::fs::write(dir.join("head.txt"), head).unwrap();
+    std::fs::write(dir.join("verdicts.tsv"), ledger).unwrap();
+    let output = std::process::Command::new("node")
+        .arg(GATE)
+        .arg("diff")
+        .arg(dir.join("base.txt"))
+        .arg(dir.join("head.txt"))
+        .arg(dir.join("delta"))
+        .args(["--sets", "corpus", "--verdicts"])
+        .arg(dir.join("verdicts.tsv"))
+        .arg("--corpus")
+        .arg(&corpus)
+        .output()
+        .expect("run node");
+    let stdout = String::from_utf8(output.stdout.clone()).unwrap();
+    Run {
+        output,
+        stdout,
+        dir,
+    }
+}
+
+fn status(run: &Run) -> Option<i32> {
+    run.output.status.code()
+}
+
+fn stderr(run: &Run) -> String {
+    String::from_utf8_lossy(&run.output.stderr).into_owned()
+}
+
+const ND: &str = "solid/no-destructure";
+
+/// A synthetic gain at the FALSE site fails the gate, naming the site and the ledger's row.
+#[test]
+fn a_gained_report_at_a_false_site_fails() {
+    let base = entry("c1", "a.tsx", ND, 5, 11, false);
+    let head = format!("{}{base}", entry("c1", "a.tsx", ND, 3, 11, false));
+    let run = gate("gained-false", &base, &head, &ledger(), "c1");
+    assert_eq!(status(&run), Some(1), "{}{}", run.stdout, stderr(&run));
+    assert!(
+        run.stdout.contains(
+            "- solid/no-destructure (compile) +1 at app@c1/a.tsx:3:11: a report at a site the ledger marks FALSE (R1; verdicts.tsv:3)"
+        ),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains("The verdict gate FAILS: 1 report(s)"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains(
+            "| solid/no-destructure | compile | 0 | 0 | 0 | 0 | 0 | **1** | 0 | 0 | 0 | 0 |"
+        ),
+        "{}",
+        run.stdout
+    );
+}
+
+/// A lost FALSE report prints its gain (one FALSE lost), and passes; so does a lost TRUE one.
+#[test]
+fn a_lost_false_report_prints_its_gain() {
+    let base = format!(
+        "{}{}",
+        entry("c1", "a.tsx", ND, 3, 11, false),
+        entry("c1", "a.tsx", ND, 5, 11, false)
+    );
+    let run = gate("lost-false", &base, "", &ledger(), "c1");
+    assert_eq!(status(&run), Some(0), "{}{}", run.stdout, stderr(&run));
+    assert!(
+        run.stdout
+            .contains("Ledger rows removed (compile): solid/no-destructure 1 FALSE, 1 TRUE."),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains(
+            "| solid/no-destructure | compile | **1** | **1** | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |"
+        ),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains("The verdict gate passes"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout
+            .contains("2 of 3 found on the base's compile pass"),
+        "{}",
+        run.stdout
+    );
+    let tsv = std::fs::read_to_string(run.dir.join("delta.verdicts.tsv")).unwrap();
+    assert!(
+        tsv.contains("solid/no-destructure\tcompile\t1\t1\t0\t0\t0\t0\t0\t0\t0\t0\n"),
+        "{tsv}"
+    );
+}
+
+/// A gained report with no verdict fails in a rule with FALSE rows, not in one without.
+#[test]
+fn an_unaudited_gain_fails_only_in_a_rule_with_false_rows() {
+    let run = gate(
+        "unaudited",
+        "",
+        &entry("c1", "b.tsx", ND, 1, 18, false),
+        &ledger(),
+        "c1",
+    );
+    assert_eq!(status(&run), Some(1), "{}", run.stdout);
+    assert!(
+        run.stdout
+            .contains("a report with no verdict, in a rule with FALSE rows"),
+        "{}",
+        run.stdout
+    );
+    let head = entry("c1", "b.tsx", "solid/style-prop", 1, 18, false);
+    let run = gate("unaudited-no-false", "", &head, &ledger(), "c1");
+    assert_eq!(status(&run), Some(0), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("The verdict gate passes"),
+        "{}",
+        run.stdout
+    );
+}
+
+/// What never fails: a gain at a TRUE site, a gained fix at a FALSE site, a FALSE report that
+/// moves along its line (lost and gained at one key: it nets out), and the corpus at another
+/// commit (the key has no commit).
+#[test]
+fn true_sites_fixes_moves_and_bumps_never_fail() {
+    let true_site = entry("c2", "a.tsx", ND, 5, 11, false);
+    let run = gate("true-site", "", &true_site, &ledger(), "c2");
+    assert_eq!(status(&run), Some(0), "{}", run.stdout);
+    let base = entry("c2", "a.tsx", ND, 3, 11, false);
+    let head = entry("c2", "a.tsx", ND, 3, 11, true);
+    let run = gate("fix-only", &base, &head, &ledger(), "c2");
+    assert_eq!(status(&run), Some(0), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("No corpus report was lost or gained."),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stdout.contains("1 of 3 found"), "{}", run.stdout);
+    // The same site, its start a column further: lost and gained at one anchor.
+    let moved = entry("c2", "a.tsx", ND, 3, 1, false);
+    let run = gate("moved", &base, &moved, &ledger(), "c2");
+    assert_eq!(status(&run), Some(0), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("No corpus report was lost or gained."),
+        "{}",
+        run.stdout
+    );
+}
+
+/// A ledger whose one site has two verdicts, or a cell out of the format, is refused.
+#[test]
+fn a_malformed_ledger_is_refused() {
+    let conflicting = format!(
+        "{}{ND}\tapp/a.tsx\tconst A = ({{ id }}\tTRUE\t\t\tsecond opinion\n",
+        ledger()
+    );
+    let run = gate("conflict", "", "", &conflicting, "c1");
+    assert_ne!(status(&run), Some(0));
+    assert!(
+        stderr(&run).contains("FALSE at line 3 and TRUE here for one site"),
+        "{}",
+        stderr(&run)
+    );
+    for (name, row) in [
+        (
+            "verdict",
+            format!("{ND}\tapp/a.tsx\tconst A\tWRONG\t\t\t\n"),
+        ),
+        ("anchor", format!("{ND}\tapp/a.tsx\tconst  A\tTRUE\t\t\t\n")),
+        ("file", format!("{ND}\tapp@c1/a.tsx\tconst A\tTRUE\t\t\t\n")),
+        ("cells", format!("{ND}\tapp/a.tsx\tconst A\tTRUE\n")),
+    ] {
+        let run = gate(
+            &format!("malformed-{name}"),
+            "",
+            "",
+            &format!("{}{row}", ledger()),
+            "c1",
+        );
+        assert_ne!(status(&run), Some(0), "{name}: {}", run.stdout);
+    }
+}
+
+/// The checked-in ledger reads (well formed, one verdict per site) and holds the audit's FALSE
+/// rows: reactivity 18, components-return-once 23, no-destructure 22, prefer-for 15.
+#[test]
+fn the_checked_in_ledger_is_well_formed() {
+    let ledger = std::fs::read_to_string(LEDGER).unwrap();
+    let run = gate("checked-in", "", "", &ledger, "c1");
+    assert_eq!(status(&run), Some(0), "{}{}", run.stdout, stderr(&run));
+    assert!(run.stdout.contains("78 FALSE"), "{}", run.stdout);
+    let mut false_rows = std::collections::BTreeMap::new();
+    for line in ledger.lines().filter(|line| !line.starts_with('#')).skip(1) {
+        let cells: Vec<&str> = line.split('\t').collect();
+        if cells[3] == "FALSE" {
+            *false_rows.entry(cells[0]).or_insert(0) += 1;
+        }
+    }
+    assert_eq!(
+        false_rows.into_iter().collect::<Vec<_>>(),
+        [
+            ("solid/components-return-once", 23),
+            ("solid/no-destructure", 22),
+            ("solid/prefer-for", 15),
+            ("solid/reactivity", 18),
+        ]
+    );
+}

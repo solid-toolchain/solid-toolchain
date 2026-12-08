@@ -31,6 +31,12 @@
 // over `--hydration-sets`), a second section follows, under its own heading, with the same
 // table and summary of those passes alone, in `<out prefix>.hydration.md`, `.hydration.tsv` and
 // `.hydration.summary.*`: the first section and its files are what they are without it.
+// With `--verdicts <ledger> --corpus <dir>` (packages/compiler/corpus/verdicts.tsv and the
+// fetched corpus), a last section, `### Corpus verdicts`, reads every corpus report lost or
+// gained against the ledger of audited verdicts: per rule and pass, how many FALSE, TRUE,
+// TRUE-P, UNSURE and unaudited reports were lost and gained (`<out prefix>.verdicts.tsv`). It
+// exits 1 when a pass gains a report at a site the ledger marks FALSE, or gains a report the
+// ledger has no verdict for in a rule that has FALSE rows; nothing else fails it.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -682,6 +688,11 @@ function diff(args) {
     );
     section(hydration, rules, `${outPrefix}.hydration`);
   }
+  // The corpus verdict ledger (#391): last, over every pass that checked the corpus.
+  if (options.verdicts && sets.has("corpus")) {
+    const passes = [...reports, ...hydration].filter(([, , , within]) => within.has("corpus"));
+    return verdictSection(options.verdicts[0], options.corpus?.[0], passes, rules, outPrefix);
+  }
   return 0;
 }
 
@@ -765,6 +776,216 @@ function section(reports, rules, outPrefix) {
       ""
     ].join("\n")
   );
+}
+
+// --- corpus verdicts (#391) ------------------------------------------------------------------
+
+// The ledger (packages/compiler/corpus/verdicts.tsv; its format: packages/compiler/corpus/README.md,
+// "Verdicts"): one audited corpus report per row, keyed by its rule, its file (the source's
+// name without the pinned commit, then the path in it) and its anchor (`siteOf`: the report's
+// text, from its line's start to its span's end, white space normalized), so a row survives a
+// corpus bump that moves the line. Rows with one key are reports of one text in one file: they
+// share a verdict, which every report at that key gets.
+const VERDICTS = ["FALSE", "TRUE", "TRUE-P", "UNSURE"];
+const FIX_VERDICTS = ["", "SAFE", "UNSAFE"];
+const LEDGER_COLUMNS = ["rule", "file", "anchor", "verdict", "fix", "cause", "note"];
+const VERDICT_HEADING = "### Corpus verdicts";
+
+const ANCHOR_LENGTH = 160;
+const anchorOf = text => Array.from(text.trim().replace(/\s+/g, " ")).slice(0, ANCHOR_LENGTH).join("").trimEnd();
+const siteKey = (rule, file, anchor) => `${rule}\0${file}\0${anchor}`;
+
+function readLedger(file) {
+  const rows = [];
+  const byKey = new Map();
+  let header = null;
+  fs.readFileSync(file, "utf8")
+    .split("\n")
+    .forEach((text, at) => {
+      if (text === "" || text.startsWith("#")) return;
+      const cells = text.split("\t");
+      const where = `${file}:${at + 1}`;
+      if (!header) {
+        header = cells;
+        if (cells.join("\t") !== LEDGER_COLUMNS.join("\t")) {
+          throw new Error(`${where}: the header is not ${LEDGER_COLUMNS.join(" ")}`);
+        }
+        return;
+      }
+      if (cells.length !== LEDGER_COLUMNS.length) {
+        throw new Error(`${where}: ${cells.length} cells, not ${LEDGER_COLUMNS.length}`);
+      }
+      const [rule, path, anchor, verdict, fix, cause, note] = cells;
+      if (!/^[\w-]+\/[\w-]+$/.test(rule)) throw new Error(`${where}: not a rule id: ${rule}`);
+      if (!/^[^@/\s]+\/\S/.test(path)) throw new Error(`${where}: not <source>/<path>: ${path}`);
+      if (anchor === "" || anchor !== anchorOf(anchor)) throw new Error(`${where}: the anchor is not normalized: ${JSON.stringify(anchor)}`);
+      if (!VERDICTS.includes(verdict)) throw new Error(`${where}: the verdict is not one of ${VERDICTS.join(", ")}: ${verdict}`);
+      if (!FIX_VERDICTS.includes(fix)) throw new Error(`${where}: the fix verdict is not empty, SAFE or UNSAFE: ${fix}`);
+      const key = siteKey(rule, path, anchor);
+      const row = { rule, file: path, anchor, verdict, fix, cause, note, line: at + 1 };
+      const same = byKey.get(key);
+      if (same && same.verdict !== verdict) {
+        throw new Error(`${where}: ${same.verdict} at line ${same.line} and ${verdict} here for one site (${rule} ${path} ${anchor})`);
+      }
+      if (same) same.count++;
+      else byKey.set(key, { ...row, count: 1 });
+      rows.push(row);
+    });
+  if (!header) throw new Error(`${file}: no header`);
+  return { rows, byKey, falseRules: new Set(rows.filter(r => r.verdict === "FALSE").map(r => r.rule)) };
+}
+
+// A corpus report's site: `{ file, anchor }` (the key's file and anchor), from the corpus's file.
+// The anchor: the text from the start of the report's line to the end of its span, white space
+// normalized, its first ANCHOR_LENGTH characters. The line's start puts a report in its context
+// (`const Foo = ({ id }` and not `{ id }` alone); the span's end tells apart reports on lines
+// of one text (`return (` 25 times in one file). The report's columns count UTF-8 bytes.
+function siteOf(entry, corpus, texts) {
+  const relative = entry.file.slice(CORPUS_PREFIX.length);
+  const [source, ...rest] = relative.split("/");
+  const file = `${source.replace(/@[0-9a-f]+$/, "")}/${rest.join("/")}`;
+  if (!texts.has(relative)) {
+    let text = null;
+    try {
+      const bytes = fs.readFileSync(path.join(corpus, relative));
+      const starts = [0];
+      for (let at = 0; at < bytes.length; at++) if (bytes[at] === 10) starts.push(at + 1);
+      text = { bytes, starts };
+    } catch {
+      // A report on a file the corpus does not hold: its anchor is empty (no ledger row has one).
+    }
+    texts.set(relative, text);
+  }
+  const text = texts.get(relative);
+  const span = /^(\d+):(\d+)-(\d+):(\d+)$/.exec(entry.span);
+  if (!text || !span) return { file, anchor: "" };
+  const start = text.starts[Number(span[1]) - 1] ?? text.bytes.length;
+  const end = Math.min((text.starts[Number(span[3]) - 1] ?? text.bytes.length) + Number(span[4]) - 1, text.bytes.length);
+  return { file, anchor: anchorOf(text.bytes.subarray(start, Math.max(start, end)).toString("utf8")) };
+}
+
+// The verdict section: each pass's corpus reports lost and gained, by key (a multiset: a report
+// that moves along its line is lost and gained at one key, and nets out), read against the
+// ledger. Returns the gate's exit status: 1 when a pass gains a FALSE site's report, or an
+// unaudited report of a rule with FALSE rows.
+function verdictSection(ledgerFile, corpus, passes, rules, outPrefix) {
+  const out = ["", `${VERDICT_HEADING} (packages/compiler/corpus/verdicts.tsv)`, ""];
+  const print = () => {
+    fs.writeFileSync(`${outPrefix}.verdicts.md`, out.slice(1).join("\n") + "\n");
+    process.stdout.write(out.join("\n") + "\n");
+  };
+  if (!corpus || !fs.existsSync(corpus)) {
+    out.push("No fetched corpus: the ledger is not read.");
+    print();
+    return 0;
+  }
+  const ledger = readLedger(ledgerFile);
+  const wanted = rule => rules.size === 0 || rules.has(rule);
+  const texts = new Map();
+  const counts = entries => {
+    const map = new Map();
+    for (const entry of entries) {
+      if (setOf(entry.file) !== "corpus" || !wanted(entry.rule)) continue;
+      const { file, anchor } = siteOf(entry, corpus, texts);
+      const key = siteKey(entry.rule, file, anchor);
+      if (!map.has(key)) map.set(key, []);
+      map.get(key).push(entry);
+    }
+    return map;
+  };
+  const KINDS = [...VERDICTS, "unaudited"];
+  const lines = new Map();
+  const failures = [];
+  let coverage = null;
+  for (const [pass, baseReport, headReport] of passes) {
+    const base = counts(parseReport(baseReport));
+    const head = counts(parseReport(headReport));
+    if (!coverage) {
+      // The ledger's rows the base reports, on the first pass: a row it does not is fixed, or
+      // stale (a corpus bump changed its text).
+      const stale = [];
+      let found = 0;
+      let total = 0;
+      for (const [key, row] of ledger.byKey) {
+        if (!wanted(row.rule)) continue;
+        total += row.count;
+        const at = Math.min(row.count, base.get(key)?.length ?? 0);
+        found += at;
+        if (at < row.count) stale.push(`${row.rule} \`${row.file}\` \`${row.anchor}\` (${row.count - at} of ${row.count})`);
+      }
+      coverage = { pass, found, total, stale };
+    }
+    for (const key of new Set([...base.keys(), ...head.keys()])) {
+      const before = base.get(key) ?? [];
+      const after = head.get(key) ?? [];
+      if (before.length === after.length) continue;
+      const [rule] = key.split("\0");
+      const row = ledger.byKey.get(key);
+      const kind = row?.verdict ?? "unaudited";
+      const id = `${rule}\0${pass}`;
+      if (!lines.has(id)) lines.set(id, { rule, pass, lost: Object.fromEntries(KINDS.map(k => [k, 0])), gained: Object.fromEntries(KINDS.map(k => [k, 0])) });
+      const line = lines.get(id);
+      if (before.length > after.length) line.lost[kind] += before.length - after.length;
+      else {
+        const gained = after.length - before.length;
+        line.gained[kind] += gained;
+        const why =
+          kind === "FALSE"
+            ? `a report at a site the ledger marks FALSE (${row.cause || "no cause"}; verdicts.tsv:${row.line})`
+            : kind === "unaudited" && ledger.falseRules.has(rule)
+              ? "a report with no verdict, in a rule with FALSE rows: audit it and add its row"
+              : null;
+        if (why) {
+          const at = after.map(entry => `${entry.file.slice(CORPUS_PREFIX.length)}:${entry.at}`).join(", ");
+          failures.push({ rule, pass, gained, at, why });
+        }
+      }
+    }
+  }
+  const verdictCounts = VERDICTS.map(v => `${ledger.rows.filter(r => r.verdict === v && wanted(r.rule)).length} ${v}`).join(", ");
+  out.push(
+    `The ledger: ${coverage.total} row(s) (${verdictCounts}); ${coverage.found} of ${coverage.total} found on the base's ${coverage.pass} pass.`
+  );
+  if (coverage.stale.length) {
+    out.push(
+      "",
+      "Rows the base does not report: fixed (keep the row: a change that brings the report back meets it), or moved by a corpus bump (re-anchor the row):",
+      ""
+    );
+    for (const s of coverage.stale.slice(0, 20)) out.push(`- ${s}`);
+    if (coverage.stale.length > 20) out.push(`- … ${coverage.stale.length - 20} more`);
+  }
+  const table = [...lines.values()].sort((a, b) => order(a.rule, b.rule) || PASSES.indexOf(a.pass) - PASSES.indexOf(b.pass));
+  const columns = [...KINDS.map(k => `${k} lost`), ...KINDS.map(k => `${k} gained`)];
+  const cells = l => [...KINDS.map(k => l.lost[k]), ...KINDS.map(k => l.gained[k])];
+  fs.writeFileSync(
+    `${outPrefix}.verdicts.tsv`,
+    [["rule", "pass", ...columns].join("\t"), ...table.map(l => [l.rule, l.pass, ...cells(l)].join("\t"))].join("\n") + "\n"
+  );
+  out.push("");
+  if (table.length) {
+    out.push(
+      `Corpus reports lost and gained, by the ledger's verdict (a lost FALSE is precision gained, a lost TRUE recall lost):`,
+      "",
+      `| rule | pass | ${columns.join(" | ")} |`,
+      `|---|---|${columns.map(() => "---:").join("|")}|`,
+      ...table.map(l => `| ${l.rule} | ${l.pass} | ${cells(l).map(n => (n ? `**${n}**` : "0")).join(" | ")} |`),
+      ""
+    );
+    for (const pass of new Set(table.map(l => l.pass))) {
+      const per = table
+        .filter(l => l.pass === pass)
+        .map(l => `${l.rule} ${l.lost.FALSE} FALSE, ${l.lost.TRUE} TRUE${l.lost["TRUE-P"] ? `, ${l.lost["TRUE-P"]} TRUE-P` : ""}`);
+      out.push(`Ledger rows removed (${pass}): ${per.join("; ")}.`);
+    }
+    out.push("");
+  } else out.push("No corpus report was lost or gained.", "");
+  if (failures.length) {
+    out.push(`The verdict gate FAILS: ${failures.reduce((n, f) => n + f.gained, 0)} report(s) gained where the ledger forbids it:`, "");
+    for (const f of failures) out.push(`- ${f.rule} (${f.pass}) +${f.gained} at ${f.at}: ${f.why}`);
+  } else out.push("The verdict gate passes: no report gained at a FALSE site, and none unaudited in a rule with FALSE rows.");
+  print();
+  return failures.length ? 1 : 0;
 }
 
 process.exitCode = main(process.argv.slice(2));

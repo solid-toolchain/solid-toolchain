@@ -78,3 +78,52 @@ fetched before the tag existed gets it on the next `fetch`.
 
 Add it to `sources.json` with its license and a pinned commit (`gh api repos/<owner>/<repo>`
 gives both), then `fetch` and `run --update`. Only MIT, Apache-2.0, ISC, BSD or Unlicense code.
+
+## Verdicts
+
+`verdicts.tsv` is the ledger of audited verdicts on the lint rules' corpus reports (#391). The
+delta gate (`crates/solid_diff/scripts/delta-gate.sh`, `crates/solid_diff/README.md`, "The delta
+gate") reads every corpus report a change loses or gains against it:
+
+- it **fails** when a change gains a report at a site the ledger marks `FALSE`, or gains a
+  report the ledger has no row for in a rule that has `FALSE` rows (audit it first);
+- it never fails on a lost report, a fix, or any other row;
+- it prints, per rule and pass, how many `FALSE`, `TRUE`, `TRUE-P`, `UNSURE` and unaudited
+  reports were lost and gained: a lost `FALSE` row is precision gained, a lost `TRUE` row is
+  recall lost.
+
+Tab-separated, `#` lines are comments, then a header and one row per audited report:
+
+| Column    | What it holds                                                                                   |
+| --------- | ----------------------------------------------------------------------------------------------- |
+| `rule`    | The rule's id (`solid/reactivity`)                                                             |
+| `file`    | The source's name from `sources.json`, without the pinned commit, then the path in it          |
+| `anchor`  | The report's text from its line's start to its span's end; white space normalized; 160 chars    |
+| `verdict` | `FALSE`, `TRUE`, `TRUE-P` (true only under the props premise) or `UNSURE`                      |
+| `fix`     | The offered fix's verdict: `SAFE`, `UNSAFE`, or empty (no fix, or not audited)                 |
+| `cause`   | The root cause's tag of the audit (`R1`, `P1`, ...), or empty                                  |
+| `note`    | Why, in a few words                                                                            |
+
+**Why this key.** A line number moves on every corpus bump, and a source's commit is in every
+path. The key is the rule, the file without the commit, and the anchor. The anchor starts at
+the line, so it holds the report's context (`const Foo = ({ id }`, not `{ id }`). It ends at
+the span's end, so it tells apart reports on lines with the same text: `SerovalViewer.tsx` has
+25 `return (` reports with two verdicts. Two rows with one key are two reports of the same
+text in one file. They must share a verdict, and every report at that key gets it. After a
+corpus bump, the gate's section says how many rows the base still reports. A row it does not
+report has been fixed (keep it: a change that brings the report back meets it), or the bump
+changed its text (re-anchor it).
+
+**Adding a verdict.** The gate's `### Corpus verdicts` section names each report it refuses
+(`<source>@<commit>/<path>:<line>:<column>`). Find the report in the delta gate's artifact
+(`delta-*.tsv`), or in a side's report (`SOLID_DIFF_CHECKS_REPORT`, `crates/solid_diff/tests/checks.rs`).
+Copy the text from the start of its line to the end of its `span`, collapse each run of white
+space to one space, trim it, and keep the first 160 characters. Then add the row with its
+verdict and evidence: a runtime pair in `solid_equiv` for a `FALSE`, as in the audit. The
+gate refuses a ledger with a malformed row, or with two verdicts for one key.
+
+The first rows come from the corpus false-positive audit of main 8d89f054a (2026-12-08):
+every report of reactivity, components-return-once, prefer-for, style-prop and the small rules,
+plus samples of no-destructure (with all 22 of devtools `icons.tsx`), no-unused-signal and
+self-closing-comp. That is 242 rows, 78 of them `FALSE`. The reproducers are on branch
+`audit/corpus-fps` (efcf72e36).
