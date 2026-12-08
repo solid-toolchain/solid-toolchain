@@ -1676,6 +1676,104 @@ const RAW_TEXT: &[(&str, Expect)] = &[
         r#"const Inner = () => <div><P><b>{<a href="javascript:void(0)" children={<i ref={(el) => queueMicrotask(() => document.body.append(el.parentNode))} />} />}</b></P></div>;"#,
         Reported(1),
     ),
+    // #367: a template wrapped in an array, a logical or a conditional, below `P`'s
+    // descendant: the value reaches only the insert, which throws on the text node or `null`.
+    (
+        r#"const Inner = () => <div><P><b>{[<a href="javascript:void(0)">x</a>]}</b></P></div>;"#,
+        Safe,
+    ),
+    (
+        r#"const Inner = () => <div><P><b>{true && <a href="javascript:void(0)">x</a>}</b></P></div>;"#,
+        Safe,
+    ),
+    (
+        r#"const Inner = () => <div><P><b>{true ? <a href="javascript:void(0)">x</a> : null}</b></P></div>;"#,
+        Safe,
+    ),
+    (
+        r#"const Inner = () => <div><P><b>{[<i>t</i>, false || <a href="javascript:void(0)">x</a>]}</b></P></div>;"#,
+        Safe,
+    ),
+    // The twins: a template that hands out its element, or inserted into `P` itself.
+    (
+        r#"const Inner = () => <div><P><b>{[<a ref={(el) => document.body.append(el)} href="javascript:void(0)">x</a>]}</b></P></div>;"#,
+        Reported(1),
+    ),
+    (
+        r#"const Inner = () => <div><P>{true && <a href="javascript:void(0)">x</a>}</P></div>;"#,
+        Reported(1),
+    ),
+    // #367: inserted into `P` itself before a later element, with two elements before it: the
+    // compiled walk to the insert's marker reads `nextSibling` of `null` (`P`'s content is one
+    // text node) and throws before the insert's value is built.
+    (
+        r#"const Inner = () => <div><P><b /><i />{<a href="javascript:void(0)">x</a>}<u /></P></div>;"#,
+        Safe,
+    ),
+    (
+        r#"const Inner = () => <div><P><b /><i />t{<a ref={(el) => document.body.append(el)} href="javascript:void(0)">x</a>}<u /></P></div>;"#,
+        Safe,
+    ),
+    // The twins: one element before (the marker is `null`: the insert appends), or none
+    // after (no marker).
+    (
+        r#"const Inner = () => <div><P><b />{<a href="javascript:void(0)">x</a>}<u /></P></div>;"#,
+        Reported(1),
+    ),
+    (
+        r#"const Inner = () => <div><P><b /><i />{<a href="javascript:void(0)">x</a>}</P></div>;"#,
+        Reported(1),
+    ),
+    // #367: a local component whose whole body returns the template that writes the prop,
+    // rendered below `P`'s descendant: its result reaches only the insert, which throws.
+    (
+        r#"const Link = (props) => <a href={props.to}>x</a>;
+const Inner = () => <div><P><b><Link to="javascript:void(0)" /></b></P></div>;"#,
+        Safe,
+    ),
+    (
+        r#"function Link(props) { return <a href={props.to}>x</a>; }
+const Inner = () => <div><P><b /><i /><Link to="javascript:void(0)" /><u /></P></div>;"#,
+        Safe,
+    ),
+    // The twins: inserted into `P` itself; a template that hands out its element; a body
+    // that places it.
+    (
+        r#"const Link = (props) => <a href={props.to}>x</a>;
+const Inner = () => <div><P><Link to="javascript:void(0)" /></P></div>;"#,
+        Reported(1),
+    ),
+    (
+        r#"const Link = (props) => <a ref={(el) => document.body.append(el)} href={props.to}>x</a>;
+const Inner = () => <div><P><b><Link to="javascript:void(0)" /></b></P></div>;"#,
+        Reported(1),
+    ),
+    (
+        r#"function Link(props) { const a = <a href={props.to}>x</a>; document.body.append(a); return a; }
+const Inner = () => <div><P><b><Link to="javascript:void(0)" /></b></P></div>;"#,
+        Reported(1),
+    ),
+    (
+        r#"const Link = (props) => <a href={props.to}><i><b ref={(el) => document.body.append(el.parentNode.parentNode)} /></i></a>;
+const Inner = () => <div><P><b><Link to="javascript:void(0)" /></b></P></div>;"#,
+        Reported(1),
+    ),
+    // #367: markup before the template that a server writes with `<` escaped: a literal
+    // attribute value or a literal container below `P`'s descendant.
+    (
+        r#"const Inner = () => <div><P><i title={"</P>"} lang={`</P>`} dir={"</P>" as any} data-n={1}>{"</P>"}{`</P>`}{"</P>" as any}{1}{<b><a href="javascript:void(0)">x</a></b>}</i></P></div>;"#,
+        Safe,
+    ),
+    (
+        r#"const Inner = () => <div><P><i>{[`</P>`, true ? "</P>" : "", <b><a href="javascript:void(0)">x</a></b>]}</i></P></div>;"#,
+        Safe,
+    ),
+    // Review (opus-367): TypeScript's other wrappers, which the official compiler leaves in
+    // its output around `escape(…, true)` and `escape(…)`.
+    (
+        r#"const Inner = () => <div><P><i dir={"</P>" satisfies string} lang={("</P>")!}>{"</P>" satisfies string}{("</P>")!}{<b><a href="javascript:void(0)">x</a></b>}</i></P></div>;"#,
+        Safe,
+    ),
 ];
 
 /// Server twins: markup before the template that ends `P`'s text in the server's markup (a
@@ -1697,6 +1795,117 @@ const Inner = () => <div><title><i><C />{<a href="javascript:void(0)">x</a>}</i>
     probe(
         r#"const Inner = () => <div><title><i title="t" hidden>{<p>t<a href="javascript:void(0)">x</a></p>}</i></title></div>;"#,
         Safe,
+    ),
+    // #367: the twins of `RAW_TEXT`'s escaped literals: an attribute's concatenation (the
+    // compilers escape only its run-time operands) and a template literal's text in content
+    // are written as they are, and end the text (but `<plaintext>`'s, which nothing ends).
+    probe(
+        r#"const Inner = () => <div><title><i title={"</title>" + String()}>{<b><a href="javascript:void(0)">x</a></b>}</i></title></div>;"#,
+        Reported(1),
+    ),
+    probe(
+        r#"const Inner = () => <div><textarea><i>{`</textarea>${String()}`}{<b><a href="javascript:void(0)">x</a></b>}</i></textarea></div>;"#,
+        Reported(1),
+    ),
+    probe(
+        r#"const Inner = () => <div><xmp><i title={"</xmp>" + String()}>{<b><a href="javascript:void(0)">x</a></b>}</i></xmp></div>;"#,
+        Reported(1),
+    ),
+    probe(
+        r#"const Inner = () => <div><plaintext><i title={"</plaintext>" + String()}>{`</plaintext>${String()}`}{<b><a href="javascript:void(0)">x</a></b>}</i></plaintext></div>;"#,
+        Safe,
+    ),
+    // #367: a literal container directly in `<script>` or `<style>` is written unescaped
+    // (raw text), elsewhere escaped. A miss: a module with a `<script>` or a `<style>` leaves
+    // the server's markup unknown (the render facts' raw server HTML).
+    probe(
+        r#"const Inner = () => <div><script>{"</script>"}<i>{<b><a href="javascript:void(0)">x</a></b>}</i></script></div>;"#,
+        Missed,
+    ),
+    probe(
+        r#"const Inner = () => <div><style>{"</style>"}<i>{<b><a href="javascript:void(0)">x</a></b>}</i></style></div>;"#,
+        Missed,
+    ),
+    probe(
+        r#"const Inner = () => <div><title>{"</title>"}{`</title>`}{"</title>" as any}<i>{<b><a href="javascript:void(0)">x</a></b>}</i></title></div>;"#,
+        Safe,
+    ),
+    // Review (opus-367): directly in a `<script>` or a `<style>` below `P`, a literal is
+    // written as it is too (`<title><b><script></title></script>`), and ends `P`'s text: the
+    // `<a>` after it is an element in the server's markup and the hydrated DOM. Missed (as
+    // above: the module's server markup is unknown), and the raw text fact no longer seals it.
+    probe(
+        r#"const Inner = () => <div><title><b><script>{"</title>"}</script>{<a href="javascript:void(0)">x</a>}</b></title></div>;"#,
+        Missed,
+    ),
+    probe(
+        r#"const Inner = () => <div><textarea><b><style>{`</textarea>`}</style>{<a href="javascript:void(0)">x</a>}</b></textarea></div>;"#,
+        Missed,
+    ),
+    probe(
+        r#"const Inner = () => <div><xmp>{"</xmp>"}<i>{<b><a href="javascript:void(0)">x</a></b>}</i></xmp></div>;"#,
+        Safe,
+    ),
+    // #367: nothing ends `<plaintext>`'s text: a component's markup before the template.
+    probe(
+        r#"const C = () => <plaintext />;
+const Inner = () => <div><plaintext><i><C />{<b><a href="javascript:void(0)">x</a></b>}</i></plaintext></div>;"#,
+        Safe,
+    ),
+    // #367: elements after `<plaintext>` in its own template are text in every build, and so
+    // is a template inserted below one of them; inserted into an element before it, the
+    // client appends a real element.
+    probe(
+        r#"const Inner = () => <div><plaintext /><a href="javascript:void(0)">x</a></div>;"#,
+        Safe,
+    ),
+    probe(
+        r#"const Inner = () => <div><p><plaintext /></p><b><a href="javascript:void(0)">x</a></b></div>;"#,
+        Safe,
+    ),
+    probe(
+        r#"const Inner = () => <div><plaintext /><b>{<a href="javascript:void(0)">x</a>}</b></div>;"#,
+        Safe,
+    ),
+    probe(
+        r#"const Inner = () => <div><plaintext /><a ref={(el) => document.body.append(el)} href="javascript:void(0)">x</a></div>;"#,
+        Safe,
+    ),
+    probe(
+        r#"const Inner = () => <div><plaintext /><b>{[<i />, <a href="javascript:void(0)">x</a>]}</b></div>;"#,
+        Safe,
+    ),
+    probe(
+        r#"const Inner = () => <div><plaintext>t</plaintext><title /><a href="javascript:void(0)">x</a></div>;"#,
+        Safe,
+    ),
+    // The delta gate's lost rows, as written in the rule's tests: literals a server writes
+    // escaped before the template.
+    probe(
+        r#"const Inner = () => <div><title><i>{<b><u title={"t"} /><a href="javascript:void(0)">x</a></b>}</i></title></div>;"#,
+        Safe,
+    ),
+    probe(
+        r#"const Inner = () => <div><xmp><i>{"x"}{<b><a href="javascript:void(0)">x</a></b>}</i></xmp></div>;"#,
+        Safe,
+    ),
+    probe(
+        r#"const Inner = () => <div><title><i title={"t"}>{<b><a href="javascript:void(0)">x</a></b>}</i></title></div>;"#,
+        Safe,
+    ),
+    probe(
+        r#"const Inner = () => <div><plaintext />{<a href="javascript:void(0)">x</a>}</div>;"#,
+        Reported(1),
+    ),
+    // SVG's `plaintext` is an element like any other: the `<a>` after it is SVG's. A miss
+    // (pre-existing, not judged here).
+    probe(
+        r#"const Inner = () => <div><svg><plaintext /><a href="javascript:void(0)">x</a></svg></div>;"#,
+        Missed,
+    ),
+    probe(
+        r#"const Inner = () => <><plaintext /><a href="javascript:void(0)">x</a></>;"#,
+        Reported(1),
     ),
 ];
 

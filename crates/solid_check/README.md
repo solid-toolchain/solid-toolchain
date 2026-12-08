@@ -189,12 +189,21 @@ what guarantees a check is read-only.
   an HTML raw text element's content (`<title><b>{<a …/>}</b></title>`) is never an element of
   the document in the mode: the client's `insert` throws on the text node its walk reaches
   (the template static and handing out no node), the server's markup holds it as text (nothing
-  before it in the raw text element may end the text). One walk of the module on first use.
-  Read by `jsx-no-script-url`.
+  before it in the raw text element may end the text). Also (#367) wrapped in an array, a
+  logical or a conditional, inserted where the walk to the insert's marker throws, and after a
+  `<plaintext>` in its template. One walk of the module on first use. Read by
+  `jsx-no-script-url`.
+- `CheckCx::rendered_into_text(site, function, element, mode)` (`cx/raw_text.rs`, #367): the
+  same for a component's render site where such a template would be, whose function returns
+  the element's static template as all it does (`CheckCx::returned_alone`). Read by
+  `jsx-no-script-url` for a forwarded prop.
 - `CheckCx::returned_root(function)` (`cx/returned.rs`, #246): the JSX element or fragment a
   function returns as its last word (an arrow's expression body, or its body's last top-level
   `return`), by the function's start; whether that `return` runs is the caller's. One walk on
   first use. Read by `reactivity`'s after-`await` kind.
+- `CheckCx::returned_alone(function)` (`cx/returned.rs`, #367): `returned_root` where that
+  `return` is all the function's body does (an arrow's expression body, or a body of that one
+  statement), in a function neither `async` nor a generator.
 - `CheckCx::may_reach_elements()` (`cx/delivery.rs`, #246): whether the module's code may reach
   an element (`Delivery::reached`, M2's walk) or F4 leaves the listeners or the DOM replaced:
   where not, nothing of the module's own can stop or redirect a native element's event. Read

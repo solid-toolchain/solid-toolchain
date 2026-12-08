@@ -29,11 +29,15 @@
 //!   proves that build never builds the element ([`CheckCx::dead`], ruling M: "Code that never
 //!   runs" below).
 //! - **Emitted** in that mode (the render facts' `emitted`): not a value the mode drops.
-//! - **Placed** ([`CheckCx::inserted_into_text`], opus-355 review): not a template inserted
-//!   below an element a raw text element's content turns into text (`<title><b>{<a …/>}</b>
-//!   </title>`), which the client never places (its `insert` throws on the text node) and the
-//!   server's markup holds as text. Inserted into the raw text element itself, the client
-//!   appends an element: reported.
+//! - **Placed** ([`CheckCx::inserted_into_text`], opus-355 review, #367): not a template
+//!   inserted below an element a raw text element's content turns into text (`<title><b>{<a
+//!   …/>}</b></title>`, also wrapped in an array, a logical or a conditional), which the client
+//!   never places (its `insert` throws on the text node) and the server's markup holds as text;
+//!   nor one inserted into the raw text element where the walk to its marker throws first, nor
+//!   an element after a `<plaintext>` in its template. Inserted into the raw text element
+//!   itself otherwise, the client appends an element: reported. A forwarded prop's element
+//!   likewise where its component returns it alone and the site is such an insert
+//!   ([`CheckCx::rendered_into_text`]).
 //! - **A URL sink** in the element's namespace in that mode (the render facts' namespace,
 //!   `RenderFacts::namespace`; the sink catalog `solid_html::url`): HTML's attributes reflected
 //!   as a URL (`<a href>`, `<form action>`, `<button formaction>`, `<iframe src>`, `<object
@@ -458,7 +462,7 @@ fn check(
         cx,
         render,
         &sink,
-        element.span,
+        &|mode| cx.inserted_into_text(element.span, mode),
         // #230: only where the element lands in that build: no condition the build leaves
         // undecided between it and an entry ([`CheckCx::lands`]); ruling M's dead code among
         // them. Nor in a template an insert of which certainly throws ([`CheckCx::unmounted`]).
@@ -590,7 +594,8 @@ struct Sinked<'s> {
 /// writes a `javascript:` URL there (see the module documentation), with the sink and the
 /// element's namespace in that build: a build `may_run` allows, whose output emits the
 /// element, where the parser makes it in a namespace with that sink, and whose template is not
-/// inserted into text there (`CheckCx::inserted_into_text`, `in_text` at the element's span).
+/// inserted into text there (`in_text`: `CheckCx::inserted_into_text` at the element's span, or
+/// for a forwarded prop `CheckCx::rendered_into_text` at its site).
 /// `dynamic` judges a value written at run time in a mode; `decides` says whether a mode may
 /// judge the value at all.
 #[allow(clippy::too_many_arguments)]
@@ -598,7 +603,7 @@ fn live_sink(
     cx: &CheckCx<'_, '_>,
     render: Render<'_>,
     sinked: &Sinked<'_>,
-    in_text: Span,
+    in_text: &dyn Fn(Mode) -> bool,
     may_run: impl Fn(modes::Mode) -> bool,
     unchecked: bool,
     dynamic: &dyn Fn(&Sink, Mode) -> bool,
@@ -616,7 +621,7 @@ fn live_sink(
         }
         // Its template inserted where the parser reads the markup as text: the client never
         // places it, the server's markup holds it as text.
-        if cx.inserted_into_text(in_text, mode) {
+        if in_text(mode) {
             continue;
         }
         // An element the client renders without the URL (a mode-kept writer: `prop:href`
@@ -769,7 +774,17 @@ fn forwarded_attribute(
             cx,
             render,
             &sinked,
-            forward.element_span,
+            // Its template inserted into text, or the component's whole result inserted there
+            // at this site.
+            &|mode| {
+                cx.inserted_into_text(forward.element_span, mode)
+                    || cx.rendered_into_text(
+                        element.span,
+                        cx.calls().get(id).span.start,
+                        forward.element_span,
+                        mode,
+                    )
+            },
             // The sink runs whenever the component's body does, and the site lands
             // ([`CheckCx::lands`], #230): no condition the build leaves undecided on either way,
             // a component element's among them (a `<Show>`, a `<For>`, a wrapper that drops
