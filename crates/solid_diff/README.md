@@ -56,7 +56,7 @@ required check; `.github/workflows/delta-gate.yml` runs it by hand.
 ```sh
 crates/solid_diff/scripts/delta-gate.sh                       # HEAD against its merge base with origin/main
 crates/solid_diff/scripts/delta-gate.sh --base <rev> --head <rev> --only matrix --rule solid/reactivity
-crates/solid_diff/scripts/delta-gate.sh --no-client-host      # the compile pass alone
+crates/solid_diff/scripts/delta-gate.sh --no-client-host --no-hydration  # the compile pass alone
 ```
 
 - **Inputs** (`--only`, default all four):
@@ -84,13 +84,14 @@ crates/solid_diff/scripts/delta-gate.sh --no-client-host      # the compile pass
   `tests/checks.rs`'s `rules_over_every_input` with `SOLID_DIFF_CHECKS_REPORT` (every
   diagnostic, its span, message, and each suggestion's message and edits) and
   `SOLID_DIFF_CHECKS_INPUTS` (the materialized inputs), and with `SOLID_DIFF_CHECKS_CLIENT_REPORT`
-  (the client-host pass, below). A side whose checks.rs predates that format (no
-  `SOLID_DIFF_CHECKS_CLIENT_REPORT`) runs this checkout's checks.rs instead; where that does
+  (the client-host pass, below), and the hydration passes' reports. A side whose checks.rs
+  predates that format (no `SOLID_DIFF_CHECKS_CLIENT_REPORT`, or, with the hydration passes, no
+  `SOLID_DIFF_CHECKS_HYDRATABLE_REPORT`) runs this checkout's checks.rs instead; where that does
   not build on the side, the gate cannot measure it and fails (`--no-client-host` does not
   help there: the reporter is the same file). A side's report is kept per commit and
   inputs, so a second run against the same base builds and runs only the head. `--fresh` runs
   both sides again.
-- **Passes.** Each side checks its inputs twice, in one run of the checks test:
+- **Passes.** Each side checks its inputs four times, in one run of the checks test:
   - `compile`: the compile API's `check`, as the Vite plugin's checks run, with no project
     host;
   - `client-host` (on by default; `--no-client-host` leaves it out): every set asked
@@ -133,12 +134,32 @@ crates/solid_diff/scripts/delta-gate.sh --no-client-host      # the compile pass
     --run-ignored all` compares `projects.golden` (`<project>/<path>:<line>:<column> <rule>
     m:<message hash> f:<fixes hash>`), `SOLID_DIFF_UPDATE_PROJECTS=1` rewrites it. The pass
     costs a second or so, plus building `solid_check_cli` into the test.
+  - the hydration passes (#364; on by default, `--no-hydration` leaves them out,
+    `--no-hydration-corpus` leaves the corpus out of them): every set the checks test reads,
+    checked again with hydration unknown (`hydration-unknown`) and with `hydratable: true`
+    (`hydratable`), `checks.rs`'s `hydration_diagnostics`. The `compile` pass's compile is
+    `hydratable: false`, so a report or a withholding that depends on hydration (a rule
+    silent where a hydrating client may adopt the server's markup, prefer-for's
+    build-independence) moves rows only here. `hydratable` is the compile API's `check` with
+    `hydratable: true`. A compile always knows whether it hydrates, so `hydration-unknown` is
+    a host's check instead (`host_rule_diagnostics`: the session, `analyze_for_checks`, then
+    the rules, as `solid_project`'s store runs them), of the same DOM compile with only
+    `hydratable` unknown; `host_path_is_the_compile_check` holds that path, hydration left
+    known, to the compile API's `check` over every in-repo input. Their rows are a section of
+    their own, after the rest (below). The two passes cost about 1.1 s of wall time and as
+    much CPU per side on this repository's inputs and the pinned corpus (26,673 modules:
+    2.7 s without them, 3.8 s with), against the minutes of the two builds.
 - **Output.** One row per change, with columns file, rule, base, head, kind and pass. The kinds
   are `lost report`, `gained report`, `changed message`, `changed span`, `lost fix`,
   `gained fix` and `changed fix` (a fix with the same message and different edits). The
   output is a table per rule, kind and pass, then every row: on stdout, in
   `<dir>/delta-<base>-<head>.md`, and untruncated in `.tsv`.
-- **The summary per rule**, last on stdout, and in `<dir>/delta-<base>-<head>.summary.tsv` and
+- **The hydration section.** The hydration passes' rows and summary follow, on stdout under
+  the heading `### Hydration passes`, and in `<dir>/delta-<base>-<head>.hydration.md`,
+  `.hydration.tsv` and `.hydration.summary.{md,tsv,json}`, in the same format. Everything
+  before that heading, and the files above, are byte for byte what they are without the
+  hydration passes (`hydration_passes_show_what_only_hydration_changes` holds that).
+- **The summary per rule**, last on stdout before the hydration section, and in `<dir>/delta-<base>-<head>.summary.tsv` and
   `.summary.json` (machine-readable) and `.summary.md` (a PR body's: the rows that changed,
   then every row in a `<details>`). One line per rule, set and pass that has a report on
   either side: the base's and the head's reports and fixes, the reports and fixes lost and

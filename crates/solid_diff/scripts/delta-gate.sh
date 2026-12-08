@@ -7,7 +7,7 @@
 #   crates/solid_diff/scripts/delta-gate.sh [--base <rev>] [--head <rev>]
 #       [--only corpus|fixtures|matrix|projects]... [--rule <id>]... [--dir <dir>]
 #       [--target-dir <dir>] [--corpus <dir>] [--store <dir>] [--debug] [--fresh]
-#       [--no-client-host] [--no-client-host-corpus]
+#       [--no-client-host] [--no-client-host-corpus] [--no-hydration] [--no-hydration-corpus]
 #
 # --base   default: `git merge-base HEAD origin/main`.
 # --head   default: HEAD (a commit: commit, or make a WIP commit, first).
@@ -47,10 +47,20 @@
 #          (`solid/no-store-mutation-outside-setter`, ...) has rows.
 # --no-client-host-corpus  the client-host pass leaves the corpus out (the fixtures and the
 #          matrix only): for a corpus large enough that checking it twice costs.
+# --no-hydration  leave out the hydration passes (#364). By default each side also checks every
+#          set asked with hydration unknown (`hydration-unknown`: a host that knows the compile
+#          but not whether it hydrates) and with `hydratable: true` (`hydratable`), checks.rs's
+#          `hydration_diagnostics`: the `compile` pass's is `hydratable: false`, so a report or a
+#          withholding that depends on hydration has rows only there.
+# --no-hydration-corpus  the hydration passes leave the corpus out (the fixtures and the matrix
+#          only).
 #
 # The output: every changed row, labelled by its pass (`compile`, `client-host`, `project`), then a summary
 # with one line per rule, set and pass (both sides' reports and fixes, and how many were lost,
-# gained or changed), also in `<dir>/delta-<base>-<head>.summary.{md,tsv,json}`.
+# gained or changed), also in `<dir>/delta-<base>-<head>.summary.{md,tsv,json}`. Then, under the
+# heading `### Hydration passes`, the same table and summary of the hydration passes alone, also
+# in `<dir>/delta-<base>-<head>.hydration.{md,tsv}` and `.hydration.summary.{md,tsv,json}`: the
+# first part is what it is without them.
 #
 # Each side runs `crates/solid_diff/tests/checks.rs`'s `rules_over_every_input` with
 # `SOLID_DIFF_CHECKS_REPORT` (every diagnostic, its span, message and suggestions' edits) and
@@ -67,7 +77,7 @@ main() {
   here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
   root=$(git -C "$here" rev-parse --show-toplevel)
   local base="" head="HEAD" dir="$root/target/delta-gate" target="" corpus="" store="" profile=--release
-  local sets="" rules=() fresh=0 client=1 client_corpus=1
+  local sets="" rules=() fresh=0 client=1 client_corpus=1 hydration=1 hydration_corpus=1
   while [ $# -gt 0 ]; do
     case "$1" in
       --base) base=$2; shift 2 ;;
@@ -82,6 +92,8 @@ main() {
       --fresh) fresh=1; shift ;;
       --no-client-host) client=0; shift ;;
       --no-client-host-corpus) client_corpus=0; shift ;;
+      --no-hydration) hydration=0; shift ;;
+      --no-hydration-corpus) hydration_corpus=0; shift ;;
       -h|--help) sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d;s/^# \{0,1\}//'; return 0 ;;
       *) echo "delta-gate.sh: unknown argument $1 (--help)" >&2; return 2 ;;
     esac
@@ -97,7 +109,7 @@ main() {
   has() { [[ ",$sets," == *",$1,"* ]]; }
   # The checks test's sets (the projects are a test of their own) and the client-host pass's:
   # every set asked, the corpus unless left out.
-  local check_sets="" client_sets=""
+  local check_sets="" client_sets="" hydration_sets=""
   for set in ${sets//,/ }; do
     if [ "$set" != projects ]; then check_sets="${check_sets:+$check_sets,}$set"; fi
   done
@@ -106,6 +118,12 @@ main() {
       if [ "$set" != corpus ] || [ "$client_corpus" = 1 ]; then client_sets="${client_sets:+$client_sets,}$set"; fi
     done
     [ -n "$client_sets" ] || client=0
+  fi
+  if [ "$hydration" = 1 ]; then
+    for set in ${check_sets//,/ }; do
+      if [ "$set" != corpus ] || [ "$hydration_corpus" = 1 ]; then hydration_sets="${hydration_sets:+$hydration_sets,}$set"; fi
+    done
+    [ -n "$hydration_sets" ] || hydration=0
   fi
 
   cd "$root"
@@ -156,7 +174,7 @@ main() {
     return 1
   fi
 
-  echo "delta gate: base ${base_sha:0:12}, head ${head_sha:0:12}, sets $sets, client-host pass ${client_sets:-off}, in $dir" >&2
+  echo "delta gate: base ${base_sha:0:12}, head ${head_sha:0:12}, sets $sets, client-host pass ${client_sets:-off}, hydration passes ${hydration_sets:-off}, in $dir" >&2
 
   # The worktree: created once, then checked out at each side in turn.
   if [ ! -e "$worktree/.git" ]; then
@@ -203,7 +221,7 @@ main() {
   local reporter="$root/crates/solid_diff/tests/checks.rs"
   local fingerprint
   fingerprint=$( {
-    echo "$sets $profile $discovered client:$client:$client_sets"
+    echo "$sets $profile $discovered client:$client:$client_sets hydration:$hydration:$hydration_sets"
     (cd "$inputs" && find . -type f | LC_ALL=C sort | xargs shasum)
     shasum < "$reporter"
     if [ -n "$projects" ]; then
@@ -215,18 +233,27 @@ main() {
   } | shasum | cut -c1-16)
   mkdir -p "$dir/reports"
 
-  local side sha report client_report project_report
+  local side sha report client_report project_report unknown_report hydratable_report
   local base_report="" head_report="" base_client="" head_client="" base_project="" head_project=""
+  local base_unknown="" head_unknown="" base_hydratable="" head_hydratable=""
   for side in base head; do
     if [ "$side" = base ]; then sha=$base_sha; else sha=$head_sha; fi
     report="$dir/reports/$sha-$fingerprint.txt"
     if [ "$fresh" = 1 ]; then report="$dir/reports/$sha-$fingerprint.$side.txt"; fi
     client_report="${report%.txt}.client.txt"
     project_report="${report%.txt}.project.txt"
-    if [ "$side" = base ]; then base_report=$report; base_client=$client_report; base_project=$project_report
-    else head_report=$report; head_client=$client_report; head_project=$project_report; fi
+    unknown_report="${report%.txt}.hydration-unknown.txt"
+    hydratable_report="${report%.txt}.hydratable.txt"
+    if [ "$side" = base ]; then
+      base_report=$report; base_client=$client_report; base_project=$project_report
+      base_unknown=$unknown_report; base_hydratable=$hydratable_report
+    else
+      head_report=$report; head_client=$client_report; head_project=$project_report
+      head_unknown=$unknown_report; head_hydratable=$hydratable_report
+    fi
     if [ "$fresh" = 0 ] && { [ "$checks" = 0 ] || [ -e "$report" ]; } \
       && { [ "$client" = 0 ] || [ -e "$client_report" ]; } \
+      && { [ "$hydration" = 0 ] || { [ -e "$unknown_report" ] && [ -e "$hydratable_report" ]; }; } \
       && { [ -z "$projects" ] || [ -e "$project_report" ]; }; then
       echo "delta gate: $side (${sha:0:12}): the report of an earlier run" >&2
       continue
@@ -274,8 +301,9 @@ main() {
     fi
     [ "$checks" = 1 ] || continue
     local checks_rs="$worktree/crates/solid_diff/tests/checks.rs"
-    if ! grep -q SOLID_DIFF_CHECKS_CLIENT_REPORT "$checks_rs"; then
-      echo "delta gate: $side's checks.rs predates the report's format (the client-host pass, \`(unchecked)\`): this checkout's is run" >&2
+    if ! grep -q SOLID_DIFF_CHECKS_CLIENT_REPORT "$checks_rs" \
+      || { [ "$hydration" = 1 ] && ! grep -q SOLID_DIFF_CHECKS_HYDRATABLE_REPORT "$checks_rs"; }; then
+      echo "delta gate: $side's checks.rs predates the report's format (the client-host pass, \`(unchecked)\`, the hydration passes): this checkout's is run" >&2
       cp "$reporter" "$checks_rs"
     fi
     status=0
@@ -292,13 +320,19 @@ main() {
         export SOLID_DIFF_CHECKS_CLIENT_REPORT="$client_report.partial"
         if [ "$client_corpus" = 1 ]; then export SOLID_DIFF_CHECKS_CLIENT_CORPUS=1; fi
       fi
-      rm -f "$report.partial" "$client_report.partial"
+      if [ "$hydration" = 1 ]; then
+        export SOLID_DIFF_CHECKS_HYDRATION_UNKNOWN_REPORT="$unknown_report.partial"
+        export SOLID_DIFF_CHECKS_HYDRATABLE_REPORT="$hydratable_report.partial"
+        if [ "$hydration_corpus" = 1 ]; then export SOLID_DIFF_CHECKS_HYDRATION_CORPUS=1; fi
+      fi
+      rm -f "$report.partial" "$client_report.partial" "$unknown_report.partial" "$hydratable_report.partial"
       # The test's own verdict (the golden, the fixes) is not the gate's: a report is enough.
       cargo test -p solid_diff $profile --test checks -- --exact rules_over_every_input
     ) >> "$dir/$side.log" 2>&1 || status=$?
     git -C "$worktree" checkout --quiet --force --detach "$sha"
     git -C "$worktree" clean --quiet --force -- crates/solid_diff/tests
-    if [ ! -e "$report.partial" ] || { [ "$client" = 1 ] && [ ! -e "$client_report.partial" ]; }; then
+    if [ ! -e "$report.partial" ] || { [ "$client" = 1 ] && [ ! -e "$client_report.partial" ]; } \
+      || { [ "$hydration" = 1 ] && { [ ! -e "$unknown_report.partial" ] || [ ! -e "$hydratable_report.partial" ]; }; }; then
       echo "delta gate: the $side (${sha:0:12}) wrote no report (exit $status): see $dir/$side.log" >&2
       tail -n 20 "$dir/$side.log" >&2
       return 1
@@ -308,6 +342,10 @@ main() {
     fi
     mv "$report.partial" "$report"
     if [ "$client" = 1 ]; then mv "$client_report.partial" "$client_report"; fi
+    if [ "$hydration" = 1 ]; then
+      mv "$unknown_report.partial" "$unknown_report"
+      mv "$hydratable_report.partial" "$hydratable_report"
+    fi
   done
 
   local filters=()
@@ -321,11 +359,19 @@ main() {
   if [ -n "$projects" ]; then
     passes+=(--project-base "$base_project" --project-head "$head_project")
   fi
+  if [ "$hydration" = 1 ] && [ "$checks" = 1 ]; then
+    passes+=(--hydration-unknown-base "$base_unknown" --hydration-unknown-head "$head_unknown"
+      --hydratable-base "$base_hydratable" --hydratable-head "$head_hydratable"
+      --hydration-sets "$hydration_sets")
+  fi
   if [ "$checks" = 0 ]; then base_report=-; head_report=-; fi
   node "$here/delta-gate.mjs" diff \
     "$base_report" "$head_report" "$out" \
     --sets "$sets" ${filters[@]+"${filters[@]}"} ${passes[@]+"${passes[@]}"}
   echo "delta gate: the table: $out.md (every row untruncated: $out.tsv); per rule: $out.summary.md (for a PR body), $out.summary.tsv, $out.summary.json" >&2
+  if [ "$hydration" = 1 ] && [ "$checks" = 1 ]; then
+    echo "delta gate: the hydration passes: $out.hydration.md ($out.hydration.tsv); per rule: $out.hydration.summary.md" >&2
+  fi
 }
 
 resolve() {

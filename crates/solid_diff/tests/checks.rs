@@ -22,7 +22,11 @@
 //! `SOLID_DIFF_CHECKS_CLIENT_REPORT=<file>` also checks every reported input but the corpus's
 //! (with `SOLID_DIFF_CHECKS_CLIENT_CORPUS=1`, the corpus's too) under a client-build project host
 //! (`client_host_diagnostics`) and writes that report there: the delta gate's `client-host` pass.
-//! Both reports write an input the check refuses as one `(unchecked)` line.
+//! `SOLID_DIFF_CHECKS_HYDRATION_UNKNOWN_REPORT=<file>` and `SOLID_DIFF_CHECKS_HYDRATABLE_REPORT=<file>`
+//! also check every reported input but the corpus's (with `SOLID_DIFF_CHECKS_HYDRATION_CORPUS=1`,
+//! the corpus's too) with hydration unknown and with `hydratable: true` (`hydration_diagnostics`)
+//! and write those reports there: the delta gate's hydration passes (#364).
+//! Every report writes an input the check refuses as one `(unchecked)` line.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -90,26 +94,14 @@ fn rule_diagnostics(source: &str, options: &CompileOptions) -> Option<Vec<Diagno
         .map(|diagnostics| diagnostics.into_iter().filter(is_rule).collect())
 }
 
-/// The rules' diagnostics on `source` under a client-build project host (the delta gate's
-/// `client-host` pass, `SOLID_DIFF_CHECKS_CLIENT_REPORT`): the compile `options` describe (a DOM
-/// compile, `options.render` under it), checked as a project host checks a module of a Vite
-/// project's client build with no DOM shim installed. The host states the client build, answers
-/// its resolver's question about the module's Solid specifiers (none redirected: Solid 2.0.4,
-/// `Host::ask_redirects`, as `solid_equiv`'s store harness asks it), attests Vite
-/// (`RenderConfig::vite_env`, #208's attestation) and that nothing installs a DOM on the server
-/// (`RenderConfig::server_installs_dom`), and says from the input's `key` whether a test
-/// runner's module it is (`solid_semantic::host::test_module`, as `solid_project`'s store
-/// does). It answers no import (`Host::ask_import`), no load (`Host::answers_loaded`: the build
-/// is known) and no type question: what a compile's `check` cannot ask either. `None` where the
-/// check refuses the module, as [`rule_diagnostics`].
-fn client_host_diagnostics(
-    key: &str,
-    source: &str,
-    options: &CompileOptions,
-) -> Option<Vec<Diagnostic>> {
-    use solid_compile::host::{Build, Known, RenderConfig, TypeScope};
-    use solid_semantic::calls::Redirected;
-    use solid_semantic::host::AskRedirects;
+/// The pipeline's options for the DOM compile `options` describe, with `host` (the compile's
+/// own render configuration is not yet over it: [`solid_compile::TransformOptions::render_config`]).
+/// What the compile API builds for a DOM compile, the source names and the source map left out
+/// (no fact reads them).
+fn dom_transform<'o>(
+    options: &'o CompileOptions,
+    host: solid_compile::host::Host<'o>,
+) -> solid_compile::TransformOptions<'o> {
     fn wrapper<'a>(wrapper: &'a solidjs_compiler::Wrapper, default: &'a str) -> Option<&'a str> {
         match wrapper {
             solidjs_compiler::Wrapper::Default => Some(default),
@@ -120,22 +112,11 @@ fn client_host_diagnostics(
     }
     assert!(
         matches!(options.generate, solidjs_compiler::Generate::Dom),
-        "the client-host pass checks a DOM compile"
+        "the host passes check a DOM compile"
     );
     let filename = options.filename.as_deref();
-    let attested = RenderConfig {
-        build: Ok(Build::Client),
-        vite_env: Known::Known(true),
-        server_installs_dom: Known::Known(false),
-        ..options.render.clone()
-    };
-    let transform = solid_compile::TransformOptions {
-        host: solid_compile::host::Host {
-            programs: TypeScope::from_option(options.check_js),
-            render: &attested,
-            test_module: solid_semantic::host::test_module(key),
-            ..solid_compile::host::Host::default()
-        },
+    solid_compile::TransformOptions {
+        host,
         server_directive: options.server_directive.as_deref(),
         filename,
         require_import_source: options.require_import_source.as_deref(),
@@ -165,7 +146,44 @@ fn client_host_diagnostics(
             component_names: false,
         }),
         passes: solid_compile::Passes::default(),
+    }
+}
+
+/// The rules' diagnostics on `source` under a client-build project host (the delta gate's
+/// `client-host` pass, `SOLID_DIFF_CHECKS_CLIENT_REPORT`): the compile `options` describe (a DOM
+/// compile, `options.render` under it), checked as a project host checks a module of a Vite
+/// project's client build with no DOM shim installed. The host states the client build, answers
+/// its resolver's question about the module's Solid specifiers (none redirected: Solid 2.0.4,
+/// `Host::ask_redirects`, as `solid_equiv`'s store harness asks it), attests Vite
+/// (`RenderConfig::vite_env`, #208's attestation) and that nothing installs a DOM on the server
+/// (`RenderConfig::server_installs_dom`), and says from the input's `key` whether a test
+/// runner's module it is (`solid_semantic::host::test_module`, as `solid_project`'s store
+/// does). It answers no import (`Host::ask_import`), no load (`Host::answers_loaded`: the build
+/// is known) and no type question: what a compile's `check` cannot ask either. `None` where the
+/// check refuses the module, as [`rule_diagnostics`].
+fn client_host_diagnostics(
+    key: &str,
+    source: &str,
+    options: &CompileOptions,
+) -> Option<Vec<Diagnostic>> {
+    use solid_compile::host::{Build, Known, RenderConfig, TypeScope};
+    use solid_semantic::calls::Redirected;
+    use solid_semantic::host::AskRedirects;
+    let attested = RenderConfig {
+        build: Ok(Build::Client),
+        vite_env: Known::Known(true),
+        server_installs_dom: Known::Known(false),
+        ..options.render.clone()
     };
+    let transform = dom_transform(
+        options,
+        solid_compile::host::Host {
+            programs: TypeScope::from_option(options.check_js),
+            render: &attested,
+            test_module: solid_semantic::host::test_module(key),
+            ..solid_compile::host::Host::default()
+        },
+    );
     let render = transform.render_config();
     let redirects = || Redirected::NONE;
     let transform = solid_compile::TransformOptions {
@@ -188,6 +206,119 @@ fn client_host_diagnostics(
             .map(Diagnostic::from)
             .filter(is_rule)
             .collect()
+    })
+}
+
+/// The delta gate's hydration passes (#364): what a compile with `hydratable: false` (the
+/// `compile` pass's, `CompileOptions::default()`) never measures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hydration {
+    /// `hydration-unknown`: a host that knows the compile's output mode and build but not
+    /// whether it hydrates ([`host_rule_diagnostics`]): a project host's `solid-check.json`
+    /// with no `hydratable`, a Vite config it cannot read whole.
+    Unknown,
+    /// `hydratable`: the compile API's `check` of the same compile with `hydratable: true`.
+    Hydratable,
+}
+
+impl Hydration {
+    const ALL: [Hydration; 2] = [Hydration::Unknown, Hydration::Hydratable];
+
+    /// The variable naming the pass's report.
+    fn report_variable(self) -> &'static str {
+        match self {
+            Hydration::Unknown => "SOLID_DIFF_CHECKS_HYDRATION_UNKNOWN_REPORT",
+            Hydration::Hydratable => "SOLID_DIFF_CHECKS_HYDRATABLE_REPORT",
+        }
+    }
+}
+
+/// The rules' diagnostics on `source` in a hydration pass ([`Hydration`]), of the compile
+/// `options` describe. `None` where the check refuses the module, as [`rule_diagnostics`].
+fn hydration_diagnostics(
+    source: &str,
+    options: &CompileOptions,
+    hydration: Hydration,
+) -> Option<Vec<Diagnostic>> {
+    match hydration {
+        Hydration::Hydratable => rule_diagnostics(
+            source,
+            &CompileOptions {
+                hydratable: true,
+                ..options.clone()
+            },
+        ),
+        Hydration::Unknown => {
+            host_rule_diagnostics(source, options, Some(solid_compile::host::Known::Unknown))
+        }
+    }
+}
+
+/// The rules' diagnostics on `source` as a host that checks without compiling does
+/// (`solid_project`'s store): the session parsed with the analysis options,
+/// [`solid_compile::analyze_for_checks`], then [`solid_compile::Session::run_checks`]. The
+/// host is the compile's own (the render configuration of the DOM compile `options` describe,
+/// as the compile API builds it), with `hydratable` replaced by `hydratable` where given. A
+/// compile always knows whether it hydrates (`TransformOptions::render_config` sets it from
+/// `DomOptions::hydratable`, over any host), so `solid_compile::check` cannot leave it unknown:
+/// this is the path where it can be. With `hydratable` `None` it is the compile API's `check`
+/// (`host_path_is_the_compile_check` holds it to that over the in-repo inputs). `None` where
+/// the analysis refuses the module.
+fn host_rule_diagnostics(
+    source: &str,
+    options: &CompileOptions,
+    hydratable: Option<solid_compile::host::Known<bool>>,
+) -> Option<Vec<Diagnostic>> {
+    use solid_compile::host::TypeScope;
+    let transform = dom_transform(
+        options,
+        solid_compile::host::Host {
+            programs: TypeScope::from_option(options.check_js),
+            render: &options.render,
+            ..solid_compile::host::Host::default()
+        },
+    );
+    let mut render = transform.render_config();
+    if let Some(hydratable) = hydratable {
+        render.hydratable = hydratable;
+    }
+    let transform = solid_compile::TransformOptions {
+        host: solid_compile::host::Host {
+            render: &render,
+            ..transform.host
+        },
+        ..transform
+    };
+    let rules = solid_compile::check::recommended();
+    solid_kernel::stack::for_source(source, || {
+        let allocator = oxc_allocator::Allocator::default();
+        let path = transform.filename.unwrap_or("");
+        let source_type = solid_syntax::source_type(path).ok()?;
+        let mut session = solid_compile::Session::parse(
+            &allocator,
+            source,
+            path,
+            source_type,
+            transform.analysis(),
+        )
+        .ok()?;
+        let analysis = solid_compile::analyze_for_checks(
+            &mut session,
+            &solid_compile::AnalyzeOptions::new(&transform),
+            &rules,
+        )
+        .ok()?;
+        if !analysis.skipped {
+            session.run_checks(&rules);
+        }
+        Some(
+            session
+                .all_diagnostics()
+                .iter()
+                .map(Diagnostic::from)
+                .filter(is_rule)
+                .collect(),
+        )
     })
 }
 
@@ -325,9 +456,36 @@ fn rules_over_every_input() {
             None => report_unchecked(&mut client, key),
         }
     };
+    // The hydration passes (`hydration_diagnostics`): a report each, of the same inputs (the
+    // corpus only with `SOLID_DIFF_CHECKS_HYDRATION_CORPUS`).
+    let hydration_paths = Hydration::ALL.map(|hydration| {
+        std::env::var_os(hydration.report_variable()).map(|path| (hydration, path))
+    });
+    let hydration_corpus = std::env::var_os("SOLID_DIFF_CHECKS_HYDRATION_CORPUS").is_some();
+    let mut hydration_reports = [String::new(), String::new()];
+    let mut hydration_pass = |key: &str, input: &Input, options: &CompileOptions| {
+        if input.in_corpus() && !hydration_corpus {
+            return;
+        }
+        for ((hydration, _), report) in hydration_paths
+            .iter()
+            .zip(&mut hydration_reports)
+            .filter_map(|(pass, report)| Some((pass.as_ref()?, report)))
+        {
+            match hydration_diagnostics(&input.source, options, *hydration) {
+                Some(diagnostics) => {
+                    for diagnostic in &diagnostics {
+                        report_entry(report, key, &input.source, diagnostic);
+                    }
+                }
+                None => report_unchecked(report, key),
+            }
+        }
+    };
     for input in &inputs {
         let options = compile_options(input);
         client_pass(&input.key(), input, &options);
+        hydration_pass(&input.key(), input, &options);
         let Some(diagnostics) = rule_diagnostics(&input.source, &options) else {
             report_unchecked(&mut report, &input.key());
             continue;
@@ -385,6 +543,7 @@ fn rules_over_every_input() {
     for (key, input) in &extra {
         let options = compile_options(input);
         client_pass(key, input, &options);
+        hydration_pass(key, input, &options);
         let Some(diagnostics) = rule_diagnostics(&input.source, &options) else {
             report_unchecked(&mut report, key);
             continue;
@@ -401,6 +560,12 @@ fn rules_over_every_input() {
     }
     if let Some(path) = &client_path {
         std::fs::write(path, &client).expect("write the client-host report");
+    }
+    for (pass, report) in hydration_paths.iter().zip(&hydration_reports) {
+        if let Some((hydration, path)) = pass {
+            std::fs::write(path, report)
+                .unwrap_or_else(|error| panic!("write the {hydration:?} report: {error}"));
+        }
     }
     eprintln!(
         "{} inputs and {} extra, {fixes} fixes applied; diagnostics: {counts:#?}",
@@ -422,6 +587,192 @@ fn rules_over_every_input() {
         "the rules' diagnostics on the in-repo inputs moved (review them; SOLID_DIFF_UPDATE_CHECKS=1 rewrites checks.golden):\n{}",
         diff(&expected, &golden)
     );
+}
+
+/// The `hydration-unknown` pass's path (`host_rule_diagnostics`), with hydration left as the
+/// compile says, is the compile API's `check`: every in-repo input reports the same diagnostics
+/// (spans, messages, fixes) both ways, or is refused both ways. So that pass differs from the
+/// `compile` pass by hydration alone, not by how it checks.
+#[test]
+fn host_path_is_the_compile_check() {
+    let mut checked = 0;
+    let mut differ = Vec::new();
+    for input in inputs().iter().filter(|input| !input.in_corpus()) {
+        let options = compile_options(input);
+        let compile = rule_diagnostics(&input.source, &options);
+        let host = host_rule_diagnostics(&input.source, &options, None);
+        checked += 1;
+        if compile != host {
+            differ.push(format!(
+                "{}:\n  compile: {compile:?}\n  host: {host:?}",
+                input.key()
+            ));
+        }
+    }
+    assert!(checked > 100, "only {checked} in-repo inputs");
+    assert!(differ.is_empty(), "{}", differ.join("\n"));
+}
+
+/// One pass's report of `source` (`report_entry`, `report_unchecked`), keyed `key`.
+fn report_of(key: &str, source: &str, diagnostics: Option<Vec<Diagnostic>>) -> String {
+    let mut report = String::new();
+    match diagnostics {
+        Some(diagnostics) => {
+            for diagnostic in &diagnostics {
+                report_entry(&mut report, key, source, diagnostic);
+            }
+        }
+        None => report_unchecked(&mut report, key),
+    }
+    report
+}
+
+/// The hydration passes (#364) end to end, on a change only hydration sees: a class built from
+/// a piece with two outcomes (the base) becomes one with three (the head), of the same length.
+/// `solid/prefer-structured-class` reports both where nothing hydrates (`hydratable: false`,
+/// the `compile` pass), so that pass's reports are byte for byte the same on both sides and
+/// its section has no row; it reports the head's only there (a hydrating client keeps a class
+/// only the server's value held), so the hydration passes lose it. The delta gate's comparison
+/// (`delta-gate.mjs diff`) prints the first section exactly as without the hydration passes,
+/// then their rows in a section of their own.
+#[test]
+fn hydration_passes_show_what_only_hydration_changes() {
+    const PRELUDE: &str = r#"import { createSignal } from "solid-js";
+const [kind, setKind] = createSignal("a");
+export const flip = () => setKind("b");
+"#;
+    let base = format!(
+        r#"{PRELUDE}export const El = () => <div class={{`base ${{kind() === "a" ? "x" : kind() === "b" ? "x" : "z"}}`}} />;
+"#
+    );
+    let head = format!(
+        r#"{PRELUDE}export const El = () => <div class={{`base ${{kind() === "a" ? "x" : kind() === "b" ? "y" : "z"}}`}} />;
+"#
+    );
+    assert_eq!(base.len(), head.len());
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("delta-gate-hydration");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let key = "fixtures/hydration.tsx";
+    const RULE: &str = "solid/prefer-structured-class";
+    // Each side's report of each pass, as `rules_over_every_input` writes them.
+    let mut files = BTreeMap::new();
+    for (side, source) in [("base", &base), ("head", &head)] {
+        let path = dir.join(format!("{side}.tsx"));
+        std::fs::write(&path, source).unwrap();
+        let input = Input {
+            path,
+            filename: "hydration.tsx".into(),
+            source: source.clone(),
+            kind: InputKind::Jsx,
+        };
+        let options = compile_options(&input);
+        let compile = rule_diagnostics(source, &options);
+        let reported = |diagnostics: &Option<Vec<Diagnostic>>| {
+            diagnostics
+                .as_ref()
+                .expect("checked")
+                .iter()
+                .filter(|diagnostic| diagnostic.code == RULE)
+                .count()
+        };
+        assert_eq!(reported(&compile), 1, "{side}: the compile pass reports");
+        files.insert(("compile", side), report_of(key, source, compile));
+        for (hydration, pass) in [
+            (Hydration::Unknown, "hydration-unknown"),
+            (Hydration::Hydratable, "hydratable"),
+        ] {
+            let diagnostics = hydration_diagnostics(source, &options, hydration);
+            let expected = usize::from(side == "base");
+            assert_eq!(reported(&diagnostics), expected, "{side} {pass}");
+            files.insert((pass, side), report_of(key, source, diagnostics));
+        }
+    }
+    // The default set: the same reports on both sides, as the gate reads them (the span's
+    // first line, `  > …`, is the source's own text, which the comparison ignores).
+    let read = |pass: &str, side: &str| {
+        files[&(pass, side)]
+            .lines()
+            .filter(|line| !line.starts_with("  > "))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(read("compile", "base"), read("compile", "head"));
+    assert!(files[&("compile", "base")].contains(RULE));
+    let path = |pass: &str, side: &str| {
+        let path = dir.join(format!("{pass}.{side}.txt"));
+        std::fs::write(&path, &files[&(pass, side)]).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/delta-gate.mjs");
+    let run = |out: &str, hydration: bool| {
+        let mut command = std::process::Command::new("node");
+        command
+            .arg(script)
+            .arg("diff")
+            .arg(path("compile", "base"))
+            .arg(path("compile", "head"))
+            .arg(dir.join(out))
+            .args(["--sets", "fixtures"]);
+        if hydration {
+            for pass in ["hydration-unknown", "hydratable"] {
+                command
+                    .arg(format!("--{pass}-base"))
+                    .arg(path(pass, "base"))
+                    .arg(format!("--{pass}-head"))
+                    .arg(path(pass, "head"));
+            }
+            command.args(["--hydration-sets", "fixtures"]);
+        }
+        let output = command.output().expect("run node");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let without = run("without", false);
+    let with = run("with", true);
+    // The first section: exactly what it is without the hydration passes, on stdout and in
+    // its files, with no row.
+    assert!(
+        with.starts_with(&without),
+        "without:\n{without}\nwith:\n{with}"
+    );
+    assert!(
+        without.starts_with("0 changed row(s) over compile (fixtures)."),
+        "{without}"
+    );
+    for suffix in [
+        ".md",
+        ".tsv",
+        ".summary.md",
+        ".summary.tsv",
+        ".summary.json",
+    ] {
+        let read = |out: &str| std::fs::read_to_string(dir.join(format!("{out}{suffix}"))).unwrap();
+        assert_eq!(read("without"), read("with"), "{suffix}");
+    }
+    assert!(!dir.join("without.hydration.tsv").exists());
+    // The hydration section: the report lost in each pass, and only there.
+    let section = &with[without.len()..];
+    assert!(section.starts_with("\n### Hydration passes"), "{section}");
+    assert!(
+        section
+            .contains("2 changed row(s) over hydration-unknown (fixtures); hydratable (fixtures)."),
+        "{section}"
+    );
+    let tsv = std::fs::read_to_string(dir.join("with.hydration.tsv")).unwrap();
+    let rows: Vec<&str> = tsv.lines().skip(1).collect();
+    assert_eq!(rows.len(), 2, "{tsv}");
+    for (row, pass) in rows.iter().zip(["hydration-unknown", "hydratable"]) {
+        let cells: Vec<&str> = row.split('\t').collect();
+        assert_eq!(cells[1], RULE, "{row}");
+        assert_eq!(cells[4], "lost report", "{row}");
+        assert_eq!(cells[5], pass, "{row}");
+        assert!(cells[0].starts_with(key), "{row}");
+    }
 }
 
 fn diff(expected: &str, actual: &str) -> String {

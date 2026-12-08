@@ -3,8 +3,9 @@ name: delta gate (report)
 # The delta gate (crates/solid_diff/README.md, "The delta gate"): every diagnostic and every
 # suggestion that changes between a base and a head, over the fetched corpus, the in-repo inputs,
 # the rules' test sources, the fuzz fix reproductions, the composition matrix and the fixture
-# projects (crates/solid_diff/projects, installed and checked whole by solid-check). The table is in
-# the job's summary and every row, untruncated, in the `delta-gate` artifact (TSV). Manual only,
+# projects (crates/solid_diff/projects, installed and checked whole by solid-check), then the
+# hydration passes (hydration unknown, `hydratable: true`) in a section of their own. The tables are
+# in the job's summary and every row, untruncated, in the `delta-gate` artifact (TSV). Manual only,
 # and it never fails on a change: it reports, it does not gate.
 #
 #   gh workflow run delta-gate.yml --ref <branch>                              # the branch against its merge base with main
@@ -81,8 +82,8 @@ jobs:
           {
             echo "# Delta gate (${GITHUB_SHA::8})"
             echo
-            # The summary's 1 MB limit: the first rows here, every row in the artifact.
-            head -n 800 delta.md
+            # The summary's 1 MB limit: each section's first rows here, every row in the artifact.
+            crates/solid_diff/scripts/job-summary.sh delta.md
           } >> "$GITHUB_STEP_SUMMARY"
           cp "$RUNNER_TEMP"/delta-gate/delta-*.tsv .
       - uses: actions/upload-artifact@v7
