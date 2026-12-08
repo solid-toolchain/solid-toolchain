@@ -5935,6 +5935,78 @@ fn follow_ups_of_348() {
     ]);
 }
 
+/// Review of #348: a character reference split across two of `ssr`'s strings (twin:
+/// `reviews/f4-ssr-split-probes/ssr-split.mjs`, @solidjs/web 2.0.4's server `ssr`, then
+/// Chromium 159 parses the markup and clicks the link). A hole between them is joined in raw:
+/// `""`, `null`, `undefined`, `false` or an escaped `""` completes `java&#x` + `73;cript:` into
+/// a `javascript:` URL that runs (any hole is code, as a tagged call is). Given one argument,
+/// `ssr` keeps its strings apart: rendered alone they are joined with `,` (`java&#x,73;cript:`
+/// is no URL a click runs), and as another `ssr`'s hole only the first is emitted, the markup
+/// after it appended: a string that ends inside a tag, a comment or a raw text element may be
+/// completed by whatever follows (`<a href="java&#x` then `73;cript:go()">`), so it is code.
+#[test]
+fn ssr_strings_split_a_reference() {
+    let opaque: Vec<(&str, Not)> = [
+        // A hole between the two halves.
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<a href=\\\"java&#x\", \"73;cript:go()\\\">x</a>\"], \"\");",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<a href=\\\"java&#x\", \"73;cript:go()\\\">x</a>\"], null);",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<a href=\\\"java&#x\", \"73;cript:go()\\\">x</a>\"], undefined);",
+        "import { ssr, escape } from \"@solidjs/web\"; export const f = (s) => ssr([\"<a href=\\\"java&#x\", \"73;cript:go()\\\">x</a>\"], escape(s, true));",
+        "import { ssr } from \"solid-js/web\"; export const t = ssr([\"<a href=\\\"javascript&co\", \"lon;go()\\\">x</a>\"], false);",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<a href=\\\"java&#x\", \"73;cript:go()\\\">x</a>\"], ...[]);",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr`<a href=\"java&#x${\"\"}73;cript:go()\">x</a>`;",
+        "import { ssr } from \"@solidjs/web\"; export const f = (v) => ssr`<a href=\"java&#x${v}73;cript:go()\">x</a>`;",
+        "import * as web from \"@solidjs/web\"; export const t = web.ssr([\"<a href=\\\"java&#x\", \"73;cript:go()\\\">x</a>\"], \"\");",
+        // Strings the module holds in a binding.
+        "import { ssr } from \"@solidjs/web\"; const s = [\"<a href=\\\"java&#x\", \"73;cript:go()\\\">x</a>\"]; export const t = ssr(s);",
+        // One argument: a string ending inside a tag, an attribute, a comment or a raw text
+        // element, which the markup after it may complete.
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<a href=\\\"java&#x\", \"</p>\"]);",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr(\"<a href=\\\"java&#x\");",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<a href=java&#x\"]);",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<a href='java\"]);",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<a title=\\\">\\\" href=\\\"\"]);",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<p>x</p><a \"]);",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<p>x</p><\"]);",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<!-- x\"]);",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<svg><![CDATA[ >\"]);",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<p>x</p><STYLE>\"]);",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<noscript>x</p>\"]);",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<p>a</p>\", \"<iframe x=1>\"]);",
+        // The tokenizer's own ends: a comment closed by `--!>`, a `<style>` inside `<svg>`
+        // (markup there), a script's `<!--` (its end tag escaped), an end tag's attribute.
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<!-- --!><a href=\\\"-->\"]);",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<svg><style><a href=\\\"</style>\"]);",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<script><!--<script></script>\"]);",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<p></p x=\\\">\"]);",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<p>x</p><textarea>a</textareax>\"]);",
+        // An open `<svg>` or `<math>` keeps the markup after it foreign: compiled JSX's raw
+        // `<style>` text is tags there, its `<img>` an HTML one whose `onerror` runs (Chromium
+        // 159, `reviews/f4-ssr-split-probes/ssr-open-foreign.mjs`). Any such start tag, closed
+        // or not, is taken as code; and `<plaintext>`, which never ends.
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<svg>\"]);",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr(\"<p>a</p><MATH>\");",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<p>a</p>\", \"<Svg/><path></svg>\"]);",
+        "import { ssr } from \"@solidjs/web\"; const t = ssr([\"<svg>\"]); export const C = () => <div>{t}<style>{\"<img src=x onerror=go()>\"}</style></div>;",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<plaintext></plaintext>\"]);",
+    ]
+    .iter()
+    .map(|row| (*row, Opaque))
+    .collect();
+    check(&opaque, find);
+    intact_twins(&[
+        // One argument: the strings never meet (`,` or the first alone), each closed.
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<p>java&#x\", \"73;cript:go()</p>\"]);",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<p title='a>b'>java&co\", \"lon;go()</p>\"]);",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<p>a</p><!-- c -->\", \"<style>p{}</style><b>&#x\"]);",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr(\"<!DOCTYPE html>\");",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<p>a &amp; b\", \"</p>\"]);",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<!---->a<!-->b<!--->c<p a=b\\\"c>d</p>\"]);",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"1 < 2 <3 </ x><?y?><textarea>a</TEXTAREA >\"]);",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<p>a</p></svg><svgx></math>\"]);",
+    ]);
+}
+
 #[test]
 fn solid_web_namespace_typeof_does_not_pass_it_on() {
     intact_twins(&[
