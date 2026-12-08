@@ -17,10 +17,10 @@ use std::cell::OnceCell;
 use oxc_ast::ast::{
     Argument, ArrayExpressionElement, AssignmentExpression, AssignmentOperator, BindingPattern,
     CallExpression, Declaration, ExportDeclaration, ExportDefaultDeclaration, ExportSpecifier,
-    Expression, IdentifierReference, ModuleExportName, NewExpression, ObjectPropertyKind,
-    SimpleAssignmentTarget, TSExportAssignment, TSImportEqualsDeclaration, TSModuleBlock,
-    TaggedTemplateExpression, UnaryExpression, UnaryOperator, UpdateExpression,
-    VariableDeclaration, VariableDeclarationKind,
+    Expression, ForOfStatement, ForStatementLeft, IdentifierReference, ModuleExportName,
+    NewExpression, ObjectPropertyKind, SimpleAssignmentTarget, TSExportAssignment,
+    TSImportEqualsDeclaration, TSModuleBlock, TaggedTemplateExpression, UnaryExpression,
+    UnaryOperator, UpdateExpression, VariableDeclaration, VariableDeclarationKind,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
@@ -279,12 +279,27 @@ fn chain_root(expression: &Expression<'_>) -> Option<(ReferenceId, bool, bool)> 
                 unwrap_ts(&member.object)
             }
             Expression::ChainExpression(chain) => {
+                if let oxc_ast::ast::ChainElement::CallExpression(call) = &chain.expression {
+                    fixed = false;
+                    expression = call_source(call)?;
+                    depth += 1;
+                    continue;
+                }
                 let member = chain.expression.as_member_expression()?;
                 fixed &= !matches!(
                     member,
                     oxc_ast::ast::MemberExpression::ComputedMemberExpression(_)
                 );
                 unwrap_ts(member.object())
+            }
+            // A method's result (`items.at(0)`, `items.filter(f)`, `items.slice()[0]`) may be
+            // a record of its receiver, and a built-in's (`Object.values(conf)`,
+            // `Array.from(items)`, `Reflect.get(items, 0)`) one of its first argument: the
+            // chain goes on from there, no longer fixed (a write through it declines the data,
+            // a row of it is none).
+            Expression::CallExpression(call) => {
+                fixed = false;
+                call_source(call)?
             }
             Expression::Identifier(identifier) => {
                 return identifier
@@ -296,6 +311,24 @@ fn chain_root(expression: &Expression<'_>) -> Option<(ReferenceId, bool, bool)> 
         };
         depth += 1;
     }
+}
+
+/// What a call's result may be a record of ([`chain_root`]): a method's receiver
+/// (`items.at(0)`, `items.filter(f)`), or a built-in's first argument (`Object.values(conf)`,
+/// `Array.from(items)`, `Reflect.get(items, 0)`).
+fn call_source<'b>(call: &'b CallExpression<'_>) -> Option<&'b Expression<'b>> {
+    let callee = match unwrap_ts(&call.callee) {
+        Expression::ChainExpression(chain) => chain.expression.as_member_expression(),
+        callee => callee.as_member_expression(),
+    }?;
+    Some(match unwrap_ts(callee.object()) {
+        Expression::Identifier(global)
+            if matches!(global.name.as_str(), "Object" | "Array" | "Reflect") =>
+        {
+            unwrap_ts(call.arguments.first()?.as_expression()?)
+        }
+        object => object,
+    })
 }
 
 /// A `.map` callback, as a list's ([`CheckCx::literal_list`]) and its rows'.
@@ -351,6 +384,10 @@ struct Rows<'s> {
     exported: FxHashSet<ReferenceId>,
     /// The member target being assigned or updated with a primitive value.
     primitive_target: Option<oxc_span::Span>,
+    /// Aliases ([`Rows::alias`]): loose rows that may be reassigned.
+    soft: FxHashSet<SymbolId>,
+    /// Aliases of the object itself (`const c = conf`), with the reference they hold.
+    same: Vec<(SymbolId, ReferenceId)>,
 }
 
 impl<'s> Rows<'s> {
@@ -373,6 +410,8 @@ impl<'s> Rows<'s> {
             reshaped: FxHashSet::default(),
             exported: FxHashSet::default(),
             primitive_target: None,
+            soft: FxHashSet::default(),
+            same: Vec::new(),
         }
     }
 
@@ -467,11 +506,39 @@ impl<'s> Rows<'s> {
                     !bad.contains(reference) && !self.exported.contains(reference)
                 })
         };
+        // The objects an alias of the object itself reshapes, through aliases of aliases
+        // (`const c = conf; const d = c;`): each alias followed to its first name once.
+        let same: FxHashMap<SymbolId, SymbolId> = self
+            .same
+            .iter()
+            .filter_map(|&(alias, held)| Some((alias, scoping.get_reference(held).symbol_id()?)))
+            .collect();
+        let mut reshaped_objects = FxHashSet::default();
+        for &alias in same.keys() {
+            if clean(alias, &self.reshaped) {
+                continue;
+            }
+            let mut at = alias;
+            let mut steps = 0;
+            while let Some(&held) = same.get(&at) {
+                solid_kernel::work::tick();
+                steps += 1;
+                if steps > same.len() {
+                    break;
+                }
+                at = held;
+            }
+            reshaped_objects.insert(at);
+        }
         let plain_objects = self
             .objects
             .iter()
             .copied()
-            .filter(|&symbol| plain(symbol) && clean(symbol, &self.reshaped))
+            .filter(|&symbol| {
+                plain(symbol)
+                    && clean(symbol, &self.reshaped)
+                    && !reshaped_objects.contains(&symbol)
+            })
             .collect();
         let deep: FxHashSet<SymbolId> = self.deep.iter().copied().collect();
         // Each row's parent: the symbol its receiver's chain is rooted at.
@@ -500,7 +567,7 @@ impl<'s> Rows<'s> {
             let Some((root, _)) = Rows::root(param, &parents, &deep, &loose, &mut roots) else {
                 continue;
             };
-            if !plain(param) || !clean(param, &self.spoiled) {
+            if (!plain(param) && !self.soft.contains(&param)) || !clean(param, &self.spoiled) {
                 declined.insert(root);
             }
         }
@@ -571,6 +638,9 @@ impl<'s> Rows<'s> {
             && let Some(reference) = identifier.reference_id.get()
         {
             self.exported.insert(reference);
+        } else if let Some((reference, _, _)) = chain_root(expression) {
+            // A record or a method's result of it (`export default items[0]`, #386 review).
+            self.spoiled.insert(reference);
         }
     }
 
@@ -606,32 +676,88 @@ impl<'s> Rows<'s> {
             self.spoil(&member.object, RESHAPING.contains(&name));
             return;
         }
-        if !CALLBACK_METHODS.contains(&name) {
-            return;
-        }
         let Some((receiver, _, fixed)) = chain_root(&member.object) else {
             return;
         };
-        let (params, function) = match call.arguments.first() {
-            Some(Argument::ArrowFunctionExpression(arrow)) => (&arrow.params, None),
-            Some(Argument::FunctionExpression(function)) => {
-                (&function.params, function.scope_id.get())
+        let callback = CALLBACK_METHODS.contains(&name);
+        for (index, argument) in call.arguments.iter().enumerate() {
+            solid_kernel::work::tick();
+            let (params, function) = match argument {
+                Argument::ArrowFunctionExpression(arrow) => (&arrow.params, None),
+                Argument::FunctionExpression(function) => {
+                    (&function.params, function.scope_id.get())
+                }
+                _ => continue,
+            };
+            if let Some(scope) = function {
+                self.functions.push((scope, receiver));
             }
-            _ => return,
+            let mut first = None;
+            if callback && index == 0 {
+                if params.rest.is_some() || params.items.len() > 2 {
+                    self.spoiled.insert(receiver);
+                    continue;
+                }
+                if let Some(item) = params.items.first()
+                    && item.initializer.is_none()
+                    && let BindingPattern::BindingIdentifier(id) = &item.pattern
+                    && let Some(symbol) = id.symbol_id.get()
+                {
+                    self.callbacks.push((symbol, receiver, fixed));
+                    first = Some(symbol);
+                }
+            }
+            // Any other name a callback given the receiver binds (`reduce`'s item, a pattern,
+            // a default, `toSorted`'s items): an alias whose writes count (#386 review).
+            let names = params
+                .items
+                .iter()
+                .map(|param| &param.pattern)
+                .chain(params.rest.as_ref().map(|rest| &rest.rest.argument));
+            for pattern in names {
+                for id in pattern.get_binding_identifiers() {
+                    if let Some(symbol) = id.symbol_id.get()
+                        && first != Some(symbol)
+                    {
+                        self.alias(symbol, receiver);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Records `symbol` as an alias of the chain rooted at `receiver` (#386 review): a loose
+    /// row ([`Rows::callbacks`]), no data itself, that may be reassigned, whose writes and
+    /// mutations decline the data it is rooted at.
+    fn alias(&mut self, symbol: SymbolId, receiver: ReferenceId) {
+        self.callbacks.push((symbol, receiver, false));
+        self.soft.insert(symbol);
+    }
+
+    /// The names `pattern` binds as aliases of what `value` is rooted at (a declaration's
+    /// `const first = items[0]`, `const { box } = conf`; a loop's `for (const row of items)`),
+    /// or, exported, the data declined.
+    fn bind(&mut self, pattern: &BindingPattern<'_>, value: &Expression<'_>, exported: bool) {
+        let Some((receiver, one_level, _)) = chain_root(value) else {
+            return;
         };
-        if params.rest.is_some() || params.items.len() > 2 {
+        // The object itself under another name (`const c = conf`): what reshapes the alias
+        // reshapes it ([`CheckCx::plain_object`]).
+        let same = one_level && matches!(pattern, BindingPattern::BindingIdentifier(_));
+        if exported {
             self.spoiled.insert(receiver);
+            if same {
+                self.reshaped.insert(receiver);
+            }
             return;
         }
-        if let Some(scope) = function {
-            self.functions.push((scope, receiver));
-        }
-        if let Some(item) = params.items.first()
-            && item.initializer.is_none()
-            && let BindingPattern::BindingIdentifier(id) = &item.pattern
-            && let Some(symbol) = id.symbol_id.get()
-        {
-            self.callbacks.push((symbol, receiver, fixed));
+        for id in pattern.get_binding_identifiers() {
+            if let Some(symbol) = id.symbol_id.get() {
+                self.alias(symbol, receiver);
+                if same {
+                    self.same.push((symbol, receiver));
+                }
+            }
         }
     }
 
@@ -711,6 +837,11 @@ impl<'a> Visit<'a> for Rows<'_> {
 
     fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
         let exported = self.export.take() == Some(declaration.span);
+        for declarator in &declaration.declarations {
+            if let Some(init) = &declarator.init {
+                self.bind(&declarator.id, init, exported);
+            }
+        }
         if declaration.kind == VariableDeclarationKind::Const
             && !declaration.declare
             && !exported
@@ -909,6 +1040,20 @@ impl<'a> Visit<'a> for Rows<'_> {
     fn visit_ts_export_assignment(&mut self, export: &TSExportAssignment<'a>) {
         self.export_value(&export.expression);
         walk::walk_ts_export_assignment(self, export);
+    }
+
+    fn visit_for_of_statement(&mut self, statement: &ForOfStatement<'a>) {
+        // `for (const row of items)`: each row an alias; `for (target of items)`, a record
+        // stored where the walk does not follow (#386 review).
+        match &statement.left {
+            ForStatementLeft::VariableDeclaration(declaration) => {
+                for declarator in &declaration.declarations {
+                    self.bind(&declarator.id, &statement.right, false);
+                }
+            }
+            _ => self.spoil(&statement.right, false),
+        }
+        walk::walk_for_of_statement(self, statement);
     }
 
     fn visit_ts_import_equals_declaration(&mut self, declaration: &TSImportEqualsDeclaration<'a>) {
