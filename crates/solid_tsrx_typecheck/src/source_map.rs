@@ -389,39 +389,24 @@ pub(super) fn compose(
 struct LineOffsets<'a> {
     source: &'a str,
     starts: Vec<u32>,
-    /// Per-line `(relative UTF-8 byte, UTF-16 column)` boundaries.
+    /// Per-line `(relative UTF-8 byte, UTF-16 column)` boundaries, every
+    /// character's start and the line's end (its terminator included). Empty
+    /// for an ASCII line, where the byte and the column are the same number:
+    /// a line with a character has at least two boundaries.
     columns: Vec<Vec<(u32, u32)>>,
 }
 
 impl<'a> LineOffsets<'a> {
     fn new(source: &'a str) -> Self {
-        let mut starts = vec![0];
-        let mut chars = source.char_indices().peekable();
-        while let Some((offset, ch)) = chars.next() {
-            let next = match ch {
-                '\r' => {
-                    if chars.peek().is_some_and(|(_, next)| *next == '\n') {
-                        let (next_offset, next) = chars.next().expect("peeked line feed");
-                        next_offset + next.len_utf8()
-                    } else {
-                        offset + ch.len_utf8()
-                    }
-                }
-                '\n' | '\u{2028}' | '\u{2029}' => offset + ch.len_utf8(),
-                _ => continue,
-            };
-            starts.push(next as u32);
-        }
+        let starts = line_starts(source);
         let columns = starts
             .iter()
             .enumerate()
             .map(|(line, start)| {
-                let start = *start as usize;
-                let end = starts
-                    .get(line + 1)
-                    .copied()
-                    .map_or(source.len(), |offset| offset as usize);
-                let line = &source[start..end];
+                let line = &source[*start as usize..line_end(&starts, source, line)];
+                if line.is_ascii() {
+                    return Vec::new();
+                }
                 let mut utf16 = 0u32;
                 let mut boundaries = Vec::with_capacity(line.chars().count() + 1);
                 for (relative, character) in line.char_indices() {
@@ -439,10 +424,18 @@ impl<'a> LineOffsets<'a> {
         }
     }
 
+    /// The length of an ASCII line, its terminator included.
+    fn ascii_length(&self, line: usize) -> u32 {
+        (line_end(&self.starts, self.source, line) - self.starts[line] as usize) as u32
+    }
+
     fn byte_offset(&self, line: u32, utf16_column: u32) -> Option<u32> {
         let line = line as usize;
         let start = *self.starts.get(line)?;
         let boundaries = self.columns.get(line)?;
+        if boundaries.is_empty() {
+            return (utf16_column <= self.ascii_length(line)).then(|| start + utf16_column);
+        }
         let index = boundaries
             .binary_search_by_key(&utf16_column, |(_, column)| *column)
             .ok()?;
@@ -461,12 +454,47 @@ impl<'a> LineOffsets<'a> {
         let start = self.starts[line] as usize;
         let relative = (byte_offset - start) as u32;
         let boundaries = &self.columns[line];
+        // An offset on a line lies within it (the last line's end included),
+        // and every byte of an ASCII line starts a character.
+        if boundaries.is_empty() {
+            return Some((line as u32, relative));
+        }
         let index = boundaries
             .binary_search_by_key(&relative, |(byte, _)| *byte)
             .ok()?;
         let column = boundaries[index].1;
         Some((line as u32, column))
     }
+}
+
+/// Each line's first byte: after `\r\n`, a lone `\r`, `\n`, U+2028 or U+2029.
+fn line_starts(source: &str) -> Vec<u32> {
+    let mut starts = vec![0];
+    let mut chars = source.char_indices().peekable();
+    while let Some((offset, ch)) = chars.next() {
+        let next = match ch {
+            '\r' => {
+                if chars.peek().is_some_and(|(_, next)| *next == '\n') {
+                    let (next_offset, next) = chars.next().expect("peeked line feed");
+                    next_offset + next.len_utf8()
+                } else {
+                    offset + ch.len_utf8()
+                }
+            }
+            '\n' | '\u{2028}' | '\u{2029}' => offset + ch.len_utf8(),
+            _ => continue,
+        };
+        starts.push(next as u32);
+    }
+    starts
+}
+
+/// The byte after a line's terminator (the source's end for the last line).
+fn line_end(starts: &[u32], source: &str, line: usize) -> usize {
+    starts
+        .get(line + 1)
+        .copied()
+        .map_or(source.len(), |offset| offset as usize)
 }
 
 #[cfg(test)]
@@ -540,6 +568,144 @@ mod tests {
         assert_eq!(lines.line_column(4), Some((0, 2)));
         assert_eq!(lines.line_column(7), Some((1, 0)));
         assert_eq!(lines.line_column(13), Some((2, 0)));
+    }
+
+    /// `LineOffsets` as first written: a boundary table for every line.
+    struct ReferenceLines<'a> {
+        source: &'a str,
+        starts: Vec<u32>,
+        columns: Vec<Vec<(u32, u32)>>,
+    }
+
+    impl<'a> ReferenceLines<'a> {
+        fn new(source: &'a str) -> Self {
+            let starts = line_starts(source);
+            let columns = (0..starts.len())
+                .map(|line| {
+                    let text = &source[starts[line] as usize..line_end(&starts, source, line)];
+                    let mut utf16 = 0u32;
+                    let mut boundaries = Vec::new();
+                    for (relative, character) in text.char_indices() {
+                        boundaries.push((relative as u32, utf16));
+                        utf16 += character.len_utf16() as u32;
+                    }
+                    boundaries.push((text.len() as u32, utf16));
+                    boundaries
+                })
+                .collect();
+            Self {
+                source,
+                starts,
+                columns,
+            }
+        }
+
+        fn byte_offset(&self, line: u32, utf16_column: u32) -> Option<u32> {
+            let start = *self.starts.get(line as usize)?;
+            let boundaries = self.columns.get(line as usize)?;
+            let index = boundaries
+                .binary_search_by_key(&utf16_column, |(_, column)| *column)
+                .ok()?;
+            Some(start + boundaries[index].0)
+        }
+
+        fn line_column(&self, byte_offset: u32) -> Option<(u32, u32)> {
+            if byte_offset as usize > self.source.len() {
+                return None;
+            }
+            let line = self
+                .starts
+                .partition_point(|start| *start <= byte_offset)
+                .checked_sub(1)?;
+            let boundaries = &self.columns[line];
+            let index = boundaries
+                .binary_search_by_key(&(byte_offset - self.starts[line]), |(byte, _)| *byte)
+                .ok()?;
+            Some((line as u32, boundaries[index].1))
+        }
+    }
+
+    /// Every line and column (two past each line's end, two lines past the
+    /// last) and every offset (two past the end) converts as the reference does.
+    fn same_as_reference(source: &str) {
+        let lines = LineOffsets::new(source);
+        let reference = ReferenceLines::new(source);
+        for line in 0..reference.starts.len() as u32 + 2 {
+            let width = reference
+                .columns
+                .get(line as usize)
+                .and_then(|boundaries| boundaries.last())
+                .map_or(0, |(_, column)| *column);
+            for column in 0..width + 3 {
+                assert_eq!(
+                    lines.byte_offset(line, column),
+                    reference.byte_offset(line, column),
+                    "byte_offset({line}, {column}) in {source:?}"
+                );
+            }
+            assert_eq!(lines.byte_offset(line, u32::MAX), None);
+        }
+        for offset in 0..source.len() as u32 + 3 {
+            assert_eq!(
+                lines.line_column(offset),
+                reference.line_column(offset),
+                "line_column({offset}) in {source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ascii_lines_convert_as_the_boundary_tables_did() {
+        for source in [
+            "",
+            "a",
+            "\n",
+            "\r",
+            "\r\n",
+            "\n\n\r\r\n\r",
+            "ab\r\ncd\rx\ny",
+            "a\r\r\nb",
+            "trailing\n",
+            "\u{2028}",
+            "a\u{2028}b\u{2029}c\n",
+            "ascii\nnon-ascii é\nascii again\r\n🚀\r\n\nlast",
+            "🚀a\r\n中\u{2028}z",
+            "é",
+            "x\n\u{1F600}",
+            "\u{1F600}\r",
+        ] {
+            same_as_reference(source);
+        }
+    }
+
+    /// The repository's tracked `.tsrx` files, as the projections' sources.
+    #[test]
+    fn tracked_tsrx_files_convert_as_the_boundary_tables_did() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut stack = vec![root.join("crates"), root.join("packages")];
+        let mut files = 0;
+        while let Some(directory) = stack.pop() {
+            for entry in std::fs::read_dir(&directory)
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let path = entry.path();
+                let name = entry.file_name();
+                if path.is_dir() {
+                    if name != "node_modules" && name != "target" && name != ".cache" {
+                        stack.push(path);
+                    }
+                } else if path
+                    .extension()
+                    .is_some_and(|extension| extension == "tsrx")
+                {
+                    same_as_reference(&std::fs::read_to_string(&path).expect("UTF-8 .tsrx"));
+                    files += 1;
+                }
+            }
+        }
+        assert!(files >= 50, "found only {files} .tsrx files");
     }
 
     #[test]
