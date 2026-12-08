@@ -4,7 +4,9 @@
 //!
 //! - **Golden.** Every diagnostic on an in-repo input is listed in `checks.golden` (`path:line:
 //!   column rule`), each one reviewed as genuine: a new one is either a real finding to add or a
-//!   false positive to fix (`SOLID_DIFF_UPDATE_CHECKS=1` rewrites the file).
+//!   false positive to fix (`SOLID_DIFF_UPDATE_CHECKS=1` rewrites the file). The in-repo inputs
+//!   are the harness's (`solid_diff::inputs::discover_checked`) and this test's own
+//!   (`tests/checks/`: a rule's report the others do not hold).
 //! - **Fixes.** Every suggestion, on every input, applied: the result compiles (DOM) when the
 //!   input did, and the rule reports one diagnostic fewer.
 //! - **Transform.** A compile with every rule on prints exactly what a compile without them
@@ -39,9 +41,40 @@ use solidjs_compiler::{
 /// Every JSX input and every script (`.ts`/`.js`/`.mts`/`.mjs`/`.cts`/`.cjs`, no declaration
 /// file): server functions, stores and hooks live in plain modules (#334).
 fn inputs() -> Vec<Input> {
-    solid_diff::inputs::discover_checked()
+    let mut inputs: Vec<Input> = solid_diff::inputs::discover_checked()
         .into_iter()
         .filter(|input| input.kind != InputKind::Tsrx)
+        .collect();
+    inputs.extend(own_inputs());
+    inputs
+}
+
+/// This test's own inputs (`tests/checks/`, keyed by their path as every in-repo input): a
+/// rule's report no other in-repo input holds, so the golden holds it too (#370:
+/// `solid/no-write-in-pure-computation`'s premise RC). The harness's other tests do not read
+/// them.
+fn own_inputs() -> Vec<Input> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/checks");
+    let mut paths: Vec<_> = std::fs::read_dir(&dir)
+        .expect("tests/checks")
+        .map(|entry| entry.expect("tests/checks").path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext == "tsx" || ext == "jsx")
+        })
+        .collect();
+    paths.sort();
+    paths
+        .into_iter()
+        .map(|path| {
+            let filename = path.file_name().unwrap().to_string_lossy().into_owned();
+            Input {
+                source: std::fs::read_to_string(&path).expect("read a tests/checks input"),
+                kind: InputKind::of(&filename),
+                filename,
+                path,
+            }
+        })
         .collect()
 }
 
@@ -375,6 +408,15 @@ fn report_entry(report: &mut String, key: &str, source: &str, diagnostic: &Diagn
 /// `SOLID_DIFF_CHECKS_INPUTS`, sorted, each
 /// with its key (`<dir's name>/<path under it>`).
 fn extra_inputs() -> Vec<(String, Input)> {
+    match std::env::var_os("SOLID_DIFF_CHECKS_INPUTS") {
+        Some(dirs) => inputs_under(std::env::split_paths(&dirs)),
+        None => Vec::new(),
+    }
+}
+
+/// The JSX and script files (no declaration file) under each of `dirs`, sorted, each with its
+/// key (`<dir's name>/<path under it>`).
+fn inputs_under(dirs: impl IntoIterator<Item = std::path::PathBuf>) -> Vec<(String, Input)> {
     fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let path = entry.path();
@@ -392,11 +434,8 @@ fn extra_inputs() -> Vec<(String, Input)> {
             }
         }
     }
-    let Some(dirs) = std::env::var_os("SOLID_DIFF_CHECKS_INPUTS") else {
-        return Vec::new();
-    };
     let mut out = Vec::new();
-    for dir in std::env::split_paths(&dirs) {
+    for dir in dirs {
         let name = dir
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -589,27 +628,72 @@ fn rules_over_every_input() {
     );
 }
 
+/// The delta gate's extra inputs of this checkout, as `delta-gate.sh` makes them for the
+/// `fixtures` and `matrix` sets (`delta-gate.mjs inputs`): `rule-tests/` (the literals of
+/// `crates/solid_check/tests`, each as TSX, as TSX under `// @ts-nocheck` and as JSX),
+/// `fuzz-fixes/` (`crates/solid_fuzz/fixes`) and `matrix/` (the composition matrix), written
+/// under the test's temporary directory in `name`.
+fn gate_extra_inputs(name: &str) -> Vec<(String, Input)> {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let output = std::process::Command::new("node")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/scripts/delta-gate.mjs"
+        ))
+        .arg("inputs")
+        .arg(&dir)
+        .arg("fixtures,matrix")
+        .arg("--rule-tests")
+        .arg(format!("{root}/crates/solid_check/tests"))
+        .arg("--fixes")
+        .arg(format!("{root}/crates/solid_fuzz/fixes"))
+        .output()
+        .expect("run node");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    inputs_under(["rule-tests", "fuzz-fixes", "matrix"].map(|set| dir.join(set)))
+}
+
 /// The `hydration-unknown` pass's path (`host_rule_diagnostics`), with hydration left as the
-/// compile says, is the compile API's `check`: every in-repo input reports the same diagnostics
-/// (spans, messages, fixes) both ways, or is refused both ways. So that pass differs from the
-/// `compile` pass by hydration alone, not by how it checks.
+/// compile says, is the compile API's `check`: every in-repo input, and every extra input the
+/// delta gate checks (the rules' tests, the fuzz fixes, the matrix: [`gate_extra_inputs`],
+/// where most hydration-sensitive reports are), reports the same diagnostics (spans, messages,
+/// fixes) both ways, or is refused both ways. So that pass differs from the `compile` pass by
+/// hydration alone, not by how it checks.
 #[test]
 fn host_path_is_the_compile_check() {
-    let mut checked = 0;
+    let mut checked = BTreeMap::<&str, usize>::new();
     let mut differ = Vec::new();
-    for input in inputs().iter().filter(|input| !input.in_corpus()) {
+    let mut compare = |key: &str, input: &Input| {
         let options = compile_options(input);
         let compile = rule_diagnostics(&input.source, &options);
         let host = host_rule_diagnostics(&input.source, &options, None);
-        checked += 1;
         if compile != host {
-            differ.push(format!(
-                "{}:\n  compile: {compile:?}\n  host: {host:?}",
-                input.key()
-            ));
+            differ.push(format!("{key}:\n  compile: {compile:?}\n  host: {host:?}"));
         }
+    };
+    for input in inputs().iter().filter(|input| !input.in_corpus()) {
+        compare(&input.key(), input);
+        *checked.entry("in-repo").or_default() += 1;
     }
-    assert!(checked > 100, "only {checked} in-repo inputs");
+    let extras = gate_extra_inputs("host-path-extras");
+    for (key, input) in &extras {
+        compare(key, input);
+        *checked.entry(key.split('/').next().unwrap()).or_default() += 1;
+    }
+    for (set, at_least) in [
+        ("in-repo", 100),
+        ("rule-tests", 1000),
+        ("fuzz-fixes", 10),
+        ("matrix", 100),
+    ] {
+        let count = checked.get(set).copied().unwrap_or(0);
+        assert!(count >= at_least, "only {count} {set} inputs: {checked:?}");
+    }
     assert!(differ.is_empty(), "{}", differ.join("\n"));
 }
 

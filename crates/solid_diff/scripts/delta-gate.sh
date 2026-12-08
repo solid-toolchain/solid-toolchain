@@ -65,7 +65,9 @@
 # Each side runs `crates/solid_diff/tests/checks.rs`'s `rules_over_every_input` with
 # `SOLID_DIFF_CHECKS_REPORT` (every diagnostic, its span, message and suggestions' edits) and
 # `SOLID_DIFF_CHECKS_INPUTS` (the materialized inputs). A side whose checks.rs predates the
-# report's format gets this checkout's checks.rs for the run. The projects: `tests/projects.rs`'s
+# report's format (no client-host report) gets this checkout's checks.rs for the run; one that
+# has it but predates the hydration passes keeps its own, and the run leaves those passes out,
+# with a warning (its first section is what `--no-hydration` prints). The projects: `tests/projects.rs`'s
 # `projects_over_fixtures` with `SOLID_DIFF_PROJECTS_REPORT`, `SOLID_DIFF_PROJECTS` (the head's
 # projects) and `SOLID_DIFF_PROJECTS_STORE`; a side without it gets this checkout's projects.rs
 # (and its two dev-dependencies). Cargo honours CARGO_BUILD_JOBS
@@ -172,6 +174,23 @@ main() {
   if [ -z "$sets" ]; then
     echo "delta gate: nothing left to compare" >&2
     return 1
+  fi
+
+  # A side whose checks.rs writes the client-host report but predates the hydration passes'
+  # (#364) keeps its own checks.rs, so its `compile` pass, and the first section, are what
+  # `--no-hydration` measures; the hydration passes are off for the run. (One that predates the
+  # client-host report too runs this checkout's, below: it has no reporter of that format.)
+  if [ "$hydration" = 1 ]; then
+    local side sha own
+    for side in base head; do
+      if [ "$side" = base ]; then sha=$base_sha; else sha=$head_sha; fi
+      own=$(git show "$sha:crates/solid_diff/tests/checks.rs" 2>/dev/null) || own=""
+      if [[ "$own" == *SOLID_DIFF_CHECKS_CLIENT_REPORT* && "$own" != *SOLID_DIFF_CHECKS_HYDRATABLE_REPORT* ]]; then
+        echo "delta gate: warning: the $side's checks.rs (${sha:0:12}) predates the hydration passes: they are off for this run (as with --no-hydration), and the $side runs its own checks.rs" >&2
+        hydration=0
+        hydration_sets=""
+      fi
+    done
   fi
 
   echo "delta gate: base ${base_sha:0:12}, head ${head_sha:0:12}, sets $sets, client-host pass ${client_sets:-off}, hydration passes ${hydration_sets:-off}, in $dir" >&2
@@ -301,9 +320,8 @@ main() {
     fi
     [ "$checks" = 1 ] || continue
     local checks_rs="$worktree/crates/solid_diff/tests/checks.rs"
-    if ! grep -q SOLID_DIFF_CHECKS_CLIENT_REPORT "$checks_rs" \
-      || { [ "$hydration" = 1 ] && ! grep -q SOLID_DIFF_CHECKS_HYDRATABLE_REPORT "$checks_rs"; }; then
-      echo "delta gate: $side's checks.rs predates the report's format (the client-host pass, \`(unchecked)\`, the hydration passes): this checkout's is run" >&2
+    if ! grep -q SOLID_DIFF_CHECKS_CLIENT_REPORT "$checks_rs"; then
+      echo "delta gate: $side's checks.rs predates the report's format (the client-host pass, \`(unchecked)\`): this checkout's is run" >&2
       cp "$reporter" "$checks_rs"
     fi
     status=0
@@ -334,6 +352,9 @@ main() {
     if [ ! -e "$report.partial" ] || { [ "$client" = 1 ] && [ ! -e "$client_report.partial" ]; } \
       || { [ "$hydration" = 1 ] && { [ ! -e "$unknown_report.partial" ] || [ ! -e "$hydratable_report.partial" ]; }; }; then
       echo "delta gate: the $side (${sha:0:12}) wrote no report (exit $status): see $dir/$side.log" >&2
+      if [ "$hydration" = 1 ]; then
+        echo "delta gate: where only the hydration passes fail on the $side, --no-hydration leaves them out (the first section is the same without them)" >&2
+      fi
       tail -n 20 "$dir/$side.log" >&2
       return 1
     fi
