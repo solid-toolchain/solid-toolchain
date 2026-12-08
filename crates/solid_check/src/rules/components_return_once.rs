@@ -112,6 +112,13 @@
 //! that render settles to (the fix check compares that state). A test of plain signals asks
 //! only their setters; any other, every setter of the module. The report stands.
 //!
+//! No fix where a branch runs code of its own while it is built ([`builds_alone`], #384): the
+//! fixes build each branch in a computation, so a branch that calls a function
+//! (`props.when._h(props)`, `render()`, a listener made by a call) would re-run when that code
+//! reads a source that changes, though the condition did not. A branch is JSX the renderer
+//! builds on its own, or reads values (a prop, a store member, a signal's accessor) whose change
+//! it renders. The report stands.
+//!
 //! No fix where the module visibly replaces or observes a built-in (fact F4,
 //! `CheckCx::builtins_intact`, #350): the branch the component returned is built when it runs,
 //! the fix's `<Show>` or fragment builds it in a computation, so the first render runs more of
@@ -341,7 +348,12 @@ impl<'a> Scan<'_, '_, 'a> {
                     tests.push(&inner.test);
                     next = &inner.alternate;
                 }
-                if !fixable || evidence.stale(&tests) || self.settle_writes(&tests) {
+                if !fixable
+                    || evidence.stale(&tests)
+                    || self.settle_writes(&tests)
+                    || !conditional_branches(conditional)
+                        .all(|branch| builds_alone(self.cx, branch))
+                {
                     Vec::new()
                 } else {
                     self.props(component);
@@ -357,6 +369,7 @@ impl<'a> Scan<'_, '_, 'a> {
                 if !fixable
                     || evidence.stale(&[&logical.left])
                     || self.settle_writes(&[&logical.left])
+                    || !builds_alone(self.cx, &logical.right)
                 {
                     Vec::new()
                 } else {
@@ -536,6 +549,14 @@ impl<'a> Scan<'_, '_, 'a> {
             return Vec::new();
         }
         let then = early_return.argument.as_ref();
+        // #384: both branches move into a computation.
+        if !then
+            .into_iter()
+            .chain(otherwise)
+            .all(|branch| builds_alone(self.cx, branch))
+        {
+            return Vec::new();
+        }
         let text = |node: &Expression<'a>| self.cx.text(node);
         let operand = |node: Option<&Expression<'a>>| match node {
             None => "undefined".to_owned(),
@@ -2080,6 +2101,284 @@ fn inert_root(root: &JSXElement<'_>) -> bool {
         }
     }
     true
+}
+
+/// The branches of a final `return`'s conditional chain: each consequent, and the last
+/// alternate (the tests are the conditions the fixes move on purpose).
+fn conditional_branches<'b, 'a>(
+    conditional: &'b ConditionalExpression<'a>,
+) -> impl Iterator<Item = &'b Expression<'a>> {
+    let mut next = Some(conditional);
+    let mut last = None;
+    std::iter::from_fn(move || {
+        if let Some(conditional) = next {
+            // As the fixes split the chain: a wrapped conditional is one branch.
+            match &conditional.alternate {
+                Expression::ConditionalExpression(inner) => {
+                    next = Some(inner);
+                }
+                alternate => {
+                    next = None;
+                    last = Some(alternate);
+                }
+            }
+            return Some(&conditional.consequent);
+        }
+        last.take()
+    })
+}
+
+/// What the moving fixes ask of the effects oracle about a branch: every build (#384).
+const BRANCH: solid_semantic::effects::Ask = solid_semantic::effects::Ask {
+    builds: solid_semantic::effects::Builds::Every,
+    suspends: true,
+};
+
+/// Whether building `branch` runs no code of the component's own that a computation would
+/// re-run on a change of what that code reads (#384). The moving fixes (the fragment,
+/// `<Show>`, `<Switch>`) build the branch inside a computation, where every source read while
+/// building it becomes a dependency; the original built it in the component's run,
+/// untracked. Re-evaluating what the branch renders when a value it reads changes is what
+/// the fix is for; re-running a function the branch calls is not: `props.when._h(props)`
+/// calls a component, whose body reads its own signal, so its write re-runs the component
+/// (a new id, a new gate) while the condition never changed (audit CRO-F1,
+/// `pairs/audit-cro-call-branch`). So every part of each branch evaluated while it is built
+/// is a value's read ([`BuildsAlone::read`]), and its JSX is made of parts the renderer builds
+/// without running the component's code there ([`BuildsAlone::element`]).
+fn builds_alone(cx: &CheckCx<'_, '_>, branch: &Expression<'_>) -> bool {
+    BuildsAlone { cx }.value(branch)
+}
+
+/// [`builds_alone`]'s walk.
+struct BuildsAlone<'c, 'x, 'y> {
+    cx: &'c CheckCx<'x, 'y>,
+}
+
+impl BuildsAlone<'_, '_, '_> {
+    /// A branch, or a part of one: JSX ([`BuildsAlone::element`]); a conditional or logical
+    /// whose tests are reads and whose branches are values; else a read.
+    fn value(&self, expression: &Expression<'_>) -> bool {
+        solid_kernel::work::tick();
+        match super::unwrap_ts(expression) {
+            Expression::JSXElement(element) => self.element(element),
+            Expression::JSXFragment(fragment) => self.children(&fragment.children, true),
+            Expression::ConditionalExpression(conditional) => {
+                self.read(&conditional.test)
+                    && self.value(&conditional.consequent)
+                    && self.value(&conditional.alternate)
+            }
+            Expression::LogicalExpression(logical) => {
+                self.read(&logical.left) && self.value(&logical.right)
+            }
+            // Its elements built in order, each a value (`[<p />, () => …]`); no spread (an
+            // iterator), holes allowed.
+            Expression::ArrayExpression(array) => {
+                array.elements.iter().all(|element| match element {
+                    ArrayExpressionElement::SpreadElement(_) => false,
+                    ArrayExpressionElement::Elision(_) => true,
+                    element => element
+                        .as_expression()
+                        .is_some_and(|element| self.value(element)),
+                })
+            }
+            expression => self.read(expression),
+        }
+    }
+
+    /// A value's read: what the effects oracle proves runs no user code (`CheckCx::effects`:
+    /// a literal, a binding, `!`, `===`, an object or array literal of such; a read before its
+    /// binding's declaration ran is vouched for: it throws in both places, tracked or not), a
+    /// member of a read (a prop's getter, a store's proxy: the value the parent passed or the
+    /// store holds), a call with no argument of a signal's or memo's accessor (`Calls::tracked`:
+    /// its value), and operators, templates and array literals over reads (a conversion runs the
+    /// value's own `toString`). No other call, no `new`, tagged template, assignment, `await`
+    /// or function made there that is called (a function written there is only created).
+    fn read(&self, expression: &Expression<'_>) -> bool {
+        solid_kernel::work::tick();
+        if self
+            .cx
+            .effects()
+            .vouching(BRANCH, &|_| true, |oracle| oracle.expression(expression))
+            .is_pure()
+        {
+            return true;
+        }
+        match super::unwrap_ts(expression) {
+            Expression::StaticMemberExpression(member) => self.read(&member.object),
+            Expression::ComputedMemberExpression(member) => {
+                self.read(&member.object) && self.read(&member.expression)
+            }
+            Expression::ChainExpression(chain) => match &chain.expression {
+                ChainElement::StaticMemberExpression(member) => self.read(&member.object),
+                ChainElement::ComputedMemberExpression(member) => {
+                    self.read(&member.object) && self.read(&member.expression)
+                }
+                ChainElement::CallExpression(call) => self.accessor_call(call),
+                _ => false,
+            },
+            Expression::CallExpression(call) => self.accessor_call(call),
+            Expression::TemplateLiteral(template) => {
+                template.expressions.iter().all(|part| self.read(part))
+            }
+            Expression::UnaryExpression(unary) => {
+                unary.operator != UnaryOperator::Delete && self.read(&unary.argument)
+            }
+            Expression::BinaryExpression(binary) => {
+                self.read(&binary.left) && self.read(&binary.right)
+            }
+            Expression::LogicalExpression(logical) => {
+                self.read(&logical.left) && self.read(&logical.right)
+            }
+            Expression::ConditionalExpression(conditional) => {
+                self.read(&conditional.test)
+                    && self.read(&conditional.consequent)
+                    && self.read(&conditional.alternate)
+            }
+            Expression::ArrayExpression(array) => array.elements.iter().all(|element| {
+                element
+                    .as_expression()
+                    .is_some_and(|element| self.read(element))
+                    || matches!(element, ArrayExpressionElement::Elision(_))
+            }),
+            _ => false,
+        }
+    }
+
+    /// `s()`: a signal's or memo's accessor (`Calls::tracked`), called with no argument.
+    fn accessor_call(&self, call: &CallExpression<'_>) -> bool {
+        let Expression::Identifier(callee) = super::unwrap_ts(&call.callee) else {
+            return false;
+        };
+        call.arguments.is_empty()
+            && callee
+                .reference_id
+                .get()
+                .and_then(|reference| self.cx.facts.scoping.get_reference(reference).symbol_id())
+                .and_then(|symbol| self.cx.calls().tracked(symbol))
+                .is_some_and(|tracked| matches!(tracked, Tracked::Accessor | Tracked::Memo))
+    }
+
+    /// The compiler wraps `expression` in an effect of its own, or (a component's prop or
+    /// child, `with_tags`) in a getter the component reads where it reads it: dynamic (a call,
+    /// a member read; JSX for a getter), in a module where no comment may be a static marker
+    /// (ATTACKS "Client template order": under some `staticMarker` any comment is one).
+    fn wrapped(&self, expression: &Expression<'_>, with_tags: bool) -> bool {
+        let jsx = self.cx.facts.jsx();
+        !jsx.may_be_marked()
+            && jsx.get(expression.node_id()).is_some_and(|dynamic| {
+                !dynamic.marked
+                    && if with_tags {
+                        dynamic.with_tags
+                    } else {
+                        dynamic.without_tags
+                    }
+            })
+    }
+
+    /// An element: its tag (a member tag's object is read where the element is made: a read);
+    /// no spread (merged where the element is made: a proxy's keys, a getter's call); each
+    /// attribute wrapped ([`BuildsAlone::wrapped`]), else a value: a native element's `ref`,
+    /// listener or attribute value is evaluated where the element is made (a ref then runs
+    /// untracked: `ref` and `runRefCallback` in `@solidjs/web` 2.0.4), and so is a
+    /// component's prop the compiler makes no getter of. A component runs untracked
+    /// (`createComponent`).
+    fn element(&self, element: &JSXElement<'_>) -> bool {
+        let name = &element.opening_element.name;
+        if matches!(name, JSXElementName::ThisExpression(_)) || member_tag_this(name) {
+            return false;
+        }
+        let native = !solid_semantic::jsx::is_component_tag(name);
+        let attributes = &element.opening_element.attributes;
+        // A component's one spread, with no child, is its props object as it is
+        // (`createComponent(Card, props)`): read, not merged.
+        if let [JSXAttributeItem::SpreadAttribute(spread)] = attributes.as_slice()
+            && !native
+            && element.children.is_empty()
+        {
+            return self.read(&spread.argument);
+        }
+        for attribute in attributes {
+            solid_kernel::work::tick();
+            let JSXAttributeItem::Attribute(attribute) = attribute else {
+                return false;
+            };
+            if let JSXAttributeName::NamespacedName(name) = &attribute.name
+                && native
+                && !matches!(
+                    name.namespace.name.as_str(),
+                    "on" | "prop" | "attr" | "bool"
+                )
+            {
+                // `use:` and other namespaces may call code where the element is made.
+                return false;
+            }
+            let ok = match &attribute.value {
+                None | Some(JSXAttributeValue::StringLiteral(_)) => true,
+                Some(JSXAttributeValue::Element(_) | JSXAttributeValue::Fragment(_)) => false,
+                Some(JSXAttributeValue::ExpressionContainer(container)) => container
+                    .expression
+                    .as_expression()
+                    .is_none_or(|expression| {
+                        // A native element's `ref` and listeners are evaluated where it is
+                        // made, whatever they are (`var _ref$ = h();`,
+                        // `addEvent(el, "click", mk())`).
+                        !(native && eager_attribute(attribute)) && self.wrapped(expression, !native)
+                            || self.value(expression)
+                    }),
+            };
+            if !ok {
+                return false;
+            }
+        }
+        self.children(&element.children, native)
+    }
+
+    fn children(&self, children: &[JSXChild<'_>], native: bool) -> bool {
+        children.iter().all(|child| {
+            solid_kernel::work::tick();
+            match child {
+                JSXChild::Text(_) => true,
+                // A component's child element is its getter's.
+                JSXChild::Element(element) => !native || self.element(element),
+                JSXChild::Fragment(fragment) => !native || self.children(&fragment.children, true),
+                JSXChild::ExpressionContainer(container) => container
+                    .expression
+                    .as_expression()
+                    .is_none_or(|expression| {
+                        self.wrapped(expression, !native) || self.value(expression)
+                    }),
+                JSXChild::Spread(_) => false,
+            }
+        })
+    }
+}
+
+/// A native element's attribute the compiler evaluates where the element is made, whatever
+/// its value: `ref` (any case) and a listener (`on…`, `on:…`; a lower-case `onclick={…}` is an
+/// attribute the compiler wraps, counted here all the same).
+fn eager_attribute(attribute: &JSXAttribute<'_>) -> bool {
+    match &attribute.name {
+        JSXAttributeName::Identifier(name) => {
+            let name = name.name.as_str();
+            name.eq_ignore_ascii_case("ref") || (name.len() > 2 && name.starts_with("on"))
+        }
+        JSXAttributeName::NamespacedName(name) => name.namespace.name == "on",
+    }
+}
+
+/// A member tag rooted at `this` (`<this.Icon />`).
+fn member_tag_this(name: &JSXElementName<'_>) -> bool {
+    let JSXElementName::MemberExpression(member) = name else {
+        return false;
+    };
+    let mut object = &member.object;
+    loop {
+        match object {
+            JSXMemberExpressionObject::MemberExpression(inner) => object = &inner.object,
+            JSXMemberExpressionObject::ThisExpression(_) => return true,
+            JSXMemberExpressionObject::IdentifierReference(_) => return false,
+        }
+    }
 }
 
 /// The argument of the `return` statement at `span`, in the component's own code (not a

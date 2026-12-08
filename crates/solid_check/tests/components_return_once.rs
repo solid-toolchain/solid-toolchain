@@ -64,8 +64,8 @@ fn a_branch_that_may_be_a_function_is_no_show_child() {
             "export const A = (props) => { return <>{props.on ? props.label : <></>}</>; };",
         ),
         (
-            "export function A(props) { if ((x = props.v)) return x; return <b />; }",
-            "export function A(props) { return <>{(x = props.v) ? x : <b />}</>; }",
+            "let x;\nexport function A(props) { if ((x = props.v)) return x; return <b />; }",
+            "let x;\nexport function A(props) { return <>{(x = props.v) ? x : <b />}</>; }",
         ),
         (
             "export function A(props) { if (props.on) return props.render; return <i />; }",
@@ -4529,5 +4529,99 @@ fn a_built_in_the_module_patches_withholds_the_fixes() {
         "new MutationObserver(() => {}).observe(document, { childList: true, subtree: true });\n",
     ] {
         assert_eq!(fixes(patch), [0], "{patch}");
+    }
+}
+
+/// #384 (audit CRO-F1): the moving fixes (the fragment, `<Show>`, `<Switch>`) build each branch
+/// inside a computation; a branch that calls code (a component called directly, a render
+/// function) would re-run on a signal that code reads, though the condition never changed
+/// (`crates/solid_equiv/pairs/audit-cro-call-branch`). The report stays, with no fix; a branch
+/// whose parts are values' reads (a prop, a signal's accessor, JSX the renderer builds on its
+/// own) keeps its fixes.
+#[test]
+fn a_called_branch_gets_no_moving_fix() {
+    // The pair's own source (Hydrate's shape: `props.when._h(props)`).
+    let source = include_str!("../../solid_equiv/pairs/audit-cro-call-branch/a.tsx");
+    let diagnostics = check(RULE, source);
+    assert_eq!(diagnostics.len(), 1, "{source}");
+    assert!(
+        diagnostics[0].suggestions.is_empty(),
+        "{:?}",
+        diagnostics[0]
+    );
+    let declarations = "import { createSignal, createMemo } from 'solid-js';\nimport { render, Comp, ns, o } from './x';\nconst [s] = createSignal(0);\nconst m = createMemo(() => s() + 1);\nlet el;";
+    for (body, fixes) in [
+        // A call in a branch: no fix, in every shape.
+        ("return props.on ? render() : <b />;", 0),
+        ("return props.on ? <b /> : props.when._h(props);", 0),
+        ("return props.on ? <b /> : Comp(props);", 0),
+        ("return props.on && <b onClick={render()} />;", 0),
+        ("return props.on || <b onClick={render()} />;", 0),
+        ("return props.on ?? <b onClick={render()} />;", 0),
+        ("if (props.on) return render();\nreturn <b />;", 0),
+        ("if (props.on) return <b />;\nreturn render();", 0),
+        ("return props.a ? <b /> : props.b ? render() : <i />;", 0),
+        ("return props.a ? <b /> : props.b ? <i /> : render();", 0),
+        // Inside the branch's JSX, where the element is made.
+        ("return props.on ? <b onClick={render()} /> : <i />;", 0),
+        ("return props.on ? <b ref={render()} /> : <i />;", 0),
+        (
+            "return props.on ? <b onInput={[render(), 1]} /> : <i />;",
+            0,
+        ),
+        ("return props.on ? <Comp {...o} a={1} /> : <i />;", 0),
+        ("return props.on ? <b {...o} /> : <i />;", 0),
+        ("return props.on ? <ns.div {...o}>x</ns.div> : <i />;", 0),
+        ("return props.on ? <b use:tip={1} /> : <i />;", 0),
+        (
+            "return props.on ? <Comp a={/*@static*/ render()} /> : <i />;",
+            0,
+        ),
+        (
+            "return props.on ? <b>{/*@static*/ render()}</b> : <i />;",
+            0,
+        ),
+        ("return props.on ? new Date() : <i />;", 0),
+        ("return props.on ? ((o.x = 2), <b />) : <i />;", 0),
+        // A nested test that calls code is built with its branch.
+        ("return props.a ? (render() ? <b /> : <i />) : <u />;", 0),
+        // Values' reads and JSX the renderer builds on its own: the fixes stay.
+        ("return props.on ? <b>{render()}</b> : <i />;", 2),
+        ("return props.on ? <b title={render()} /> : <i />;", 2),
+        (
+            "return props.on ? <Comp a={render()}>{render()}</Comp> : <i />;",
+            2,
+        ),
+        // A prop that may be a function: the fragment alone.
+        ("return props.on ? props.label : <i />;", 1),
+        ("return props.on ? <b title={`${render()}`} /> : <i />;", 2),
+        ("return props.on ? <b /> : s() + m();", 2),
+        ("return props.on ? <props.icon /> : <i />;", 2),
+        (
+            "return props.on ? <b ref={el} onClick={() => render()} /> : <i />;",
+            2,
+        ),
+        ("return props.on ? <ns.div {...o} /> : <i />;", 2),
+        // The spread reads what the condition narrows: the fragment alone.
+        ("return props.on ? <Comp {...props} /> : <i />;", 1),
+        ("return props.on && <b>{props.label}</b>;", 1),
+        ("if (props.on) return <b />;\nreturn <i>{render()}</i>;", 2),
+        ("return props.on ? [<p />, () => render(), s()] : <i />;", 2),
+        ("return props.on ? [<p />, render()] : <i />;", 0),
+        ("return props.on ? [...o] : <i />;", 0),
+    ] {
+        let source = format!("{declarations}\nexport function App(props) {{ {body} }}");
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert_eq!(
+            diagnostics[0].suggestions.len(),
+            fixes,
+            "{source}: {:?}",
+            diagnostics[0]
+                .suggestions
+                .iter()
+                .map(|s| &s.message)
+                .collect::<Vec<_>>()
+        );
     }
 }
