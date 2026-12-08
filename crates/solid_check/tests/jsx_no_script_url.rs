@@ -2918,3 +2918,123 @@ fn a_font_attribute_name_breaks_out_only_as_written() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// The opus-388 review's probes of the source-level claim (#388): with no reachability asked,
+/// what still keeps the rule silent is the value, the sink, the forwarding facts and an opaque
+/// module's constants. Each pair is a source and what it reports (`.jsx`, unchecked).
+#[test]
+fn source_level_boundaries() {
+    let cases: &[(&str, &[&str])] = &[
+        // No URL sink: a non-URL attribute, a custom element, a component, an unknown SVG
+        // element, MathML, a `div`, raw text.
+        (r#"const X = () => <a title="javascript:x" />;"#, &[]),
+        (r#"const X = () => <div href="javascript:x" />;"#, &[]),
+        (
+            r#"const X = () => <svg><foo href="javascript:x" /></svg>;"#,
+            &[],
+        ),
+        (
+            r#"const X = () => <math><mi href="javascript:x" /></math>;"#,
+            &[],
+        ),
+        (
+            r#"const X = () => <textarea><a href="javascript:x" /></textarea>;"#,
+            &[],
+        ),
+        (r#"const X = () => <a xlink:href="javascript:x" />;"#, &[]),
+        (
+            r#"const X = () => <svg><use href="javascript:x" /></svg>;"#,
+            &[r#"href="javascript:x""#],
+        ),
+        (
+            r#"const X = () => <svg><a xlink:href="javascript:x" /></svg>;"#,
+            &[r#"xlink:href="javascript:x""#],
+        ),
+        // Forwarded into no URL sink, or only through a spread or an alias of the props.
+        (
+            r#"function L(p) { return <a title={p.to} />; } export const X = () => <L to="javascript:x" />;"#,
+            &[],
+        ),
+        (
+            r#"function L(p) { return <my-a href={p.to} />; } export const X = () => <L to="javascript:x" />;"#,
+            &[],
+        ),
+        (
+            r#"function O(p) { return <b />; } function L(p) { return <O href={p.to} />; } export const X = () => <L to="javascript:x" />;"#,
+            &[],
+        ),
+        (
+            r#"function L(p) { return <a {...p} />; } export const X = () => <L href="javascript:x" />;"#,
+            &[],
+        ),
+        (
+            r#"function L(p) { return <a href={p.to} {...p} />; } export const X = () => <L to="javascript:x" />;"#,
+            &[],
+        ),
+        (
+            r#"function L(p) { return <a href={p.to} />; } export const X = () => <L to="javascript:x" {...{ to: "/" }} />;"#,
+            &[],
+        ),
+        (
+            r#"function L(p) { const q = p; return <a href={q.to} />; } export const X = () => <L to="javascript:x" />;"#,
+            &[],
+        ),
+        (
+            r#"function L(p) { return <a href={p.to} />; } const X = () => <L to="javascript:x" />; L = null;"#,
+            &[],
+        ),
+        (
+            r#"function L(p) { return <a href={p.to} />; } export const X = () => <L {...{}} to="javascript:x" />;"#,
+            &[r#"to="javascript:x""#],
+        ),
+        // Values a browser does not parse as `javascript:` (or the rule cannot decide).
+        (r#"const X = () => <a href="java script:x" />;"#, &[]),
+        (r#"const X = () => <a href="%6Aavascript:x" />;"#, &[]),
+        (r#"const X = () => <a href="x javascript:x" />;"#, &[]),
+        (r#"const X = () => <a href="java&Tab;script:x" />;"#, &[]),
+        (r#"const X = () => <a href={"java&#115;cript:x"} />;"#, &[]),
+        (r#"const X = () => <a href={"\0javascript:x"} />;"#, &[]),
+        (
+            r#"const X = () => <a href="&#106;avascript:x" />;"#,
+            &[r#"href="&#106;avascript:x""#],
+        ),
+        (
+            r#"const X = () => <a href={"java\tscript:x"} />;"#,
+            &[r#"href={"java\tscript:x"}"#],
+        ),
+        // Another writer wins.
+        (
+            r#"const X = () => <a href="javascript:x" href="/" />;"#,
+            &[],
+        ),
+        (
+            r#"const X = () => <a href="javascript:x" {...{ href: "/" }} />;"#,
+            &[],
+        ),
+        // Opaque modules: only a literal written in place; no forwarded prop.
+        (
+            r#"eval(s); const U = "javascript:x"; const X = () => <a href={U} />;"#,
+            &[],
+        ),
+        (
+            r#"eval(s); const X = () => <a href={"javascript:x"} />;"#,
+            &[r#"href={"javascript:x"}"#],
+        ),
+        (
+            r#"with (o) {} const X = () => <a href="javascript:x" />;"#,
+            &[r#"href="javascript:x""#],
+        ),
+        (
+            r#"eval(s); function L(p) { return <a href={p.to} />; } export const X = () => <L to="javascript:x" />;"#,
+            &[],
+        ),
+        // Another JSX transform.
+        (
+            r#"/** @jsxImportSource react */ const X = () => <a href="javascript:x" />;"#,
+            &[],
+        ),
+    ];
+    for (source, expected) in cases {
+        assert_reports(&JSX, source, expected);
+    }
+}
