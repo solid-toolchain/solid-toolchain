@@ -608,3 +608,10 @@ run here) is the manual `solid-equiv on the corpus` job (`gh workflow run ci.yml
 Debugging: `--dump` prints every run's log; `SOLID_EQUIV_TRACE=1` names each run and test on
 stderr; `SOLID_EQUIV_SAVE_CASE=<file>` keeps the last request a worker got, to replay it with
 `node crates/solid_equiv/runner/worker.cjs < <file>`.
+
+Bundles (`runner/bundle.cjs`): every bundle a runner makes with esbuild is memoized in the
+process and on disk (`target/solid-equiv-bundles`, or the directory `SOLID_EQUIV_BUNDLE_CACHE`
+names; `off` turns it off), keyed by its options (code, platform, format, conditions, define,
+nodePaths, ...), its virtual files, esbuild's version, the lockfile and the installed Solid
+packages, and checked against the contents of every other file it read. `SOLID_EQUIV_BUNDLE_STATS=1`
+prints a runner's counts on stderr.

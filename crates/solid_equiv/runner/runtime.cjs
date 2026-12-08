@@ -81,11 +81,11 @@ async function prepare() {
 
 async function bundle(env) {
   const server = env === "server";
-  const { build } = requireFromCompiler("esbuild");
+  const { build } = require("./bundle.cjs");
   const contents = Object.entries(SPECIFIERS)
     .map(([specifier, key]) => `export * as ${key} from ${JSON.stringify(specifier)};`)
     .join("\n");
-  const result = await build({
+  const text = await build({
     stdin: { contents, resolveDir: compilerDir, sourcefile: `equiv-runtime-${env}.js` },
     bundle: true,
     platform: server ? "node" : "browser",
@@ -93,7 +93,6 @@ async function bundle(env) {
     globalName: "__equivRuntime",
     target: "es2022",
     minifySyntax: true,
-    write: false,
     logLevel: "silent",
     define: {
       __DEV__: String(DEVELOPMENT),
@@ -111,8 +110,10 @@ async function bundle(env) {
         }
       }
     ]
+  }, {
+    // What the plugin decides: the file each specifier is bound to.
+    pluginKey: Object.keys(SPECIFIERS).map(specifier => entry(specifier, server))
   });
-  const text = result.outputFiles[0].text;
   const flags = [...new Set([...text.matchAll(/\b__[A-Z]+__\b/g)].map(m => m[0]))].filter(
     flag => flag !== "__PURE__" && flag !== "__NO_SIDE_EFFECTS__"
   );

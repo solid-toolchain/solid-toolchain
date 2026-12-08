@@ -8,27 +8,28 @@
 // Output (stdout): a JSON array of `{ key, env, load, calls }`: `load` is `ok` or the error's
 // message, `calls` each exported function's name and outcome (`ok <json>` or the error).
 
-const { requireFromCompiler, compilerDir } = require("./paths.cjs");
+const { compilerDir } = require("./paths.cjs");
 
-const esbuild = requireFromCompiler("esbuild");
+const { build } = require("./bundle.cjs");
 
 async function run(testCase) {
   const out = { key: testCase.key, env: testCase.env, load: "ok", calls: [] };
   let exports;
   try {
-    const built = await esbuild.build({
-      stdin: { contents: testCase.code, resolveDir: compilerDir, sourcefile: "probe.ts", loader: "ts" },
-      bundle: true,
-      write: false,
-      format: "cjs",
-      platform: "node",
-      target: "es2022",
-      logLevel: "silent",
-      conditions: testCase.env === "development" ? ["development"] : [],
-      define: { "process.env.NODE_ENV": JSON.stringify(testCase.env) }
-    });
+    const built = await build(
+      {
+        stdin: { contents: testCase.code, resolveDir: compilerDir, sourcefile: "probe.ts", loader: "ts" },
+        bundle: true,
+        format: "cjs",
+        platform: "node",
+        target: "es2022",
+        logLevel: "silent",
+        conditions: testCase.env === "development" ? ["development"] : [],
+        define: { "process.env.NODE_ENV": JSON.stringify(testCase.env) }
+      }
+    );
     const module = { exports: {} };
-    new Function("require", "module", "exports", built.outputFiles[0].text)(require, module, module.exports);
+    new Function("require", "module", "exports", built)(require, module, module.exports);
     exports = module.exports;
   } catch (error) {
     out.load = String(error && error.message || error);

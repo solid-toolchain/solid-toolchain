@@ -28,14 +28,13 @@
 
 const { requireFromCompiler, compilerDir } = require("./paths.cjs");
 
-const esbuild = requireFromCompiler("esbuild");
+const { build } = require("./bundle.cjs");
 const { JSDOM } = requireFromCompiler("jsdom");
 
 async function bundle(code, platform, env, vite, esm) {
-  const result = await esbuild.build({
+  const output = await build({
     stdin: { contents: code, resolveDir: compilerDir, sourcefile: "probe.ts", loader: "ts" },
     bundle: true,
-    write: false,
     format: esm ? "esm" : platform === "node" ? "cjs" : "iife",
     platform,
     target: "es2022",
@@ -55,9 +54,7 @@ async function bundle(code, platform, env, vite, esm) {
     }
   });
   // An ES module's own exports (`export { App };`) leave with the module syntax.
-  const text = esm
-    ? result.outputFiles[0].text.replace(/^export\s*\{[^}]*\};?\s*$/gm, "")
-    : result.outputFiles[0].text;
+  const text = esm ? output.replace(/^export\s*\{[^}]*\};?\s*$/gm, "") : output;
   // The module's body as an `async` function's: a top-level `await` waits there, and the
   // probe's own `done` (set by its footer once the body reaches it) is awaited after it.
   return esm
