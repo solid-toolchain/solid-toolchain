@@ -10,7 +10,9 @@
 # `crates/solid_equiv/pairs/audit-*`. Causes: R1 a module-local component whose every render
 # site passes a value fixed for the instance; R2 a local sink that reads the prop once; R3
 # constancy through spreads; P1 a list that reads nothing reactive; P2 an identity helper from
-# a package.
+# a package. Six TRUE-P rows of the audit's no-destructure sample are not here: its abbreviated
+# paths (tanstack `DefaultCatchBoundary.tsx:9` x2, `UserError.tsx:4`, `NotFound.tsx` x3) name
+# no single file of the corpus.
 rule	file	anchor	verdict	fix	cause	note
 solid/components-return-once	ark-solid/packages/solid/src/components/file-upload/file-upload-item-preview.tsx	if (!itemProps().file.type.match(props.type ?? '.*')) return null	TRUE	SAFE		public library component: callers unknown (2 fixes)
 solid/components-return-once	ark-solid/packages/solid/src/components/json-tree-view/json-tree-view-value-node.tsx	return <>{props.renderValue?.(props.node) ?? props.node.value}</>	TRUE	SAFE		public library component: callers unknown

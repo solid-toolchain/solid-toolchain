@@ -2,7 +2,7 @@
 # The delta gate (crates/solid_diff/README.md, "The delta gate"): every diagnostic and every
 # suggestion that changes between a base and a head, over the pinned corpus, the in-repo inputs
 # and the rules' test sources, the fuzz fix reproductions and the composition matrix. It reports;
-# it fails (exit 1) when it cannot measure a side, and on one kind of change only: a corpus
+# it fails (exit 1) when it cannot measure a side, and (exit 3) on one kind of change only: a corpus
 # report the verdict ledger forbids (--no-verdicts, below).
 #
 #   crates/solid_diff/scripts/delta-gate.sh [--base <rev>] [--head <rev>]
@@ -60,7 +60,7 @@
 #          checked, the head's `packages/compiler/corpus/verdicts.tsv` (else this checkout's)
 #          reads every corpus report lost or gained: the last section, `### Corpus verdicts`,
 #          counts them per rule and pass by verdict (FALSE, TRUE, TRUE-P, UNSURE, unaudited),
-#          and the gate exits 1 when a pass gains a report at a site the ledger marks FALSE, or
+#          and the gate exits 3 when a pass gains a report at a site the ledger marks FALSE, or
 #          a report the ledger has no verdict for in a rule that has FALSE rows. A lost report,
 #          a fix and every other row never fail it.
 #
@@ -408,11 +408,21 @@ main() {
       ledger=""
     fi
     if [ -n "$ledger" ]; then passes+=(--verdicts "$ledger" --corpus "$corpus"); fi
+    # The base's ledger, to name the rows the head's removes or changes.
+    if [ -n "$ledger" ] && git cat-file -e "$base_sha:$ledger_path" 2>/dev/null; then
+      git show "$base_sha:$ledger_path" > "$dir/verdicts.base.tsv"
+      passes+=(--base-verdicts "$dir/verdicts.base.tsv")
+    fi
   fi
+  # 3: a gain the ledger forbids (the table is written); any other failure stops here.
   local verdict_status=0
   node "$here/delta-gate.mjs" diff \
     "$base_report" "$head_report" "$out" \
     --sets "$sets" ${filters[@]+"${filters[@]}"} ${passes[@]+"${passes[@]}"} || verdict_status=$?
+  if [ "$verdict_status" != 0 ] && [ "$verdict_status" != 3 ]; then
+    echo "delta gate: delta-gate.mjs diff failed (exit $verdict_status)" >&2
+    return "$verdict_status"
+  fi
   echo "delta gate: the table: $out.md (every row untruncated: $out.tsv); per rule: $out.summary.md (for a PR body), $out.summary.tsv, $out.summary.json" >&2
   if [ "$hydration" = 1 ] && [ "$checks" = 1 ]; then
     echo "delta gate: the hydration passes: $out.hydration.md ($out.hydration.tsv); per rule: $out.hydration.summary.md" >&2
