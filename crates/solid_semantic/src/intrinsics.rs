@@ -1458,7 +1458,8 @@ fn listed(table: &str, name: &str) -> bool {
     let Some(&first) = name.as_bytes().first() else {
         return false;
     };
-    if name.bytes().any(|byte| byte.is_ascii_whitespace()) {
+    // A pattern of chars, not a closure: the scan stays in `core`.
+    if name.contains([' ', '\t', '\n', '\x0c', '\r']) {
         // No word of a table holds white space.
         return false;
     }
@@ -1483,8 +1484,10 @@ fn listed(table: &str, name: &str) -> bool {
 /// Whether `name` is one of `names`, sorted by length, then bytes: a probe of another length
 /// is passed by comparing lengths alone.
 fn among(names: &[&str], name: &str) -> bool {
+    // One comparison of `(length, name)` per probe, in `core`: no region of ours that runs only
+    // for a probe of the name's length, so the counted work is the same whatever the name.
     names
-        .binary_search_by(|probe| probe.len().cmp(&name.len()).then_with(|| probe.cmp(&name)))
+        .binary_search_by(|probe| (probe.len(), *probe).cmp(&(name.len(), name)))
         .is_ok()
 }
 
