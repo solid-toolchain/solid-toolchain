@@ -767,7 +767,8 @@ every one tested reported and not reported, every fix applied and re-checked):
   (`Calls::function_use`), or every key it takes (a plain local, a default the evaluation
   fact proves constant; a rest only when every prop is) is constant at every render site of a
   component only this module's tags render (its binding's, member tags, or the tags of a
-  lookup `const C = o[k]` of a private `const` object holding it: `CheckCx::prop_constancy`): there it holds what
+  lookup `const C = o[k]` of a private `const` object holding it; a key a `<For>` item spread
+  or a forwarded props object gives, #385 R3: `CheckCx::prop_constancy`): there it holds what
   `props.key` would; and a prop's value destructured in the body (`const { a } =
   props.inbox`) when one of its locals is read in a tracked JSX position (a read through it
   included: `a()`), fixed by reading each member at its uses and removing the declaration. No
@@ -981,7 +982,13 @@ every one tested reported and not reported, every fix applied and re-checked):
   `const` array of such literals run, each passing a constant, a
   value the compiler writes as a plain data property (a keyed `<For>` item, a `<Show keyed>`
   parameter, a forwarded identifier) or nothing, the props never written, `merge`'s default a
-  literal), a
+  literal; a tag spreading a keyed `<For>` item over a `const` list of data literals (or
+  `Object.entries`/`Object.values` of a `const` object literal of them), or the
+  props object of a component whose own code only reads it, each forwarded key that
+  component's prop unless an attribute after the spread writes it again, #385 R3; a read two
+  keys deep, `props.data.type`, when the prop is so and every value it holds is a `<For>`
+  row's nested data literal holding a constant there that no component reaching it writes
+  into or hands on, `PropConstancy::nested`), a
   signal's call whose setter is used, a store's member chain at a path the module writes
   (`snapshots::Stores`), a memo's or a derived signal's call whose function re-runs on a read
   its result is computed from (`Settled`/`Timing`), a store's member destructured, or a value

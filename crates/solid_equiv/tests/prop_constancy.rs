@@ -543,6 +543,101 @@ export const App = () => <p><C {...shared} /><C {...shared} t={t()} /></p>;
         reported: true,
         crossed: &[],
     },
+    // #385 R3 (tanstack-solid primitives/index.tsx): `Test` rendered only by `Prim`, which
+    // forwards its props object (`{...props}`, an attribute after it); `Prim` rendered only by
+    // a `<For>` item spread over a `const` list of data literals (one through an identity
+    // helper). `props.data.type` reads a row's own constant.
+    Probe {
+        name: "forwarded-for-item",
+        rule: "solid/reactivity",
+        once: r#"import { For } from "solid-js";
+function make(p) { return p; }
+const cases = [make({ data: { type: "null" } }), { data: { type: LABEL } }];
+function Test(props) { const id = `${props.method}-${props.data.type}`; return <b id={id}>{id}</b>; }
+function Prim(props) { return <i>{props.data.type}<Test {...props} method="post" /><Test {...props} method="get" /></i>; }
+export const App = () => <p><For each={cases}>{(row) => <Prim {...row} />}</For>{t()}</p>;
+"#,
+        live: r#"import { For } from "solid-js";
+function make(p) { return p; }
+const cases = [make({ data: { type: "null" } }), { data: { type: LABEL } }];
+function Test(props) { return <b id={`${props.method}-${props.data.type}`}>{`${props.method}-${props.data.type}`}</b>; }
+function Prim(props) { return <i>{props.data.type}<Test {...props} method="post" /><Test {...props} method="get" /></i>; }
+export const App = () => <p><For each={cases}>{(row) => <Prim {...row} />}</For>{t()}</p>;
+"#,
+        reported: false,
+        crossed: &[],
+    },
+    Probe {
+        name: "forwarded-for-item-override",
+        rule: "solid/reactivity",
+        once: r#"import { For } from "solid-js";
+const cases = [{ data: { type: "null" } }];
+function Test(props) { const id = `${props.method}-${props.data.type}`; return <b>{id}</b>; }
+function Prim(props) { return <i><Test {...props} method={t()} /></i>; }
+export const App = () => <p><For each={cases}>{(row) => <Prim {...row} />}</For></p>;
+"#,
+        live: r#"import { For } from "solid-js";
+const cases = [{ data: { type: "null" } }];
+function Test(props) { return <b>{`${props.method}-${props.data.type}`}</b>; }
+function Prim(props) { return <i><Test {...props} method={t()} /></i>; }
+export const App = () => <p><For each={cases}>{(row) => <Prim {...row} />}</For></p>;
+"#,
+        reported: true,
+        crossed: &[],
+    },
+    Probe {
+        name: "forwarded-for-item-getter",
+        rule: "solid/reactivity",
+        once: r#"import { For } from "solid-js";
+const cases = [{ data: { get type() { return t(); } } }];
+function Test(props) { const id = `${props.method}-${props.data.type}`; return <b>{id}</b>; }
+function Prim(props) { return <i><Test {...props} method="post" /></i>; }
+export const App = () => <p><For each={cases}>{(row) => <Prim {...row} />}</For></p>;
+"#,
+        live: r#"import { For } from "solid-js";
+const cases = [{ data: { get type() { return t(); } } }];
+function Test(props) { return <b>{`${props.method}-${props.data.type}`}</b>; }
+function Prim(props) { return <i><Test {...props} method="post" /></i>; }
+export const App = () => <p><For each={cases}>{(row) => <Prim {...row} />}</For></p>;
+"#,
+        reported: true,
+        crossed: &[],
+    },
+    // #385 R3 (tanstack-solid function-method/index.tsx): rows of `Object.entries` of a
+    // `const` object literal, each spread at the one component's tag; a row's function and
+    // object fixed for its life.
+    Probe {
+        name: "entries-item",
+        rule: "solid/no-destructure",
+        once: r#"import { For } from "solid-js";
+const functions = { first: { fn: () => "one", expected: { name: "first" } }, second: { fn: () => LABEL, expected: { name: "second" } } };
+function Test({ fn, expected }) { return <b title={expected.name}>{fn()}</b>; }
+export const App = () => <p><For each={Object.entries(functions)}>{([, row]) => <Test {...row} />}</For>{t()}</p>;
+"#,
+        live: r#"import { For } from "solid-js";
+const functions = { first: { fn: () => "one", expected: { name: "first" } }, second: { fn: () => LABEL, expected: { name: "second" } } };
+function Test(props) { return <b title={props.expected.name}>{props.fn()}</b>; }
+export const App = () => <p><For each={Object.entries(functions)}>{([, row]) => <Test {...row} />}</For>{t()}</p>;
+"#,
+        reported: false,
+        crossed: &[],
+    },
+    Probe {
+        name: "entries-item-getter",
+        rule: "solid/no-destructure",
+        once: r#"import { For } from "solid-js";
+const functions = { first: { fn: () => "one", get expected() { return { name: t() }; } } };
+function Test({ fn, expected }) { return <b title={expected.name}>{fn()}</b>; }
+export const App = () => <p><For each={Object.entries(functions)}>{([, row]) => <Test {...row} />}</For></p>;
+"#,
+        live: r#"import { For } from "solid-js";
+const functions = { first: { fn: () => "one", get expected() { return { name: t() }; } } };
+function Test(props) { return <b title={props.expected.name}>{props.fn()}</b>; }
+export const App = () => <p><For each={Object.entries(functions)}>{([, row]) => <Test {...row} />}</For></p>;
+"#,
+        reported: true,
+        crossed: &[],
+    },
     // audit 3 FP-5 (L6): writes the modes fact proves never run, in a file TypeScript does
     // not check: no `TypeError`, and nothing differs from the module without them.
     Probe {

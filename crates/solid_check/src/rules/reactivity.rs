@@ -17,8 +17,13 @@
 //!   literal of constants and row callbacks over a `const` array of such literals run, each
 //!   site passing a constant, a value the compiler writes as
 //!   a plain data property (a keyed `<For>` item, a `<Show keyed>` parameter, a forwarded
-//!   `ctx={ctx}`: #145) or nothing at the key, no spread, the props never written, `merge`'s
-//!   default a literal; asked last, of a use about to be reported); with the type layer (ARCHITECTURE.md D12), a call the fact names a
+//!   `ctx={ctx}`: #145) or nothing at the key, no spread (but of a `const` literal, a keyed
+//!   `<For>` item over a `const` list of data literals or `Object.entries` of a `const` object
+//!   literal of them, or a forwarded props object: #385 R3),
+//!   the props never written, `merge`'s default a literal; a read two keys deep,
+//!   `props.data.type`, when the prop is so and the member of its value is a `<For>` row's
+//!   constant nothing writes, `PropConstancy::nested`; asked last, of a use about to be
+//!   reported); with the type layer (ARCHITECTURE.md D12), a call the fact names a
 //!   candidate is a source when every candidate's callee is proven one of Solid's accessor
 //!   types (`Ask::Accessor`; without a type layer it is silent). Operators, templates,
 //!   constants and globals may surround the reads; a read on a branch that may not run is not
