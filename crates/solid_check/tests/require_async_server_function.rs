@@ -110,8 +110,6 @@ fn silent_where_a_promise_may_be_returned() {
         "export function f() { \"use client\"; return 1; }",
         "export function f() { 'use\\x20server'; return 1; }",
         "const o = { m() { \"use server\"; return 1; } };",
-        // A module-level directive (not read here).
-        "\"use server\";\nexport function f() { return 1; }",
     ] {
         assert_none(RULE, source);
     }
@@ -841,11 +839,14 @@ fn value_kinds_for_returns() {
     // The corpus's `.ts` modules (solid-start `apps/tests/src/functions`), which the delta
     // gate's check pass does not read (it checks `.tsx`/`.jsx`): `isServer` from
     // `solid-js/web` beside an anonymous default export is reported; under a module-level
-    // directive it is not (the rule reads no module-level directive, `return 1` alike).
+    // directive it is too (RASF-1: the file's exports are the server functions).
     let anonymous = "import { isServer } from \"solid-js/web\";\n\nexport function serverFnWithIsServer() {\n  \"use server\";\n  return isServer;\n}\n\nexport default function () {\n  return null;\n}\n";
     assert_eq!(check_in(RULE, anonymous, false, SourceType::ts()).len(), 1);
     let module_level = "\"use server\";\n\nimport { isServer } from \"solid-js/web\";\n\nexport function serverFnWithIsServer() {\n  return isServer;\n}\n";
-    assert!(check_in(RULE, module_level, false, SourceType::ts()).is_empty());
+    assert_eq!(
+        check_in(RULE, module_level, false, SourceType::ts()).len(),
+        1
+    );
     // A namespace's exported `const` compiles into a property of the namespace object, which
     // any code may write (`NS.N = 2`): silent; its twin outside a namespace is reported.
     let namespace = "namespace NS { export const N = 1; export function f() { \"use server\"; return N; } }\n(NS as any).N = 2;";
@@ -902,4 +903,109 @@ fn value_kinds_reexported_is_server() {
     // Another constant the host proves is not read (a follow-up).
     let constant = |_: &str, _: &str| Some(Exported::Environment);
     assert_eq!(run(&constant), 0);
+}
+
+/// RASF-1 (#93): a module-level directive file's exports are the server functions. The pass
+/// registers each export's traced value and the client build is a reference per export, whose
+/// call fetches: a top-level function declaration (exported in place, by a specifier or renamed)
+/// and a top-level declarator's function initializer, traced through an alias.
+#[test]
+fn module_level_exports() {
+    let ts = |source: &str| -> Vec<String> {
+        let diagnostics = check_in(RULE, source, false, SourceType::ts());
+        spans(source, &diagnostics)
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    };
+    for (source, expected) in [
+        // The corpus site (solid-start `apps/tests/src/functions/use-server-function-meta.ts`).
+        (
+            "\"use server\";\n\nimport { getServerFunctionMeta } from \"@solidjs/start\";\n\nexport function serverFnWithMeta() {\n  return typeof getServerFunctionMeta()?.id;\n}\n",
+            vec!["function serverFnWithMeta() "],
+        ),
+        (
+            "'use server';\nexport const f = (n: number) => { return n + 1; };",
+            vec!["(n: number) => "],
+        ),
+        (
+            "\"use server\";\nexport const f = function () { return [1]; };",
+            vec!["function () "],
+        ),
+        (
+            "\"use server\";\nfunction f() { return 1; }\nexport { f };",
+            vec!["function f() "],
+        ),
+        (
+            "\"use server\";\nfunction g() { return 1; }\nexport { g as f };",
+            vec!["function g() "],
+        ),
+        (
+            "\"use server\";\nconst g = () => { return 1; };\nexport const f = g;",
+            vec!["() => "],
+        ),
+        // Each export once; a function no export reaches is no server function.
+        (
+            "\"use server\";\nfunction helper() { return 1; }\nexport function a() { return 2; }\nexport async function b() { return helper(); }",
+            vec!["function a() "],
+        ),
+    ] {
+        assert_eq!(ts(source), expected, "{source}");
+    }
+    for source in [
+        // `async`, a generator, a return that may be a Promise, no `return <value>`.
+        "\"use server\";\nexport async function f() { return 1; }",
+        "\"use server\";\nexport const f = async () => { return 1; };",
+        "\"use server\";\nexport function* f() { return 1; }",
+        "\"use server\";\nexport function f() { return db.get(); }",
+        "\"use server\";\nexport function f() { console.log(1); }",
+        // A function the file does not export, or a function nested in an export.
+        "\"use server\";\nfunction g() { return 1; }\nexport async function f() { return g(); }",
+        "\"use server\";\nexport async function f() { const g = function () { return 1; }; return g; }",
+        // A wrapper's call registers what the wrapper returns, not the function read here.
+        "\"use server\";\nexport const f = wrap(function () { return 1; });",
+        // An expected return type (TypeScript may reject `return 1`).
+        "\"use server\";\nexport const f: () => number = () => { return 1; };",
+        "\"use server\";\nexport function f(): number { return 1; }",
+        "\"use server\";\nexport function f(n: number): number;\nexport function f(n: any) { return 1; }",
+        // The generated default binding (an anonymous default export): left out, as `export
+        // default () => …` at function level.
+        "\"use server\";\nexport default () => { return 1; };",
+        // An export that is never a function: the server build throws when it loads the
+        // module, so every client call rejects.
+        "\"use server\";\nexport const x = 1;\nexport function f() { return 1; }",
+        // The pass rejects the file (a re-export): the compile fails, nothing registers.
+        "\"use server\";\nexport { y } from \"./y\";\nexport function f() { return 1; }",
+        // Not a directive: a statement comes first.
+        "import \"./x\";\n\"use server\";\nexport function f() { return 1; }",
+    ] {
+        assert!(ts(source).is_empty(), "{source}");
+    }
+    // The host's pass: none, unknown, or another directive.
+    let source = "\"use server\";\nexport function f() { return 1; }";
+    for server_directive in [
+        Known::Known(None),
+        Known::Unknown,
+        Known::Known(Some("use rpc".to_owned())),
+    ] {
+        let render = RenderConfig {
+            server_directive,
+            ..dom_render()
+        };
+        assert!(check_under(RULE, source, false, SourceType::ts(), &render).is_empty());
+    }
+    // The host's directive where the analysis options' differ: `CheckCx::server_module` is
+    // found under the options' (the default `use server`), so nothing.
+    let render = RenderConfig {
+        server_directive: Known::Known(Some("use rpc".to_owned())),
+        ..dom_render()
+    };
+    let rpc = "\"use rpc\";\nexport function f() { return 1; }";
+    assert!(check_under(RULE, rpc, false, SourceType::ts(), &render).is_empty());
+    // A redirect of Solid's packages may replace the runtime.
+    let render = RenderConfig {
+        aliases: Known::Known(vec![Alias::Opaque]),
+        ..dom_render()
+    };
+    assert!(check_under(RULE, source, false, SourceType::ts(), &render).is_empty());
 }

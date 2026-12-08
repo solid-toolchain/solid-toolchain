@@ -25,6 +25,14 @@
 //! `&&`/`||`/`??`/`? :`/`,` over those). Reported at the function's head, in server-only code
 //! too.
 //!
+//! **A module-level directive file** (RASF-1, #93): its exports are the server functions
+//! (`CheckCx::server_module`, the pass's export trace; [`exported_functions`]). The server build
+//! registers each export's traced value, the client build is a reference per export, the same
+//! `createServerReference` a function-level site gets (probed). Nothing where the analysis
+//! options' directive is not the host's, where the pass rejects the file, or where an export is
+//! never a function (`registerServerReference` throws when the server loads the module: every
+//! client call rejects).
+//!
 //! **Value kinds** (M15, [`Kinds`], [`conversion`]): a read that gives a primitive whenever it
 //! gives anything. Solid's `isServer`, imported by name from `@solidjs/web` (2.0.4: `const
 //! isServer = false` in `web.js`, `true` in `server.js`, and so in their `dev`/`observe`
@@ -104,6 +112,7 @@ use oxc_syntax::{
 use rustc_hash::FxHashSet;
 use solid_semantic::Needs;
 use solid_semantic::host::Build;
+use solid_semantic::server::{Binding, ModuleExports};
 use solid_semantic::values::Exported;
 
 use crate::{Check, CheckCx};
@@ -149,8 +158,39 @@ impl Check for RequireAsyncServerFunction {
         if cx.solid_host().unproven.is_some() {
             return;
         }
+        // A module-level directive file (#93, RASF-1): its exports are the server functions.
+        // The pass registers each export's traced value, and the client build is nothing but
+        // a reference per export, whose call fetches (the same `createServerReference` a
+        // function-level site gets). Only where the analysis options' directive is the host's
+        // (`CheckCx::server_module` is found under the former) and the pass accepts the file
+        // (otherwise the compile fails and nothing registers), and where no export is a value
+        // that is never a function: `registerServerReference` throws on it when the server
+        // build loads the module (`solid/valid-use-server`), so every client call rejects.
+        let exported: Vec<NodeId>;
+        let sites: &[NodeId] =
+            if solid_semantic::server::module_level(&cx.module.program, directive) {
+                if cx.options.server.directive != directive.as_str() {
+                    return;
+                }
+                let Some(exports) = cx
+                    .server_module()
+                    .filter(|server| server.error.is_none())
+                    .and_then(|server| server.module.as_ref())
+                    .filter(|exports| {
+                        exports
+                            .bindings
+                            .iter()
+                            .all(|binding| binding.not_a_function.is_none())
+                    })
+                else {
+                    return;
+                };
+                exported = exported_functions(&cx.module.program, exports);
+                &exported
+            } else {
+                cx.server_functions(directive)
+            };
         let heads = {
-            let sites = cx.server_functions(directive);
             if sites.is_empty() {
                 return;
             }
@@ -224,6 +264,55 @@ impl Check for RequireAsyncServerFunction {
             cx.report_in_server_code(head, MESSAGE);
         }
     }
+}
+
+/// The functions a module-level directive file registers ([`ModuleExports`]), sorted: a
+/// top-level function declaration the pass bubbles (`Binding::Function`), or a top-level
+/// declarator's initializer when it is a function written directly (`Binding::Variable`; any
+/// other initializer, such as a wrapper's call, is no function the rule reads). The generated
+/// default binding (`export default () => …`) is left out, as at function level: TypeScript may
+/// give it an expected type.
+fn exported_functions(program: &Program<'_>, exports: &ModuleExports) -> Vec<NodeId> {
+    let mut declarators: FxHashSet<NodeId> = FxHashSet::default();
+    let mut functions: Vec<NodeId> = Vec::new();
+    for binding in &exports.bindings {
+        match binding.binding {
+            Binding::Function(function) => functions.push(function),
+            Binding::Variable(declarator) => {
+                declarators.insert(declarator);
+            }
+            Binding::DefaultExport => {}
+        }
+    }
+    if !declarators.is_empty() {
+        for statement in &program.body {
+            solid_kernel::work::tick();
+            let declaration = match statement {
+                Statement::VariableDeclaration(declaration) => declaration,
+                Statement::ExportDeclaration(export) => match &export.declaration {
+                    Declaration::VariableDeclaration(declaration) => declaration,
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            for declarator in &declaration.declarations {
+                if !declarators.contains(&declarator.node_id()) {
+                    continue;
+                }
+                match &declarator.init {
+                    Some(Expression::ArrowFunctionExpression(arrow)) => {
+                        functions.push(arrow.node_id())
+                    }
+                    Some(Expression::FunctionExpression(function)) => {
+                        functions.push(function.node_id())
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    functions.sort_unstable();
+    functions
 }
 
 /// The site being read: its head and what its `return`s proved so far.

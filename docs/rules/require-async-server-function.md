@@ -53,7 +53,25 @@ configured, as the table shows, so the message makes no claim about the server's
 
 - Only a function the server-function pass extracts under the host's directive
   (`CheckCx::server_functions`, the pass's own sites). Nothing happens where the host runs no
-  pass (`serverDirective`), and nothing in a module-level `"use server"` file.
+  pass (`serverDirective`).
+- In a module-level `"use server"` file (RASF-1, #93), the functions its exports register
+  (`CheckCx::server_module`, the pass's own export trace): a top-level function declaration,
+  exported in place or by a specifier (renamed too), and a top-level declarator's initializer
+  that is a function written directly, traced through an alias (`const g = () => {…}; export
+  const f = g`). The pass registers each export's traced value in the server build and makes
+  the client build a reference per export, the same `createServerReference` whose call
+  fetches as a function-level site's (probed: `return n + 1` and `return typeof n` give the
+  value on the server and a Promise of it on the client). The rest of this list applies as
+  is. Nothing in such a file:
+  - where the analysis options' directive is not the host's (the export trace is found under
+    the former);
+  - where the pass rejects the file (a re-export, a destructured export, …): the compile
+    fails and nothing registers;
+  - where an export is never a function (`export const x = 1`, `solid/valid-use-server`):
+    `registerServerReference` throws when the server build loads the module, so every client
+    call rejects;
+  - for a function no export reaches, one nested in an export, or one passed to a wrapper
+    (`export const f = wrap(() => …)` registers what the wrapper returns).
 - The function must not be `async`, must not be a generator, and must have at least one
   `return <value>`.
 - Every `return` of its own body must give a value that is never a Promise, whatever the
@@ -148,9 +166,10 @@ configured, as the table shows, so the message makes no claim about the server's
   the type layer: an inferred `number` may come from a branch that `isServer` removes, or from
   an erased callback type (sol-pr15 P1).
 - Functions TypeScript gives an expected type: written return types, typed variables, inline
-  arguments (`query(() => …)`), object properties, `export default () => …`, overloads, and
-  JSDoc.
-- Module-level `"use server"` files.
+  arguments (`query(() => …)`), object properties, `export default () => …` (in a module-level
+  file too: the generated default binding), overloads, and JSDoc.
+- In a module-level `"use server"` file, an arrow whose body is an expression
+  (`export const f = () => 1`): it has no `return` statement, which is what the rule reads.
 - Functions with no `return <value>`, such as `void` actions.
 - Values the runtime encodes but the syntax does not settle: a getter giving a plain value, a
   local `const` of a literal, `new Date()`, a member of a parameter.
