@@ -1388,3 +1388,109 @@ fn rows_of_an_object_literal() {
         assert_eq!(reported(DESTRUCTURE, &source), 1, "{why}:\n{source}");
     }
 }
+
+/// #385 R3 review (opus-385-r3.md): each attack on the forward and `<For>` item shapes beside
+/// its silent twin. The value that changes is a `const` object whose getter reads a signal
+/// (`SH`: the same object at every read, so the prop `data` is constant, while
+/// `props.data.type` tracks); every other source is a row's literal.
+#[test]
+fn forwarded_props_and_for_items_review_attacks() {
+    const HEAD: &str = "import { For, createSignal } from \"solid-js\";\nconst [s, setS] = createSignal(\"a\");\nconst SH = { get type() { return s(); } };\nconst X = { data: SH, k: 1 };\nconst rows = [{ k: 1, data: { type: \"x\" } }];\nfunction C(props) { const v = `${props.k}-${props.data.type}`; return <b data-x={v} />; }\n";
+    const ROUTE: &str = "export const App = () => <For each={rows}>{(t) => <F {...t} />}</For>;";
+    let forwarder = |body: &str| {
+        format!(
+            "{HEAD}function F(props) {{ {body} return <C {{...props}} z=\"1\" />; }}\n{ROUTE}\n"
+        )
+    };
+    for source in [
+        forwarder(""),
+        format!(
+            "{HEAD}export const App = () => <For each={{rows}}>{{(t) => <C {{...t}} />}}</For>;\n"
+        ),
+        format!(
+            "{HEAD}function F(props) {{ return <C {{...props}} z=\"1\" />; }}\nexport const App = () => <For each={{rows}}>{{(t) => <F {{...t}} {{...t}} />}}</For>;\n"
+        ),
+        format!(
+            "{HEAD}function G(props) {{ return <i>{{props.data.type}}</i>; }}\nfunction F(props) {{ return <><C {{...props}} z=\"1\" /><G {{...props}} y=\"1\" /></>; }}\n{ROUTE}\n"
+        ),
+    ] {
+        assert_eq!(reported(REACTIVITY, &source), 0, "{source}");
+    }
+    let mut kept: Vec<(&str, String)> = [
+        (
+            "a destructuring assignment",
+            "({ a: props.data.type } = { a: s() });",
+        ),
+        ("a `for…of` target", "for (props.data.type of [s()]) {}"),
+        ("an update", "props.data.type++;"),
+        ("a delete", "delete props.data.type;"),
+        ("`arguments`", "arguments[0].data.type = s();"),
+        (
+            "`Object.defineProperty`",
+            "Object.defineProperty(props.data, \"type\", { get: s });",
+        ),
+    ]
+    .into_iter()
+    .map(|(why, body)| (why, forwarder(body)))
+    .collect();
+    kept.extend([
+        (
+            "the same item twice, and a site spreading `X`",
+            format!("{HEAD}export const App = () => <><For each={{rows}}>{{(t) => <C {{...t}} {{...t}} />}}</For><C {{...X}} /></>;\n"),
+        ),
+        (
+            "an item, then `X` over it",
+            format!("{HEAD}export const App = () => <For each={{rows}}>{{(t) => <C {{...t}} {{...X}} />}}</For>;\n"),
+        ),
+        (
+            "the forwarder also given `X`",
+            format!("{HEAD}function F(props) {{ return <C {{...props}} z=\"1\" />; }}\nexport const App = () => <><For each={{rows}}>{{(t) => <F {{...t}} />}}</For><F {{...X}} /></>;\n"),
+        ),
+        (
+            "`X` after the forwarded spread",
+            format!("{HEAD}function F(props) {{ return <C {{...props}} {{...X}} />; }}\n{ROUTE}\n"),
+        ),
+        (
+            "an attribute before the forwarded spread",
+            format!("{HEAD}function F(props) {{ return <C data={{SH}} {{...props}} k=\"1\" />; }}\n{ROUTE}\n"),
+        ),
+        (
+            "an alias written by a sibling forward",
+            format!("{HEAD}function D(props) {{ const d = props.data; d.type = s(); return null; }}\nfunction F(props) {{ return <><C {{...props}} z=\"1\" /><D {{...props}} z=\"2\" /></>; }}\n{ROUTE}\n"),
+        ),
+        (
+            "a write two forwards down a sibling",
+            format!("{HEAD}function E(props) {{ props.data.type = s(); return null; }}\nfunction D(props) {{ return <E {{...props}} y=\"1\" />; }}\nfunction F(props) {{ return <><C {{...props}} z=\"1\" /><D {{...props}} z=\"2\" /></>; }}\n{ROUTE}\n"),
+        ),
+        (
+            "a write below the asked component's own forward",
+            format!("{HEAD}function G(props) {{ props.data.type = s(); return null; }}\nfunction F(props) {{ return <C2 {{...props}} z=\"1\" />; }}\nfunction C2(props) {{ const v = `${{props.k}}-${{props.data.type}}`; return <><b data-x={{v}} /><G {{...props}} y=\"1\" /></>; }}\n{ROUTE}\n"),
+        ),
+        (
+            "a write in the asked component's handler",
+            format!("{HEAD}function F(props) {{ return <C2 {{...props}} z=\"1\" />; }}\nfunction C2(props) {{ const v = `${{props.k}}-${{props.data.type}}`; return <b data-x={{v}} onClick={{() => {{ props.data.type = s(); }}}} />; }}\n{ROUTE}\n"),
+        ),
+        (
+            "the row written in the `<For>` callback",
+            format!("{HEAD}function F(props) {{ return <C {{...props}} z=\"1\" />; }}\nexport const App = () => <For each={{rows}}>{{(t) => {{ t.data.type = s(); return <F {{...t}} />; }}}}</For>;\n"),
+        ),
+    ]);
+    // A forward chain past `FORWARDED` components, and a cycle, a signal passed at its top.
+    let mut chain = format!("{HEAD}export const App = () => <C0 k={{s()}} />;\n");
+    for i in 0..20 {
+        let body = if i == 19 {
+            "const v = props.k; return <p>{v}</p>;".to_owned()
+        } else {
+            format!("return <C{} {{...props}} z=\"1\" />;", i + 1)
+        };
+        chain.push_str(&format!("function C{i}(props) {{ {body} }}\n"));
+    }
+    kept.push(("a chain of 20 forwards", chain));
+    kept.push((
+        "a cycle of forwards",
+        format!("{HEAD}function A(props) {{ const v = props.k; return <>{{v}}<B {{...props}} z=\"1\" /></>; }}\nfunction B(props) {{ return <A {{...props}} z=\"2\" />; }}\nexport const App = () => <><A k=\"1\" /><B k={{s()}} /></>;\n"),
+    ));
+    for (why, source) in &kept {
+        assert_eq!(reported(REACTIVITY, source), 1, "{why}:\n{source}");
+    }
+}
