@@ -1,5 +1,5 @@
 //! `solid/jsx-no-script-url`: a `javascript:` URL in a URL sink of a native element, decided
-//! from facts: mode reachability (`CheckCx::reach`), the render facts' writers, fates and
+//! from facts at source level (#388: no reachability), the render facts' writers, fates and
 //! namespaces, the printed text and the constants' result leaves and known starts
 //! (`Values::prefix`), and TypeScript's verdict on the attribute (`Ask::Rejected`). The runtime
 //! premises (what Solid 2.0.4 leaves in the DOM, the server's markup and a hydrating client) are
@@ -709,56 +709,48 @@ fn writers() {
 
 #[test]
 fn builds() {
-    // Neither build renders it (sol-pr19, rereview-opus N4, rereview-sol §7).
+    // #388: a branch a build folds away is still JSX that writes the URL (sol-pr19's "neither
+    // build renders it" was a reachability claim): reported.
     for source in [
         r#"import { isServer } from "@solidjs/web";
 export function V() { if (isServer) return <div />; return isServer ? <a href="javascript:x" /> : <div />; }"#,
         r#"import { isServer } from "@solidjs/web";
 export function V() { if (isServer === true) return <div />; return isServer ? <a href="javascript:x" /> : <div />; }"#,
         r#"import { isServer } from "@solidjs/web";
-export function V() { if (isServer) { if (1 > 0) { return <div />; } } return isServer ? <a href="javascript:x" /> : <div />; }"#,
-        r#"import { isServer } from "@solidjs/web";
 export function V() { if (isServer) return <div />; else return <b />; return <a href="javascript:x" />; }"#,
         r#"export function V() { return <div />; return <a href="javascript:x" />; }"#,
     ] {
-        assert_silent(source);
+        assert_reports(&TSX, source, &[r#"href="javascript:x""#]);
     }
-    // One build renders it.
+    // One build's branch.
     let client = r#"import { isServer } from "@solidjs/web";
 export const V = () => <div>{isServer ? <b /> : <a href="javascript:x" />}</div>;"#;
     assert_reports(&TSX, client, &[r#"href="javascript:x""#]);
-    // Only the server renders it, in an element whose namespace the server's markup decides.
     let server = r#"import { isServer } from "@solidjs/web";
 export const V = () => <div>{isServer ? <div><a href="javascript:x" /></div> : <b />}</div>;"#;
     assert_reports(&TSX, server, &[r#"href="javascript:x""#]);
-    // ... unless the host says no server renders.
+    // With no server render, the client's template is judged: the same.
     let no_server = RenderConfig {
         server_render: Known::Known(false),
         ..dom_render()
     };
-    assert_eq!(run_under(&TSX, Some(&no_server), server).len(), 0);
+    assert_eq!(run_under(&TSX, Some(&no_server), server).len(), 1);
     assert_eq!(run_under(&TSX, Some(&no_server), client).len(), 1);
-    // The server's markup of a root whose own tag does not decide its namespace: unknown.
+    // A root whose own tag does not decide the server markup's namespace: the client's DOM
+    // template decides it.
     let root = r#"import { isServer } from "@solidjs/web";
 export const V = () => <div>{isServer ? <a href="javascript:x" /> : <b />}</div>;"#;
-    assert_reports(&TSX, root, &[]);
-    // A condition the environment decides (not folded): undecided, so silent (#230; it was
-    // reported as "may render", opus-pr19-r2 B2).
-    assert_reports(
-        &TSX,
-        r#"export const V = () => <div>{import.meta.env.DEV ? <a href="javascript:x" /> : <b />}</div>;"#,
-        &[],
-    );
-    // Host data read in the client (`location`, `document`), data in a module the
-    // environment entangles (a `fetch` flowing into a value), runtime data: each may leave the
-    // element out, so silent (#230; reported before as "may render").
+    assert_reports(&TSX, root, &[r#"href="javascript:x""#]);
+    // A condition the environment decides, host data, data a module's environment entangles,
+    // runtime data: reachability, not asked (#388; silent under #230's landing).
     for source in [
+        r#"export const V = () => <div>{import.meta.env.DEV ? <a href="javascript:x" /> : <b />}</div>;"#,
         r#"export const V = () => <div>{location.pathname !== "/" ? <a href="javascript:x" /> : <b />}</div>;"#,
         r#"const load = () => fetch("/x");
 export const V = (p: { ok: boolean }) => <div>{p.ok ? <a href="javascript:x" /> : <b />}</div>;"#,
         r#"declare const c: boolean; export const V = () => <div>{c ? <a href="javascript:x" /> : <b />}</div>;"#,
     ] {
-        assert_reports(&TSX, source, &[]);
+        assert_reports(&TSX, source, &[r#"href="javascript:x""#]);
     }
     // A hydrating client adopts the server's markup.
     let hydrating = RenderConfig {
@@ -1048,24 +1040,8 @@ export const A = () => <Link to={T ? U : "/"} />;"#,
         r#"const C = { u: "javascript:x" };
 function Link(props) { return <a href={props.to}>x</a>; }
 export const A = () => <Link to={C.u} />;"#,
-        // A site that may never run (round 2): under a `<Show>`, a `<For>`, a wrapper that
-        // drops its children, a data condition; a value the site may not pass: a validator's
-        // conditional, a logical whose test is undecided, a known start only.
-        r#"import { Show } from "solid-js";
-function Link(props) { return <a href={props.to}>x</a>; }
-export const A = () => <Show when={false}><Link to="javascript:x" /></Show>;"#,
-        r#"function Hide() { return <span />; }
-function Link(props) { return <a href={props.to}>x</a>; }
-export const A = () => <Hide><Link to="javascript:x" /></Hide>;"#,
-        r#"import { For } from "solid-js";
-function Link(props) { return <a href={props.to}>x</a>; }
-export const A = () => <For each={[]}>{() => <Link to="javascript:x" />}</For>;"#,
-        r#"const show = () => false;
-function Link(props) { return <a href={props.to}>x</a>; }
-export const A = () => (show() ? <Link to="javascript:x" /> : <span />);"#,
-        r#"import { Loading } from "solid-js";
-function Link(props) { return <a href={props.to}>x</a>; }
-export const A = () => <Loading><Link to="javascript:x" /></Loading>;"#,
+        // A value the site may not pass: a validator's conditional, a logical whose test is
+        // undecided, a known start only.
         r#"const u = "javascript:x"; const ok = (u) => !/^javascript:/i.test(u);
 function Link(props) { return <a href={props.to}>x</a>; }
 export const A = () => <Link to={ok(u) ? u : "/blocked"} />;"#,
@@ -1078,9 +1054,8 @@ export const A = () => <Link to={(blocked && "/blocked") || u} />;"#,
         r#"let code = "x"; export const touch = () => { code = "y"; };
 function Link(props) { return <a href={props.to}>x</a>; }
 export const A = () => <Link to={`javascript:${code}`} />;"#,
-        // The component decides whether the sink renders (review B2): a condition, a throw, a
-        // component element or a loop between its body's start and the sink, on the prop or on
-        // anything else; a use of the parameter other than a container's whole value.
+        // A use of the parameter other than a container's whole value (review B2): a
+        // validating condition, a throw, a loop on the prop.
         r#"function Link(props) { if (/^javascript:/i.test(props.to)) return <span />; return <a href={props.to}>x</a>; }
 export const A = () => <Link to="javascript:x" />;"#,
         r#"const ok = (u) => !/^javascript:/i.test(u);
@@ -1090,13 +1065,7 @@ export const A = () => <Link to="javascript:x" />;"#,
 function Link(props) { return <Show when={props.to !== "javascript:x"}><a href={props.to}>x</a></Show>; }
 export const A = () => <Link to="javascript:x" />;"#,
         r#"import { Show } from "solid-js";
-function Link(props) { return <Show when={props.show}><a href={props.to}>x</a></Show>; }
-export const A = () => <><Link show to="/" /><Link show={false} to="javascript:x" /></>;"#,
-        r#"import { Show } from "solid-js";
 function Link(props) { return <Show when={props.show}>{() => <a href={props.to}>x</a>}</Show>; }
-export const A = () => <Link show={false} to="javascript:x" />;"#,
-        r#"import { Switch, Match } from "solid-js";
-function Link(props) { return <Switch><Match when={props.show}><a href={props.to}>x</a></Match></Switch>; }
 export const A = () => <Link show={false} to="javascript:x" />;"#,
         r#"function Link(props) { if (props.hide) return null; return <a href={props.to}>x</a>; }
 export const A = () => <><Link to="/" /><Link hide to="javascript:x" /></>;"#,
@@ -1122,12 +1091,6 @@ export const A = () => <Link to="javascript:x" />;"#,
         r#"import { For } from "solid-js";
 function Link(props) { return <For each={props.items}>{() => <a href={props.to}>x</a>}</For>; }
 export const A = () => <Link items={[]} to="javascript:x" />;"#,
-        r#"function Hide(props) { return <span />; }
-function Link(props) { return <Hide><a href={props.to}>x</a></Hide>; }
-export const A = () => <Link to="javascript:x" />;"#,
-        r#"const [open] = [() => false];
-function Link(props) { return open() && <a href={props.to}>x</a>; }
-export const A = () => <Link to="javascript:x" />;"#,
         r#"function Link(props) { return <a href={props.to} onClick={() => props.to.length}>x</a>; }
 export const A = () => <Link to="javascript:x" />;"#,
         // An element inside a closure, a callback or a timer of the component runs only if
@@ -1138,17 +1101,7 @@ export const A = () => <Link to="javascript:x" />;"#,
 export const A = () => <Link to="javascript:x" />;"#,
         r#"function Link(props) { return <button onClick={() => <a href={props.to}>x</a>}>b</button>; }
 export const A = () => <Link to="javascript:x" />;"#,
-        // Unreached: an element after a folded return, a site neither build takes.
-        // Unreached: an element after a folded return, a site neither build takes.
-        r#"function Link(props) { if (false) { return <a href={props.to}>x</a>; } return <b />; }
-export const A = () => <Link to="javascript:x" />;"#,
-        r#"import { isServer } from "@solidjs/web";
-function Link(props) { return <div><a href={props.to}>x</a></div>; }
-export const A = () => <div>{isServer && !isServer ? <Link to="javascript:x" /> : null}</div>;"#,
-        // A site in a component nothing renders; a name declared twice (the later one runs).
-        r#"function Link(props) { return <a href={props.to}>x</a>; }
-function Dead() { return <Link to="javascript:x" />; }
-export const A = () => <Link to="/" />;"#,
+        // A name declared twice (the later one runs).
         r#"export function App() {
   function Link(props) { return <a href={props.to}>x</a>; }
   function Link(props) { return <b>{props.to}</b>; }
@@ -1163,6 +1116,53 @@ export const A = () => <Link to="javascript:x" />;"#,
 export const A = () => <Link to="javascript:x" />;"#,
     ] {
         assert_silent(source);
+    }
+}
+
+/// #388: a forwarded site or sink that may never run is reported: under a `<Show>`, a `<For>`,
+/// `<Loading>`, a wrapper that drops its children, a data condition, a branch no build takes,
+/// a component nothing renders; the component's sink under a condition on a prop it only
+/// forwards, a wrapper, a folded `if`. The component writes the site's URL into `<a href>`.
+#[test]
+fn forwarded_where_it_may_never_run_is_reported() {
+    for source in [
+        r#"import { Show } from "solid-js";
+function Link(props) { return <a href={props.to}>x</a>; }
+export const A = () => <Show when={false}><Link to="javascript:x" /></Show>;"#,
+        r#"function Hide() { return <span />; }
+function Link(props) { return <a href={props.to}>x</a>; }
+export const A = () => <Hide><Link to="javascript:x" /></Hide>;"#,
+        r#"import { For } from "solid-js";
+function Link(props) { return <a href={props.to}>x</a>; }
+export const A = () => <For each={[]}>{() => <Link to="javascript:x" />}</For>;"#,
+        r#"const show = () => false;
+function Link(props) { return <a href={props.to}>x</a>; }
+export const A = () => (show() ? <Link to="javascript:x" /> : <span />);"#,
+        r#"import { Loading } from "solid-js";
+function Link(props) { return <a href={props.to}>x</a>; }
+export const A = () => <Loading><Link to="javascript:x" /></Loading>;"#,
+        r#"import { Show } from "solid-js";
+function Link(props) { return <Show when={props.show}><a href={props.to}>x</a></Show>; }
+export const A = () => <><Link show to="/" /><Link show={false} to="javascript:x" /></>;"#,
+        r#"import { Switch, Match } from "solid-js";
+function Link(props) { return <Switch><Match when={props.show}><a href={props.to}>x</a></Match></Switch>; }
+export const A = () => <Link show={false} to="javascript:x" />;"#,
+        r#"function Hide(props) { return <span />; }
+function Link(props) { return <Hide><a href={props.to}>x</a></Hide>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"const [open] = [() => false];
+function Link(props) { return open() && <a href={props.to}>x</a>; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"function Link(props) { if (false) { return <a href={props.to}>x</a>; } return <b />; }
+export const A = () => <Link to="javascript:x" />;"#,
+        r#"import { isServer } from "@solidjs/web";
+function Link(props) { return <div><a href={props.to}>x</a></div>; }
+export const A = () => <div>{isServer && !isServer ? <Link to="javascript:x" /> : null}</div>;"#,
+        r#"function Link(props) { return <a href={props.to}>x</a>; }
+function Dead() { return <Link to="javascript:x" />; }
+export const A = () => <Link to="/" />;"#,
+    ] {
+        assert_reports(&JSX, source, &[r#"to="javascript:x""#]);
     }
 }
 
@@ -1395,7 +1395,7 @@ fn linear() {
 /// eslint-plugin-solid 0.20.1's own suite for the rule (`d3e946c`, MIT): every valid case
 /// silent; every invalid one reported, but the two whose attribute is a prop of a component
 /// (`<Link to>`, `<Foo bar>`): nothing proves the value reaches a URL attribute (the plugin
-/// reports any attribute of any element). With the type layer accepting the attribute (a
+/// reports any attribute of any element, the components here are not in the file). With the type layer accepting the attribute (a
 /// name's value is not one TypeScript types `string` by construction).
 #[test]
 fn eslint_plugin_suite() {
@@ -1420,13 +1420,19 @@ fn eslint_plugin_suite() {
     for source in VALID {
         assert_reports(&TYPED, source, &[]);
     }
-    // #230: each is a possible classic script (no `import`, no `export`), whose call graph is
-    // opaque, so nothing proves the element lands; and none inserts it anywhere. Silent. As a
-    // module's exported component, the same URLs are reported.
+    // #388: the JSX writes the URL into `<a href>` wherever it is, as eslint reports it. Each
+    // is a possible classic script (no `import`, no `export`), whose constants are opaque: a
+    // literal written in place is reported, a value read from a `const` is not judged there.
+    // As a module's exported component, every `<a>` is reported.
     for source in INVALID {
-        assert_eq!(reported(&TYPED, source).len(), 0, "{source}");
+        let in_place = source.contains("<a href=\"");
+        assert_eq!(
+            reported(&TYPED, source).len(),
+            usize::from(in_place),
+            "{source}"
+        );
         let exported = source.replace("let el = ", "export const El = () => ");
-        let expected = if exported.contains("<a ") { 1 } else { 0 };
+        let expected = usize::from(exported.contains("<a "));
         assert_eq!(reported(&TYPED, &exported).len(), expected, "{exported}");
     }
 }
@@ -1496,71 +1502,29 @@ fn checklist_identity_builds_and_coverage() {
         .len(),
         1
     );
-    // A2: `isServer` through a namespace (folded per build: the client renders it), a
-    // shadowing parameter (data): undecided, so silent (#230); a `const` alias (folded).
-    assert_reports(
-        &TSX,
+    // A2, C2, C3 (#388): a build's `isServer`, through a namespace, a shadowing parameter, a
+    // `const` alias, another module's; `import.meta.env` unattested; a `switch` case that
+    // returns, a labelled jump, a loop whose body returns, a hoisted function declaration after
+    // a return, a possible classic script. Reachability, not asked: each is JSX that writes the
+    // URL, reported.
+    for source in [
         r#"import * as W from "@solidjs/web";
 export const V = () => <div>{W.isServer ? <b /> : <a href="javascript:x" />}</div>;"#,
-        &[URL],
-    );
-    assert_reports(
-        &TSX,
         r#"export const V = (isServer: boolean) => <div>{isServer ? <b /> : <a href="javascript:x" />}</div>;"#,
-        &[],
-    );
-    assert_reports(
-        &TSX,
         r#"import { isServer } from "@solidjs/web";
 const server = isServer;
 export function V() { if (server) return <b />; return server ? <a href="javascript:x" /> : <b />; }"#,
-        &[],
-    );
-    // An `isServer` of another module: not Solid's, data, so undecided: silent (#230; here the
-    // `<a>` is in fact never built, the guard returning first).
-    assert_reports(
-        &TSX,
         r#"import { isServer } from "./env";
 export function V() { if (isServer) return <b />; return isServer ? <a href="javascript:x" /> : <b />; }"#,
-        &[],
-    );
-    // C2: `import.meta.env` with no host attesting its values: the environment's, undecided,
-    // so silent (#230; reported before as "may render").
-    assert_reports(
-        &TSX,
         r#"export const V = () => <div>{import.meta.env.SSR ? <div><a href="javascript:x" /></div> : <b />}</div>;"#,
-        &[],
-    );
-    // C3: a `switch` case that returns, a labelled jump, a loop whose body returns, a hoisted
-    // function declaration after a return (reached through its hoisting), a classic script.
-    assert_reports(
-        &TSX,
         r#"export function V() { switch (1) { case 1: return <b />; } return <a href="javascript:x" />; }"#,
-        &[],
-    );
-    assert_reports(
-        &TSX,
         r#"export function V() { out: { break out; } return <a href="javascript:x" />; }"#,
-        &[URL],
-    );
-    assert_reports(
-        &TSX,
         r#"declare const items: number[]; export function V() { for (const _ of items) { return <b />; } return <a href="javascript:x" />; }"#,
-        // Built only when `items` is empty: undecided, silent (#230).
-        &[],
-    );
-    assert_reports(
-        &TSX,
         r#"export function V() { return <L />; function L() { return <a href="javascript:x" />; } }"#,
-        &[URL],
-    );
-    assert_reports(
-        &TSX,
         r#"const A = () => <a href="javascript:x">x</a>;"#,
-        // A possible classic script: its call graph is opaque, so whether another script
-        // renders `A` is undecided: silent (#230).
-        &[],
-    );
+    ] {
+        assert_reports(&TSX, source, &[URL]);
+    }
     // C4: `effectWrapper: false`, `hydratable: false`, a static marker.
     for render in [
         RenderConfig {
@@ -1624,12 +1588,11 @@ export function V() { if (isServer) return <b />; return isServer ? <a href="jav
     );
 }
 
-/// #261, ruling M: reported unless the dead-code fact proves the element is never built in
-/// every build that may render it (`CheckCx::dead`, per build). Each dead form has a twin a
-/// token apart that runs, reported. `solid_equiv/tests/jsx_no_script_url.rs`
-/// (`dead_forms_never_build_the_sink`) runs each.
+/// #388: code that may never run is reported, the JSX writing the URL wherever it is: what
+/// ruling M's dead-code fact (#261, `CheckCx::dead`) and #230's landing silenced, each shape
+/// here. Not asked: the claim is about the source.
 #[test]
-fn code_that_never_runs_is_not_reported() {
+fn code_that_may_never_run_is_reported() {
     const SINK: &str = r#"<div><a href="javascript:x">x</a></div>"#;
     const SPAN: &str = r#"href="javascript:x""#;
     let lets = |test: &str| {
@@ -1640,150 +1603,87 @@ fn code_that_never_runs_is_not_reported() {
             "export const App = () => {{ try {{ {body} return <main>SINK</main>; }} catch {{}} return <main />; }};"
         )
     };
-    // (the module, reported).
-    let shapes: Vec<(String, bool)> = vec![
+    let shapes: Vec<String> = vec![
         // S1, a dead path.
-        (lets("if (false)"), false),
-        (lets("if (true)"), true),
-        ("export const App = () => { while (false) return <main>SINK</main>; return <main />; };".into(), false),
-        ("export const App = () => <main>{false && SINK}</main>;".into(), false),
-        ("export const App = () => <main>{true && SINK}</main>;".into(), true),
-        // #230 review: held by a `const` read in the result, or by a `let`'s one write run
-        // whenever the body runs, before the read: reported; built and dropped, a `let`
-        // written again, a write under an undecided condition or in another function: silent.
-        ("export const App = () => { const v = SINK; return <main>{v}</main>; };".into(), true),
-        ("export const App = () => { const v = SINK; return <main />; };".into(), false),
-        ("export const App = () => { let v = \"none\"; if (true) v = SINK; return <main>{v}</main>; };".into(), true),
-        ("export const App = (p) => { let v = \"none\"; if (p.x) v = SINK; return <main>{v}</main>; };".into(), false),
-        ("export const App = () => { let v = SINK; v = \"none\"; return <main>{v}</main>; };".into(), false),
-        ("export const App = () => { let v; v = SINK; v = \"none\"; return <main>{v}</main>; };".into(), false),
-        ("export const App = () => { let v = \"none\"; const r = <main>{v}</main>; v = SINK; return r; };".into(), false),
-        ("export const App = () => { let v = \"none\"; const w = () => { v = SINK; }; w(); return <main>{v}</main>; };".into(), false),
-        ("export const App = () => { let v = \"none\"; v = SINK; return <main>{v}</main>; };".into(), true),
-        // D1, Solid's control flow with a literal condition.
-        ("export const App = () => <main><Show when={false}>{SINK}</Show></main>;".into(), false),
-        // #230: a component's children run only as it reads them; `lands` decides no
-        // component, Solid's own included (F1's K-Show needs F4, which a `javascript:` URL
-        // never leaves intact): silent.
-        ("export const App = () => <main><Show when={true}>{SINK}</Show></main>;".into(), false),
-        ("export const App = () => <main><Show when={false}>{() => SINK}</Show></main>;".into(), false),
-        ("export const App = () => <main><Show when={false} fallback={SINK}>x</Show></main>;".into(), false),
-        ("export const App = () => <main><For each={[]}>{() => SINK}</For></main>;".into(), false),
-        ("export const App = () => <main><For each={[1]}>{() => SINK}</For></main>;".into(), false),
+        lets("if (false)"),
+        "export const App = () => { while (false) return <main>SINK</main>; return <main />; };".into(),
+        "export const App = () => <main>{false && SINK}</main>;".into(),
+        // Built and dropped, a `let` written again, a write under a condition or in another
+        // function.
+        "export const App = () => { const v = SINK; return <main />; };".into(),
+        "export const App = (p) => { let v = \"none\"; if (p.x) v = SINK; return <main>{v}</main>; };".into(),
+        "export const App = () => { let v = SINK; v = \"none\"; return <main>{v}</main>; };".into(),
+        "export const App = () => { let v; v = SINK; v = \"none\"; return <main>{v}</main>; };".into(),
+        "export const App = () => { let v = \"none\"; const r = <main>{v}</main>; v = SINK; return r; };".into(),
+        "export const App = () => { let v = \"none\"; const w = () => { v = SINK; }; w(); return <main>{v}</main>; };".into(),
+        // D1, Solid's control flow, a literal condition or not; a component's children.
+        "export const App = () => <main><Show when={false}>{SINK}</Show></main>;".into(),
+        "export const App = () => <main><Show when={true}>{SINK}</Show></main>;".into(),
+        "export const App = () => <main><Show when={false}>{() => SINK}</Show></main>;".into(),
+        "export const App = () => <main><Show when={false} fallback={SINK}>x</Show></main>;".into(),
+        "export const App = () => <main><For each={[]}>{() => SINK}</For></main>;".into(),
+        "export const App = () => <main><For each={[1]}>{() => SINK}</For></main>;".into(),
         // S2 and D2, after an abrupt completion or a certain throw.
-        ("export const App = () => { return <main />; return SINK; };".into(), false),
-        (tries("throw 0;"), false),
-        (tries("void 0;"), true),
-        (tries("(() => { throw 0; })();"), false),
-        (tries("(() => {})();"), true),
-        (tries("null.x;"), false),
-        (tries("void null;"), true),
-        ("export const App = () => { const f = () => { null.x; return SINK; }; try { return <main>{f()}</main>; } catch {} return <main />; };".into(), false),
-        ("export const App = () => { const f = () => { void null; return SINK; }; try { return <main>{f()}</main>; } catch {} return <main />; };".into(), true),
+        "export const App = () => { return <main />; return SINK; };".into(),
+        tries("throw 0;"),
+        tries("(() => { throw 0; })();"),
+        tries("null.x;"),
+        "export const App = () => { const f = () => { null.x; return SINK; }; try { return <main>{f()}</main>; } catch {} return <main />; };".into(),
         // S3 and D0, a function never called.
-        ("export const App = () => { const never = () => SINK; return <main />; };".into(), false),
-        ("export const App = () => { const once = () => SINK; return <main>{once()}</main>; };".into(), true),
-        ("function unused() { return SINK; }\nexport const App = () => <main />;".into(), false),
-        ("export function used() { return SINK; }\nexport const App = () => <main />;".into(), true),
-        // D3, a slot a local component never reads.
-        ("const W = (p) => <p />;\nexport const App = () => <main><W>{SINK}</W></main>;".into(), false),
-        ("const W = (p) => <p>{p.children}</p>;\nexport const App = () => <main><W>{SINK}</W></main>;".into(), false),
-        // An array method's callback is undecided (#230): silent, an empty array's (D4 needs
-        // `Array.prototype` intact, F4, which a `javascript:` URL never leaves) and a full
-        // one's alike.
-        ("export const App = () => { let v = \"none\"; [].forEach(() => { v = SINK; }); return <main>{v}</main>; };".into(), false),
-        ("export const App = () => { let v = \"none\"; [1].forEach(() => { v = SINK; }); return <main>{v}</main>; };".into(), false),
-        // #261 S9: an own `forEach` replacing the built-in (and the built-in's twin above).
-        ("export const App = () => { let v = \"none\"; const xs = [0]; xs.forEach = () => {}; xs.forEach(() => { v = SINK; }); return <main>{v}</main>; };".into(), false),
-        // An insert of the same template that certainly throws (`CheckCx::unmounted`): the
-        // template is in no output, before or after the insert, at any depth of it; a
-        // component child whose function never returns too.
-        ("const boom = () => { throw 0; };\nexport const App = () => <main>SINK{boom()}</main>;".into(), false),
-        ("const boom = () => { throw 0; };\nexport const App = () => <main>{boom()}SINK</main>;".into(), false),
-        ("function boom(n) { throw n; }\nexport const App = () => <main><p>{(boom(1))}</p><section>SINK</section></main>;".into(), false),
-        ("export const App = () => <main>SINK{(() => { throw 0; })()}</main>;".into(), false),
-        ("export const App = () => <main>SINK{null.x}</main>;".into(), false),
-        ("export const App = () => { const B = () => { throw 0; }; return <main>SINK<B /></main>; };".into(), false),
-        // Twins: an insert that may return, not called, optional, a component's children, an
-        // insert of another template, a top-level component solid-refresh may wrap.
-        ("const fine = () => 0;\nexport const App = () => <main>SINK{fine()}</main>;".into(), true),
-        ("const boom = () => { throw 0; };\nexport const App = () => <main>SINK{boom}</main>;".into(), true),
-        ("const boom = () => { throw 0; };\nexport const App = () => <main>SINK{boom?.()}</main>;".into(), true),
-        ("const boom = () => { throw 0; };\nexport const App = () => <main>SINK<Show when={false}>{boom()}</Show></main>;".into(), true),
-        ("const boom = () => { throw 0; };\nexport const App = () => <main>SINK{<p>{boom()}</p>}</main>;".into(), true),
-        ("const B = () => { throw 0; };\nexport const App = () => <main>SINK<B /></main>;".into(), true),
-        ("let boom = () => { throw 0; };\nexport const reset = () => { boom = () => 0; };\nexport const App = () => <main>SINK{boom()}</main>;".into(), true),
-        // An element that may hand the template's nodes to code, or run code while it is
-        // detached: reported.
-        ("const boom = () => { throw 0; };\nlet keep;\nexport const App = () => <main><p ref={(el) => (keep = el)} />SINK{boom()}</main>;".into(), true),
-        ("const boom = () => { throw 0; };\nexport const App = (p) => <main><p {...p} />SINK{boom()}</main>;".into(), true),
-        ("const boom = () => { throw 0; };\nexport const App = (p) => <main><img src=\"x\" onError={p.h} />SINK{boom()}</main>;".into(), true),
-        ("const boom = () => { throw 0; };\nexport const App = (p) => <main><img src=\"x\" on:error={p.h} />SINK{boom()}</main>;".into(), true),
-        ("const boom = () => { throw 0; };\nexport const App = () => <main><my-el />SINK{boom()}</main>;".into(), true),
-        ("const boom = () => { throw 0; };\nexport const App = () => <main><p is=\"my-p\" />SINK{boom()}</main>;".into(), true),
-        ("const boom = () => { throw 0; };\nexport const App = (p) => <main><p innerHTML={p.h} />SINK{boom()}</main>;".into(), true),
-        ("const boom = () => { throw 0; };\nexport const App = (p) => <main><p use:x={p.h} />SINK{boom()}</main>;".into(), true),
+        "export const App = () => { const never = () => SINK; return <main />; };".into(),
+        "function unused() { return SINK; }\nexport const App = () => <main />;".into(),
+        // D3, a slot a local component never reads, or reads.
+        "const W = (p) => <p />;\nexport const App = () => <main><W>{SINK}</W></main>;".into(),
+        "const W = (p) => <p>{p.children}</p>;\nexport const App = () => <main><W>{SINK}</W></main>;".into(),
+        // An array method's callback, an empty array's (D4) or a full one's; an own `forEach`.
+        "export const App = () => { let v = \"none\"; [].forEach(() => { v = SINK; }); return <main>{v}</main>; };".into(),
+        "export const App = () => { let v = \"none\"; [1].forEach(() => { v = SINK; }); return <main>{v}</main>; };".into(),
+        "export const App = () => { let v = \"none\"; const xs = [0]; xs.forEach = () => {}; xs.forEach(() => { v = SINK; }); return <main>{v}</main>; };".into(),
+        // An insert of the same template that certainly throws (the unmounted templates #388
+        // removed from this rule).
+        "const boom = () => { throw 0; };\nexport const App = () => <main>SINK{boom()}</main>;".into(),
+        "const boom = () => { throw 0; };\nexport const App = () => <main>{boom()}SINK</main>;".into(),
+        "function boom(n) { throw n; }\nexport const App = () => <main><p>{(boom(1))}</p><section>SINK</section></main>;".into(),
+        "export const App = () => <main>SINK{(() => { throw 0; })()}</main>;".into(),
+        "export const App = () => <main>SINK{null.x}</main>;".into(),
+        "export const App = () => { const B = () => { throw 0; }; return <main>SINK<B /></main>; };".into(),
     ];
     let mut failures = Vec::new();
-    for (shape, live) in &shapes {
+    for shape in &shapes {
         let source = format!(
             "import {{ Show, For }} from \"solid-js\";\n{}\n",
             shape.replace("SINK", SINK)
         );
-        let expected: &[&str] = if *live { &[SPAN] } else { &[] };
         for setup in [&JSX, &TSX] {
-            if reported(setup, &source) != expected {
-                failures.push(format!("expected {expected:?}: {source}"));
+            if reported(setup, &source) != [SPAN] {
+                failures.push(format!("expected {SPAN}: {source}"));
             }
         }
     }
-    // A forwarded site (#80 item 1) the fact proves never runs: the site's own build.
+    // A forwarded site (#80 item 1) in a function never called, after a certain throw.
     const LINK: &str = "function Link(props) { return <a href={props.to}>x</a>; }\n";
     const SITE: &str = r#"<Link to="javascript:x" />"#;
-    for (shape, live) in [
-        (
-            "export const App = () => { const never = () => SITE; return <main />; };",
-            false,
-        ),
-        (
-            "export const App = () => { const once = () => SITE; return <main>{once()}</main>; };",
-            true,
-        ),
-        (
-            "export const App = () => { try { null.x; return <main>SITE</main>; } catch {} return <main />; };",
-            false,
-        ),
-        (
-            "export const App = () => { try { void null; return <main>SITE</main>; } catch {} return <main />; };",
-            true,
-        ),
+    for shape in [
+        "export const App = () => { const never = () => SITE; return <main />; };",
+        "export const App = () => { try { null.x; return <main>SITE</main>; } catch {} return <main />; };",
     ] {
         let source = format!("{LINK}{}\n", shape.replace("SITE", SITE));
-        let expected: &[&str] = if live { &[r#"to="javascript:x""#] } else { &[] };
-        if reported(&JSX, &source) != expected {
-            failures.push(format!("expected {expected:?}: {source}"));
+        if reported(&JSX, &source) != [r#"to="javascript:x""#] {
+            failures.push(format!("expected the site: {source}"));
         }
     }
-    // Per build: a throw only the client takes leaves the server's markup reported, silent
-    // where the host says no server renders; one only the server takes leaves the client's.
+    // A throw one build takes: reported, with or without a server render. (#390 review: on
+    // main a wrong client-only "never" withdrew the client's landing and switched the report
+    // to the server's markup where no server render is attested; at source level the client's
+    // template is judged, once, whatever the host says of a server.)
     let no_server = RenderConfig {
         server_render: Known::Known(false),
         ..dom_render()
     };
-    for (shape, reported, without_server) in [
-        (tries("if (!isServer) null.x;"), 1, 0),
-        (tries("if (isServer) null.x;"), 1, 1),
-        // An insert that throws in one build: the other's output holds the template.
-        (
-            "const boom = () => { if (!isServer) throw 0; };\nexport const App = () => <main>SINK{boom()}</main>;".into(),
-            1,
-            0,
-        ),
-        (
-            "const boom = () => { if (isServer) throw 0; };\nexport const App = () => <main>SINK{boom()}</main>;".into(),
-            1,
-            1,
-        ),
+    for shape in [
+        tries("if (!isServer) null.x;"),
+        tries("if (isServer) null.x;"),
+        "const boom = () => { if (!isServer) throw 0; };\nexport const App = () => <main>SINK{boom()}</main>;".into(),
     ] {
         let source = format!(
             "import {{ isServer }} from \"@solidjs/web\";\n{}\n",
@@ -1793,467 +1693,52 @@ fn code_that_never_runs_is_not_reported() {
             run(&JSX, &source).len(),
             run_under(&JSX, Some(&no_server), &source).len(),
         );
-        if found != (reported, without_server) {
-            failures.push(format!(
-                "expected {:?}, found {found:?}: {source}",
-                (reported, without_server)
-            ));
+        if found != (1, 1) {
+            failures.push(format!("expected (1, 1), found {found:?}: {source}"));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// A member read of a binding in its temporal dead zone throws in every build before the
-/// element is built (`Modes::find_dead`, "Certain throws"); a `try` whose finalizer may end
-/// other than normally overrides the `return` of its block or handler, so the element built
-/// there is not the function's result (`Modes::finally_overrides`, `CheckCx::lands`). Each
-/// silent shape has a reported twin. `solid_equiv/tests/jsx_no_script_url.rs`
-/// (`a_dead_zone_or_an_overriding_finally_never_lands`) runs them.
+/// #388: a member read in a binding's temporal dead zone, a `finally` that may override the
+/// `return` of its block, a certain throw where a class is defined: what the dead-code fact and
+/// #230's landing (`Modes::finally_overrides`, removed) silenced. Reported: the JSX writes the
+/// URL.
 #[test]
-fn a_dead_zone_or_an_overriding_finally_is_not_reported() {
+fn a_dead_zone_a_finally_or_a_class_throw_is_reported() {
     const SINK: &str = r#"<a href="javascript:x">x</a>"#;
     const SPAN: &str = r#"href="javascript:x""#;
-    // (the module, reported).
-    let shapes: Vec<(&str, bool)> = vec![
-        // The temporal dead zone: a member read of a `let`, `const` or class written before
-        // it, in the same function, throws before the element is built.
-        (
-            "export const App = () => { u.x; let u = { x: 1 }; return <main>SINK</main>; };",
-            false,
-        ),
-        (
-            "export const App = () => { typeof u.x; const u = {}; return <main>SINK</main>; };",
-            false,
-        ),
-        (
-            "export const App = () => { u.f(); const u = { f() {} }; return <main>SINK</main>; };",
-            false,
-        ),
-        (
-            "export const App = () => { u[\"x\"]; const u = null; return <main>SINK</main>; };",
-            false,
-        ),
-        (
-            "export const App = () => { u.x; let u; return <main>SINK</main>; };",
-            false,
-        ),
-        (
-            "export const App = () => { switch (1) { case 1: u.x; case 2: let u = {}; } return <main>SINK</main>; };",
-            false,
-        ),
-        (
-            "export const App = () => { l: { u.x; let u = {}; } return <main>SINK</main>; };",
-            false,
-        ),
-        // Twins: the read after the declaration; a bare read or `typeof` of the name (Vite's
-        // default build deletes it, and the element is built); a primitive the build inlines;
-        // a nested function, never called before the declaration; caught; optional; a `var`
-        // or a function declaration (hoisted).
-        (
-            "export const App = () => { let u = { x: 1 }; u.x; return <main>SINK</main>; };",
-            true,
-        ),
-        (
-            "export const App = () => { u; let u = {}; return <main>SINK</main>; };",
-            true,
-        ),
-        (
-            "export const App = () => { typeof u; let u = {}; return <main>SINK</main>; };",
-            true,
-        ),
-        (
-            "export const App = () => { u.length; const u = \"abc\"; return <main>SINK</main>; };",
-            true,
-        ),
-        (
-            "export const App = () => { const g = () => u.x; let u = {}; g(); return <main>SINK</main>; };",
-            true,
-        ),
-        (
-            "export const App = () => { try { u.x; let u = {}; } catch {} return <main>SINK</main>; };",
-            true,
-        ),
-        (
-            "export const App = () => { u?.x; let u = {}; return <main>SINK</main>; };",
-            true,
-        ),
-        (
-            "export const App = () => { u.x; var u = {}; return <main>SINK</main>; };",
-            true,
-        ),
-        (
-            "export const App = () => { g.x; function g() {} return <main>SINK</main>; };",
-            true,
-        ),
-        // Values a minifier folds into the read (SWC's: an array, a function; terser's: a
-        // class declaration), a `delete` (SWC's).
-        (
-            "export const App = () => { K.name; class K {} return <main>SINK</main>; };",
-            true,
-        ),
-        (
-            "export const App = () => { g.name; const g = () => 1; return <main>SINK</main>; };",
-            true,
-        ),
-        (
-            "export const App = () => { u.length; const u = []; return <main>SINK</main>; };",
-            true,
-        ),
-        (
-            "export const App = () => { delete u.x; const u = {}; return <main>SINK</main>; };",
-            true,
-        ),
-        // A finalizer that returns, throws, jumps out, may return, or certainly throws:
-        // the `return` of the block or the handler is overridden.
-        (
-            "export const App = () => { try { return <main>SINK</main>; } finally { return null; } };",
-            false,
-        ),
-        (
-            "export const App = () => { try { return <main>SINK</main>; } finally { throw 0; } };",
-            false,
-        ),
-        (
-            "export const App = (p) => { try { return <main>SINK</main>; } finally { if (p.x) return null; } };",
-            false,
-        ),
-        (
-            "export const App = () => { try { return <main>SINK</main>; } finally { null.x; } };",
-            false,
-        ),
-        (
-            "export const App = () => { try { return <main>SINK</main>; } finally { u.x; let u = {}; } };",
-            false,
-        ),
-        (
-            "export const App = () => { for (;;) { try { return <main>SINK</main>; } finally { break; } } return null; };",
-            false,
-        ),
-        (
-            "export const App = () => { l: try { return <main>SINK</main>; } finally { break l; } return null; };",
-            false,
-        ),
-        (
-            "export const App = () => { try { try { return <main>SINK</main>; } finally {} } finally { return null; } };",
-            false,
-        ),
-        (
-            "export const App = () => { try { throw 0; } catch { return <main>SINK</main>; } finally { return null; } };",
-            false,
-        ),
-        (
-            "export const App = () => { const v = <main>SINK</main>; try { return v; } finally { return null; } };",
-            false,
-        ),
-        (
-            "const Inner = () => <main>SINK</main>;\nexport const App = () => { try { return <Inner />; } finally { return null; } };",
-            false,
-        ),
-        // Twins: a finalizer that ends normally (empty, a statement, a function it only
-        // creates, a `return` in a function of its own), a `catch` that returns, the
-        // finalizer's own `return`, a function of its own in the block.
-        (
-            "export const App = () => { try { return <main>SINK</main>; } finally {} };",
-            true,
-        ),
-        (
-            "export const App = () => { try { return <main>SINK</main>; } finally { void 0; } };",
-            true,
-        ),
-        (
-            "export const App = () => { try { return <main>SINK</main>; } finally { const g = () => { return null; }; } };",
-            true,
-        ),
-        (
-            "export const App = () => { try { return <main>SINK</main>; } catch { return null; } };",
-            true,
-        ),
-        (
-            "export const App = () => { try { void 0; } finally { return <main>SINK</main>; } };",
-            true,
-        ),
-        (
-            "export const App = () => { const v = <main>SINK</main>; try { return v; } finally {} };",
-            true,
-        ),
-        (
-            "const Inner = () => { try { return <main>SINK</main>; } finally {} };\nexport const App = () => <Inner />;",
-            true,
-        ),
-        (
-            "export const App = () => { try { return (() => <main>SINK</main>)(); } finally {} };",
-            true,
-        ),
+    let shapes = [
+        "export const App = () => { u.x; let u = { x: 1 }; return <main>SINK</main>; };",
+        "export const App = () => { l: { u.x; let u = {}; } return <main>SINK</main>; };",
+        "export const App = () => { try { return <main>SINK</main>; } finally { return null; } };",
+        "export const App = () => { try { return <main>SINK</main>; } finally { throw 0; } };",
+        "export const App = () => { for (;;) { try { return <main>SINK</main>; } finally { break; } } return null; };",
+        "export const App = () => { try { return <main>SINK</main>; } finally { while (true) {} } };",
+        "export const App = () => { try { return <main>SINK</main>; } finally { try { throw null; } catch ({ a }) { void a; } } };",
+        "export const App = () => { class A { static x = null.y; } return <main>SINK</main>; };",
+        "export const App = () => { class A { [null.y] = 1; } return <main>SINK</main>; };",
     ];
     let mut failures = Vec::new();
-    for (shape, live) in &shapes {
+    for shape in shapes {
         let source = format!("{}\n", shape.replace("SINK", SINK));
-        let expected: &[&str] = if *live { &[SPAN] } else { &[] };
         for setup in [&JSX, &TSX] {
-            if reported(setup, &source) != expected {
-                failures.push(format!("expected {expected:?}: {source}"));
+            if reported(setup, &source) != [SPAN] {
+                failures.push(format!("expected {SPAN}: {source}"));
             }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// A certain throw where a class is defined (a static initializer, a static block, a field's
-/// computed key: `Modes`, "Class definitions") ends the path as one written around it: the
-/// element after it is never built. Twins: code of the class that runs later (an instance
-/// field, a method), that a build may delete (a method's computed key, the heritage, a key
-/// with no initializer), a dead-zone read (not read in a class), a throw caught.
+/// #388: an element that may never land is reported (#230 silenced each): a component's props
+/// and children (Solid's or a foreign wrapper's, which may drop them), a callback, a function
+/// passed or stored, a data or environment condition, built and dropped, at any depth through
+/// the render sites of a local component.
 #[test]
-fn a_certain_throw_where_a_class_is_defined_is_not_reported() {
-    const SINK: &str = r#"<a href="javascript:x">x</a>"#;
-    const SPAN: &str = r#"href="javascript:x""#;
-    // (the component's code before its `return`, reported).
-    let shapes: &[(&str, bool)] = &[
-        ("class A { static x = null.y; }", false),
-        ("class A { static { null.y; } }", false),
-        ("class A { [null.y] = 1; }", false),
-        ("class A { static a = 1; static [null.y] = 2; }", false),
-        ("const B = class { static x = null.y; };", false),
-        (
-            "const boom = () => { throw 0; }; class A { static x = boom(); }",
-            false,
-        ),
-        (
-            "const f = () => { class A { static x = null.y; } }; f();",
-            false,
-        ),
-        // Twins.
-        ("class A { x = null.y; }", true),
-        ("class A { static m() { null.y; } }", true),
-        ("class A { [null.y]() {} }", true),
-        ("class A extends null.y {}", true),
-        ("class A { [null.y]; }", true),
-        ("class A { static x = u.y; } let u = {};", true),
-        ("try { class A { static x = null.y; } } catch {}", true),
-        ("const f = () => { class A { static x = null.y; } };", true),
-        ("class A { static x = null?.y; }", true),
-        // A call marked `/*#__PURE__*/`, or of a function marked `/*#__NO_SIDE_EFFECTS__*/`:
-        // terser and Vite 8's default build (Rolldown) delete it when its value is unused,
-        // class and all, and the code after it runs (review 2026-12-08).
-        (
-            "const boom = () => { throw 0; }; class A { static x = /*#__PURE__*/ boom(); }",
-            true,
-        ),
-        (
-            "const boom = () => { throw 0; }; class A { [/*@__PURE__*/ boom()] = 1; }",
-            true,
-        ),
-        (
-            "/*#__NO_SIDE_EFFECTS__*/ function boom() { throw 0; } class A { static x = boom(); }",
-            true,
-        ),
-        (
-            "const boom = /*#__NO_SIDE_EFFECTS__*/ () => { throw 0; }; const v = boom();",
-            true,
-        ),
-        (
-            "const boom = () => { throw 0; }; const v = /*#__PURE__*/ boom();",
-            true,
-        ),
-        ("const v = /*#__PURE__*/ (() => { throw 0; })();", true),
-    ];
-    let mut failures = Vec::new();
-    for (code, live) in shapes {
-        let shape = format!("export const App = () => {{ {code} return <main>SINK</main>; }};");
-        let source = format!("{}\n", shape.replace("SINK", SINK));
-        let expected: &[&str] = if *live { &[SPAN] } else { &[] };
-        for setup in [&JSX, &TSX] {
-            if reported(setup, &source) != expected {
-                failures.push(format!("expected {expected:?}: {source}"));
-            }
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-/// A finalizer that always ends normally does not override the `return` of its block: a
-/// `break` or `continue` of its own loop, label or `switch`, a `return` or `throw` that never
-/// runs, a `throw` (or a certain throw) a `try` of its own catches (`Modes::finally_overrides`).
-/// Each has a silent twin: the jump leaves the finalizer, the `return` may run, the `throw` is
-/// not caught (in the `catch`, the `finally` of a `try` inside, or past a `catch` pattern that
-/// throws again), a loop that may not end. `solid_equiv/tests/jsx_no_script_url.rs`
-/// (`a_dead_zone_or_an_overriding_finally_never_lands`) runs some.
-#[test]
-fn a_finally_that_ends_normally_is_reported() {
-    const SINK: &str = r#"<a href="javascript:x">x</a>"#;
-    const SPAN: &str = r#"href="javascript:x""#;
-    const TRY: &str = "try { return <main>SINK</main>; } finally";
-    // (the finalizer's code, the code around the `try` (`T` for it), reported).
-    let shapes: &[(&str, &str, bool)] = &[
-        ("for (const i of [1]) { break; }", "T", true),
-        ("for (const i of [1]) { continue; }", "T", true),
-        ("l: { break l; }", "T", true),
-        (
-            "l: for (const i of [1]) { for (const j of [1]) { break l; } }",
-            "T",
-            true,
-        ),
-        ("switch (1) { case 1: break; }", "T", true),
-        ("if (false) return null;", "T", true),
-        ("if (false) throw 0;", "T", true),
-        ("while (false) {}", "T", true),
-        ("try { throw 0; } catch {}", "T", true),
-        ("try { throw 0; } catch (e) { void e; }", "T", true),
-        ("try { null.x; } catch {}", "T", true),
-        ("try { (() => { throw 0; })(); } catch {}", "T", true),
-        ("try { try { throw 0; } finally {} } catch {}", "T", true),
-        ("const g = () => { throw 0; };", "T", true),
-        ("globalThis.f?.();", "T", true),
-        // A `throw` the finalizer's own `try` catches, from its `catch` or its `finally`, a
-        // loop left by its own `break` (review probes, 2026-12-08).
-        (
-            "try { try { throw 0; } catch { throw 1; } } catch {}",
-            "T",
-            true,
-        ),
-        (
-            "try { try { throw 0; } finally { throw 1; } } catch {}",
-            "T",
-            true,
-        ),
-        ("do { break; } while (true);", "T", true),
-        ("if (0.1 + 0.2 === 0.3) return null;", "T", true),
-        // A `while` or `for` loop whose body breaks among its own statements, with no
-        // `continue` of its own: each pass leaves it.
-        ("for (;;) { break; }", "T", true),
-        ("for (;;) break;", "T", true),
-        ("while (true) { void 0; break; }", "T", true),
-        ("for (;;) { if (globalThis.x) void 0; break; }", "T", true),
-        (
-            "while (true) { for (const j of [1]) { continue; } break; }",
-            "T",
-            true,
-        ),
-        ("for (let i = 0; ; i++) { break; }", "T", true),
-        // A class's code that does not run where it is defined, or that a build may delete
-        // there: an instance field's initializer, a method's body, a field's key with no
-        // initializer (Babel's TypeScript preset drops it), a method's computed key and the
-        // heritage (Babel's and SWC's ES5 output put them in a `/*#__PURE__*/` IIFE).
-        ("class A { x = null.y; }", "T", true),
-        ("class A { static m() { null.y; } }", "T", true),
-        ("class A { static x = () => null.y; }", "T", true),
-        ("class A { [null.y]; }", "T", true),
-        ("class A { [null.y]() {} }", "T", true),
-        ("class A extends null.y {}", "T", true),
-        ("class A { static x = globalThis.y; }", "T", true),
-        // Twins.
-        ("for (const i of [1]) { return null; }", "T", false),
-        (
-            "for (const i of [1]) { break l; }",
-            "l: { T } return null;",
-            false,
-        ),
-        (
-            "for (const i of [1]) { continue m; }",
-            "m: for (const k of [1]) { T } return null;",
-            false,
-        ),
-        (
-            "switch (1) { case 1: break l; }",
-            "l: { T } return null;",
-            false,
-        ),
-        ("if (globalThis.x) return null;", "T", false),
-        ("if (globalThis.x) throw 0;", "T", false),
-        ("while (globalThis.x) {}", "T", false),
-        ("while (true) {}", "T", false),
-        (
-            "for (;;) { if (globalThis.x) continue; break; }",
-            "T",
-            false,
-        ),
-        (
-            "while (true) { if (globalThis.x) { continue; } break; }",
-            "T",
-            false,
-        ),
-        (
-            "m: while (true) { for (const j of [1]) { continue m; } break; }",
-            "T",
-            false,
-        ),
-        ("for (;;) { if (globalThis.x) break; }", "T", false),
-        ("for (;;) { l: { break l; } }", "T", false),
-        ("try { throw 0; } catch { throw 1; }", "T", false),
-        ("try { throw null; } catch ({ a }) { void a; }", "T", false),
-        ("try { void 0; } finally { throw 0; }", "T", false),
-        ("try { void 0; } catch {} finally { throw 0; }", "T", false),
-        ("try { return null; } catch {}", "T", false),
-        ("null.x;", "T", false),
-        ("(() => { throw 0; })();", "T", false),
-        // A class static block runs where the class is defined; a `continue` in a `switch`
-        // leaves it for the loop around; a return the server build may run; a loop left only
-        // through a conditional `break`; a `catch` pattern's default (review probes, 2026-12-08).
-        ("class A { static { throw 0; } }", "T", false),
-        // A certain throw where a class is defined (follow-up 1, review 2026-12-08): a static
-        // initializer, a static block, a field's computed key, after another static.
-        ("class A { static x = null.y; }", "T", false),
-        ("class A { static #x = null.y; }", "T", false),
-        ("class A { static { null.y; } }", "T", false),
-        ("class A { [null.y] = 1; }", "T", false),
-        ("class A { static [null.y] = 1; }", "T", false),
-        ("class A { static a = 1; static x = null.y; }", "T", false),
-        ("const B = class { static x = null.y; };", "T", false),
-        ("class A { static x = (() => { throw 0; })(); }", "T", false),
-        (
-            "switch (1) { case 1: continue; }",
-            "for (const k of [1]) { T } return null;",
-            false,
-        ),
-        (
-            "if (typeof window === \"undefined\") return null;",
-            "T",
-            false,
-        ),
-        ("while (true) { if (globalThis.x) break; }", "T", false),
-        (
-            "do { if (globalThis.x) continue; break; } while (true);",
-            "T",
-            false,
-        ),
-        (
-            "l: { try { break l; } finally { return null; } }",
-            "T",
-            false,
-        ),
-        (
-            "try { throw {}; } catch ({ a = null.x }) { void a; }",
-            "T",
-            false,
-        ),
-    ];
-    let mut failures = Vec::new();
-    for (finalizer, around, live) in shapes {
-        let statement = format!("{TRY} {{ {finalizer} }}");
-        let body = around.replace('T', &statement);
-        let shape = format!("export const App = () => {{ {body} }};");
-        let source = format!("{}\n", shape.replace("SINK", SINK));
-        let expected: &[&str] = if *live { &[SPAN] } else { &[] };
-        for setup in [&JSX, &TSX] {
-            if reported(setup, &source) != expected {
-                failures.push(format!("expected {expected:?}: {source}"));
-            }
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-/// #230: reported only where the element lands, with no condition the build leaves undecided
-/// between it and an entry (the module body, an export): a component's props and children
-/// (Solid's or a foreign wrapper's, which may drop them), a callback, a function passed or
-/// stored, a data or environment condition, at any depth through the render sites of a local
-/// component. Each silent shape has a reported twin. `solid_equiv/tests/jsx_no_script_url.rs`
-/// (`unrendered_children_never_hold_the_url`) runs them.
-#[test]
-fn unrendered_children_are_not_reported() {
-    const SPAN: &str = r#"href="javascript:x""#;
+fn unrendered_children_are_reported() {
     const TO: &str = r#"to="javascript:x""#;
-    let silent = [
+    let sources = [
         // A foreign wrapper's children, and a local component rendered only there.
         "import { W } from \"./w\";\nexport const App = () => <main><W><a href=\"javascript:x\">x</a></W></main>;",
         "import { W } from \"./w\";\nconst L = () => <a href=\"javascript:x\">x</a>;\nexport const App = () => <main><W><L /></W></main>;",
@@ -2291,69 +1776,34 @@ fn unrendered_children_are_not_reported() {
         // Recursion no entry reaches.
         "import { ok } from \"./ok\";\nconst L = () => <div><a href=\"javascript:x\">x</a><L /></div>;\nexport const App = () => <main>{ok() && <L />}</main>;",
     ];
-    let reported_ = [
-        // The twins: the same element where it lands.
-        "import { W } from \"./w\";\nexport const App = () => <main><a href=\"javascript:x\">x</a><W /></main>;",
-        "import { W } from \"./w\";\nconst L = () => <a href=\"javascript:x\">x</a>;\nexport const App = () => <main><W /><L /></main>;",
-        "const L = () => <a href=\"javascript:x\">x</a>;\nconst M = () => <div><L /></div>;\nexport const App = () => <main><M /></main>;",
-        "const L = () => <a href=\"javascript:x\">x</a>;\nexport const App = () => <main>{L()}</main>;",
-        "const L = () => <a href=\"javascript:x\">x</a>;\nexport default function App() { return <main><L /></main>; }",
-        "const L = () => <div><a href=\"javascript:x\">x</a><L /></div>;\nexport const App = () => <main><L /></main>;",
-        "export const L = () => <a href=\"javascript:x\">x</a>;",
-        // #230 review's twins: in the result through a `const`, `?:`, `||`, an array, a
-        // sequence's last, a fragment.
-        "export const App = () => { const v = <a href=\"javascript:x\">x</a>; return <main>{v}</main>; };",
-        "export const App = () => <main>{true ? <a href=\"javascript:x\">x</a> : null}</main>;",
-        "export const App = () => <main>{null || <a href=\"javascript:x\">x</a>}</main>;",
-        "export const App = () => <main>{[<a href=\"javascript:x\">x</a>]}</main>;",
-        "export const App = () => <main>{(0, <a href=\"javascript:x\">x</a>)}</main>;",
-        "export const App = () => <><a href=\"javascript:x\">x</a></>;",
-        "const L = () => { const a = <a href=\"javascript:x\">x</a>; return <p>{a}</p>; };\nexport const App = () => <main><L /></main>;",
-    ];
     let mut failures = Vec::new();
-    for (sources, expected) in [(&silent[..], &[][..]), (&reported_[..], &[SPAN][..])] {
-        for source in sources {
-            for setup in [&JSX, &TSX] {
-                if reported(setup, source) != expected {
-                    failures.push(format!("expected {expected:?}: {source}"));
-                }
+    for source in sources {
+        for setup in [&JSX, &TYPED] {
+            if reported(setup, source).len() != 1 {
+                failures.push(format!("expected one report: {source}"));
             }
         }
     }
-    // A forwarded site (#80 item 1) lands as a native element does.
+    // A forwarded site (#80 item 1), the same.
     const LINK: &str = "function Link(props) { return <a href={props.to}>x</a>; }\n";
-    for (site, expected) in [
-        (
-            "import { W } from \"./w\";\nexport const App = () => <W><Link to=\"javascript:x\" /></W>;",
-            &[][..],
-        ),
-        (
-            "const S = () => <Link to=\"javascript:x\" />;\nexport const App = () => <main>{[1].map(() => <S />)}</main>;",
-            &[][..],
-        ),
-        (
-            "const S = () => <Link to=\"javascript:x\" />;\nexport const App = () => <main><S /></main>;",
-            &[TO][..],
-        ),
-        (
-            "export const App = () => <main><Link to=\"javascript:x\" /></main>;",
-            &[TO][..],
-        ),
+    for site in [
+        "import { W } from \"./w\";\nexport const App = () => <W><Link to=\"javascript:x\" /></W>;",
+        "const S = () => <Link to=\"javascript:x\" />;\nexport const App = () => <main>{[1].map(() => <S />)}</main>;",
     ] {
         let source = format!("{LINK}{site}\n");
-        if reported(&JSX, &source) != expected {
-            failures.push(format!("expected {expected:?}: {source}"));
+        if reported(&JSX, &source) != [TO] {
+            failures.push(format!("expected {TO}: {source}"));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// #355: a native element renders the last valued `children` attribute as its child when it has
-/// no JSX children, in every build: a URL there lands as a child's does. One it does not render
-/// (beside JSX children, shadowed by a later one) is dropped unevaluated, as is a component only
-/// it renders. Where the builds disagree, or a content property may replace or reset it, silent.
+/// no JSX children, in every build. One it does not render (beside JSX children, shadowed by a
+/// later one) the compiler drops unevaluated: the render facts emit nothing of it, silent. Any
+/// other is reported (#388).
 #[test]
-fn a_children_attribute_lands_where_rendered() {
+fn a_children_attribute_is_judged_unless_dropped() {
     const SPAN: &str = r#"href="javascript:x""#;
     const TO: &str = r#"to="javascript:x""#;
     const A: &str = r#"<a href="javascript:x">x</a>"#;
@@ -2396,7 +1846,8 @@ fn a_children_attribute_lands_where_rendered() {
             ),
             &[TO],
         ),
-        // Dropped by every build.
+        // Dropped by every build (the render facts: the compiler drops the value unevaluated);
+        // a component only the dropped value renders is still JSX that writes the URL (#388).
         (
             format!("export const App = () => <main children={{{A}}}>real</main>;"),
             &[],
@@ -2413,28 +1864,28 @@ fn a_children_attribute_lands_where_rendered() {
             format!(
                 "const L = () => {A};\nexport const App = () => <main children={{<L />}}>real</main>;"
             ),
-            &[],
+            &[SPAN],
         ),
         (
             format!(
                 "{LINK}export const App = () => <main children={{<Link to=\"javascript:x\" />}}>real</main>;"
             ),
-            &[],
+            &[TO],
         ),
-        // Not proven: children that render nothing (official 2.0.3 drops the attribute), a
-        // bare `children` after it (the builds disagree), a content property that
-        // replaces or resets it, a void element's and a textarea's, a spread, a component's.
+        // #388: children that render nothing, a bare `children` after it, a content property
+        // that may replace it, a textarea's, a spread, a component's: the JSX still writes the
+        // URL. A void element's and one `textContent` resets: dropped (the render facts).
         (
             format!("export const App = () => <main children={{{A}}}>{{/* c */}}</main>;"),
-            &[],
+            &[SPAN],
         ),
         (
             format!("export const App = () => <main children={{{A}}}>\n</main>;"),
-            &[],
+            &[SPAN],
         ),
         (
             format!("export const App = () => <main children={{{A}}} children />;"),
-            &[],
+            &[SPAN],
         ),
         (
             format!("export const App = () => <main children={{{A}}} textContent=\"t\" />;"),
@@ -2442,11 +1893,11 @@ fn a_children_attribute_lands_where_rendered() {
         ),
         (
             format!("export const App = () => <main innerHTML=\"t\" children={{{A}}} />;"),
-            &[],
+            &[SPAN],
         ),
         (
             format!("export const App = () => <main children={{{A}}} prop:innerText=\"t\" />;"),
-            &[],
+            &[SPAN],
         ),
         (
             format!("export const App = () => <br children={{{A}}} />;"),
@@ -2454,17 +1905,17 @@ fn a_children_attribute_lands_where_rendered() {
         ),
         (
             format!("export const App = () => <textarea children={{{A}}} />;"),
-            &[],
+            &[SPAN],
         ),
         (
             format!("export const App = (p) => <main {{...p}} children={{{A}}} />;"),
-            &[],
+            &[SPAN],
         ),
         (
             format!(
                 "import {{ W }} from \"./w\";\nexport const App = () => <W children={{{A}}} />;"
             ),
-            &[],
+            &[SPAN],
         ),
         (
             "export const App = () => <main children=\"s\" />;".to_owned(),
@@ -2515,17 +1966,15 @@ fn a_void_elements_children_build_nothing() {
     }
 }
 
-/// #254: a guard over a constant string the element never renders under. The guard is a
-/// condition `lands` leaves undecided (#230): silent in every setup, with a type layer too; the
-/// element outside any guard is reported. `solid_equiv/tests/jsx_no_script_url.rs` runs both.
+/// #254 under #388: a guard over a constant string the element never renders under is
+/// reachability, not asked: the JSX writes the URL, reported where the value is judged (as
+/// written, or read from a `const` with the type layer's answer, #244).
 #[test]
-fn a_constant_guard_is_not_reported() {
+fn a_constant_guard_is_reported() {
     const GUARDED: &str = "const U = \"javascript:x\";\nexport const v = () => U.startsWith(\"javascript:\") ? null : <a href={U}>x</a>;\n";
-    const PLAIN: &str = "const U = \"javascript:x\";\nexport const v = () => <a href={U}>x</a>;\n";
-    for setup in [&JSX, &TSX, &TYPED] {
-        assert_reports(setup, GUARDED, &[]);
+    for setup in [&JSX, &TYPED] {
+        assert_reports(setup, GUARDED, &["href={U}"]);
     }
-    assert_reports(&JSX, PLAIN, &["href={U}"]);
 }
 
 /// #361: `@solidjs/babel-plugin`'s DOM output (what `@solidjs/vite-plugin` compiles with) assigns
@@ -2811,6 +2260,11 @@ fn an_option_outside_a_select_keeps_its_elements() {
         "export const A = () => <svg><foreignObject><option><a href=\"javascript:x\" /></option></foreignObject></svg>;",
         // The same on the client alone: its template is parsed in a `<template>`.
         "import { isServer } from \"@solidjs/web\";\nexport const A = () => (isServer ? null : <option><i><a href=\"javascript:x\" /></i></option>);",
+        // The server's branch (`isServer`): a caller may write its root in a `select`, but the
+        // client's template, built from the same JSX, keeps the `<a>` (#388: no build is
+        // asked to run it).
+        "import { isServer } from \"@solidjs/web\";\nexport const A = () => (isServer ? <option><i><a href=\"javascript:x\" /></i></option> : null);",
+        "import { isServer } from \"@solidjs/web\";\nexport const A = () => (isServer ? <div><option><i><a href=\"javascript:x\" /></i></option></div> : null);",
         // Its template is parsed alone, then inserted into the `select`.
         "const O = () => <option><a href=\"javascript:x\" /></option>;\nexport const A = () => <select><O /></select>;",
         "export const A = () => <select>{<option><a href=\"javascript:x\" /></option>}</select>;",
@@ -2824,10 +2278,6 @@ fn an_option_outside_a_select_keeps_its_elements() {
         "export const A = () => <select><div><option><a href=\"javascript:x\" /></option></div></select>;",
         "export const A = () => <select><optgroup><a href=\"javascript:x\" /></optgroup></select>;",
         "export const A = () => <div><select><b /></select><select><option><i><a href=\"javascript:x\" /></i></option></select></div>;",
-        // The server's markup alone (`isServer`): a caller may write the root in a `select`,
-        // even below a breakout tag in the option.
-        "import { isServer } from \"@solidjs/web\";\nexport const A = () => (isServer ? <option><i><a href=\"javascript:x\" /></i></option> : null);",
-        "import { isServer } from \"@solidjs/web\";\nexport const A = () => (isServer ? <div><option><i><a href=\"javascript:x\" /></i></option></div> : null);",
         // An `option` or `optgroup` start tag closes the `option` it is written in.
         "export const A = () => <option><option><a href=\"javascript:x\" /></option></option>;",
         "export const A = () => <option><optgroup><a href=\"javascript:x\" /></optgroup></option>;",
@@ -2982,16 +2432,10 @@ fn a_template_inserted_into_raw_text_is_linear() {
     );
 }
 
-/// #316's idea, here (an opaque module): `eval` makes the module opaque, which withdraws the
-/// claims a string may break (a binding never written, a function never called, a `const`'s
-/// value, the call graph that proves an element lands) and with them every report. A literal
-/// written in place is not one of them: no string changes its text. Where every `eval` is given
-/// an inert string (written in place; its code declares nothing, writes no name, runs no
-/// `eval`: it touches no binding of the module, strict or wrapped as sloppy code), the URL is
-/// reported where the element lands on claims no such string breaks
-/// (`CheckCx::lands_in_export`): in the result of a function the module exports itself and no
-/// code rebinds, reached from its start through no condition the facts leave undecided, in a
-/// module whose body completes. The runtime half is `solid_equiv/tests/jsx_no_script_url.rs`'s
+/// #316's idea, here (an opaque module): `eval` makes the constants opaque, which withdraws the
+/// values a string may break (a binding never written, a `const`'s value). A literal written in
+/// place is not one of them: no string changes its text, so it is judged by its own text
+/// (#388: wherever it is written). The runtime half is `solid_equiv/tests/jsx_no_script_url.rs`'s
 /// `an_opaque_module_still_holds_its_own_literal_url`.
 #[test]
 fn an_opaque_module_keeps_its_own_literal_url() {
@@ -3090,18 +2534,38 @@ fn an_opaque_module_keeps_its_own_literal_url() {
     }
 }
 
-/// #316's idea, here: what stays silent in an opaque module. A value that is no literal written
-/// in place (a `let`, a `const`, a global, a concatenation), and an element whose landing
-/// rests on a claim `eval` may break or the facts leave undecided.
+/// #316's idea under #388: what stays silent in an opaque module is what the constants cannot
+/// say. A value that is no literal written in place (a `let`, a `const`, a global, a
+/// concatenation), a raw text parent (a parser fact, asked as anywhere), and a forwarded prop
+/// (the forwarding facts read the call graph, which an opaque module withdraws).
 #[test]
-fn an_opaque_module_withdraws_what_eval_may_break() {
+fn an_opaque_module_judges_only_its_own_literals() {
     for source in [
-        // A function the module does not export: nothing proves it is called.
+        // A `let`-held URL (a string may write it); a `const` (the constants are opaque); a
+        // global.
+        "let u = \"javascript:x\";\neval(\"u = '/'\");\nexport const A = () => <a href={u}>x</a>;\n",
+        "let u = \"javascript:x\";\neval(\"1\");\nexport const A = () => <a href={u}>x</a>;\n",
+        "const U = \"javascript:x\";\neval(\"1\");\nexport const A = () => <a href={U}>x</a>;\n",
+        "eval(\"1\");\nexport const A = () => <a href={location.hash}>x</a>;\n",
+        "eval(\"1\");\nexport const A = () => <a href={\"javascript:\" + location.hash}>x</a>;\n",
+        // A raw text parent: the template inserted below an element whose content is text.
+        "eval(\"1\");\nexport const A = () => <div><title><b>{<a href=\"javascript:x\" />}</b></title></div>;\n",
+        // A component forwarding the URL.
+        "eval(\"1\");\nconst Link = (props) => <a href={props.to}>x</a>;\nexport const A = () => <Link to=\"javascript:x\" />;\n",
+    ] {
+        assert_silent(source);
+    }
+}
+
+/// #388: in an opaque module, a literal written in place is reported wherever it is written,
+/// whatever the `eval`s run (no string changes a literal): what #316 withdrew because the
+/// element was not proven to land (an `eval` that may rebind, throw or declare, a function not
+/// exported or rebindable, a condition, a callback, a binding, a nested function, a default,
+/// an `async` component, a generator, the module's top level, a possible classic script).
+#[test]
+fn an_opaque_module_reports_its_own_literals_anywhere() {
+    for source in [
         "eval(\"1\");\nconst A = () => <a href=\"javascript:x\">x</a>;\n",
-        // An `eval` given anything but an inert string written in place: a string that
-        // declares (a sloppy bundle, `iife`, `cjs` or `umd`, lands its `var` in the module's
-        // scope), one that writes a name (a bundler may lower the `const` to `var`), one that
-        // runs `eval`, a value from elsewhere, a string that does not parse.
         "eval(\"var A = () => null\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
         "export const A = () => { eval(\"var href = '/'\"); return <a href=\"javascript:x\">x</a>; };\n",
         "export const A = () => <a href=\"javascript:x\">x</a>;\ntry { eval(\"A = () => null\"); } catch {}\n",
@@ -3115,11 +2579,6 @@ fn an_opaque_module_withdraws_what_eval_may_break() {
         "export const A = () => <a href=\"javascript:x\">x</a>;\neval(\"({ A } = {})\");\n",
         "export const A = () => <a href=\"javascript:x\">x</a>;\neval(\"for (A in {}) ;\");\n",
         "export const A = () => <a href=\"javascript:x\">x</a>;\neval(\"(() => { A++; })()\");\n",
-        // A string that certainly throws where the module runs it (review of #316's idea):
-        // its code, written in place, would be proven to (a `throw`, `null`'s property, a local
-        // function that always throws, a read in a binding's dead zone), or it is an early
-        // error in strict code (`010`, `"\\08"`, `yield`, `delete u`, `break`, a duplicate
-        // `let`, a label twice) or for any code; `undefined`'s property, `this`'s, `arguments`.
         "export const A = () => { eval(\"throw 1\"); return <a href=\"javascript:x\">x</a>; };\n",
         "eval(\"throw 1\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
         "eval(\"null.x\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
@@ -3146,56 +2605,36 @@ fn an_opaque_module_withdraws_what_eval_may_break() {
         "eval(\"x: x: 1\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
         "eval(\"/(/\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
         "eval(\"super.x\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
-        // A `let`-held URL (a string may write it); a `const` (not followed here); a global.
-        "let u = \"javascript:x\";\neval(\"u = '/'\");\nexport const A = () => <a href={u}>x</a>;\n",
-        "let u = \"javascript:x\";\neval(\"1\");\nexport const A = () => <a href={u}>x</a>;\n",
-        "const U = \"javascript:x\";\neval(\"1\");\nexport const A = () => <a href={U}>x</a>;\n",
-        "eval(\"1\");\nexport const A = () => <a href={location.hash}>x</a>;\n",
-        "eval(\"1\");\nexport const A = () => <a href={\"javascript:\" + location.hash}>x</a>;\n",
-        // A component a string may rebind: a function declaration's binding is mutable, and
-        // the importers read it (or its value when `export default A;` runs).
         "eval(\"A = () => null\");\nexport function A() { return <a href=\"javascript:x\">x</a>; }\n",
         "eval(\"1\");\nexport function A() { return <a href=\"javascript:x\">x</a>; }\n",
         "eval(\"1\");\nfunction A() { return <a href=\"javascript:x\">x</a>; }\nexport { A };\n",
         "eval(\"1\");\nfunction A() { return <a href=\"javascript:x\">x</a>; }\nexport default A;\n",
         "eval(\"1\");\nexport default function A() { return <a href=\"javascript:x\">x</a>; }\n",
         "eval(\"1\");\nexport let A = () => <a href=\"javascript:x\">x</a>;\n",
-        // A raw text parent: the template inserted below an element whose content is text.
-        "eval(\"1\");\nexport const A = () => <div><title><b>{<a href=\"javascript:x\" />}</b></title></div>;\n",
-        // A component forwarding the URL: its render site and the component's sink rest on the
-        // call graph, which an opaque module withdraws.
-        "eval(\"1\");\nconst Link = (props) => <a href={props.to}>x</a>;\nexport const A = () => <Link to=\"javascript:x\" />;\n",
-        // A local function that always throws, on the way or in an insert of the template:
-        // certain had `eval` left its binding as written, undecided otherwise.
         "const boom = () => { throw new Error(); };\neval(\"1\");\nexport const A = () => { boom(); return <a href=\"javascript:x\">x</a>; };\n",
         "function boom() { throw new Error(); }\neval(\"1\");\nexport const A = () => { boom(); return <a href=\"javascript:x\">x</a>; };\n",
         "const boom = () => { throw new Error(); };\neval(\"1\");\nexport const A = () => <main><a href=\"javascript:x\">x</a>{boom()}</main>;\n",
         "const boom = () => { throw new Error(); };\neval(\"1\");\nboom();\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
-        // A module whose body never completes.
         "eval(\"1\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\nthrow new Error();\n",
-        // Conditions the facts leave undecided; a literal one that rules it out.
         "eval(\"1\");\nexport const A = () => <div>{location.hash ? <a href=\"javascript:x\">x</a> : null}</div>;\n",
         "eval(\"1\");\nexport const A = () => { if (location.hash) return null; return <a href=\"javascript:x\">x</a>; };\n",
         "const ON = true;\neval(\"1\");\nexport const A = () => <div>{ON && <a href=\"javascript:x\">x</a>}</div>;\n",
         "eval(\"1\");\nexport const A = () => <div>{false && <a href=\"javascript:x\">x</a>}</div>;\n",
         "import { Show } from \"solid-js\";\neval(\"1\");\nexport const A = () => <Show when={true}><a href=\"javascript:x\">x</a></Show>;\n",
-        // Not in the function's result: built and dropped, held by a binding, in a callback,
-        // in a nested function, a default.
         "eval(\"1\");\nexport const A = () => { const el = <a href=\"javascript:x\">x</a>; return null; };\n",
         "eval(\"1\");\nexport const A = () => { const el = <a href=\"javascript:x\">x</a>; return <p>{el}</p>; };\n",
         "eval(\"1\");\nexport const A = () => { let el = <a href=\"javascript:x\">x</a>; return <p>{el}</p>; };\n",
         "eval(\"1\");\nexport const A = () => <ul>{[1].map(() => <a href=\"javascript:x\">x</a>)}</ul>;\n",
         "eval(\"1\");\nexport const A = () => { const f = () => <a href=\"javascript:x\">x</a>; return f(); };\n",
         "eval(\"1\");\nexport const A = (el = <a href=\"javascript:x\">x</a>) => null;\n",
-        // An `async` component's result is a promise; a generator's body runs as it is driven.
         "eval(\"1\");\nexport const A = async () => <a href=\"javascript:x\">x</a>;\n",
         "eval(\"1\");\nexport const A = function* () { return <a href=\"javascript:x\">x</a>; };\n",
-        // At the module's top level.
         "eval(\"1\");\nexport const el = <a href=\"javascript:x\">x</a>;\n",
-        // A possible classic script (no `import`, no `export`): sloppy code.
         "eval(\"1\");\nconst A = () => <a href=\"javascript:x\">x</a>;\nA();\n",
     ] {
-        assert_silent(source);
+        for setup in [&JSX, &TSX, &TYPED] {
+            assert_reports(setup, source, &[r#"href="javascript:x""#]);
+        }
     }
 }
 

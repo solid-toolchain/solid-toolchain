@@ -8,26 +8,19 @@
 //!
 //! # What is reported (security parity, premises)
 //!
-//! An attribute of a native element, in a build that may render it, whose value the element's
-//! own attributes leave in a URL sink as a `javascript:` URL. Each part is a fact:
+//! The claim is about the source (#388): **this JSX writes a `javascript:` URL into a URL
+//! attribute**. Whether the element is ever built (a condition, a callback, a component that
+//! drops its children, code after a throw, a function never called) is not asked: a JSX
+//! element that writes the URL is the sink wherever it is, as eslint's rule reports it. What
+//! is asked are the facts that make the statement itself untrue: the compiler drops the
+//! element, the parser makes no element or the attribute is no URL sink there, another writer
+//! wins, or the value is no `javascript:` URL.
 //!
-//! - **Landing in some build** (#230, [`CheckCx::lands`]): the client's (the DOM output; when
-//!   the host says the project hydrates, also the hydrating client's) or the server's (unless
-//!   the host says no server render exists), where the element is in its function's result
-//!   (#230 review: returned, or a `const` read there, or the `children` attribute a native
-//!   element there renders as its child in every build, #355; not built and dropped, stored, or
-//!   at the module's top level) and runs whenever an entry runs (a function exported, the importer's
-//!   premise), each render site or direct call on the way in its own function's result, with
-//!   no condition the
-//!   build leaves undecided on the way: the mode facts' [`Run::Runs`](solid_semantic::modes::Run)
-//!   in its own function and at each render site or direct call up to the entry. A condition
-//!   on runtime data or the environment (`location`, `import.meta.env` unattested), a
-//!   component's props or children (`<Show>`, `<For>`, a wrapper that may drop them), a
-//!   callback, a function passed or stored: silent. An `isServer` branch the other build
-//!   takes, code after an early exit, an unreferenced function: not reported in that build; a
-//!   fold on replaceable built-ins, a module too deep: silent. Nor where the dead-code fact
-//!   proves that build never builds the element ([`CheckCx::dead`], ruling M: "Code that never
-//!   runs" below).
+//! An attribute of a native element, in a build the project has, whose value the element's own
+//! attributes leave in a URL sink as a `javascript:` URL. Each part is a fact:
+//!
+//! - **A build**: the client's (the DOM output; when the host says the project hydrates, also
+//!   the hydrating client's) or the server's (unless the host says no server render exists).
 //! - **Emitted** in that mode (the render facts' `emitted`): not a value the mode drops.
 //! - **Placed** ([`CheckCx::inserted_into_text`], opus-355 review, #367): not a template
 //!   inserted below an element a raw text element's content turns into text (`<title><b>{<a
@@ -84,60 +77,28 @@
 //! method is `dialog`, or on a control whose type does not submit, it never does); and that the attribute holds a URL elsewhere (`cite`,
 //! `longdesc`, media sources, and those inert cases).
 //!
-//! # Code that never runs (ruling M, #261)
+//! # Code that may never run (#388)
 //!
-//! Silent where the facts prove the element is never built in a build ([`CheckCx::dead`],
-//! asked per build): Solid's `<Show>`, `<Match>` and `<For>` with a literal condition (the
-//! parts never read), code after a certain throw (`null.x`, an IIFE or a local function that
-//! always throws, a member read of a binding in its temporal dead zone: `u.x; let u = {}`), a
-//! function never called, a slot a local component never reads, a module
-//! that throws at load where nothing can read its exports. Since #230 also wherever it is not
-//! proven to land ([`CheckCx::lands`], above): a `return` a `finally` may override
-//! (`try { return <a … /> } finally { return null }`), an array's callback, a guard over a constant
-//! string (`U.startsWith("javascript:") ? null : <a href={U} />`, #254), a component's
-//! children, an imported one that ignores them among them. Nor in a template one of whose
-//! inserts certainly throws ([`CheckCx::unmounted`]: `<main><a href="javascript:x" />{boom()}
-//! </main>` with `boom` a local function that never returns), where no element of the template
-//! may hand out its nodes (a `ref`, a spread, an event handler, a custom element: reported).
-//! Not "proven to run" in F1's sense
-//! ([`CheckCx::executes`] cannot vouch for the built-ins in a module that spells a
-//! `javascript:` URL): an exported component is an entry, whoever renders it. A forwarded site
-//! is the same, asked at the site. Missed (#230's price): the children of `<Show when={true}>`,
-//! a `<Show>` fallback, `<For each={[1]}>`'s callback, a local wrapper's children it reads, a
-//! condition the environment decides (`import.meta.env.DEV`).
+//! Reported wherever it is written: under `<Show>`, `<Match>` or `<For>`, in an array's
+//! callback, in a component's children (a `<Layout>` that renders them or not), behind a guard
+//! (`U.startsWith("javascript:") ? null : <a href={U} />`), after a `return` a `finally` may
+//! override, in a function never called, built and dropped (`const x = <a … />`), at the
+//! module's top level. Since #230 the rule had asked that the element land in every build
+//! (`CheckCx::lands`) and that ruling M's dead-code fact not prove it never built; #388 drops
+//! both: the source spells a script URL into a URL sink, which is the defect, whether or not
+//! a test reaches it.
 //!
 //! # An opaque module (#316's idea)
 //!
-//! `eval` makes a module opaque: the constants, the call graph and with it [`CheckCx::lands`]
-//! answer nothing, since a string may write a binding, call a function, rebind a component.
-//! A literal written in place is not among the claims it breaks: no string changes its text.
-//! So in a module where every `eval` is given an inert string ([`CheckCx::lands_in_export`],
-//! [`CheckCx::evals_inert`]: every use of `eval` a direct call given a string or a template with
-//! no substitution, of at most 256 bytes, whose code declares no binding (`var`, a function or
-//! a class), assigns no name, names no `eval`, `Function` or `with`, and cannot certainly throw
-//! where the same code in place would be proven to: only a few expression forms over literals and
-//! globals, no binding of the module named, valid as strict code too), a value written
-//! in place (a string attribute, a string literal or a template made only of literals in
-//! braces, through parentheses and TypeScript's wrappers) is judged by its own text, printed as
-//! the sink writes it at run time and still a `javascript:` URL as markup parses it (the render
-//! facts may not know whether the compiler folds it). The element must land on claims such a
-//! string leaves standing: in the result of a function the module exports itself (a `const`
-//! bound to a function or an arrow, inline or by name, or an anonymous default export, which no
-//! code rebinds; neither `async` nor a generator), reached from its start in the build through
-//! no condition the facts leave undecided (literal ones fold, opaque or not), in a module whose
-//! body completes, and proven never to run by no certain throw, read as though `eval` left every
-//! binding as written ([`CheckCx::never_unless_rebound`]: a local function that always throws
-//! leaves it undecided). Every other part (emitted, placed outside raw text, the sink, the final
-//! writer, TypeScript) is asked as anywhere. The inert string touches no binding in strict code
-//! or in a bundle that wraps the module as sloppy code (`iife`, `cjs`, `umd`) or lowers its
-//! `const`s to `var` (esbuild's bundler): what is left to it is what any code may do (write a
-//! property of an object it reaches, throw), the premises every report already takes.
-//!
-//! Silent there: an `eval` given anything else (a string that declares or assigns a name, one
-//! that may certainly throw or is an early error in strict code, one that does not parse, a
-//! value from elsewhere), a function declaration (a string may rebind
-//! it), a value that is no literal written in place (a `let`, a `const`, a global, a
-//! concatenation), an element held by a binding, and a component's forwarded prop.
+//! `eval` makes a module opaque: the constants answer nothing, since a string may write a
+//! binding. A literal written in place is not among the claims it breaks: no string changes
+//! its text. So in an opaque module a value written in place (a string attribute, a string
+//! literal or a template made only of literals in braces, through parentheses and
+//! TypeScript's wrappers, [`text_in_place`]) is judged by its own text, printed as the sink
+//! writes it at run time and still a `javascript:` URL as markup parses it (the render facts
+//! may not know whether the compiler folds it). Every other part (emitted, placed outside raw
+//! text, the sink, the final writer, TypeScript) is asked as anywhere. Any other value there (a
+//! `let`, a `const`, a global, a concatenation) is silent.
 //!
 //! # Forwarded by a component (#80 item 1)
 //!
@@ -161,14 +122,8 @@
 //!   child's), so no code of the component tests, checks or passes on a prop (a validating
 //!   `if`, a `ok(props.to) ? … : …`, a throwing check, `props.items.map`); no `arguments`
 //!   read; the element's attribute's whole value is `props.key`.
-//! - **The element** as above, in a build where the site **runs** whenever its function's
-//!   body does and the element whenever the component's does, and the dead-code fact does
-//!   not prove the site never runs there
-//!   ([`Run::Runs`](solid_semantic::modes::Run::Runs) both: no condition the build leaves
-//!   undecided on either way, a component element's among them, so neither under `<Show>`,
-//!   `<Match>`, `<For>`, `<Loading>`, a function child, any component's children or a data
-//!   condition),
-//!   the value printed by that sink in that mode. Its other attributes are not read: a sink
+//! - **The element** as above (#388: wherever the site and the element are written, under a
+//!   condition or not), the value printed by that sink in that mode. Its other attributes are not read: a sink
 //!   that runs the URL only as they allow (an `<iframe src>`, a form's `action`, a
 //!   `formaction`) says it holds a URL.
 //! - **TypeScript** over the site's whole element, only where it is known to report nothing
@@ -236,9 +191,9 @@
 //! - The server's markup of an element under a root whose tag does not decide its namespace
 //!   (a component returning `<a href>`): the DOM's template is reported, not the markup.
 //! - A value only a dynamic part decides; a start longer than the constants' bound.
-//! - In a module opaque through `eval` (above): any value but a literal written in place, any
-//!   element but one in the result of an export no code rebinds, a forwarded prop, and every
-//!   report where an `eval` is given anything but an inert string written in place.
+//! - In a module opaque through `eval` (above): any value but a literal written in place, and a
+//!   forwarded prop (the forwarding facts read the call graph, which an opaque module
+//!   withdraws).
 //!
 //! # Cost
 //!
@@ -247,9 +202,7 @@
 //! place is judged with no fact, any other value through the constants alone (its result
 //! leaves and starts, kept by node: [`may_be_script`]); only a value that may be a script URL
 //! asks for the call graph's identity, the render facts (planned once per module, on first
-//! use), a hash lookup per mode for the sink's writers, the mode facts' binary search and the
-//! dead-code fact's (computed once per module on its first ask). Linear
-//! in the module; the corpus gate's total moves by +0.043% (the same machine, against main).
+//! use) and a hash lookup per mode for the sink's writers. Linear in the module.
 //! A component tag costs a hash lookup of its binding, then the same value gate per
 //! attribute; only a site whose value may be a script URL asks for the forwarding facts (one
 //! walk of the module, each component's test and each key's site writers once).
@@ -500,11 +453,15 @@ fn check(
         name,
         attribute: attribute.span,
     };
-    // In a module opaque only through `eval`, a value written in place is still the module's
-    // own text: no string changes a literal (see the module documentation, "An opaque
-    // module").
-    let own_text = if cx.calls().opaque() {
-        text_in_place(attribute)
+    // Where the constants are opaque (`eval`, `with`), a value written in place is still the
+    // module's own text: no string changes a literal. Any other value is silent there, even
+    // one the render facts fold as the compiler would: a string may write the binding (see the
+    // module documentation, "An opaque module").
+    let own_text = if cx.values().opaque() {
+        let Some(text) = text_in_place(attribute) else {
+            return;
+        };
+        Some(text)
     } else {
         None
     };
@@ -513,22 +470,6 @@ fn check(
         render,
         &sink,
         &|mode| cx.inserted_into_text(element.span, mode),
-        // #230: only where the element lands in that build: no condition the build leaves
-        // undecided between it and an entry ([`CheckCx::lands`]); ruling M's dead code among
-        // them. In an opaque module, a value written in place where the element lands on the
-        // claims `eval` cannot break ([`CheckCx::lands_in_export`]). Nor in a template an
-        // insert of which certainly throws ([`CheckCx::unmounted`]).
-        |build| {
-            (cx.lands(element.span, build)
-                || (own_text.is_some() && cx.lands_in_export(element.span, build)))
-                && !cx.unmounted(
-                    element.span,
-                    match build {
-                        modes::Mode::Client => solid_semantic::host::Build::Client,
-                        modes::Mode::Server => solid_semantic::host::Build::Server,
-                    },
-                )
-        },
         unchecked,
         &|sink, mode| {
             dynamic_script_url(cx, attribute, sink, mode)
@@ -650,19 +591,16 @@ struct Sinked<'s> {
 
 /// The first build (in [`builds`]' order) where `sinked` is the final writer of a URL sink and
 /// writes a `javascript:` URL there (see the module documentation), with the sink and the
-/// element's namespace in that build: a build `may_run` allows, whose output emits the
-/// element, where the parser makes it in a namespace with that sink, and whose template is not
+/// element's namespace in that build: a build whose output emits the element, where the parser makes it in a namespace with that sink, and whose template is not
 /// inserted into text there (`in_text`: `CheckCx::inserted_into_text` at the element's span, or
 /// for a forwarded prop `CheckCx::rendered_into_text` at its site).
 /// `dynamic` judges a value written at run time in a mode; `decides` says whether a mode may
 /// judge the value at all.
-#[allow(clippy::too_many_arguments)]
 fn live_sink(
     cx: &CheckCx<'_, '_>,
     render: Render<'_>,
     sinked: &Sinked<'_>,
     in_text: &dyn Fn(Mode) -> bool,
-    may_run: impl Fn(modes::Mode) -> bool,
     unchecked: bool,
     dynamic: &dyn Fn(&Sink, Mode) -> bool,
     decides: &dyn Fn(Mode) -> bool,
@@ -671,9 +609,6 @@ fn live_sink(
     let mut client_renders = false;
     let server_known = cx.render_config().server_render.known().copied() == Some(true);
     for (build, mode) in builds(cx) {
-        if !may_run(build) {
-            continue;
-        }
         if render.emitted(sinked.node, mode) != Some(true) {
             continue;
         }
@@ -748,7 +683,8 @@ fn forwarded(
     let Some(id) = cx.calls().bound(symbol) else {
         return;
     };
-    if !cx.calls().solid_jsx() || !cx.renders_alone(id) {
+    // Not in an opaque module: a string may rebind the component or write its props.
+    if cx.calls().opaque() || !cx.calls().solid_jsx() || !cx.renders_alone(id) {
         return;
     }
     candidates.retain(|&(attribute, key)| {
@@ -821,7 +757,6 @@ fn forwarded_attribute(
         if !typed_url_attribute(tag, name) && !unchecked {
             continue;
         }
-        let reach = cx.reach(forward.element_span);
         let sinked = Sinked {
             node: forward.element,
             tag,
@@ -843,12 +778,6 @@ fn forwarded_attribute(
                         mode,
                     )
             },
-            // The sink runs whenever the component's body does, and the site lands
-            // ([`CheckCx::lands`], #230): no condition the build leaves undecided on either way,
-            // a component element's among them (a `<Show>`, a `<For>`, a wrapper that drops
-            // its children, a data condition), nor any between the site and an entry; nor a
-            // site the dead-code fact proves never runs in the build (ruling M, #261).
-            |build| reach.of(build) == modes::Run::Runs && cx.lands(element.span, build),
             unchecked,
             &|sink, mode| forwarded_script_url(cx, attribute, sink, mode),
             // Only a value written in the element is judged ([`forwarded_script_url`]).

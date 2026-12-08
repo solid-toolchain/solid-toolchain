@@ -307,23 +307,6 @@
 //! "abc"`), which it inlines before deleting the read, nor one of an array, a function, an
 //! arrow or a class (SWC's minifier and terser's delete some: [`Walk::late_variables`]).
 //!
-//! **Overriding finalizers** ([`Modes::finally_overrides`], every walk). A `try` statement's
-//! finalizer runs however its block and its handler end, and where it ends other than
-//! normally (a `return`, a `throw`, a jump out, a certain throw with [`Modes::find_dead`]),
-//! that ending replaces theirs: `try { return a } finally { return b }` returns `b`. The walk
-//! records each `try` whose finalizer holds, in its own code and where it may run (not
-//! proven never to), a `return`; a `throw` or a certain throw no `try` of the finalizer with a
-//! `catch` around it catches (a `catch` whose pattern destructures the value may throw again,
-//! and catches nothing); a `break` or `continue` whose target is outside it (or not found);
-//! or a loop whose exit is not certain (it may never end). So a caller asking whether a
-//! `return` of the block or the handler gives its function's result can withdraw. A `break`
-//! of its own loop or label, a dead `return` and a caught `throw` end it normally, and so does
-//! a `while` or `for` loop whose body is a `break` or holds one among its own statements, with
-//! no `continue` of its own that may run (each pass reaches that `break`; `for (;;) { f();
-//! break; }`). A call
-//! that may throw counts as ending normally, as everywhere in this module, and so does a
-//! `for…of` (it ends, as [`Walk::each`] reads it).
-//!
 //! # Cost
 //!
 //! At most two walks of the module, each node visited once, with one condition stack: no fixed
@@ -733,9 +716,6 @@ pub struct Modes {
     /// The native elements of a template one of whose inserts certainly throws, sorted by
     /// start: (start, end, the builds) ([`Modes::unmounted`]).
     unmounted: Vec<(u32, u32, [bool; 2])>,
-    /// The starts of the `try` statements whose finalizer may end other than normally, sorted
-    /// ([`Modes::finally_overrides`]).
-    overriding: Vec<u32>,
     /// The kinds of premised certain throw read ([`Modes::premised`]).
     premised: Premised,
 }
@@ -1001,9 +981,6 @@ impl Modes {
             depth: 0,
             deeper: false,
             home: scoping.root_scope_id(),
-            overriding: Vec::new(),
-            finalizers: Vec::new(),
-            catching: 0,
             classes: Vec::new(),
         };
         // Certain throws: a first walk records which functions never return; the second reads
@@ -1054,9 +1031,6 @@ impl Modes {
         let mut unmounted = std::mem::take(&mut walk.unmounted);
         unmounted.sort_unstable_by_key(|&(start, end, _)| (start, end));
         modes.unmounted = unmounted;
-        let mut overriding = std::mem::take(&mut walk.overriding);
-        overriding.sort_unstable();
-        modes.overriding = overriding;
         if let Some(throws) = &walk.throws {
             modes.premised = throws.premised.get();
         }
@@ -1078,7 +1052,6 @@ impl Modes {
             load: Reach::TOO_DEEP,
             entangled: false,
             unmounted: Vec::new(),
-            overriding: Vec::new(),
             premised: Premised::default(),
         }
     }
@@ -1141,23 +1114,6 @@ impl Modes {
         }
     }
 
-    /// Whether the finalizer of the `try` statement starting at `start` may end other than
-    /// normally in some build: it holds, where it may run, a `return`, a `throw` or a certain
-    /// throw (with [`Modes::find_dead`]) it does not catch, a jump out of it, or a loop that
-    /// may not end (see the module documentation, "Overriding finalizers"). Its own completion then overrides the block's or
-    /// the handler's (`try { return a } finally { return b }` returns `b`), so a `return` of
-    /// its block or handler may not be the function's result. `false` for any other start,
-    /// and for a statement the walk did not reach (past [`MAX_DEPTH`]).
-    pub fn finally_overrides(&self, start: u32) -> bool {
-        self.overriding.binary_search(&start).is_ok()
-    }
-
-    /// The starts of the `try` statements [`Modes::finally_overrides`] answers `true` for,
-    /// sorted.
-    pub fn overriding(&self) -> &[u32] {
-        &self.overriding
-    }
-
     /// The kinds of certain throw resting on a premise about the build that were read, in
     /// either walk ([`Premised`]; none but from [`Modes::find_dead`]): a caller that needs
     /// answers every build keeps reads the module again without a kind only where it is set.
@@ -1194,7 +1150,6 @@ fn flatten(mut intervals: Vec<(u32, u32, u32, Reach)>) -> Modes {
         load: Reach::RUNS,
         entangled: false,
         unmounted: Vec::new(),
-        overriding: Vec::new(),
         premised: Premised::default(),
     };
     let push = |modes: &mut Modes, at: u32, reach: Reach| {
@@ -1920,18 +1875,6 @@ struct Finally {
     jumps: Vec<(usize, bool, Reach)>,
 }
 
-/// A finalizer being walked ([`Walk::finalizers`]): what of its code ends it other than
-/// normally (see the module documentation, "Overriding finalizers").
-struct Finalizer {
-    /// How many targets were open where it starts: a `break` or `continue` to one of them
-    /// leaves it; one to a target opened in it does not.
-    targets: usize,
-    /// [`Walk::catching`] where it starts: a `throw` with more is caught in it.
-    catching: u32,
-    /// It may end other than normally in some build.
-    abrupt: bool,
-}
-
 /// A class being defined ([`Walk::classes`]): the steps its definition runs where it is
 /// written (see the module documentation, "Class definitions").
 struct Defining {
@@ -1945,19 +1888,6 @@ struct Defining {
     statics: Reach,
     /// Not `declare`d: TypeScript emits it.
     emitted: bool,
-}
-
-/// What ends a finalizer other than normally ([`Walk::abrupt`]).
-#[derive(Clone, Copy)]
-enum Abrupt {
-    /// A `break` or `continue` to the target at this index (`None`: one the walk did not find).
-    Jump(Option<usize>),
-    /// A `return`.
-    Return,
-    /// A `throw`, or a certain throw: caught by a `try` with a `catch` opened in the finalizer.
-    Throw,
-    /// A loop that may never end (its exit is not certain).
-    Unending,
 }
 
 /// The parts a JSX element of Solid's control flow, written with a literal condition, never
@@ -2083,14 +2013,6 @@ struct Walk<'s> {
     deeper: bool,
     /// The scope of the function (or the program) whose own code the walk is in.
     home: ScopeId,
-    /// [`Modes::overriding`].
-    overriding: Vec<u32>,
-    /// The finalizers the walk is in, in the current function's own code, innermost last:
-    /// whether each may end other than normally ([`Walk::abrupt`]).
-    finalizers: Vec<Finalizer>,
-    /// How many `try` blocks with a `catch` the walk is in, in the current function's own
-    /// code: a `throw` there is caught ([`Finalizer::catching`]).
-    catching: u32,
     /// The classes whose definition the walk is in, innermost last ([`Defining`]).
     classes: Vec<Defining>,
 }
@@ -2320,45 +2242,6 @@ impl Walk<'_> {
     fn cut_by(&mut self, condition: Reach) {
         if condition != Reach::RUNS {
             self.cuts += 1;
-            self.abrupt(Abrupt::Unending);
-        }
-    }
-
-    /// A `while` or `for` loop's exit `condition` where it starts: [`Walk::cut_by`], unless its
-    /// body breaks `direct`ly ([`breaks_directly`]), where only a `continue` of its own may
-    /// begin another pass and the loop may not end ([`Walk::continued`]).
-    fn loop_exit(&mut self, condition: Reach, direct: bool) {
-        if !direct {
-            self.cut_by(condition);
-        } else if condition != Reach::RUNS {
-            self.cuts += 1;
-        }
-    }
-
-    /// After a loop whose body breaks `direct`ly ([`Walk::loop_exit`]), from `start` with the
-    /// exit `condition`: a `continue` of its own that may run begins another pass, and the loop
-    /// may never end.
-    fn continued(&mut self, target: &Target, start: Reach, condition: Reach, direct: bool) {
-        if direct && condition != Reach::RUNS && target.continues != Reach::NEVER {
-            let reach = std::mem::replace(&mut self.reach, start);
-            self.abrupt(Abrupt::Unending);
-            self.reach = reach;
-        }
-    }
-
-    /// Records, where the walk's reach may run, `what` in each finalizer it ends other than
-    /// normally ([`Walk::finalizers`]). Code proven never to run ends none.
-    fn abrupt(&mut self, what: Abrupt) {
-        if self.reach == Reach::NEVER {
-            return;
-        }
-        let catching = self.catching;
-        for finalizer in &mut self.finalizers {
-            finalizer.abrupt |= match what {
-                Abrupt::Jump(target) => target.is_none_or(|index| index < finalizer.targets),
-                Abrupt::Return | Abrupt::Unending => true,
-                Abrupt::Throw => catching == finalizer.catching,
-            };
         }
     }
 
@@ -2373,7 +2256,6 @@ impl Walk<'_> {
             }
         });
         self.cuts += 1;
-        self.abrupt(Abrupt::Jump(target));
         self.outward = self.outward.min(target.map_or(0, |index| index as u32 + 1));
         if let Some(target) = target {
             self.route(target, is_continue, reach);
@@ -2448,8 +2330,6 @@ impl Walk<'_> {
         let optional = self.optional.take();
         let hoist = self.hoist.take();
         let outward = std::mem::replace(&mut self.outward, u32::MAX);
-        let finalizers = std::mem::take(&mut self.finalizers);
-        let catching = std::mem::take(&mut self.catching);
         let cuts = self.cuts;
         let end = self.with_reach(span, start, walk);
         if let (Some(throws), Some((returned, nested))) = (&mut self.throws, saved) {
@@ -2462,8 +2342,6 @@ impl Walk<'_> {
             throws.nested = nested;
         }
         self.cuts = cuts;
-        self.catching = catching;
-        self.finalizers = finalizers;
         self.outward = outward;
         self.hoist = hoist;
         self.optional = optional;
@@ -2826,20 +2704,6 @@ fn nests(kind: AstKind<'_>) -> bool {
     )
 }
 
-/// Whether a loop's `body` is a `break`, or a block with one among its own statements: each pass
-/// that goes on reaches it and leaves the loop (no statement before it jumps forward past it),
-/// so only a `continue` of the loop begins another pass.
-fn breaks_directly(body: &Statement<'_>) -> bool {
-    match body {
-        Statement::BreakStatement(_) => true,
-        Statement::BlockStatement(block) => block
-            .body
-            .iter()
-            .any(|statement| matches!(statement, Statement::BreakStatement(_))),
-        _ => false,
-    }
-}
-
 /// Whether a statement is a loop or a `switch`, through labels: its labels go on its target.
 fn loop_like(statement: &Statement<'_>) -> bool {
     match statement {
@@ -3189,13 +3053,11 @@ impl<'a> Visit<'a> for Walk<'_> {
             throws.returned[0] |= self.reach.client != Run::Never;
             throws.returned[1] |= self.reach.server != Run::Never;
         }
-        self.abrupt(Abrupt::Return);
         self.leave();
     }
 
     fn visit_throw_statement(&mut self, statement: &ThrowStatement<'a>) {
         walk::walk_throw_statement(self, statement);
-        self.abrupt(Abrupt::Throw);
         self.leave();
     }
 
@@ -3265,14 +3127,12 @@ impl<'a> Visit<'a> for Walk<'_> {
         self.visit_expression(&statement.test);
         let body = start.and(self.condition(&statement.test, Want::Truthy(true)));
         let leaves = self.condition(&statement.test, Want::Truthy(false));
-        let direct = breaks_directly(&statement.body);
-        self.loop_exit(leaves, direct);
+        self.cut_by(leaves);
         let exit = start.and(leaves);
         self.with_reach(statement.body.span(), body, |walk| {
             walk.visit_statement(&statement.body);
         });
         let target = self.pop_target();
-        self.continued(&target, start, leaves, direct);
         self.reach = exit.or(target.breaks);
         self.depth -= 1;
     }
@@ -3313,21 +3173,19 @@ impl<'a> Visit<'a> for Walk<'_> {
         self.pending = pending;
         self.push_target(TargetKind::Loop);
         let start = self.reach;
-        let direct = breaks_directly(&statement.body);
-        let (body, exit, leaves) = match &statement.test {
+        let (body, exit) = match &statement.test {
             Some(test) => {
                 self.visit_expression(test);
                 let leaves = self.condition(test, Want::Truthy(false));
-                self.loop_exit(leaves, direct);
+                self.cut_by(leaves);
                 (
                     start.and(self.condition(test, Want::Truthy(true))),
                     start.and(leaves),
-                    leaves,
                 )
             }
             None => {
-                self.loop_exit(Reach::NEVER, direct);
-                (start, Reach::NEVER, Reach::NEVER)
+                self.cut_by(Reach::NEVER);
+                (start, Reach::NEVER)
             }
         };
         let body_end = self.with_reach(statement.body.span(), body, |walk| {
@@ -3340,7 +3198,6 @@ impl<'a> Visit<'a> for Walk<'_> {
             });
         }
         let target = self.pop_target();
-        self.continued(&target, start, leaves, direct);
         self.reach = exit.or(target.breaks);
         self.depth -= 1;
     }
@@ -3450,19 +3307,9 @@ impl<'a> Visit<'a> for Walk<'_> {
                 jumps: Vec::new(),
             });
         }
-        // A `throw` in the block is caught, unless binding the thrown value to the handler's
-        // pattern may throw again (`catch ({ a })` of `null`).
-        let catches = statement.handler.as_ref().is_some_and(|handler| {
-            handler
-                .param
-                .as_ref()
-                .is_none_or(|param| matches!(param.pattern, BindingPattern::BindingIdentifier(_)))
-        });
-        self.catching += u32::from(catches);
         let block_end = self.with_reach(statement.block.span, start, |walk| {
             walk.visit_block_statement(&statement.block);
         });
-        self.catching -= u32::from(catches);
         let mut end = block_end;
         if let Some(handler) = &statement.handler {
             // Runs when something in the block throws: runtime data.
@@ -3480,21 +3327,9 @@ impl<'a> Visit<'a> for Walk<'_> {
             // Runs however the block and the handler end: its own jumps, `return`s and
             // `throw`s override theirs.
             let cuts = self.cuts;
-            self.finalizers.push(Finalizer {
-                targets: self.targets.len(),
-                catching: self.catching,
-                abrupt: false,
-            });
             let finally_end = self.with_reach(finalizer.span, start, |walk| {
                 walk.visit_block_statement(finalizer);
             });
-            // Its own `return`s, `throw`s it does not catch, jumps out of it and loops that
-            // may not end: these override how the block and the handler end. (Not every cut:
-            // a `break` of its own loop, a dead `return`, a `throw` it catches end it
-            // normally.)
-            if self.finalizers.pop().expect("its frame").abrupt {
-                self.overriding.push(statement.span.start);
-            }
             // What ends the block or the handler goes on only where the finalizer ends
             // normally: all of it, when the finalizer cuts nothing short.
             if self.cuts != cuts || finally_end != start {
@@ -3911,11 +3746,6 @@ impl Walk<'_> {
     fn thrown(&mut self, client: bool, server: bool) {
         if !(client || server) {
             return;
-        }
-        if (client && self.reach.client != Run::Never)
-            || (server && self.reach.server != Run::Never)
-        {
-            self.abrupt(Abrupt::Throw);
         }
         self.cuts += 1;
         self.outward = 0;

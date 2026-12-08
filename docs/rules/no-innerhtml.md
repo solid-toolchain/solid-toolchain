@@ -150,9 +150,12 @@ through parentheses, TypeScript wrappers or a comma's last operand. The reachabi
 must show the read runs when the function is called in a build where the module can load.
 
 The module must be opaque solely because of eval calls with literal first arguments, each
-inert (the check jsx-no-script-url uses). The checker parses each string or no-substitution
-template, up to 256 bytes of decoded source, as a script and as strict code. Only the
-expressions jsx-no-script-url lists qualify, so any declaration, any assignment but a plain
+inert (`CheckCx::evals_inert`). The checker parses each string or no-substitution
+template, up to 256 bytes of decoded source, as a script and as strict code. Only
+expressions of literals, globals (names the module binds nowhere; not `undefined`, `this` or
+`arguments`), their properties, calls of them, a plain `=` to a global's property, arrows over
+their own parameters, `!`, `void`, `typeof`, `===`, `!==`, `&&`, `||`, `??`, `?:`, commas,
+arrays and objects qualify, valid as strict code too, so any declaration, any assignment but a plain
 `=` to a global's property (`eval("document.title = 'x'")` still qualifies), a name of one
 of the module's bindings, code that can certainly throw (`eval("throw 1")`,
 `eval("null.x")`, `eval("010")`, a call of a local function that always throws), an argument
