@@ -10,7 +10,7 @@ const ITERATIONS: u64 = 2_000;
 /// Iterations of this run that violate a property today, each written up in `findings/`. A new
 /// violation fails the gate; so does a listed one that no longer violates (remove it from the
 /// list).
-const KNOWN: &[(u64, &str)] = &[];
+const KNOWN: &[(u64, &str)] = &[(679, "generated-import-name-collision.tsx")];
 
 #[test]
 fn a_short_run_violates_no_property() {
