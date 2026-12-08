@@ -27,7 +27,7 @@
 
 const { requireFromCompiler, compilerDir } = require("./paths.cjs");
 
-const esbuild = requireFromCompiler("esbuild");
+const { build } = require("./bundle.cjs");
 const { JSDOM } = requireFromCompiler("jsdom");
 
 // The foreign module: reads what it is given in its own cleanups (never in the module under
@@ -100,31 +100,19 @@ window.__phase("timers");
 
 async function bundle(probe) {
   const files = { "./probe.js": probe, "./lib.js": LIB, "./hooks.js": HOOKS };
-  const result = await esbuild.build({
-    stdin: { contents: ENTRY, resolveDir: compilerDir, sourcefile: "entry.js", loader: "js" },
-    bundle: true,
-    write: false,
-    format: "iife",
-    platform: "browser",
-    conditions: ["development"],
-    target: "es2022",
-    logLevel: "silent",
-    define: { "process.env.NODE_ENV": '"development"' },
-    plugins: [
-      {
-        name: "case-files",
-        setup(build) {
-          build.onResolve({ filter: /^\.\/(probe|lib|hooks)\.js$/ }, (args) => ({ path: args.path, namespace: "case" }));
-          build.onLoad({ filter: /.*/, namespace: "case" }, (args) => ({
-            contents: files[args.path],
-            loader: "js",
-            resolveDir: compilerDir
-          }));
-        }
-      }
-    ]
-  });
-  return result.outputFiles[0].text;
+  return build(
+    {
+      stdin: { contents: ENTRY, resolveDir: compilerDir, sourcefile: "entry.js", loader: "js" },
+      bundle: true,
+      format: "iife",
+      platform: "browser",
+      conditions: ["development"],
+      target: "es2022",
+      logLevel: "silent",
+      define: { "process.env.NODE_ENV": '"development"' }
+    },
+    { files, shared: true }
+  );
 }
 
 async function run(testCase) {

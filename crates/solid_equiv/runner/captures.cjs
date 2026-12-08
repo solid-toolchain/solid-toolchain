@@ -11,9 +11,9 @@
 // the built-ins the constants fold through replaced (a proof may not rest on them).
 // Output (stdout): a JSON array of `{ key, env, results }`, each result `ok` or the error.
 
-const { requireFromCompiler, compilerDir } = require("./paths.cjs");
+const { compilerDir } = require("./paths.cjs");
 
-const esbuild = requireFromCompiler("esbuild");
+const { build } = require("./bundle.cjs");
 
 const REPLACED = [
   [globalThis, "String", () => "truthy"],
@@ -51,24 +51,26 @@ async function run(testCase) {
   // A probe may install `document` on the global (a shim): never seen by the next one.
   delete globalThis.document;
   try {
-    const built = await esbuild.build({
-      stdin: {
-        contents: testCase.code + '\nexport { getServerFunction as registered } from "@solidjs/web/server-functions";',
-        resolveDir: compilerDir,
-        sourcefile: "probe.ts",
-        loader: "ts"
+    const built = await build(
+      {
+        stdin: {
+          contents: testCase.code + '\nexport { getServerFunction as registered } from "@solidjs/web/server-functions";',
+          resolveDir: compilerDir,
+          sourcefile: "probe.ts",
+          loader: "ts"
+        },
+        bundle: true,
+        format: "cjs",
+        platform: "node",
+        target: "es2022",
+        logLevel: "silent",
+        conditions: testCase.env === "development" ? ["development"] : [],
+        define: { "process.env.NODE_ENV": JSON.stringify(testCase.env) }
       },
-      bundle: true,
-      write: false,
-      format: "cjs",
-      platform: "node",
-      target: "es2022",
-      logLevel: "silent",
-      conditions: testCase.env === "development" ? ["development"] : [],
-      define: { "process.env.NODE_ENV": JSON.stringify(testCase.env) }
-    });
+      { shared: true }
+    );
     const module = { exports: {} };
-    new Function("require", "module", "exports", built.outputFiles[0].text)(require, module, module.exports);
+    new Function("require", "module", "exports", built)(require, module, module.exports);
     const id = /registerServerReference_1\("([^"]+)/.exec(testCase.code)[1];
     out.results.push(await call(module.exports.registered, id, false));
     out.results.push(await call(module.exports.registered, id, true));

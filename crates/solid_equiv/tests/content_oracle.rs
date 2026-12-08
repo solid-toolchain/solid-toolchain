@@ -1526,7 +1526,7 @@ fn solid_writes_what_the_oracle_parses() {
     let config = Config {
         a: &ours,
         b: &ours,
-        threads: 8,
+        threads: 4,
         save_a: None,
         normalize_keys: false,
         fix_check: None,

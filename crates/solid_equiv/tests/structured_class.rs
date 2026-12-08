@@ -967,7 +967,7 @@ fn reported_shapes_render_the_same_as_their_structured_form() {
     let config = Config {
         a: &ours,
         b: &ours,
-        threads: 8,
+        threads: 4,
         save_a: None,
         normalize_keys: false,
         fix_check: None,
@@ -1131,7 +1131,7 @@ fn without_the_effect_wrapper_the_class_is_written_once() {
         let config = Config {
             a: backend,
             b: backend,
-            threads: 8,
+            threads: 4,
             save_a: None,
             normalize_keys: false,
             fix_check: None,
@@ -1243,7 +1243,7 @@ fn reported_shapes_hold_in_other_placements_and_in_dev_output() {
             let config = Config {
                 a: &ours,
                 b: &ours,
-                threads: 8,
+                threads: 4,
                 save_a: None,
                 normalize_keys: false,
                 fix_check: None,

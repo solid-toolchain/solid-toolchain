@@ -198,6 +198,9 @@ pub const TIMED_OUT: &str = "never finished: timed out (a synchronous loop that 
 /// yields grows until the heap limit).
 pub const OUT_OF_MEMORY: &str = "never finished: out of memory (a loop that never yields?)";
 
+/// The cores each esbuild service may use (`GOMAXPROCS`) unless the caller set it.
+const ESBUILD_CORES: &str = "2";
+
 struct Worker {
     child: Child,
     stdin: BufWriter<ChildStdin>,
@@ -220,7 +223,14 @@ pub enum Build {
 
 impl Worker {
     fn spawn(build: Build) -> Worker {
-        let mut child = Command::new("node")
+        let mut command = Command::new("node");
+        // esbuild's service (a Go process the worker starts) runs on every core by default;
+        // each worker has its own. `runner/paths.cjs` sets the same default for the runners
+        // the tests start directly.
+        if std::env::var_os("GOMAXPROCS").is_none() {
+            command.env("GOMAXPROCS", ESBUILD_CORES);
+        }
+        let mut child = command
             .arg("--max-old-space-size=1024")
             .arg(runner_dir().join("worker.cjs"))
             .env(
@@ -323,7 +333,44 @@ impl Drop for Worker {
     }
 }
 
-/// Runs every case on a pool of `config.threads` Node workers; results in input order.
+/// The environment variable that sets every run's worker count ([`worker_count`]).
+pub const THREADS_VAR: &str = "SOLID_EQUIV_THREADS";
+
+/// The Node workers a run asking for `requested` starts: at most `SOLID_EQUIV_THREADS` when set
+/// (a positive number), so a shared machine can lighten every run at once (the CLI's `--threads`
+/// and the tests' own counts included); otherwise `requested` (at least one). Never more than
+/// `requested`: a test that runs its cases on one worker (one case's patch must not reach the
+/// next, `tests/runtime.rs`) keeps one.
+pub fn worker_count(requested: usize) -> usize {
+    workers(requested, std::env::var(THREADS_VAR).ok().as_deref())
+}
+
+fn workers(requested: usize, limit: Option<&str>) -> usize {
+    let requested = requested.max(1);
+    limit
+        .and_then(|threads| threads.trim().parse::<usize>().ok())
+        .filter(|&threads| threads > 0)
+        .map_or(requested, |threads| threads.min(requested))
+}
+
+#[cfg(test)]
+mod worker_count_tests {
+    use super::workers;
+
+    #[test]
+    fn the_variable_lowers_a_count_and_never_raises_one() {
+        assert_eq!(workers(8, Some("2")), 2);
+        assert_eq!(workers(4, None), 4);
+        assert_eq!(workers(0, None), 1);
+        assert_eq!(workers(4, Some("0")), 4);
+        assert_eq!(workers(4, Some("x")), 4);
+        // A run on one worker stays on one: its cases share that worker on purpose.
+        assert_eq!(workers(1, Some("4")), 1);
+    }
+}
+
+/// Runs every case on a pool of [`worker_count`]`(config.threads)` Node workers; results in
+/// input order.
 pub fn run(cases: &[CaseInput], config: &Config) -> Vec<CaseResult> {
     run_in(cases, config, Build::Production)
 }
@@ -338,8 +385,9 @@ pub fn run_in(cases: &[CaseInput], config: &Config, build: Build) -> Vec<CaseRes
     if let Some(dir) = &config.save_a {
         std::fs::create_dir_all(dir).expect("create the --save directory");
     }
+    let threads = worker_count(config.threads);
     std::thread::scope(|scope| {
-        for _ in 0..config.threads.max(1).min(cases.len().max(1)) {
+        for _ in 0..threads.min(cases.len().max(1)) {
             scope.spawn(|| {
                 let mut worker = Worker::spawn(build);
                 loop {

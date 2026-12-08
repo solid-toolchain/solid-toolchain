@@ -167,7 +167,7 @@ fn the_rule_agrees_with_the_runtime() {
     let config = Config {
         a: &ours,
         b: &ours,
-        threads: 8,
+        threads: 4,
         save_a: None,
         normalize_keys: false,
         fix_check: None,

@@ -15,25 +15,26 @@
 // - `leaked`: request B's HTML differs from the fresh one's, or B starts from another state
 //   (`seen`): B sees what A left behind, from its first read.
 
-const { requireFromCompiler, compilerDir } = require("./paths.cjs");
+const { compilerDir } = require("./paths.cjs");
 
-const esbuild = requireFromCompiler("esbuild");
+const { build } = require("./bundle.cjs");
 
 const FOOTER = '\nexport { renderToString as __render } from "@solidjs/web";\n';
 
 async function bundle(code, env) {
-  const result = await esbuild.build({
-    stdin: { contents: code + FOOTER, resolveDir: compilerDir, sourcefile: "probe.js", loader: "js" },
-    bundle: true,
-    write: false,
-    format: "cjs",
-    platform: "node",
-    target: "es2022",
-    logLevel: "silent",
-    conditions: env === "development" ? ["development"] : [],
-    define: { "process.env.NODE_ENV": JSON.stringify(env) }
-  });
-  return result.outputFiles[0].text;
+  return build(
+    {
+      stdin: { contents: code + FOOTER, resolveDir: compilerDir, sourcefile: "probe.js", loader: "js" },
+      bundle: true,
+      format: "cjs",
+      platform: "node",
+      target: "es2022",
+      logLevel: "silent",
+      conditions: env === "development" ? ["development"] : [],
+      define: { "process.env.NODE_ENV": JSON.stringify(env) }
+    },
+    { shared: true }
+  );
 }
 
 // One evaluation of the module: a fresh copy of Solid's server runtime with it.
