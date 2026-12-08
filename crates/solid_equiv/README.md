@@ -31,7 +31,7 @@ Harness (dev-only). Above `solid_diff`; nothing depends on it.
 - Binary `solid-equiv` (`src/main.rs`): `--a`/`--b <side>` (`ours`, `official:<dir>`,
   `saved:<dir>`, each with `+<option>=<value>` overrides), `--official <dir>` (= `--b
   official:<dir>`), `--set conformance,probes,corpus,pairs` (default `conformance,probes`),
-  `--filter`, `--corpus-stride`, `--threads`, `--save <dir>` (writes side A's outputs),
+  `--filter`, `--corpus-stride`, `--threads` (default 4), `--save <dir>` (writes side A's outputs),
   `--normalize-keys`, `--report`, `--tsv`, `--show`, `--dump` (every run's log), `--no-fail`,
   `--expected <file>` (the differences must be exactly the file's) with `--record-expected`.
 - Data: `official-expected.tsv`, this compiler's known behaviour differences from the official
@@ -59,7 +59,11 @@ Rust builds each **case**: the entry module and the modules its relative imports
 both sides in four modes (`dom`, `dom` + `hydratable`, `ssr`, `ssr` + `hydratable`: the
 `solid-diff` tasks `jsx/dom`, `jsx/dom-hydratable`, `jsx/ssr`, `jsx/ssr-hydratable`).
 Scripts load as written. A pool of Node workers (`runner/worker.cjs`, one per thread, a 20 s
-limit per case) runs the case and answers with its differences.
+limit per case) runs the case and answers with its differences. `SOLID_EQUIV_THREADS=<n>` caps
+every run's worker count (the CLI's `--threads` and the tests' own counts included; a run on
+one worker stays on one), and
+esbuild's service in each Node process runs on two cores unless `GOMAXPROCS` is set: knobs for a
+machine several runs share.
 
 Each **run** is one side's graph in one environment, against a fresh instance of the runtime:
 the published production builds, bundled once per environment by esbuild (the client gets the
@@ -605,3 +609,20 @@ run here) is the manual `solid-equiv on the corpus` job (`gh workflow run ci.yml
 Debugging: `--dump` prints every run's log; `SOLID_EQUIV_TRACE=1` names each run and test on
 stderr; `SOLID_EQUIV_SAVE_CASE=<file>` keeps the last request a worker got, to replay it with
 `node crates/solid_equiv/runner/worker.cjs < <file>`.
+
+Bundles (`runner/bundle.cjs`): every bundle a runner makes with esbuild is memoized in the
+process and on disk (`target/solid-equiv-bundles`, or the directory `SOLID_EQUIV_BUNDLE_CACHE`
+names; `off` turns it off), keyed by its options (code, platform, format, conditions, define,
+nodePaths, ...), its virtual files, esbuild's version, the lockfile and the installed Solid
+packages, and checked against the contents of every other file it read. The oracle runners
+(`modes.cjs`, `store_writes.cjs`, `dev_writes.cjs`, `requests.cjs`, `captures.cjs`,
+`use_server.cjs`, `server_results.cjs`) bundle a probe without Solid's runtime: each import of
+`solid-js`, `@solidjs/web` or `@solidjs/signals` resolves as before (the probe's platform and
+conditions) and is bound to that file in a runtime bundled once per set of entries and options.
+The runtime's code is part of the probe's text and evaluated by its first import of Solid, so
+each evaluation of a probe gets a runtime of its own (`tests/bundles.rs` holds a probe that writes
+a signal into the runtime's module state and one that reads it, and probes that must run the same
+as bundled in full). A probe that fails to build, or would bundle a file the runtime holds, is
+bundled in full; so are `entries.cjs`'s (they test bundling itself) and `modes.cjs`'s `vite`
+probes. `SOLID_EQUIV_FULL_BUNDLES=1` bundles every probe in full; `SOLID_EQUIV_BUNDLE_STATS=1`
+prints a runner's counts on stderr.

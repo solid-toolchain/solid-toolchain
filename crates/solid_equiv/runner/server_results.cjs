@@ -20,9 +20,9 @@
 // what it resolves to), `rejected:<message>` or `throws:<message>` (thrown synchronously).
 
 const { AsyncLocalStorage } = require("node:async_hooks");
-const { requireFromCompiler, compilerDir } = require("./paths.cjs");
+const { compilerDir } = require("./paths.cjs");
 
-const esbuild = requireFromCompiler("esbuild");
+const { build } = require("./bundle.cjs");
 
 // JSON, with a bigint written as `<digits>n` (JSON.stringify throws on one).
 const print = (value) => JSON.stringify(value, (_, x) => (typeof x === "bigint" ? `${x}n` : x));
@@ -44,19 +44,21 @@ async function settle(call) {
 
 async function bundle(code, conditions, extra, env = "production") {
   if (env === "development") conditions = [...conditions, "development"];
-  const built = await esbuild.build({
-    stdin: { contents: code + "\n" + extra, resolveDir: compilerDir, sourcefile: "probe.ts", loader: "ts" },
-    bundle: true,
-    write: false,
-    format: "cjs",
-    platform: "node",
-    target: "es2022",
-    logLevel: "silent",
-    conditions,
-    define: { "process.env.NODE_ENV": JSON.stringify(env) }
-  });
+  const built = await build(
+    {
+      stdin: { contents: code + "\n" + extra, resolveDir: compilerDir, sourcefile: "probe.ts", loader: "ts" },
+      bundle: true,
+      format: "cjs",
+      platform: "node",
+      target: "es2022",
+      logLevel: "silent",
+      conditions,
+      define: { "process.env.NODE_ENV": JSON.stringify(env) }
+    },
+    { shared: true }
+  );
   const module = { exports: {} };
-  new Function("require", "module", "exports", built.outputFiles[0].text)(require, module, module.exports);
+  new Function("require", "module", "exports", built)(require, module, module.exports);
   return module.exports;
 }
 
