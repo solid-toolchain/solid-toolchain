@@ -418,6 +418,11 @@ fn cases() -> Vec<(&'static str, String, Vec<&'static str>)> {
         ("twin a helper holding a directive", "function boom() { \"use server\"; throw new Error(\"boom\"); }\nfunction f() { boom(); void \"@a\"; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a - -"]),
         ("twin two levels", "const boom = () => { throw new Error(\"boom\"); };\nconst wrap = () => { boom(); };\nfunction f() { wrap(); void \"@a\"; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a - -"]),
         ("throwing IIFE", helper("(() => { throw new Error(\"boom\"); })(); void \"@a\";"), vec!["a D D"]),
+        // In a `console` call's arguments: a build dropping `console` deletes the call, arguments
+        // and all (terser's `drop_console`, esbuild's and Oxc's `drop`; review of #390).
+        ("throwing helper in a console call", "const boom = () => { throw new Error(\"boom\"); };\nfunction f() { console.log(boom()); void \"@a\"; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a D D (every build - -)"]),
+        ("throwing IIFE in a console call", helper("console[\"warn\"]((() => { throw new Error(\"boom\"); })()); void \"@a\";"), vec!["a D D (every build - -)"]),
+        ("throwing helper after a console call", "const boom = () => { throw new Error(\"boom\"); };\nfunction f() { console.log(1); boom(); void \"@a\"; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a D D"]),
         ("twin throwing IIFE caught", helper("try { (() => { throw new Error(\"boom\"); })(); } catch {} void \"@a\";"), vec!["a - -"]),
         ("a call after the throw never runs", "const g = () => { void \"@a\"; };\nfunction f() { null.x; g(); }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a D D (every build - -)"]),
         // A component tag that certainly throws (one defined in a function: solid-refresh may
