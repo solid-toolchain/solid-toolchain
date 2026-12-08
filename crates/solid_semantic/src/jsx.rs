@@ -802,6 +802,145 @@ pub fn rendered_children_attribute<'e, 'a>(
     }
 }
 
+// no-unassigned-vars:begin
+/// A component's `ref` value as the compiler applies it: through `as`, `!` and `satisfies`.
+pub fn component_ref_target<'b, 'a>(mut expression: &'b Expression<'a>) -> &'b Expression<'a> {
+    loop {
+        expression = match expression {
+            Expression::TSAsExpression(inner) => &inner.expression,
+            Expression::TSNonNullExpression(inner) => &inner.expression,
+            Expression::TSSatisfiesExpression(inner) => &inner.expression,
+            _ => return expression,
+        };
+    }
+}
+
+// no-unassigned-vars:end
+
+/// The member of a component ref `a?.b`, or `a?.b!` (oxc keeps the `!` inside the chain): the
+/// one optional chain with an assignment, `!!a && (a.b = r$)`.
+pub fn guarded_ref_member<'b, 'a>(
+    chain: &'b ChainExpression<'a>,
+) -> Option<&'b oxc_allocator::Box<'a, StaticMemberExpression<'a>>> {
+    let mut expression = match &chain.expression {
+        ChainElement::StaticMemberExpression(member) => return guarded(member),
+        ChainElement::TSNonNullExpression(inner) => &inner.expression,
+        _ => return None,
+    };
+    loop {
+        expression = match expression {
+            Expression::TSNonNullExpression(inner) => &inner.expression,
+            Expression::StaticMemberExpression(member) => return guarded(member),
+            _ => return None,
+        };
+    }
+}
+
+fn guarded<'b, 'a>(
+    member: &'b oxc_allocator::Box<'a, StaticMemberExpression<'a>>,
+) -> Option<&'b oxc_allocator::Box<'a, StaticMemberExpression<'a>>> {
+    (member.optional && matches!(member.object, Expression::Identifier(_))).then_some(member)
+}
+
+/// Whether every build of Solid's JSX transform drops a component's `ref` value unevaluated
+/// (`solid_plan`'s `ComponentRef::Dropped`, as official 2.0.3 and the Babel plugin 2.0.3 do,
+/// spread or not): through `as`, `!` and `satisfies` ([`component_ref_target`]), it is no ref
+/// target, none of a function, an array, a call, `this`, an identifier, a member, or a guarded
+/// `a?.b` ([`guarded_ref_member`]). Any other optional chain is not claimed: it is this
+/// compiler's error (`solid/ref-optional-target`).
+pub fn component_ref_dropped(expression: &Expression<'_>) -> bool {
+    !matches!(
+        component_ref_target(expression),
+        Expression::Identifier(_)
+            | Expression::ArrowFunctionExpression(_)
+            | Expression::FunctionExpression(_)
+            | Expression::ArrayExpression(_)
+            | Expression::CallExpression(_)
+            | Expression::ThisExpression(_)
+            | Expression::StaticMemberExpression(_)
+            | Expression::ComputedMemberExpression(_)
+            | Expression::ChainExpression(_)
+    )
+}
+
+/// The `ref` attributes of a component element that every build drops unevaluated
+/// ([`component_ref_dropped`]).
+pub fn dropped_component_refs<'e, 'a>(
+    element: &'e JSXElement<'a>,
+) -> impl Iterator<Item = &'e JSXAttribute<'a>> {
+    let component = is_component_tag(&element.opening_element.name);
+    element
+        .opening_element
+        .attributes
+        .iter()
+        .filter_map(move |item| match item {
+            JSXAttributeItem::Attribute(attribute)
+                if component
+                    && matches!(&attribute.name, JSXAttributeName::Identifier(name) if name.name == "ref")
+                    && matches!(&attribute.value, Some(JSXAttributeValue::ExpressionContainer(container))
+                        if container.expression.as_expression().is_some_and(component_ref_dropped)) =>
+            {
+                Some(&**attribute)
+            }
+            _ => None,
+        })
+}
+
+/// Whether evaluating `expression` calls anything (Babel's `callsOutsideFunctions`): a call,
+/// `new`, a tagged template or `import()`, outside the functions in it.
+pub fn calls_outside_functions(expression: &Expression<'_>) -> bool {
+    #[derive(Default)]
+    struct Calls(bool);
+    impl<'a> Visit<'a> for Calls {
+        fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+            solid_kernel::work::tick();
+        }
+
+        fn visit_call_expression(&mut self, _: &CallExpression<'a>) {
+            self.0 = true;
+        }
+        fn visit_import_expression(&mut self, _: &ImportExpression<'a>) {
+            self.0 = true;
+        }
+        fn visit_new_expression(&mut self, _: &NewExpression<'a>) {
+            self.0 = true;
+        }
+        fn visit_tagged_template_expression(&mut self, _: &TaggedTemplateExpression<'a>) {
+            self.0 = true;
+        }
+        fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
+        fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+    }
+    let mut calls = Calls::default();
+    calls.visit_expression(expression);
+    calls.0
+}
+
+/// The `ref` attributes of a native element beside a spread whose evaluation calls nothing
+/// ([`calls_outside_functions`]): the server build drops them unevaluated, with the JSX in them
+/// (#355; official 2.0.3 and the Babel plugin 2.0.3 alike, plain and hydratable), while the
+/// client builds apply them.
+pub fn server_dropped_refs<'e, 'a>(
+    element: &'e JSXElement<'a>,
+) -> impl Iterator<Item = &'e JSXAttribute<'a>> {
+    let attributes = &element.opening_element.attributes;
+    let spread = !is_component_tag(&element.opening_element.name)
+        && attributes
+            .iter()
+            .any(|item| matches!(item, JSXAttributeItem::SpreadAttribute(_)));
+    attributes.iter().filter_map(move |item| match item {
+        JSXAttributeItem::Attribute(attribute)
+            if spread
+                && matches!(&attribute.name, JSXAttributeName::Identifier(name) if name.name == "ref")
+                && matches!(&attribute.value, Some(JSXAttributeValue::ExpressionContainer(container))
+                    if container.expression.as_expression().is_some_and(|value| !calls_outside_functions(value))) =>
+        {
+            Some(&**attribute)
+        }
+        _ => None,
+    })
+}
+
 /// Whether the compiler renders a tag as a component (Babel's `isComponent`, which the render
 /// plans follow): a capitalized, `_` or `$` initial, a member expression or `this`.
 #[inline]

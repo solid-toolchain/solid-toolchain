@@ -1292,6 +1292,19 @@ const DEAD_FORMS: &[(&str, [bool; 5], bool, bool)] = &[
         false,
         false,
     ),
+    // A component's `ref` that is no ref target: dropped unevaluated by every build.
+    (
+        "{ const W = () => <i />; return <W ref={SINK} />; }",
+        [false; 5],
+        false,
+        false,
+    ),
+    (
+        "{ const W = () => <i />; return <W ref={(0, SINK)} />; }",
+        [false; 5],
+        false,
+        false,
+    ),
     // S1, a dead path.
     (
         "{ let v = \"none\"; if (false) v = SINK; return <main>{v}</main>; }",

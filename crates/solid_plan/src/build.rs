@@ -1551,7 +1551,7 @@ impl Builder<'_, '_> {
                 value,
                 kind,
                 span,
-                calls: calls_outside_functions(expression),
+                calls: solid_semantic::jsx::calls_outside_functions(expression),
             }));
         }
         if is_event_name(&name) {
@@ -2122,36 +2122,6 @@ impl<'a> Visit<'a> for ThisSites<'_> {
 }
 
 /// An event handler that reads nothing when it is bound (dev mode wraps the others).
-/// Whether evaluating `expression` calls anything (Babel's `callsOutsideFunctions`): a call,
-/// `new`, a tagged template or `import()`, outside the functions in it.
-fn calls_outside_functions(expression: &Expression<'_>) -> bool {
-    #[derive(Default)]
-    struct Calls(bool);
-    impl<'a> Visit<'a> for Calls {
-        fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
-            solid_kernel::work::tick();
-        }
-
-        fn visit_call_expression(&mut self, _: &CallExpression<'a>) {
-            self.0 = true;
-        }
-        fn visit_import_expression(&mut self, _: &ImportExpression<'a>) {
-            self.0 = true;
-        }
-        fn visit_new_expression(&mut self, _: &NewExpression<'a>) {
-            self.0 = true;
-        }
-        fn visit_tagged_template_expression(&mut self, _: &TaggedTemplateExpression<'a>) {
-            self.0 = true;
-        }
-        fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
-        fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
-    }
-    let mut calls = Calls::default();
-    calls.visit_expression(expression);
-    calls.0
-}
-
 fn is_plain_handler(expression: &Expression<'_>) -> bool {
     matches!(
         expression,

@@ -1057,6 +1057,14 @@ fn code_that_never_runs_is_not_reported() {
         ("export const App = (props) => <main children={SINK} children />;".into(), [true; 5]),
         ("export const App = (props) => <main {...props} children={SINK}>real</main>;".into(), [true; 5]),
         ("const W = (p) => <p />;\nexport const App = (props) => <W children={SINK}>real</W>;".into(), [false; 5]),
+        // A component's `ref` that is no ref target (not a function, an array, a call, `this`,
+        // an identifier or a member): every build drops it unevaluated, as official 2.0.3 and
+        // the Babel plugin do; one it applies is built.
+        ("const W = (p) => <p />;\nexport const App = (props) => <W ref={SINK} />;".into(), [false; 5]),
+        ("const W = (p) => <p />;\nexport const App = (props) => <W ref={(0, SINK)} />;".into(), [false; 5]),
+        ("const W = (p) => <p />;\nexport const App = (props) => <W ref={props.c ? SINK : undefined} />;".into(), [false; 5]),
+        ("const W = (p) => <p />;\nexport const App = (props) => <W {...props} ref={SINK} />;".into(), [false; 5]),
+        ("const W = (p) => <p />;\nexport const App = (props) => <W ref={[SINK]} />;".into(), [true; 5]),
         // Never built by the client: the conflict and `prop:innerHTML` (the browser's writes)
         // are not reported, the rest is (the server prints it).
         (lets("if (isServer)"), [true, false, false, true, true]),

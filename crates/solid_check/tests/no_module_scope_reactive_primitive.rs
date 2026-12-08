@@ -379,8 +379,24 @@ fn rendered_by_a_server_tag() {
         "export const App = (props) => <div>{isServer ? null : <Child v={props.v} />}</div>;",
         "export const App = (props) => <button onClick={() => <Child v={props.v} />} />;",
         "export const App = (props) => <Show when={props.on}><Child v={props.v} /></Show>;",
+        // A native element's `ref` beside a spread whose evaluation calls nothing: the server
+        // drops it with the JSX in it (official 2.0.3 and the Babel plugin alike).
+        "export const App = (props) => <div {...props} ref={<Child v={props.v} />} />;",
+        "export const App = (props) => <div ref={<Child v={props.v} />} {...props} />;",
+        "export const App = (props) => <div {...props} ref={props.on ? <Child v={props.v} /> : undefined} />;",
     ] {
         silent(&format!("{state}{app}\n"));
+    }
+    // The server evaluates one without a spread, or one that calls something.
+    for app in [
+        "export const App = (props) => <div ref={<Child v={props.v} />} />;",
+        "export const App = (props) => <div {...props} ref={(props.f(), <Child v={props.v} />)} />;",
+    ] {
+        assert_eq!(
+            reported(&format!("{state}{app}\n")),
+            ["createSignal(0)"],
+            "{app}"
+        );
     }
 }
 
