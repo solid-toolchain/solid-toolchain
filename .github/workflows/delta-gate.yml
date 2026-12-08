@@ -93,6 +93,8 @@ jobs:
             crates/solid_diff/scripts/job-summary.sh delta.md
           } >> "$GITHUB_STEP_SUMMARY"
           cp "$RUNNER_TEMP"/delta-gate/delta-*.tsv . || true
+          # The corpus verdicts' section, whole: the reports the ledger refuses, for an agent to read.
+          cp "$RUNNER_TEMP"/delta-gate/delta-*.verdicts.md . 2>/dev/null || true
           exit "$status"
       - uses: actions/upload-artifact@v7
         if: always()
@@ -100,5 +102,6 @@ jobs:
           name: delta-gate
           path: |
             delta-*.tsv
+            delta-*.verdicts.md
             ${{ runner.temp }}/delta-gate/*.log
           if-no-files-found: warn
