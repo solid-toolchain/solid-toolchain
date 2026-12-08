@@ -1930,3 +1930,180 @@ fn a_patched_built_in_sees_the_member_fix() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// #389: a destructuring whose every local is read once in the component's setup, handed to a
+/// call before any other code runs, is not reported (`solid_check`'s
+/// `reads_only_in_setup_are_not_reported`): side A against its property-access twin (side B)
+/// renders and logs the same, before and after the parent's signal changes, in every mode. The
+/// twin a step apart, a call between the destructuring and the read that changes what the
+/// parent's getter returns (`label={BOX.v}`), differs on the first render and stays reported.
+///
+/// (name, side A, side B, whether the rule reports side A and the sides differ).
+const SETUP_ONLY: &[(&str, &str, &str, bool)] = &[
+    (
+        "setup-call",
+        r#"import { createSignal } from "solid-js";
+const [s, setS] = createSignal("x");
+setTimeout(() => setS("y"));
+const held = [];
+const keep = (v) => { held.push(v.action); return v; };
+setTimeout(() => console.log("held", held.join(",")));
+const Form = ({ onPlain, onModifier }) => {
+  keep({ commands: [{ id: "p", action: onPlain }, { id: "m", action: onModifier }] });
+  return <input aria-label="note" />;
+};
+export const App = () => <main><Form onPlain={s()} onModifier={s() + "!"} /></main>;
+"#,
+        r#"import { createSignal } from "solid-js";
+const [s, setS] = createSignal("x");
+setTimeout(() => setS("y"));
+const held = [];
+const keep = (v) => { held.push(v.action); return v; };
+setTimeout(() => console.log("held", held.join(",")));
+const Form = (props) => {
+  keep({ commands: [{ id: "p", action: props.onPlain }, { id: "m", action: props.onModifier }] });
+  return <input aria-label="note" />;
+};
+export const App = () => <main><Form onPlain={s()} onModifier={s() + "!"} /></main>;
+"#,
+        false,
+    ),
+    (
+        "initial-signal",
+        r#"import { createSignal } from "solid-js";
+const [s, setS] = createSignal("x");
+setTimeout(() => setS("y"));
+const Child = ({ initial }) => {
+  const [n] = createSignal(initial);
+  return <i title={s()}>{n()}</i>;
+};
+export const App = () => <main><Child initial={s()} /></main>;
+"#,
+        r#"import { createSignal } from "solid-js";
+const [s, setS] = createSignal("x");
+setTimeout(() => setS("y"));
+const Child = (props) => {
+  const [n] = createSignal(props.initial);
+  return <i title={s()}>{n()}</i>;
+};
+export const App = () => <main><Child initial={s()} /></main>;
+"#,
+        false,
+    ),
+    (
+        "body-form",
+        r#"import { createSignal } from "solid-js";
+const [s, setS] = createSignal("x");
+setTimeout(() => setS("y"));
+const keep = (v) => ({ v });
+const Child = (props) => {
+  const { label } = props;
+  const box = keep(label);
+  return <i>{box.v}</i>;
+};
+export const App = () => <main><Child label={s()} /></main>;
+"#,
+        r#"import { createSignal } from "solid-js";
+const [s, setS] = createSignal("x");
+setTimeout(() => setS("y"));
+const keep = (v) => ({ v });
+const Child = (props) => {
+  const box = keep(props.label);
+  return <i>{box.v}</i>;
+};
+export const App = () => <main><Child label={s()} /></main>;
+"#,
+        false,
+    ),
+    (
+        "intervening-write",
+        r#"const BOX = { v: "before" };
+const bump = () => { BOX.v = "after"; };
+const keep = (v) => ({ v });
+const Child = ({ label }) => {
+  bump();
+  const box = keep(label);
+  return <i>{box.v}</i>;
+};
+export const App = () => { BOX.v = "before"; return <main><Child label={BOX.v} /></main>; };
+"#,
+        r#"const BOX = { v: "before" };
+const bump = () => { BOX.v = "after"; };
+const keep = (v) => ({ v });
+const Child = (props) => {
+  bump();
+  const box = keep(props.label);
+  return <i>{box.v}</i>;
+};
+export const App = () => { BOX.v = "before"; return <main><Child label={BOX.v} /></main>; };
+"#,
+        true,
+    ),
+];
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn setup_only_reads_render_the_same() {
+    let mut failures = Vec::new();
+    for &(name, a, _, reported) in SETUP_ONLY {
+        let found = rule(a).len();
+        if found != usize::from(reported) {
+            failures.push(format!(
+                "{name}: expected {} reports, got {found}",
+                u8::from(reported)
+            ));
+        }
+    }
+    let ours = Backend::parse("ours").unwrap();
+    let config = Config {
+        a: &ours,
+        b: &ours,
+        threads: 4,
+        save_a: None,
+        normalize_keys: true,
+        fix_check: None,
+        dump: true,
+        progress: false,
+    };
+    let cases: Vec<CaseInput> = SETUP_ONLY
+        .iter()
+        .map(|(name, a, b, _)| pair(name, a, b))
+        .collect();
+    for ((name, _, _, differs), result) in SETUP_ONLY.iter().zip(run(&cases, &config)) {
+        if result.crash.is_some() {
+            failures.push(format!("{name}: crashed: {:?}", result.crash));
+            continue;
+        }
+        let logs = result
+            .logs
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        if result.stats["rendered"].as_bool() != Some(true) || logs.contains("\"error ") {
+            failures.push(format!("{name}: did not render cleanly: {logs}"));
+        }
+        // One build's server and client from one source (cross-build hydration is not held to,
+        // as above).
+        let same_build: Vec<_> = result
+            .differences
+            .iter()
+            .filter(|difference| {
+                !difference.scenario.contains("A→B") && !difference.scenario.contains("B→A")
+            })
+            .collect();
+        eprintln!(
+            "{name}: {:?}",
+            same_build
+                .iter()
+                .map(|difference| (&difference.scenario, &difference.category))
+                .collect::<Vec<_>>()
+        );
+        if same_build.is_empty() == *differs {
+            failures.push(format!(
+                "{name}: expected {}, got {same_build:#?}",
+                if *differs { "a difference" } else { "none" }
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

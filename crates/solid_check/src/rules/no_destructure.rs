@@ -22,7 +22,14 @@
 //!   written nor handed on (`CheckCx::props_unwritten`); a plain local, or a default the
 //!   evaluation fact proves constant; a rest only when every prop is): each local holds what `props.key` reads at every read, which never
 //!   changes. Setup code counts: what it computes from the local is stale (a
-//!   runtime oracle rendered both forms and updated the props). Fixed (since #247, in effect
+//!   runtime oracle rendered both forms and updated the props), but so is what it computes from
+//!   `props.key` read at the same moment. So not reported either when every local is read at
+//!   most once, handed to a call (its callee or an argument, inside literals too) in the
+//!   component's setup before any code that could change what a getter returns (#389,
+//!   `setup_reads::setup_once`: `useHotkeys({ action: onSave })`, `createSignal(initial)`):
+//!   `props.key` read there returns what the local holds, so property access changes nothing.
+//!   A read bound or computed into a local (`const label = name`) still counts:
+//!   `solid/reactivity` reports its property-access twin where JSX shows it. Fixed (since #247, in effect
 //!   never: every key it may fix must be constant, and then the pattern is not reported; below)
 //!   when it can be written faithfully: every property a
 //!   plain `key` or `key: local` (no default, no nested pattern, no rest, no computed key but a
@@ -33,7 +40,8 @@
 //!   `a={undefined}` (Solid's `merge` takes a key that is present), the default does not; a rest
 //!   would need `omit`, which a Solid 1 project does not have.
 //! - **Body, the props object** (`const { a } = props`): reported like the parameter (the
-//!   same constancy exception, through `merge`/`omit`); no
+//!   same constancy exception, through `merge`/`omit`, and the same setup-only exception from
+//!   just after the declarator); no
 //!   fix (what the rest of the body expects of the locals varies).
 //! - **Body, a prop's value** (`const { a, b } = props.inbox`, `const [first] = props.items`):
 //!   reported when one of its locals is used in a position of the component's JSX that the
@@ -186,6 +194,7 @@ use solid_semantic::evaluation::static_chain;
 use solid_semantic::host::Build;
 
 use super::narrowing::{self, Alias, Narrowing, Path, Root};
+use super::setup_reads::{After, setup_once};
 use super::tracked::read_beyond_once;
 use super::{Scopes, member_access, props_objects, quote, snapshot_name, static_key, unwrap_ts};
 use crate::types::TypeScope;
@@ -273,6 +282,7 @@ impl<'a> Scan<'_, '_, 'a> {
         match &parameter.pattern {
             BindingPattern::ObjectPattern(pattern) => {
                 if !self.read_beyond_once(component, &parameter.pattern)
+                    || setup_once(self.cx, component, pattern, After::Parameter(component))
                     || self.called_with_primitives(component, pattern)
                 {
                     return;
@@ -417,11 +427,11 @@ impl<'a> Scan<'_, '_, 'a> {
             return;
         }
         let mut members = Vec::new();
-        for statement in statements {
+        for (index, statement) in statements.iter().enumerate() {
             let Statement::VariableDeclaration(declaration) = statement else {
                 continue;
             };
-            for declarator in &declaration.declarations {
+            for (at, declarator) in declaration.declarations.iter().enumerate() {
                 let Some(init) = &declarator.init else {
                     continue;
                 };
@@ -431,6 +441,15 @@ impl<'a> Scan<'_, '_, 'a> {
                         if let Some(symbol) = self.symbol(object)
                             && props.contains(&symbol)
                             && self.read_beyond_once(component, &declarator.id)
+                            && !setup_once(
+                                self.cx,
+                                component,
+                                pattern,
+                                After::Declarator {
+                                    rest: &declaration.declarations[at + 1..],
+                                    statements: &statements[index + 1..],
+                                },
+                            )
                             && !self.constant_pattern(pattern, Some(symbol), component) =>
                     {
                         self.found.push((
