@@ -87,5 +87,10 @@ setTimeout(() => setRows(["b"]));                  // a write outside a handler
 const key = Symbol("k");                           // an environment read outside a handler
 ```
 
-The premise for event handlers is the one the row's own check rests on: an event dispatched
-from code that runs while rendering (a `ref` calling `el.click()`) is not followed.
+A handler written in place can run before the rows hydrate, in the client only: a `ref`
+calling `el.click()` while the client hydrates, or an element made at module scope and
+dispatched to. Under Solid 2.0.4 such a write does not tell the forms apart: a write pending
+at the hydration commits after it, and one committed before it makes both forms create their
+rows anew (runtime twins `review-ref-click` and `review-module-click`). No twin covers an
+event replayed or dispatched while a streamed `<Loading>` boundary holding the list is still
+pending: the harness renders no streamed boundary.

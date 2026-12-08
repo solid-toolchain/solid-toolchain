@@ -7,9 +7,11 @@
 //! function expression as the attribute's value, `on:click` too) runs on an event, in the
 //! client, after the element is hydrated: the server's build never runs it (its output drops
 //! the handler) and the client's runs it on an event only. What it reads or writes changes no
-//! row the server rendered or the client hydrated. The same premise as the rule's own walk of a
-//! row (`BuildNames`): an event dispatched from code that runs while rendering (a `ref` calling
-//! `el.click()`) is not followed.
+//! row the server rendered or the client hydrated. Code may dispatch it earlier, in the client
+//! only (a `ref` calling `el.click()` while hydrating, an element made at module scope): under
+//! Solid 2.0.4 the write still renders the same rows under both forms (a pending write commits
+//! after the hydration; a committed one makes both create their rows anew). Runtime twins
+//! `review-ref-click` and `review-module-click` (`solid_equiv/tests/prefer_for_fix.rs`).
 
 use std::cell::OnceCell;
 

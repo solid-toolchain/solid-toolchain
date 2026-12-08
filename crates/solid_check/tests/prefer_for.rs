@@ -1202,3 +1202,45 @@ fn under_hydration_the_list_must_be_the_same_in_both_builds() {
         check(RULE, source).len()
     });
 }
+
+/// Review (opus-232-2), #232 (c): the list's proof under hydration against a maker given a
+/// value the builds compute apart, a store, a setter that escapes (a context, an object, the
+/// tuple), and handlers written in place on a spread element or an `<img>` (run once the
+/// element is claimed; a write before the hydration: `review-ref-click` and
+/// `review-module-click` in `solid_equiv/tests/prefer_for_fix.rs`).
+#[test]
+fn under_hydration_the_list_proof_holds_against_review_probes() {
+    let row = "(x) => <li>{typeof x === \"string\" && x}</li>";
+    let header = "import { createSignal, createStore, createContext } from 'solid-js';\n";
+    let withheld = [
+        "const [rows] = createSignal(Array.from({ length: Math.random() * 3 | 0 }, () => 'a'));\nexport const a = <ul>{Array.from(rows()).map(ROW)}</ul>;",
+        "const [rows] = createSignal([String(Math.random())]);\nexport const a = <ul>{Array.from(rows()).map(ROW)}</ul>;",
+        "export const a = <ul>{Array.from(String(Date.now())).map(ROW)}</ul>;",
+        "export const a = <ul>{Object.keys({ [String(Math.random())]: 1 }).map(ROW)}</ul>;",
+        "export const a = <ul>{Array.of(new Date().toISOString()).map(ROW)}</ul>;",
+        "export const a = <ul>{Array.from(String(performance.now())).map(ROW)}</ul>;",
+        "export const a = <ul>{Array.from(crypto.randomUUID()).map(ROW)}</ul>;",
+        "export const a = <ul>{Object.keys(globalThis).map(ROW)}</ul>;",
+        "const [rows, setRows] = createStore(['a']);\nexport const a = <><button onClick={() => setRows(0, 'b')} /><ul>{Array.from(rows).map(ROW)}</ul></>;",
+        "const [rows, setRows] = createSignal(['a']);\nconst Ctx = createContext();\nexport const a = <Ctx value={setRows}><ul>{Array.from(rows()).map(ROW)}</ul></Ctx>;",
+        "const [rows, setRows] = createSignal(['a']);\nconst box = { setRows };\nsetTimeout(() => box.setRows(['b']));\nexport const a = <ul>{Array.from(rows()).map(ROW)}</ul>;",
+        "const s = createSignal(['a']);\nconst [rows, setRows] = s;\nsetTimeout(() => s[1](['b']));\nexport const a = <ul>{Array.from(rows()).map(ROW)}</ul>;",
+        "const [rows, setRows] = createSignal(['a']);\nexport const a = <><my-el onPing={() => setRows(['b'])} /><ul>{Array.from(rows()).map(ROW)}</ul></>;",
+    ];
+    let kept = [
+        "const [rows, setRows] = createSignal(['a']);\nexport const a = (p) => <><button {...p} onClick={() => setRows(['b'])} /><ul>{Array.from(rows()).map(ROW)}</ul></>;",
+        "const [rows, setRows] = createSignal(['a']);\nexport const a = <><img src='x' onLoad={() => setRows(['b'])} /><ul>{Array.from(rows()).map(ROW)}</ul></>;",
+        "const [n] = createSignal(2);\nexport const a = <ul>{Array.from({ length: n() }, () => 'a').map(ROW)}</ul>;",
+    ];
+    let mut wrong = Vec::new();
+    for (bodies, fixes) in [(&withheld[..], 0), (&kept[..], 1)] {
+        for body in bodies {
+            let source = format!("{header}{}", body.replace("ROW", row));
+            let diagnostics = check(RULE, &source);
+            if diagnostics.len() != 1 || diagnostics[0].suggestions.len() != fixes {
+                wrong.push(format!("expected {fixes} fix: {source}\n{diagnostics:#?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
+}

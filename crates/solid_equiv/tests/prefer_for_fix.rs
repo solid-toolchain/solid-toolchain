@@ -172,6 +172,29 @@ const TWINS: &[Twin] = &[
         app: "function List(props) { return <ul>@LIST@</ul>; }\nexport const App = () => <><button onClick={() => setRows([...rows(), \"c\"])}>+</button><List rows={rows} /></>;\n",
         ..BASE
     },
+    // Kept (review opus-232-2): a handler written in place that runs before the rows hydrate,
+    // in the client only. A `ref` dispatches it while the client hydrates (`el.click()` on the
+    // claimed, connected button: the delegated listener runs it); a module-scope element's
+    // listener runs it before any render, and `flush()` commits the write before the
+    // hydration (standing in for any async gap before `hydrate`). Solid 2.0.4 hydrates the
+    // same DOM under both forms: a write pending at the hydration commits after it (`.map`
+    // makes the rows again, `<For>` keeps them), and a write committed before it makes both
+    // forms create their rows anew (`reused 2/4`, where an unwritten seed the builds hold
+    // apart is adopted: `list-import`). Only the nodes reused differ (the fix's purpose).
+    Twin {
+        name: "review-ref-click",
+        callback: "(x) => <li>{typeof x === \"string\" && x}</li>",
+        offered: true,
+        app: "export const App = () => <><button ref={(el) => el.click()} onClick={() => setRows([\"c\", ...rows()])}>+</button><ul>@LIST@</ul></>;\n",
+        ..BASE
+    },
+    Twin {
+        name: "review-module-click",
+        setup: "import { flush } from \"solid-js\";\nconst early = <button onPing={() => { setRows([\"s\", \"t\"]); }}>e</button>;\nconst ev = early.ownerDocument?.createEvent?.(\"Event\");\nif (ev) { ev.initEvent(\"ping\"); early.dispatchEvent(ev); }\nflush();\n",
+        callback: "(x) => <li>{typeof x === \"string\" && x}</li>",
+        offered: true,
+        ..BASE
+    },
     // Kept: a Solid accessor's read and primitives only, over a literal seed written by a
     // native element's handler written in place.
     Twin {
