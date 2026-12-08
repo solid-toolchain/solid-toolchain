@@ -2251,6 +2251,7 @@ dependencies = [
  "oxc_semantic 0.161.0",
  "oxc_span 0.161.0",
  "oxc_syntax 0.161.0",
+ "serde",
  "serde_json",
  "solid_check",
  "solid_compile",

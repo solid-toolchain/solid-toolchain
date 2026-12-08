@@ -223,17 +223,20 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         }
         let path = entry.path();
         if path.is_dir() {
-            if !matches!(
-                name.as_ref(),
-                "node_modules" | "dist" | "build" | "coverage" | ".output"
-            ) && !(name.starts_with("__") && name.ends_with("_fixtures__"))
-            {
+            if walks_directory(&name) {
                 walk(&path, out);
             }
         } else {
             out.push(path);
         }
     }
+}
+
+/// Whether discovery descends into a directory with this name.
+pub fn walks_directory(name: &str) -> bool {
+    !(name.starts_with('.')
+        || matches!(name, "node_modules" | "dist" | "build" | "coverage")
+        || (name.starts_with("__") && name.ends_with("_fixtures__")))
 }
 
 fn source_file(root: &Path, path: &Path, scripts: Scripts) -> Option<Input> {

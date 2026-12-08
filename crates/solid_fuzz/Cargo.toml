@@ -56,6 +56,7 @@ path = "src/main.rs"
 required-features = ["harness"]
 
 [dev-dependencies]
+serde.workspace = true
 # #134's runtime probe: the project offers the fix across modules (`tests/fixes.rs`); #138's
 # host-only fixes, over the installed packages (`solid_resolve`).
 solid_project = { workspace = true }
