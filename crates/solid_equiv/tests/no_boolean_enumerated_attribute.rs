@@ -1203,3 +1203,178 @@ fn hydration_twins_attest_candidate_shapes() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+// #376 adviser (reviews/opus-376-adviser.md): shapes the research table does not cover. Each
+// row: name, source, then the hydrating client's readings before and after hydration, the
+// identity of the probed nodes (index before hydration, claimed), and the clicks the runner's
+// event step logs (handler label, the node's probe, its `draggable` text).
+type AdviserRow = (
+    &'static str,
+    &'static str,
+    &'static [AttributeReading],
+    &'static [AttributeReading],
+    &'static [Identity],
+    &'static [Click],
+);
+
+const KEYWORD: AttributeReading = ("keyword", "div", Some("true"), true);
+
+const ADVISER_SHAPES: &[AdviserRow] = &[
+    // A static component with no conditional ancestor and no writer still claims another
+    // component's keyword node: a preceding sibling's body consumes a hydration key on the
+    // client only. Production logs nothing; development only warns. The server's
+    // `draggable=""` node stays on the page, claimed by the client's `<b>`.
+    (
+        "key-shift",
+        r#"
+const Pre = () => { const extra = isServer ? null : <i />; void extra; return <b />; };
+const Target = () => <div data-probe="target" draggable onClick={observeClick("target")} />;
+const Keyword = () => <div data-probe="keyword" draggable="true" />;
+const Inner = () => <main><Pre /><Target /><Keyword /></main>;"#,
+        &[EMPTY, KEYWORD],
+        &[EMPTY, KEYWORD],
+        &[(0, true), (1, true)],
+        &[("target", "keyword", "true")],
+    ),
+    // A client-only element misses its key: Solid 2.0.4 creates it detached and never shows it.
+    (
+        "client-only",
+        r#"const Inner = () => <main>{isServer ? null : <div data-probe="client" draggable />}</main>;"#,
+        &[],
+        &[],
+        &[],
+        &[],
+    ),
+    // A server-only element stays, unclaimed, where the client renders text.
+    (
+        "server-only-text",
+        r#"const Inner = () => <main>{isServer ? <div data-probe="target" draggable /> : "text"}</main>;"#,
+        &[EMPTY],
+        &[EMPTY],
+        &[(0, false)],
+        &[],
+    ),
+    // Anchoring the claim on the server's print instead does not help: the client's other
+    // branch claims the server's `draggable=""` node and its `prop:` writes the keyword.
+    (
+        "server-site-client-prop",
+        r#"
+const Target = () => <div data-probe="target" draggable />;
+const Inner = () => <main>{isServer ? <Target /> : <div data-probe="client" prop:draggable={true} />}</main>;"#,
+        &[EMPTY],
+        &[TRUE],
+        &[(0, true)],
+        &[],
+    ),
+];
+
+fn adviser_case(name: &str, client: &str, server: Option<&str>) -> CaseInput {
+    let mut case = CaseInput::single(Input {
+        path: format!("draggable-adviser/{name}.tsx").into(),
+        filename: format!("{name}.tsx"),
+        source: format!("// @ts-nocheck\n{HYDRATION_OBSERVER}\n{client}"),
+        kind: InputKind::Jsx,
+    });
+    if let Some(server) = server {
+        let mut variant = case.entry.clone();
+        variant.source = format!("// @ts-nocheck\n{HYDRATION_OBSERVER}\n{server}");
+        case.variants = Some([[None, Some(variant.clone())], [None, Some(variant)]]);
+    }
+    case
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn adviser_twins() {
+    use serde_json::json;
+    use solid_equiv::{Build, run_in};
+
+    let mut cases: Vec<_> = ADVISER_SHAPES
+        .iter()
+        .map(|(name, body, ..)| adviser_case(name, body, None))
+        .collect();
+    // Non-vacuity: the research's safe `plain` row, with a server that prints the keyword at the
+    // same position, must fail the `plain` expectation.
+    let plain = HYDRATION_SHAPES
+        .iter()
+        .find(|(name, _)| *name == "plain")
+        .unwrap()
+        .1;
+    cases.push(adviser_case(
+        "plain-server-keyword",
+        plain,
+        Some(r#"const Inner = () => <div data-probe="target" draggable="true" />;"#),
+    ));
+    for (shape, _) in ADVISER_SHAPES.iter().map(|row| (row.0, ())) {
+        for hydratable in [Known::Known(true), Known::Unknown] {
+            let source = &cases
+                .iter()
+                .find(|case| case.entry.filename == format!("{shape}.tsx"))
+                .unwrap()
+                .entry
+                .source;
+            assert!(
+                !reported(source, hydratable),
+                "{shape}: silent where hydration is possible"
+            );
+        }
+    }
+    let mut failures = Vec::new();
+    for (build, backend) in [
+        (Build::Production, "ours+dev=false"),
+        (Build::Development, "ours+dev=true"),
+    ] {
+        let ours = Backend::parse(backend).unwrap();
+        let config = Config {
+            a: &ours,
+            b: &ours,
+            threads: 4,
+            save_a: None,
+            normalize_keys: false,
+            fix_check: None,
+            dump: true,
+            progress: false,
+        };
+        let results = run_in(&cases, &config, build);
+        let dev = matches!(build, Build::Development);
+        for (result, case) in results.iter().zip(&cases) {
+            let logs = result
+                .logs
+                .as_ref()
+                .expect("logs")
+                .as_object()
+                .expect("runs");
+            let name = case.entry.filename.trim_end_matches(".tsx");
+            if name == "plain-server-keyword" {
+                if check_hydration_twin(logs, "plain", dev).is_ok() {
+                    failures.push(format!(
+                        "{name} {build:?}: the safe expectation passed a keyword server"
+                    ));
+                }
+                continue;
+            }
+            let (_, _, before, after, identity, clicks) =
+                ADVISER_SHAPES.iter().find(|row| row.0 == name).unwrap();
+            let outcome = run_lines(logs, "hydrate a:domH (html given) #7").and_then(|lines| {
+                check_log(&lines, "build", json!([[false, dev]]))?;
+                check_log(&lines, "before", json!([before]))?;
+                check_log(&lines, "after", json!([after]))?;
+                check_log(&lines, "identity", json!([identity]))?;
+                check_log(&lines, "click", json!(clicks))?;
+                // Production warns of nothing; development warns of the mismatch or the miss.
+                let warned = lines
+                    .iter()
+                    .any(|line| line.starts_with("console warn Hydration"));
+                let expect_warning = dev && name != "server-site-client-prop";
+                if warned != expect_warning {
+                    return Err(format!("warned {warned}, expected {expect_warning}"));
+                }
+                Ok(())
+            });
+            if let Err(error) = outcome {
+                failures.push(format!("{name} {build:?}: {error}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
