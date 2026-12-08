@@ -2795,3 +2795,67 @@ fn type_granted_fixes_keep_their_contract() {
         );
     }
 }
+
+/// #350: a fix that moves what the first render does from the element's creation into a
+/// computation (no-destructure's member fix: a local's read into an effect; the
+/// components-return-once fixes: the returned branch into `<Show>` or a fragment) changes which
+/// DOM methods and built-ins the runtime calls, and in what order, with no prop changing. A
+/// patch in the module sees it: each fix renders the same unpatched, the rule withholds it
+/// under the patch (`CheckCx::builtins_intact`), and main's fix there fails the check on what
+/// the patch logs. Each patch wraps the realm's own method (kept on the prototype) and logs to
+/// the console of the run that loaded it: a worker runs every case in one window, whose
+/// prototypes a run does not put back.
+#[test]
+#[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
+fn a_patched_built_in_withholds_the_fixes_that_move_creation() {
+    const SET: &str = "const say = console.log.bind(console);\nconst E = Element.prototype;\nconst set = E.__set || (E.__set = E.setAttribute);\nE.setAttribute = function (n, v) { say(\"set\", n, v); return set.call(this, n, v); };\n";
+    const PUSH: &str = "const A = Array.prototype;\nconst push = A.__push || (A.__push = A.push);\nlet pushes = 0;\nA.push = function (...a) { pushes++; return push.apply(this, a); };\nsetTimeout(() => console.log(\"pushes\", pushes));\n";
+    for (rule, fix, source, patch) in [
+        // The issue's: `title` set when the element is built, then in an effect after `data-a`.
+        (
+            "solid/no-destructure",
+            "Read each member where it is used",
+            "function Mailbox(props) {\n  const { title } = props.inbox;\n  return <p data-a={props.label} title={title}>x</p>;\n}\nexport const App = () => <Mailbox inbox={{ title: \"t\" }} label=\"l\" />;\n",
+            SET,
+        ),
+        // A text child inserted by an effect: more pushes onto the runtime's queues.
+        (
+            "solid/no-destructure",
+            "Read each member where it is used",
+            "function Mailbox(props) {\n  const { value } = props.inbox;\n  return <p data-a={props.label}>{value}<b /></p>;\n}\nexport const App = () => <Mailbox inbox={{ value: \"t\" }} label=\"l\" />;\n",
+            PUSH,
+        ),
+        (
+            "solid/components-return-once",
+            "Render the branches with <Show>",
+            "export function C(props) { if (props.x) return <i title={props.y}>a</i>; return <b title={props.y}>b</b>; }\n",
+            PUSH,
+        ),
+        (
+            "solid/components-return-once",
+            "Return one fragment with the condition inside",
+            "export function C(props) { if (props.x) return <i title={props.y}>a</i>; return <b title={props.y}>b</b>; }\n",
+            PUSH,
+        ),
+    ] {
+        let (control, offered) = offer(source, rule, fix);
+        assert!(
+            runtime(&control, &offered).is_none(),
+            "{rule}: {:?}",
+            runtime(&control, &offered)
+        );
+        let patched = format!("{patch}{source}");
+        assert!(no_offer(&patched, rule, fix), "{rule}: {patched}");
+        // Main's fix under the patch: the same edit, the patch above it.
+        let case = case(&patched);
+        let main = Offer {
+            edits: vec![fixes::Edit {
+                start: 0,
+                end: patched.len(),
+                replacement: format!("{patch}{}", offered.apply(source)),
+            }],
+            ..offered.clone()
+        };
+        behaviour_fails(&case, &main, "console");
+    }
+}
