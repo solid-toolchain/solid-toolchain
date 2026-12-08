@@ -1765,11 +1765,8 @@ fn later_reads_the_fix_would_change() {
 /// What each run logs of its DOM calls, in order: the attributes set and the nodes inserted,
 /// by patches of `Element.prototype.setAttribute` and `Node.prototype.insertBefore` and
 /// `appendChild` (a `MutationObserver` sees nothing of it: the runtime builds the element
-/// before it is in the document). Each patch wraps the realm's own method, kept on the
-/// prototype: a worker runs every case in one window, whose prototypes a run does not put back.
-/// Each logs to the console of the run that loaded it (bound then), so a patch a run left on
-/// the prototype logs nothing into the next run's; the harness's own appends to `<body>` are
-/// not logged.
+/// before it is in the document). Each patch wraps the realm's own method and binds the run's
+/// console at load. The observer leaves out the harness's own appends to `<body>`.
 const OBSERVE: &str = "const say = console.log.bind(console);\nconst E = Element.prototype, N = Node.prototype;\nconst set = E.__set || (E.__set = E.setAttribute);\nconst before = N.__before || (N.__before = N.insertBefore);\nconst append = N.__append || (N.__append = N.appendChild);\nconst log = (parent, node) => { if (parent !== document.body) say(\"insert\", node.nodeName); };\nE.setAttribute = function (n, v) { say(\"set\", n, v); return set.call(this, n, v); };\nN.insertBefore = function (node, next) { log(this, node); return before.call(this, node, next); };\nN.appendChild = function (node) { log(this, node); return append.call(this, node); };\n";
 
 /// #350: the member fix turns a local written when the element is built (`title={title}`,
@@ -1788,9 +1785,7 @@ const OBSERVE: &str = "const say = console.log.bind(console);\nconst E = Element
 #[test]
 #[ignore = "needs Node and `pnpm install`"]
 fn a_patched_built_in_sees_the_member_fix() {
-    // Each patch wraps the realm's own method (kept on the prototype) and logs to the console
-    // of the run that loaded it: a worker runs every case in one window, whose prototypes a
-    // run does not put back.
+    // Each patch wraps the realm's own method and logs to the console of the run that loaded it.
     const SET: &str = "const say = console.log.bind(console);\nconst E = Element.prototype;\nconst set = E.__set || (E.__set = E.setAttribute);\nE.setAttribute = function (n, v) { say(\"set\", n, v); return set.call(this, n, v); };\n";
     const PUSH: &str = "const A = Array.prototype;\nconst push = A.__push || (A.__push = A.push);\nlet pushes = 0;\nA.push = function (...a) { pushes++; return push.apply(this, a); };\nsetTimeout(() => console.log(\"pushes\", pushes));\n";
     const ATTRIBUTE: (&str, &str) = (

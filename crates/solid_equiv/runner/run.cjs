@@ -15,6 +15,7 @@
 //   error      thrown errors (load, render, steps, uncaught)
 
 const vm = require("vm");
+const process = require("node:process");
 const nodeModule = require("module");
 const path = require("path");
 const { pathToFileURL } = require("url");
@@ -62,7 +63,6 @@ const LOG_LIMIT = 4000;
 
 // The run whose events the window's hook (`hookEvents`) sees: runs are sequential in a worker.
 let activeRun = null;
-const hookedWindows = new WeakSet();
 
 // Whether `node` is an element a fix's edits rename the prop `name` of (`MARKER` names it).
 function marked(node, name) {
@@ -80,8 +80,6 @@ function marked(node, name) {
 // swallows a listener's error in a window-less document). Outside a fix check's run the hook
 // passes every call through unchanged.
 function hookEvents(window) {
-  if (hookedWindows.has(window)) return;
-  hookedWindows.add(window);
   const proto = window.EventTarget.prototype;
   // Each listener's wrapper, so `removeEventListener` finds the one added.
   const wrappers = new WeakMap();
@@ -123,11 +121,8 @@ function hookEvents(window) {
 // side must write the value the original wrote under the old name, write for write (a rename
 // that revives a value the object had dropped, `{ fontSize: "10px", get fontSize() {} }`, writes
 // another value). Outside such a run the hook passes every call through unchanged.
-const hookedStyles = new WeakSet();
 function hookStyles(window) {
   const proto = window.CSSStyleDeclaration?.prototype;
-  if (!proto || hookedStyles.has(window)) return;
-  hookedStyles.add(window);
   // Only the calls the run's code makes: jsdom's own CSS engine calls these same methods from
   // inside them (a longhand's setter removes its shorthand) and from the `cssText` setter (the
   // `style` attribute's parse, each declaration set in turn), which are no writes of the run.
@@ -711,20 +706,12 @@ class Run {
 
   // Console output and uncaught errors land in this run's log while it runs.
   async guard(body) {
-    // What the code under test leaves on the global object or the window (`window.$$dispose =
-    // …`) must not reach the next run: own properties are put back as they were afterwards.
-    const globals = [globalThis, this.window].map(target => ({
-      target,
-      descriptors: Object.getOwnPropertyDescriptors(target)
-    }));
     for (const storage of [this.window.localStorage, this.window.sessionStorage]) {
       try {
         storage.clear();
       } catch {}
     }
-    const saved = {};
     for (const level of ["log", "info", "warn", "error", "debug", "trace"]) {
-      saved[level] = console[level];
       console[level] = (...args) => {
         const text = args.map(arg => (typeof arg === "string" ? arg : describeValue(arg))).join(" ");
         // Node's process warnings (once per process, whichever run triggers them first).
@@ -740,7 +727,7 @@ class Run {
     const toString = Function.prototype.toString;
     if (this.boundEvents) {
       hookEvents(this.window);
-      hookStyles(this.window);
+      if (this.styleRenames?.size) hookStyles(this.window);
       activeRun = this;
       // Native code (the runtime's own, jsdom's) reads its own source as before.
       Function.prototype.toString = function () {
@@ -753,26 +740,8 @@ class Run {
     } catch (error) {
       this.error("run", error);
     } finally {
-      Function.prototype.toString = toString;
       if (activeRun === this) activeRun = null;
       this.closed = true;
-      Object.assign(console, saved);
-      for (const { target, descriptors } of globals) {
-        for (const key of Reflect.ownKeys(target)) {
-          if (!(key in descriptors)) {
-            try {
-              delete target[key];
-            } catch {}
-          }
-        }
-        for (const [key, descriptor] of Object.entries(descriptors)) {
-          const now = Object.getOwnPropertyDescriptor(target, key);
-          if (now && now.value === descriptor.value && now.get === descriptor.get && now.set === descriptor.set) continue;
-          try {
-            Object.defineProperty(target, key, descriptor);
-          } catch {}
-        }
-      }
       process.off("uncaughtException", onError);
       process.off("unhandledRejection", onError);
     }
