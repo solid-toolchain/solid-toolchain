@@ -71,7 +71,7 @@ solid/no-destructure	ark-solid/packages/solid/src/components/tree-view/examples/
 solid/no-destructure	ark-solid/packages/solid/src/components/tree-view/examples/filtering.tsx	const { node, indexPath }	TRUE			the module renders `indexPath={[...indexPath, index()]}`: changes on reorder
 solid/no-destructure	ark-solid/packages/solid/src/components/tree-view/examples/lazy-mount.tsx	const { node, indexPath }	TRUE			the module renders `indexPath={[...indexPath, index()]}`: changes on reorder
 solid/no-destructure	ark-solid/packages/solid/src/components/tree-view/examples/links.tsx	const { node, indexPath }	TRUE			the module renders `indexPath={[...indexPath, index()]}`: changes on reorder
-solid/no-destructure	ark-solid/packages/solid/src/providers/hotkeys/hotkeys-options.test.tsx	const Form = ({ onPlain, onModifier, onOptIn }	UNSURE			policy: every read of the locals is setup-only
+solid/no-destructure	ark-solid/packages/solid/src/providers/hotkeys/hotkeys-options.test.tsx	const Form = ({ onPlain, onModifier, onOptIn }	FALSE		#389	every local read once in setup, handed to a call: `props.key` there is the same value (owner decision, #389)
 solid/no-destructure	solid-devtools/packages/frontend/src/dgraph.tsx	const {name, type}	TRUE			the local site passes `node={dgraph.graph()![id]!}`
 solid/no-destructure	solid-devtools/packages/frontend/src/structure.tsx	const {onHoverChange, listenToUpdate, onInspectChange, toggleCollapsed}	TRUE-P			read in a click closure; the only site passes arrow literals
 solid/no-destructure	solid-devtools/packages/frontend/src/structure.tsx	const {name, type, hmr}	TRUE-P			`owner={node.value}` per `<For>` row
