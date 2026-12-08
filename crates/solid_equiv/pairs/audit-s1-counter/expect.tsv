@@ -1,0 +1,9 @@
+# AUDIT S1 counter-pair: a getter on the prop's value rewrites the parent's source between the
+# local's two reads, so B (`props.key` read twice) differs from A (destructured, read once).
+client	dom
+hydrate B/B vs A/A	dom
+hydrate B→A vs A/A	dom
+ssr	html
+ssr	html-bytes
+ssr-hydratable	html
+ssr-hydratable	html-bytes

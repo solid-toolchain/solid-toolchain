@@ -2029,3 +2029,17 @@ fn reads_only_in_setup_are_not_reported() {
         assert_eq!(check(RULE, &source).len(), 1, "{source}");
     }
 }
+
+/// Audit S1 (tanstack `RenderNestedData`, the `_authed.tsx` error component x3): the local is
+/// read twice, with a member read of the prop's own value between (`nested.inner.shout()` then
+/// `nested.whisper()`; `error.message` then `throw error`). A getter on that value can rewrite
+/// what the parent's getter reads, so `props.key` read twice returns two values where the local
+/// holds one (`crates/solid_equiv/pairs/audit-s1-counter` differs in every mode). Nothing in the
+/// module proves the prop's value plain (an exported component, a router's error component), so
+/// both stay reported.
+#[test]
+fn a_member_read_of_the_props_value_between_two_reads_keeps_the_report() {
+    let source = include_str!("../../solid_equiv/pairs/audit-s1-counter/a.tsx");
+    let diagnostics = check(RULE, source);
+    assert_eq!(diagnostics.len(), 2, "{diagnostics:#?}");
+}
