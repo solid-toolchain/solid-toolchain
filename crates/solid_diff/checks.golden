@@ -378,3 +378,4 @@ conformance/solid/packages/web/test/uncommitted-input-overwritten.spec.tsx:152:1
 conformance/solid/packages/web/test/uncommitted-input-overwritten.spec.tsx:166:11 solid/no-unused-signal
 conformance/solid/examples/rendering/shared/src/components/Shell.tsx:15:5 solid/validate-jsx-nesting
 conformance/solid/examples/rendering/shared/src/components/Shell.tsx:26:7 solid/self-closing-comp
+crates/solid_diff/tests/checks/no-write-in-pure-computation-exported.tsx:10:3 solid/no-write-in-pure-computation

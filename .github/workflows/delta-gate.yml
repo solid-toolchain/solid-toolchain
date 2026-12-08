@@ -82,7 +82,8 @@ jobs:
           {
             echo "# Delta gate (${GITHUB_SHA::8})"
             echo
-            # The summary's 1 MB limit: each section's first rows here, every row in the artifact.
+            # The summary's 1 MB limit: each section's first rows here, then its per-rule summary
+            # in a share of its own (a long section keeps it), every row in the artifact.
             crates/solid_diff/scripts/job-summary.sh delta.md
           } >> "$GITHUB_STEP_SUMMARY"
           cp "$RUNNER_TEMP"/delta-gate/delta-*.tsv .

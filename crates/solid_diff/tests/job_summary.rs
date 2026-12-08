@@ -1,40 +1,24 @@
 //! `scripts/job-summary.sh`, the delta gate workflow's job summary (`delta-gate.yml`): each
-//! section's share of rows, and an exit status of 0 however long the gate's output is (the
-//! workflow's step runs under `bash -euo pipefail`, and copies the artifact's TSVs after it).
+//! section's share of rows and its per-rule summary's own share, and an exit status of 0 however
+//! long the gate's output is (the workflow's step runs under `bash -euo pipefail`, and copies the
+//! artifact's TSVs after it).
 
 use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/job-summary.sh");
+const GATE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/delta-gate.mjs");
 
-/// The gate's stdout: `first` rows, then the hydration section with `hydration` rows when given.
-fn output(first: usize, hydration: Option<usize>) -> String {
-    let mut text = String::new();
-    for row in 0..first {
-        writeln!(
-            text,
-            "| first/{row}.tsx | solid/rule | {} | — | lost report | compile |",
-            "m".repeat(120)
-        )
-        .unwrap();
-    }
-    if let Some(rows) = hydration {
-        text.push_str("\n### Hydration passes: hydration unknown and `hydratable: true`\n\n");
-        for row in 0..rows {
-            writeln!(
-                text,
-                "| hydration/{row}.tsx | solid/rule | — | — | lost report | hydratable |"
-            )
-            .unwrap();
-        }
-    }
-    text
+fn dir() -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("job-summary");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 /// The script's stdout on `text`, run as the workflow runs its step; panics on a failure.
 fn summary(name: &str, text: &str) -> String {
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("job-summary");
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dir();
     let file = dir.join(name);
     std::fs::write(&file, text).unwrap();
     let output = Command::new("bash")
@@ -58,37 +42,150 @@ fn summary(name: &str, text: &str) -> String {
     std::fs::read_to_string(dir.join(format!("{name}.out"))).unwrap()
 }
 
-#[test]
-fn short_output_is_whole() {
-    // A blank line of its own before the hydration section (where the first is cut, it has none).
-    let text = output(3, Some(2));
-    assert_eq!(
-        summary("short", &text),
-        text.replace("\n\n### Hydration", "\n\n\n### Hydration")
+/// The gate's stdout (`delta-gate.mjs diff`) where the base reports, and the head does not,
+/// `rows` diagnostics in the first section and `hydration` in each hydration pass, spread over
+/// `rules` rules: one lost-report row each, and a per-rule summary line per rule (and pass).
+fn gate_output(name: &str, rows: usize, hydration: usize, rules: usize) -> String {
+    let dir = dir().join("gate").join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let report = |count: usize| {
+        let mut text = String::new();
+        for at in 0..count {
+            writeln!(
+                text,
+                "fixtures/{at}.tsx:1:1 solid/rule-{}\n  {}\n  > x\n  span 1:1-1:2",
+                at % rules,
+                "m".repeat(120)
+            )
+            .unwrap();
+        }
+        text
+    };
+    let write = |file: &str, text: &str| {
+        let path = dir.join(file);
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    let empty = write("empty.txt", "");
+    let mut command = Command::new("node");
+    command
+        .arg(GATE)
+        .arg("diff")
+        .arg(write("compile.txt", &report(rows)))
+        .arg(&empty)
+        .arg(dir.join("delta"))
+        .args(["--sets", "fixtures"]);
+    let hydrated = write("hydration.txt", &report(hydration));
+    for pass in ["hydration-unknown", "hydratable"] {
+        command
+            .arg(format!("--{pass}-base"))
+            .arg(&hydrated)
+            .arg(format!("--{pass}-head"))
+            .arg(&empty);
+    }
+    command.args(["--hydration-sets", "fixtures"]);
+    let output = command.output().expect("run node");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
     );
-    let text = output(3, None);
-    assert_eq!(summary("no-hydration", &text), text);
+    String::from_utf8(output.stdout).unwrap()
 }
 
-/// A first section far past its share (more than a pipe's buffer past it): the step still
-/// succeeds (no `head` closing a pipe on a writer under `pipefail`: exit 141, the artifact's
-/// TSVs never copied), with 800 lines of it, then the hydration section's 400.
+/// A short output is whole: each per-rule summary in a code block (its columns are aligned with
+/// spaces), every other line as the gate prints it.
 #[test]
-fn long_output_is_cut_per_section_and_succeeds() {
-    let text = output(20_000, Some(20_000));
+fn short_output_is_whole() {
+    let text = "\
+2 changed row(s) over compile (fixtures).
+
+| rule | kind | pass | rows |
+|---|---|---|---:|
+| solid/a | lost report | compile | 2 |
+
+| file | rule | base | head | kind | pass |
+|---|---|---|---|---|---|
+| a.tsx | solid/a | x | — | lost report | compile |
+| b.tsx | solid/a | x | — | lost report | compile |
+
+Per rule (compile (fixtures)): 1 of 1 rule row(s) changed; reports lost 2, gained 0; fixes lost 0, gained 0 (* marks a changed row).
+rule     set       pass     reports base
+solid/a  fixtures  compile             2  *
+
+### Hydration passes: hydration unknown and `hydratable: true` (the `compile` pass's is `hydratable: false`)
+
+0 changed row(s) over hydration-unknown (fixtures); hydratable (fixtures).
+
+
+Per rule (hydration-unknown (fixtures); hydratable (fixtures)): 0 of 0 rule row(s) changed; reports lost 0, gained 0; fixes lost 0, gained 0 (* marks a changed row).
+rule  set  pass  reports base
+";
+    // The text, with each summary's table in a code block.
+    let expected = text
+        .replace("row).\nrule", "row).\n\n```text\nrule")
+        .replace("2  *\n", "2  *\n```\n")
+        .replace(
+            "rule  set  pass  reports base\n",
+            "rule  set  pass  reports base\n```\n",
+        );
+    assert_eq!(summary("short", text), expected);
+    // The gate's own output, a section with no row and none of its summary's lines moved.
+    let text = gate_output("short-gate", 2, 0, 1);
+    let whole = summary("short-gate", &text);
+    assert_eq!(whole.matches("```text\n").count(), 2, "{whole}");
+    assert!(!whole.contains("more line(s)"), "{whole}");
+    assert_eq!(
+        whole.replace("```text\n", "").replace("```\n", ""),
+        text.replace("row).\n", "row).\n\n"),
+        "{whole}"
+    );
+    // An output with no summary (a gate before it had one): its lines as they are.
+    let text = "1 changed row(s) over compile (fixtures).\n\n| a | b |\n|---|---|\n| x | y |\n";
+    assert_eq!(summary("no-summary", text), text);
+}
+
+/// The gate's output with both sections far past their shares (more than a pipe's buffer past
+/// them), and summaries longer than theirs: the step still succeeds (no `head` closing a pipe on
+/// a writer under `pipefail`: exit 141, the artifact's TSVs never copied), and each section
+/// keeps its first rows (800, then 400 for the hydration section), then its per-rule summary's
+/// first 300 lines: a section longer than its share keeps its summary (#370).
+#[test]
+fn long_output_keeps_each_summary_and_succeeds() {
+    let text = gate_output("long-gate", 20_000, 10_000, 400);
     let summary = summary("long", &text);
     let lines: Vec<&str> = summary.lines().collect();
-    assert_eq!(lines.len(), 800 + 1 + 400, "{}", &summary[..200]);
-    assert!(lines[799].starts_with("| first/799.tsx"), "{}", lines[799]);
+    let starts = |at: usize, prefix: &str| {
+        assert!(lines[at].starts_with(prefix), "line {at}: {}", lines[at]);
+    };
+    // The first section: its first 800 lines (the count table and the rows), the cut's note,
+    // then its summary: the first 300 of its 401 lines, in a code block, and the cut's note.
+    starts(0, "20000 changed row(s) over compile");
     assert_eq!(lines[800], "");
-    assert!(
-        lines[801].starts_with("### Hydration passes"),
-        "{}",
-        lines[801]
+    starts(801, "… 19608 more line(s) of this section");
+    starts(
+        803,
+        "Per rule (compile (fixtures)): 400 of 400 rule row(s) changed",
     );
-    assert!(
-        lines[1200].starts_with("| hydration/397.tsx"),
-        "{}",
-        lines[1200]
+    assert_eq!(lines[805], "```text");
+    starts(806, "rule ");
+    starts(807, "solid/rule-0 ");
+    assert_eq!(lines[806 + 300], "```");
+    starts(806 + 302, "… 101 more line(s) of this summary");
+    // The hydration section, under its heading: its 400 lines, its summary (two passes: 801
+    // lines, 300 kept).
+    starts(1110, "### Hydration passes");
+    starts(1112, "20000 changed row(s) over hydration-unknown");
+    starts(1110 + 400, "|");
+    assert_eq!(lines[1511], "");
+    starts(1512, "… 20409 more line(s) of this section");
+    starts(
+        1514,
+        "Per rule (hydration-unknown (fixtures); hydratable (fixtures)): 800 of 800",
     );
+    assert_eq!(lines[1516], "```text");
+    assert_eq!(lines[1517 + 300], "```");
+    starts(1819, "… 501 more line(s) of this summary");
+    assert_eq!(lines.len(), 1820);
+    assert!(summary.len() < 1024 * 1024, "{} bytes", summary.len());
 }
