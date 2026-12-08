@@ -402,6 +402,16 @@ const COMPLETES: &[Probe] = &[
         &["a U U"],
     ),
     (
+        "one-argument createEffect whose default parameter throws: the server calls fn(undefined)",
+        "createEffect((x = null.y) => 1); S(a);",
+        &["a U U"],
+    ),
+    (
+        "one-argument createEffect whose destructured parameter throws on undefined",
+        "createEffect(({ b }) => 1); S(a);",
+        &["a U U"],
+    ),
+    (
         "one-argument createEffect given a binding, a generator or a spread",
         "const f = () => 1;\ncreateEffect(f); createEffect(function* () {}); createEffect(...[() => 1]); S(a);",
         &["a U U"],

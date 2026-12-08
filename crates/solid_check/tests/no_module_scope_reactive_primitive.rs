@@ -978,6 +978,18 @@ fn a_one_argument_effect_before_the_tag_runs_its_compute() {
         "const f = () => 1; createEffect(f);",
         "createEffect(...[() => 1]);",
         "createEffect(() => 1, { name: \"e\" });",
+        // The server calls `fn(undefined)`: a default or a destructured parameter runs (review).
+        "createEffect((x = null.y) => 1);",
+        "createEffect(({ a }) => 1);",
+        "createEffect(([a]) => 1);",
+        "createEffect((x) => x.y);",
+        "createEffect(function () { return this.x; });",
+        // An async function or a generator: not proven (a rejection is unhandled).
+        "createEffect(async () => { throw new Error(\"x\"); });",
+        "createEffect(async () => 1);",
+        "createEffect(function* () {});",
+        // The effect function a second argument passes: not this claim.
+        "createEffect(() => { throw 1; }, undefined);",
     ] {
         silent(&app(body));
     }
