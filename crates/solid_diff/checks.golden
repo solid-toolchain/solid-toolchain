@@ -219,6 +219,7 @@ crates/solid_diff/probes/dom-static-attributes.tsx:8:33 solid/style-prop
 crates/solid_diff/probes/dom-static-closing.tsx:17:22 solid/self-closing-comp
 crates/solid_diff/probes/dom-static-invalid.tsx:3:24 solid/validate-jsx-nesting
 crates/solid_diff/probes/dom-static-invalid.tsx:4:28 solid/validate-jsx-nesting
+crates/solid_diff/probes/dom-template-content-walk.tsx:8:10 solid/no-innerhtml
 crates/solid_diff/probes/dynamic-nesting-after-component.tsx:3:3 solid/validate-jsx-nesting
 crates/solid_diff/probes/dynamic-nesting-dom-in-universal.tsx:3:3 solid/validate-jsx-nesting
 crates/solid_diff/probes/refresh-hoisting.tsx:38:31 solid/no-destructure

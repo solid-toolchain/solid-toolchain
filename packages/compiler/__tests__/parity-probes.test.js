@@ -1089,6 +1089,15 @@ const a = <div /*c1*/ title={t()} /*c2*/ class="a">{x()}</div>;
   "deeply parenthesized jsx": `
 const a = (((<div>{x()}</div>)));
 `,
+  // #286: the walk into a <template> element's children is Babel's (`firstChild`, which is
+  // null at runtime: the children are in the inert content), so the client build throws the
+  // same error as Solid's own output.
+  "elements inside a template element": `
+const a = <template><div innerHTML="<b>x</b>"><i>kid</i></div></template>;
+const b = <template><div innerHTML={html()} /></template>;
+const c = <template><span>{x()}</span><b onClick={go} /></template>;
+const d = <section><template><p class="a">s</p></template><i>{x()}</i></section>;
+`,
 
   // --- Round 6: scope-aware binding classification. Identifier
   // classifications (const refs, resolvable event handlers, static value

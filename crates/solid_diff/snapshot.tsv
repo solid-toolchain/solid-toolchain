@@ -1053,6 +1053,7 @@ config/refresh-jsx	crates/solid_diff/probes/dom-static-unicode.tsx	af64724c8602e
 config/refresh-jsx	crates/solid_diff/probes/dom-static-values-scoping.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/dom-static-values.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/dom-static-walk-ids.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
+config/refresh-jsx	crates/solid_diff/probes/dom-template-content-walk.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/dom-textarea-boolean.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/dom-textarea-children.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/dom-textarea-literal.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
@@ -2797,6 +2798,7 @@ jsx/dom	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56a09 - - - -
 jsx/dom	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
+jsx/dom	crates/solid_diff/probes/dom-template-content-walk.tsx	284669d674174a53 - - - - -
 jsx/dom	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
 jsx/dom	crates/solid_diff/probes/dom-textarea-children.tsx	8eb03001911b6db4 - - - - -
 jsx/dom	crates/solid_diff/probes/dom-textarea-literal.tsx	9c0a09cdbd91b254 - - - - -
@@ -4140,6 +4142,7 @@ jsx/dom-hydratable	crates/solid_diff/probes/dom-static-unicode.tsx	7573c1231ed19
 jsx/dom-hydratable	crates/solid_diff/probes/dom-static-values-scoping.tsx	8e1843170e6bf918 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/dom-static-values.tsx	a63574a61f350c82 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/dom-static-walk-ids.tsx	46a88114620b2449 - - - - -
+jsx/dom-hydratable	crates/solid_diff/probes/dom-template-content-walk.tsx	146c2a36c5d75723 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/dom-textarea-boolean.tsx	13ddb5531c1d9c6e - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/dom-textarea-children.tsx	953119b12bcd4b44 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/dom-textarea-literal.tsx	1ccad79211cddbdd - - - - -
@@ -5483,6 +5486,7 @@ jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-static-unicode.tsx	7573c1231
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-static-values-scoping.tsx	8e1843170e6bf918 - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-static-values.tsx	f77391b08a24d3d2 - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-static-walk-ids.tsx	62813d876b0c6b71 - - - - -
+jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-template-content-walk.tsx	0bd72c742cc2be7f - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-textarea-boolean.tsx	13ddb5531c1d9c6e - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-textarea-children.tsx	ee572b2e7af5534e - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-textarea-literal.tsx	b1e2db4a7425389f - - - - -
@@ -6826,6 +6830,7 @@ jsx/dom/built-ins	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56a
 jsx/dom/built-ins	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
+jsx/dom/built-ins	crates/solid_diff/probes/dom-template-content-walk.tsx	284669d674174a53 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/dom-textarea-children.tsx	8eb03001911b6db4 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/dom-textarea-literal.tsx	9c0a09cdbd91b254 - - - - -
@@ -8169,6 +8174,7 @@ jsx/dom/delegated-events	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
+jsx/dom/delegated-events	crates/solid_diff/probes/dom-template-content-walk.tsx	284669d674174a53 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-textarea-children.tsx	8eb03001911b6db4 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-textarea-literal.tsx	9c0a09cdbd91b254 - - - - -
@@ -9512,6 +9518,7 @@ jsx/dom/dev	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56a09 - -
 jsx/dom/dev	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/dev	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
+jsx/dom/dev	crates/solid_diff/probes/dom-template-content-walk.tsx	5be67385d4e529ab - - - - -
 jsx/dom/dev	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/dom-textarea-children.tsx	c75696949adf9ba5 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/dom-textarea-literal.tsx	29ff8906e5eebc28 - - - - -
@@ -10855,6 +10862,7 @@ jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-static-unicode.tsx	8ad
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
+jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-template-content-walk.tsx	be6821a2a73a2ef9 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-textarea-children.tsx	f2ab69d334eddd4e - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-textarea-literal.tsx	e534ddd6a74df966 - - - - -
@@ -12198,6 +12206,7 @@ jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-static-unicode.tsx	8ad92
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
+jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-template-content-walk.tsx	2fcd5c20c8610102 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-textarea-children.tsx	f0e011ee7011e0b3 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-textarea-literal.tsx	96079466c393e26c - - - - -
@@ -13541,6 +13550,7 @@ jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c6
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
+jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-template-content-walk.tsx	284669d674174a53 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-textarea-children.tsx	8eb03001911b6db4 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-textarea-literal.tsx	9c0a09cdbd91b254 - - - - -
@@ -14884,6 +14894,7 @@ jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-static-unicode.tsx	91
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-static-values-scoping.tsx	236114e63cc649b6 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-static-values.tsx	707c97124935e0f6 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-static-walk-ids.tsx	bb50dc180f202c93 - - - - -
+jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-template-content-walk.tsx	8b4e8abef6f5a8d7 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-textarea-boolean.tsx	ec0d8e5e7cb49dbd - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-textarea-children.tsx	e6e7c74493d79ed7 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-textarea-literal.tsx	527b1191f492339b - - - - -
@@ -16227,6 +16238,7 @@ jsx/dom/lower-show-off	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c69
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
+jsx/dom/lower-show-off	crates/solid_diff/probes/dom-template-content-walk.tsx	284669d674174a53 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-textarea-children.tsx	8eb03001911b6db4 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-textarea-literal.tsx	9c0a09cdbd91b254 - - - - -
@@ -17570,6 +17582,7 @@ jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-static-unicode.tsx	8ad92
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
+jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-template-content-walk.tsx	284669d674174a53 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-textarea-children.tsx	8eb03001911b6db4 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-textarea-literal.tsx	9c0a09cdbd91b254 - - - - -
@@ -18913,6 +18926,7 @@ jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
+jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-template-content-walk.tsx	284669d674174a53 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-textarea-children.tsx	8eb03001911b6db4 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-textarea-literal.tsx	9c0a09cdbd91b254 - - - - -
@@ -20256,6 +20270,7 @@ jsx/dom/module-name	crates/solid_diff/probes/dom-static-unicode.tsx	f790572798fc
 jsx/dom/module-name	crates/solid_diff/probes/dom-static-values-scoping.tsx	346b432cbb74f748 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/dom-static-values.tsx	59b5e519feaeb78e - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/dom-static-walk-ids.tsx	0c348d84be781ed3 - - - - -
+jsx/dom/module-name	crates/solid_diff/probes/dom-template-content-walk.tsx	eeddb16151e852e3 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/dom-textarea-boolean.tsx	7021cc42e2e247e6 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/dom-textarea-children.tsx	d41311c0094efd24 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/dom-textarea-literal.tsx	c25ea924328f9b0c - - - - -
@@ -21599,6 +21614,7 @@ jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-static-unicode.t
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-static-walk-ids.tsx	215afcb154dcccd9 - - - - -
+jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-template-content-walk.tsx	284669d674174a53 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-textarea-children.tsx	8eb03001911b6db4 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-textarea-literal.tsx	9c0a09cdbd91b254 - - - - -
@@ -22942,6 +22958,7 @@ jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-static-unicode.tsx	8ad92
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-static-values-scoping.tsx	6ccbe8268e45ca15 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
+jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-template-content-walk.tsx	284669d674174a53 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-textarea-children.tsx	8eb03001911b6db4 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-textarea-literal.tsx	9196356786472cff - - - - -
@@ -24285,6 +24302,7 @@ jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
+jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-template-content-walk.tsx	284669d674174a53 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-textarea-children.tsx	8eb03001911b6db4 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-textarea-literal.tsx	9c0a09cdbd91b254 - - - - -
@@ -25628,6 +25646,7 @@ jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-static-unicode.tsx	8ad
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
+jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-template-content-walk.tsx	284669d674174a53 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-textarea-children.tsx	8eb03001911b6db4 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-textarea-literal.tsx	9c0a09cdbd91b254 - - - - -
@@ -26971,6 +26990,7 @@ jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-static-unicode.t
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-static-values.tsx	dd467f7ee6e3791e - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
+jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-template-content-walk.tsx	284669d674174a53 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-textarea-children.tsx	8eb03001911b6db4 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-textarea-literal.tsx	9c0a09cdbd91b254 - - - - -
@@ -28314,6 +28334,7 @@ jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-static-unicode.tsx
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
+jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-template-content-walk.tsx	284669d674174a53 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-textarea-children.tsx	8eb03001911b6db4 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-textarea-literal.tsx	9c0a09cdbd91b254 - - - - -
@@ -29657,6 +29678,7 @@ jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-static-unicode.tsx	75e3874b
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-static-values.tsx	94f110f6869a0c26 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-static-walk-ids.tsx	4f5fd31aa546df59 - - - - -
+jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-template-content-walk.tsx	9d01d7063ddf7a35 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-textarea-children.tsx	8eb03001911b6db4 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-textarea-literal.tsx	90641795ec58b4a6 - - - - -
@@ -31000,6 +31022,7 @@ jsx/dom/require-import-source	crates/solid_diff/probes/dom-static-unicode.tsx	85
 jsx/dom/require-import-source	crates/solid_diff/probes/dom-static-values-scoping.tsx	3398db5acb37a869 - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/dom-static-values.tsx	d0b28f72143b9cb9 - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/dom-static-walk-ids.tsx	d6829e88cd66606f - - - - -
+jsx/dom/require-import-source	crates/solid_diff/probes/dom-template-content-walk.tsx	8b1e92f57951b46a - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/dom-textarea-boolean.tsx	4ec5e9a72cea0f34 - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/dom-textarea-children.tsx	59ddf93629a1ffe8 - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/dom-textarea-literal.tsx	40344d8f9a0f7692 - - - - -
@@ -32343,6 +32366,7 @@ jsx/dom/source-map	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56
 jsx/dom/source-map	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 932d5cfc9cd5ac24 - - - -
 jsx/dom/source-map	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee aa7b0a058467a515 - - - -
 jsx/dom/source-map	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 be184aee21ff1667 - - - -
+jsx/dom/source-map	crates/solid_diff/probes/dom-template-content-walk.tsx	284669d674174a53 93a6fa0762bd3b99 - - - -
 jsx/dom/source-map	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 b71fcee0c53f941d - - - -
 jsx/dom/source-map	crates/solid_diff/probes/dom-textarea-children.tsx	8eb03001911b6db4 241ab4a6089d2151 - - - -
 jsx/dom/source-map	crates/solid_diff/probes/dom-textarea-literal.tsx	9c0a09cdbd91b254 139e3f4495bd1b70 - - - -
@@ -33686,6 +33710,7 @@ jsx/dom/source-names	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c
 jsx/dom/source-names	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
+jsx/dom/source-names	crates/solid_diff/probes/dom-template-content-walk.tsx	5be67385d4e529ab - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/dom-textarea-children.tsx	6800f0d6457ae7db - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/dom-textarea-literal.tsx	e3af3453bfaf8b40 - - - - -
@@ -35029,6 +35054,7 @@ jsx/dom/static-marker	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696
 jsx/dom/static-marker	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
+jsx/dom/static-marker	crates/solid_diff/probes/dom-template-content-walk.tsx	284669d674174a53 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/dom-textarea-children.tsx	8eb03001911b6db4 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/dom-textarea-literal.tsx	9c0a09cdbd91b254 - - - - -
@@ -36372,6 +36398,7 @@ jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
+jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-template-content-walk.tsx	284669d674174a53 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-textarea-children.tsx	8eb03001911b6db4 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-textarea-literal.tsx	9c0a09cdbd91b254 - - - - -
@@ -37715,6 +37742,7 @@ jsx/dom/validate-off	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c
 jsx/dom/validate-off	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
+jsx/dom/validate-off	crates/solid_diff/probes/dom-template-content-walk.tsx	284669d674174a53 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/dom-textarea-children.tsx	8eb03001911b6db4 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/dom-textarea-literal.tsx	9c0a09cdbd91b254 - - - - -
@@ -39058,6 +39086,7 @@ jsx/dynamic	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56a09 - -
 jsx/dynamic	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dynamic	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dynamic	crates/solid_diff/probes/dom-static-walk-ids.tsx	af64724c8602eb6e - - - - edb410e234646da3
+jsx/dynamic	crates/solid_diff/probes/dom-template-content-walk.tsx	9d432539ddef6b6d - - - - -
 jsx/dynamic	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
 jsx/dynamic	crates/solid_diff/probes/dom-textarea-children.tsx	47521e0ded0a0847 - - - - -
 jsx/dynamic	crates/solid_diff/probes/dom-textarea-literal.tsx	ff2bc906ba72eb9f - - - - -
@@ -40401,6 +40430,7 @@ jsx/dynamic-hydratable	crates/solid_diff/probes/dom-static-unicode.tsx	7573c1231
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-static-values-scoping.tsx	8e1843170e6bf918 - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-static-values.tsx	a63574a61f350c82 - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-static-walk-ids.tsx	af64724c8602eb6e - - - - edb410e234646da3
+jsx/dynamic-hydratable	crates/solid_diff/probes/dom-template-content-walk.tsx	08f15c7ff5a90ec0 - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-textarea-boolean.tsx	13ddb5531c1d9c6e - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-textarea-children.tsx	ab66e8aed064021e - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-textarea-literal.tsx	077d46f027924af3 - - - - -
@@ -41744,6 +41774,7 @@ jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-static-unicode.tsx	7573c
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-static-values-scoping.tsx	8e1843170e6bf918 - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-static-values.tsx	f77391b08a24d3d2 - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-static-walk-ids.tsx	af64724c8602eb6e - - - - edb410e234646da3
+jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-template-content-walk.tsx	bc77a8eb6448f7dc - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-textarea-boolean.tsx	13ddb5531c1d9c6e - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-textarea-children.tsx	7bef1c406a13682c - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-textarea-literal.tsx	957479723fa02335 - - - - -
@@ -43087,6 +43118,7 @@ jsx/dynamic/dev	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56a09
 jsx/dynamic/dev	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/dom-static-walk-ids.tsx	af64724c8602eb6e - - - - edb410e234646da3
+jsx/dynamic/dev	crates/solid_diff/probes/dom-template-content-walk.tsx	1771fa0472457da1 - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/dom-textarea-children.tsx	04b97536c0038edb - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/dom-textarea-literal.tsx	6dabf44bf8522bae - - - - -
@@ -44430,6 +44462,7 @@ jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-static-unicode.tsx	afaa
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-static-values-scoping.tsx	6a09bae0d5c8c775 - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-static-values.tsx	a6643a820b3a853f - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-static-walk-ids.tsx	008092dcabd1f0e0 - - - - -
+jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-template-content-walk.tsx	474177e2dd7df84f - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-textarea-boolean.tsx	df2c1011cd5d2300 - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-textarea-children.tsx	c56dc0c785fb8287 - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-textarea-literal.tsx	1e0aeb99669cbcb9 - - - - -
@@ -45773,6 +45806,7 @@ jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-static-unicode.
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-static-values-scoping.tsx	1b5545810ab18f5f - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-static-values.tsx	3945e50260430fa7 - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-static-walk-ids.tsx	af64724c8602eb6e - - - - edb410e234646da3
+jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-template-content-walk.tsx	618a215db48af2e7 - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-textarea-boolean.tsx	a6d127825da5fe71 - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-textarea-children.tsx	f6dbc8832ce46911 - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-textarea-literal.tsx	8803b2bd12148f26 - - - - -
@@ -47116,6 +47150,7 @@ jsx/dynamic/source-map	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c69
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 932d5cfc9cd5ac24 - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee aa7b0a058467a515 - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-static-walk-ids.tsx	af64724c8602eb6e - - - - edb410e234646da3
+jsx/dynamic/source-map	crates/solid_diff/probes/dom-template-content-walk.tsx	9d432539ddef6b6d 93a6fa0762bd3b99 - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 b71fcee0c53f941d - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-textarea-children.tsx	47521e0ded0a0847 241ab4a6089d2151 - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-textarea-literal.tsx	ff2bc906ba72eb9f 139e3f4495bd1b70 - - - -
@@ -48459,6 +48494,7 @@ jsx/ssr	crates/solid_diff/probes/dom-static-unicode.tsx	1e674aa4c5a9f6f0 - - - -
 jsx/ssr	crates/solid_diff/probes/dom-static-values-scoping.tsx	2186f7042be84d76 - - - - -
 jsx/ssr	crates/solid_diff/probes/dom-static-values.tsx	cb311553cf461748 - - - - -
 jsx/ssr	crates/solid_diff/probes/dom-static-walk-ids.tsx	80bc1c5882ad8b04 - - - - -
+jsx/ssr	crates/solid_diff/probes/dom-template-content-walk.tsx	cc8baa34da4e495a - - - - -
 jsx/ssr	crates/solid_diff/probes/dom-textarea-boolean.tsx	91cdd056e72a50cd - - - - -
 jsx/ssr	crates/solid_diff/probes/dom-textarea-children.tsx	11523984e4428037 - - - - -
 jsx/ssr	crates/solid_diff/probes/dom-textarea-literal.tsx	c28eaee2bf17e6da - - - - -
@@ -49802,6 +49838,7 @@ jsx/ssr-hydratable	crates/solid_diff/probes/dom-static-unicode.tsx	ba7a9ace002d2
 jsx/ssr-hydratable	crates/solid_diff/probes/dom-static-values-scoping.tsx	ed1a5c2c9a0bbc9d - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/dom-static-values.tsx	ee7fb35d42e118d1 - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/dom-static-walk-ids.tsx	15cd2854f6b09b02 - - - - -
+jsx/ssr-hydratable	crates/solid_diff/probes/dom-template-content-walk.tsx	713139e479f806df - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/dom-textarea-boolean.tsx	511696e1f953dc23 - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/dom-textarea-children.tsx	cd2663116c08b2c3 - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/dom-textarea-literal.tsx	31f440209d195f9a - - - - -
@@ -51145,6 +51182,7 @@ jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-static-unicode.tsx	ba
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-static-values-scoping.tsx	ed1a5c2c9a0bbc9d 68a3e3b01c4166ef - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-static-values.tsx	ee7fb35d42e118d1 3216f92d1aa8ed7d - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-static-walk-ids.tsx	15cd2854f6b09b02 e645730a62e4f3c2 - - - -
+jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-template-content-walk.tsx	713139e479f806df 8a247b45f223fc49 - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-textarea-boolean.tsx	511696e1f953dc23 9b2180866c0c2233 - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-textarea-children.tsx	cd2663116c08b2c3 10d80e5a122c2327 - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-textarea-literal.tsx	31f440209d195f9a 595902bcc7037867 - - - -
@@ -52488,6 +52526,7 @@ jsx/ssr/dev	crates/solid_diff/probes/dom-static-unicode.tsx	1e674aa4c5a9f6f0 - -
 jsx/ssr/dev	crates/solid_diff/probes/dom-static-values-scoping.tsx	2186f7042be84d76 - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/dom-static-values.tsx	cb311553cf461748 - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/dom-static-walk-ids.tsx	80bc1c5882ad8b04 - - - - -
+jsx/ssr/dev	crates/solid_diff/probes/dom-template-content-walk.tsx	ade25912a1b077c3 - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/dom-textarea-boolean.tsx	91cdd056e72a50cd - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/dom-textarea-children.tsx	11523984e4428037 - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/dom-textarea-literal.tsx	c28eaee2bf17e6da - - - - -
@@ -53831,6 +53870,7 @@ jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-static-unicode.tsx	1e674aa4
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-static-values-scoping.tsx	2186f7042be84d76 - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-static-values.tsx	cb311553cf461748 - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-static-walk-ids.tsx	80bc1c5882ad8b04 - - - - -
+jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-template-content-walk.tsx	cc8baa34da4e495a - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-textarea-boolean.tsx	91cdd056e72a50cd - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-textarea-children.tsx	11523984e4428037 - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-textarea-literal.tsx	c28eaee2bf17e6da - - - - -
@@ -55174,6 +55214,7 @@ jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-static-unicode.t
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-static-values-scoping.tsx	2186f7042be84d76 fa092ab3f2256d04 - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-static-values.tsx	cb311553cf461748 db3f2436e3f793f7 - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-static-walk-ids.tsx	80bc1c5882ad8b04 c7289198dc54f960 - - - -
+jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-template-content-walk.tsx	cc8baa34da4e495a 9ee6d1bcfbfa4292 - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-textarea-boolean.tsx	91cdd056e72a50cd e0b021397895663d - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-textarea-children.tsx	11523984e4428037 09eb674ca42bf59d - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-textarea-literal.tsx	c28eaee2bf17e6da 45ea329a8eefa8ac - - - -
@@ -56517,6 +56558,7 @@ jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-static-unicode
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-static-values-scoping.tsx	2186f7042be84d76 - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-static-values.tsx	cb311553cf461748 - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-static-walk-ids.tsx	80bc1c5882ad8b04 - - - - -
+jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-template-content-walk.tsx	ade25912a1b077c3 - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-textarea-boolean.tsx	91cdd056e72a50cd - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-textarea-children.tsx	11523984e4428037 - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-textarea-literal.tsx	c28eaee2bf17e6da - - - - -
@@ -57860,6 +57902,7 @@ jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-static-unicode.tsx	1e6
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-static-values-scoping.tsx	2186f7042be84d76 - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-static-values.tsx	cb311553cf461748 - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-static-walk-ids.tsx	80bc1c5882ad8b04 - - - - -
+jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-template-content-walk.tsx	cc8baa34da4e495a - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-textarea-boolean.tsx	91cdd056e72a50cd - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-textarea-children.tsx	11523984e4428037 - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-textarea-literal.tsx	c28eaee2bf17e6da - - - - -
@@ -59203,6 +59246,7 @@ jsx/ssr/source-map	crates/solid_diff/probes/dom-static-unicode.tsx	1e674aa4c5a9f
 jsx/ssr/source-map	crates/solid_diff/probes/dom-static-values-scoping.tsx	2186f7042be84d76 fa092ab3f2256d04 - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/dom-static-values.tsx	cb311553cf461748 db3f2436e3f793f7 - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/dom-static-walk-ids.tsx	80bc1c5882ad8b04 c7289198dc54f960 - - - -
+jsx/ssr/source-map	crates/solid_diff/probes/dom-template-content-walk.tsx	cc8baa34da4e495a 9ee6d1bcfbfa4292 - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/dom-textarea-boolean.tsx	91cdd056e72a50cd e0b021397895663d - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/dom-textarea-children.tsx	11523984e4428037 09eb674ca42bf59d - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/dom-textarea-literal.tsx	c28eaee2bf17e6da 45ea329a8eefa8ac - - - -
@@ -60546,6 +60590,7 @@ jsx/ssr/source-names	crates/solid_diff/probes/dom-static-unicode.tsx	1e674aa4c5a
 jsx/ssr/source-names	crates/solid_diff/probes/dom-static-values-scoping.tsx	2186f7042be84d76 - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/dom-static-values.tsx	cb311553cf461748 - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/dom-static-walk-ids.tsx	80bc1c5882ad8b04 - - - - -
+jsx/ssr/source-names	crates/solid_diff/probes/dom-template-content-walk.tsx	ade25912a1b077c3 - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/dom-textarea-boolean.tsx	91cdd056e72a50cd - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/dom-textarea-children.tsx	11523984e4428037 - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/dom-textarea-literal.tsx	c28eaee2bf17e6da - - - - -
@@ -61889,6 +61934,7 @@ jsx/universal	crates/solid_diff/probes/dom-static-unicode.tsx	afaaa83552793bb6 -
 jsx/universal	crates/solid_diff/probes/dom-static-values-scoping.tsx	6a09bae0d5c8c775 - - - - -
 jsx/universal	crates/solid_diff/probes/dom-static-values.tsx	a6643a820b3a853f - - - - -
 jsx/universal	crates/solid_diff/probes/dom-static-walk-ids.tsx	008092dcabd1f0e0 - - - - -
+jsx/universal	crates/solid_diff/probes/dom-template-content-walk.tsx	474177e2dd7df84f - - - - -
 jsx/universal	crates/solid_diff/probes/dom-textarea-boolean.tsx	df2c1011cd5d2300 - - - - -
 jsx/universal	crates/solid_diff/probes/dom-textarea-children.tsx	c56dc0c785fb8287 - - - - -
 jsx/universal	crates/solid_diff/probes/dom-textarea-literal.tsx	1e0aeb99669cbcb9 - - - - -
@@ -63232,6 +63278,7 @@ jsx/universal/built-ins	crates/solid_diff/probes/dom-static-unicode.tsx	afaaa835
 jsx/universal/built-ins	crates/solid_diff/probes/dom-static-values-scoping.tsx	6a09bae0d5c8c775 - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/dom-static-values.tsx	a6643a820b3a853f - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/dom-static-walk-ids.tsx	008092dcabd1f0e0 - - - - -
+jsx/universal/built-ins	crates/solid_diff/probes/dom-template-content-walk.tsx	474177e2dd7df84f - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/dom-textarea-boolean.tsx	df2c1011cd5d2300 - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/dom-textarea-children.tsx	c56dc0c785fb8287 - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/dom-textarea-literal.tsx	1e0aeb99669cbcb9 - - - - -
@@ -64575,6 +64622,7 @@ jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-static-unicode.t
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-static-values-scoping.tsx	6a09bae0d5c8c775 - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-static-values.tsx	a6643a820b3a853f - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-static-walk-ids.tsx	008092dcabd1f0e0 - - - - -
+jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-template-content-walk.tsx	7b8bdbae5d0af8d1 - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-textarea-boolean.tsx	df2c1011cd5d2300 - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-textarea-children.tsx	fe4e1ded62e47f9b - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-textarea-literal.tsx	1bb74893628d8a03 - - - - -
@@ -65918,6 +65966,7 @@ jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-static-unicode.tsx
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-static-values-scoping.tsx	6a09bae0d5c8c775 - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-static-values.tsx	a6643a820b3a853f - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-static-walk-ids.tsx	008092dcabd1f0e0 - - - - -
+jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-template-content-walk.tsx	bc7439f2d0ca2d0e - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-textarea-boolean.tsx	df2c1011cd5d2300 - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-textarea-children.tsx	1232b1b4d7ffe7f6 - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-textarea-literal.tsx	1bbceb5a65785983 - - - - -
@@ -67261,6 +67310,7 @@ jsx/universal/lower-show-off	crates/solid_diff/probes/dom-static-unicode.tsx	afa
 jsx/universal/lower-show-off	crates/solid_diff/probes/dom-static-values-scoping.tsx	6a09bae0d5c8c775 - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/dom-static-values.tsx	a6643a820b3a853f - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/dom-static-walk-ids.tsx	008092dcabd1f0e0 - - - - -
+jsx/universal/lower-show-off	crates/solid_diff/probes/dom-template-content-walk.tsx	474177e2dd7df84f - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/dom-textarea-boolean.tsx	df2c1011cd5d2300 - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/dom-textarea-children.tsx	c56dc0c785fb8287 - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/dom-textarea-literal.tsx	1e0aeb99669cbcb9 - - - - -
@@ -68604,6 +68654,7 @@ jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-static-unicode.tsx
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-static-values-scoping.tsx	6a09bae0d5c8c775 - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-static-values.tsx	a6643a820b3a853f - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-static-walk-ids.tsx	008092dcabd1f0e0 - - - - -
+jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-template-content-walk.tsx	474177e2dd7df84f - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-textarea-boolean.tsx	df2c1011cd5d2300 - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-textarea-children.tsx	2a1a721f9e6eed35 - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-textarea-literal.tsx	1e0aeb99669cbcb9 - - - - -
@@ -69947,6 +69998,7 @@ jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-static-unicode.tsx	a
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-static-values-scoping.tsx	6a09bae0d5c8c775 - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-static-values.tsx	a6643a820b3a853f - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-static-walk-ids.tsx	008092dcabd1f0e0 - - - - -
+jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-template-content-walk.tsx	474177e2dd7df84f - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-textarea-boolean.tsx	df2c1011cd5d2300 - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-textarea-children.tsx	6b0a38863bd379dc - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-textarea-literal.tsx	1e0aeb99669cbcb9 - - - - -
@@ -71290,6 +71342,7 @@ jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-static-unicode.t
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-static-values-scoping.tsx	6a09bae0d5c8c775 - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-static-values.tsx	a6643a820b3a853f - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-static-walk-ids.tsx	008092dcabd1f0e0 - - - - -
+jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-template-content-walk.tsx	474177e2dd7df84f - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-textarea-boolean.tsx	df2c1011cd5d2300 - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-textarea-children.tsx	080340ef8419cee6 - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-textarea-literal.tsx	1e0aeb99669cbcb9 - - - - -
@@ -72633,6 +72686,7 @@ jsx/universal/source-map	crates/solid_diff/probes/dom-static-unicode.tsx	4259bc1
 jsx/universal/source-map	crates/solid_diff/probes/dom-static-values-scoping.tsx	142e0717c11beb55 53d04b20a986f231 - - - -
 jsx/universal/source-map	crates/solid_diff/probes/dom-static-values.tsx	aea592a967a012dc 15b606c216b72253 - - - -
 jsx/universal/source-map	crates/solid_diff/probes/dom-static-walk-ids.tsx	46c6361309a64d19 566236600a914aad - - - -
+jsx/universal/source-map	crates/solid_diff/probes/dom-template-content-walk.tsx	2f47860f1910adae 6336e8b66b3a91c2 - - - -
 jsx/universal/source-map	crates/solid_diff/probes/dom-textarea-boolean.tsx	fe47d42c7e44eead 62924f8da38e9044 - - - -
 jsx/universal/source-map	crates/solid_diff/probes/dom-textarea-children.tsx	638b9db7c11a74b8 6465615bba9adfac - - - -
 jsx/universal/source-map	crates/solid_diff/probes/dom-textarea-literal.tsx	c8fa0be1d94acd37 43053d7d208230de - - - -
@@ -73976,6 +74030,7 @@ jsx/universal/static-marker	crates/solid_diff/probes/dom-static-unicode.tsx	afaa
 jsx/universal/static-marker	crates/solid_diff/probes/dom-static-values-scoping.tsx	6a09bae0d5c8c775 - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/dom-static-values.tsx	a6643a820b3a853f - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/dom-static-walk-ids.tsx	008092dcabd1f0e0 - - - - -
+jsx/universal/static-marker	crates/solid_diff/probes/dom-template-content-walk.tsx	474177e2dd7df84f - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/dom-textarea-boolean.tsx	df2c1011cd5d2300 - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/dom-textarea-children.tsx	c56dc0c785fb8287 - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/dom-textarea-literal.tsx	1e0aeb99669cbcb9 - - - - -
@@ -75319,6 +75374,7 @@ jsx/unsupported-generate	crates/solid_diff/probes/dom-static-unicode.tsx	af64724
 jsx/unsupported-generate	crates/solid_diff/probes/dom-static-values-scoping.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/dom-static-values.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/dom-static-walk-ids.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
+jsx/unsupported-generate	crates/solid_diff/probes/dom-template-content-walk.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/dom-textarea-boolean.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/dom-textarea-children.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/dom-textarea-literal.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
@@ -76714,6 +76770,7 @@ lazy	crates/solid_diff/probes/dom-static-unicode.tsx	85c71ac6c7abcea3 - - - - -
 lazy	crates/solid_diff/probes/dom-static-values-scoping.tsx	3398db5acb37a869 - - - - -
 lazy	crates/solid_diff/probes/dom-static-values.tsx	d0b28f72143b9cb9 - - - - -
 lazy	crates/solid_diff/probes/dom-static-walk-ids.tsx	d6829e88cd66606f - - - - -
+lazy	crates/solid_diff/probes/dom-template-content-walk.tsx	8b1e92f57951b46a - - - - -
 lazy	crates/solid_diff/probes/dom-textarea-boolean.tsx	4ec5e9a72cea0f34 - - - - -
 lazy	crates/solid_diff/probes/dom-textarea-children.tsx	59ddf93629a1ffe8 - - - - -
 lazy	crates/solid_diff/probes/dom-textarea-literal.tsx	40344d8f9a0f7692 - - - - -
@@ -78223,6 +78280,7 @@ lazy/source-map	crates/solid_diff/probes/dom-static-unicode.tsx	85c71ac6c7abcea3
 lazy/source-map	crates/solid_diff/probes/dom-static-values-scoping.tsx	3398db5acb37a869 - - - - -
 lazy/source-map	crates/solid_diff/probes/dom-static-values.tsx	d0b28f72143b9cb9 - - - - -
 lazy/source-map	crates/solid_diff/probes/dom-static-walk-ids.tsx	d6829e88cd66606f - - - - -
+lazy/source-map	crates/solid_diff/probes/dom-template-content-walk.tsx	8b1e92f57951b46a - - - - -
 lazy/source-map	crates/solid_diff/probes/dom-textarea-boolean.tsx	4ec5e9a72cea0f34 - - - - -
 lazy/source-map	crates/solid_diff/probes/dom-textarea-children.tsx	59ddf93629a1ffe8 - - - - -
 lazy/source-map	crates/solid_diff/probes/dom-textarea-literal.tsx	40344d8f9a0f7692 - - - - -
@@ -79642,6 +79700,7 @@ refresh/esm	crates/solid_diff/probes/dom-static-unicode.tsx	af64724c8602eb6e - -
 refresh/esm	crates/solid_diff/probes/dom-static-values-scoping.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/dom-static-values.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/dom-static-walk-ids.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
+refresh/esm	crates/solid_diff/probes/dom-template-content-walk.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/dom-textarea-boolean.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/dom-textarea-children.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/dom-textarea-literal.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
@@ -80904,6 +80963,7 @@ refresh/no-filename	crates/solid_diff/probes/dom-static-unicode.tsx	85c71ac6c7ab
 refresh/no-filename	crates/solid_diff/probes/dom-static-values-scoping.tsx	1ede564761837d85 8007096507667c19 - - - -
 refresh/no-filename	crates/solid_diff/probes/dom-static-values.tsx	d0b28f72143b9cb9 - - - - -
 refresh/no-filename	crates/solid_diff/probes/dom-static-walk-ids.tsx	d6829e88cd66606f - - - - -
+refresh/no-filename	crates/solid_diff/probes/dom-template-content-walk.tsx	57fc2777619fb0fa a7c305bc34f40d6d - - - -
 refresh/no-filename	crates/solid_diff/probes/dom-textarea-boolean.tsx	4ec5e9a72cea0f34 - - - - -
 refresh/no-filename	crates/solid_diff/probes/dom-textarea-children.tsx	f3515e25199ed5ab 1efeed21e192136b - - - -
 refresh/no-filename	crates/solid_diff/probes/dom-textarea-literal.tsx	40344d8f9a0f7692 - - - - -
@@ -82166,6 +82226,7 @@ refresh/no-fix-render	crates/solid_diff/probes/dom-static-unicode.tsx	85c71ac6c7
 refresh/no-fix-render	crates/solid_diff/probes/dom-static-values-scoping.tsx	7112b20d9ab2375b - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/dom-static-values.tsx	d0b28f72143b9cb9 - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/dom-static-walk-ids.tsx	d6829e88cd66606f - - - - -
+refresh/no-fix-render	crates/solid_diff/probes/dom-template-content-walk.tsx	a9a8acb57affb7dd - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/dom-textarea-boolean.tsx	4ec5e9a72cea0f34 - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/dom-textarea-children.tsx	427c223f19bbcfef - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/dom-textarea-literal.tsx	40344d8f9a0f7692 - - - - -
@@ -83428,6 +83489,7 @@ refresh/not-granular	crates/solid_diff/probes/dom-static-unicode.tsx	85c71ac6c7a
 refresh/not-granular	crates/solid_diff/probes/dom-static-values-scoping.tsx	8e55b7c93e79b6e4 - - - - -
 refresh/not-granular	crates/solid_diff/probes/dom-static-values.tsx	d0b28f72143b9cb9 - - - - -
 refresh/not-granular	crates/solid_diff/probes/dom-static-walk-ids.tsx	d6829e88cd66606f - - - - -
+refresh/not-granular	crates/solid_diff/probes/dom-template-content-walk.tsx	d88a29b2a7edce2b - - - - -
 refresh/not-granular	crates/solid_diff/probes/dom-textarea-boolean.tsx	4ec5e9a72cea0f34 - - - - -
 refresh/not-granular	crates/solid_diff/probes/dom-textarea-children.tsx	a2c65adc72891afa - - - - -
 refresh/not-granular	crates/solid_diff/probes/dom-textarea-literal.tsx	40344d8f9a0f7692 - - - - -
@@ -84690,6 +84752,7 @@ refresh/source-map	crates/solid_diff/probes/dom-static-unicode.tsx	85c71ac6c7abc
 refresh/source-map	crates/solid_diff/probes/dom-static-values-scoping.tsx	7112b20d9ab2375b 54081c1b1dacd9df - - - -
 refresh/source-map	crates/solid_diff/probes/dom-static-values.tsx	d0b28f72143b9cb9 - - - - -
 refresh/source-map	crates/solid_diff/probes/dom-static-walk-ids.tsx	d6829e88cd66606f - - - - -
+refresh/source-map	crates/solid_diff/probes/dom-template-content-walk.tsx	a9a8acb57affb7dd 0f04dc19dc305950 - - - -
 refresh/source-map	crates/solid_diff/probes/dom-textarea-boolean.tsx	4ec5e9a72cea0f34 - - - - -
 refresh/source-map	crates/solid_diff/probes/dom-textarea-children.tsx	427c223f19bbcfef fc7ec66d21983bbf - - - -
 refresh/source-map	crates/solid_diff/probes/dom-textarea-literal.tsx	40344d8f9a0f7692 - - - - -
@@ -85952,6 +86015,7 @@ refresh/standard	crates/solid_diff/probes/dom-static-unicode.tsx	85c71ac6c7abcea
 refresh/standard	crates/solid_diff/probes/dom-static-values-scoping.tsx	7112b20d9ab2375b - - - - -
 refresh/standard	crates/solid_diff/probes/dom-static-values.tsx	d0b28f72143b9cb9 - - - - -
 refresh/standard	crates/solid_diff/probes/dom-static-walk-ids.tsx	d6829e88cd66606f - - - - -
+refresh/standard	crates/solid_diff/probes/dom-template-content-walk.tsx	a9a8acb57affb7dd - - - - -
 refresh/standard	crates/solid_diff/probes/dom-textarea-boolean.tsx	4ec5e9a72cea0f34 - - - - -
 refresh/standard	crates/solid_diff/probes/dom-textarea-children.tsx	427c223f19bbcfef - - - - -
 refresh/standard	crates/solid_diff/probes/dom-textarea-literal.tsx	40344d8f9a0f7692 - - - - -
@@ -87214,6 +87278,7 @@ refresh/vite	crates/solid_diff/probes/dom-static-unicode.tsx	85c71ac6c7abcea3 - 
 refresh/vite	crates/solid_diff/probes/dom-static-values-scoping.tsx	243322bf47f91cbc - - - - -
 refresh/vite	crates/solid_diff/probes/dom-static-values.tsx	d0b28f72143b9cb9 - - - - -
 refresh/vite	crates/solid_diff/probes/dom-static-walk-ids.tsx	d6829e88cd66606f - - - - -
+refresh/vite	crates/solid_diff/probes/dom-template-content-walk.tsx	a92bcb60e78bdd22 - - - - -
 refresh/vite	crates/solid_diff/probes/dom-textarea-boolean.tsx	4ec5e9a72cea0f34 - - - - -
 refresh/vite	crates/solid_diff/probes/dom-textarea-children.tsx	c0bbd3635a91a8e8 - - - - -
 refresh/vite	crates/solid_diff/probes/dom-textarea-literal.tsx	40344d8f9a0f7692 - - - - -
@@ -88476,6 +88541,7 @@ refresh/webpack5	crates/solid_diff/probes/dom-static-unicode.tsx	af64724c8602eb6
 refresh/webpack5	crates/solid_diff/probes/dom-static-values-scoping.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/dom-static-values.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/dom-static-walk-ids.tsx	af64724c8602eb6e - - - - 150908041c060664
+refresh/webpack5	crates/solid_diff/probes/dom-template-content-walk.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/dom-textarea-boolean.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/dom-textarea-children.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/dom-textarea-literal.tsx	af64724c8602eb6e - - - - 150908041c060664
@@ -90826,6 +90892,7 @@ source-names	crates/solid_diff/probes/dom-static-unicode.tsx	85c71ac6c7abcea3 - 
 source-names	crates/solid_diff/probes/dom-static-values-scoping.tsx	3398db5acb37a869 - - - - -
 source-names	crates/solid_diff/probes/dom-static-values.tsx	d0b28f72143b9cb9 - - - - -
 source-names	crates/solid_diff/probes/dom-static-walk-ids.tsx	d6829e88cd66606f - - - - -
+source-names	crates/solid_diff/probes/dom-template-content-walk.tsx	8b1e92f57951b46a - - - - -
 source-names	crates/solid_diff/probes/dom-textarea-boolean.tsx	4ec5e9a72cea0f34 - - - - -
 source-names	crates/solid_diff/probes/dom-textarea-children.tsx	59ddf93629a1ffe8 - - - - -
 source-names	crates/solid_diff/probes/dom-textarea-literal.tsx	40344d8f9a0f7692 - - - - -
@@ -92254,6 +92321,7 @@ source-names/cwd-root	crates/solid_diff/probes/dom-static-unicode.tsx	85c71ac6c7
 source-names/cwd-root	crates/solid_diff/probes/dom-static-values-scoping.tsx	3398db5acb37a869 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/dom-static-values.tsx	d0b28f72143b9cb9 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/dom-static-walk-ids.tsx	d6829e88cd66606f - - - - -
+source-names/cwd-root	crates/solid_diff/probes/dom-template-content-walk.tsx	8b1e92f57951b46a - - - - -
 source-names/cwd-root	crates/solid_diff/probes/dom-textarea-boolean.tsx	4ec5e9a72cea0f34 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/dom-textarea-children.tsx	59ddf93629a1ffe8 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/dom-textarea-literal.tsx	40344d8f9a0f7692 - - - - -
@@ -93682,6 +93750,7 @@ source-names/no-filename	crates/solid_diff/probes/dom-static-unicode.tsx	85c71ac
 source-names/no-filename	crates/solid_diff/probes/dom-static-values-scoping.tsx	3398db5acb37a869 - - - - -
 source-names/no-filename	crates/solid_diff/probes/dom-static-values.tsx	d0b28f72143b9cb9 - - - - -
 source-names/no-filename	crates/solid_diff/probes/dom-static-walk-ids.tsx	d6829e88cd66606f - - - - -
+source-names/no-filename	crates/solid_diff/probes/dom-template-content-walk.tsx	8b1e92f57951b46a - - - - -
 source-names/no-filename	crates/solid_diff/probes/dom-textarea-boolean.tsx	4ec5e9a72cea0f34 - - - - -
 source-names/no-filename	crates/solid_diff/probes/dom-textarea-children.tsx	59ddf93629a1ffe8 - - - - -
 source-names/no-filename	crates/solid_diff/probes/dom-textarea-literal.tsx	40344d8f9a0f7692 - - - - -
@@ -95110,6 +95179,7 @@ source-names/no-locations	crates/solid_diff/probes/dom-static-unicode.tsx	85c71a
 source-names/no-locations	crates/solid_diff/probes/dom-static-values-scoping.tsx	3398db5acb37a869 - - - - -
 source-names/no-locations	crates/solid_diff/probes/dom-static-values.tsx	d0b28f72143b9cb9 - - - - -
 source-names/no-locations	crates/solid_diff/probes/dom-static-walk-ids.tsx	d6829e88cd66606f - - - - -
+source-names/no-locations	crates/solid_diff/probes/dom-template-content-walk.tsx	8b1e92f57951b46a - - - - -
 source-names/no-locations	crates/solid_diff/probes/dom-textarea-boolean.tsx	4ec5e9a72cea0f34 - - - - -
 source-names/no-locations	crates/solid_diff/probes/dom-textarea-children.tsx	59ddf93629a1ffe8 - - - - -
 source-names/no-locations	crates/solid_diff/probes/dom-textarea-literal.tsx	40344d8f9a0f7692 - - - - -
@@ -96538,6 +96608,7 @@ source-names/source-map	crates/solid_diff/probes/dom-static-unicode.tsx	85c71ac6
 source-names/source-map	crates/solid_diff/probes/dom-static-values-scoping.tsx	3398db5acb37a869 - - - - -
 source-names/source-map	crates/solid_diff/probes/dom-static-values.tsx	d0b28f72143b9cb9 - - - - -
 source-names/source-map	crates/solid_diff/probes/dom-static-walk-ids.tsx	d6829e88cd66606f - - - - -
+source-names/source-map	crates/solid_diff/probes/dom-template-content-walk.tsx	8b1e92f57951b46a - - - - -
 source-names/source-map	crates/solid_diff/probes/dom-textarea-boolean.tsx	4ec5e9a72cea0f34 - - - - -
 source-names/source-map	crates/solid_diff/probes/dom-textarea-children.tsx	59ddf93629a1ffe8 - - - - -
 source-names/source-map	crates/solid_diff/probes/dom-textarea-literal.tsx	40344d8f9a0f7692 - - - - -
@@ -98033,6 +98104,7 @@ vite/client-dev	crates/solid_diff/probes/dom-static-unicode.tsx	7573c1231ed19cdd
 vite/client-dev	crates/solid_diff/probes/dom-static-values-scoping.tsx	45619f06a96761bc b81293965afb6304 - - - -
 vite/client-dev	crates/solid_diff/probes/dom-static-values.tsx	f77391b08a24d3d2 a6581f1b3976ab82 - - - -
 vite/client-dev	crates/solid_diff/probes/dom-static-walk-ids.tsx	62813d876b0c6b71 41025854de92a8ba - - - -
+vite/client-dev	crates/solid_diff/probes/dom-template-content-walk.tsx	6f22429b8fdac230 355008a2a139dc88 - - - -
 vite/client-dev	crates/solid_diff/probes/dom-textarea-boolean.tsx	13ddb5531c1d9c6e 96eced8c8594cc70 - - - -
 vite/client-dev	crates/solid_diff/probes/dom-textarea-children.tsx	b46b727f8b11b0ed dac4b10ba8bac569 - - - -
 vite/client-dev	crates/solid_diff/probes/dom-textarea-literal.tsx	b1e2db4a7425389f 8f2940189481e46a - - - -
@@ -99376,6 +99448,7 @@ vite/ssr	crates/solid_diff/probes/dom-static-unicode.tsx	ba7a9ace002d23aa 665116
 vite/ssr	crates/solid_diff/probes/dom-static-values-scoping.tsx	ed1a5c2c9a0bbc9d 9fb10d90e3eefe77 - - - -
 vite/ssr	crates/solid_diff/probes/dom-static-values.tsx	ee7fb35d42e118d1 e9d5eacf37e43015 - - - -
 vite/ssr	crates/solid_diff/probes/dom-static-walk-ids.tsx	15cd2854f6b09b02 e199035d8c16ee8a - - - -
+vite/ssr	crates/solid_diff/probes/dom-template-content-walk.tsx	713139e479f806df 9e6f0d57f145d7a1 - - - -
 vite/ssr	crates/solid_diff/probes/dom-textarea-boolean.tsx	511696e1f953dc23 788581912a0253bb - - - -
 vite/ssr	crates/solid_diff/probes/dom-textarea-children.tsx	cd2663116c08b2c3 ac1ca1267f609d0f - - - -
 vite/ssr	crates/solid_diff/probes/dom-textarea-literal.tsx	31f440209d195f9a 1a24f00fc53cec7f - - - -
