@@ -545,6 +545,24 @@ pub enum Entry {
     Timer,
 }
 
+/// A premise a reader rests a claim on beyond what this module shows, named so that each
+/// claim resting on it says so. Each is read only by the readers its documentation names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Premise {
+    /// Ruling RC (rendered context): an exported component ([`Entry::ExportedComponent`]'s
+    /// conditions, entered by [`Chains::enter_exported`]) is set up by Solid 2.0.4's
+    /// `createComponent`, whatever renders it (a tag, `<Dynamic>`, `lazy`, a router,
+    /// `render()`): its development build runs the setup under a fresh transparent root that
+    /// allows children (`observedComponent`'s `createRoot(…, { transparent: true })`), not
+    /// while an owner is disposed, not inside a ref callback, never as a plain ownerless call.
+    /// Of the context, nothing else: when, how often, under which parent. Read only by
+    /// no-write-in-pure-computation (a write in the component's own setup, or in a compute
+    /// function that setup creates in place); never fact F2, a dead fact or a value fold.
+    /// Residual: an importer calling the component as a plain function with no owner, or
+    /// rendering it while a cleanup runs.
+    RenderedContext,
+}
+
 /// The entries beyond the default ones a reader opts in to ([`Executes::find_with`]).
 /// Each is a premise only some claims may rest on: the reader that opts in answers for it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -906,6 +924,76 @@ impl Chains {
     /// reached.
     pub fn entry(&self, function: FnId) -> Option<Entry> {
         self.entry[function.index()]
+    }
+
+    /// Enters the exported components (and, with `exported_functions`, ruling E's exported
+    /// functions), once the module's own code completes (module documentation, point 1):
+    /// as far as this module shows, what other modules' code does at its top level aside
+    /// (ruling L), or where the module is sealed (ruling L+, `Oracle::sealed`). Asked after
+    /// the module was entered ([`Chains::enter`]); a function a chain already reached keeps
+    /// it. Returns the exported components entered, in the functions' order.
+    pub fn enter_exported(
+        &mut self,
+        calls: &Calls,
+        completion: &Completion,
+        oracle: &Oracle<'_>,
+        ask: Ask,
+        component: &dyn Fn(NodeId) -> bool,
+        exported_functions: bool,
+    ) -> Vec<FnId> {
+        let loaded = self.first(FnId::MODULE).is_none()
+            || oracle
+                .first_abrupt_loaded(completion, FnId::MODULE, Some(&|_| None), ask)
+                .is_none()
+            // Ruling L+ last: the caller's proof that nothing reads the module's bindings once
+            // its body fails, where D2 proves no certain throw at load (`Oracle::sealed`).
+            || (oracle.sealed)();
+        let mut roots = Vec::new();
+        // An importer renders it through `createComponent` (F4: `Completion::renders`).
+        if !(loaded && completion.renders()) {
+            return roots;
+        }
+        // The functions a plain binding holds, collected once: `Calls::plainly_bound` is linear
+        // in the module's plain bindings, and a module may export many functions.
+        let plain = OnceCell::new();
+        let plainly_bound = |id| {
+            plain
+                .get_or_init(|| calls.plain_bindings().collect::<FxHashSet<FnId>>())
+                .contains(&id)
+        };
+        for id in calls.ids() {
+            solid_kernel::work::tick();
+            let info = calls.get(id);
+            // Each function is entered once, by the first chain found (a tag of the module's
+            // own may have reached it).
+            if self.reached(id) {
+                continue;
+            }
+            if !(info.kind == FunctionKind::Function
+                && info.escape == Some(Escape::Exported)
+                // `Escape` keeps the first reason: a binding written too (`App = …`, here
+                // or in a function of the module) is not what importers render or call.
+                && plainly_bound(id)
+                && !info.deferred
+                && !info.derived)
+            {
+                continue;
+            }
+            // The component test, then ruling E's entry for every other one, where the
+            // reader opts in: the same conditions, the component test aside.
+            let entry = if info.node.is_some_and(component) {
+                Entry::ExportedComponent
+            } else if exported_functions {
+                Entry::ExportedFunction
+            } else {
+                continue;
+            };
+            self.enter_entry(id, entry, completion, oracle, ask);
+            if entry == Entry::ExportedComponent {
+                roots.push(id);
+            }
+        }
+        roots
     }
 
     /// Enters `function` as an entry of kind `entry`, reached from the module once its own
@@ -1813,47 +1901,15 @@ impl Executes {
     ) -> Self {
         let mut chains = Chains::new(calls);
         chains.enter(FnId::MODULE, None, completion, oracle, ask);
-        // The exported components, once the module's own code completes: as far as this module
-        // shows, what other modules' code does at its top level aside (ruling L).
-        // Ruling L+ last: the caller's proof that nothing reads the module's bindings once its
-        // body fails, where D2 proves no certain throw at load (`Oracle::sealed`).
-        let loaded = chains.first(FnId::MODULE).is_none()
-            || oracle
-                .first_abrupt_loaded(completion, FnId::MODULE, Some(&|_| None), ask)
-                .is_none()
-            || (oracle.sealed)();
         // Ruling Mount's roots: the exported components entered.
-        let mut roots = Vec::new();
-        // An importer renders it through `createComponent` (F4: `Completion::renders`).
-        if loaded && completion.renders() {
-            for id in calls.ids() {
-                solid_kernel::work::tick();
-                let info = calls.get(id);
-                if !(info.kind == FunctionKind::Function
-                    && info.escape == Some(Escape::Exported)
-                    // `Escape` keeps the first reason: a binding written too (`App = …`, here
-                    // or in a function of the module) is not what importers render or call.
-                    && calls.plainly_bound(id)
-                    && !info.deferred
-                    && !info.derived)
-                {
-                    continue;
-                }
-                // The component test, then ruling E's entry for every other one, where the
-                // reader opts in: the same conditions, the component test aside.
-                let entry = if info.node.is_some_and(component) {
-                    Entry::ExportedComponent
-                } else if entries.exported_functions {
-                    Entry::ExportedFunction
-                } else {
-                    continue;
-                };
-                chains.enter_entry(id, entry, completion, oracle, ask);
-                if entry == Entry::ExportedComponent {
-                    roots.push(id);
-                }
-            }
-        }
+        let roots = chains.enter_exported(
+            calls,
+            completion,
+            oracle,
+            ask,
+            component,
+            entries.exported_functions,
+        );
         let computes: FxHashMap<FnId, NodeId> = calls
             .callbacks()
             .filter(|(_, role, _)| *role == Role::Compute)

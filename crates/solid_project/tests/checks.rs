@@ -749,6 +749,11 @@ fn one_parse_equals_the_separate_entry_points() {
             effect_wrapper: solid_semantic::host::Known::Known(true),
             static_marker: solid_semantic::host::Known::Known(Checks::default().static_marker),
             built_ins: solid_semantic::host::Known::Known(Checks::default().built_ins),
+            // And its build: a DOM compile is the client build's, which a project host knows
+            // only from its module graph (`Ask::Loaded`, settled with the cross-module rules).
+            // Unstated, a rule resting on the build (no-write-in-pure-computation) would
+            // report here and defer there.
+            build: Ok(solid_semantic::host::Build::Client),
             ..Checks::default().render
         },
         ..Checks::default()

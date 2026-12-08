@@ -168,8 +168,10 @@ fn component_setup() {
         ),
         ["setS('a', 2)"]
     );
-    // Given children: the closing tag is part of the element, no use that hands `C` on; an
-    // export does (another module may render it from a cleanup: silent).
+    // Given children: the closing tag is part of the element, no use that hands `C` on. Also
+    // exported, silent: F1 follows no tag of an exported component (its setup may throw where
+    // the module's own tag runs it, so the module is not proven to load either: ruling RC's
+    // `exported_components`).
     assert_eq!(
         found(
             "const [n, setN] = createSignal(0);\nfunction C(props) { setN(1); return <p>{props.children}</p>; }\nconst root = <div><C>x</C></div>;"
@@ -343,13 +345,12 @@ fn type_references_do_not_make_a_component() {
     );
 }
 
-/// Review of the PR (finding 3) and its neighbours: a component that is exported, passed on,
-/// rendered through an alias or also called directly may run outside `createComponent`.
+/// Review of the PR (finding 3) and its neighbours: a component that is passed on, rendered
+/// through an alias or also called directly may run outside `createComponent`. (An exported
+/// one is set up by an importer's `createComponent`: ruling RC, `exported_components`.)
 #[test]
 fn components_that_escape_or_are_called_are_silent() {
     for body in [
-        "const [n, setN] = createSignal(0);\nexport function OpenDialog() { setN(1); return <div />; }",
-        "const [n, setN] = createSignal(0);\nexport function OpenDialog() { setN(1); return <div />; }\nconst root = <OpenDialog />;",
         "const [n, setN] = createSignal(0);\nfunction A() { setN(1); return <p />; }\nconst root = <A />;\nexport function open() { return A(); }",
         "const [n, setN] = createSignal(0);\nfunction B() { setN(2); return <p />; }\nconst root = <B />;\nrender(B);",
         "const [n, setN] = createSignal(0);\nfunction D() { setN(3); return <p />; }\nconst E = D;\nconst root = <E />;",
@@ -1245,4 +1246,183 @@ fn set_up_in_an_insert_container() {
     none(&format!(
         "{c}const root = <div>{{isServer ? <C /> : null}}</div>;"
     ));
+}
+
+/// Ruling RC (rendered context): an exported component is set up by Solid 2.0.4's
+/// `createComponent` wherever an importer renders it (a tag, `<Dynamic>`, `lazy`, `render()`):
+/// its development build runs the setup under a fresh root that allows children, so a write in
+/// its own setup, or in a compute function that setup creates in place, throws. Every module
+/// gate stays: no `onCleanup` in the module (B1), no direct call, no other use that hands it
+/// on, no tag in a foreign component's props, the module loaded (ruling L). Nothing deeper: a
+/// local component it renders, a helper it calls. Residual (documented): an importer calling it
+/// as a plain function with no owner, or rendering it while a cleanup runs. Runtime twins:
+/// `solid_equiv`'s `pure_writes::exported_components`.
+#[test]
+fn exported_components() {
+    for (body, write) in [
+        (
+            "export function C() { const [a, setA] = createSignal(0); setA(1); return <p />; }",
+            "setA(1)",
+        ),
+        (
+            "export const C = () => { const [s, setS] = createStore({ a: 1 }); setS('a', 2); return <p />; };",
+            "setS('a', 2)",
+        ),
+        (
+            "export default function C() { const [a, setA] = createSignal(0); const m = createMemo(() => { setA(1); return 1; }); return <p>{m()}</p>; }",
+            "setA(1)",
+        ),
+        (
+            "const [n, setN] = createSignal(0);\nexport function OpenDialog() { setN(1); return <div />; }",
+            "setN(1)",
+        ),
+        (
+            "function C() { const [a, setA] = createSignal(0); setA(1); return <p />; }\nexport { C as D };",
+            "setA(1)",
+        ),
+    ] {
+        assert_eq!(found(body), [write], "{body}");
+    }
+    for (name, body) in [
+        // B1: a cleanup of the module's own.
+        (
+            "cleanup",
+            "export function C() { const [a, setA] = createSignal(0); setA(1); return <p />; }\nonCleanup(() => {});",
+        ),
+        // Called directly here, passed on, rendered through `<Dynamic>` here, written.
+        (
+            "called",
+            "export function C() { const [a, setA] = createSignal(0); setA(1); return <p />; }\nexport function open() { return C(); }",
+        ),
+        (
+            "passed",
+            "export function C() { const [a, setA] = createSignal(0); setA(1); return <p />; }\nregister(C);",
+        ),
+        (
+            "dynamic here",
+            "import { Dynamic } from '@solidjs/web';\nexport function C() { const [a, setA] = createSignal(0); setA(1); return <p />; }\nconst root = <Dynamic component={C} />;",
+        ),
+        (
+            "written",
+            "export let C = () => { const [a, setA] = createSignal(0); setA(1); return <p />; };\nC = () => <p />;",
+        ),
+        // B3: a parameter default never runs.
+        (
+            "default",
+            "export function C(props = (() => { const [a, setA] = createSignal(0); setA(1); return {}; })()) { return <p />; }",
+        ),
+        // Not component-shaped: a hook.
+        (
+            "hook",
+            "export function useFlag() { const [n, setN] = createSignal(0); return createMemo(() => { setN(1); return 1; }); }",
+        ),
+        // Nothing deeper than its own setup and its compute functions: a helper it calls, a
+        // local component it renders, a memo in a nested function.
+        (
+            "helper",
+            "function setup() { const [n, setN] = createSignal(0); setN(1); }\nexport function C() { setup(); return <p />; }",
+        ),
+        (
+            "child",
+            "const [n, setN] = createSignal(0);\nfunction Bye() { setN(1); return <p />; }\nexport function C() { return <Bye />; }",
+        ),
+        (
+            "nested",
+            "export function C() { const [n, setN] = createSignal(0); const make = () => createMemo(() => { setN(1); return 1; }); make(); return <p />; }",
+        ),
+        // Rendered by the module's own top level too: F1 follows no tag of an exported
+        // component, and the module may not load (the tag runs its setup, which may throw).
+        (
+            "rendered here",
+            "const [n, setN] = createSignal(0);\nexport function OpenDialog() { setN(1); return <div />; }\nconst root = <OpenDialog />;",
+        ),
+        // Rendered by another exported component here (its tag runs in code outside may run).
+        (
+            "rendered by an export",
+            "export function C() { const [a, setA] = createSignal(0); setA(1); return <p />; }\nexport function App() { return <C />; }",
+        ),
+        // More than one parameter (or a rest): `createComponent` passes props alone, so a
+        // function declaring more is called some other way (review: `Toast(message, opts)`
+        // called by an importer's handler, no owner open).
+        (
+            "two parameters",
+            "export function Toast(message, options) { const [a, setA] = createSignal(0); setA(1); return <p />; }",
+        ),
+        (
+            "rest parameter",
+            "export const Toast = (...args) => { const [a, setA] = createSignal(0); setA(1); return <p />; };",
+        ),
+        // `async`, a generator: never a component's setup.
+        (
+            "async",
+            "export async function C() { const [a, setA] = createSignal(0); setA(1); return <p />; }",
+        ),
+        // The module may not load (a certain throw at its top level, ruling L).
+        (
+            "throws at load",
+            "null.x;\nexport function C() { const [a, setA] = createSignal(0); setA(1); return <p />; }",
+        ),
+        // Before the write, a step that may complete abruptly.
+        (
+            "abrupt",
+            "export function C(props) { const [a, setA] = createSignal(0); props.f(); setA(1); return <p />; }",
+        ),
+    ] {
+        let source = format!("{IMPORTS}{body}");
+        let found = check(RULE, &source);
+        assert!(found.is_empty(), "{name}: {source}\n{found:#?}");
+    }
+}
+
+/// Ruling RC's steps are taken lazily (`Prefix::runs_to`): a write the module's own chains
+/// reach (a module-level memo) needs none, a write in an exported component's own setup the
+/// entry alone, a write in a memo that setup creates the entry and its chains (a memo of the
+/// module's an exported component reads is reached before either). Whatever order
+/// the writes are asked in, each is reported: asking a reached function first must not end the
+/// steps a later write needs (review of the lazy steps).
+#[test]
+fn exported_components_any_order() {
+    let pieces = [
+        (
+            "const [g, setG] = createSignal(0);\nconst mg = createMemo(() => { setG(1); return 1; });",
+            "setG(1)",
+        ),
+        (
+            "export function B() { const [b, setB] = createSignal(0); setB(1); return <p />; }",
+            "setB(1)",
+        ),
+        (
+            "export function C() { const [c, setC] = createSignal(0); const m = createMemo(() => { setC(1); return 1; }); return <p>{m()}</p>; }",
+            "setC(1)",
+        ),
+        (
+            "const [e, setE] = createSignal(0);\nconst me = createMemo(() => { setE(1); return 1; });\nexport function E() { return <p>{me()}</p>; }",
+            "setE(1)",
+        ),
+    ];
+    for (body, write) in pieces {
+        assert_eq!(found(body), [write], "{body}");
+    }
+    let mut orders = vec![vec![]];
+    for _ in 0..pieces.len() {
+        orders = orders
+            .into_iter()
+            .flat_map(|order: Vec<usize>| {
+                (0..pieces.len())
+                    .filter(|index| !order.contains(index))
+                    .map(|index| [order.as_slice(), &[index]].concat())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+    }
+    assert_eq!(orders.len(), 24);
+    for order in orders {
+        let body = order
+            .iter()
+            .map(|&index| pieces[index].0)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let expected: Vec<&str> = order.iter().map(|&index| pieces[index].1).collect();
+        assert_eq!(found(&body), expected, "{body}");
+    }
 }

@@ -5,8 +5,10 @@
 // `development` conditions), whose `setSignal` and `storeSetter` throw
 // `REACTIVE_WRITE_IN_OWNED_SCOPE` in a pure owned scope; production never throws.
 //
-// Input (stdin): a JSON array of cases `{ key, probe }`, `probe` the compiled module (DOM,
-// `dev: true`), which imports `./lib.js` (below). Output (stdout): a JSON array of
+// Input (stdin): a JSON array of cases `{ key, probe, host? }`, `probe` the compiled module
+// (DOM, `dev: true`), which imports `./lib.js` (below). With `host` (compiled the same way), the
+// probe is served as `./component.js` and `host` in its place: an importer that renders the
+// probe's exports its own way and exports `__marks` and `dispose` as a probe would. Output (stdout): a JSON array of
 // `{ key, hits, oks, reads, trace, errors }`:
 //   hits   the keys `__w(key)` logged (a write about to run), and those a module's exported
 //          `__marks()` returns last (its writes marked with flags of its own),
@@ -98,8 +100,10 @@ step("flush", () => flush());
 window.__phase("timers");
 `;
 
-async function bundle(probe) {
-  const files = { "./probe.js": probe, "./lib.js": LIB, "./hooks.js": HOOKS };
+async function bundle(probe, host) {
+  const files = host
+    ? { "./probe.js": host, "./component.js": probe, "./lib.js": LIB, "./hooks.js": HOOKS }
+    : { "./probe.js": probe, "./lib.js": LIB, "./hooks.js": HOOKS };
   return build(
     {
       stdin: { contents: ENTRY, resolveDir: compilerDir, sourcefile: "entry.js", loader: "js" },
@@ -119,7 +123,7 @@ async function run(testCase) {
   const out = { key: testCase.key, hits: [], oks: [], reads: [], trace: [], errors: [], warnings: [] };
   let code;
   try {
-    code = await bundle(testCase.probe);
+    code = await bundle(testCase.probe, testCase.host);
   } catch (error) {
     out.errors.push("bundle: " + (error && error.message || String(error)));
     return out;
