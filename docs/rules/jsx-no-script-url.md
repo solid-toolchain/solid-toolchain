@@ -1,12 +1,20 @@
 # `jsx-no-script-url`
 
 A security rule (`crates/solid_check/src/rules/jsx_no_script_url.rs`), eslint-plugin-solid's id,
-`error` in every preset, no options, no fix. Rebuilt on the facts of #50, #68 and #76: mode
-reachability (`CheckCx::reach`), the render facts' writers, writes, emission and namespaces
+`error` in every preset, no options, no fix. Rebuilt on the facts of #50, #68 and #76: the
+render facts' writers, writes, emission and namespaces
 (`Render::writers`, `Render::effective`, `Render::emitted`, `Render::namespace`), the printed
 text (`print`), the constants' result leaves and known starts (`Values::each_leaf`,
 `Values::prefix`), the call graph's JSX identity (`Calls::solid_jsx`), the coverage fact and
 TypeScript's verdict on the attribute (`Ask::Rejected`). It reads no syntax a fact answers.
+
+The claim is about the source (#388): **this JSX writes a `javascript:` URL into a URL
+attribute**. Whether the element is ever built is not asked: a link inside `<Layout>`, a
+`.map`, a `<Show>`, a component that may drop its children, a branch one build folds away, code
+after a throw, a function never called, all are reported, as eslint's rule reports them. What
+is asked are the facts that make the statement itself untrue (the compiler drops the element,
+the parser makes no element or the attribute is no URL sink there, another writer wins, the
+value is no `javascript:` URL).
 
 ```tsx
 <a href="javascript:void(0)">                     // reported
@@ -25,6 +33,10 @@ let s = "javascript:x"; <a href={s}>              // reported where TypeScript d
 <svg><a xlink:href="javascript:x"/></svg>         // reported where TypeScript does not check the file (TS2322 otherwise)
 function Link(props) { return <a href={props.to} />; }
 <Link to="javascript:x" />                        // reported at `to`: the component writes the prop unchanged (below)
+<Layout><a href="javascript:x"/></Layout>         // reported: the JSX writes it, whether `Layout` renders it or not (#388)
+items.map(() => <a href="javascript:x"/>)         // reported (#388)
+<Show when={false}><a href="javascript:x"/></Show> // reported (#388)
+if (isServer) return <div/>; return isServer ? <a href="javascript:x"/> : <div/>;  // reported (#388)
 
 // Not reported:
 <a href={`javascript:${code}` && "/"}>            // a known start is truthy: `&&` gives `/`
@@ -37,12 +49,8 @@ function Link(props) { return <a href={props.to} />; }
 <div><use href="javascript:x"/></div>             // an HTML `use`: no URL
 <a href="javascript:x" {...rest}>                 // a spread may replace it
 <a href="javascript:x" prop:href="/">             // the DOM keeps the property; the server's markup of a root is not judged
-if (isServer) return <div/>; return isServer ? <a href="javascript:x"/> : <div/>;  // neither build renders it
-<Show when={false}><a href="javascript:x"/></Show> // never built (below: code that never runs)
-<Wrapper><a href="javascript:x"/></Wrapper>       // a component's children: it may drop them (#230)
-{ok(u) ? <a href={u}/> : null}                    // a condition the build leaves undecided (#230)
-items.map(() => <a href="javascript:x"/>)         // a callback: whether it runs is not decided (#230)
-const never = () => { v = <a href="javascript:x"/>; };  // a function never called
+<main children={<a href="javascript:x"/>}>x</main> // the compiler drops a `children` attribute beside JSX children
+<title><b>{<a href="javascript:x"/>}</b></title>  // raw text: the parser makes it text, not an attribute
 <a href={String("javascript:x")}>                 // a replaceable built-in proves nothing
 export function Link(props) { … }; <Link to="javascript:x" />  // other modules may render it
 <a href={props.to + ""} />, <a href={sanitize(props.to)} />     // the value is not forwarded unchanged
@@ -54,14 +62,14 @@ const U = "javascript:x" satisfies SafeUrl;       // TypeScript's TS1360 at the 
 
 ## What is reported, fact by fact
 
-The premise is security parity: the program writes a `javascript:` URL into an attribute the
-browser treats as a URL, in a build that may render it. Each step is a fact:
+The premise is security parity: the JSX writes a `javascript:` URL into an attribute the
+browser treats as a URL, as some build compiles it. Each step is a fact:
 
 | Step | Fact | What it decides |
 | --- | --- | --- |
 | Identity | `Calls::solid_jsx` | Solid's transform compiles the JSX (no `@jsx…` pragma, no redirected `@solidjs/web`) |
 | Value gate | the transform's entity decoder; `Values::each_leaf`, `Values::prefix` | a string written in place that is no `javascript:` URL, or a value whose every leaf the constants know is none (a member read, a call, a prop), is dropped before anything is planned |
-| Build | `CheckCx::lands` (#230: `CheckCx::reach`, `CheckCx::dead`, the call graph) | the client's (DOM; a hydrating client when the host says so, judged both as it adopts the markup and as it renders fresh) and the server's (unless the host says none renders), each where the element lands: it is in its function's result (returned, through `?:`, `||`, `??`, the right of `&&`, an array literal, a sequence's last, a native element's or a fragment's children, or a `const` of that function read there; not built and dropped, stored or at the module's top level) and runs whenever an entry runs (an exported function), with `Run::Runs` in its own function and at each render site or direct call up to that entry, each in its own function's result (no data, environment or component condition; no callback, no function passed or stored), and the dead-code fact does not prove the build never builds it (ruling M, below) |
+| Build | `RenderConfig` | the client's (DOM; a hydrating client when the host says so, judged both as it adopts the markup and as it renders fresh) and the server's (unless the host says none renders). Not whether the build runs the element (#388) |
 | Emitted | `Render::emitted` | the mode emits the element |
 | Placed | `CheckCx::inserted_into_text`, `CheckCx::rendered_into_text` | not a template inserted below an element a raw text element's content turns into text (`<title><b>{<a …/>}</b></title>`, also in an array, a logical or a conditional; or a component's result there): the client never places it, the server's markup holds it as text; nor an element after a `<plaintext>` in its template |
 | Sink | `Render::namespace`, `solid_html::url` | the namespace the parser creates the element in, in that mode, makes the attribute a URL sink |
@@ -153,82 +161,37 @@ is known when the rest is not (a template's quasis and known substitutions up to
 unknown one, a `+` after a string, through `const`s), kept by node and computed in one pass
 over the question's parts.
 
-## Code that never runs (ruling M, #261)
+## Code that may never run (#388)
 
-Reported unless the facts prove the element is never built in the build judged
-(`CheckCx::dead`, research D0–D4, asked per build): a path the build folds away (`if (false)`,
-`isServer`), code after `return`, `break` or a certain throw (`null.x`, an IIFE or a local
-function that always throws, a member read of a binding in its temporal dead zone such as
-`u.x; let u = {}`; not a bare `u;` or `typeof u;`, which Vite's default build deletes), a
-function never called, the parts of `<Show>`, `<Match>` and
-`<For>` with a literal condition that are never read (`<Show when={false}>`, `<For each={[]}>`;
-not a `fallback`), a slot a local component never reads, a module that throws at load where
-nothing can read its exports (only where the host attests Vite compiles it, in no import cycle,
-#312; the conditions in `no-innerhtml`'s docs). Since #230, also silent wherever the element
-is not proven to land (`CheckCx::lands`, the table above), and an element returned in the
-block or the handler of a `try` whose `finally` may end otherwise (`return`, `throw`, a jump
-or a certain throw it does not catch, or a loop that may not end: `try { return <a … /> }
-finally { return null }` returns `null`; a `break` of the finalizer's own loop, a dead
-`return` or a caught `throw` ends it normally and the element is reported). Not "proven to run" in F1's sense
-(`CheckCx::executes` cannot vouch for the built-ins in a module that spells a `javascript:`
-URL): an exported component is an entry, whoever renders it. A forwarded site (below) is
-asked at the site. Each dead form
-beside its twin a token apart, run under Solid 2.0.4 in production and development (`DEAD` in
-`crates/solid_equiv/tests/jsx_no_script_url.rs`): the dead one holds no `javascript:` URL in
-any run, the twin does, reported.
+Reported. Until #388 the rule reported only where the element was proven to land in some
+build (#230, `CheckCx::lands`: in its function's result, reached from an exported entry through
+no condition the build leaves undecided) and the dead-code fact did not prove it never built
+(ruling M, #261: a folded path, code after a certain throw or a temporal-dead-zone read, a
+function never called, `<Show when={false}>`, a slot a local component never reads, an
+overriding `finally`, a template with a throwing insert). The owner's ruling of 2026-12-08
+(after the corpus false-positive audit) restates the claim at source level: a JSX element that
+spells a script URL into a URL sink is the defect, whether or not a test or a render reaches
+it, and the reachability machinery cost recall on realistic shapes (a link inside
+`<Layout>`, a `.map`, a component) for no corpus gain. Its code went with it (`cx/lands.rs`,
+`CheckCx::unmounted`, the finalizers the mode facts recorded only for it).
 
-Silent since #230, where they were reported (the bank audit's rows, #261, #254): an
-array's callback, empty or not, a function value replaced before its call (S8), an own
-`forEach` or `call` (S9), a guard over a constant string (`U.startsWith("javascript:") ? null
-: <a href={U} />`), a component's children (an imported one that ignores them among them), a
-local component rendered only there, a condition on runtime data or the environment
-(`location`, an unattested `import.meta.env`). `UNRENDERED` in
-`crates/solid_equiv/tests/jsx_no_script_url.rs` runs each beside a twin that lands.
-
-Missed since #230 (a false negative, documented as `Missed` there): the children of
-`<Show when={true}>`, a `<Show>` fallback, `<For each={[1]}>`'s callback, a local wrapper's
-children it reads (F1's K-Show and W-a facts prove them, but only where F4 vouches for the
-built-ins), a branch on `import.meta.env.DEV`.
+Still silent where the compiler drops the element: a `children` attribute no build renders
+(beside JSX children, shadowed by a later one, on a void element), which the render facts emit
+nothing of.
 
 ## An opaque module (#316's idea)
 
-`eval` makes a module opaque: the constants and the call graph answer nothing (a string may
-write a binding, call a function, rebind a component), and with them the proof that an element
-lands, so every report there was withdrawn. A literal written in place is not among the claims a
-string breaks: no string changes its text. In a module where every `eval` is given an inert
-string (every use of `eval` a direct call given a string or a template with no substitution,
-of at most 256 bytes, whose code declares no binding, assigns no name, names no `eval`,
-`Function` or `with`, and cannot certainly throw where the same code written in place would be
-proven to: only expressions of literals, globals (names the module binds nowhere; not
-`undefined`, `this` or `arguments`), their properties, calls of them, a plain `=` to a global's
-property, arrows over their own parameters, `!`, `void`, `typeof`, `===`, `!==`, `&&`, `||`,
-`??`, `?:`, commas, arrays and objects, valid as strict code too: no `throw`, `new`, `null.x`,
-local call, `010` or `break`; `CheckCx::evals_inert`, which no-innerhtml's #316 exception uses too), a value
+`eval` (or `with`) makes the constants opaque: a string may write a binding. A literal written
+in place is not among the claims a string breaks: no string changes its text. So there a value
 written in place (a string attribute, or in braces a string or a template made only of
-literals) is judged by its own text, and reported where the element lands on claims such a
-string leaves standing (`CheckCx::lands_in_export`):
-
-- in the result of a function the module exports itself and no code of it rebinds: a `const`
-  bound to a function or an arrow (`export const A = () => …`, or by name), or an anonymous
-  default export; neither `async` nor a generator;
-- reached from its start in the build through no condition the facts leave undecided (literal
-  ones fold, opaque or not), in a module whose body completes;
-- not after a local function that always throws, or with one in an insert of its template, read
-  as though `eval` left every binding as written (the string may rebind it: undecided, silent).
-
+literals) is judged by its own text, printed as the sink writes it at run time and still a
+`javascript:` URL as markup parses it, wherever it is written and whatever the `eval`s run.
 The rest (emitted, placed outside raw text, the sink, the final writer, TypeScript) is asked as
-anywhere. An inert string touches no binding of the module whether it runs as strict code or a
-bundle wraps it as sloppy code (`iife`, `cjs`, `umd`, where a string's `var` lands in the
-module's scope) or lowers its `const`s to `var` (esbuild's bundler, where an assignment in the
-string rebinds the export): what is left to it is what any code may do. Silent there: an `eval`
-given anything else (`eval(code)`, a string that declares or assigns a name, or that may
-certainly throw: `eval("throw 1")`, `eval("f()")` with `f` a local function that throws), a function
-declaration (`eval("App = …")` rebinds it, and the importers read the binding), a `let`, a
-`const` or a global, an element held by a binding, a component's forwarded prop. Runtime twin:
-`an_opaque_module_still_holds_its_own_literal_url` in
-`crates/solid_equiv/tests/jsx_no_script_url.rs`, real ES modules under jsdom (the URL lands
-whatever an inert string does; a string that declares or assigns is withstood by strict code
-and a `const`, missed, and the same assignment rebinds the export under esbuild's bundler).
+anywhere. Silent there: a `let`, a `const` or a global (even one the render facts fold as the
+compiler would: the string may write it before the compiler's fold is the value), a
+concatenation, a component's forwarded prop (its facts read the call graph, which an opaque
+module withdraws). Runtime twin: `an_opaque_module_still_holds_its_own_literal_url` in
+`crates/solid_equiv/tests/jsx_no_script_url.rs`.
 
 ## Forwarded by a component (#80 item 1)
 
@@ -244,7 +207,7 @@ judged, and where TypeScript judges it against the component's props. Each step 
 | Only forwards | `CheckCx::props_forwarded` | the parameter (`Tracked::Props`) is used only by member reads: no write at any depth, no method called on it, no alias, argument, spread, rest or other hand-off (`Calls::uses`: each use a member read), no `arguments` read |
 | Decides nothing | `CheckCx::props_forwarded` | each of those reads is a JSX expression container's whole value (`{props.key}`, counted against `Calls::uses`): no condition, check, throw, call or loop of the component computes with a prop, so none can skip the sink for the value it sees (`if (/^javascript:/i.test(props.to)) return …`, `ok(props.to) ? <a …/> : …`, `assertSafe(props.to)`) |
 | Unchanged | `CheckCx::props_forwarded` | a native element's attribute whose whole value is `props.key` (parentheses aside; not `props?.key`, `props["key"]`, `props.key + ""`, a template, a call) |
-| The element | as above | the site **runs** whenever its function's body does, and the element whenever the component's does (`Run::Runs` both, M: no condition the build leaves undecided on either way, a component element's among them: neither under `<Show>`, `<Match>`, `<For>`, `<Loading>`, a function child, any component's children or a data condition); the element emitted, a URL sink in its namespace, its final writer, the site's value printed by that sink in that mode |
+| The element | as above | wherever the site and the element are written (#388: under `<Show>`, `<For>`, a wrapper or a data condition too); the element emitted, a URL sink in its namespace, its final writer, the site's value printed by that sink in that mode |
 
 The message names the site and the sink (``A `javascript:` URL in `<Link to>`, which writes it
 into `<a href>`: …``); the element's other attributes are not read there, so a form's `action`,
@@ -343,8 +306,7 @@ checklist's probes are among them.
   render, a site with a spread of a binding or a `__proto__` attribute, a parameter used
   otherwise than by member reads (`merge`, `omit`, a rest pattern, a method call) or read
   outside a container's whole value (`const t = props.title`, `onClick={() => use(props.to)}`,
-  even where it decides nothing), a sink under any condition or component element of the
-  component, a site under one in its own function (`<Loading>`, `cond() && <Link …/>`), a
+  even where it decides nothing), a
   site value not written in the element (`to={U}` with `const U = "javascript:x"`,
   `` `javascript:${code}` ``, `ok(u) ? u : "/"`),
   a value transformed on the way, a second level of forwarding, `children`, a
@@ -373,30 +335,19 @@ checklist's probes are among them.
   `<a href>` returned as a root).
 - A value whose scheme only a dynamic part decides; a fold that rests on a replaceable
   built-in; a getter or a `toString` that returns one; a `let` something writes.
-- In a module opaque through `eval` (above): any value but a literal written in place, an
-  element outside the result of an export no code rebinds, a forwarded prop, and everything
-  where an `eval` is given anything but an inert string (a `let` the compiler folds into the
-  template is missed: the URL lands).
+- In a module opaque through `eval` (above): any value but a literal written in place, and a
+  forwarded prop (a `let` the compiler folds into the template is missed: the URL lands).
 - An element written as an attribute's value with no braces (`<Show when={false}
   fallback=<a href="javascript:x" />>`): not reported, though the runtime renders it (found
   in #261's probes, on `main` too).
 
-## Limits (false positives shared with native elements)
+## Reported though no URL lands (the claim is the source's)
 
-Reported, though no URL lands, on a forwarded site and a native element alike:
-
-- A sibling component that validates by throwing: `<div><AssertSafe url={props.to} /><a
-  href={props.to} /></div>`, or natively `<div><AssertSafe url="javascript:x" /><a
-  href="javascript:x" /></div>`. The render throws, so nothing is mounted; the modes fact
-  claims nothing about a call or a component that does not return. A throwing check in the
-  component's own code is a use of the prop, which is silent. With an `<Errored>` around the
-  validator, the URL lands and the report is true.
-- `<template>` content: `<template><a href="javascript:x" /></template>` (or `href={props.to}`
-  forwarded there) is inert, never rendered as a live element.
-- A call that throws before the site or the element (`invariant(false); return <Link
-  to="javascript:x" />`, natively `… return <a href="javascript:x" />`) where the callee is
-  not a local function proven never to complete (an import, a parameter, a reassigned
-  binding): the dead-code fact claims nothing about it.
+A forwarded site and a native element alike: a sibling component that validates by throwing
+(`<div><AssertSafe url="javascript:x" /><a href="javascript:x" /></div>`), `<template>`
+content (inert), a call that throws before the element, and every shape of "Code that may
+never run" above. The JSX writes the URL; that no render reaches it is not the rule's
+question (#388).
 
 ## Cost
 
@@ -404,9 +355,8 @@ One pass over each element's attributes against a word list (no allocation, noth
 for an element with no candidate), then the value gates: a string written in place is judged
 with no fact, any other value through the constants alone (result leaves and starts, kept by
 node). Only a value that may be a script URL asks for the call graph's identity, the render
-facts (planned once per module, on first use), a hash lookup per mode for the sink's writers
-and the mode facts' binary search. The corpus gate's total moves by +0.043% against main on
-the same machine (macOS: main +0.211%, this branch +0.254% over the Linux baseline). Linear:
+facts (planned once per module, on first use) and a hash lookup per mode for the sink's
+writers. Linear:
 `tests/jsx_no_script_url.rs::linear` (many URL attributes, many attributes on one element, a
 long concatenation, a template of many substitutions, a chain of `const`s, many sites of a
 forwarding component, many forwarded keys at one site) and the catalog's `script-url-*` shapes

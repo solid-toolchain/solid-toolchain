@@ -22,7 +22,6 @@ mod host;
 mod hydration;
 mod imports;
 mod intrinsics;
-mod lands;
 mod listeners;
 mod literal_consts;
 mod modes;
@@ -106,7 +105,6 @@ pub struct Shared {
     caught: caught::Cells,
     server_dom: server_dom::Cells,
     delivery: delivery::Cells,
-    lands: lands::Cells,
     raw_text: raw_text::Cells,
     returned: returned::Cells,
     hydration: hydration::Cells,
