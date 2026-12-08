@@ -150,6 +150,81 @@ fn quoted_content_properties_use_the_decoded_jsx_string() {
     );
 }
 
+/// #232's spelled-in-place forms (a number, `{"…"}`, `` {`…`} ``) take #361's narrower sink
+/// (childless, no spread, `children` or `is`) and a JavaScript escape in them stays opaque: the
+/// expression's value is what every compiler writes (review of the #232/#361 rebase).
+#[test]
+fn spelled_in_place_forms_take_the_narrow_sink() {
+    check(
+        &[
+            (
+                r#"export const App = () => <p innerHTML={"text"}><b>child</b></p>;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <p innerHTML={5}>x</p>;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <p textContent={`text`} children="child" />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <p is="custom-p" innerHTML={"text"} />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <p is="custom-p" innerHTML={-1} />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = (props) => <p {...props} innerHTML={`text`} />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = (props) => <p {...props} textContent={2} />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <script textContent={"code"} />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <STYLE innerHTML={1} />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <p innerHTML={`\x3cimg src=x onerror=f()\x3e`} />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <p innerHTML={`\u{3c}b`} />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <p innerHTML={"\\x3cb"} />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <p innerHTML={`\\x3cb`} />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <p textContent={"&lt;b"} />;"#,
+                Opaque,
+            ),
+        ],
+        find,
+    );
+    // The wrapper narrows only its own opening tag: a childless sink inside it stays a sink.
+    assert!(all_intact(
+        r#"export const App = () => <div title="t"><p innerHTML={"text"} /></div>;"#
+    ));
+    assert!(all_intact(
+        r#"export const App = () => <p title={<i />} innerHTML={`text`} />;"#
+    ));
+}
+
 /// Every route of the module documentation, each alone.
 #[test]
 fn every_route_gives_not_intact() {
