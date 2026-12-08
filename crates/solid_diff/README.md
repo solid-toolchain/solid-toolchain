@@ -59,9 +59,10 @@ required check; `.github/workflows/delta-gate.yml` runs it by hand.
 crates/solid_diff/scripts/delta-gate.sh                       # HEAD against its merge base with origin/main
 crates/solid_diff/scripts/delta-gate.sh --base <rev> --head <rev> --only matrix --rule solid/reactivity
 crates/solid_diff/scripts/delta-gate.sh --no-client-host --no-hydration  # the compile pass alone
+crates/solid_diff/scripts/delta-gate.sh --only typed           # the typed corpus pass alone
 ```
 
-- **Inputs** (`--only`, default all four):
+- **Inputs** (`--only`, default all five):
   - `corpus`: the fetched corpus (`node packages/compiler/scripts/corpus.mjs fetch`; the main
     worktree's when this checkout has none): its JSX and script modules (`.ts`/`.js`/`.mts`/
     `.mjs`/`.cts`/`.cjs`, no declaration file; `inputs::discover_checked`, #334);
@@ -79,7 +80,9 @@ crates/solid_diff/scripts/delta-gate.sh --no-client-host --no-hydration  # the c
     setters only a hoisted function after it calls; beside a dead `false ?` branch, in JSX and
     in a memo;
   - `projects`: the fixture projects (`projects/`, the head's on both sides), the `project`
-    pass below.
+    pass below;
+  - `typed`: the fetched corpus again, each checkout checked whole as a project with the type
+    layer: the `typed-project` pass below.
 - **Sides.** One worktree (`<dir>/worktree`, default `target/delta-gate`) is checked out at
   each side in turn, as the corpus gate checks out its base. Both sides share one target
   directory, so cargo rebuilds only the crates the change touches. Each side runs
@@ -140,6 +143,35 @@ crates/solid_diff/scripts/delta-gate.sh --no-client-host --no-hydration  # the c
     --run-ignored all` compares `projects.golden` (`<project>/<path>:<line>:<column> <rule>
     m:<message hash> f:<fixes hash>`), `SOLID_DIFF_UPDATE_PROJECTS=1` rewrites it. The pass
     costs a second or so, plus building `solid_check_cli` into the test.
+  - `typed-project` (set `typed`): the corpus under the typed project host. Every other pass
+    runs without a type layer, so a rule gated on what TypeScript accepts or grants is silent
+    there: no-innerhtml's TS2322 gate, prefer-for's granted receivers. On the pinned corpus
+    this pass reports 15 corpus sites no other pass does (no-innerhtml 10, prefer-for 5; all
+    `TRUE` in the ledger, from the corpus false-negative audit of main 84021153a), so a change
+    that loses them is measured. Each side builds the types workspace's `solid-check`
+    (`tools/types`, `solid_typed`: tsrs in process; `cargo build --locked` with that
+    workspace's own `Cargo.lock`, into `<target dir>-types`). `delta-gate.mjs typed-projects`
+    copies each complete corpus checkout once, outside any repository (`--typed-projects`,
+    default `$RUNNER_TEMP` or the system's temporary directory, `/delta-gate-typed`), without
+    `.git` and `node_modules`, with an empty `.git` of its own and Solid 2.0.4's `solid-js`,
+    `@solidjs/web` and `@solidjs/signals` linked from this checkout's
+    `packages/compiler/node_modules` (`pnpm install`); no other package is installed, on
+    either side. `delta-gate.mjs typed` runs the side's binary in each (`--format json
+    --no-cache`, `solid/v2-strict` with `serverDirective: "use server"`, and every rule
+    `--list-rules` shows shipped but off in the preset turned on) and writes the checks
+    test's report format, keyed as the corpus (`packages/compiler/corpus/.cache/<source>@<commit>/
+    <path>`, byte columns), so the summary and the verdict ledger read its reports as corpus
+    reports. It keeps the files under the source's `include` prefixes (the head's
+    `sources.json`) outside the directories the corpus discovery skips, and adds one
+    `(unchecked-files)` line per checkout (`<n> of <m> files left unchecked`), or
+    `(unchecked)` where the binary failed. What the project host withholds that the compile
+    host reports stays out of this pass: style-prop (the host does not know the output mode),
+    3 no-destructure rows (W4, the unattested static marker) and 1
+    no-write-in-pure-computation row (D1): those are the `compile` pass's to measure. A side
+    without `tools/types/solid_typed` turns the pass off, with a warning. The pass checks the
+    corpus in about a second per side; its cost is the two builds of tsrs (about 3 minutes cold
+    on a laptop; the second side rebuilds only the touched crates). The workflow runs it in a
+    job of its own, in parallel with the others (`tests/typed_pass.rs` holds the conversion).
   - the hydration passes (#364; on by default, `--no-hydration` leaves them out,
     `--no-hydration-corpus` leaves the corpus out of them): every set the checks test reads,
     checked again with hydration unknown (`hydration-unknown`) and with `hydratable: true`
@@ -204,8 +236,11 @@ crates/solid_diff/scripts/delta-gate.sh --no-client-host --no-hydration  # the c
   `packages/compiler/corpus/README.md`, "Verdicts". Reports are counted by site (rule, file
   without the source's commit, anchor text), as a multiset, so a report that moves along its
   line nets out. The section prints:
-  - how many ledger rows the base reports (one it does not was fixed, or a corpus bump moved
-    its text);
+  - how many ledger rows the base reports on the first pass (one it does not was fixed, or a
+    corpus bump moved its text; in a run of the typed pass alone, the rows only the compile
+    host reports are listed too);
+  - per pass, how many of the base's corpus reports have no ledger row (what no audit judged:
+    a gain of one fails in a rule with `FALSE` rows);
   - per rule and pass, how many `FALSE`, `TRUE`, `TRUE-P`, `UNSURE` and unaudited reports were
     lost and gained (`<dir>/delta-<base>-<head>.verdicts.tsv`): a lost `FALSE` is precision
     gained, a lost `TRUE` recall lost;
