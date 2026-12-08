@@ -1,0 +1,7 @@
+const fs=require('fs'),path=require('path');const parser=require(process.env.BABEL_PARSER);
+const root=process.argv[2];const lines=fs.readFileSync(process.argv[3],'utf8').split('\n').filter(l=>l.startsWith('style-prop\t'));
+const byFile=new Map();for(const l of lines){const [,f,ln,col]=l.split('\t');if(!byFile.has(f))byFile.set(f,[]);byFile.get(f).push([+ln,+col]);}
+for(const [f,locs] of byFile){const src=fs.readFileSync(path.join(root,f),'utf8');let ast;try{ast=parser.parse(src,{sourceType:'module',errorRecovery:true,plugins:['typescript','jsx']});}catch{continue}
+ const want=new Set(locs.map(([l,c])=>l+':'+c));
+ (function w(n){if(!n||typeof n.type!=='string')return;if(n.type==='JSXAttribute'&&want.has(n.loc.start.line+':'+(n.loc.start.column+1))){let e=n.value&&n.value.expression;while(e&&/^TS/.test(e.type))e=e.expression;if(e&&e.type==='ObjectExpression'){for(const p of e.properties){if(p.type!=='ObjectProperty')continue;const k=p.key.type==='Identifier'?p.key.name:p.key.value;let note=[];if(typeof k==='string'&&/[A-Z]/.test(k)&&!k.startsWith('--'))note.push('camel');let v=p.value;while(v&&/^TS/.test(v.type))v=v.expression;if(v&&v.type==='NumericLiteral'&&v.value!==0)note.push('num');if(note.length)console.log(note.join(',')+'\t'+f+':'+p.loc.start.line+'\t'+src.slice(p.start,p.end).slice(0,80));}}}
+ for(const k in n){if(k==='loc')continue;const v=n[k];if(Array.isArray(v))v.forEach(w);else if(v&&typeof v.type==='string')w(v);}})(ast.program);}

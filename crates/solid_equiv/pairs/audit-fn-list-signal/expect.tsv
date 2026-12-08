@@ -1,0 +1,8 @@
+# FN audit PF-1: the report is true. `.map` remakes the kept row (its `ref` runs again: console) on
+# the second write, `<For>` keeps it; the DOM stays equal; `order` is `<For>`'s own body and refs.
+client	console
+client	order
+hydrate A→B vs A/A	console
+hydrate A→B vs A/A	order
+hydrate B/B vs A/A	console
+hydrate B/B vs A/A	order

@@ -1,0 +1,7 @@
+const fs=require('fs'),path=require('path');const parser=require(process.env.BABEL_PARSER);
+const root=process.argv[2];const files=[...new Set(fs.readFileSync(process.argv[3],'utf8').split('\n').filter(l=>l.startsWith('signal-tuple\t')).map(l=>l.split('\t')[1]))].filter(f=>/x$/.test(f));
+for(const f of files){const src=fs.readFileSync(path.join(root,f),'utf8');let ast;try{ast=parser.parse(src,{sourceType:'module',errorRecovery:true,plugins:['typescript','jsx']})}catch{continue}
+ const getters=new Set();
+ (function w(n){if(!n||typeof n.type!=='string')return;if(n.type==='VariableDeclarator'&&n.init&&n.init.type==='CallExpression'&&n.init.callee.type==='Identifier'&&/^create(Signal|Memo)$/.test(n.init.callee.name)){if(n.id.type==='ArrayPattern'&&n.id.elements[0]&&n.id.elements[0].type==='Identifier')getters.add(n.id.elements[0].name);if(n.id.type==='Identifier')getters.add(n.id.name)}
+  if(n.type==="JSXOpeningElement"&&n.name.type==="JSXIdentifier"&&/^[a-z]/.test(n.name.name))n.attributes.forEach(a=>{a.__native=n.name.name});if(n.type==="JSXAttribute"&&n.__native&&n.value&&n.value.type==='JSXExpressionContainer'&&n.value.expression.type==='Identifier'&&getters.has(n.value.expression.name)){const nm=n.name.name&&n.name.name.name?n.name.namespace.name+':'+n.name.name.name:n.name.name;if(!/^(on|ref$)/.test(nm))console.log(f+':'+n.loc.start.line+'\t'+nm+'='+n.value.expression.name)}
+  for(const k in n){if(k==='loc')continue;const v=n[k];if(Array.isArray(v))v.forEach(w);else if(v&&typeof v.type==='string')w(v)}})(ast.program);}

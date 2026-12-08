@@ -1,0 +1,3 @@
+{ "extends": "solid/v2-strict", "serverDirective": "use server",
+  "rules": { "solid/no-module-scope-reactive-primitive": "warn", "solid/no-restated-default-options": "warn",
+             "solid/prefer-structured-class": "warn", "solid/no-unused-signal": "warn" } }
