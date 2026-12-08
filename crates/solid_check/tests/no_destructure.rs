@@ -1945,6 +1945,11 @@ fn reads_only_in_setup_are_not_reported() {
         // The body form, the declarators after it and the statements after it.
         "function A(props) { const { a } = props, x = keep(a); return <i>{x}</i>; }",
         "function A(props) { keep(props); const { a } = props; keep(a); return <i />; }",
+        // Review of #389: `new`, a read before a later argument's call, a branch whose other
+        // arm calls (one arm runs).
+        "function A({ a }) { const k = new BOX(a); return <i>{k}</i>; }",
+        "function A({ a }) { keep(a, flush()); return <i />; }",
+        "function A({ a }) { keep(BOX ? flush() : a); return <i />; }",
     ];
     for source in silent {
         // Exported: a component no one renders never runs, and is not reported (#262).
@@ -1997,6 +2002,27 @@ fn reads_only_in_setup_are_not_reported() {
         "function A(props) { keep(a); var { a } = props; return <i />; }",
         // An `eval` makes the module opaque.
         "function A({ a }) { keep(a); return <i />; }\neval('');",
+        // Review of #389: a call in an earlier argument, element or property runs before the
+        // read; a member callee, an optional call, a tagged template, a computed key, a call in
+        // a branch then a later argument, a call in a getter-free sequence, a TDZ-free `let`
+        // reassigned later.
+        "function A({ a }) { keep(flush(), a); return <i />; }",
+        "function A({ a }) { keep([flush(), a]); return <i />; }",
+        "function A({ a }) { keep({ x: flush(), a }); return <i />; }",
+        "function A({ a }) { BOX.m(a); return <i />; }",
+        "function A({ a }) { keep?.(a); return <i />; }",
+        "function A({ a }) { keep`${a}`; return <i />; }",
+        "function A({ a }) { keep({ [BOX]: a }); return <i />; }",
+        "function A({ a }) { keep(BOX ? flush() : 0, a); return <i />; }",
+        "function A({ a }) { keep(BOX || flush(), a); return <i />; }",
+        "function A({ a }) { keep(BOX.v, a); return <i />; }",
+        "function A({ a }) { keep((flush(), a)); return <i />; }",
+        "function A({ a }) { keep(keep(flush()), a); return <i />; }",
+        "function A({ a }) { (0, keep)(a); return <i />; }",
+        "function* A({ a }) { keep(a); return <i />; }",
+        "function A({ a }) { class K { static { flush(); } } keep(a); return <i />; }",
+        "function A(props) { const { a } = props, b = flush(); keep(a); return <i />; }",
+        "function A(props) { const { a } = props; const { b } = props; keep(a, b); return <i />; }",
     ];
     for source in reported {
         let source = format!("{IMPORTS}export {source}");
