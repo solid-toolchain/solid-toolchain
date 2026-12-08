@@ -1,0 +1,6 @@
+# #385 R2 review: the receiver reads the prop once, in onSettled, but is created after the update
+# (under <Show>): the snapshot (A) logs the parent's first value, the read in place (B) the
+# current one. solid/reactivity reports A (`a_receiver_created_after_an_update_reads_the_snapshot`).
+client	console
+hydrate A→B vs A/A	console
+hydrate B/B vs A/A	console

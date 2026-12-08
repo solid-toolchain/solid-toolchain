@@ -3364,3 +3364,302 @@ fn a_marker_on_a_split_class_value_is_not_reported() {
         "{source}"
     );
 }
+
+/// #385 R2 (audit `GenericHydrate.tsx:360`): a snapshot handed whole to a component of this
+/// module that never reads that prop where its code runs (only in the callback of `onMount`,
+/// which Solid 2.0.4's `solid-js` does not export) shows nothing new as a getter either. A read
+/// once per instance (setup, `onSettled`) is not enough: a receiver created after an update
+/// reads the parent's first value from the snapshot (the #385 R2 review). `{READ}` is where the receiver `B` reads `props.id`; `{SITE}` is `B`'s render site
+/// beside `<B id={id} />`, `{MORE}` more module code.
+fn once_reader(imports: &str, read: &str, more: &str) -> String {
+    format!(
+        "import {{ createSignal, createMemo, createEffect, onSettled }} from 'solid-js';\nimport * as Solid from 'solid-js';\n{imports}\nfunction B(props: {{ id: string; cb?: () => void }}) {{\n{read}\n}}\nfunction G(props: {{ h?: string }}) {{\n  const id = props.h ? `${{props.h}}-x` : 'x';\n  return <div><B id={{id}} /></div>;\n}}\n{more}\nexport function App() {{\n  const [h, setH] = createSignal('a');\n  return <><G h={{h()}} /><button onClick={{() => setH('b')}} /></>;\n}}\n"
+    )
+}
+
+#[test]
+fn a_snapshot_passed_to_a_local_component_that_never_reads_it_is_not_reported() {
+    let silent = [
+        // Read only in `Solid.onMount`'s callback, which never runs.
+        (
+            "",
+            "  Solid.onMount(() => console.log('hydrated', props.id));\n  return null;",
+            "",
+        ),
+        (
+            "",
+            "  Solid.onMount?.(() => console.log('hydrated', props.id));\n  return <i>{String(props.cb)}</i>;",
+            "",
+        ),
+        // Other keys are read anywhere; the method called in setup is inert at every site.
+        (
+            "",
+            "  createEffect(() => props.cb, () => {});\n  return <i>{String(props.cb)}</i>;",
+            "",
+        ),
+        // The corpus shape: `Solid.onMount` is `undefined` under Solid 2.0.4, its callback
+        // never runs, so the method call there (a `this` hand-off) never runs either.
+        (
+            "",
+            "  let did = false;\n  Solid.onMount(() => {\n    if (did) return;\n    did = true;\n    props.cb?.();\n    (props.cb as any)(props.id);\n    later(() => props.id);\n  });\n  return null;",
+            "declare function later(f: () => unknown): void;",
+        ),
+        (
+            "import { onMount } from 'solid-js';",
+            "  onMount(() => { createEffect(() => props.id, () => {}); props.cb!(); });\n  return null;",
+            "",
+        ),
+        // A second render site passing a reactive value: the receiver still never reads it.
+        (
+            "",
+            "  Solid.onMount(() => console.log(props.id));\n  return null;",
+            "function K() {\n  const [n] = createSignal('n');\n  return <B id={n()} />;\n}\nexport const k = () => <K />;",
+        ),
+    ];
+    for (imports, read, more) in silent {
+        let source = once_reader(imports, read, more);
+        assert_none(RULE, &source);
+        // Its twin a token away, `B` exported (another module may render it), is reported:
+        // the silence is this fact's.
+        let twin = source.replace("function B(", "export function B(");
+        assert!(spans(&twin, &check(RULE, &twin)).contains(&"id"), "{twin}");
+    }
+}
+
+#[test]
+fn a_snapshot_passed_to_a_component_that_reads_it_is_reported() {
+    let reported = [
+        // Read once per instance: in setup (at any depth of its own code), in `onSettled`.
+        (
+            "",
+            "  const v = props.id;\n  if (v) console.log(v);\n  return <i>{v}</i>;",
+            "",
+        ),
+        (
+            "",
+            "  for (const c of 'ab') console.log(c, props.id);\n  return null;",
+            "",
+        ),
+        (
+            "",
+            "  onSettled(() => console.log('hydrated', props.id));\n  return null;",
+            "",
+        ),
+        // Read in JSX, in a computation, in a handler.
+        ("", "  return <i>{props.id}</i>;", ""),
+        (
+            "",
+            "  const m = createMemo(() => props.id);\n  return <i>{m()}</i>;",
+            "",
+        ),
+        (
+            "",
+            "  createEffect(() => props.id, (v) => console.log(v));\n  return null;",
+            "",
+        ),
+        (
+            "",
+            "  return <button onClick={() => console.log(props.id)} />;",
+            "",
+        ),
+        // `onSettled` in a branch, a loop or a block: it may run any number of times.
+        (
+            "",
+            "  if (props.cb) onSettled(() => console.log(props.id));\n  return null;",
+            "",
+        ),
+        (
+            "",
+            "  for (const c of 'ab') onSettled(() => console.log(c, props.id));\n  return null;",
+            "",
+        ),
+        (
+            "",
+            "  { onSettled(() => console.log(props.id)); }\n  return null;",
+            "",
+        ),
+        // A function inside the callback runs later; so does an `async` callback's rest.
+        (
+            "",
+            "  onSettled(() => { setTimeout(() => console.log(props.id)); });\n  return null;",
+            "",
+        ),
+        (
+            "",
+            "  onSettled(async () => { await 0; console.log(props.id); });\n  return null;",
+            "",
+        ),
+        // A function written inside setup, even one called there.
+        ("", "  (() => console.log(props.id))();\n  return null;", ""),
+        // `onSettled` or `onMount` of another module: its callback may run anywhere.
+        (
+            "import { onSettled as settled, onMount } from 'my-lib';",
+            "  settled(() => console.log(props.id));\n  return null;",
+            "",
+        ),
+        (
+            "import { onMount } from 'my-lib';",
+            "  onMount(() => console.log(props.id));\n  return null;",
+            "",
+        ),
+        // The callback handed to a call in `onMount`'s arguments runs before it throws.
+        (
+            "declare function wrap<T>(f: T): T;",
+            "  Solid.onMount(wrap(() => createEffect(() => props.id, () => {})));\n  return null;",
+            "",
+        ),
+        // The props object handed on: an alias, a spread, an argument, `arguments`.
+        (
+            "",
+            "  const p = props;\n  Solid.onMount(() => console.log(p.id));\n  return null;",
+            "",
+        ),
+        ("", "  return <i {...props} />;", ""),
+        (
+            "",
+            "  Solid.onMount(() => console.log(props.id));\n  return keep(props);",
+            "declare function keep(p: unknown): null;",
+        ),
+        ("", "  props['id'];\n  return <i>{props['id']}</i>;", ""),
+        // A write to the props object, in every form.
+        (
+            "",
+            "  (props as any).id = 'y';\n  Solid.onMount(() => console.log(props.id));\n  return null;",
+            "",
+        ),
+        (
+            "",
+            "  ({ id: (props as any).id } = { id: 'y' });\n  Solid.onMount(() => console.log(props.id));\n  return null;",
+            "",
+        ),
+        (
+            "",
+            "  for ((props as any).id of ['y']);\n  Solid.onMount(() => console.log(props.id));\n  return null;",
+            "",
+        ),
+        (
+            "",
+            "  (props as any).id++;\n  Solid.onMount(() => console.log(props.id));\n  return null;",
+            "",
+        ),
+        (
+            "",
+            "  delete (props as any).id;\n  Solid.onMount(() => console.log(props.id));\n  return null;",
+            "",
+        ),
+        // A class field's initializer runs at each `new`; a getter at each read.
+        (
+            "",
+            "  class R { v = props.id; }\n  setTimeout(() => new R());\n  return null;",
+            "",
+        ),
+        (
+            "",
+            "  const o = { get v() { return props.id; } };\n  return <i>{o.v}</i>;",
+            "",
+        ),
+        // A method called where it runs, at a key a site passes a value of unknown code.
+        (
+            "",
+            "  props.cb?.();\n  Solid.onMount(() => console.log(props.id));\n  return null;",
+            "function W(props: { cb: () => void }) {\n  return <B id='w' cb={props.cb} />;\n}\nexport const w = () => <W cb={function (this: any) { createEffect(() => this.id, () => {}); }} />;",
+        ),
+    ];
+    for (imports, read, more) in reported {
+        let source = once_reader(imports, read, more);
+        let diagnostics = check(RULE, &source);
+        assert!(
+            spans(&source, &diagnostics).contains(&"id"),
+            "{source}\n{diagnostics:?}"
+        );
+    }
+    // `B` exported, or passed on (another module, or `<Dynamic>`, may render it with a
+    // component of its own around it).
+    for (b, more) in [
+        ("export function B", ""),
+        ("function B", "export const all = [B];"),
+        (
+            "function B",
+            "import { Dynamic } from '@solidjs/web';\nexport const d = () => <Dynamic component={B} id='d' />;",
+        ),
+    ] {
+        let source = once_reader(
+            "",
+            "  Solid.onMount(() => console.log(props.id));\n  return null;",
+            more,
+        )
+        .replace("function B", b);
+        let diagnostics = check(RULE, &source);
+        assert!(
+            spans(&source, &diagnostics).contains(&"id"),
+            "{source}\n{diagnostics:?}"
+        );
+    }
+    // A `function` that reads its `arguments`, and a namespace whose member the module writes.
+    let source = once_reader(
+        "",
+        "  Solid.onMount(() => console.log(props.id));\n  console.log(arguments[0]);\n  return null;",
+        "",
+    );
+    assert!(
+        spans(&source, &check(RULE, &source)).contains(&"id"),
+        "{source}"
+    );
+    let source = once_reader(
+        "",
+        "  (Solid as any).onMount = (f: () => void) => createEffect(f, () => {});\n  Solid.onMount(() => console.log(props.id));\n  return null;",
+        "",
+    );
+    assert!(
+        spans(&source, &check(RULE, &source)).contains(&"id"),
+        "{source}"
+    );
+}
+
+/// #385 R2 review: a receiver created after an update (under `<Show>`, `&&`, `<For>`) reads, once,
+/// the parent's first value from a snapshot and the current one from a getter
+/// (`pairs/audit-r2-show-reader`, `pairs/audit-r2-show-settled`): reported, as is a receiver
+/// passed on, whose other renderer is unseen.
+#[test]
+fn a_receiver_created_after_an_update_reads_the_snapshot() {
+    let source = |read: &str, site: &str, more: &str| {
+        format!(
+            "import {{ createSignal, onSettled, Show, For }} from 'solid-js';\nimport * as Solid from 'solid-js';\nimport {{ Dynamic }} from '@solidjs/web';\nfunction B(props: {{ id: string }}) {{\n{read}\n}}\nfunction G(props: {{ h?: string; c?: boolean; l?: string[] }}) {{\n  const id = props.h ? `${{props.h}}-x` : 'x';\n  return <div>{site}</div>;\n}}\n{more}\nexport function App() {{\n  const [h, setH] = createSignal('a');\n  const [c, setC] = createSignal(false);\n  return <><G h={{h()}} c={{c()}} /><button onClick={{() => {{ setH('b'); setC(true); }}}} /></>;\n}}\n"
+        )
+    };
+    let setup = "  const v = props.id;\n  return <i>{v}</i>;";
+    let settled = "  onSettled(() => console.log(props.id));\n  return null;";
+    let dead = "  Solid.onMount(() => console.log(props.id));\n  return null;";
+    for (read, site, more) in [
+        (setup, "<Show when={props.c}><B id={id} /></Show>", ""),
+        (settled, "<Show when={props.c}><B id={id} /></Show>", ""),
+        (setup, "{props.c && <B id={id} />}", ""),
+        (setup, "<For each={props.l}>{() => <B id={id} />}</For>", ""),
+        (setup, "<B id={id} />", ""),
+        // Passed on: never read where the code runs here, but rendered elsewhere too.
+        (dead, "<B id={id} /><Dynamic component={B} id={id} />", ""),
+        (
+            dead,
+            "<B id={id} />",
+            "declare function hoc(f: unknown): unknown;\nexport const H = hoc(B);",
+        ),
+        (
+            dead,
+            "<B id={id} />",
+            "export const r = () => B.call(null, { id: 'r' });",
+        ),
+        (dead, "<B id={id} />", "export default B;"),
+        (dead, "<B id={id} />", "export { B as BB };"),
+        (dead, "<B id={id} />{B as any}", ""),
+    ] {
+        let source = source(read, site, more);
+        let diagnostics = check(RULE, &source);
+        assert!(
+            spans(&source, &diagnostics).contains(&"id"),
+            "{source}\n{diagnostics:?}"
+        );
+    }
+    // The control: never read, and rendered only here, under `<Show>` too.
+    let source = source(dead, "<Show when={props.c}><B id={id} /></Show>", "");
+    assert_none(RULE, &source);
+}
