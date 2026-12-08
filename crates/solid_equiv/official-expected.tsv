@@ -291,6 +291,53 @@ crates/solid_diff/probes/dom-this-ref.tsx	hydrate B/B vs A/A	error
 crates/solid_diff/probes/dom-this.tsx	client	error
 crates/solid_diff/probes/dom-this.tsx	hydrate A→B vs A/A	error
 crates/solid_diff/probes/dom-this.tsx	hydrate B/B vs A/A	error
+crates/solid_diff/probes/helper-collision-global.tsx	client	dom
+crates/solid_diff/probes/helper-collision-global.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/helper-collision-global.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/helper-collision-global.tsx	ssr	html
+crates/solid_diff/probes/helper-collision-global.tsx	ssr	html-bytes
+crates/solid_diff/probes/helper-collision-global.tsx	ssr-hydratable	html
+crates/solid_diff/probes/helper-collision-global.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/helper-collision-import.tsx	client	calls
+crates/solid_diff/probes/helper-collision-import.tsx	client	dom
+crates/solid_diff/probes/helper-collision-import.tsx	client	error
+crates/solid_diff/probes/helper-collision-import.tsx	client	order
+crates/solid_diff/probes/helper-collision-import.tsx	hydrate A→B vs A/A	calls
+crates/solid_diff/probes/helper-collision-import.tsx	hydrate A→B vs A/A	error
+crates/solid_diff/probes/helper-collision-import.tsx	hydrate A→B vs A/A	order
+crates/solid_diff/probes/helper-collision-import.tsx	hydrate B/B vs A/A	calls
+crates/solid_diff/probes/helper-collision-import.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/helper-collision-import.tsx	hydrate B/B vs A/A	error
+crates/solid_diff/probes/helper-collision-import.tsx	hydrate B/B vs A/A	hydration
+crates/solid_diff/probes/helper-collision-import.tsx	hydrate B/B vs A/A	order
+crates/solid_diff/probes/helper-collision-import.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/helper-collision-import.tsx	hydrate B→A vs A/A	hydration
+crates/solid_diff/probes/helper-collision-import.tsx	ssr	calls
+crates/solid_diff/probes/helper-collision-import.tsx	ssr	error
+crates/solid_diff/probes/helper-collision-import.tsx	ssr	html
+crates/solid_diff/probes/helper-collision-import.tsx	ssr	html-bytes
+crates/solid_diff/probes/helper-collision-import.tsx	ssr-hydratable	calls
+crates/solid_diff/probes/helper-collision-import.tsx	ssr-hydratable	error
+crates/solid_diff/probes/helper-collision-import.tsx	ssr-hydratable	html
+crates/solid_diff/probes/helper-collision-import.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/helper-collision-local.tsx	client	calls
+crates/solid_diff/probes/helper-collision-local.tsx	client	dom
+crates/solid_diff/probes/helper-collision-local.tsx	client	error
+crates/solid_diff/probes/helper-collision-local.tsx	client	order
+crates/solid_diff/probes/helper-collision-local.tsx	hydrate A→B vs A/A	calls
+crates/solid_diff/probes/helper-collision-local.tsx	hydrate A→B vs A/A	error
+crates/solid_diff/probes/helper-collision-local.tsx	hydrate B/B vs A/A	calls
+crates/solid_diff/probes/helper-collision-local.tsx	hydrate B/B vs A/A	error
+crates/solid_diff/probes/helper-collision-top.tsx	client	calls
+crates/solid_diff/probes/helper-collision-top.tsx	client	dom
+crates/solid_diff/probes/helper-collision-top.tsx	client	error
+crates/solid_diff/probes/helper-collision-top.tsx	client	order
+crates/solid_diff/probes/helper-collision-top.tsx	hydrate A→B vs A/A	calls
+crates/solid_diff/probes/helper-collision-top.tsx	hydrate A→B vs A/A	error
+crates/solid_diff/probes/helper-collision-top.tsx	hydrate A→B vs A/A	order
+crates/solid_diff/probes/helper-collision-top.tsx	hydrate B/B vs A/A	calls
+crates/solid_diff/probes/helper-collision-top.tsx	hydrate B/B vs A/A	error
+crates/solid_diff/probes/helper-collision-top.tsx	hydrate B/B vs A/A	order
 crates/solid_diff/probes/lazy-edges.tsx	-	never-finished
 crates/solid_diff/probes/print-parenthesized-operands.tsx	client	dom
 crates/solid_diff/probes/print-parenthesized-operands.tsx	client	error

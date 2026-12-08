@@ -8,6 +8,7 @@ use oxc_span::Span;
 use solid_plan::Condition;
 
 use crate::build::{call_expression, identifier, thunk_of};
+use solid_kernel::helper;
 
 /// The value with its tests memoized; `hoist` names the memo of the outermost test, whose test
 /// is handed back in `hoisted` (its call is `hoist()`).
@@ -134,7 +135,7 @@ pub(crate) fn memo_thunk<'a>(
         Some(memo) => call_expression(
             ast,
             span,
-            identifier(ast, span, memo),
+            helper(ast, span, memo),
             ArenaVec::from_value_in(Argument::from(thunk), ast),
         ),
         None => thunk,

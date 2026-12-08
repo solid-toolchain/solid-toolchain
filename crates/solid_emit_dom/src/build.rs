@@ -12,7 +12,7 @@ use oxc_span::{SPAN, Span};
 use oxc_str::{Ident, Str};
 use oxc_syntax::node::NodeId;
 use rustc_hash::FxHashMap;
-use solid_kernel::Imports;
+use solid_kernel::{Imports, helper, helper_local};
 use solid_plan::Condition;
 
 use crate::attrs::numbered_id;
@@ -563,12 +563,7 @@ fn build_template<'a>(
                 ArenaVec::from_value_in(Argument::from(identifier(ast, span, template)), ast)
             },
         );
-        call(
-            ast,
-            span,
-            identifier(ast, span, "_$getNextElement"),
-            arguments,
-        )
+        call(ast, span, helper(ast, span, "_$getNextElement"), arguments)
     } else {
         let template = layout
             .template
@@ -597,7 +592,7 @@ fn build_template<'a>(
                 let claim = call(
                     ast,
                     SPAN,
-                    identifier(ast, SPAN, "_$claimElement"),
+                    helper(ast, SPAN, "_$claimElement"),
                     ArenaVec::from_value_in(argument, ast),
                 );
                 Statement::new_expression_statement(SPAN, claim, ast)
@@ -615,7 +610,7 @@ fn build_template<'a>(
                 let owner = call(
                     ast,
                     span,
-                    identifier(ast, span, "_$getOwner"),
+                    helper(ast, span, "_$getOwner"),
                     ArenaVec::new_in(ast),
                 );
                 let assignment = Expression::new_assignment_expression(
@@ -652,7 +647,7 @@ fn build_template<'a>(
         let replay = call(
             ast,
             span,
-            identifier(ast, span, "_$runHydrationEvents"),
+            helper(ast, span, "_$runHydrationEvents"),
             ArenaVec::new_in(ast),
         );
         setup.push(Statement::new_expression_statement(span, replay, ast));
@@ -672,7 +667,7 @@ fn walk_statement<'a>(ast: &AstBuilder<'a>, declaration: &Declaration) -> Statem
             let owner = call(
                 ast,
                 SPAN,
-                identifier(ast, SPAN, "_$getOwner"),
+                helper(ast, SPAN, "_$getOwner"),
                 ArenaVec::new_in(ast),
             );
             return var_statement(ast, SPAN, &declaration.name, owner);
@@ -684,7 +679,7 @@ fn walk_statement<'a>(ast: &AstBuilder<'a>, declaration: &Declaration) -> Statem
             call(
                 ast,
                 walk.span,
-                identifier(ast, walk.span, "_$getNextMatch"),
+                helper(ast, walk.span, "_$getNextMatch"),
                 arguments,
             )
         }
@@ -694,7 +689,7 @@ fn walk_statement<'a>(ast: &AstBuilder<'a>, declaration: &Declaration) -> Statem
             let init = call(
                 ast,
                 span,
-                identifier(ast, span, "_$getNextMarker"),
+                helper(ast, span, "_$getNextMarker"),
                 ArenaVec::from_value_in(Argument::from(start), ast),
             );
             let mut names = ArenaVec::with_capacity_in(2, ast);
@@ -739,7 +734,7 @@ fn walk_expression<'a>(ast: &AstBuilder<'a>, walk: &Walk) -> Expression<'a> {
         }
         return lookup;
     };
-    let helper = if walk.first_child && walk.siblings == 0 {
+    let helper_name = if walk.first_child && walk.siblings == 0 {
         "_$getFirstChild"
     } else {
         if walk.first_child {
@@ -753,7 +748,7 @@ fn walk_expression<'a>(ast: &AstBuilder<'a>, walk: &Walk) -> Expression<'a> {
     let mut arguments = ArenaVec::with_capacity_in(2, ast);
     arguments.push(Argument::from(lookup));
     arguments.push(Argument::from(string(ast, span, tag)));
-    call(ast, span, identifier(ast, span, helper), arguments)
+    call(ast, span, helper(ast, span, helper_name), arguments)
 }
 
 /// `marker` (and the server-rendered nodes it starts from) as `insert`'s trailing arguments.
@@ -792,7 +787,7 @@ pub(crate) fn node_insert_statement<'a>(
     arguments.push(Argument::from(value));
     push_marker(ast, span, &mut arguments, insert.marker.as_ref());
     let local = format!("_$insert{suffix}");
-    let call = call(ast, span, identifier(ast, span, &local), arguments);
+    let call = call(ast, span, helper(ast, span, &local), arguments);
     Statement::new_expression_statement(span, call, ast)
 }
 
@@ -848,7 +843,7 @@ pub(crate) fn insert_statement<'a>(
             call(
                 ast,
                 span,
-                identifier(ast, span, "_$scope"),
+                helper(ast, span, "_$scope"),
                 ArenaVec::from_value_in(Argument::from(value), ast),
             )
         }
@@ -864,7 +859,7 @@ pub(crate) fn insert_statement<'a>(
         arguments.push(Argument::from(label_object(ast, span, label)));
     }
     let local = format!("_$insert{suffix}");
-    let call = call(ast, span, identifier(ast, span, &local), arguments);
+    let call = call(ast, span, helper(ast, span, &local), arguments);
     Statement::new_expression_statement(span, call, ast)
 }
 
@@ -1047,7 +1042,7 @@ pub(crate) fn memo_thunk<'a>(
         Some(memo) => call(
             ast,
             span,
-            identifier(ast, span, memo),
+            helper(ast, span, memo),
             ArenaVec::from_value_in(Argument::from(thunk), ast),
         ),
         None => thunk,
@@ -1141,7 +1136,9 @@ pub fn build_prelude<'a>(
                 Ident::from_str_in(&import.imported, ast),
                 ast,
             ),
-            BindingIdentifier::new(span, Ident::from_str_in(&import.local, ast), ast),
+            helper_local(&import.local, |local| {
+                BindingIdentifier::new(span, Ident::from_str_in(local, ast), ast)
+            }),
             ImportOrExportKind::Value,
             ast,
         );
@@ -1189,7 +1186,7 @@ pub fn build_prelude<'a>(
         }
         let init = Expression::new_call_expression_with_pure(
             span,
-            identifier(ast, span, "_$template"),
+            helper(ast, span, "_$template"),
             None,
             arguments,
             false,
@@ -1405,6 +1402,7 @@ fn folded<'a>(ast: &AstBuilder<'a>, span: Span, value: &Confident) -> Expression
     }
 }
 
+/// `helper(...arguments)`, the callee a runtime helper's generated local ([`helper`]).
 pub(crate) fn call_named<'a>(
     ast: &AstBuilder<'a>,
     span: Span,
@@ -1413,7 +1411,7 @@ pub(crate) fn call_named<'a>(
 ) -> Expression<'a> {
     let mut list = ArenaVec::with_capacity_in(arguments.len(), ast);
     list.extend(arguments.into_iter().map(Argument::from));
-    call(ast, span, identifier(ast, span, callee), list)
+    call(ast, span, helper(ast, span, callee), list)
 }
 
 /// `object.name`, or `object["name"]` when the name is not an identifier (`prop:max-length`).

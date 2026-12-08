@@ -90,22 +90,56 @@ const WRAPPERS: [&str; 5] = ["_$insert", "_$effect", "_$memo", "_$spread", "_$me
 /// The helpers a callee can be handed to directly (`insert(el, count)`).
 const CALLEE_TAKERS: [&str; 4] = ["_$insert", "_$spread", "_$memo", "_$mergeProps"];
 
-fn callee_name<'a>(call: &CallExpression<'a>) -> Option<&'a str> {
+/// The helper a call calls, as its generated local (`_$insert`): the callee an identifier one of
+/// the output's runtime imports binds, whatever local it binds (`_$insert2` where the module
+/// spells `_$insert`, issue #359).
+fn callee_name<'a>(helpers: &FxHashMap<&str, String>, call: &CallExpression<'a>) -> Option<String> {
     match &call.callee {
-        Expression::Identifier(identifier) => Some(identifier.name.as_str()),
+        Expression::Identifier(identifier) => helpers.get(identifier.name.as_str()).cloned(),
         _ => None,
     }
 }
 
-fn is_wrapper_call(kind: &AstKind<'_>, argument: oxc_span::Span) -> bool {
+fn is_wrapper_call(
+    helpers: &FxHashMap<&str, String>,
+    kind: &AstKind<'_>,
+    argument: oxc_span::Span,
+) -> bool {
     matches!(kind, AstKind::CallExpression(call)
-        if callee_name(call).is_some_and(|name| WRAPPERS.contains(&name))
+        if callee_name(helpers, call).is_some_and(|name| WRAPPERS.contains(&name.as_str()))
             && call.arguments.iter().any(|a| a.span() == argument))
+}
+
+/// The output's runtime imports (`@solidjs/web`, …: any module but the input's own imports'),
+/// local name to the helper's generated local (`_$` + imported name).
+fn runtime_helpers<'a>(program: &'a Program<'a>) -> FxHashMap<&'a str, String> {
+    let mut helpers = FxHashMap::default();
+    for statement in &program.body {
+        let Statement::ImportDeclaration(import) = statement else {
+            continue;
+        };
+        if !matches!(
+            import.source.value.as_str(),
+            Some("@solidjs/web" | "solid-js/web" | "r-custom")
+        ) {
+            continue;
+        }
+        for specifier in import.specifiers.iter().flatten() {
+            if let ImportDeclarationSpecifier::ImportSpecifier(specifier) = specifier {
+                helpers.insert(
+                    specifier.local.name.as_str(),
+                    format!("_${}", specifier.imported.name()),
+                );
+            }
+        }
+    }
+    helpers
 }
 
 /// Every output node starting at one of `starts`, with where it sits.
 struct Classify<'a> {
     starts: &'a FxHashSet<u32>,
+    helpers: FxHashMap<&'a str, String>,
     stack: Vec<AstKind<'a>>,
     found: FxHashMap<u32, Vec<Site>>,
 }
@@ -149,13 +183,13 @@ impl<'a> Classify<'a> {
         let Some(holder) = self.holder(index) else {
             return false;
         };
-        if is_wrapper_call(&self.stack[holder], span) {
+        if is_wrapper_call(&self.helpers, &self.stack[holder], span) {
             return true;
         }
         // An element of an array a wrapper takes (`spread(el, [props, () => value])`).
         if let AstKind::ArrayExpression(array) = self.stack[holder]
             && let Some(above) = self.holder(holder)
-            && is_wrapper_call(&self.stack[above], array.span)
+            && is_wrapper_call(&self.helpers, &self.stack[above], array.span)
         {
             return true;
         }
@@ -200,7 +234,7 @@ impl<'a> Classify<'a> {
             return false;
         }
         self.holder(call)
-            .is_some_and(|wrapper| is_wrapper_call(&self.stack[wrapper], iife.span))
+            .is_some_and(|wrapper| is_wrapper_call(&self.helpers, &self.stack[wrapper], iife.span))
     }
 
     fn site(&self, node: AstKind<'a>) -> Site {
@@ -215,7 +249,8 @@ impl<'a> Classify<'a> {
         }
         if let Some(holder) = self.holder(at)
             && let AstKind::CallExpression(call) = self.stack[holder]
-            && callee_name(call).is_some_and(|name| CALLEE_TAKERS.contains(&name))
+            && callee_name(&self.helpers, call)
+                .is_some_and(|name| CALLEE_TAKERS.contains(&name.as_str()))
             && call.arguments.iter().any(|a| a.span() == argument)
             && !matches!(node, AstKind::CallExpression(_))
         {
@@ -343,6 +378,7 @@ fn disagreements(
     );
     let mut classify = Classify {
         starts: &starts,
+        helpers: runtime_helpers(&parsed.program),
         stack: Vec::new(),
         found: FxHashMap::default(),
     };

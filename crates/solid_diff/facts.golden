@@ -316,6 +316,16 @@ dynamic-universal-holds-dom.tsx	dom	09fb96d9b7b1e60a
 dynamic-universal-holds-dom.tsx	dom/static-marker	09fb96d9b7b1e60a
 facts-show-when-declared-const.tsx	dom	6abe50bf23bfba6f
 facts-show-when-declared-const.tsx	dom/static-marker	6abe50bf23bfba6f
+helper-collision-global.tsx	dom	7fcc0c6cdfd8c491
+helper-collision-global.tsx	dom/static-marker	7fcc0c6cdfd8c491
+helper-collision-import.tsx	dom	4f4a195003305752
+helper-collision-import.tsx	dom/static-marker	4f4a195003305752
+helper-collision-local.tsx	dom	ac24f5929b01a907
+helper-collision-local.tsx	dom/static-marker	ac24f5929b01a907
+helper-collision-top.tsx	dom	2f179d8e0dfa7b5e
+helper-collision-top.tsx	dom/static-marker	2f179d8e0dfa7b5e
+helper-collision-variables.tsx	dom	57babb46df722868
+helper-collision-variables.tsx	dom/static-marker	57babb46df722868
 lazy-edges.tsx	dom	497bd436188272bd
 lazy-edges.tsx	dom/static-marker	497bd436188272bd
 print-parenthesized-operands.tsx	dom	86f4503575cd0058

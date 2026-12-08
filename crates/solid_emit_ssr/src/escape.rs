@@ -15,7 +15,7 @@ use oxc_str::Str;
 
 use oxc_syntax::node::NodeId;
 
-use crate::build::identifier;
+use solid_kernel::helper;
 
 /// How a string literal the rewrite reaches is treated.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -65,7 +65,7 @@ impl<'a> Escaper<'_, 'a> {
         }
         Expression::new_call_expression(
             span,
-            identifier(self.ast, span, "_$escape"),
+            helper(self.ast, span, "_$escape"),
             None,
             arguments,
             false,

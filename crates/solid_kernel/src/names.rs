@@ -1,5 +1,11 @@
 //! Generated names and helper imports, shared by every root a pass emits.
 
+use std::cell::RefCell;
+
+use oxc_ast::ast::Expression;
+use oxc_ast::builder::AstBuilder;
+use oxc_span::Span;
+use oxc_str::Ident;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// Allocates generated local names: `base`, then `base2`, `base3`... (Babel's `generateUid`
@@ -20,6 +26,11 @@ impl<'t> Names<'t> {
             counters: FxHashMap::default(),
             generated: FxHashSet::default(),
         }
+    }
+
+    /// Whether this allocator handed `name` out.
+    pub fn generated(&self, name: &str) -> bool {
+        self.generated.contains(name)
     }
 
     pub fn fresh(&mut self, base: &str) -> String {
@@ -113,12 +124,97 @@ impl Imports {
             .any(|(_, import)| import.imported == imported)
     }
 
+    /// Whether some import's local is `name`.
+    pub fn has_local(&self, name: &str) -> bool {
+        self.entries.iter().any(|(_, import)| import.local == name)
+    }
+
+    /// The fresh locals of the helpers whose generated local the module already spells (a user
+    /// import, a binding at any depth, a parameter, or a global the module reads): `_$insert`
+    /// becomes `_$insert2`, …, skipping every name taken, generated, or another import's local.
+    /// `also` are locals the emitter may still request while building. Empty on every module
+    /// that spells no helper's local, which is every real one.
+    pub fn colliding_locals(
+        &self,
+        also: &[&str],
+        names: &mut Names<'_>,
+    ) -> FxHashMap<String, String> {
+        let mut renames = FxHashMap::default();
+        let locals = self
+            .entries
+            .iter()
+            .map(|(_, import)| import.local.as_str())
+            .chain(also.iter().copied());
+        for local in locals {
+            if renames.contains_key(local) || !(names.taken)(local) {
+                continue;
+            }
+            let fresh = loop {
+                let candidate = names.fresh(local);
+                if !self.has_local(&candidate) && !also.contains(&candidate.as_str()) {
+                    break candidate;
+                }
+            };
+            renames.insert(local.to_owned(), fresh);
+        }
+        renames
+    }
+
     /// The imports in print order.
     pub fn sorted(&self) -> Vec<&Import> {
         let mut entries: Vec<_> = self.entries.iter().collect();
         entries.sort_by_key(|(rank, _)| *rank);
         entries.into_iter().map(|(_, import)| import).collect()
     }
+}
+
+thread_local! {
+    /// The helper locals renamed while a pass builds ([`HelperRenames`]); empty otherwise.
+    static HELPER_RENAMES: RefCell<FxHashMap<String, String>> = RefCell::default();
+}
+
+/// The helper locals [`Imports::colliding_locals`] renamed, in force while it lives: every
+/// helper reference ([`helper`]) and helper import binding ([`helper_local`]) built meanwhile
+/// spells the fresh name. Dropping it restores the renames in force before.
+#[must_use = "the renames end when the guard drops"]
+pub struct HelperRenames {
+    previous: FxHashMap<String, String>,
+}
+
+impl HelperRenames {
+    pub fn install(renames: FxHashMap<String, String>) -> Self {
+        let previous =
+            HELPER_RENAMES.with(|cell| std::mem::replace(&mut *cell.borrow_mut(), renames));
+        Self { previous }
+    }
+}
+
+impl Drop for HelperRenames {
+    fn drop(&mut self) {
+        let previous = std::mem::take(&mut self.previous);
+        HELPER_RENAMES.with(|cell| *cell.borrow_mut() = previous);
+    }
+}
+
+/// `f` of the local a helper's generated local `name` is printed as: `name`, unless the module
+/// spells it ([`HelperRenames`]).
+pub fn helper_local<R>(name: &str, f: impl FnOnce(&str) -> R) -> R {
+    HELPER_RENAMES.with(|cell| {
+        let renames = cell.borrow();
+        match renames.get(name) {
+            Some(fresh) => f(fresh),
+            None => f(name),
+        }
+    })
+}
+
+/// A reference to the helper whose generated local is `name` (`_$insert`), spanned `span`, as
+/// [`helper_local`] prints it. Only a helper's reference is built here, never the user's own
+/// identifier: a tag or a value that spells the same name keeps it.
+pub fn helper<'a>(ast: &AstBuilder<'a>, span: Span, name: &str) -> Expression<'a> {
+    helper_local(name, |local| {
+        Expression::new_identifier(span, Ident::from_str_in(local, ast), ast)
+    })
 }
 
 #[cfg(test)]
@@ -133,6 +229,41 @@ mod tests {
         assert_eq!(names.fresh("_tmpl$"), "_tmpl$");
         assert_eq!(names.fresh("_el$"), "_el$3");
         assert_eq!(names.fresh("_tmpl$"), "_tmpl$2");
+    }
+
+    #[test]
+    fn colliding_locals_skip_taken_generated_and_other_imports() {
+        let taken = |name: &str| matches!(name, "_$insert" | "_$insert2" | "_$ssr" | "_$p");
+        let mut names = Names::new(&taken);
+        assert_eq!(names.fresh("_el$"), "_el$");
+        let mut imports = Imports::default();
+        imports.request(0, "m", "insert", "_$insert");
+        // The universal renderer's `insert` in dynamic mode: a local a fresh name must not take.
+        imports.request(0, "u", "insert", "_$insert3");
+        imports.request(0, "m", "template", "_$template");
+        let renames = imports.colliding_locals(&["_$ssr", "_$escape"], &mut names);
+        assert_eq!(renames.len(), 2);
+        assert_eq!(renames["_$insert"], "_$insert4");
+        assert_eq!(renames["_$ssr"], "_$ssr2");
+        let none = Imports::default().colliding_locals(&[], &mut names);
+        assert!(none.is_empty());
+    }
+
+    #[test]
+    fn helper_renames_apply_while_installed() {
+        let mut renames = FxHashMap::default();
+        renames.insert("_$insert".to_owned(), "_$insert2".to_owned());
+        {
+            let _guard = HelperRenames::install(renames);
+            assert_eq!(helper_local("_$insert", str::to_owned), "_$insert2");
+            assert_eq!(helper_local("_$template", str::to_owned), "_$template");
+            {
+                let _inner = HelperRenames::install(FxHashMap::default());
+                assert_eq!(helper_local("_$insert", str::to_owned), "_$insert");
+            }
+            assert_eq!(helper_local("_$insert", str::to_owned), "_$insert2");
+        }
+        assert_eq!(helper_local("_$insert", str::to_owned), "_$insert");
     }
 
     #[test]

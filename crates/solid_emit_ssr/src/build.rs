@@ -12,7 +12,7 @@ use oxc_span::{GetSpan, SPAN, Span};
 use oxc_str::{Ident, Str};
 use oxc_syntax::node::NodeId;
 use rustc_hash::{FxHashMap, FxHashSet};
-use solid_kernel::Imports;
+use solid_kernel::{Imports, helper, helper_local};
 use solid_plan::{Confident, ConfidentValue, ExprRef, Fold, ObjectKey, ObjectValue, ShowTernary};
 
 use crate::condition::{hoisted_condition_value, memo_thunk};
@@ -1314,20 +1314,14 @@ pub(crate) fn arrow<'a>(
     Expression::new_arrow_function_expression(span, false, None, params, None, body, ast)
 }
 
+/// `helper(...arguments)`, the callee a runtime helper's generated local ([`helper`]).
 pub(crate) fn call<'a>(
     ast: &AstBuilder<'a>,
     span: Span,
     callee: &str,
     arguments: ArenaVec<'a, Argument<'a>>,
 ) -> Expression<'a> {
-    Expression::new_call_expression(
-        span,
-        identifier(ast, span, callee),
-        None,
-        arguments,
-        false,
-        ast,
-    )
+    Expression::new_call_expression(span, helper(ast, span, callee), None, arguments, false, ast)
 }
 
 pub(crate) fn call_with<'a, const N: usize>(
@@ -1467,7 +1461,9 @@ pub fn build_prelude<'a>(
                 Ident::from_str_in(&import.imported, ast),
                 ast,
             ),
-            BindingIdentifier::new(span, Ident::from_str_in(&import.local, ast), ast),
+            helper_local(&import.local, |local| {
+                BindingIdentifier::new(span, Ident::from_str_in(local, ast), ast)
+            }),
             ImportOrExportKind::Value,
             ast,
         );
