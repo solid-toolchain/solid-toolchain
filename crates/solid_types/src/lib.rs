@@ -117,6 +117,13 @@
 //!   (none: no), as [`Ask::NeverBlank`]. The intrinsic types are asked once per snapshot and
 //!   project.
 //!
+//! - [`Ask::PrimitiveItemsMember`]: the property as [`Ask::NeverBlankMember`] reads it; yes when
+//!   it (or each member of its union) is an object type `isArrayType` accepts whose first type
+//!   argument (`getTypeArguments`) is, or is a union only of, types whose flags are exactly one
+//!   of `string`, `number`, `bigint`, `boolean`, `null`, `undefined` or such a literal
+//!   (`primitive_type`); no otherwise (`any`, `unknown`, a tuple, a nullish member, an
+//!   intersection, an enum's literal, a type parameter). A failed request: unknown.
+//!
 //! - [`Ask::KeyNames`] (R4b): the type at the token admits only keys that name nothing F4
 //!   reads: each member (itself, a union's, `getTypesOfType`) is `undefined`, `null`, `number`,
 //!   `bigint`, `boolean`, a number, bigint or boolean literal, an enum's number or string
@@ -877,6 +884,7 @@ impl TsrsOracle {
             Ask::NeverBlank,
             Ask::NeverBlankCalled,
             Ask::NeverBlankMember,
+            Ask::PrimitiveItemsMember,
             Ask::KeyNames,
             Ask::KeyNamesMember,
             Ask::KeyNamesCalled,
@@ -941,6 +949,15 @@ impl TsrsOracle {
                         let span = questions[index].span;
                         match member_name(text, span.end as usize) {
                             Some(name) => self.never_blank_member(snapshot, &project, found, name),
+                            None => Answer::No,
+                        }
+                    }
+                    Ask::PrimitiveItemsMember => {
+                        let span = questions[index].span;
+                        match member_name(text, span.end as usize) {
+                            Some(name) => {
+                                self.primitive_items_member(snapshot, &project, found, name)
+                            }
                             None => Answer::No,
                         }
                     }
@@ -1633,6 +1650,105 @@ impl TsrsOracle {
             }
             Ok(_) => Answer::No,
             Err(_) => Answer::Unknown,
+        }
+    }
+
+    /// [`Ask::PrimitiveItemsMember`] of the type response `ty` (a parameter's declared type):
+    /// the type of its property `name` (none: no) is an array of primitives
+    /// ([`TsrsOracle::primitive_items`]).
+    fn primitive_items_member(
+        &mut self,
+        snapshot: u64,
+        project: &Value,
+        ty: &Value,
+        name: &str,
+    ) -> Answer {
+        let Some(id) = ty.get("id").and_then(Value::as_u64) else {
+            return Answer::Unknown;
+        };
+        match self.call(
+            "getTypeOfPropertyOfType",
+            json!({ "snapshot": snapshot, "project": project, "type": id, "name": name }),
+        ) {
+            Ok(property) if property.get("id").is_some() => {
+                self.primitive_items(snapshot, project, &property)
+            }
+            Ok(_) => Answer::No,
+            Err(_) => Answer::Unknown,
+        }
+    }
+
+    /// Whether the type response `ty` holds only arrays of primitives
+    /// ([`Ask::PrimitiveItemsMember`]): not `any` or `unknown`, and it, or each member of its
+    /// union, is an array type (`isArrayType`: `Array<T>` or `ReadonlyArray<T>`) whose element
+    /// type (its first type argument) [`primitive_type`] accepts. Anything else is no: a tuple,
+    /// `null`, `undefined`, an object, an intersection, a type parameter.
+    fn primitive_items(&mut self, snapshot: u64, project: &Value, ty: &Value) -> Answer {
+        let Some(members) = self.union_members(snapshot, project, ty) else {
+            return Answer::Unknown;
+        };
+        if members.is_empty() {
+            return Answer::No;
+        }
+        for member in &members {
+            solid_kernel::work::tick();
+            let Some(id) = member.get("id").and_then(Value::as_u64) else {
+                return Answer::Unknown;
+            };
+            let flags = member.get("flags").and_then(Value::as_u64).unwrap_or(0);
+            // Only an object type can be an array; `any` and `unknown` are no.
+            if flags != TYPE_OBJECT {
+                return Answer::No;
+            }
+            match self.call(
+                "isArrayType",
+                json!({ "snapshot": snapshot, "project": project, "type": id }),
+            ) {
+                Ok(Value::Bool(true)) => {}
+                Ok(Value::Bool(false)) => return Answer::No,
+                _ => return Answer::Unknown,
+            }
+            let Ok(Value::Array(arguments)) = self.call(
+                "getTypeArguments",
+                json!({ "snapshot": snapshot, "project": project, "type": id }),
+            ) else {
+                return Answer::Unknown;
+            };
+            let Some(element) = arguments.first() else {
+                return Answer::Unknown;
+            };
+            let Some(elements) = self.union_members(snapshot, project, element) else {
+                return Answer::Unknown;
+            };
+            if elements.is_empty() {
+                return Answer::No;
+            }
+            for element in &elements {
+                solid_kernel::work::tick();
+                match primitive_type(element) {
+                    Answer::Yes => {}
+                    other => return other,
+                }
+            }
+        }
+        Answer::Yes
+    }
+
+    /// The members of the type response `ty`: a union's (`getTypesOfType`), or `ty` itself.
+    /// `None`: a request failed.
+    fn union_members(&mut self, snapshot: u64, project: &Value, ty: &Value) -> Option<Vec<Value>> {
+        const UNION: u64 = 1 << 27;
+        let flags = ty.get("flags").and_then(Value::as_u64).unwrap_or(0);
+        if flags & UNION == 0 {
+            return Some(vec![ty.clone()]);
+        }
+        let id = ty.get("id").and_then(Value::as_u64)?;
+        match self.call(
+            "getTypesOfType",
+            json!({ "snapshot": snapshot, "project": project, "objectId": id }),
+        ) {
+            Ok(Value::Array(members)) => Some(members),
+            _ => None,
         }
     }
 
@@ -3225,6 +3341,39 @@ pub fn is_environment_file(name: &str) -> bool {
                 | "bun.lockb"
         )
         || solid_project::is_declaration_name(name)
+}
+
+/// TypeScript 7's `TypeFlags.Object`.
+const TYPE_OBJECT: u64 = 1 << 20;
+
+/// Whether the type response `ty`, a member of an array's element type (no union), is a
+/// primitive ([`Ask::PrimitiveItemsMember`]): its flags are exactly one of `string`,
+/// `number`, `bigint`, `boolean`, `null`, `undefined`, or a string, number, bigint or boolean
+/// literal: yes. Anything else no: `any`, `unknown`, an enum or an enum's literal (its flags
+/// hold `EnumLiteral` beside the literal's), `symbol`, `void`, `never`, a template literal, a
+/// string mapping, an object (`String`, `{}`, `object`), an intersection (a branded
+/// `string & { … }`, a primitive at runtime, but not one flag), a type parameter or another
+/// instantiable type whatever its constraint. A response without flags: unknown.
+fn primitive_type(ty: &Value) -> Answer {
+    // Undefined, Null, String, Number, BigInt, Boolean, StringLiteral, NumberLiteral,
+    // BigIntLiteral, BooleanLiteral.
+    const PRIMITIVES: [u64; 10] = [
+        1 << 2,
+        1 << 3,
+        1 << 5,
+        1 << 6,
+        1 << 7,
+        1 << 8,
+        1 << 10,
+        1 << 11,
+        1 << 12,
+        1 << 13,
+    ];
+    match ty.get("flags").and_then(Value::as_u64) {
+        None | Some(0) => Answer::Unknown,
+        Some(flags) if PRIMITIVES.contains(&flags) => Answer::Yes,
+        Some(_) => Answer::No,
+    }
 }
 
 /// [`Ask::Any`] of a type response: `any` yes, another type no, no type unknown.

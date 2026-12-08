@@ -51,6 +51,12 @@ crate or a `unicode-id-start` older than 1.4).
   `strict: false` (`strictFunctionTypes` off): a component exported through a cast, an alias,
   an annotation, a wrapper or an overload, and an annotated handler, `ref` or updater parameter,
   never granted; exported as itself, or a parameter typed by its context, granted.
+  `tests/prefer_for_grant.rs`: prefer-for's `<For>` fix over `Array.from(props.items)` granted
+  by the type layer (`Ask::PrimitiveItemsMember`, #232 (b)): arrays of `string`, `number`,
+  `bigint`, `boolean`, literals and nullish members granted; `any`, `unknown`, a type
+  parameter, `object`, `{}`, `String`, a branded intersection, an enum, `symbol`, a template
+  literal, a tuple, a `Set`, an optional member, a cast, a type error, a `.d.ts` props type, an
+  unchecked or `@ts-nocheck` file, and a component the module renders never.
   `tests/no_react_specific_props.rs` and `tests/prefer_for.rs`: those rules against
   `typescript@7.0.2`'s verdicts (TS2322 on `className`/`htmlFor`/`key`, the first undeclared
   attribute only; a custom collection's `.map` never reported, a typed signal's array only

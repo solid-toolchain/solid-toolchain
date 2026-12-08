@@ -362,6 +362,7 @@ pub(crate) fn carry(old: &str, new: &str, answers: &Answers) -> Answers {
                     | Ask::NeverBlank
                     | Ask::NeverBlankCalled
                     | Ask::NeverBlankMember
+                    | Ask::PrimitiveItemsMember
                     | Ask::KeyNames
                     | Ask::KeyNamesMember
                     | Ask::KeyNamesCalled

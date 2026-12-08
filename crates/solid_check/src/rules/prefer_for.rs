@@ -74,8 +74,12 @@
 //!   list's row member, a signal proven to hold a literal for good, a pure built-in's result),
 //!   or a plain array or object literal of those (`style={{ width: w }}`). `title={x}` with an
 //!   object `x` runs its `toString` per run (a `using` resource's `Symbol.toPrimitive` after
-//!   its disposal); a function child is called. No type grants a primitive yet (a follow-up):
-//!   `{item.name}` over `props.items` is reported without a fix.
+//!   its disposal); a function child is called. With the type layer, the item itself over
+//!   `Array.from(props.items)` or `[...props.items]` where TypeScript proves the member declared
+//!   an array of primitives ([`CheckCx::primitive_items_grant`], the T-gates): the fix is then
+//!   gated on the grant's questions (withheld with no type layer), under TypeScript's soundness
+//!   as a premise (a caller passing `any` or a cast is the residual, `docs/rules/prefer-for.md`).
+//!   `{item.name}` over `props.items` is reported without a fix (a member read, (a)).
 //! - **(c) under hydration** (unless the host attests `hydratable: false` or no server render),
 //!   no value may differ between the server's build and the client's: the module reads no
 //!   environment outside the event handlers written in place on its native elements
@@ -249,15 +253,18 @@ impl Check for PreferFor {
                     )),
                 )
             });
-        let diagnostic = cx.diagnostic(
-            call,
-            if indexed {
-                "`.map` re-creates every element whenever the array changes: Solid's `<For>` keeps the elements of the items that stay (its index is an accessor: `i` becomes `i()`)"
-            } else {
-                "`.map` re-creates every element whenever the array changes: Solid's `<For>` keeps the elements of the items that stay"
-            },
-            fix.into_iter().collect(),
-        );
+        let message = if indexed {
+            "`.map` re-creates every element whenever the array changes: Solid's `<For>` keeps the elements of the items that stay (its index is an accessor: `i` becomes `i()`)"
+        } else {
+            "`.map` re-creates every element whenever the array changes: Solid's `<For>` keeps the elements of the items that stay"
+        };
+        // A fix only the type layer proves (#232 (b)): offered where every question of its
+        // grant answers yes, withheld otherwise (with no type layer, too).
+        if let (Some(fix), Some(grant)) = (&fix, body.grant) {
+            cx.report_granting(call, message, Vec::new(), fix.clone(), grant);
+            return;
+        }
+        let diagnostic = cx.diagnostic(call, message, fix.into_iter().collect());
         report(cx, diagnostic);
     }
 }
@@ -586,7 +593,7 @@ fn callback_for(
     {
         return None;
     }
-    let proven = || -> Option<Proof<'_, '_, '_>> {
+    let proven = || -> Option<(Proof<'_, '_, '_>, Option<crate::cx::Grant>)> {
         let body = body?;
         // Past the depth gate the evaluation fact proves nothing, and the walks below are not
         // run on its nesting.
@@ -644,19 +651,43 @@ fn callback_for(
         if hydrates && !BuildNames::new(cx, array.span(), Names::List).same(array) {
             return None;
         }
-        let mut proof = Proof::new(cx, symbol, callback.span());
-        proof.item = item;
-        proof.primitive_items = item.is_some() && primitive_items(cx, array);
-        proof.hydrates = hydrates;
-        if hydrates && !proof.same_in_both_builds(callback) {
+        let proof = |primitive_items: bool| {
+            let mut proof = Proof::new(cx, symbol, callback.span());
+            proof.item = item;
+            proof.primitive_items = primitive_items;
+            proof.hydrates = hydrates;
+            proof
+        };
+        let facts = item.is_some() && primitive_items(cx, array);
+        let mut first = proof(facts);
+        if hydrates && !first.same_in_both_builds(callback) {
             return None;
         }
-        proof.body(body).then_some(proof)
+        if first.body(body) {
+            return Some((first, None));
+        }
+        // #232 (b) granted by the type layer: the rows hold once the item is a primitive, and
+        // the props member the receiver copies is declared an array of primitives
+        // (`CheckCx::primitive_items_grant`): the fix is then gated on the grant's questions.
+        if facts || item.is_none() || !cx.types || cx.copied_props_member(array).is_none() {
+            return None;
+        }
+        let mut granted = proof(true);
+        if !granted.body(body) {
+            return None;
+        }
+        let grant = cx.primitive_items_grant(array)?;
+        Some((granted, Some(grant)))
     };
     let Some(index) = params.items.get(1) else {
+        let (proven, grant) = match proven() {
+            Some((_, grant)) => (true, grant),
+            None => (false, None),
+        };
         return Some(Callback {
             text: None,
-            proven: proven().is_some(),
+            proven,
+            grant,
         });
     };
     let (BindingPattern::BindingIdentifier(index), None) = (&index.pattern, &index.initializer)
@@ -670,8 +701,14 @@ fn callback_for(
     let symbol = index.symbol_id.get()?;
     // Every read of the index where the compiler tracks it once it is `i()`: `.map` makes the
     // row again with the new index, `<For>` keeps it and updates only what tracks `i()`.
-    let proven = proven()
-        .is_some_and(|proof| proof.tracked == scoping.get_resolved_reference_ids(symbol).len());
+    let (proven, grant) = match proven() {
+        Some((proof, grant))
+            if proof.tracked == scoping.get_resolved_reference_ids(symbol).len() =>
+        {
+            (true, grant)
+        }
+        _ => (false, None),
+    };
     if scoping
         .get_resolved_references(symbol)
         .any(|reference| reference.is_write())
@@ -708,6 +745,7 @@ fn callback_for(
     Some(Callback {
         text: Some(out),
         proven,
+        grant,
     })
 }
 
@@ -719,6 +757,9 @@ struct Callback {
     /// plain binding, no `this` in a `function`, no type written on the index): the fix is
     /// offered.
     proven: bool,
+    /// The type grant the fix is gated on, where only it proves the item a primitive (#232
+    /// (b), `CheckCx::primitive_items_grant`).
+    grant: Option<crate::cx::Grant>,
 }
 
 /// The references to `symbol`, by span, and whether each is a shorthand property's value
@@ -1178,6 +1219,8 @@ impl<'c, 'x, 'y> Proof<'c, 'x, 'y> {
         }
         let mut code = RowCode {
             prims: self.prims(),
+            callback: self.callback,
+            dividing: 0,
             ok: true,
         };
         code.visit_expression(expression);
@@ -1709,9 +1752,15 @@ impl Prims<'_, '_, '_> {
 /// `delete`, `in`, `instanceof`, `await`, `yield`, spread or class; a member read only where
 /// the effects oracle proves it runs no getter (`o.v` of `{ get v() { … } }`; an item not
 /// proven plain data). Functions and JSX written in it are not its own code (the proof walks
-/// the JSX).
+/// the JSX). No `/` or `**` of a binding the callback declares but the index (the item, an
+/// alias of it): `<For>` keeps a row whose new item is `===` its own (`-0` for `0`), which
+/// only they tell apart (`1 / -0` is `-Infinity`), while `.map` makes it again.
 struct RowCode<'c, 'x, 'y> {
     prims: Prims<'c, 'x, 'y>,
+    /// The callback: a binding declared in it may hold the item.
+    callback: Span,
+    /// Inside an operand of `/` or `**`.
+    dividing: usize,
     ok: bool,
 }
 
@@ -1777,10 +1826,44 @@ impl<'a> Visit<'a> for RowCode<'_, '_, '_> {
         }
     }
 
+    /// A binding the callback declares, other than the index (the item, an alias of it), read
+    /// in an operand of `/` or `**`.
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        if self.dividing == 0 {
+            return;
+        }
+        let scoping = &self.prims.cx.facts.scoping;
+        let Some(symbol) = identifier
+            .reference_id
+            .get()
+            .and_then(|reference| scoping.get_reference(reference).symbol_id())
+        else {
+            return;
+        };
+        let declared = scoping.symbol_span(symbol);
+        if Some(symbol) != self.prims.index
+            && self.callback.start <= declared.start
+            && declared.end <= self.callback.end
+        {
+            self.ok = false;
+        }
+    }
+
     fn visit_binary_expression(&mut self, binary: &BinaryExpression<'a>) {
         match binary.operator {
             BinaryOperator::StrictEquality | BinaryOperator::StrictInequality => {}
             BinaryOperator::In | BinaryOperator::Instanceof => self.ok = false,
+            BinaryOperator::Division | BinaryOperator::Exponential => {
+                if !(self.prims.primitive(&binary.left) && self.prims.primitive(&binary.right)) {
+                    self.ok = false;
+                }
+                // Its operands' identifiers are checked as the walk reaches them
+                // (`visit_identifier_reference`).
+                self.dividing += 1;
+                walk::walk_binary_expression(self, binary);
+                self.dividing -= 1;
+                return;
+            }
             _ => {
                 if !(self.prims.primitive(&binary.left) && self.prims.primitive(&binary.right)) {
                     self.ok = false;

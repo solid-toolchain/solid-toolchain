@@ -171,6 +171,20 @@ pub enum Ask {
     /// props are read again whenever they change, so a narrowing that holds where the read is
     /// written (`if (props.open === 0) return null;`) says nothing of the later reads.
     NeverBlankMember,
+    /// Whether every item of the array a property holds is a primitive, as the property's
+    /// object type declares it (rule: prefer-for, #232 (b)): asked as [`Ask::NeverBlankMember`]
+    /// is (the span runs from a parameter's binding identifier, whose declaration's type no
+    /// control flow narrows, to the end of the property's name), of that property of the
+    /// parameter's type (`getTypeOfPropertyOfType`; none: no). Yes when that type is not `any`
+    /// or `unknown` and it, or each member of its union, is an array type (`Array<T>` or
+    /// `ReadonlyArray<T>`, `isArrayType`; not a tuple, `null` or `undefined`) whose element type
+    /// is not `any` or `unknown` and is, or is a union only of, `string`, `number`, `bigint`,
+    /// `boolean`, `null`, `undefined`, or a string, number, bigint or boolean literal. No for
+    /// anything else: a type parameter (whatever its constraint), an intersection (a branded
+    /// `string & { … }`), an enum or an enum's literal, `symbol`, `void`, `never`, a template
+    /// literal, `object`, `{}`, `String`. Unknown: no type at the token, or a request failed.
+    /// Only a **fix gate** of a grant ([`crate::CheckCx::primitive_items_grant`]).
+    PrimitiveItemsMember,
     /// The negation of [`Ask::Reported`], answered from the same diagnostics: yes when the file's
     /// diagnostics came back from every program that can hold it and none starts in the span; no
     /// when one does; unknown otherwise. For a fix gate, which offers on yes only (T2 of the
@@ -260,6 +274,7 @@ impl Ask {
             Ask::NeverBlank => "never-blank",
             Ask::NeverBlankCalled => "never-blank-called",
             Ask::NeverBlankMember => "never-blank-member",
+            Ask::PrimitiveItemsMember => "primitive-items-member",
             Ask::Unreported => "unreported",
             Ask::KeyNames => "key-names",
             Ask::KeyNamesMember => "key-names-member",
@@ -352,6 +367,7 @@ impl Ask {
             "never-blank" => Some(Ask::NeverBlank),
             "never-blank-called" => Some(Ask::NeverBlankCalled),
             "never-blank-member" => Some(Ask::NeverBlankMember),
+            "primitive-items-member" => Some(Ask::PrimitiveItemsMember),
             "unreported" => Some(Ask::Unreported),
             "key-names" => Some(Ask::KeyNames),
             "key-names-member" => Some(Ask::KeyNamesMember),
@@ -1023,6 +1039,7 @@ mod tests {
             Ask::NeverBlank,
             Ask::NeverBlankCalled,
             Ask::NeverBlankMember,
+            Ask::PrimitiveItemsMember,
             Ask::Unreported,
             Ask::KeyNames,
             Ask::KeyNamesMember,

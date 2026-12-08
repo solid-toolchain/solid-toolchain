@@ -1244,3 +1244,327 @@ fn under_hydration_the_list_proof_holds_against_review_probes() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
 }
+
+/// #232 (b) granted by the type layer (`CheckCx::primitive_items_grant`): over
+/// `Array.from(props.items)` or `[...props.items]`, a row that converts its item (`{item}`,
+/// `title={item}`) gets the `<For>` fix where TypeScript proves the props member declared an
+/// array of primitives (`Ask::PrimitiveItemsMember`) and every T-gate holds; withheld when any
+/// question answers anything but yes, and with no type layer (the report stands, no fix).
+/// The questions as `kind@token`; `None`: the facts refuse the grant (no fix, whatever the
+/// answers).
+fn item_grant(source: &str) -> Option<Vec<String>> {
+    let typed = |answer: &dyn Fn(Ask, &str) -> Answer| {
+        check_typed_under(
+            RULE,
+            source,
+            solid_kernel::SourceType::tsx(),
+            spa_render(),
+            answer,
+        )
+    };
+    // Without a type layer: the report, no fix.
+    let fast = check_spa(source);
+    assert_eq!(fast.len(), 1, "{source}: {fast:#?}");
+    assert!(fast[0].suggestions.is_empty(), "{source}: {fast:#?}");
+    let (unknown, _) = typed(&|_, _| Answer::Unknown);
+    assert_eq!(unknown, fast, "{source}");
+    let (found, pending) = typed(&|_, _| Answer::Yes);
+    assert_eq!(found.len(), 1, "{source}: {found:#?}");
+    let Some(case) = pending.iter().find(|case| !case.fixes.is_empty()) else {
+        assert!(found[0].suggestions.is_empty(), "{source}: {found:#?}");
+        return None;
+    };
+    assert_eq!(found[0].suggestions.len(), 1, "{source}");
+    assert!(
+        found[0].suggestions[0]
+            .message
+            .starts_with("Render the list with <For>")
+    );
+    let questions = &case.fixes[0].questions;
+    assert!(
+        questions
+            .iter()
+            .any(|question| matches!(question.ask, Ask::Verify(_))),
+        "{source}: the fix gate (T7)"
+    );
+    // Any one answer but yes withholds it.
+    for (index, question) in questions.iter().enumerate() {
+        let token = &source[question.span.start as usize..question.span.end as usize];
+        for refused in [Answer::No, Answer::Unknown] {
+            let (found, _) = typed(&|ask, at| {
+                if ask == question.ask && at == token {
+                    refused
+                } else {
+                    Answer::Yes
+                }
+            });
+            assert_eq!(found.len(), 1, "{source}: {index} {refused:?}");
+            assert!(
+                found[0].suggestions.is_empty(),
+                "{source}: {index} {refused:?}"
+            );
+        }
+    }
+    Some(
+        questions
+            .iter()
+            .filter(|question| !matches!(question.ask, Ask::Verify(_)))
+            .map(|question| {
+                format!(
+                    "{}@{}",
+                    question.ask.as_str(),
+                    &source[question.span.start as usize..question.span.end as usize]
+                )
+            })
+            .collect(),
+    )
+}
+
+#[test]
+fn a_type_grant_proves_a_props_list_of_primitives() {
+    let source = "export function List(props: { items: string[] }) {\n  return <ul>{Array.from(props.items).map((item) => <li title={item}>{item}</li>)}</ul>;\n}\n";
+    assert_eq!(
+        item_grant(source).unwrap(),
+        [
+            "checked@",
+            "declared@items",
+            // The property as the props' type declares it: from the props' binding to its name.
+            "primitive-items-member@props: { items: string[] }) {\n  return <ul>{Array.from(props.items",
+            // No error over the exporting statement, nor over the receiver.
+            &format!("unreported@{}", source.trim_end()),
+            "unreported@Array.from(props.items)",
+        ]
+    );
+    let (found, _) = check_typed_under(
+        RULE,
+        source,
+        solid_kernel::SourceType::tsx(),
+        spa_render(),
+        |_, _| Answer::Yes,
+    );
+    assert_eq!(
+        found[0].suggestions[0].apply(source),
+        "import { For } from \"solid-js\";\nexport function List(props: { items: string[] }) {\n  return <ul><For each={Array.from(props.items)}>{(item) => <li title={item}>{item}</li>}</For></ul>;\n}\n"
+    );
+    // A spread copy, an index, every exported form, a canonical `// @ts-check` (T1 unasked).
+    for source in [
+        "export function List(props: { items: number[] }) {\n  return <ul>{[...props.items].map((n) => <li>{n}</li>)}</ul>;\n}\n",
+        "export function List(props: { items: string[] }) {\n  return <ul>{Array.from(props.items).map((item, i) => <li title={`${i}`}>{item}</li>)}</ul>;\n}\n",
+        "export default function (props: { items: string[] }) {\n  return <ul>{Array.from(props.items).map((item) => <li>{item}</li>)}</ul>;\n}\n",
+        "export const List = (props: { items: string[] }) => <ul>{Array.from(props.items).map((item) => <li>{item}</li>)}</ul>;\n",
+        "export default (props: { items: string[] }) => <ul>{Array.from(props.items).map((item) => <li>{item}</li>)}</ul>;\n",
+        "export const List = function (props: { items: string[] }) {\n  return <ul>{Array.from(props.items).map((item) => <li>{item}</li>)}</ul>;\n};\n",
+        "// @ts-check\nexport function List(props) {\n  return <ul>{Array.from(props.items).map((item) => <li>{item}</li>)}</ul>;\n}\n",
+    ] {
+        let questions = item_grant(source).unwrap_or_else(|| panic!("no grant: {source}"));
+        assert!(
+            questions
+                .iter()
+                .any(|question| question.starts_with("primitive-items-member@props")),
+            "{source}: {questions:?}"
+        );
+        assert_eq!(
+            questions.iter().any(|question| question == "checked@"),
+            !source.starts_with("// @ts-check"),
+            "{source}: {questions:?}"
+        );
+    }
+}
+
+#[test]
+fn a_type_grant_the_facts_refuse_keeps_the_fix_off() {
+    for source in [
+        // Not exported as itself: an unseen caller is no premise (T6), nor a caller the module
+        // shows.
+        "function List(props: { items: string[] }) {\n  return <ul>{Array.from(props.items).map((item) => <li>{item}</li>)}</ul>;\n}\nexport { List };\n",
+        "export function List(props: { items: string[] }) {\n  return <ul>{Array.from(props.items).map((item) => <li>{item}</li>)}</ul>;\n}\nexport const App = () => <List items={[\"a\"]} />;\n",
+        // A receiver whose items are not the member's own: a cast, a map function, a call,
+        // another element, a shadowed `Array`, an optional chain.
+        "export function List(props: { items: unknown }) {\n  return <ul>{Array.from(props.items as string[]).map((item) => <li>{item}</li>)}</ul>;\n}\n",
+        "export function List(props: { items: string[] }) {\n  return <ul>{Array.from(props.items, (x) => x as any).map((item) => <li>{item}</li>)}</ul>;\n}\n",
+        "export function List(props: { items: () => string[] }) {\n  return <ul>{Array.from(props.items()).map((item) => <li>{item}</li>)}</ul>;\n}\n",
+        "export function List(props: { items: string[] }) {\n  return <ul>{[...props.items, {}].map((item) => <li>{item}</li>)}</ul>;\n}\n",
+        "export function List(props: { items: string[] }) {\n  return <ul>{Array.from(props.items.filter((x) => x)).map((item) => <li>{item}</li>)}</ul>;\n}\n",
+        // A props object not read by static members alone (a write, a hand-off), a default.
+        "export function List(props: { items: string[] }) {\n  keep(props);\n  return <ul>{Array.from(props.items).map((item) => <li>{item}</li>)}</ul>;\n}\n",
+        "export function List(props: { items: string[] } = { items: [] }) {\n  return <ul>{Array.from(props.items).map((item) => <li>{item}</li>)}</ul>;\n}\n",
+        // A call that may narrow the member where it is read (T4).
+        "function only(v: unknown): asserts v is string[] {}\nexport function List(props: { items: unknown }) {\n  only(props.items);\n  return <ul>{Array.from(props.items).map((item) => <li>{item}</li>)}</ul>;\n}\n",
+        // A suppressed error over the receiver (T2).
+        "export function List(props: { items: number }) {\n  // @ts-ignore\n  return <ul>{Array.from(props.items).map((item) => <li>{item}</li>)}</ul>;\n}\n",
+        // `// @ts-nocheck` (T1).
+        "// @ts-nocheck\nexport function List(props: { items: string[] }) {\n  return <ul>{Array.from(props.items).map((item) => <li>{item}</li>)}</ul>;\n}\n",
+        // A pattern for the item reads its members once (unchanged: not the item itself).
+        "export function List(props: { items: string[] }) {\n  return <ul>{Array.from(props.items).map(({ length }) => <li>{length}</li>)}</ul>;\n}\n",
+    ] {
+        assert_eq!(item_grant(source), None, "{source}");
+    }
+    // (a) and (c) stand: a call in a tracked slot, and under hydration a prop's list. Nor a
+    // shadowed `Array` (no dense array: reported only on the type layer's answers).
+    for (source, render) in [
+        (
+            "const Array = { from: (x: unknown) => [{}] };\nexport function List(props: { items: string[] }) {\n  return <ul>{Array.from(props.items).map((item) => <li>{item}</li>)}</ul>;\n}\n",
+            spa_render(),
+        ),
+        (
+            "export function List(props: { items: string[] }) {\n  return <ul>{Array.from(props.items).map((item) => <li title={(console.log(item), item)}>-</li>)}</ul>;\n}\n",
+            spa_render(),
+        ),
+        (
+            "export function List(props: { items: string[] }) {\n  return <ul>{Array.from(props.items).map((item) => <li>{item}</li>)}</ul>;\n}\n",
+            dom_render(),
+        ),
+    ] {
+        let (found, _) = check_typed_under(
+            RULE,
+            source,
+            solid_kernel::SourceType::tsx(),
+            render,
+            |_, _| Answer::Yes,
+        );
+        assert_eq!(found.len(), 1, "{source}");
+        assert!(found[0].suggestions.is_empty(), "{source}: {found:#?}");
+    }
+}
+
+/// The type grant's gates cost linear work in the number of lists one component's props give
+/// (each `Array.from(props.pN)` is a call handed the props: T4's narrowing calls of one root).
+#[test]
+fn item_grants_cost_linear_work() {
+    let lists = |n: usize| {
+        let maps: String = (0..n)
+            .map(|i| format!("{{Array.from(props.p{i}).map((item) => <li>{{item}}</li>)}}"))
+            .collect();
+        format!(
+            "export function List(props: {{ [k: string]: string[] }}) {{\n  return <ul>{maps}</ul>;\n}}\n"
+        )
+    };
+    let measure = |source: &String| {
+        check_typed_under(
+            RULE,
+            source,
+            solid_kernel::SourceType::tsx(),
+            spa_render(),
+            |_, _| Answer::Yes,
+        )
+        .0
+        .iter()
+        .filter(|found| !found.suggestions.is_empty())
+        .count()
+    };
+    // Calls handed the props in handlers (functions that do not enclose the lists): each
+    // grant's T4 asks of its own functions only. Another member than the lists' (a call
+    // handed a list's own member withholds its grant).
+    let handlers = |n: usize| {
+        let maps: String = (0..n)
+            .map(|i| format!("<button onClick={{() => use(props.q{i})}} />{{Array.from(props.p{i}).map((item) => <li>{{item}}</li>)}}"))
+            .collect();
+        format!(
+            "export function List(props: {{ [k: string]: string[] }}) {{\n  return <ul>{maps}</ul>;\n}}\n"
+        )
+    };
+    assert_eq!(measure(&lists(3)), 3);
+    assert_eq!(measure(&handlers(3)), 3);
+    support::scaling::assert_linear("item grants: n lists of one props", 64, lists, measure);
+    support::scaling::assert_linear("item grants: n lists, n handlers", 64, handlers, measure);
+}
+
+/// `<For>` keeps a row whose new item is `===` its old one: `-0` for `0`. Only `/` and `**`
+/// tell the zeros apart (`1 / -0` is `-Infinity`; every conversion to a string gives `"0"`),
+/// so a row dividing by a binding its callback declares (the item, an alias of it) is not
+/// fixed, whether the type layer grants the item (`number[]`) or the facts prove it (an
+/// operator's result in a literal list). Runtime twin: `typed-negative-zero`.
+#[test]
+fn no_fix_where_a_row_tells_negative_zero_apart() {
+    for source in [
+        "export function List(props) {\n  return <ul>{[props.a * 1, 1].map((n, i) => <li>{i + 1 / n}</li>)}</ul>;\n}\n",
+        "export function List(props) {\n  return <ul>{[props.a * 1, 1].map((n, i) => <li>{i + n ** -1}</li>)}</ul>;\n}\n",
+        "export function List(props: { items: number[] }) {\n  return <ul>{Array.from(props.items).map((n, i) => <li>{i + 1 / n}</li>)}</ul>;\n}\n",
+        "export function List(props: { items: number[] }) {\n  return <ul>{Array.from(props.items).map((n, i) => <li title={`${i}${1 / n}`}>x</li>)}</ul>;\n}\n",
+        "export function List(props: { items: number[] }) {\n  return <ul>{[...props.items].map((n, i) => <li>{i + n ** -1}</li>)}</ul>;\n}\n",
+        "export function List(props: { items: number[] }) {\n  return <ul>{Array.from(props.items).map((n, i) => <li>{i + 1 / Math.sign(n)}</li>)}</ul>;\n}\n",
+    ] {
+        let (typed, _) = check_typed_under(
+            RULE,
+            source,
+            solid_kernel::SourceType::tsx(),
+            spa_render(),
+            |_, _| Answer::Yes,
+        );
+        for found in [check_spa(source), typed] {
+            assert_eq!(found.len(), 1, "{source}: {found:#?}");
+            assert!(found[0].suggestions.is_empty(), "{source}: {found:#?}");
+        }
+    }
+    // Dividing by the index, or by nothing the callback declares, still is.
+    for source in [
+        "export function List(props: { items: number[] }) {\n  return <ul>{Array.from(props.items).map((n, i) => <li title={n}>{i / 2}</li>)}</ul>;\n}\n",
+        "export function List(props: { items: number[] }) {\n  return <ul>{Array.from(props.items).map((n, i) => <li>{i + n * -1}</li>)}</ul>;\n}\n",
+    ] {
+        let (typed, _) = check_typed_under(
+            RULE,
+            source,
+            solid_kernel::SourceType::tsx(),
+            spa_render(),
+            |_, _| Answer::Yes,
+        );
+        assert_eq!(typed.len(), 1, "{source}: {typed:#?}");
+        assert_eq!(typed[0].suggestions.len(), 1, "{source}: {typed:#?}");
+    }
+    // Nested divisions by the index: each identifier is checked once, as the walk reaches it.
+    let chain = |n: usize| {
+        let divisions = (0..n).fold("i".to_owned(), |inner, _| format!("(i + 1) / ({inner})"));
+        format!(
+            "export function List(props: {{ items: number[] }}) {{\n  return <ul>{{Array.from(props.items).map((n, i) => <li title={{n}}>{{{divisions}}}</li>)}}</ul>;\n}}\n"
+        )
+    };
+    let measure = |source: &String| {
+        check_typed_under(
+            RULE,
+            source,
+            solid_kernel::SourceType::tsx(),
+            spa_render(),
+            |_, _| Answer::Yes,
+        )
+        .0[0]
+            .suggestions
+            .len()
+    };
+    assert_eq!(measure(&chain(3)), 1);
+    support::scaling::assert_linear("nested divisions by the index", 64, chain, measure);
+}
+
+/// The grant reads the array the props member holds as its type declares it; the module may
+/// not put anything else in it (review opus-type-grant): no use of the member but a copy
+/// (`Array.from(props.items)`, a spread). A write in a handler, which no narrowing check sees
+/// (it runs in a nested function), an `any` pushed, a cast, a call handed the array, a member
+/// read of it: no fix. Two copies of one member: both fixed.
+#[test]
+fn no_type_grant_where_the_module_touches_the_props_list() {
+    let fixes = |source: &str| -> Vec<usize> {
+        let (typed, _) = check_typed_under(
+            RULE,
+            source,
+            solid_kernel::SourceType::tsx(),
+            spa_render(),
+            |_, _| Answer::Yes,
+        );
+        typed.iter().map(|found| found.suggestions.len()).collect()
+    };
+    for source in [
+        "export function List(props: { items: string[] }) {\n  return <ul onClick={() => props.items.push(JSON.parse(\"{}\"))}>{Array.from(props.items).map((item) => <li title={item}>{item}</li>)}</ul>;\n}\n",
+        "export function List(props: { items: string[] }) {\n  return <ul onClick={() => { props.items[0] = JSON.parse(\"{}\"); }}>{Array.from(props.items).map((item) => <li title={item}>{item}</li>)}</ul>;\n}\n",
+        "export function List(props: { items: string[] }) {\n  const go = () => (props.items as any[]).push({});\n  return <ul onClick={go}>{Array.from(props.items).map((item) => <li title={item}>{item}</li>)}</ul>;\n}\n",
+        "export function List(props: { items: string[] }) {\n  return <ul onClick={() => Object.assign(props.items, [{}])}>{Array.from(props.items).map((item) => <li title={item}>{item}</li>)}</ul>;\n}\n",
+        "export function List(props: { items: string[] }) {\n  queueMicrotask(() => props.items.splice(0, 0, JSON.parse(\"{}\")));\n  return <ul>{[...props.items].map((item) => <li title={item}>{item}</li>)}</ul>;\n}\n",
+        "export function List(props: { items: string[] }) {\n  return <ul data-n={props.items.length}>{Array.from(props.items).map((item) => <li title={item}>{item}</li>)}</ul>;\n}\n",
+    ] {
+        assert_eq!(fixes(source), [0], "{source}");
+    }
+    assert_eq!(
+        fixes(
+            "export function List(props: { items: string[] }) {\n  return <ul>{Array.from(props.items).map((item) => <li title={item}>{item}</li>)}{[...(props.items)].map((item) => <i>{item}</i>)}</ul>;\n}\n"
+        ),
+        [1, 1]
+    );
+}
