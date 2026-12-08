@@ -151,8 +151,11 @@ import { Counter } from './components/Counter.jsx';
 import { save } from './lib/actions.js';
 const [name, setName] = createSignal('');
 function Greeting(props) { setName(props.who); return <p>{name()}</p>; }
+// One argument: the client build throws there, the server build runs its compute, which
+// returns (a `console.log` is a host call nothing proves completes: Greeting's tag would not
+// be proven to run, #276).
 export function App(props) {
-  createEffect(() => console.log('app'));
+  createEffect(() => 'app');
   return <main><Greeting who={props.who} /><Counter /><button onClick={() => save(1)}>s</button></main>;
 }",
         ),
@@ -261,7 +264,7 @@ fn single_arg_effects_where_the_client_build_loads_them() {
     );
     assert_eq!(
         effect("/ssr/src/App.jsx"),
-        vec!["createEffect(() => console.log('app'))"]
+        vec!["createEffect(() => 'app')"]
     );
     assert_eq!(
         effect("/ssr/src/components/Counter.jsx"),
@@ -307,7 +310,7 @@ export const app = App;",
         );
         assert_eq!(
             reported(&project, "/ssr/src/App.jsx", EFFECT),
-            vec!["createEffect(() => console.log('app'))"]
+            vec!["createEffect(() => 'app')"]
         );
     }
     // The SSR entry in `environments.ssr` (Vite 6+): the same.

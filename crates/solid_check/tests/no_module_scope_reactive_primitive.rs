@@ -18,6 +18,7 @@ fn ssr() -> RenderConfig {
     RenderConfig {
         build: Ok(Build::Server),
         server_render: Known::Known(true),
+        generate: Known::Known(solid_semantic::host::OutputMode::Ssr),
         ..RenderConfig::UNKNOWN
     }
 }
@@ -301,14 +302,6 @@ fn a_prop_every_site_passes_as_one_constant() {
         ("setA(props.v);", "<Child v={{ n: 1 }} />"),
         ("setA(props.v);", "<Child v={[1]} />"),
         ("setA(props.v);", "<Child v={props.on ? \"a\" : \"b\"} />"),
-        // A literal spread with a getter: not followed.
-        (
-            "setA(props.v);",
-            "<Child {...{ get v() { return String(Math.random()); } }} />",
-        ),
-        // A spread of the caller's props, before or after.
-        ("setA(props.v);", "<Child {...props} v=\"seen\" />"),
-        ("setA(props.v);", "<Child v=\"seen\" {...props} />"),
         // An absent key `Object.prototype` holds: the prototype's.
         ("setA(props.toString);", "<Child />"),
         // The props object aliased first.
@@ -468,7 +461,7 @@ fn many_signals_writes_and_tags_cost_linear_work() {
         32,
         |n| {
             format!(
-                "{SIGNAL}{}\n{}\nexport const App = (props) => <div>{}</div>;\n",
+                "{SIGNAL}{}\n{}\n{}\n",
                 many(
                     n,
                     |i| format!("const [a{i}, setA{i}] = createSignal({i});"),
@@ -479,7 +472,14 @@ fn many_signals_writes_and_tags_cost_linear_work() {
                     |i| format!("function C{i}(props) {{ setA{i}(props.v); return <p />; }}"),
                     "\n"
                 ),
-                many(n, |i| format!("<C{i} v={{props.v}} />"), "")
+                // #276: one export each, as a component tag before another's may throw.
+                many(
+                    n,
+                    |i| format!(
+                        "export const App{i} = (props) => <div><C{i} v={{props.v}} /></div>;"
+                    ),
+                    "\n"
+                )
             )
         },
         |source| {
@@ -815,4 +815,182 @@ fn never_takes_ruling_mount() {
     silent(&format!(
         "{header}export const App = (props) => <For each={{[1]}}>{{(i) => <Child a={{props.a}} />}}</For>;\n"
     ));
+}
+
+/// #276: the exported component must run through the writer's tag, and what the write's read
+/// of the props runs at the tag (its getter, a spread) must be the premise's: a throw before
+/// the tag (E1-E5), a sibling component that throws (E2), a getter (E7) or a spread (E8) that
+/// throws stops the render before any write. Each row beside a control the rule reports.
+#[test]
+fn a_throw_before_the_writer_s_tag_is_silent() {
+    let head = format!(
+        "{SIGNAL}const [a, setA] = createSignal(\"none\");\nfunction boom() {{ throw new Error(\"x\"); }}\nfunction Reader() {{ return <p />; }}\nfunction Boom() {{ throw new Error(\"b\"); }}\nfunction Child(props) {{ setA(props.v); return <p />; }}\nfunction Other(props) {{ const w = props.w; return <p>{{w}}</p>; }}\n"
+    );
+    let app = |body: &str| format!("{head}export function App(props) {{ {body} }}\n");
+    for (row, body) in [
+        (
+            "E1",
+            "let x; try { (() => { throw 0; })(); x = <Child v={props.v} />; } catch {} return <div>{x}</div>;",
+        ),
+        (
+            "E2",
+            "return <div><Reader /><Boom /><Child v={props.v} /></div>;",
+        ),
+        (
+            "E2 in a try",
+            "try { return <div><Boom /><Child v={props.v} /></div>; } catch { return null; }",
+        ),
+        ("E3", "boom(); return <div><Child v={props.v} /></div>;"),
+        ("E4", "null.x; return <div><Child v={props.v} /></div>;"),
+        (
+            "E5",
+            "late; const late = 1; return <div><Child v={props.v} /></div>;",
+        ),
+        ("E7", "return <div><Child v={null.x} /></div>;"),
+        ("E7 a call", "return <div><Child v={boom()} /></div>;"),
+        ("E7 deeper", "return <div><Child v={props.v.w} /></div>;"),
+        (
+            "E7 a key passed twice",
+            "return <div><Child v={props.v} v={null.x} /></div>;",
+        ),
+        ("E8", "return <div><Child {...null.x} v={props.v} /></div>;"),
+        (
+            "E8 marked",
+            "return <div><Child w={/*@once*/ null.x} v={props.v} /></div>;",
+        ),
+    ] {
+        assert_eq!(reported(&app(body)), Vec::<String>::new(), "{row}");
+    }
+    for (row, body) in [
+        ("control", "return <div><Child v={props.v} /></div>;"),
+        (
+            "a props-blind sibling (M6 P3a)",
+            "return <div><Reader /><Child v={props.v} /></div>;",
+        ),
+        (
+            "a throw after the tag",
+            "const x = <div><Child v={props.v} /></div>; boom(); return x;",
+        ),
+        (
+            "premise reads",
+            "return <div><Child v={props.on ? props.v : { n: [props.w, 1] }} /></div>;",
+        ),
+        (
+            "another key's getter",
+            "return <div><Child v={props.v} w={null.x} /></div>;",
+        ),
+    ] {
+        assert_eq!(
+            reported(&app(body)),
+            ["createSignal(\"none\")"],
+            "{row}: control"
+        );
+    }
+    // The write reads `props.children`: its getter is the dynamic children's.
+    let children = format!(
+        "{SIGNAL}const [a, setA] = createSignal(\"none\");\nfunction boom() {{ throw new Error(\"x\"); }}\nfunction Child(props) {{ setA(props.children); return <p />; }}\n"
+    );
+    assert_eq!(
+        reported(&format!(
+            "{children}export function App(props) {{ return <div><Child>{{boom()}}</Child></div>; }}\n"
+        )),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        reported(&format!(
+            "{children}export function App(props) {{ return <div><Child>{{props.v}}</Child></div>; }}\n"
+        )),
+        ["createSignal(\"none\")"]
+    );
+    // A read past the prop (`props.v.n`) throws on a nullish value before the write: silent
+    // where the tag passes `null`, `undefined`, nothing, or (two reads past) a literal; kept
+    // on the premise's reads and (one read past) a literal that is never nullish.
+    let deeper = |write: &str, tag: &str| {
+        reported(&format!(
+            "{SIGNAL}const [a, setA] = createSignal(\"none\");\nfunction Child(props) {{ setA({write}); return <p />; }}\nexport function App(props) {{ return <div>{tag}</div>; }}\n"
+        ))
+    };
+    for (write, tag) in [
+        ("props.v.n", "<Child v={null} />"),
+        ("props.v.n", "<Child v={undefined} />"),
+        ("props.v.n", "<Child />"),
+        ("props.v.n", "<Child v={props.on ? null : props.v} />"),
+        ("props.v.n", "<Child v={props.v ?? null} />"),
+        ("props.v.n", "<Child v={props.v} v={null} />"),
+        ("props.v.n.m", "<Child v={{}} />"),
+        ("props.children.n", "<Child />"),
+        (
+            "props.children.n",
+            "<Child children={props.v}>{null}</Child>",
+        ),
+    ] {
+        assert_eq!(deeper(write, tag), Vec::<String>::new(), "{write} {tag}");
+    }
+    for (write, tag) in [
+        ("props.v.n", "<Child v={props.v} />"),
+        ("props.v.n.m", "<Child v={props.on ? props.v : props.w} />"),
+        ("props.v.n", "<Child v={{ n: props.v }} />"),
+        ("props.v.n", "<Child v={null} v={props.v} />"),
+        ("props.children.n", "<Child children={props.v} />"),
+    ] {
+        assert_eq!(
+            deeper(write, tag),
+            ["createSignal(\"none\")"],
+            "{write} {tag}: control"
+        );
+    }
+    // Recall lost (#276): steps `executes` does not prove before the tag, each a write at
+    // runtime. A sibling component that reads the props (the export's `props.v` may run a
+    // getter), a spread on the tag (copied when the tag builds its props).
+    for body in [
+        "return <div><Other w={props.w} /><Child v={props.v} /></div>;",
+        "return <div><Child {...props} v=\"seen\" /></div>;",
+        "return <div><Child v=\"seen\" {...props} /></div>;",
+        "return <div><Child {...{ get v() { return String(Math.random()); } }} /></div>;",
+    ] {
+        assert_eq!(reported(&app(body)), Vec::<String>::new(), "{body}");
+    }
+}
+
+/// #276 with a one-argument `createEffect` before the writer's tag: Solid 2.0.4's server build
+/// (`serverEffect`) runs its compute at once and rethrows, so the export runs through the tag
+/// only where that compute is proven to return; a host call (`console.log`) is not.
+#[test]
+fn a_one_argument_effect_before_the_tag_runs_its_compute() {
+    let head = "import { createSignal, createEffect } from \"solid-js\";\nconst [a, setA] = createSignal(\"\");\nfunction G(props) { setA(props.who); return <p>{a()}</p>; }\n";
+    let app = |body: &str| {
+        format!(
+            "{head}export function App(props) {{ {body} return <main><G who={{props.who}} /></main>; }}\n"
+        )
+    };
+    for body in [
+        "",
+        "createEffect(() => 1);",
+        "createEffect(() => { return \"app\"; });",
+        "createEffect(() => 1, () => {});",
+    ] {
+        assert_eq!(reported(&app(body)), ["createSignal(\"\")"], "{body}");
+    }
+    for body in [
+        "createEffect(() => { throw new Error(\"x\"); });",
+        "createEffect(() => null.x);",
+        "createEffect(() => console.log(\"app\"));",
+        "const f = () => 1; createEffect(f);",
+        "createEffect(...[() => 1]);",
+        "createEffect(() => 1, { name: \"e\" });",
+        // The server calls `fn(undefined)`: a default or a destructured parameter runs (review).
+        "createEffect((x = null.y) => 1);",
+        "createEffect(({ a }) => 1);",
+        "createEffect(([a]) => 1);",
+        "createEffect((x) => x.y);",
+        "createEffect(function () { return this.x; });",
+        // An async function or a generator: not proven (a rejection is unhandled).
+        "createEffect(async () => { throw new Error(\"x\"); });",
+        "createEffect(async () => 1);",
+        "createEffect(function* () {});",
+        // The effect function a second argument passes: not this claim.
+        "createEffect(() => { throw 1; }, undefined);",
+    ] {
+        silent(&app(body));
+    }
 }

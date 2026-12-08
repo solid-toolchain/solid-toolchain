@@ -9,7 +9,12 @@
 //! constant, an exported writer, a component between the export and the writer, a flow's
 //! children). A store's value write is no probe: Solid
 //! 2.0.4's server setter throws on it (`fn is not a function`).
-//! Each probe renders a `Reader` before the writer, so what request A left is printed in B.
+//! Each probe exports `peek`, the state read outside a render: the runner reads it between
+//! request A and B, and before B in a fresh evaluation (what B starts from). Each renders a
+//! props-blind `Reader` before the writer: a sibling component tag `executes` proves completes
+//! (fact M6, P3a), as #276 requires of every step before the writer's tag. A probe whose export
+//! writes the state back before it renders `Reader` (`HTML_ONLY`) prints the state there
+//! instead, and is observed by its HTML.
 //!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
@@ -25,7 +30,7 @@ const RULE: &str = "solid/no-module-scope-reactive-primitive";
 const HEAD: &str = "import { createSignal, createStore, createEffect, Show, merge } from \"solid-js\";\nimport { isServer } from \"@solidjs/web\";\n";
 
 /// `(name, state, writer's body, app, leaks, reported)`: the module is `HEAD`, the state, a
-/// `Reader` printing it, `Child` (its body the writer's), then the app.
+/// props-blind `Reader`, `peek` reading it, `Child` (its body the writer's), then the app.
 type Probe = (
     &'static str,
     &'static str,
@@ -303,12 +308,12 @@ const PROBES: &[Probe] = &[
         true,
     ),
     (
-        "a constant before the caller's props spread",
+        "a constant before the caller's props spread (#276: a spread, not followed)",
         SIGNAL,
         "setA(props.v);",
         "export function App(props) { return <div><Reader /><Child v=\"seen\" {...props} /></div>; }",
         true,
-        true,
+        false,
     ),
     (
         "an object literal: a new object each render",
@@ -505,6 +510,140 @@ const PROBES: &[Probe] = &[
         true,
         true,
     ),
+    // #276: the export stops before the writer's tag (a throw in it, a sibling component that
+    // throws, caught there), or the read of the prop runs a getter or a spread that throws
+    // (caught in the writer): nothing is written, silent. Each twin completes: it leaks, and
+    // is reported.
+    (
+        "#276 E1 a throwing IIFE before the tag",
+        SIGNAL,
+        "setA(props.v);",
+        "export function App(props) { let x; try { (() => { throw 0; })(); x = <Child v={props.v} />; } catch {} return <div><Reader />{x}</div>; }",
+        false,
+        false,
+    ),
+    (
+        "#276 E1 a returning IIFE (twin)",
+        SIGNAL,
+        "setA(props.v);",
+        "export function App(props) { let x; try { (() => 0)(); x = <Child v={props.v} />; } catch {} return <div><Reader />{x}</div>; }",
+        true,
+        true,
+    ),
+    (
+        "#276 E2 a sibling component that throws",
+        SIGNAL,
+        "setA(props.v);",
+        "function Boom() { throw new Error(\"b\"); }\nexport function App(props) { try { return <div><Reader /><Boom /><Child v={props.v} /></div>; } catch { return <div><Reader /></div>; } }",
+        false,
+        false,
+    ),
+    (
+        "#276 E2 a props-blind sibling that returns (twin)",
+        SIGNAL,
+        "setA(props.v);",
+        "function Fine() { return <b />; }\nexport function App(props) { try { return <div><Reader /><Fine /><Child v={props.v} /></div>; } catch { return <div><Reader /></div>; } }",
+        true,
+        true,
+    ),
+    (
+        "#276 E3 a throwing helper before the tag",
+        HELPERS,
+        "setA(props.v);",
+        "export function App(props) { let x; try { fail(); x = <Child v={props.v} />; } catch {} return <div><Reader />{x}</div>; }",
+        false,
+        false,
+    ),
+    (
+        "#276 E3 a returning helper (twin)",
+        HELPERS,
+        "setA(props.v);",
+        "export function App(props) { let x; try { pass(); x = <Child v={props.v} />; } catch {} return <div><Reader />{x}</div>; }",
+        true,
+        true,
+    ),
+    (
+        "#276 E4 null.x before the tag",
+        SIGNAL,
+        "setA(props.v);",
+        "export function App(props) { let x; try { null.x; x = <Child v={props.v} />; } catch {} return <div><Reader />{x}</div>; }",
+        false,
+        false,
+    ),
+    (
+        "#276 E7 a getter that throws",
+        SIGNAL,
+        "try { setA(props.v); } catch {}",
+        "export function App(props) { return <div><Reader /><Child v={null.x} /></div>; }",
+        false,
+        false,
+    ),
+    (
+        "#276 E7 a getter of a call that throws",
+        HELPERS,
+        "try { setA(props.v); } catch {}",
+        "export function App(props) { return <div><Reader /><Child v={fail()} /></div>; }",
+        false,
+        false,
+    ),
+    (
+        "#276 E7 the props' getter (twin)",
+        SIGNAL,
+        "try { setA(props.v); } catch {}",
+        "export function App(props) { return <div><Reader /><Child v={props.on ? null : props.v} /></div>; }",
+        true,
+        true,
+    ),
+    (
+        "#276 E7 another key's getter throws (twin)",
+        SIGNAL,
+        "try { setA(props.v); } catch {}",
+        "export function App(props) { return <div><Reader /><Child v={props.v} w={null.x} /></div>; }",
+        true,
+        true,
+    ),
+    (
+        "#276 E8 a spread that throws",
+        SIGNAL,
+        "try { setA(props.v); } catch {}",
+        "export function App(props) { try { return <div><Reader /><Child {...null.x} v={props.v} /></div>; } catch { return <div><Reader /></div>; } }",
+        false,
+        false,
+    ),
+    (
+        "#276 a read past a null prop throws",
+        SIGNAL,
+        "try { setA(props.v.n); } catch {}",
+        "export function App(props) { return <div><Reader /><Child v={null} /></div>; }",
+        false,
+        false,
+    ),
+    (
+        "#276 a read past an absent prop throws",
+        SIGNAL,
+        "try { setA(props.v.n); } catch {}",
+        "export function App(props) { return <div><Reader /><Child /></div>; }",
+        false,
+        false,
+    ),
+    (
+        "#276 a read past an object of the props (twin)",
+        SIGNAL,
+        "try { setA(props.v.n); } catch {}",
+        "export function App(props) { return <div><Reader /><Child v={{ n: props.v }} /></div>; }",
+        true,
+        true,
+    ),
+    // Recall lost: a spread of the props is copied when the tag builds its props, a step
+    // `executes` does not prove; it leaks.
+    (
+        "#276 a spread of the props (not followed)",
+        SIGNAL,
+        "setA(props.v);",
+        "export function App(props) { return <div><Reader /><Child {...props} /></div>; }",
+        true,
+        false,
+    ),
     (
         "S8 an alias (not followed)",
         SIGNAL,
@@ -533,20 +672,42 @@ const TWINS: &[(&str, &str)] = &[
     ),
 ];
 
+/// The probes observed by their HTML alone: the export itself writes the state back before
+/// `Reader` (what A left is never read by B), so `Reader` prints the state and no `peek` is
+/// exported (the rule is silent on them either way).
+const HTML_ONLY: &[&str] = &["reset at the start of every render"];
+
 fn source(probe: &Probe) -> String {
-    let (_, state, body, app, ..) = probe;
+    let (name, state, body, app, ..) = probe;
+    let reader = if HTML_ONLY.contains(name) {
+        "function Reader() { return <i>{read()}</i>; }"
+    } else {
+        "function Reader() { return <i />; }\nexport const peek = () => read();"
+    };
     format!(
-        "{HEAD}{state}\nfunction Reader() {{ return <i>{{read()}}</i>; }}\nfunction Child(props) {{\n  {body}\n  return <p />;\n}}\n{app}\n"
+        "{HEAD}{state}\n{reader}\nfunction Child(props) {{\n  {body}\n  return <p />;\n}}\n{app}\n"
     )
 }
 
-/// The rule under an SSR compile's host.
+/// The rule under an SSR compile's host (its `generate: "ssr"` attested).
 fn reported(source: &str) -> bool {
+    reported_with(source, true)
+}
+
+/// The rule under a host that renders on the server, `generate` attested or not (a project
+/// host with no configuration attests none: no component tag is proven to complete there, so
+/// a sibling before the writer's tag leaves it silent, #276).
+fn reported_with(source: &str, generate: bool) -> bool {
     let allocator = Allocator::default();
     let module = solid_syntax::parse_source(&allocator, source, SourceType::jsx()).unwrap();
     let render = RenderConfig {
         build: Ok(Build::Server),
         server_render: Known::Known(true),
+        generate: if generate {
+            Known::Known(solid_semantic::host::OutputMode::Ssr)
+        } else {
+            Known::Unknown
+        },
         ..RenderConfig::UNKNOWN
     };
     let options = AnalysisOptions {
@@ -585,6 +746,12 @@ fn reports_are_leaks_across_two_requests() {
         }
         if found && !leaks {
             failures.push(format!("{name}: reported, declared no leak"));
+        }
+        // Unattested, a subset: what proves less reports less.
+        if reported_with(&source, false) && !found {
+            failures.push(format!(
+                "{name}: reported where `generate` is not attested only"
+            ));
         }
         for (env, side) in ENVIRONMENTS {
             let backend = Backend::parse(side).unwrap();
@@ -629,8 +796,8 @@ fn reports_are_leaks_across_two_requests() {
         let leaked = result["leaked"].as_bool().unwrap();
         if leaked != *leaks {
             failures.push(format!(
-                "{name} ({}): leaked {leaked}, declared {leaks}: shared {} / fresh {}",
-                result["env"], result["shared"], result["fresh"]
+                "{name} ({}): leaked {leaked}, declared {leaks}: shared {} / fresh {} / seen {}",
+                result["env"], result["shared"], result["fresh"], result["seen"]
             ));
         }
         if *reports && !leaked {
@@ -643,7 +810,13 @@ fn reports_are_leaks_across_two_requests() {
         results
             .iter()
             .find(|result| result["key"] == name && result["env"] == env)
-            .map(|result| (result["shared"].clone(), result["fresh"].clone()))
+            .map(|result| {
+                (
+                    result["shared"].clone(),
+                    result["fresh"].clone(),
+                    result["seen"].clone(),
+                )
+            })
             .unwrap_or_else(|| panic!("{name} ({env}): no result"))
     };
     for (props, literal) in TWINS {
@@ -742,17 +915,25 @@ fn server_entry(package: &str) -> String {
 /// that renders, so the project host reports exactly what the SSR compile's host reports (each
 /// report a leak across two requests: `reports_are_leaks_across_two_requests`, on the same
 /// sources). A server entry that renders with no Solid 2 renderer (`solid-js/web`, Solid 1's)
-/// leaves every probe silent. No Node needed.
+/// leaves every probe silent. No Node needed. The project host attests no `generate` (no
+/// configuration): it reports what an SSR compile's host does with `generate` unattested
+/// (`reported_with`), where a component tag before the writer's (the probes' `Reader`) is not
+/// proven to complete (#276). The sources are the probes' without `Reader`'s tag (`peek`
+/// observes them; the tag would leave all but a few silent on both sides, a comparison that
+/// shows little), and most of them must be reported, so the comparison is not vacuous.
 #[test]
 fn a_vite_ssr_app_s_server_build_reports_as_an_ssr_compile() {
     let mut failures = Vec::new();
+    let mut reported_count = 0;
     for (index, probe) in PROBES.iter().enumerate() {
-        let (name, .., reports) = probe;
-        let source = source(probe);
+        let name = probe.0;
+        let source = source(probe).replace("<Reader />", "");
+        let reports = &reported_with(&source, false);
         let found = ssr_reports(&index.to_string(), &source, &server_entry("@solidjs/web"));
         if (found == 1) != *reports {
             failures.push(format!("{name}: reported {found}, declared {reports}"));
         }
+        reported_count += usize::from(found == 1);
         let other = ssr_reports(
             &format!("{index}-other"),
             &source,
@@ -764,5 +945,9 @@ fn a_vite_ssr_app_s_server_build_reports_as_an_ssr_compile() {
             ));
         }
     }
+    assert!(
+        reported_count >= 20,
+        "only {reported_count} probes reported by the project host"
+    );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

@@ -10,7 +10,10 @@
 //   once, then request A (`App({ v: "alice" })`) and request B (`App({ v: "bob" })`) rendered
 //   with `renderToString`, one after the other, as one server process serves them;
 // - `fresh`: a fresh evaluation of the module rendering request B alone;
-// - `leaked`: request B's HTML differs from the fresh one's: B saw what A left behind.
+// - `seen`: where the probe exports `peek` (the module's state, read outside a render), what
+//   it returns between A and B in the shared evaluation, and before B in the fresh one;
+// - `leaked`: request B's HTML differs from the fresh one's, or B starts from another state
+//   (`seen`): B sees what A left behind, from its first read.
 
 const { requireFromCompiler, compilerDir } = require("./paths.cjs");
 
@@ -46,13 +49,18 @@ function request(exports, v) {
 
 async function run(testCase) {
   const env = testCase.env || "production";
-  const out = { key: testCase.key, env, shared: [], fresh: "", leaked: false, errors: [] };
+  const out = { key: testCase.key, env, shared: [], fresh: "", seen: [], leaked: false, errors: [] };
+  const peek = (exports) => (typeof exports.peek === "function" ? String(exports.peek()) : "");
   try {
     const code = await bundle(testCase.server, env);
     const shared = evaluate(code);
-    out.shared = [request(shared, "alice"), request(shared, "bob")];
-    out.fresh = request(evaluate(code), "bob");
-    out.leaked = out.shared[1] !== out.fresh;
+    const a = request(shared, "alice");
+    const left = peek(shared);
+    out.shared = [a, request(shared, "bob")];
+    const fresh = evaluate(code);
+    out.seen = [left, peek(fresh)];
+    out.fresh = request(fresh, "bob");
+    out.leaked = out.shared[1] !== out.fresh || out.seen[0] !== out.seen[1];
   } catch (error) {
     out.errors.push(String(error && error.stack || error));
   }

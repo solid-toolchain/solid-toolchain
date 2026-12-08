@@ -77,6 +77,11 @@
 //!     the compute function throws at creation; the server build (`server.js`'s
 //!     `serverEffect`) runs both halves at creation and rethrows, so there only when both are
 //!     proven to complete normally;
+//!   - `createEffect(fn)`, one argument (a function literal in place), in the server build
+//!     only, where `fn` is proven to complete normally: `serverEffect(fn, undefined)` creates
+//!     an owner, runs `fn` at once and rethrows; the client build throws on the missing
+//!     effect function (development's `MISSING_EFFECT_FN`, production's `effectFn.effect`
+//!     read on `undefined`) ([`Primitive::ServerEffect`]);
 //!   - `createRenderEffect(fn, effect)` (function literals in place), which lets either half
 //!     throw at creation, when both are proven to complete normally; in the client build, the
 //!     apply half as an effect callback (`Oracle::flushes`): no primitive completes there, and
@@ -444,6 +449,12 @@ enum Primitive {
     /// creation; the server build's (`serverEffect`) runs both and rethrows.
     Effect(Option<FnId>, Option<FnId>),
     RenderEffect(Option<FnId>, Option<FnId>),
+    /// `createEffect(fn)`, one argument, `fn` the compute function written in place: Solid
+    /// 2.0.4's client build throws (development's `MISSING_EFFECT_FN`, production's read of
+    /// `effectFn.effect` on `undefined`); the server build's `serverEffect(fn, undefined)`
+    /// creates an owner, runs `fn` at once and rethrows what it throws, calling nothing else
+    /// (no `ssrSource`, no options). Completes in the server build only, where `fn` does.
+    ServerEffect(Option<FnId>),
     /// `merge(…)` or `omit(…)` given the first parameter of the function holding the call
     /// (M14-P2, [`Items::view`]): completes normally (the claim holds) only on a chain that
     /// entered that function as a component, with the props a render hands it
@@ -2055,6 +2066,13 @@ impl Oracle<'_> {
             Hazard::Call(Callee::Primitive(Primitive::UniqueId)) => {
                 !(completion.unique_ids && ask.builds == Builds::Client)
             }
+            // One-argument `createEffect(fn)`: the server build runs `fn` now, and rethrows.
+            Hazard::Call(Callee::Primitive(Primitive::ServerEffect(compute))) => match compute {
+                Some(compute) if ask.builds == Builds::Server => {
+                    !self.prove(completion, *compute, ask, proving)?.returns()
+                }
+                _ => true,
+            },
             Hazard::Call(Callee::Primitive(Primitive::Effect(compute, effect)))
                 if ask.builds == Builds::Client =>
             {
@@ -2793,7 +2811,7 @@ impl Items<'_> {
                 compute.is_some() || effect.is_some()
             }
             Primitive::Memo(holds, _) => holds,
-            Primitive::Settled(callback) => callback.is_some(),
+            Primitive::Settled(callback) | Primitive::ServerEffect(callback) => callback.is_some(),
         };
         if holds && !self.intact(premise(primitive, derive)) {
             self.record.unpremised.insert(call);
@@ -3343,6 +3361,9 @@ impl Items<'_> {
                         }
                         SolidPrimitive::CreateEffect if primitive.arity == Some(2) => {
                             Primitive::Effect(literal(0), literal(1))
+                        }
+                        SolidPrimitive::CreateEffect if primitive.arity == Some(1) => {
+                            Primitive::ServerEffect(literal(0))
                         }
                         SolidPrimitive::CreateRenderEffect if primitive.arity == Some(2) => {
                             Primitive::RenderEffect(literal(0), literal(1))
