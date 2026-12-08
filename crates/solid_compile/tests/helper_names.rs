@@ -18,6 +18,10 @@ use solid_compile::{
 };
 
 fn dom(hydratable: bool) -> DomOptions<'static> {
+    dom_with(hydratable, false)
+}
+
+fn dom_with(hydratable: bool, dev: bool) -> DomOptions<'static> {
     DomOptions {
         module_name: "@solidjs/web",
         hydratable,
@@ -30,17 +34,21 @@ fn dom(hydratable: bool) -> DomOptions<'static> {
         validate: true,
         wrap_conditionals: true,
         effect_wrapper: Some("effect"),
-        dev: false,
+        dev,
         delegate_events: true,
         delegated_events: &[],
         memo_wrapper: Some("memo"),
-        binding_names: false,
+        binding_names: dev,
         location_base: None,
-        component_names: false,
+        component_names: dev,
     }
 }
 
 fn ssr(hydratable: bool) -> SsrOptions<'static> {
+    ssr_with(hydratable, false)
+}
+
+fn ssr_with(hydratable: bool, dev: bool) -> SsrOptions<'static> {
     SsrOptions {
         module_name: "@solidjs/web",
         hydratable,
@@ -50,7 +58,7 @@ fn ssr(hydratable: bool) -> SsrOptions<'static> {
         component_names: false,
         location_base: None,
         hoist_props: true,
-        dev: false,
+        dev,
     }
 }
 
@@ -58,6 +66,15 @@ const ELEMENTS: &[&str] = &["mesh", "group"];
 
 /// Every output mode, with `<Show>` lowered and not (the built-in then imported).
 fn modes(elements: &[String]) -> Vec<(&'static str, Generate<'_>, bool)> {
+    modes_with(elements, false)
+}
+
+/// [`modes`], development builds (`dev`, binding and component names) where `dev`.
+fn modes_with(elements: &[String], dev: bool) -> Vec<(&'static str, Generate<'_>, bool)> {
+    let (dom, ssr) = (
+        |hydratable| dom_with(hydratable, dev),
+        |hydratable| ssr_with(hydratable, dev),
+    );
     let mut modes = Vec::new();
     for lower_show in [true, false] {
         modes.extend([
@@ -94,6 +111,15 @@ fn options<'o>(
     built_ins: &'o [String],
     lower_show: bool,
 ) -> TransformOptions<'o> {
+    options_with(generate, built_ins, lower_show, Default::default())
+}
+
+fn options_with<'o>(
+    generate: Generate<'o>,
+    built_ins: &'o [String],
+    lower_show: bool,
+    passes: solid_compile::Passes<'o>,
+) -> TransformOptions<'o> {
     TransformOptions {
         host: Default::default(),
         server_directive: Some("use server"),
@@ -105,7 +131,7 @@ fn options<'o>(
         built_ins,
         lower_show,
         generate,
-        passes: Default::default(),
+        passes,
     }
 }
 
@@ -132,7 +158,7 @@ fn helper_locals(code: &str) -> Vec<String> {
         };
         if !matches!(
             import.source.value.as_str(),
-            Some("@solidjs/web" | "r-custom")
+            Some("@solidjs/web" | "r-custom" | "solid-refresh")
         ) {
             continue;
         }
@@ -268,6 +294,56 @@ fn a_helper_local_the_module_spells_is_renamed_in_every_mode_and_class() {
                     code.contains(name.as_str()),
                     "{context}: `{name}` lost\n{code}"
                 );
+            }
+        }
+    }
+}
+
+/// Review of #359: the same in development builds (dev-only helpers and labels, binding and
+/// component names) and behind the passes `transform` runs first (source names, `lazy`, and
+/// refresh, which imports `$$component`, `$$registry`, `$$refresh` and declares `_REGISTRY`):
+/// the module also spells refresh's names, and every one is renamed.
+#[test]
+fn a_helper_local_is_renamed_in_development_and_behind_refresh() {
+    let built_ins = solid_compile::default_built_ins();
+    let elements: Vec<String> = ELEMENTS.iter().map(|&e| e.to_owned()).collect();
+    let passes = solid_compile::Passes {
+        source_names: Some(Default::default()),
+        lazy: true,
+        refresh: Some(solid_compile::RefreshPass {
+            bundler: solid_compile::Bundler::Vite,
+            fix_render: true,
+            granular: true,
+            import_source: None,
+        }),
+    };
+    for (mode, generate, lower_show) in modes_with(&elements, true) {
+        let options = options_with(generate, &built_ins, lower_show, passes);
+        let context = format!("{mode} dev + refresh, lower_show {lower_show}");
+        let clean = compile(
+            &format!("export const A = () => {BODY};\n"),
+            &options,
+            &context,
+        );
+        let mut names = helper_locals(&clean);
+        assert!(
+            names.iter().any(|name| name == "_$$component"),
+            "{context}: refresh did not run\n{clean}"
+        );
+        names.push("_REGISTRY".to_owned());
+        for (class, source) in collisions(&names, BODY) {
+            let context = format!("{context}, {class}");
+            let code = compile(&source, &options, &context);
+            assert_helpers_unique(&code, &context);
+            for name in &names {
+                assert!(
+                    !helper_locals(&code).contains(name),
+                    "{context}: `{name}` still imported\n{code}"
+                );
+            }
+            // A component refresh registers (not `A` of many parameters) gets a fresh registry.
+            if code.contains("$$component as") {
+                assert!(code.contains("const _REGISTRY2 ="), "{context}\n{code}");
             }
         }
     }
