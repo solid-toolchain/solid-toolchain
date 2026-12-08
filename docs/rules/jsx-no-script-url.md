@@ -63,7 +63,7 @@ browser treats as a URL, in a build that may render it. Each step is a fact:
 | Value gate | the transform's entity decoder; `Values::each_leaf`, `Values::prefix` | a string written in place that is no `javascript:` URL, or a value whose every leaf the constants know is none (a member read, a call, a prop), is dropped before anything is planned |
 | Build | `CheckCx::lands` (#230: `CheckCx::reach`, `CheckCx::dead`, the call graph) | the client's (DOM; a hydrating client when the host says so, judged both as it adopts the markup and as it renders fresh) and the server's (unless the host says none renders), each where the element lands: it is in its function's result (returned, through `?:`, `||`, `??`, the right of `&&`, an array literal, a sequence's last, a native element's or a fragment's children, or a `const` of that function read there; not built and dropped, stored or at the module's top level) and runs whenever an entry runs (an exported function), with `Run::Runs` in its own function and at each render site or direct call up to that entry, each in its own function's result (no data, environment or component condition; no callback, no function passed or stored), and the dead-code fact does not prove the build never builds it (ruling M, below) |
 | Emitted | `Render::emitted` | the mode emits the element |
-| Placed | `CheckCx::inserted_into_text` | not a template inserted below an element a raw text element's content turns into text (`<title><b>{<a …/>}</b></title>`): the client never places it, the server's markup holds it as text |
+| Placed | `CheckCx::inserted_into_text`, `CheckCx::rendered_into_text` | not a template inserted below an element a raw text element's content turns into text (`<title><b>{<a …/>}</b></title>`, also in an array, a logical or a conditional; or a component's result there): the client never places it, the server's markup holds it as text; nor an element after a `<plaintext>` in its template |
 | Sink | `Render::namespace`, `solid_html::url` | the namespace the parser creates the element in, in that mode, makes the attribute a URL sink |
 | Final writer | `Render::writers` | the attribute is the sink's winner; nothing else on the element may write it (a `ref` aside: it runs after the attributes are written) |
 | Text | the render facts' write, `print`, `Values::prefix` | a folded value parsed as markup; a known run-time value printed by Solid 2.0.4's table; a known start that decides the scheme |
@@ -92,6 +92,33 @@ container, component, expression attribute, `<` or entity before it). Inserted i
 per the scripting flag) and a `select` (a browser whose parser keeps `<b>` there places the
 element) are not claimed. Missed: a component or insert that ends `P`'s text in the server's
 markup before a root the markup does not decide (`<a>`), which then holds an HTML `<a>`.
+
+Also silent since #367, each held to the runtime in `solid_equiv` (fresh DOM, server markup,
+hydrated DOM; ours in production and development, the official compiler):
+
+- the template's value wrapped where it reaches only the insert: an array literal's element
+  (not a spread's), a logical expression's operand, a conditional's branch
+  (`<title><b>{[<a …/>]}</b></title>`, `{c && <a …/>}`);
+- inserted into `P` itself after two native elements and before one
+  (`<script><b /><i />{<a …/>}<u /></script>`): the compiled walk to the insert's marker reads
+  `nextSibling` of `null` and throws before the value is built (one element before: the
+  marker is `null` and the insert appends; none after: no marker; both reported);
+- a component element where such a template would be (`<script><b><Link to="javascript:x" />
+  </b></script>`), whose function returns the template writing the prop as all it does
+  (`CheckCx::returned_alone`), static as above;
+- before the template on the server, literals both compilers write escaped: an attribute's
+  string, number or substitution-free template (`<i title={"</title>"}>`), and a container of
+  one (`{"x"}`; not directly in a `<script>` or `<style>`, even one below `P`: written raw
+  there). A concatenation
+  or a template with substitutions is written with its literal parts as they are: it ends the
+  seal;
+- a native element written after an HTML `<plaintext>` in the same template
+  (`<div><plaintext /><a …/></div>`): the rest of the template's markup is text in every
+  build. Inserted into an element before it, the client appends a real element: reported.
+
+Missed besides (recall, not this tier): an `<option>` outside a `<select>`, whose element
+children the namespace facts leave unknown (`parser_keeps` treats every `option` as a
+select's); SVG's `plaintext` followed by an SVG `<a href>`.
 
 The known start (`Values::prefix`) is new too: the constants' answer for a string whose start
 is known when the rest is not (a template's quasis and known substitutions up to the first

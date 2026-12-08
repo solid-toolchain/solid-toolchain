@@ -2136,6 +2136,19 @@ fn a_template_inserted_into_raw_text_is_not_reported() {
             // Static children: no element in any build.
             "<P><a href=\"javascript:x\" /></P>",
             "<P><b><a href=\"javascript:x\" /></b></P>",
+            // #367: wrapped where the value reaches only the insert (an array, a logical, a
+            // conditional, through parentheses and TypeScript's wrappers).
+            "<P><b>{[<a href=\"javascript:x\" />]}</b></P>",
+            "<P><b>{true && <a href=\"javascript:x\" />}</b></P>",
+            "<P><b>{true ? <a href=\"javascript:x\" /> : null}</b></P>",
+            "<P><b>{[<i>t</i>, false || (<a href=\"javascript:x\" />)]}</b></P>",
+            "<P><i>{[`</P>`, true ? \"</P>\" : \"\", <b><a href=\"javascript:x\" /></b>]}</i></P>",
+            // #367: in `P` itself, after two elements and before one: the walk to the
+            // insert's marker throws before its value is built (a `ref` never runs).
+            "<P><b /><i />{<a href=\"javascript:x\" />}<u /></P>",
+            "<P><b /><i />t{<a ref={(el) => document.body.append(el)} href=\"javascript:x\" />}<u /></P>",
+            // #367: literals a server writes escaped before the template.
+            "<P><i title={\"</P>\"} lang={`</P>`} dir={(\"</P>\")} data-n={1}>{\"</P>\"}{`</P>`}{(\"</P>\")}{1}{<b><a href=\"javascript:x\" /></b>}</i></P>",
         ] {
             let source = format!(
                 "export const A = () => <div>{}</div>;",
@@ -2150,9 +2163,15 @@ fn a_template_inserted_into_raw_text_is_not_reported() {
             "<P>{<a href=\"javascript:x\" />}</P>",
             "<P>x{<b><a href=\"javascript:x\" /></b>}</P>",
             "<P>{[<a href=\"javascript:x\" />]}</P>",
-            // Not the whole expression: the value may be handed to code.
-            "<P><b>{[<a href=\"javascript:x\" />]}</b></P>",
-            "<P><b>{true && <a href=\"javascript:x\" />}</b></P>",
+            // A wrapped template that hands out its element.
+            "<P><b>{[<a ref={(el) => document.body.append(el)} href=\"javascript:x\" />]}</b></P>",
+            "<P><b>{true && <a ref={(el) => document.body.append(el)} href=\"javascript:x\" />}</b></P>",
+            // In `P` itself: one element before (the marker is `null`, the insert appends),
+            // none after (no marker), or a component before (its position is the compiler's).
+            "<P><b />{<a href=\"javascript:x\" />}<u /></P>",
+            "<P><b /><i />{<a href=\"javascript:x\" />}</P>",
+            "<P><b /><i />{<a href=\"javascript:x\" />}text</P>",
+            "<P><b />{null}{<a href=\"javascript:x\" />}<u /></P>",
             // A template that hands its nodes to code (a `ref`, a handler, a spread) or holds
             // more than native elements and text.
             "<P><b>{<a ref={(el) => document.body.append(el)} href=\"javascript:x\" />}</b></P>",
@@ -2181,11 +2200,20 @@ fn a_template_inserted_into_raw_text_is_not_reported() {
     for source in [
         "const C = () => <title />;\nexport const A = () => <div><title><i><C />{<b><a href=\"javascript:x\" /></b>}</i></title></div>;",
         "export const A = () => <div><title><i><title />{<b><a href=\"javascript:x\" /></b>}</i></title></div>;",
-        "export const A = () => <div><xmp><i>{\"x\"}{<b><a href=\"javascript:x\" /></b>}</i></xmp></div>;",
-        "export const A = () => <div><title><i title={\"t\"}>{<b><a href=\"javascript:x\" /></b>}</i></title></div>;",
         "export const A = () => <div><title><i title=\"&lt;\">{<b><a href=\"javascript:x\" /></b>}</i></title></div>;",
         "export const A = () => <div><title>&lt;<i>{<b><a href=\"javascript:x\" /></b>}</i></title></div>;",
-        "export const A = () => <div><title><i>{<b><u title={\"t\"} /><a href=\"javascript:x\" /></b>}</i></title></div>;",
+        // #367: what a server writes as it is: an attribute's concatenation (only its
+        // run-time operands are escaped), a template's text in content, a value it does not
+        // know, a content attribute, an event handler's name, a `textarea`'s value.
+        "export const A = () => <div><title><i title={\"</title>\" + String()}>{<b><a href=\"javascript:x\" /></b>}</i></title></div>;",
+        "export const A = () => <div><title><i>{`</title>${String()}`}{<b><a href=\"javascript:x\" /></b>}</i></title></div>;",
+        "export const A = () => <div><title><i title={x}>{<b><a href=\"javascript:x\" /></b>}</i></title></div>;\nconst x = \"t\";",
+        "export const A = () => <div><title><i>{[String(), <b><a href=\"javascript:x\" /></b>]}</i></title></div>;",
+        "export const A = () => <div><title><i>{true ? null : \"\"}{<b><a href=\"javascript:x\" /></b>}</i></title></div>;",
+        "export const A = () => <div><title><i innerHTML={\"</title>\"} />{<b><a href=\"javascript:x\" /></b>}</title></div>;",
+        "export const A = () => <div><title><i onClick={\"t\"} />{<b><a href=\"javascript:x\" /></b>}</title></div>;",
+        "export const A = () => <div><title><textarea value={\"</title>\"} /><i>{<b><a href=\"javascript:x\" /></b>}</i></title></div>;",
+        "export const A = () => <div><title><i prop:title={\"t\"} />{<b><a href=\"javascript:x\" /></b>}</title></div>;",
     ] {
         expect(source, &[SPAN]);
     }
@@ -2208,6 +2236,119 @@ fn a_template_inserted_into_raw_text_is_not_reported() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// #367 (`solid_equiv/tests/jsx_no_script_url.rs`, `RAW_TEXT_SERVER`): nothing ends
+/// `<plaintext>`'s text, so an element written after its start tag in its own template is text
+/// in every build (the client parses the template so, and its walk there reads `null`), and so
+/// is a template inserted below one; inserted into an element before it (an ancestor), the
+/// client appends a real element. A component's markup before a template in `<plaintext>`
+/// ends nothing either.
+#[test]
+fn an_element_after_plaintext_is_not_reported() {
+    const SPAN: &str = r#"href="javascript:x""#;
+    let hydrating = RenderConfig {
+        hydratable: Known::Known(true),
+        ..dom_render()
+    };
+    let mut failures = Vec::new();
+    let mut expect = |source: &str, expected: &[&str]| {
+        for setup in [&JSX, &TSX] {
+            if reported(setup, source) != expected {
+                failures.push(format!("expected {expected:?}: {source}"));
+            }
+        }
+        if run_under(&JSX, Some(&hydrating), source).len() != expected.len() {
+            failures.push(format!("hydrating, expected {expected:?}: {source}"));
+        }
+    };
+    for source in [
+        "export const A = () => <div><plaintext /><a href=\"javascript:x\" /></div>;",
+        "export const A = () => <div><p><plaintext /></p><b><a href=\"javascript:x\" /></b></div>;",
+        "export const A = () => <div><plaintext /><b>{<a href=\"javascript:x\" />}</b></div>;",
+        "export const A = () => <div><plaintext /><b>{[<i />, <a href=\"javascript:x\" />]}</b></div>;",
+        "export const A = () => <div><plaintext /><a ref={(el) => document.body.append(el)} href=\"javascript:x\" /></div>;",
+        "export const A = () => <div><plaintext>t</plaintext><title /><a href=\"javascript:x\" /></div>;",
+        "const C = () => <plaintext />;\nexport const A = () => <div><plaintext><i><C />{<b><a href=\"javascript:x\" /></b>}</i></plaintext></div>;",
+        "export const A = () => <div><plaintext><i title={\"</plaintext>\" + String()}>{`</plaintext>${String()}`}{<b><a href=\"javascript:x\" /></b>}</i></plaintext></div>;",
+    ] {
+        expect(source, &[]);
+    }
+    for source in [
+        // Inserted into an element before it: the client appends a real element.
+        "export const A = () => <div><plaintext />{<a href=\"javascript:x\" />}</div>;",
+        // Another template: a fragment's, a container's.
+        "export const A = () => <><plaintext /><a href=\"javascript:x\" /></>;",
+        "export const A = () => <div><plaintext />{<b><a href=\"javascript:x\" /></b>}</div>;",
+        // A template that hands out its element, inserted below one.
+        "export const A = () => <div><plaintext /><b>{<a ref={(el) => document.body.append(el)} href=\"javascript:x\" />}</b></div>;",
+        // Before it, or a `plaintext` with a spread (its parse is the same, but held to the
+        // raw text element's rule).
+        "export const A = () => <div><a href=\"javascript:x\" /><plaintext /></div>;",
+        "export const A = () => <div><plaintext {...{}} /><a href=\"javascript:x\" /></div>;",
+    ] {
+        expect(source, &[SPAN]);
+    }
+    // SVG's `plaintext` is an element like any other: the facts give it no HTML namespace (the
+    // `<a>` after it is SVG's; not reported, a pre-existing miss of the rule's).
+    expect(
+        "export const A = () => <div><svg><plaintext /><a href=\"javascript:x\" /></svg></div>;",
+        &[],
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// #367 (`solid_equiv/tests/jsx_no_script_url.rs`, `RAW_TEXT`): a local component whose whole
+/// body returns the template that writes the prop (static: nothing of it hands out its nodes),
+/// rendered where a template's insert never places it (below a raw text element's descendant,
+/// or in it after two elements and before one), forwards the URL into text.
+#[test]
+fn a_component_rendered_into_raw_text_is_not_reported() {
+    const SPAN: &str = r#"to="javascript:x""#;
+    let hydrating = RenderConfig {
+        hydratable: Known::Known(true),
+        ..dom_render()
+    };
+    let mut failures = Vec::new();
+    let mut expect = |source: &str, expected: &[&str]| {
+        // `.jsx`: TypeScript judges a site's value against the component's props elsewhere.
+        if reported(&JSX, source) != expected {
+            failures.push(format!("expected {expected:?}: {source}"));
+        }
+        if run_under(&JSX, Some(&hydrating), source).len() != expected.len() {
+            failures.push(format!("hydrating, expected {expected:?}: {source}"));
+        }
+    };
+    for tag in ["script", "style", "title", "textarea", "xmp", "plaintext"] {
+        let wrap = |shape: &str| {
+            shape
+                .replace("<P>", &format!("<{tag}>"))
+                .replace("</P>", &format!("</{tag}>"))
+        };
+        for shape in [
+            "const Link = (props) => <a href={props.to}>x</a>;\nexport const A = () => <div><P><b><Link to=\"javascript:x\" /></b></P></div>;",
+            "function Link(props) { return (<a href={props.to} />); }\nexport const A = () => <div><P><b><Link to=\"javascript:x\" /></b></P></div>;",
+            "const Link = (props) => { return <a href={props.to}><i>x</i></a>; };\nexport const A = () => <div><P><b /><i /><Link to=\"javascript:x\" /><u /></P></div>;",
+        ] {
+            expect(&wrap(shape), &[]);
+        }
+        for shape in [
+            // Inserted into `P` itself: the client appends the element.
+            "const Link = (props) => <a href={props.to}>x</a>;\nexport const A = () => <div><P><Link to=\"javascript:x\" /></P></div>;",
+            // A template that hands out its element, a body that does more than return it, a
+            // root that is not the element writing the prop, an `async` component.
+            "const Link = (props) => <a ref={(el) => document.body.append(el)} href={props.to}>x</a>;\nexport const A = () => <div><P><b><Link to=\"javascript:x\" /></b></P></div>;",
+            "function Link(props) { const a = <a href={props.to} />; document.body.append(a); return a; }\nexport const A = () => <div><P><b><Link to=\"javascript:x\" /></b></P></div>;",
+            "const Link = (props) => <i><a href={props.to} /></i>;\nexport const A = () => <div><P><b><Link to=\"javascript:x\" /></b></P></div>;",
+            "const Link = (props) => <a href={props.to}>{null}</a>;\nexport const A = () => <div><P><b><Link to=\"javascript:x\" /></b></P></div>;",
+            "const Link = (props) => <a href={props.to}><i><b ref={(el) => document.body.append(el.parentNode.parentNode)} /></i></a>;\nexport const A = () => <div><P><b><Link to=\"javascript:x\" /></b></P></div>;",
+            // Rendered outside raw text as well: that site is reported.
+            "const Link = (props) => <a href={props.to}>x</a>;\nexport const A = () => <div><P><b><Link to=\"/\" /></b></P><Link to=\"javascript:x\" /></div>;",
+        ] {
+            expect(&wrap(shape), &[SPAN]);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// [`CheckCx::inserted_into_text`]'s walk is linear: many templates inserted into one raw text
 /// element's content (each sealed, each scanned once), and one template nested deep there.
 #[test]
@@ -2226,6 +2367,54 @@ fn a_template_inserted_into_raw_text_is_linear() {
             source
         },
         |source| run(&TSX, source).len(),
+    );
+    // #367: many inserts in a title itself, each after two elements and before one (the walk
+    // to its marker throws), wrapping templates in arrays and logicals; many elements and
+    // inserts after a `<plaintext>`; many sites of a component in a title.
+    assert_linear(
+        "jsx-no-script-url, many wrapped inserts in a title",
+        64,
+        |n| {
+            let mut source = String::from("export const A = () => <div><title><b /><i />");
+            for index in 0..n {
+                source.push_str(&format!(
+                    "{{[<i />, \"t\", true && <b><a href=\"javascript:{index}\" /></b>]}}<u />"
+                ));
+            }
+            source.push_str("</title></div>;\n");
+            source
+        },
+        |source| run(&TSX, source).len(),
+    );
+    assert_linear(
+        "jsx-no-script-url, many elements after a plaintext",
+        64,
+        |n| {
+            let mut source = String::from("export const A = () => <div><plaintext />");
+            for index in 0..n {
+                source.push_str(&format!(
+                    "<b title=\"t\"><a href=\"javascript:{index}\" />{{<a href=\"javascript:{index}\" />}}</b>"
+                ));
+            }
+            source.push_str("</div>;\n");
+            source
+        },
+        |source| run(&TSX, source).len(),
+    );
+    assert_linear(
+        "jsx-no-script-url, many component sites in a title",
+        64,
+        |n| {
+            let mut source = String::from(
+                "const Link = (props) => <a href={props.to}>x</a>;\nexport const A = () => <div><title><b>",
+            );
+            for index in 0..n {
+                source.push_str(&format!("<Link to=\"javascript:{index}\" />"));
+            }
+            source.push_str("</b></title></div>;\n");
+            source
+        },
+        |source| run(&JSX, source).len(),
     );
     // At 4n, below the depth a debug build's test thread overflows at (as outside a title).
     assert_linear(

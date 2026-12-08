@@ -1,4 +1,4 @@
-//! Returned templates (#246): [`CheckCx::returned_root`].
+//! Returned templates (#246): [`CheckCx::returned_root`], [`CheckCx::returned_alone`].
 
 use std::cell::OnceCell;
 
@@ -11,7 +11,14 @@ use solid_kernel::Span;
 
 use crate::CheckCx;
 
-pub(crate) type Cells = OnceCell<FxHashMap<u32, Span>>;
+pub(crate) type Cells = OnceCell<FxHashMap<u32, Returned>>;
+
+/// A function's returned root, and whether that `return` is all its body does.
+#[derive(Clone, Copy)]
+pub(crate) struct Returned {
+    root: Span,
+    alone: bool,
+}
 
 impl CheckCx<'_, '_> {
     /// The JSX element or fragment the function starting at `function` (its span's start: a
@@ -21,6 +28,21 @@ impl CheckCx<'_, '_> {
     /// other function. Whether that `return` runs is the caller's to ask
     /// ([`CheckCx::reach`]). One walk of the module on first use.
     pub fn returned_root(&self, function: u32) -> Option<Span> {
+        self.returned(function).map(|returned| returned.root)
+    }
+
+    /// [`CheckCx::returned_root`] where returning it is all the function's body does: an
+    /// arrow's expression body, or a body of that one `return` statement; and the function is
+    /// neither `async` nor a generator (its call returns the root itself, not a promise or an
+    /// iterator). Nothing of the function's own code runs but the root's evaluation (its
+    /// parameters' defaults aside).
+    pub fn returned_alone(&self, function: u32) -> Option<Span> {
+        self.returned(function)
+            .filter(|returned| returned.alone)
+            .map(|returned| returned.root)
+    }
+
+    fn returned(&self, function: u32) -> Option<Returned> {
         self.shared
             .returned
             .get_or_init(|| {
@@ -33,7 +55,7 @@ impl CheckCx<'_, '_> {
     }
 }
 
-struct Roots(FxHashMap<u32, Span>);
+struct Roots(FxHashMap<u32, Returned>);
 
 fn jsx(expression: &Expression<'_>) -> Option<Span> {
     match expression.get_inner_expression() {
@@ -54,23 +76,26 @@ impl<'a> Visit<'a> for Roots {
             && let Some(Statement::ReturnStatement(statement)) = body.statements.last()
             && let Some(root) = statement.argument.as_ref().and_then(jsx)
         {
-            self.0.insert(function.span.start, root);
+            let alone = body.statements.len() == 1 && !function.r#async && !function.generator;
+            self.0.insert(function.span.start, Returned { root, alone });
         }
         walk::walk_function(self, function, flags);
     }
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
-        let root = match &arrow.body {
+        let (root, alone) = match &arrow.body {
             ArrowFunctionBody::FunctionBody(body) => match body.statements.last() {
-                Some(Statement::ReturnStatement(statement)) => {
-                    statement.argument.as_ref().and_then(jsx)
-                }
-                _ => None,
+                Some(Statement::ReturnStatement(statement)) => (
+                    statement.argument.as_ref().and_then(jsx),
+                    body.statements.len() == 1,
+                ),
+                _ => (None, false),
             },
-            body => body.as_expression().and_then(jsx),
+            body => (body.as_expression().and_then(jsx), true),
         };
         if let Some(root) = root {
-            self.0.insert(arrow.span.start, root);
+            let alone = alone && !arrow.r#async;
+            self.0.insert(arrow.span.start, Returned { root, alone });
         }
         walk::walk_arrow_function_expression(self, arrow);
     }
