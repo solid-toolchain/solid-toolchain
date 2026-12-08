@@ -2064,7 +2064,8 @@ struct Scan<'s, 'a> {
     texts: FxHashMap<Span, Text>,
     /// The attributes being visited are a native element's ([`inert`]).
     native: bool,
-    /// Quoted content properties of this element can be checked for markup-free text.
+    /// This JSX element has no children. Narrowed while its opening tag is visited to where
+    /// a quoted content property can be checked for markup-free text.
     text_sink: bool,
     /// The attributes being visited may be an element's, written as its attributes or members
     /// ([`navigating`]): a lowercase tag (a custom element's too), a namespaced tag, or a tag
@@ -6079,6 +6080,12 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         walk::walk_class(self, class);
     }
 
+    fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
+        let outer = std::mem::replace(&mut self.text_sink, element.children.is_empty());
+        walk::walk_jsx_element(self, element);
+        self.text_sink = outer;
+    }
+
     fn visit_jsx_opening_element(&mut self, opening: &JSXOpeningElement<'a>) {
         let tag = match &opening.name {
             JSXElementName::Identifier(tag) => Some(tag.name.as_str()),
@@ -6206,8 +6213,12 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             .iter()
             .any(|attribute| matches!(attribute, JSXAttributeItem::SpreadAttribute(_)));
         let outer_scripted = std::mem::replace(&mut self.scripted, element || spread);
-        let text_sink = native
+        // A content property can displace children. Keep the opaque verdict for now where
+        // downstream consumers still rely on it to avoid reasoning about displaced content.
+        let text_sink = self.text_sink
+            && native
             && !spread
+            && attribute("children").is_none()
             && attribute("is").is_none()
             && tag.is_some_and(|tag| {
                 !tag.eq_ignore_ascii_case("script") && !tag.eq_ignore_ascii_case("style")

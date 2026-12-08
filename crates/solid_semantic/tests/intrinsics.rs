@@ -112,6 +112,14 @@ fn quoted_content_properties_use_the_decoded_jsx_string() {
                 Opaque,
             ),
             (
+                r#"export const App = () => <p innerHTML="text"><b>child</b></p>;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <p innerHTML="text" children="child" />;"#,
+                Opaque,
+            ),
+            (
                 r#"export const App = () => <script textContent="code" />;"#,
                 Opaque,
             ),
