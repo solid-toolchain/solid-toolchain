@@ -8,7 +8,9 @@
 //! writes as a plain data property (a keyed `<For>` item, a `<Show keyed>` parameter, a
 //! forwarded `ctx={ctx}`), a constant, or nothing (no spread, no namespaced attribute). A tag
 //! may name the component itself, a member of a `const` object holding it, or (#385) a `const`
-//! looked up in such an object (`const C = icons[name]; <C id={name} />`). Built on
+//! looked up in such an object (`const C = icons[name]; <C id={name} />`); a tag may spread a
+//! keyed `<For>` item over a `const` list of data literals, or forward the props object of a
+//! component whose own code only reads it (#385 R3). Built on
 //! first use, by a rule about to report on the props premise (never before its cheaper checks),
 //! from the call graph ([`CheckCx::calls`]), the JSX facts (the compiler's plain-or-getter
 //! decision) and the evaluation fact ([`CheckCx::reruns`]); one walk of the module, skipped when
@@ -391,22 +393,47 @@ impl CheckCx<'_, '_> {
     /// Whether nothing `snapshot` (one of `captures`', `component`'s) holds can change: every
     /// read its initializer makes is a member of a props object ([`Snapshot::props`]: no
     /// signal, memo, store or candidate read, no read declined), and every one of them never
-    /// changes ([`CheckCx::props_member_constant`]). Asked by a rule about to report the
-    /// snapshot on the props premise, never before.
+    /// changes ([`CheckCx::props_member_constant`]). A read two keys deep (`props.data.type`,
+    /// [`Snapshot::nested`]) needs its object to be the component's parameter itself, and the
+    /// member of the prop's value proven fixed too ([`PropConstancy::nested`]). Asked by a rule
+    /// about to report the snapshot on the props premise, never before.
     pub fn snapshot_constant(
         &self,
         component: ComponentFn<'_, '_>,
         captures: &Captures,
         snapshot: &Snapshot,
     ) -> bool {
-        let Some(reads) = &snapshot.props else {
-            return false;
-        };
-        if reads.is_empty() || !snapshot.pending.is_empty() || !snapshot.candidates.is_empty() {
+        if !snapshot.pending.is_empty() || !snapshot.candidates.is_empty() {
             return false;
         }
-        reads
-            .iter()
-            .all(|(object, key)| self.props_member_constant(component, captures, *object, key))
+        if let Some(reads) = &snapshot.props {
+            return !reads.is_empty()
+                && reads.iter().all(|(object, key)| {
+                    self.props_member_constant(component, captures, *object, key)
+                });
+        }
+        let Some(reads) = &snapshot.nested else {
+            return false;
+        };
+        let parameter =
+            component
+                .params()
+                .items
+                .first()
+                .and_then(|parameter| match &parameter.pattern {
+                    oxc_ast::ast::BindingPattern::BindingIdentifier(binding) => {
+                        binding.symbol_id.get()
+                    }
+                    _ => None,
+                });
+        let Some(id) = self.calls().function(component.node_id()) else {
+            return false;
+        };
+        reads.iter().all(|(object, key, member)| {
+            self.props_member_constant(component, captures, *object, key)
+                && member.as_ref().is_none_or(|member| {
+                    Some(*object) == parameter && self.prop_constancy().nested(id, key, member)
+                })
+        })
     }
 }

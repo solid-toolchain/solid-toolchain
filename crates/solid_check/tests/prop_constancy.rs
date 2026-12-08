@@ -1012,3 +1012,379 @@ fn lookup_tags_of_a_private_object() {
         assert_eq!(reported(REACTIVITY, &source), 1, "{source}");
     }
 }
+
+/// #385 R3 (tanstack-solid primitives/index.tsx): a component rendered only by another that
+/// forwards its props object (`<Test {...props} method="post" />`, the attribute after the
+/// spread), that one rendered only by a `<For>` item spread (`{(t) => <Prim {...t} />}`) over
+/// a `const` list of data literals (written in place or given to an identity helper, through
+/// `as`). Each forwarded key is the forwarding component's prop; `props.data.type` reads a
+/// row's nested literal no code writes or hands on. The runtime's agreement is
+/// `solid_equiv/tests/prop_constancy.rs` (`forwarded-for-item*`).
+#[test]
+fn forwarded_props_and_for_items() {
+    let module = |list: &str, test: &str, prim: &str, route: &str, extra: &str| {
+        format!(
+            "import {{ For, createSignal }} from \"solid-js\";\nconst [s, setS] = createSignal(\"a\");\nfunction make(p) {{ return p; }}\n{list}\nfunction Test(props) {{\n  {test}\n  return <div data-testid={{testId}} />;\n}}\nfunction Prim(props) {{\n  {prim}\n}}\nexport function Route() {{\n  return {route};\n}}\n{extra}\n"
+        )
+    };
+    let list = "const cases = [make({ data: { type: \"null\", value: null } }), { data: { type: \"string\", value: \"x\" } }] as any[];";
+    let test = "const testId = `${props.method}-${props.data.type}`;";
+    let prim = "return <><h2>{props.data.type}</h2><Test {...props} method=\"post\" /><Test {...props} method=\"get\" /></>;";
+    let route = "<For each={cases}>{(t) => <Prim {...t} />}</For>";
+    assert_none(REACTIVITY, &module(list, test, prim, route, ""));
+    // A forwarded key read whole, and a forward chain two deep.
+    for (why, test, prim, extra) in [
+        (
+            "the prop read whole",
+            "const testId = props.data;",
+            prim,
+            "",
+        ),
+        (
+            "two forwards",
+            test,
+            "return <Mid {...props} k=\"1\" />;",
+            "function Mid(props) { return <Test {...props} method=\"m\" />; }",
+        ),
+    ] {
+        let source = module(list, test, prim, route, extra);
+        assert_eq!(reported(REACTIVITY, &source), 0, "{why}:\n{source}");
+    }
+    for (why, list, test, prim, route, extra) in [
+        (
+            "a signal in a row",
+            &list.replace("type: \"string\"", "type: s()") as &str,
+            test,
+            prim,
+            route,
+            "",
+        ),
+        (
+            "a row holding a shared object",
+            "const SHARED = { type: \"x\" };\nconst cases = [{ data: SHARED }];",
+            test,
+            prim,
+            route,
+            "export const edit = () => { SHARED.type = s(); };",
+        ),
+        (
+            "a getter in a row",
+            "const cases = [{ get data() { return { type: s() }; } }];",
+            test,
+            prim,
+            route,
+            "",
+        ),
+        (
+            "a getter in a row's literal",
+            "const cases = [{ data: { get type() { return s(); } } }];",
+            test,
+            prim,
+            route,
+            "",
+        ),
+        (
+            "an override after the spread changes",
+            list,
+            test,
+            &prim.replace("method=\"post\"", "method={s()}"),
+            route,
+            "",
+        ),
+        (
+            "an attribute before the spread changes",
+            list,
+            test,
+            &prim.replace("{...props} method=\"post\"", "method={s()} {...props}"),
+            route,
+            "",
+        ),
+        (
+            "the list written later",
+            list,
+            test,
+            prim,
+            route,
+            "export const add = () => cases.push({ data: { type: s() } });",
+        ),
+        (
+            "a row written later",
+            list,
+            test,
+            prim,
+            route,
+            "export const edit = () => { cases[0].data.type = s(); };",
+        ),
+        (
+            "the list exported",
+            &format!("export {list}"),
+            test,
+            prim,
+            route,
+            "",
+        ),
+        (
+            "`keyed={false}` (an accessor)",
+            list,
+            test,
+            prim,
+            "<For each={cases} keyed={false}>{(t) => <Prim {...t} />}</For>",
+            "",
+        ),
+        (
+            "the list given to a second `<For>`",
+            list,
+            test,
+            prim,
+            route,
+            "function Other(props) { props.data.type = s(); return null; }\nexport const O = () => <For each={cases}>{(u) => <Other {...u} />}</For>;",
+        ),
+        (
+            "the item used elsewhere",
+            list,
+            test,
+            prim,
+            "<For each={cases}>{(t) => <Prim {...t} row={t} />}</For>",
+            "",
+        ),
+        (
+            "the item spread at two components",
+            list,
+            test,
+            prim,
+            "<For each={cases}>{(t) => <><Prim {...t} /><Test {...t} /></>}</For>",
+            "",
+        ),
+        ("a copying helper", list, test, prim, route, ""),
+        (
+            "the helper replaced",
+            list,
+            test,
+            prim,
+            route,
+            "export const swap = () => { make = (p) => ({ ...p }); };",
+        ),
+        (
+            "the forwarder writes the value",
+            list,
+            test,
+            &format!("props.data.type = s();\n  {prim}"),
+            route,
+            "",
+        ),
+        (
+            "the forwarder hands the value on",
+            list,
+            test,
+            &format!("console.log(props.data);\n  {prim}"),
+            route,
+            "",
+        ),
+        (
+            "the forwarder calls a method of the value",
+            list,
+            test,
+            &format!("props.data.toString();\n  {prim}"),
+            route,
+            "",
+        ),
+        (
+            "the forwarder hands its props on",
+            list,
+            test,
+            &format!("console.log(props);\n  {prim}"),
+            route,
+            "",
+        ),
+        (
+            "the component hands the value on",
+            list,
+            &format!("console.log(props.data);\n  {test}"),
+            prim,
+            route,
+            "",
+        ),
+        (
+            "a sibling forward writes the value",
+            list,
+            test,
+            &prim.replace("<h2>", "<Other {...props} x=\"1\" /><h2>"),
+            route,
+            "function Other(props) { props.data.type = s(); return null; }",
+        ),
+        (
+            "a lone forward",
+            list,
+            test,
+            &prim.replace("{...props} method=\"get\"", "{...props}"),
+            route,
+            "",
+        ),
+        (
+            "the forwarder rendered with a value",
+            list,
+            test,
+            prim,
+            route,
+            "export const X = () => <Prim data={{ type: s() }} />;",
+        ),
+        (
+            "the forwarder exported",
+            list,
+            test,
+            prim,
+            route,
+            "export { Prim };",
+        ),
+    ] {
+        let mut source = module(list, test, prim, route, extra);
+        if why == "a copying helper" {
+            source = source.replace("{ return p; }", "{ return { ...p }; }");
+        }
+        assert_eq!(reported(REACTIVITY, &source), 1, "{why}:\n{source}");
+    }
+    // An index parameter is kept out too (the second argument would be an index accessor).
+    let source = module(
+        list,
+        test,
+        prim,
+        "<For each={cases}>{(t, i) => <Prim {...t} />}</For>",
+        "",
+    );
+    assert_eq!(reported(REACTIVITY, &source), 1, "{source}");
+}
+
+/// Forwarded props objects (#385 R3): a chain of n components each forwarding the previous
+/// one's props (`<C{i+1} {...props} k{i}="v" />`), each snapshotting a plain prop and a
+/// nested one (`` `${props.k}-${props.data.type}` ``), at the end of a `<For>` over n rows;
+/// or one forwarder rendering n forwarding children (each nested answer walks down to the
+/// siblings). Each answer reaches at most `FORWARDED` components, and each `<For>` row's
+/// literals are read once: a walk of the whole chain per answer is n × n.
+#[test]
+fn forwarded_props_cost_linear_work() {
+    let chain = |n: usize| {
+        let rows: String = (0..n)
+            .map(|r| format!("{{ data: {{ type: \"t{r}\" }}, k: {r} }}, "))
+            .collect();
+        let mut source = format!(
+            "import {{ For }} from \"solid-js\";\nconst rows = [{rows}];\nexport const App = () => <For each={{rows}}>{{(t) => <C0 {{...t}} />}}</For>;\n"
+        );
+        for i in 0..n {
+            let next = if i + 1 < n {
+                format!("<C{} {{...props}} k{i}=\"v\" />", i + 1)
+            } else {
+                "null".to_owned()
+            };
+            source.push_str(&format!(
+                "function C{i}(props) {{ const a = `${{props.k}}-${{props.data.type}}`; return <p>{{a}}{next}</p>; }}\n"
+            ));
+        }
+        source
+    };
+    let fan = |n: usize| {
+        let mut source = String::from(
+            "import { For } from \"solid-js\";\nconst rows = [{ data: { type: \"a\" } }];\nexport const App = () => <For each={rows}>{(t) => <P {...t} />}</For>;\nfunction P(props) { return <>",
+        );
+        for i in 0..n {
+            source.push_str(&format!("<C{i} {{...props}} k=\"{i}\" />"));
+        }
+        source.push_str("</>; }\n");
+        for i in 0..n {
+            source.push_str(&format!(
+                "function C{i}(props) {{ const a = `${{props.k}}-${{props.data.type}}`; return <p>{{a}}</p>; }}\n"
+            ));
+        }
+        source
+    };
+    let measure = |source: &String| {
+        check(REACTIVITY, source);
+    };
+    support::scaling::assert_linear("forwarded props: a chain of n", 128, chain, measure);
+    support::scaling::assert_linear("forwarded props: n children", 128, fan, measure);
+}
+
+/// #385 R3 (tanstack-solid function-method/index.tsx): a component rendered only by a `<For>`
+/// over `Object.entries` (or `Object.values`) of a `const` object literal nothing else uses,
+/// spreading each row (`{([, row]) => <Test {...row} />}`): each key a row's data property,
+/// evaluated once when the module ran (an imported function included), fixed for the row's
+/// life. The runtime's agreement is `solid_equiv/tests/prop_constancy.rs` (`entries-item*`).
+#[test]
+fn rows_of_an_object_literal() {
+    let module = |object: &str, each: &str, extra: &str| {
+        format!(
+            "import {{ For, createSignal }} from \"solid-js\";\nimport {{ remote }} from \"./remote\";\nconst [s, setS] = createSignal(\"a\");\n{object}\nfunction Test({{ fn, expected }}) {{\n  return <button onClick={{() => fn()}}>{{expected.name}}</button>;\n}}\nexport function App() {{\n  return <For each={{{each}}}>{{([, row]) => <Test {{...row}} />}}</For>;\n}}\n{extra}\n"
+        )
+    };
+    let object = "const functions = {\n  first: { fn: remote, expected: { name: \"first\" } },\n  second: { fn: () => \"two\", expected: { name: \"second\" } },\n} satisfies Record<string, unknown>;";
+    let entries = "Object.entries(functions)";
+    assert_none(DESTRUCTURE, &module(object, entries, ""));
+    let values = module(object, "Object.values(functions)", "").replace("([, row]) =>", "(row) =>");
+    assert_none(DESTRUCTURE, &values);
+    for (why, source) in [
+        (
+            "the object written later",
+            module(
+                object,
+                entries,
+                "export const edit = () => { functions.first.fn = s; };",
+            ),
+        ),
+        (
+            "the object exported",
+            module(&format!("export {object}"), entries, ""),
+        ),
+        (
+            "a getter in a row",
+            module(
+                &object.replace("fn: remote,", "get fn() { return s(); },"),
+                entries,
+                "",
+            ),
+        ),
+        (
+            "a row spread into the object",
+            module(
+                &object.replace("first:", "...{ x: 1 }, first:"),
+                entries,
+                "",
+            ),
+        ),
+        (
+            "a computed key",
+            module(&object.replace("first:", "[`first`]:"), entries, ""),
+        ),
+        (
+            "`Object` bound in the module",
+            module(
+                object,
+                entries,
+                "const Object = { entries: (o: any) => [[0, { fn: s }]] };",
+            ),
+        ),
+        (
+            "`Object.keys` (the keys, no row)",
+            module(object, "Object.keys(functions)", "").replace("([, row]) =>", "(row) =>"),
+        ),
+        (
+            "the entry read whole",
+            module(object, entries, "").replace(
+                "([, row]) => <Test {...row} />",
+                "(row) => <Test {...row} />",
+            ),
+        ),
+        (
+            "`Object.values` with an entry pattern",
+            module(object, "Object.values(functions)", ""),
+        ),
+        (
+            "a default in the entry pattern",
+            module(object, entries, "").replace("([, row])", "([, row = { fn: s }])"),
+        ),
+        (
+            "`keyed={false}`",
+            module(object, entries, "").replace("<For each", "<For keyed={false} each"),
+        ),
+    ] {
+        assert_eq!(reported(DESTRUCTURE, &source), 1, "{why}:\n{source}");
+    }
+}

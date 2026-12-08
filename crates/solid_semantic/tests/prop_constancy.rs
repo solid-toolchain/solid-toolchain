@@ -5,7 +5,7 @@
 
 use oxc_allocator::Allocator;
 use solid_kernel::Document;
-use solid_semantic::calls::{Calls, Host};
+use solid_semantic::calls::{Calls, FnId, Host};
 use solid_semantic::evaluation::{Evaluation, Inputs};
 use solid_semantic::prop_constancy::{Constancy, PropConstancy, Unproven};
 use solid_semantic::{AnalysisOptions, Imports, Needs, Origins, Values, analyze, build_scoping};
@@ -16,6 +16,18 @@ mod scaling;
 /// The answer for `key` of the function whose body holds the comment `/*name*/`, and every
 /// prop's ([`PropConstancy::every`]).
 fn constancy(source: &str, name: &str, key: &str) -> (Constancy, Constancy) {
+    with_fact(source, name, |found, id| {
+        (found.prop(id, key), found.every(id))
+    })
+}
+
+/// [`PropConstancy::nested`] for `props.key.member` of the function holding `/*name*/`.
+fn nested(source: &str, name: &str, key: &str, member: &str) -> bool {
+    with_fact(source, name, |found, id| found.nested(id, key, member))
+}
+
+/// The fact over `source`, asked of the function whose body holds `/*name*/`.
+fn with_fact<T>(source: &str, name: &str, ask: impl FnOnce(&PropConstancy, FnId) -> T) -> T {
     let allocator = Allocator::default();
     let document = Document::new(source, "test.tsx");
     let module = solid_syntax::parse(&allocator, &document).unwrap();
@@ -44,8 +56,7 @@ fn constancy(source: &str, name: &str, key: &str) -> (Constancy, Constancy) {
     let at = source
         .find(&format!("/*{name}*/"))
         .unwrap_or_else(|| panic!("no /*{name}*/")) as u32;
-    let id = calls.enclosing(at);
-    (found.prop(id, key), found.every(id))
+    ask(&found, calls.enclosing(at))
 }
 
 fn prop(source: &str, key: &str) -> Constancy {
@@ -1243,4 +1254,64 @@ export const Mount = () => <div>{{Object.keys(icons).map(name => {{ const C = ic
         "Constant despite an unseen run:\n{}",
         holes.join("\n")
     );
+}
+
+/// #385 R3: a site forwarding a component's props object (`<T {...props} m="x" />`) reads
+/// that component's props at every key no attribute after the spread writes; a `<For>` item
+/// spread over a `const` list of data literals gives each row's keys; `props.data.type` reads
+/// a row's nested literal ([`PropConstancy::nested`]).
+#[test]
+fn forwarded_props_and_for_items() {
+    let source = r#"
+import { For } from "solid-js";
+function make(p) { return p; }
+const cases = [make({ data: { type: "null" }, n: 1 }), { data: { type: "string" } }] as any[];
+function Test(props) { /*T*/ return <div>{props.method}{props.data.type}</div>; }
+function Prim(props) { /*P*/
+  return <><Test {...props} method="post" /><Test method="x" {...props} /></>;
+}
+export function Route() {
+  return <For each={cases}>{(t) => <Prim {...t} />}</For>;
+}
+"#;
+    for (name, key) in [
+        ("P", "data"),
+        ("P", "n"),
+        ("T", "data"),
+        ("T", "method"),
+        ("T", "n"),
+    ] {
+        assert_eq!(
+            constancy(source, name, key).0,
+            Constancy::Constant,
+            "{name}.{key}"
+        );
+    }
+    assert_eq!(constancy(source, "T", "data").1, Constancy::Constant);
+    assert!(nested(source, "T", "data", "type"));
+    assert!(nested(source, "P", "data", "type"));
+    // A key no row's literal holds at every row, or not a data literal.
+    assert!(!nested(source, "T", "data", "other"));
+    assert!(!nested(source, "T", "n", "type"));
+    // The attribute before the spread changes: read where `Prim`'s props lack the key.
+    let changing = source
+        .replace(r#"method="x""#, "method={s()}")
+        .replace("function make", "const s = () => 1;\nfunction make");
+    assert!(unknown(constancy(&changing, "T", "method").0).is_some());
+    assert_eq!(constancy(&changing, "T", "data").0, Constancy::Constant);
+    // The forwarder's props written, or handed on: no forward, every key unknown.
+    for prim in ["props.data = 1;", "(props as any).n++;", "use(props);"] {
+        let source = source.replace("/*P*/", &format!("/*P*/ {prim}"));
+        assert_eq!(
+            unknown(constancy(&source, "T", "data").0),
+            Some(Unproven::Spread(source_span(&source, "{...props} method"))),
+            "{prim}"
+        );
+    }
+}
+
+/// The span of the spread starting `at`'s text.
+fn source_span(source: &str, at: &str) -> oxc_span::Span {
+    let start = source.find(at).unwrap() as u32;
+    oxc_span::Span::new(start, start + "{...props}".len() as u32)
 }

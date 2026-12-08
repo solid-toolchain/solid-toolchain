@@ -61,6 +61,26 @@
 //!     lookup or a function's binding used any other way, a function held by two objects:
 //!     `Unknown`. The realm's `Object.keys` is assumed intact, as for row callbacks.
 //!
+//!   - **a tag spreading a `<For>` item** (`<For each={ROWS}>{(t) => <Row {...t} />}</For>`,
+//!     #385 R3, tanstack-solid primitives/index.tsx): Solid's `For` (proven), no `keyed`
+//!     attribute (Solid 2.0.4's `mapArray` then calls the callback with the row itself; with
+//!     `keyed={false}` or a key function, an accessor) and no spread on it, the callback an
+//!     arrow of one plain parameter `t`, every use of `t` a spread at this component's tags;
+//!     `ROWS` a `const` whose one use is that `<For>`'s `each` (two would hand the same rows to
+//!     two components, and a lone spread passes the row itself), its initializer (through
+//!     TypeScript's wrappers) an array literal whose every element is an object literal of
+//!     data properties at static keys ([`data_literal`]), written in place or given to a
+//!     function declaration whose body is `return <its one parameter>;` exactly, never
+//!     written or declared again (`make({ … })`). No hole, no spread. Or `each` is
+//!     `Object.entries(O)` (the callback's parameter `[, t]` or `[key, t]`, plain names) or
+//!     `Object.values(O)` of the realm's `Object` (no binding names it), `O` a `const` whose
+//!     every use is such a call's argument, its initializer an object literal whose every
+//!     property is a data property at a static key, each value such a row. The spread then
+//!     gives, as a spread `const` literal does (below), the union of the rows' keys: a key a row
+//!     lacks reads `undefined` there; any other value (but `ref`) was evaluated once, when the
+//!     module ran, into a row nothing else holds or writes, so it is fixed for the row's life,
+//!     constant or not (as a value the compiler passes plain).
+//!
 //!   Every use of the function's binding must be one of these (or `typeof`; a closing tag is
 //!   no use): the call graph keeps a function's first escape only ([`Escape::Other`] for a
 //!   `<For>` child, [`Escape::Passed`] for a row callback), so the walk checks each use. An
@@ -76,6 +96,23 @@
 //!   reference: nothing else reads, writes or hands it on, so no other component's code can
 //!   write it either): each of its keys counts as an attribute holding that constant. A `ref`
 //!   key never counts.
+//!   **A forwarded props object** (`<Test {...props} method="post" />` in the component
+//!   `Prim`, #385 R3): `props` the first parameter of a qualifying function `Prim` (a plain
+//!   identifier, no default) whose every use is a member read (`Member { write: false }`, at
+//!   any depth: no write below it), a member's value handed on (`MemberEscape`), `typeof`, or
+//!   such a spread at a tag of a qualifying component that passes an attribute or a kept child
+//!   too (the tag's component then gets Solid's merge of it, never the object itself: the
+//!   merge's `set` and `deleteProperty` do nothing); a `function` naming neither `this` nor
+//!   `arguments`. No other spread at that site, and not `Prim`'s own tag. The merge reads at
+//!   each key the right-most source holding it (`key in source`): an attribute or child after
+//!   the spread hides `Prim`'s key there; at any other key the site reads `Prim`'s props
+//!   object, so [`PropConstancy::prop`] asks `Prim`'s prop too (and the attribute before the
+//!   spread, read where `Prim`'s object lacks the key). Only `Prim`'s sites write that
+//!   object; a chain of forwarding instances ends at a site of a component reached, so each
+//!   reached component's own values proven, the key never changes. At most [`FORWARDED`]
+//!   components per answer. [`PropConstancy::values`], [`PropConstancy::aliased`] and
+//!   [`PropConstancy::constant`] answer unknown at that site; [`PropConstancy::stable`],
+//!   [`PropConstancy::inert_method`] and [`PropConstancy::literal`] for the whole component.
 //!   A namespaced attribute (`on:click`, `prop:x`, `attr:x`) makes every prop unknown too
 //!   ([`Unproven::Namespaced`]): its key is the compiler's choice.
 //! - **At every tag, the prop's value never changes for that instance**: the compiler passes it
@@ -146,6 +183,20 @@
 //! not that every render gets the same value: `<Label text="a" />` and `<Label text="b" />`
 //! render two components, each of which never sees a change.
 //!
+//! # Two keys deep (#385 R3)
+//!
+//! [`PropConstancy::nested`] answers `props.key.member` (the parameter itself): the prop `key`
+//! constant, and every value it may hold a `<For>` row's object literal of data properties
+//! whose `member` is a constant that builds no object, in every row; and no component that
+//! can reach that object (from the asked one up the forwarded props objects, and down to every
+//! component forwarding one of those) writes below `key`, hands `props.key` on, calls a method
+//! on it, or hands its props object on but by forwarding it ([`Exposure`]); each of their sites
+//! a forward or such an item spread, none passing `key` itself. Every step of the read is then
+//! a data property of a plain object (the merge proxy's `in` and `get` included), tracking
+//! nothing, and nothing changes what it reads: the snapshot and a read in place see the same
+//! value. Any other source of `key` (an attribute, a literal, a `const` spread) is not followed
+//! (a later fact).
+//!
 //! `merge(defaults, props)` and `omit(props, …)` are the reader's: a merged key is constant when
 //! both the default and every site's value are (`crate::snapshots::Captures::props_constant`).
 //!
@@ -206,7 +257,11 @@
 //! one map entry per (component, key) (keys inline up to 24 bytes). Whether a value is plain is
 //! a lookup in the JSX facts (computed once per module, by node), asked before the evaluation
 //! fact. Answers are hash lookups; [`PropConstancy::values`] and [`PropConstancy::aliased`] are
-//! linear in the component's sites and the values passed at the keys asked.
+//! linear in the component's sites and the values passed at the keys asked. Through forwarded
+//! props objects (#385 R3), [`PropConstancy::prop`], [`PropConstancy::every`] and
+//! [`PropConstancy::nested`] reach at most [`FORWARDED`] components per answer; each props
+//! parameter's uses are scanned once (its forwards and its [`Exposure`]), each member of one
+//! recorded once by the walk, and each `<For>` list's rows read once (by the second walk).
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
@@ -529,6 +584,33 @@ struct Component {
     /// pass one there, whether every one of them is an object literal there, and whether every
     /// one of them is stable (the same value, the same object, at every read).
     literals: FxHashMap<Vec<CompactStr>, LiteralPath>,
+    /// The components whose props object some site forwards (`<C {...props} k="v" />` in the
+    /// component `P`, [`Resolve::forwards`]), each with the keys an attribute or child after
+    /// the spread writes again at every such site (the intersection over those sites): any
+    /// other key reads `P`'s prop at some site ([`PropConstancy::prop`]).
+    forwards: FxHashMap<FnId, FxHashSet<CompactStr>>,
+    /// How many sites forward a props object ([`Component::forwards`]).
+    forward_sites: u32,
+    /// Each key a `<For>` item spread gives at some site (no attribute or child after it
+    /// writing the key there): how many sites it gives it at, and the items
+    /// ([`PropConstancy::items`]).
+    nested_from: FxHashMap<CompactStr, (u32, FxHashSet<SymbolId>)>,
+    /// Which props the component's own code may write or hand on whole ([`Exposure`]).
+    exposure: Exposure,
+}
+
+/// The keys whose value the component's code may write into or hand on, read from its props
+/// parameter ([`PropConstancy::nested`]): a member written at any depth below the key
+/// (`props.k.x = …`), the key's value handed on (`f(props.k)`, `props.k` converted or
+/// returned: [`UseKind::MemberEscape`] one key deep) or a method called on it
+/// (`props.k.m()`). `All` when the parameter itself may be (an alias, an argument, a lone
+/// spread, `props.m()`, a computed first key, `this` or `arguments` in a `function`), or the
+/// first parameter is not a plain identifier.
+#[derive(Debug, Default)]
+enum Exposure {
+    #[default]
+    All,
+    Keys(FxHashSet<CompactStr>),
 }
 
 /// What the tags pass at a key path inside object literals ([`Component::literals`]).
@@ -559,6 +641,17 @@ struct Resolve<'r> {
     literals: &'r FxHashMap<SymbolId, Literal>,
     followed: &'r FxHashMap<SymbolId, Option<FnId>>,
     uses_this: &'r FxHashSet<NodeId>,
+    /// The `<For>` items followed ([`PropConstancy::items`]).
+    items: &'r FxHashMap<SymbolId, ItemFields>,
+    /// The props parameters a site may forward, each with its component: the first parameter
+    /// of a qualifying function, every use of which is a read of a member
+    /// (`Member { write: false }`, `MemberEscape`), `typeof`, or a spread at a tag of a
+    /// qualifying component that also passes an attribute or a kept child (so the tag's
+    /// component gets a merge of it, never the object itself: Solid's merge ignores writes);
+    /// a `function` reading neither `this` nor `arguments`. Nothing but its render sites
+    /// writes that object, so what a forwarding site reads there is what the component's own
+    /// sites passed.
+    forwards: &'r FxHashMap<SymbolId, FnId>,
 }
 
 /// What adding the sites keeps across components: each spread `const` literal's keys, and
@@ -631,7 +724,24 @@ impl Component {
         if tag {
             self.tags += 1;
         }
+        let mut summary = summary;
         let mut hidden = summary.unknown;
+        // A spread forwarding a component's props object: the only spread there, of another
+        // component, at a tag passing something else too (a merge, never the object itself).
+        let mut forward = None;
+        if let Some(&(symbol, _, span)) = summary
+            .spreads
+            .iter()
+            .find(|(symbol, ..)| resolve.forwards.contains_key(symbol))
+        {
+            let from = resolve.forwards[&symbol];
+            if summary.spreads.len() > 1 || from == id || summary.found.is_empty() {
+                hidden.get_or_insert(Unproven::Spread(span));
+            } else {
+                summary.spreads.clear();
+                forward = Some((from, span));
+            }
+        }
         // Every spread a followed `const` literal, else every key hidden.
         if let Some((_, _, span)) = summary.spreads.iter().find(|(symbol, ..)| {
             solid_kernel::work::tick();
@@ -674,6 +784,50 @@ impl Component {
             self.unknown.get_or_insert(why);
             self.records.push(Site::hidden(why));
             return;
+        }
+        // The keys a `<For>` item spread gives here, no attribute or child after it writing
+        // them again: what [`PropConstancy::nested`] counts.
+        for &(symbol, span) in &consts {
+            let Some(fields) = resolve.items.get(&symbol) else {
+                continue;
+            };
+            let later: FxHashSet<&str> = summary
+                .found
+                .iter()
+                .filter(|found| found.span.start > span.start)
+                .map(|found| found.key.as_str())
+                .collect();
+            for key in fields.keys() {
+                solid_kernel::work::tick();
+                if !later.contains(key.as_str()) {
+                    let entry = self.nested_from.entry(key.clone()).or_default();
+                    entry.0 += 1;
+                    entry.1.insert(symbol);
+                }
+            }
+        }
+        // The forwarded keys an attribute or child after the spread writes again: the merge
+        // reads them there, never the forwarded object (an attribute before it is read only
+        // where that object lacks the key: both count).
+        if let Some((from, span)) = forward {
+            self.forward_sites += 1;
+            let later = summary.found.iter().filter(|found| {
+                solid_kernel::work::tick();
+                found.span.start > span.start
+            });
+            match self.forwards.get_mut(&from) {
+                Some(overridden) => {
+                    let here: FxHashSet<&str> = later.map(|found| found.key.as_str()).collect();
+                    overridden.retain(|key| {
+                        solid_kernel::work::tick();
+                        here.contains(key.as_str())
+                    });
+                }
+                None => {
+                    let overridden = later.map(|found| found.key.clone()).collect();
+                    self.forwards.insert(from, overridden);
+                }
+            }
         }
         // Each spread `const`'s keys an attribute after it writes again: not read there.
         for &(symbol, span) in &consts {
@@ -742,7 +896,10 @@ impl Component {
         }
         self.records.push(Site {
             hidden: None,
-            spread: consts.first().map(|&(_, span)| span),
+            spread: consts
+                .first()
+                .map(|&(_, span)| span)
+                .or(forward.map(|(_, span)| span)),
             row: false,
         });
     }
@@ -870,7 +1027,22 @@ impl Summary {
 #[derive(Debug, Default)]
 pub struct PropConstancy {
     components: FxHashMap<FnId, Component>,
+    /// Each `<For>` item followed (`{(t) => <P {...t} />}`, a spread of one row of a `const`
+    /// list nothing else holds): for each key every row holds as an object literal of data
+    /// properties, the keys of that literal whose value is the same at every read
+    /// ([`item_keys`]).
+    items: FxHashMap<SymbolId, ItemFields>,
+    /// The components forwarding each component's props object ([`Component::forwards`]).
+    forwarded_to: FxHashMap<FnId, Vec<FnId>>,
 }
+
+/// A `<For>` item's nested data literals ([`PropConstancy::items`]): for each key, the stable
+/// keys of the literal every row holds there.
+type ItemFields = FxHashMap<CompactStr, FxHashSet<CompactStr>>;
+
+/// A `<For>` list's rows ([`item_keys`]): each key with the span of a value not constant at it
+/// in some row, and the nested literals every row holds ([`ItemFields`]).
+type ItemRows = (Vec<(CompactStr, Option<Span>)>, ItemFields);
 
 impl PropConstancy {
     /// The components' props, over the call graph and one walk of `program`; `jsx` is the
@@ -972,6 +1144,11 @@ impl PropConstancy {
             parameters: FxHashSet::default(),
             functions: Vec::new(),
             uses_this: FxHashSet::default(),
+            first_params: FxHashMap::default(),
+            items: FxHashMap::default(),
+            identities: FxHashSet::default(),
+            first_members: FxHashMap::default(),
+            deep_members: FxHashSet::default(),
         };
         walk.visit_program(program);
         let Tags {
@@ -985,6 +1162,11 @@ impl PropConstancy {
             lookup_locals,
             lookup_tags,
             key_reads,
+            first_params,
+            items,
+            identities,
+            first_members,
+            deep_members,
             ..
         } = walk;
 
@@ -1007,16 +1189,133 @@ impl PropConstancy {
             );
         }
         wanted.extend(rows.iter().map(|row| row.array));
+        // The identity functions a row of an item list may be given to: a declaration nothing
+        // writes or declares again (the binding is that function at every call).
+        let identities: FxHashSet<SymbolId> = identities
+            .into_iter()
+            .filter(|&symbol| {
+                !scoping.symbol_is_mutated(symbol)
+                    && scoping.symbol_redeclarations(symbol).is_empty()
+            })
+            .collect();
         let mut literals = Literals {
             scoping,
             constant,
             wanted,
             found: FxHashMap::default(),
+            wanted_items: items.values().map(|&(array, ..)| array).collect(),
+            items: FxHashMap::default(),
+            identities: &identities,
         };
-        if !literals.wanted.is_empty() {
+        if !literals.wanted.is_empty() || !literals.wanted_items.is_empty() {
             literals.visit_program(program);
         }
-        let literals = literals.found;
+        let Literals {
+            found: mut literals,
+            items: item_keys,
+            ..
+        } = literals;
+        let mut item_fields: FxHashMap<SymbolId, ItemFields> = FxHashMap::default();
+        // A `<For>` item spread at a tag (`{(t) => <P {...t} />}`) is a spread of one row of
+        // its list, each an object literal nothing else holds (every use of the list a `<For>`
+        // giving its rows to such callbacks): the row's keys, as a spread `const` literal's
+        // (every use of the item a spread for one component, checked below as for one).
+        if !items.is_empty() {
+            let mut eaches: FxHashMap<SymbolId, FxHashSet<u32>> = FxHashMap::default();
+            for &(array, at, _) in items.values() {
+                eaches.entry(array).or_default().insert(at);
+            }
+            for (&item, &(array, _, values)) in &items {
+                solid_kernel::work::tick();
+                let Some(((keys, fields), object)) = item_keys.get(&array) else {
+                    continue;
+                };
+                if *object != values {
+                    continue;
+                }
+                // One `<For>` only: two would hand the same rows to two callbacks, and a lone
+                // spread passes the row itself, which the other component's code may write.
+                let only_eaches = eaches[&array].len() == 1
+                    && calls.uses(array).iter().all(|(used, found)| {
+                        solid_kernel::work::tick();
+                        *used == array && eaches[&array].contains(&found.span.start)
+                    });
+                if only_eaches {
+                    literals.insert(item, Literal::Object(keys.clone()));
+                    item_fields.insert(item, fields.clone());
+                }
+            }
+        }
+        // The props parameters a site may forward ([`Resolve::forwards`]).
+        let mut forward_ats: FxHashMap<SymbolId, FxHashSet<u32>> = FxHashMap::default();
+        for (_, summary, _) in &pending {
+            if summary.found.is_empty() {
+                continue;
+            }
+            for &(symbol, at, _) in &summary.spreads {
+                solid_kernel::work::tick();
+                if first_params.contains_key(&symbol) {
+                    forward_ats.entry(symbol).or_default().insert(at);
+                }
+            }
+        }
+        let mut forwards: FxHashMap<SymbolId, FnId> = FxHashMap::default();
+        for (&parameter, ats) in &forward_ats {
+            let (id, node) = first_params[&parameter];
+            let read_only = !uses_this.contains(&node)
+                && calls.uses(parameter).iter().all(|(used, found)| {
+                    solid_kernel::work::tick();
+                    *used == parameter
+                        && (matches!(
+                            found.kind,
+                            UseKind::Member { write: false }
+                                | UseKind::MemberEscape
+                                | UseKind::Typeof
+                        ) || ats.contains(&found.span.start))
+                });
+            if read_only {
+                forwards.insert(parameter, id);
+            }
+        }
+        // Each component's exposure ([`Exposure`]): its props parameter's uses scanned once.
+        for (&parameter, &(id, node)) in &first_params {
+            let Some(component) = components.get_mut(&id) else {
+                continue;
+            };
+            if uses_this.contains(&node) {
+                continue;
+            }
+            let forwarded = forwards
+                .contains_key(&parameter)
+                .then(|| &forward_ats[&parameter]);
+            let mut keys: FxHashSet<CompactStr> = FxHashSet::default();
+            let all = calls.uses(parameter).iter().any(|(used, found)| {
+                solid_kernel::work::tick();
+                let start = found.span.start;
+                let deep = deep_members.contains(&start);
+                let mut key = || match first_members.get(&start) {
+                    Some(Some(key)) => {
+                        keys.insert(key.clone());
+                        false
+                    }
+                    _ => true,
+                };
+                if *used != parameter {
+                    return true;
+                }
+                match found.kind {
+                    UseKind::Member { write: false } | UseKind::Typeof => false,
+                    _ if forwarded.is_some_and(|ats| ats.contains(&start)) => false,
+                    UseKind::MemberEscape if deep => false,
+                    UseKind::Member { write: true } | UseKind::MemberEscape => key(),
+                    UseKind::MethodCall if deep => key(),
+                    _ => true,
+                }
+            });
+            if !all {
+                component.exposure = Exposure::Keys(keys);
+            }
+        }
         // Each binding spread or mapped, with the uses the walk matched (by the start of its
         // identifier) and the one function they all go to: any other use, or uses for two
         // functions, and the literal is not followed.
@@ -1101,6 +1400,8 @@ impl PropConstancy {
             literals: &literals,
             followed: &followed,
             uses_this: &uses_this,
+            items: &item_fields,
+            forwards: &forwards,
         };
         let mut spreads = Spreads::default();
         let sites = pending.into_iter().chain(
@@ -1212,7 +1513,18 @@ impl PropConstancy {
                 component.seen = u32::MAX;
             }
         }
-        Self { components }
+        let mut forwarded_to: FxHashMap<FnId, Vec<FnId>> = FxHashMap::default();
+        for (&id, component) in &components {
+            for &from in component.forwards.keys() {
+                solid_kernel::work::tick();
+                forwarded_to.entry(from).or_default().push(id);
+            }
+        }
+        Self {
+            components,
+            items: item_fields,
+            forwarded_to,
+        }
     }
 
     /// Whether every render site of `id` may be one this fact sees, from the call graph alone
@@ -1408,19 +1720,134 @@ impl PropConstancy {
 
     /// Whether the prop `key` of the component `id` never changes: every value a site passes
     /// there (its last writer, a spread `const`'s included) is [`SiteValue::Constant`] or
-    /// [`SiteValue::Plain`].
+    /// [`SiteValue::Plain`]; and where a site forwards the props of a component `P` (`<C
+    /// {...props} k="v" />`, [`Resolve::forwards`]) and writes no attribute or child at `key`
+    /// after the spread, `P`'s prop `key` never changes either (the merge reads `P`'s object
+    /// at each read, or the attribute before the spread where that object lacks the key: both
+    /// count). Each component reached once (a worklist), at most [`FORWARDED`] of them, else
+    /// `Unknown`: every instance's value is, down a finite chain of forwarding instances, one a
+    /// site of the components reached passed.
     pub fn prop(&self, id: FnId, key: &str) -> Constancy {
-        let Some(component) = self.seen(id) else {
-            return Constancy::Unknown(Unproven::Sites);
+        let own = |id: FnId| -> Result<&Component, Unproven> {
+            let component = self.seen(id).ok_or(Unproven::Sites)?;
+            if let Some(why) = component
+                .unknown
+                .or_else(|| component.keys.get(key).and_then(|key| key.unproven))
+            {
+                return Err(why);
+            }
+            Ok(component)
         };
-        if let Some(why) = component.unknown {
-            return Constancy::Unknown(why);
+        let component = match own(id) {
+            Ok(component) => component,
+            Err(why) => return Constancy::Unknown(why),
+        };
+        // Constant wherever passed, absent elsewhere.
+        if component.forwards.is_empty() {
+            return Constancy::Constant;
         }
-        match component.keys.get(key).and_then(|key| key.unproven) {
-            Some(why) => Constancy::Unknown(why),
-            // Constant wherever passed, absent elsewhere.
-            None => Constancy::Constant,
+        let mut stack = vec![component];
+        let mut reached: FxHashSet<FnId> = FxHashSet::default();
+        reached.insert(id);
+        while let Some(component) = stack.pop() {
+            for (&from, overridden) in &component.forwards {
+                solid_kernel::work::tick();
+                if overridden.contains(key) || !reached.insert(from) {
+                    continue;
+                }
+                if reached.len() > FORWARDED {
+                    return Constancy::Unknown(Unproven::Sites);
+                }
+                match own(from) {
+                    Ok(component) => stack.push(component),
+                    Err(why) => return Constancy::Unknown(why),
+                }
+            }
         }
+        Constancy::Constant
+    }
+
+    /// Whether `props.key.member` (two static keys, `props` the component's parameter) reads the
+    /// same value at every read, at every instance of the component `id`, and reads it from
+    /// plain data properties (no getter, proxy or tracked read on the way): the prop `key` never
+    /// changes ([`PropConstancy::prop`]), and every value it may hold is an object literal of
+    /// data properties a row of a `<For>` list wrote ([`PropConstancy::items`]), at `member` a
+    /// constant that builds no object in every row, that no code writes into or hands on.
+    ///
+    /// The objects are reached from the components holding them: from `id` up the forwarded
+    /// props objects not written again at `key` ([`Component::forwards`]) and down to every
+    /// component forwarding one of those ([`PropConstancy::forwarded_to`]), each reached once.
+    /// Each must have every site seen, none hiding its keys, a row callback or passing `key`
+    /// itself (an attribute, a child, a literal); every site a forward or a `<For>` item spread
+    /// giving `key`; and its code must neither write below `key`, nor hand `props.key` on, nor
+    /// call a method on it, nor hand on its props object but by forwarding it ([`Exposure`]).
+    /// The row is held by the item alone (a spread for one component), the list by the
+    /// `<For>`s alone. `false` otherwise.
+    pub fn nested(&self, id: FnId, key: &str, member: &str) -> bool {
+        if !self.prop(id, key).is_constant() {
+            return false;
+        }
+        let mut stack = vec![id];
+        let mut reached: FxHashSet<FnId> = FxHashSet::default();
+        reached.insert(id);
+        while let Some(id) = stack.pop() {
+            solid_kernel::work::tick();
+            let Some(component) = self.seen(id) else {
+                return false;
+            };
+            if component.unknown.is_some()
+                || !component.rows.is_empty()
+                || !component.for_rows.is_empty()
+                || !matches!(&component.exposure, Exposure::Keys(keys) if !keys.contains(key))
+                || component
+                    .keys
+                    .get(key)
+                    .is_some_and(|slot| !slot.passed.is_empty())
+            {
+                return false;
+            }
+            let (given, items) = match component.nested_from.get(key) {
+                Some((given, items)) => (*given, Some(items)),
+                None => (0, None),
+            };
+            if given + component.forward_sites != component.records.len() as u32 {
+                return false;
+            }
+            let rows_hold = items.into_iter().flatten().all(|item| {
+                solid_kernel::work::tick();
+                self.items
+                    .get(item)
+                    .and_then(|fields| fields.get(key))
+                    .is_some_and(|fields| fields.contains(member))
+            });
+            if !rows_hold {
+                return false;
+            }
+            for (&from, overridden) in &component.forwards {
+                solid_kernel::work::tick();
+                if !overridden.contains(key) && reached.insert(from) {
+                    stack.push(from);
+                }
+            }
+            if reached.len() > FORWARDED {
+                return false;
+            }
+            for &child in self.forwarded_to.get(&id).into_iter().flatten() {
+                solid_kernel::work::tick();
+                let receives = self
+                    .components
+                    .get(&child)
+                    .and_then(|child| child.forwards.get(&id))
+                    .is_some_and(|overridden| !overridden.contains(key));
+                if receives && reached.insert(child) {
+                    if reached.len() > FORWARDED {
+                        return false;
+                    }
+                    stack.push(child);
+                }
+            }
+        }
+        true
     }
 
     /// Whether `props.key` of the component `id` reads the same value, the same object, at
@@ -1436,6 +1863,7 @@ impl PropConstancy {
     pub fn stable(&self, id: FnId, key: &str) -> bool {
         self.seen(id).is_some_and(|component| {
             component.unknown.is_none()
+                && component.forwards.is_empty()
                 && !component.keys.get(key).is_some_and(|key| key.unstable)
                 && ((component.rows.is_empty() && component.for_rows.is_empty())
                     || self.prop(id, key).is_constant())
@@ -1457,6 +1885,7 @@ impl PropConstancy {
         !OBJECT_PROTOTYPE.contains(&key)
             && self.seen(id).is_some_and(|component| {
                 component.unknown.is_none()
+                    && component.forwards.is_empty()
                     && component.rows.is_empty()
                     && component.for_rows.is_empty()
                     && !component.keys.get(key).is_some_and(|key| key.bound)
@@ -1477,6 +1906,7 @@ impl PropConstancy {
         };
         if path.len() < 2
             || component.unknown.is_some()
+            || !component.forwards.is_empty()
             || component.tags == 0
             || component.tags != component.seen
             || !component.rows.is_empty()
@@ -1500,23 +1930,39 @@ impl PropConstancy {
     }
 
     /// Whether every prop of the component `id` never changes (a rest pattern's object holds
-    /// them all), and its keys are fixed at every tag (no spread).
+    /// them all), and its keys are fixed at every tag (no spread but a const literal's or a
+    /// forwarded props object's, every prop of whose component never changes either: each
+    /// component reached once, as in [`PropConstancy::prop`]).
     pub fn every(&self, id: FnId) -> Constancy {
-        let Some(component) = self.seen(id) else {
-            return Constancy::Unknown(Unproven::Sites);
-        };
-        if let Some(why) = component.unknown {
-            return Constancy::Unknown(why);
+        let mut stack = vec![id];
+        let mut reached: FxHashSet<FnId> = FxHashSet::default();
+        reached.insert(id);
+        while let Some(id) = stack.pop() {
+            solid_kernel::work::tick();
+            let Some(component) = self.seen(id) else {
+                return Constancy::Unknown(Unproven::Sites);
+            };
+            if let Some(why) = component.unknown {
+                return Constancy::Unknown(why);
+            }
+            if let Some(why) = component
+                .keys
+                .values()
+                .filter_map(|key| key.unproven)
+                .min_by_key(|why| why.span().map(|span| span.start))
+            {
+                return Constancy::Unknown(why);
+            }
+            for &from in component.forwards.keys() {
+                if reached.insert(from) {
+                    if reached.len() > FORWARDED {
+                        return Constancy::Unknown(Unproven::Sites);
+                    }
+                    stack.push(from);
+                }
+            }
         }
-        match component
-            .keys
-            .values()
-            .filter_map(|key| key.unproven)
-            .min_by_key(|why| why.span().map(|span| span.start))
-        {
-            Some(why) => Constancy::Unknown(why),
-            None => Constancy::Constant,
-        }
+        Constancy::Constant
     }
 
     /// The component's sites, when every render site was matched to one.
@@ -1526,6 +1972,11 @@ impl PropConstancy {
             .filter(|component| component.seen == component.sites)
     }
 }
+
+/// How many components one answer through forwarded props objects may reach
+/// ([`PropConstancy::prop`], [`PropConstancy::every`], [`PropConstancy::nested`]): past it, the
+/// answer is unknown (bounded work per answer, whatever the chain).
+const FORWARDED: usize = 16;
 
 /// The keys `Object.prototype` holds in the realm (ECMAScript's and Annex B's): a props object
 /// without its own property there reads the prototype's ([`PropConstancy::inert_method`]).
@@ -1626,6 +2077,21 @@ struct Tags<'w> {
     /// The non-arrow functions whose code names `this` or `super` (their own: an arrow's
     /// marks the function around it; a class body's, conservatively, too).
     uses_this: FxHashSet<NodeId>,
+    /// The qualifying functions' first parameters, a plain identifier without a default: the
+    /// props object a site may forward ([`Resolve::forwards`]), with the function and its node.
+    first_params: FxHashMap<SymbolId, (FnId, NodeId)>,
+    /// The item parameters of `<For each={ROWS}>{(item) => …}</For>` callbacks: `ROWS`, the
+    /// start of its identifier there, and whether the rows are an object's values
+    /// (`Object.entries(O)`, `Object.values(O)`) rather than an array's elements.
+    items: FxHashMap<SymbolId, (SymbolId, u32, bool)>,
+    /// The function declarations whose body is `return <its one parameter>;` exactly.
+    identities: FxHashSet<SymbolId>,
+    /// The members of a props parameter ([`Tags::first_params`]), by the start of its
+    /// identifier: the key (`None` when computed).
+    first_members: FxHashMap<u32, Option<CompactStr>>,
+    /// The starts of the props parameters' identifiers whose member is the object of another
+    /// member (`props.k.x`, `props.k[x]`): two keys deep or more.
+    deep_members: FxHashSet<u32>,
 }
 
 impl Tags<'_> {
@@ -1800,10 +2266,13 @@ impl Tags<'_> {
                     summary.found.push(found.reffed());
                 }
                 JSXAttributeItem::SpreadAttribute(spread) => {
-                    // `{...name}`: a `const` object literal, checked once the walk is done.
+                    // `{...name}`: a `const` object literal, a `<For>` item or a forwarded
+                    // props object, checked once the walk is done.
                     if let Expression::Identifier(identifier) = unwrapped(&spread.argument)
                         && let Some(symbol) = self.symbol(identifier)
-                        && self.scoping.symbol_flags(symbol).is_const_variable()
+                        && (self.scoping.symbol_flags(symbol).is_const_variable()
+                            || self.items.contains_key(&symbol)
+                            || self.first_params.contains_key(&symbol))
                     {
                         summary
                             .spreads
@@ -2079,9 +2548,16 @@ impl Tags<'_> {
             return;
         }
         let mut each = None;
+        let mut keyed = false;
         for attribute in &element.opening_element.attributes {
             solid_kernel::work::tick();
             match attribute {
+                JSXAttributeItem::Attribute(attribute)
+                    if matches!(&attribute.name, JSXAttributeName::Identifier(name)
+                        if name.name == "keyed") =>
+                {
+                    keyed = true;
+                }
                 JSXAttributeItem::Attribute(attribute)
                     if matches!(&attribute.name, JSXAttributeName::Identifier(name)
                         if name.name == "each") =>
@@ -2097,8 +2573,15 @@ impl Tags<'_> {
                 JSXAttributeItem::SpreadAttribute(_) => return,
             }
         }
-        let Some(Expression::Identifier(array)) = each else {
-            return;
+        // `each={ROWS}`, or `each={Object.entries(O)}` / `each={Object.values(O)}` of the
+        // realm's `Object` (no binding of the module names it): rows of `O`'s values.
+        let (array, values) = match each {
+            Some(Expression::Identifier(array)) => (&**array, None),
+            Some(Expression::CallExpression(call)) => match self.object_rows(call) {
+                Some(found) => found,
+                None => return,
+            },
+            _ => return,
         };
         let mut kept = element.children.iter().filter(|child| {
             solid_kernel::work::tick();
@@ -2107,6 +2590,53 @@ impl Tags<'_> {
         let (Some(JSXChild::ExpressionContainer(child)), None) = (kept.next(), kept.next()) else {
             return;
         };
+        // `{(item) => …}`: Solid 2.0.4's `mapArray` without a `keyed` option calls it with the
+        // row itself (`keyed={false}` or a key function: an accessor). One parameter only (a
+        // second one would get an index accessor, harmless, but kept out).
+        // An entry (`[key, value]`, a new array) is destructured by the realm's array iterator
+        // (`[, value]`, `[key, value]`: plain names, no default, no rest), as `Calls` assumes the
+        // realm's built-ins.
+        if let Some(Expression::ArrowFunctionExpression(arrow)) =
+            child.expression.as_expression().map(unwrapped)
+        {
+            let item = |pattern: &BindingPattern<'_>| match pattern {
+                BindingPattern::BindingIdentifier(binding) => binding.symbol_id.get(),
+                _ => None,
+            };
+            let item = match (values, arrow.params.items.as_slice()) {
+                (_, [parameter]) if parameter.initializer.is_some() => None,
+                (None | Some(false), [parameter]) => item(&parameter.pattern),
+                (Some(true), [parameter]) => match &parameter.pattern {
+                    BindingPattern::ArrayPattern(entry) if entry.rest.is_none() => {
+                        match entry.elements.as_slice() {
+                            [key, Some(value)]
+                                if key.as_ref().is_none_or(|key| item(key).is_some()) =>
+                            {
+                                item(value)
+                            }
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            if !keyed
+                && !arrow.r#async
+                && arrow.params.rest.is_none()
+                && let Some(item) = item
+                && let Some(array_symbol) = self
+                    .symbol(array)
+                    .filter(|&symbol| self.scoping.symbol_flags(symbol).is_const_variable())
+            {
+                self.items
+                    .insert(item, (array_symbol, array.span.start, values.is_some()));
+            }
+            return;
+        }
+        if values.is_some() {
+            return;
+        }
         let Some(Expression::Identifier(callback)) =
             child.expression.as_expression().map(unwrapped)
         else {
@@ -2134,13 +2664,118 @@ impl Tags<'_> {
         component.for_rows.insert(callback.span.start);
     }
 
-    /// Records a qualifying function that takes more than one parameter.
-    fn parameters(&mut self, node: NodeId, parameters: &FormalParameters<'_>) {
-        if (parameters.items.len() > 1 || parameters.rest.is_some())
-            && let Some(id) = self.calls.function(node)
-            && self.components.contains_key(&id)
+    /// `Object.entries(O)` (`Some(true)`: entries) or `Object.values(O)` (`Some(false)`), the
+    /// realm's `Object`, `O` an identifier: `O` and whether the rows are entries.
+    fn object_rows<'c, 'a>(
+        &self,
+        call: &'c CallExpression<'a>,
+    ) -> Option<(&'c IdentifierReference<'a>, Option<bool>)> {
+        let Expression::StaticMemberExpression(callee) = unwrapped(&call.callee) else {
+            return None;
+        };
+        let Expression::Identifier(object) = &callee.object else {
+            return None;
+        };
+        let entries = match callee.property.name.as_str() {
+            "entries" => true,
+            "values" => false,
+            _ => return None,
+        };
+        if call.optional
+            || callee.optional
+            || object.name != "Object"
+            || self.symbol(object).is_some()
         {
+            return None;
+        }
+        match call.arguments.as_slice() {
+            [Argument::Identifier(argument)] => Some((argument, Some(entries))),
+            _ => None,
+        }
+    }
+
+    /// Records a qualifying function that takes more than one parameter, and its first
+    /// parameter when a plain identifier without a default.
+    fn parameters(&mut self, node: NodeId, parameters: &FormalParameters<'_>) {
+        let Some(id) = self
+            .calls
+            .function(node)
+            .filter(|id| self.components.contains_key(id))
+        else {
+            return;
+        };
+        if parameters.items.len() > 1 || parameters.rest.is_some() {
             self.parameters.insert(id);
+        }
+        if let Some(first) = parameters.items.first()
+            && first.initializer.is_none()
+            && let BindingPattern::BindingIdentifier(binding) = &first.pattern
+            && let Some(symbol) = binding.symbol_id.get()
+        {
+            self.first_params.insert(symbol, (id, node));
+        }
+    }
+
+    /// Records a member whose object is a props parameter (`props.k`), or a member of one
+    /// (`props.k.x`: two keys deep).
+    fn member_of(&mut self, object: &Expression<'_>, key: Option<&str>) {
+        if self.first_params.is_empty() {
+            return;
+        }
+        let parameter = |identifier: &IdentifierReference<'_>| {
+            self.symbol(identifier)
+                .is_some_and(|symbol| self.first_params.contains_key(&symbol))
+        };
+        match object {
+            Expression::Identifier(identifier) if parameter(identifier) => {
+                self.first_members
+                    .entry(identifier.span.start)
+                    .or_insert_with(|| key.map(CompactStr::from));
+            }
+            Expression::StaticMemberExpression(inner) => {
+                if let Expression::Identifier(identifier) = &inner.object
+                    && parameter(identifier)
+                {
+                    self.deep_members.insert(identifier.span.start);
+                }
+            }
+            Expression::ComputedMemberExpression(inner) => {
+                if let Expression::Identifier(identifier) = &inner.object
+                    && parameter(identifier)
+                {
+                    self.deep_members.insert(identifier.span.start);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Records a function declaration whose body is `return <its one parameter>;` exactly
+    /// (not `async`, not a generator, one plain parameter without a default).
+    fn identity(&mut self, function: &Function<'_>) {
+        if function.r#async || function.generator || function.params.rest.is_some() {
+            return;
+        }
+        let (Some(id), Some(body), [parameter]) = (
+            &function.id,
+            &function.body,
+            function.params.items.as_slice(),
+        ) else {
+            return;
+        };
+        if parameter.initializer.is_some() || !body.directives.is_empty() {
+            return;
+        }
+        let BindingPattern::BindingIdentifier(binding) = &parameter.pattern else {
+            return;
+        };
+        if let [Statement::ReturnStatement(statement)] = body.statements.as_slice()
+            && let Some(Expression::Identifier(returned)) = &statement.argument
+            && self.symbol(returned).is_some()
+            && self.symbol(returned) == binding.symbol_id.get()
+            && let Some(symbol) = id.symbol_id.get()
+        {
+            self.identities.insert(symbol);
         }
     }
 
@@ -2683,12 +3318,138 @@ fn returns_constant(
         })
 }
 
+/// The keys of a list's rows (an array literal's elements, or an object literal's values:
+/// `None` for a hole, a spread or any property but a data property at a static key), each an
+/// object literal of data properties at static keys ([`data_literal`]), written in place or
+/// given to an identity function (`identities`, [`Tags::identity`]: `make({ … })` returns that
+/// literal).
+/// Each key with the span of a `ref` property at it, in some row (any other value is evaluated
+/// once, when the module runs, into a row nothing else holds or writes: fixed for the row's
+/// life, constant or not; a row without the key reads `undefined` there); and the keys every
+/// row holds once, as an object
+/// literal of data properties ([`data_object`]), each with the keys of that literal held once
+/// whose value is a constant that builds no object, in every row ([`ItemFields`]). `None` for
+/// any other array.
+fn item_keys<'b, 'a: 'b>(
+    scoping: &Scoping,
+    rows: impl Iterator<Item = Option<&'b Expression<'a>>>,
+    constant: &dyn Fn(&Expression<'_>) -> bool,
+    identities: &FxHashSet<SymbolId>,
+) -> Option<ItemRows> {
+    let mut keys: Vec<(CompactStr, Option<Span>)> = Vec::new();
+    let mut at: FxHashMap<CompactStr, usize> = FxHashMap::default();
+    let mut fields: Option<ItemFields> = None;
+    for row in rows {
+        solid_kernel::work::tick();
+        let mut row = unwrapped(row?);
+        if let Expression::CallExpression(call) = row
+            && !call.optional
+            && let Expression::Identifier(callee) = unwrapped(&call.callee)
+            && let Some(reference) = callee.reference_id.get()
+            && let Some(symbol) = scoping.get_reference(reference).symbol_id()
+            && identities.contains(&symbol)
+            && let [argument] = call.arguments.as_slice()
+        {
+            row = unwrapped(argument.as_expression()?);
+        }
+        let Expression::ObjectExpression(object) = row else {
+            return None;
+        };
+        let here = row_fields(object, constant);
+        fields = Some(match fields {
+            None => here,
+            Some(mut fields) => {
+                fields.retain(|key, stable| {
+                    solid_kernel::work::tick();
+                    match here.get(key) {
+                        Some(found) => {
+                            stable.retain(|field| found.contains(field));
+                            true
+                        }
+                        None => false,
+                    }
+                });
+                fields
+            }
+        });
+        for (key, changing) in data_literal(object, constant)? {
+            solid_kernel::work::tick();
+            // Evaluated once, when the module runs, into a row only the item holds: a data
+            // property fixed for the row's life, as one the compiler writes plain (but `ref`).
+            let changing = changing.filter(|_| key == "ref");
+            match at.get(&key) {
+                Some(&index) => {
+                    let slot = &mut keys[index].1;
+                    *slot = slot.or(changing);
+                }
+                None => {
+                    at.insert(key.clone(), keys.len());
+                    keys.push((key, changing));
+                }
+            }
+        }
+    }
+    Some((keys, fields.unwrap_or_default()))
+}
+
+/// One row's nested data literals ([`item_keys`]): each key held once whose value is an object
+/// literal of data properties ([`data_object`]), with the keys of that literal held once whose
+/// value is a constant that builds no object ([`builds_object`]).
+fn row_fields(
+    object: &ObjectExpression<'_>,
+    constant: &dyn Fn(&Expression<'_>) -> bool,
+) -> ItemFields {
+    /// Each data property at a static key held once in `object`, with its value.
+    fn once<'b, 'a>(
+        object: &'b ObjectExpression<'a>,
+    ) -> FxHashMap<&'b str, Option<&'b Expression<'a>>> {
+        let mut found: FxHashMap<&str, Option<&Expression<'_>>> = FxHashMap::default();
+        for property in &object.properties {
+            solid_kernel::work::tick();
+            if let ObjectPropertyKind::ObjectProperty(property) = property
+                && let Some(key) = static_key(&property.key)
+            {
+                found
+                    .entry(key)
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(Some(&property.value));
+            }
+        }
+        found
+    }
+    let mut fields = ItemFields::default();
+    for (key, value) in once(object) {
+        let Some(Expression::ObjectExpression(inner)) = value.map(unwrapped) else {
+            continue;
+        };
+        if !data_object(inner) {
+            continue;
+        }
+        let stable = once(inner)
+            .into_iter()
+            .filter_map(|(field, value)| {
+                let value = value?;
+                (constant(value) && !builds_object(value)).then(|| CompactStr::from(field))
+            })
+            .collect();
+        fields.insert(key.into(), stable);
+    }
+    fields
+}
+
 /// The second walk: what each `const` asked about holds ([`Literal`]).
 struct Literals<'w> {
     scoping: &'w Scoping,
     constant: &'w dyn Fn(&Expression<'_>) -> bool,
     wanted: FxHashSet<SymbolId>,
     found: FxHashMap<SymbolId, Literal>,
+    /// The `const` arrays a `<For>` maps to item callbacks ([`Tags::items`]).
+    wanted_items: FxHashSet<SymbolId>,
+    /// Their rows' keys and nested literals ([`item_keys`]), and whether they are an object's
+    /// values (an object literal's) rather than an array literal's elements.
+    items: FxHashMap<SymbolId, (ItemRows, bool)>,
+    /// The identity functions ([`Tags::identity`]) whose binding nothing writes or redeclares.
+    identities: &'w FxHashSet<SymbolId>,
 }
 
 impl<'a> Visit<'a> for Literals<'_> {
@@ -2717,6 +3478,40 @@ impl<'a> Visit<'a> for Literals<'_> {
             };
             if let Some(literal) = literal {
                 self.found.insert(symbol, literal);
+            }
+        }
+        if let BindingPattern::BindingIdentifier(id) = &declarator.id
+            && let Some(symbol) = id.symbol_id.get()
+            && self.wanted_items.contains(&symbol)
+            && self.scoping.symbol_flags(symbol).is_const_variable()
+        {
+            // An array literal's elements (no hole, no spread), or an object literal's values
+            // (data properties at static keys only: `Object.entries`/`Object.values` list them).
+            let found = match declarator.init.as_ref().map(unwrapped) {
+                Some(Expression::ArrayExpression(array)) => {
+                    let rows = array
+                        .elements
+                        .iter()
+                        .map(ArrayExpressionElement::as_expression);
+                    item_keys(self.scoping, rows, self.constant, self.identities)
+                        .map(|rows| (rows, false))
+                }
+                Some(Expression::ObjectExpression(object)) => {
+                    let rows = object.properties.iter().map(|property| match property {
+                        ObjectPropertyKind::ObjectProperty(property)
+                            if static_key(&property.key).is_some() =>
+                        {
+                            Some(&property.value)
+                        }
+                        _ => None,
+                    });
+                    item_keys(self.scoping, rows, self.constant, self.identities)
+                        .map(|rows| (rows, true))
+                }
+                _ => None,
+            };
+            if let Some(found) = found {
+                self.items.insert(symbol, found);
             }
         }
         walk::walk_variable_declarator(self, declarator);
@@ -2770,9 +3565,22 @@ impl<'a> Visit<'a> for Tags<'_> {
 
     fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
         self.parameters(function.node_id(), &function.params);
+        if function.is_declaration() {
+            self.identity(function);
+        }
         self.functions.push(function.node_id());
         walk::walk_function(self, function, flags);
         self.functions.pop();
+    }
+
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        self.member_of(&member.object, Some(member.property.name.as_str()));
+        walk::walk_static_member_expression(self, member);
+    }
+
+    fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
+        self.member_of(&member.object, None);
+        walk::walk_computed_member_expression(self, member);
     }
 
     fn visit_this_expression(&mut self, _: &ThisExpression) {
