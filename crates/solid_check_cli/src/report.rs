@@ -44,6 +44,15 @@ pub struct Report {
     pub format: Format,
 }
 
+/// A file the static marker left to the rules that read syntax alone (W4): the comment that
+/// may be the marker, located as diagnostics are.
+struct MarkerNote {
+    path: String,
+    line: usize,
+    column: usize,
+    comment: String,
+}
+
 /// One file's diagnostics, rendered: what watch mode compares between edits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileReport {
@@ -131,6 +140,27 @@ impl Report {
         }
     }
 
+    /// Where the comment that may be the build's static marker sits in `file` (W4), and its
+    /// excerpt; `None` when the span is not a comment of the file's text.
+    fn marker_note(
+        &self,
+        project: &Project<NodeResolver>,
+        file: FileId,
+        comment: solid_kernel::Span,
+    ) -> Option<MarkerNote> {
+        let text = project.text(file)?;
+        let excerpt = solid_project::marker_excerpt(text, comment)?;
+        let (line, column) = Lines::new(text).line_column(text, comment.start);
+        Some(MarkerNote {
+            path: self
+                .display(project.graph().path(file).unwrap_or(""))
+                .to_owned(),
+            line,
+            column: column + 1,
+            comment: excerpt,
+        })
+    }
+
     /// Every file's diagnostics, sorted by path, then a summary; the counts.
     pub fn print_all(&self, loaded: &Loaded) -> Counts {
         let project = &loaded.project;
@@ -146,9 +176,17 @@ impl Report {
         // The files the rules left unchecked for a `staticMarker` or `builtIns` the project does
         // not attest (W4): said, so a quiet run is not read as a clean one.
         let mut unchecked = 0usize;
+        // The files the marker left to the rules that read syntax alone, each with the comment
+        // that may be the marker: named, so the reader sees what to attest.
+        let mut marked: Vec<MarkerNote> = Vec::new();
         for (_, file) in files {
-            if project.unattested(file) != solid_project::Unattested::No {
-                unchecked += 1;
+            match project.unattested(file) {
+                solid_project::Unattested::No => {}
+                solid_project::Unattested::BuiltIns => unchecked += 1,
+                solid_project::Unattested::Marker(comment) => {
+                    unchecked += 1;
+                    marked.extend(self.marker_note(project, file, comment));
+                }
             }
             let diagnostics = project.diagnostics(file);
             counts.add(&diagnostics);
@@ -165,6 +203,16 @@ impl Report {
                     for line in &report.human {
                         let _ = writeln!(stdout, "{line}");
                     }
+                }
+                for note in &marked {
+                    let _ = writeln!(
+                        stdout,
+                        "{}:{}:{}  not checked  {}",
+                        note.path,
+                        note.line,
+                        note.column,
+                        solid_project::marker_reason(&note.comment)
+                    );
                 }
                 let _ = writeln!(
                     stdout,
@@ -198,6 +246,12 @@ impl Report {
                         "warnings": counts.warnings,
                         "checked": checked,
                         "unchecked": unchecked,
+                        "markerComments": marked.iter().map(|note| json!({
+                            "path": note.path,
+                            "line": note.line,
+                            "column": note.column,
+                            "comment": note.comment,
+                        })).collect::<Vec<_>>(),
                     })
                 );
             }

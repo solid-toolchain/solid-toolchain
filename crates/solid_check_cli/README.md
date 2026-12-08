@@ -250,6 +250,21 @@ still runs where only the marker is unknown). The summary line counts those file
 (`N files not checked: …`; `"unchecked"` in `--format json`), and the language server logs each
 one.
 
+For the marker, each such file also gets a line naming the comment that may be the marker (the
+first one found where Solid reads a marker; a run's first comment, the one the compiler
+compares), at its line and column, with its text on one line and cut at 60 characters:
+
+```
+src/graph.tsx:24:15  not checked  only the rules that read syntax alone ran: `// hovered node should take precedence over inspected node` sits where Solid reads a static marker, so the module means what the build's `staticMarker` says, which nothing attests (state it as "staticMarker" in solid-check.json, or let a Vite config solid-check reads whole pass it: see the README, "Attest your build")
+```
+
+`--format json` lists them as `"markerComments": [{ "path", "line", "column", "comment" }]`, and
+the language server's log line names the same comment. The comment is usually an ordinary note
+(`highlighted={ // … }`); it changes nothing unless your build's `staticMarker` is that exact
+text, but solid-check cannot know that until the marker is attested: add `"staticMarker"` (your
+build's value, `"@static"` if it sets none) to `solid-check.json` and the file is checked in
+full.
+
 ## Measured
 
 With the type layer (D12; load average 7–38, best and median of interleaved rounds): codeimage

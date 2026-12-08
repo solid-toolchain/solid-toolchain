@@ -3471,7 +3471,83 @@ fn an_unattested_marker_reaches_tsrx_lowerings() {
     let (unattested, out) = rows(None);
     assert_eq!(unattested, Vec::<String>::new(), "{out}");
     assert!(out.contains("3 files not checked"), "{out}");
+    // Each names its `/*@once*/` at its place in the `.tsrx` text (the lowering keeps the
+    // file's spans).
+    for path in [
+        "src/For.tsrx:6:17",
+        "src/If.tsrx:6:17",
+        "src/Switch.tsrx:7:19",
+    ] {
+        assert!(
+            out.contains(&format!(
+                "{path}  not checked  only the rules that read syntax alone ran: `/*@once*/`"
+            )),
+            "{path}: {out}"
+        );
+    }
     assert_eq!(rows(Some("@once")).0, Vec::<String>::new());
+}
+
+/// W4's note: where the static marker is not attested, a module with a comment where Solid
+/// reads a marker is left to the rules that read syntax alone, and the run names that comment
+/// (its first, the one the compiler compares with the marker: a run's first) at its line and
+/// column (1-based UTF-16, as diagnostics), its text folded and cut, and how to attest the
+/// marker. Attested, or a module whose comments sit nowhere a marker is read, no note; the
+/// built-ins' case keeps the summary alone. Which rules run is unchanged.
+#[test]
+fn an_unattested_marker_names_its_comment() {
+    let long = "x".repeat(80);
+    let attest = r#"state it as "staticMarker" in solid-check.json, or let a Vite config solid-check reads whole pass it: see the README, "Attest your build""#;
+    let source = format!(
+        "import {{ createSignal }} from 'solid-js';\nexport function A() {{\n  const [hover] = createSignal(false);\n  // a statement's comment: no marker\n  return <div title={{\n    /* é  first\n       {long} */ /* second */ String(hover())\n  }} />;\n}}\n"
+    );
+    let quiet = "import { createSignal } from 'solid-js';\n// a comment away from JSX\nexport function B() {\n  const [hover] = createSignal(false);\n  return <div title={String(hover())} />;\n}\n";
+    let unbound = "export function C() {\n  return <Show when={true}>x</Show>;\n}\n";
+    let run_with = |name: &str, config: Option<&str>, args: &[&str]| {
+        let mut files: Vec<(&str, &str)> = vec![
+            GIT,
+            ("src/A.tsx", &source),
+            ("src/B.tsx", quiet),
+            ("src/C.tsx", unbound),
+        ];
+        if let Some(config) = config {
+            files.push(("solid-check.json", config));
+        }
+        let dir = layout(name, &files);
+        let mut all = vec!["--no-types", "--no-cache"];
+        all.extend_from_slice(args);
+        let (_, out, err) = run(&dir, &all);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(!err.contains("error"), "{err}");
+        out
+    };
+    let excerpt = format!("/* é first {}…", "x".repeat(49));
+    assert_eq!(excerpt.chars().count(), 61);
+    let out = run_with("w4-note", None, &[]);
+    let notes: Vec<&str> = out
+        .lines()
+        .filter(|line| line.contains("  not checked  "))
+        .collect();
+    assert_eq!(
+        notes,
+        [format!(
+            "src/A.tsx:6:5  not checked  only the rules that read syntax alone ran: `{excerpt}` sits where Solid reads a static marker, so the module means what the build's `staticMarker` says, which nothing attests ({attest})"
+        )],
+        "{out}"
+    );
+    // A and C: the summary still counts both.
+    assert!(out.contains("2 files not checked: "), "{out}");
+    let json: serde_json::Value =
+        serde_json::from_str(run_with("w4-note-json", None, &["--format", "json"]).trim()).unwrap();
+    assert_eq!(json["unchecked"], 2);
+    assert_eq!(
+        json["markerComments"],
+        serde_json::json!([{ "path": "src/A.tsx", "line": 6, "column": 5, "comment": excerpt }])
+    );
+    // Attested (the analysis's own marker and built-ins): nothing withheld, no note.
+    let attested = r#"{ "staticMarker": "@static", "builtIns": ["For", "Show", "Switch", "Match", "Loading", "Reveal", "Portal", "Repeat", "Dynamic", "Errored"] }"#;
+    let out = run_with("w4-note-attested", Some(attested), &[]);
+    assert!(!out.contains("not checked"), "{out}");
 }
 
 /// H1 end to end: what the project's Vite config proves of Solid's compiles (`--no-types`: the
