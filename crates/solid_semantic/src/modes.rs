@@ -232,6 +232,11 @@
 //!   `insert(el, createComponent(…))`, SSR `escape(createComponent(…))`, a component's
 //!   `children` an array in one getter).
 //!
+//! A step in the arguments of a call of `console`'s method (`console.log(boom())`) is read
+//! only where [`Dead::console_calls`] is: terser's `drop_console`, esbuild's and Oxc's
+//! `drop: ["console"]` (`dropConsole`) delete the call, arguments and all, so the code after
+//! it runs in that build.
+//!
 //! No step is read where the code is not evaluated with the code around it: in JSX (the
 //! transform moves its parts into getters and effects), in a class's instance fields (run at
 //! construction) and decorators (see "Class definitions"), in a destructuring pattern or a `for … in`/`of` target (evaluated after the
@@ -287,10 +292,11 @@
 //! as usual, and only Solid's render mounts what a function returns (code that appends a
 //! component's returned nodes itself, `document.body.append(App())`, would mount it).
 //!
-//! Two steps hold only on a premise about the build: a member read of `null` or `undefined`
-//! (an optimizer told that property reads have no effect deletes it) and one in a temporal dead
-//! zone (held on the output of the builds tested only). The answers say whether either was
-//! read anywhere ([`Modes::premised`], both walks): a caller that needs steps every build
+//! Three kinds of step hold only on a premise about the build: a member read of `null` or
+//! `undefined` (an optimizer told that property reads have no effect deletes it), one in a
+//! temporal dead zone (held on the output of the builds tested only), and any step in a
+//! `console` call's arguments (an optimizer told to drop `console` deletes the call). The
+//! answers say whether one was read anywhere ([`Modes::premised`], both walks): a caller that needs steps every build
 //! keeps (`solid_check`'s `CheckCx::dead_in_every_build`) reads the module again without them
 //! only where one was, and the answers are otherwise the same.
 //!
@@ -397,6 +403,9 @@ pub struct Dead<'a> {
     /// (see the module documentation, "Certain throws"): `false` in a module `eval` makes
     /// opaque. Read only with [`Dead::nullish_reads`], whose premise it shares.
     pub tdz: bool,
+    /// Whether a step in the arguments of a call of a method of `console` counts (see the
+    /// module documentation, "Certain throws"): a build dropping `console` deletes the call.
+    pub console_calls: bool,
 }
 
 /// What else a binding of [`Throws::late`] may be: hoisted (a `var`, a function), merged with
@@ -426,6 +435,8 @@ struct Extra<'a> {
     nullish_reads: bool,
     /// [`Dead::tdz`].
     tdz: bool,
+    /// [`Dead::console_calls`].
+    console_calls: bool,
     /// The functions the host's server-function pass extracts, sorted
     /// ([`Modes::find_extracted`]); empty: none read.
     extracted: &'a [NodeId],
@@ -477,6 +488,11 @@ struct Throws<'s> {
     /// How many `delete` operands the walk is in: no read there is in a temporal dead zone
     /// (SWC's minifier deletes `delete u.x; const u = {}`, held 2026-12-08).
     deleting: u32,
+    /// [`Dead::console_calls`].
+    console_calls: bool,
+    /// How many argument lists of a `console` method's call the walk is in: a step there is
+    /// read only with [`Throws::console_calls`].
+    consoling: u32,
     /// The `let` and `const` bindings whose value no optimizer folds into a read
     /// ([`Walk::late_variables`]): recorded by the first walk, read by the second.
     late: FxHashSet<SymbolId>,
@@ -494,6 +510,9 @@ pub struct Premised {
     /// output of the builds tested only, and a build lowering `let` to `var` (an ES5 target)
     /// reads `undefined` or an earlier value there.
     pub tdz: bool,
+    /// A step in the arguments of a call of a method of `console` ([`Dead::console_calls`]):
+    /// a build dropping `console` deletes the call.
+    pub console: bool,
 }
 
 /// Whether a node runs in one build (see the module documentation).
@@ -856,6 +875,7 @@ impl Modes {
                 arrays: dead.arrays,
                 nullish_reads: dead.nullish_reads,
                 tdz: dead.tdz,
+                console_calls: dead.console_calls,
                 extracted: &[],
                 entangled: None,
             },
@@ -881,6 +901,7 @@ impl Modes {
             arrays,
             nullish_reads,
             tdz,
+            console_calls,
             extracted,
             entangled,
         } = extra;
@@ -997,6 +1018,8 @@ impl Modes {
             tdz: tdz && nullish_reads,
             premised: Cell::new(Premised::default()),
             deleting: 0,
+            console_calls,
+            consoling: 0,
             late,
         };
         let mut walk = new(binding.map(|bound| {
@@ -3560,6 +3583,12 @@ impl<'a> Visit<'a> for Walk<'_> {
         if call.optional {
             self.optional_point(&call.callee);
         }
+        // A method of `console`: a build dropping `console` deletes the call, arguments and
+        // all ([`Throws::consoling`]).
+        let consoling = is_console_method(&call.callee);
+        if consoling && let Some(throws) = &mut self.throws {
+            throws.consoling += 1;
+        }
         // An empty array's callback (research D4): created where it is written, never called.
         let uncalled = self.empty_callback(call);
         for (index, argument) in call.arguments.iter().enumerate() {
@@ -3578,6 +3607,9 @@ impl<'a> Visit<'a> for Walk<'_> {
             if first {
                 self.uncalled = None;
             }
+        }
+        if consoling && let Some(throws) = &mut self.throws {
+            throws.consoling -= 1;
         }
         self.depth -= 1;
     }
@@ -3814,6 +3846,18 @@ impl<'a> Visit<'a> for Walk<'_> {
     }
 }
 
+/// Whether `callee` is a method of the global `console` (`console.log`, `console["warn"]`),
+/// whose call a build told to drop `console` deletes ([`Throws::consoling`]). By name: a local
+/// `console` only reads fewer steps.
+fn is_console_method(callee: &Expression<'_>) -> bool {
+    let object = match callee.get_inner_expression() {
+        Expression::StaticMemberExpression(member) => &member.object,
+        Expression::ComputedMemberExpression(member) => &member.object,
+        _ => return false,
+    };
+    matches!(object.get_inner_expression(), Expression::Identifier(identifier) if identifier.name == "console")
+}
+
 /// A case's test not matching, from its matching.
 fn negate(matched: Run) -> Run {
     match matched {
@@ -3886,6 +3930,24 @@ impl Walk<'_> {
     /// The builds in which `expression`'s own step, its operands evaluated, certainly throws
     /// (see the module documentation, "Certain throws").
     fn throws_at(&self, expression: &Expression<'_>) -> [bool; 2] {
+        let thrown = self.throws_at_own(expression);
+        let Some(throws) = &self.throws else {
+            return thrown;
+        };
+        // In a `console` call's arguments: a build dropping `console` deletes the call.
+        if throws.consoling > 0 && thrown.contains(&true) {
+            let mut premised = throws.premised.get();
+            premised.console = true;
+            throws.premised.set(premised);
+            if !throws.console_calls {
+                return [false; 2];
+            }
+        }
+        thrown
+    }
+
+    /// [`Walk::throws_at`], wherever the step is.
+    fn throws_at_own(&self, expression: &Expression<'_>) -> [bool; 2] {
         let Some(throws) = &self.throws else {
             return [false; 2];
         };
