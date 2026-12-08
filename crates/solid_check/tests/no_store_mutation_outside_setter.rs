@@ -1262,6 +1262,85 @@ fn routes_f4_leaves_to_the_premise_stay_declined() {
     pairs(&rows);
 }
 
+/// #390: code proven never to run starves nothing only where it never runs in every build
+/// (`CheckCx::dead_in_every_build`): a certain throw resting on a premise about the build leaves
+/// the endless loop after it live, so the timer may never run: silent. A read of `null` or
+/// `undefined` (Rolldown's `treeshake.propertyReadSideEffects: false` deletes it, class and
+/// all: review 2026-12-08), directly, in a class's static or as the only end of a function
+/// called, unless the host attests the build keeps it (`RenderConfig::property_reads_kept` known
+/// `true`: reported there); a member read in a temporal dead zone, under either host. Twins: a
+/// `throw` statement, a throwing function's call, reported under both.
+#[test]
+fn starvation_needs_a_throw_every_build_keeps_390() {
+    let kept = Run {
+        render: RenderConfig {
+            property_reads_kept: Known::Known(true),
+            ..client()
+        },
+        ..Run::default()
+    };
+    // (the code beside the timer, reported where the host does not attest kept reads, where it
+    // does)
+    let rows = [
+        (
+            "setTimeout(() => { null.y; while (true) {} }, 0);",
+            false,
+            true,
+        ),
+        (
+            "setTimeout(() => { undefined[0]; while (true) {} }, 0);",
+            false,
+            true,
+        ),
+        (
+            "setTimeout(() => { class A { static x = null.y; } while (true) {} }, 0);",
+            false,
+            true,
+        ),
+        (
+            "function boom() { null.y; }\nsetTimeout(() => { boom(); while (true) {} }, 0);",
+            false,
+            true,
+        ),
+        (
+            "setTimeout(() => { u.y; while (true) {} let u = {}; }, 0);",
+            false,
+            false,
+        ),
+        (
+            "setTimeout(() => { u.y; while (true) {} const u = null; }, 0);",
+            false,
+            false,
+        ),
+        // Twins.
+        (
+            "setTimeout(() => { throw 0; while (true) {} }, 0);",
+            true,
+            true,
+        ),
+        (
+            "function boom() { throw 0; }\nsetTimeout(() => { boom(); while (true) {} }, 0);",
+            true,
+            true,
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (code, unknown, attested) in rows {
+        let source = format!("{STORE}{TIMER}\n{code}\n");
+        for (run, want) in [(&Run::default(), unknown), (&kept, attested)] {
+            let reports = run.go(&source);
+            let expected: &[&str] = if want { &["state.count"] } else { &[] };
+            if reports != expected {
+                failures.push(format!(
+                    "{source}under kept {:?}: reported {reports:?}, expected {expected:?}",
+                    run.render.property_reads_kept
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n---\n"));
+}
+
 /// #274: the event loop never gets to the timer while the module's code does not end. An
 /// endless loop, recursion (a microtask chain, a thenable resolving itself), production's
 /// flush re-run by a write its own effect or JSX makes, a listener re-dispatching, a mutation
@@ -1274,10 +1353,11 @@ fn starving_code_is_silent_274() {
         ("while (true) {}", "for (let i = 0; i < 1000; i++) {}"),
         // A certain throw before the loop makes it dead, but not one a build deletes: a call
         // marked `/*#__PURE__*/` (or of a function marked `/*#__NO_SIDE_EFFECTS__*/`) whose
-        // value is unused, class and all (terser, Rolldown; review 2026-12-08).
+        // value is unused, class and all (terser, Rolldown; review 2026-12-08). (A read of
+        // `null` is one some build deletes too: `starvation_needs_a_throw_every_build_keeps_390`.)
         (
             "const boom = () => { throw 0; };\nsetTimeout(() => { class A { static x = /*#__PURE__*/ boom(); } while (true) {} }, 0);",
-            "setTimeout(() => { class A { static x = null.y; } while (true) {} }, 0);",
+            "const boom = () => { throw 0; };\nsetTimeout(() => { class A { static x = boom(); } while (true) {} }, 0);",
         ),
         (
             "/*#__NO_SIDE_EFFECTS__*/ function boom() { throw 0; }\nsetTimeout(() => { boom(); while (true) {} }, 0);",

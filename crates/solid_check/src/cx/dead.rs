@@ -94,6 +94,30 @@
 //!   ([`CheckCx::never_unless_rebound`]: the same facts read as though every binding stayed
 //!   as written, whose `Never` silences).
 //!
+//! **Silencing and proving** (#390, [`CheckCx::dead_in_every_build`]). A wrong `Never` costs a
+//! silencing consumer a report it could make; it costs a proving one a false positive or a fix
+//! that changes behaviour. So the fact has two readings:
+//!
+//! - [`CheckCx::dead`], every step above. Read where a `Never` only silences or withholds: the
+//!   rules under ruling M, fact M1's dead writes ([`CheckCx::dead_write`]: a write ruled out
+//!   only makes a signal unchanging, which every reader takes as a reason for silence),
+//!   [`CheckCx::unmounted`], [`CheckCx::dead_load`] (ruling L+ is withheld where it is
+//!   `Never`), the `Runs` claims a `Never` withdraws ([`CheckCx::runs_in_export`], `lands`),
+//!   the finalizers that override (joined with the module's own).
+//! - [`CheckCx::dead_in_every_build`], only the steps every build keeps: no member read in a
+//!   temporal dead zone (held on the output of the builds tested only: terser and SWC delete
+//!   some, an ES5 target keeps one `var`), and a member read of `null` or `undefined` only where
+//!   the host attests the production build keeps it (`RenderConfig::property_reads_kept` known
+//!   `true`; Rollup's `smallest`, Rolldown's `treeshake.propertyReadSideEffects: false` and
+//!   terser's `pure_getters` delete it, and an unknown host may set them), at every depth (a
+//!   function whose only end is such a read is no certain throw at its calls either). Read
+//!   where a `Never` proves: the setter walk that withholds `components-return-once`'s fixes
+//!   (`CheckCx::settle_writes_of`), its dispatch sites (`CheckCx::dispatches`), and the
+//!   starvation window behind fact F1-Q (`CheckCx::vouch_event_loop`). A call marked
+//!   `/*#__PURE__*/` (or of a function marked `/*#__NO_SIDE_EFFECTS__*/`) is no step in either
+//!   reading. Computed only where the first reading read a step the second drops
+//!   (`Modes::premised`); elsewhere the two answer the same, with no walk more.
+//!
 //! [`CheckCx::reach`] and every rule reading it keep their answers: this fact is apart, asked
 //! by the rules that adopt ruling M. Every part's `Never` feeds the call graph: a function
 //! whose only sites are in a dead getter or an empty array's callback never runs either.
@@ -105,7 +129,8 @@
 //! replaced method of an array or a function, F4; at the first
 //! local component element, one walk recording each function's parameters, then one pass per
 //! component over its parameter's uses; at the first empty array's callback, F4. A query is
-//! two binary searches.
+//! two binary searches. [`CheckCx::dead_in_every_build`] adds, in a module where a premised
+//! step was read, the same walks and call graph once more.
 
 use std::cell::OnceCell;
 
@@ -145,6 +170,10 @@ pub(crate) struct Cells {
     /// In an opaque module, the mode facts read as though `eval` left every binding as written
     /// ([`CheckCx::never_unless_rebound`]); `None` past the depth gate.
     kept: OnceCell<Option<Modes>>,
+    /// The dead-code fact read with only the steps every build keeps
+    /// ([`CheckCx::dead_in_every_build`]), and its call graph; `None`: the same as
+    /// [`Cells::modes`]'s (no premised step was read there).
+    every_build: OnceCell<Option<(Modes, Option<Called>)>>,
 }
 
 /// A function the module exports itself (its span), and the spans of the functions and
@@ -158,11 +187,46 @@ impl CheckCx<'_, '_> {
     /// Whether the node at `span` is proven never to run in `build` (see the module
     /// documentation): `false` where no fact proves it.
     pub fn dead(&self, span: Span, build: Build) -> bool {
-        let mode = match build {
-            Build::Client => Mode::Client,
-            Build::Server => Mode::Server,
+        self.dead_reach(span).of(mode_of(build)) == Run::Never
+    }
+
+    /// [`CheckCx::dead`] built only from steps that hold in every build, for a rule (or a
+    /// fact) that reports because code never runs or because a path ends (see the module
+    /// documentation, "Silencing and proving"): no member read in a temporal dead zone, and a
+    /// member read of `null` or `undefined` only where the host attests the build keeps it
+    /// (`RenderConfig::property_reads_kept` known `true`). The same answers as
+    /// [`CheckCx::dead`] in a module where that fact read neither (`Modes::premised`), read
+    /// again (one more pair of walks, and the call graph) only where it did.
+    pub fn dead_in_every_build(&self, span: Span, build: Build) -> bool {
+        let Some((modes, called)) = self.every_build() else {
+            return self.dead(span, build);
         };
-        self.dead_reach(span).of(mode) == Run::Never
+        let reach = modes.of(span);
+        let reach = match called {
+            Some(called) => called.reach(modes, self.calls(), span.start, reach),
+            None => reach,
+        };
+        reach.of(mode_of(build)) == Run::Never
+    }
+
+    /// The fact [`CheckCx::dead_in_every_build`] reads where it differs from
+    /// [`CheckCx::dead`]'s: computed on first use, `None` where the dead-code fact read no
+    /// premised step the strict reading drops.
+    fn every_build(&self) -> Option<&(Modes, Option<Called>)> {
+        self.shared
+            .dead
+            .every_build
+            .get_or_init(|| {
+                let premised = self.dead_modes().premised();
+                let kept = self.options.host.render.property_reads_kept == Known::Known(true);
+                if !(premised.tdz || (premised.nullish && !kept)) {
+                    return None;
+                }
+                let modes = self.find_dead_modes(false, true)?;
+                let called = self.called_on(&modes);
+                Some((modes, called))
+            })
+            .as_ref()
     }
 
     /// Whether the native element at `span` is built in `build` only in a template that is in
@@ -197,7 +261,7 @@ impl CheckCx<'_, '_> {
         self.shared
             .dead
             .modes
-            .get_or_init(|| self.find_dead_modes(false))
+            .get_or_init(|| self.find_dead_modes(false, false))
             .as_ref()
             .unwrap_or_else(|| self.modes())
     }
@@ -206,8 +270,8 @@ impl CheckCx<'_, '_> {
     /// (`Modes::find_dead`), past the depth gate `None`. `bindings_kept`: a local function's
     /// certain throw is read even in an opaque module, as though `eval` left every binding as
     /// written (see [`CheckCx::never_unless_rebound`]); otherwise an opaque module reads
-    /// none.
-    fn find_dead_modes(&self, bindings_kept: bool) -> Option<Modes> {
+    /// none. `every_build`: only the steps every build keeps ([`CheckCx::dead_in_every_build`]).
+    fn find_dead_modes(&self, bindings_kept: bool, every_build: bool) -> Option<Modes> {
         let calls = self.calls();
         if self.depth().is_err() {
             return None;
@@ -239,7 +303,11 @@ impl CheckCx<'_, '_> {
         let render = self.options.host.render;
         let marker_attested =
             render.static_marker.known().map(String::as_str) == Some(self.options.static_marker);
-        let nullish_reads = render.property_reads_kept != Known::Known(false);
+        let nullish_reads = if every_build {
+            render.property_reads_kept == Known::Known(true)
+        } else {
+            render.property_reads_kept != Known::Known(false)
+        };
         Some(Modes::find_dead(
             &self.module.program,
             &self.facts.scoping,
@@ -260,8 +328,9 @@ impl CheckCx<'_, '_> {
                 arrays: Some(&arrays),
                 nullish_reads,
                 // In a module `eval` makes opaque, a string may run before the read and
-                // initialize a binding a sloppy bundle lowered to `var`.
-                tdz: !opaque,
+                // initialize a binding a sloppy bundle lowered to `var`. Not in every build:
+                // held on the output of the builds tested only.
+                tdz: !opaque && !every_build,
             },
         ))
     }
@@ -283,14 +352,11 @@ impl CheckCx<'_, '_> {
             .shared
             .dead
             .kept
-            .get_or_init(|| self.find_dead_modes(true))
+            .get_or_init(|| self.find_dead_modes(true, false))
         else {
             return false;
         };
-        let mode = match build {
-            Build::Client => Mode::Client,
-            Build::Server => Mode::Server,
-        };
+        let mode = mode_of(build);
         let [client, server] = modes.unmounted(span);
         modes.of(span).of(mode) == Run::Never
             || modes.load().of(mode) == Run::Never
@@ -336,19 +402,22 @@ impl CheckCx<'_, '_> {
         self.shared
             .dead
             .called
-            .get_or_init(|| {
-                Called::find_every(
-                    &self.module.program,
-                    modes,
-                    self.calls(),
-                    self.server_directive(),
-                    // Read only where the module's body never completes in a build.
-                    [modes.load().client, modes.load().server].contains(&Run::Never)
-                        && self.sealed(),
-                    closed,
-                )
-            })
+            .get_or_init(|| self.called_on(modes))
             .as_ref()
+    }
+
+    /// The functions proven never run on `modes` (a reading of the dead-code fact), in every
+    /// module (`Called::find_every`).
+    fn called_on(&self, modes: &Modes) -> Option<Called> {
+        Called::find_every(
+            &self.module.program,
+            modes,
+            self.calls(),
+            self.server_directive(),
+            // Read only where the module's body never completes in a build.
+            [modes.load().client, modes.load().server].contains(&Run::Never) && self.sealed(),
+            self.dead_closed(),
+        )
     }
 
     /// The closed world on function values (`solid_semantic::closed`, research M10), computed
@@ -421,10 +490,7 @@ impl CheckCx<'_, '_> {
         {
             return false;
         }
-        let mode = match build {
-            Build::Client => Mode::Client,
-            Build::Server => Mode::Server,
-        };
+        let mode = mode_of(build);
         let modes = self.dead_modes();
         modes.of(span).of(mode) == Run::Runs
             && modes.in_body(export.span.start, span.start)
@@ -468,6 +534,14 @@ impl CheckCx<'_, '_> {
         solid_semantic::imports::acyclic(&self.module.program, |source| {
             solid && solid_semantic::is_solid_module(source)
         })
+    }
+}
+
+/// The mode facts' name for `build`.
+fn mode_of(build: Build) -> Mode {
+    match build {
+        Build::Client => Mode::Client,
+        Build::Server => Mode::Server,
     }
 }
 
