@@ -147,8 +147,9 @@ cargo run --release --manifest-path tools/types/Cargo.toml --bin solid-check -- 
   error (a module that does not parse, or that the compiler refuses) is always an error.
 - Exit code: 0 with no error (and, with `--deny-warnings`, no warning), 1 otherwise, 2 on a
   usage, configuration or I/O error.
-- `--watch`: after the first report, waits for file-system events (batched within 30 ms),
-  applies them with `Project::update`/`remove`, and prints only the files whose results
+- `--watch`: after the first report, waits for file-system events (a batch gathers them
+  until 30 ms pass without one, 250 ms at most, so activity that never pauses cannot postpone
+  it), applies them with `Project::update`/`remove`, and prints only the files whose results
   changed among the edit's dirty set (`path: no problems` when a file's last diagnostic went
   away; one JSON object per batch with `--format json`). New files are filtered by the root
   `.gitignore` only. The configuration file (`--config`, also outside `<dir>`, else

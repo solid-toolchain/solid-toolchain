@@ -42,6 +42,29 @@ use crate::report::{FileReport, Report};
 use crate::types::Types;
 use crate::{Loaded, checked_file, ms};
 
+/// How long a batch waits for one more event.
+const QUIET: Duration = Duration::from_millis(30);
+/// How long a batch gathers at most, from its first event.
+const BATCH_LIMIT: Duration = Duration::from_millis(250);
+
+/// Gathers a batch begun at `start`: each event that comes within [`QUIET`] of the one before,
+/// until [`BATCH_LIMIT`] after `start`. Without the limit, activity that never pauses (a log
+/// written in a watched ancestor or under the root) would postpone the batch for as long as it
+/// lasts: inotify reports each write as it happens (FSEvents delivers in bursts, with pauses).
+fn gather<T>(receiver: &mpsc::Receiver<T>, start: Instant, mut take: impl FnMut(T)) {
+    let deadline = start + BATCH_LIMIT;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        let Ok(event) = receiver.recv_timeout(left.min(QUIET)) else {
+            return;
+        };
+        take(event);
+    }
+}
+
 /// A file whose edit changes how imports resolve.
 fn resolution_config(path: &Path) -> bool {
     let name = path
@@ -137,9 +160,7 @@ pub fn run(
         let Ok(first) = receiver.recv() else {
             return Ok(());
         };
-        // Activity elsewhere on a watched ancestor can keep events coming indefinitely.
-        // Give this batch a deadline even if the queue never goes quiet.
-        let deadline = Instant::now() + Duration::from_millis(250);
+        let batch_start = Instant::now();
         // What the coverage read outside the root, compared while the batch gathers: the update
         // waits for it and answers as of the batch's start, unless that start is older than the
         // refresh window (then it compares again: `Resolver::refresh_programs`).
@@ -250,18 +271,11 @@ pub fn run(
         let (created, gone) = take(first);
         let mut created: BTreeSet<PathBuf> = created.into_iter().collect();
         let mut gone: BTreeSet<PathBuf> = gone.into_iter().collect();
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                break;
-            }
-            let Ok(event) = receiver.recv_timeout(left.min(Duration::from_millis(30))) else {
-                break;
-            };
+        gather(&receiver, batch_start, |event| {
             let (more_created, more_gone) = take(event);
             created.extend(more_created);
             gone.extend(more_gone);
-        }
+        });
         // A directory created or moved in: its files, read from the disk, go through as if
         // each had its own event, which may not have come (`solid_project::directory_files`).
         // A later write comes as its own event once the watcher watches the directory; a
@@ -531,5 +545,50 @@ pub fn run(
                 ms(start.elapsed())
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Events that never pause (one each millisecond, for up to 20 s) end the batch at the
+    /// limit, not when they stop (#310: a batch waiting on a quiet that never came).
+    #[test]
+    fn a_batch_ends_though_its_events_never_pause() {
+        let (sender, receiver) = mpsc::channel();
+        let (stop, stopped) = mpsc::channel::<()>();
+        let noise = std::thread::spawn(move || {
+            let end = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < end && stopped.try_recv() == Err(mpsc::TryRecvError::Empty) {
+                let _ = sender.send(());
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let start = Instant::now();
+        let mut events = 0;
+        gather(&receiver, start, |()| events += 1);
+        let took = start.elapsed();
+        drop(stop);
+        noise.join().unwrap();
+        assert!(events > 0);
+        assert!(took < Duration::from_secs(10), "{took:?}");
+    }
+
+    /// Events within the quiet of each other are one batch, whatever their order; the batch
+    /// ends at the first quiet, before an event after it.
+    #[test]
+    fn a_batch_gathers_until_a_quiet() {
+        let (sender, receiver) = mpsc::channel();
+        for event in [1, 2, 3] {
+            sender.send(event).unwrap();
+        }
+        let mut events = Vec::new();
+        gather(&receiver, Instant::now(), |event| events.push(event));
+        assert_eq!(events, [1, 2, 3]);
+        sender.send(4).unwrap();
+        let mut next = Vec::new();
+        gather(&receiver, Instant::now(), |event| next.push(event));
+        assert_eq!(next, [4]);
     }
 }

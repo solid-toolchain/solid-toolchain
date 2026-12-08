@@ -1013,6 +1013,9 @@ fn watch_reloads_the_configuration() {
 }
 
 /// A watched ancestor can stay busy while an edit inside the project needs to be reported.
+/// Before the batch limit, inotify (Linux) postponed the report until the activity stopped;
+/// FSEvents (macOS) delivers in bursts with pauses, so there the test passes either way
+/// (`watch::tests::a_batch_ends_though_its_events_never_pause` pins the limit itself).
 #[test]
 fn watch_reports_an_edit_during_ancestor_activity() {
     use std::sync::mpsc;
