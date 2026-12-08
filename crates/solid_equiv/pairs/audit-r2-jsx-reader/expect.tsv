@@ -1,0 +1,6 @@
+# #385 R2 control: the receiver reads the prop in its JSX, so the snapshot (A) shows the first
+# value after the update and the read in place (B) the new one: the harness sees the update the
+# audit-r2-once-reader and audit-r2-onmount-reader pairs are equal across.
+client	dom
+hydrate A→B vs A/A	dom
+hydrate B/B vs A/A	dom
