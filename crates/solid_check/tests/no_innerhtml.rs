@@ -964,6 +964,37 @@ fn text_written_as_html() {
 }
 
 #[test]
+fn quoted_attributes_and_javascript_expressions_follow_their_own_string_syntax() {
+    for jsx in [
+        r#"<p innerHTML="\x3cb\x3ex" />"#,
+        r#"<p innerHTML="\u003cb\u003ex" />"#,
+        r#"<p innerHTML="\u{3c}b\u{3e}x" />"#,
+        r#"<p innerHTML="\074b\076x" />"#,
+        r#"<p innerHTML="a\nb" />"#,
+        "<p innerHTML=\"a\\\nb\" />",
+        r#"<p innerHTML='\"' />"#,
+        r#"<p innerHTML="&#92;x3cb>" />"#,
+    ] {
+        reported(&JSX, jsx, &["not-html"]);
+    }
+    for jsx in [
+        r#"<p innerHTML={"\x3cb\x3ex"} />"#,
+        r#"<p innerHTML={"\u003cb\u003ex"} />"#,
+        r#"<p innerHTML={"\u{3c}b\u{3e}x"} />"#,
+        r#"<p innerHTML="&lt;b&gt;x" />"#,
+    ] {
+        silent(&JSX, jsx);
+    }
+}
+
+#[test]
+fn quoted_attribute_values_are_bounded_after_entity_decoding() {
+    let encoded = "&#97;".repeat(2_000);
+    let jsx = format!(r#"<p innerHTML="{encoded}" />"#);
+    reported(&JSX, &jsx, &["not-html"]);
+}
+
+#[test]
 fn react_form() {
     // sol-pr20-r2 2: reported, never fixed (the migration parses an inert attribute's text as
     // content, which the element's context decides).

@@ -191,6 +191,23 @@ const PROBES: &[Probe] = &[
         &["dangerous"],
         Payload(true),
     ),
+    // #361: a quoted attribute decodes JSX entities. A brace expression decodes JavaScript
+    // escapes. A backslash in a quoted attribute survives code generation as literal text.
+    probe(
+        r#"<div innerHTML="&lt;img id=&quot;pwn&quot;&gt;" />"#,
+        &[],
+        Payload(true),
+    ),
+    probe(
+        r#"<div innerHTML={'\x3cimg id="pwn"\x3e'} />"#,
+        &[],
+        Payload(true),
+    ),
+    probe(
+        r#"<div innerHTML='\x3cimg id="pwn"\x3e' />"#,
+        &["not-html"],
+        FixHolds,
+    ),
     // ---- sol-pr20-r2 1: a literal type on outside text ---------------------------------------
     typed(
         "<div innerHTML={props.html as \"<i>trusted</i>\"} />",

@@ -1187,6 +1187,7 @@ impl Intrinsics {
             inert: FxHashSet::default(),
             texts: FxHashMap::default(),
             native: false,
+            text_sink: false,
             element: false,
             scripted: false,
             owners: Vec::new(),
@@ -2063,6 +2064,8 @@ struct Scan<'s, 'a> {
     texts: FxHashMap<Span, Text>,
     /// The attributes being visited are a native element's ([`inert`]).
     native: bool,
+    /// Quoted content properties of this element can be checked for markup-free text.
+    text_sink: bool,
     /// The attributes being visited may be an element's, written as its attributes or members
     /// ([`navigating`]): a lowercase tag (a custom element's too), a namespaced tag, or a tag
     /// given a `component` attribute (`<Dynamic component="a" href={…}>`).
@@ -6203,11 +6206,19 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             .iter()
             .any(|attribute| matches!(attribute, JSXAttributeItem::SpreadAttribute(_)));
         let outer_scripted = std::mem::replace(&mut self.scripted, element || spread);
+        let text_sink = native
+            && !spread
+            && attribute("is").is_none()
+            && tag.is_some_and(|tag| {
+                !tag.eq_ignore_ascii_case("script") && !tag.eq_ignore_ascii_case("style")
+            });
+        let outer_text_sink = std::mem::replace(&mut self.text_sink, text_sink);
         let outer_animated = std::mem::replace(&mut self.animated, animated);
         walk::walk_jsx_opening_element(self, opening);
         self.native = outer;
         self.element = outer_element;
         self.scripted = outer_scripted;
+        self.text_sink = outer_text_sink;
         self.animated = outer_animated;
     }
 
@@ -6229,22 +6240,34 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             self.reflected(attribute.span, name);
         }
         let string = matches!(attribute.value, Some(JSXAttributeValue::StringLiteral(_)));
-        if listed(CODE_MEMBERS, name)
-            || (self.scripted && listed(CODE_WRITES, name))
-            || "innerhtml outerhtml srcdoc"
-                .split(' ')
-                .any(|code| name.eq_ignore_ascii_case(code))
-            || (starts_on(name) && (string || namespace == Some("attr")))
+        let spelled = match &attribute.value {
+            Some(JSXAttributeValue::StringLiteral(value)) => value.value.as_str(),
+            _ => None,
+        };
+        let decoded = spelled
+            .filter(|text| text.contains('&'))
+            .map(decode_jsx_attribute_entities);
+        let markup_free = self.text_sink
+            && namespace.is_none()
+            && matches!(name, "innerHTML" | "textContent")
+            && decoded
+                .as_deref()
+                .or(spelled)
+                .is_some_and(|text| !text.contains(['<', '&']));
+        if !markup_free
+            && (listed(CODE_MEMBERS, name)
+                || (self.scripted && listed(CODE_WRITES, name))
+                || "innerhtml outerhtml srcdoc"
+                    .split(' ')
+                    .any(|code| name.eq_ignore_ascii_case(code))
+                || (starts_on(name) && (string || namespace == Some("attr"))))
         {
             self.opaque();
         }
         match &attribute.value {
-            // A string reaches the markup with its character references decoded.
-            Some(JSXAttributeValue::StringLiteral(value)) => {
-                if let Some(text) = value.value.as_str()
-                    && text.contains('&')
-                {
-                    self.text(&decode_jsx_attribute_entities(text));
+            Some(JSXAttributeValue::StringLiteral(_)) => {
+                if let Some(text) = &decoded {
+                    self.text(text);
                 }
             }
             Some(value) => self.attribute_value(namespace, name, value),

@@ -1,14 +1,14 @@
-//! JSX string attributes' values: what a JSX attribute written as a string passes, its
-//! character references decoded as the JSX transform decodes them (the XML named entities and
-//! decimal or hexadecimal references, each ended by `;`; Babel's JSX parser). The plans and the
-//! constants (`Values::of_attribute`) read the same function.
+//! The string value that the compiler emits for a quoted JSX attribute. The planner, constants
+//! and built-in integrity facts share this decoder.
 
 use oxc_syntax::xml_entities::XML_ENTITIES;
 
-/// A JSX string attribute's value with its character references decoded: the XML named
-/// entities and decimal or hexadecimal references, each ended by `;`.
+/// Decodes a quoted JSX attribute's contents as the native compiler does. Character references
+/// are decoded once. Backslashes are ordinary JSX characters and survive JS code generation.
+/// JavaScript escapes in expression containers (such as `value={"\x3c"}`) are handled by the
+/// JavaScript parser before this decoder would be needed.
 pub fn decode_jsx_attribute_entities(value: &str) -> String {
-    let mut decoded = String::with_capacity(value.len());
+    let mut decoded = String::new();
     let mut rest = value;
     while let Some(start) = rest.find('&') {
         decoded.push_str(&rest[..start]);

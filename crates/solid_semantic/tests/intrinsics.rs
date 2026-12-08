@@ -92,6 +92,42 @@ fn controls_stay_intact() {
     }
 }
 
+#[test]
+fn quoted_content_properties_use_the_decoded_jsx_string() {
+    for source in [
+        r#"export const App = () => <p innerHTML="\x3cb\x3ex" />;"#,
+        r#"export const App = () => <p textContent="&#72;ello" />;"#,
+        r#"export const App = () => <p innerHTML="&#92;x3cimg>" />;"#,
+    ] {
+        assert!(all_intact(source), "intact expected:\n{source}");
+    }
+    check(
+        &[
+            (
+                r#"export const App = () => <p innerHTML="&lt;b&gt;x" />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <p innerHTML={"\x3cb\x3ex"} />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <script textContent="code" />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <p is="custom-p" innerHTML="text" />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = (props) => <p {...props} innerHTML="text" />;"#,
+                Opaque,
+            ),
+        ],
+        find,
+    );
+}
+
 /// Every route of the module documentation, each alone.
 #[test]
 fn every_route_gives_not_intact() {
