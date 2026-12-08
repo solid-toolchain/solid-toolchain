@@ -1,0 +1,13 @@
+# Ledger-complete audit R4 (tanstack start __root.tsx RootDocument x10): the destructured static
+# children (A) and `props.children` (B) render the same client DOM and console, and each build
+# hydrates its own HTML the same. Only the creation order moves: A creates `<Outlet />` before
+# the template, B inside its insert, so the hydration keys shift (`ssr-hydratable` html) and
+# cross-build hydration (A→B, B→A) breaks, as with any two builds whose keys differ.
+ssr-hydratable	html
+ssr-hydratable	html-bytes
+hydrate A→B vs A/A	console
+hydrate A→B vs A/A	dom
+hydrate A→B vs A/A	error
+hydrate A→B vs A/A	order
+hydrate B→A vs A/A	dom
+hydrate B→A vs A/A	hydration
