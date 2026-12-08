@@ -6,6 +6,51 @@ re-evaluates, and offers `<For each={items}>{item => <li />}</For>` where the fa
 rewrite keeps the program's behaviour. Where they do not, the report stays, with the same
 message and no fix.
 
+## Lists that read nothing reactive are not reported
+
+`.map` makes its rows again only when the child re-runs, and the child re-runs only when its
+list's expression reads a reactive source. A list proven to read none is not reported, typed or
+not: `<For>` would keep nothing `.map` makes again. Such a **plain list** is a literal of
+constants or a `const` holding one (`SIZES.map(…)`); a fresh array the built-ins make from
+values that read nothing (`Array.from({ length: 5 })`, `[...Array(3)]`, `Object.keys(CONFIG)`);
+a `const` array literal, or another fresh array made there (`["a", "b"].map((label) => ({
+label, state: create() }))`), that only `.map` callbacks reach; a `const` snapshot of a plain
+signal (silence). And, since #386 (the corpus audit's P1, fourteen reports in ark, kobalte,
+solid-primitives and TanStack; runtime pair `crates/solid_equiv/pairs/prefer-for-nothing-reactive`:
+`.map` and `<For>` differ there only in `<For>`'s own body and its rows' hydration keys):
+
+- **The module's own data**: a `const` (not exported in any form, never written) holding a
+  data literal of primitives (object and array literals of primitive literals, no getter,
+  method, spread or hole), a row of one (`item` in `items.map((item) => …)`, nested rows
+  included), and their members: `Array.from({ length: item.lines })`,
+  `[...Array(item.lines)]`, `Array.from({ length: section.lines ?? 5 })`.
+- **A plain object's member compared or tested**: `...(auth.status === "loggedOut" ? [login] :
+  [])`, `auth` a `const` object literal of data properties (methods as arrow values included)
+  whose members the module writes at static keys.
+- **A relative namespace import's entries**: `Object.entries(platform)` with `import * as
+  platform from "../src/index.js"` (an ES module's namespace object; not a package's, not a
+  `.cjs` module's, not through `Array.from`).
+- **A list chosen by a test that reads nothing**, each list it may give being plain.
+
+**The premise (silence only, never a fix):** no code makes the module's own literals reactive.
+The data may be handed to a component (`<Toc.Root items={items}>`), a hook, a call, an importer
+or a local alias; what that code does is premised: that it installs no accessor on the literal,
+changes no prototype, and stores in it no reactive value (a store, an object with a getter or a
+conversion of its own). What the module itself does through the binding or its rows is checked,
+and declines the whole literal: a member written with a value not proven primitive, at a
+computed key or at `__proto__`, or as a destructuring or loop target; a mutating method
+(`push`, `sort`, `splice`, …); a member `Object.prototype` gives (`valueOf`, `__proto__`,
+`__defineGetter__`); a chain of it given to `Object.defineProperty` or any method of `Object` or
+`Reflect` but `keys`, `values` and `entries`; a callback taking the array itself (a third
+parameter, a rest, a `function` reading `arguments`). A plain object's member is only compared
+or tested: converted (`Array.from({ length: auth.n })`, `auth.n > 1`) or read deeper, it stays
+reported. Where the premise fails, the cost is a missed report, never a wrong one.
+
+Still reported: a list built from records reached through local functions and collections
+(solid-router's `claims.spec.tsx:1071`, `uniqueLinks.filter((link) => !link.end)` over a spread
+of a `Map`'s values): proving its records plain needs dataflow the rule does not follow (a
+follow-up of #386).
+
 ## The fix's premise: `<For>` keeps each row
 
 `.map` runs the callback again for every item whenever the list changes, and the compiler

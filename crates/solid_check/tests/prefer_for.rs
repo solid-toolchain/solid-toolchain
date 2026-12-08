@@ -690,6 +690,8 @@ fn lists_that_never_change_not_reported() {
         "export const a = <ul>{ROWS.map((row) => <li class={n()}>{row.id}</li>)}</ul>;",
         "export const a = <ul>{Array.from(ROWS).map((row) => <li class={n()}>{row.id}</li>)}</ul>;",
         "export const a = <ul>{[...ROWS, { id: 2 }].map((row) => <li class={n()}>{row.id}</li>)}</ul>;",
+        // #386: the values of a data literal of primitives no code writes (`module_data`).
+        "export const a = <ul>{Object.values(CONFIG).map((v) => <li class={n()}>{typeof v === \"string\" && v}</li>)}</ul>;",
     ] {
         let source = format!("{prelude}{body}");
         assert_none(RULE, &source);
@@ -698,10 +700,11 @@ fn lists_that_never_change_not_reported() {
 }
 
 /// Controls for item 9: a list whose making reads a source, runs a getter or a callback, or
-/// whose own keys a store's proxy enumerates (tracked) stays reported.
+/// whose own keys a store's proxy enumerates (tracked) stays reported; so do the values of a
+/// literal given a getter (#386: `Object.defineProperty` declines `module_data`).
 #[test]
 fn lists_that_may_change_stay_reported() {
-    let prelude = "import { createSignal, createStore } from 'solid-js';\nconst [n, setN] = createSignal(3);\nexport const bump = () => setN(4);\nconst [state, setState] = createStore({ a: 1 });\nexport const write = () => setState('b', 2);\nconst CONFIG = { a: 1, b: 2 };\nconst GET = { get a() { return n(); } };\n";
+    let prelude = "import { createSignal, createStore } from 'solid-js';\nconst [n, setN] = createSignal(3);\nexport const bump = () => setN(4);\nconst [state, setState] = createStore({ a: 1 });\nexport const write = () => setState('b', 2);\nconst CONFIG = { a: 1, b: 2 };\nObject.defineProperty(CONFIG, 'c', { get: () => n(), enumerable: true });\nconst GET = { get a() { return n(); } };\n";
     for body in [
         "export const a = <ul>{Array.from({ length: n() }).map((_, i) => <li>{i}</li>)}</ul>;",
         "export const a = <ul>{Array.from({ get length() { return n(); } }).map((_, i) => <li>{i}</li>)}</ul>;",
@@ -896,10 +899,12 @@ fn rows_of_literal_lists_and_array_snapshots_not_reported() {
 }
 
 /// Controls for [`rows_of_literal_lists_and_array_snapshots_not_reported`]: a list or a record
-/// something else can reach or change (exported, mutated, handed on, the list handed to the
-/// callback as `.map`'s third argument, a record value not a primitive literal, a getter, a row
-/// written or handed on, a namespace member), or a snapshot of anything but a plain signal's
-/// accessor (a store's member, a memo, a `let`), stays reported.
+/// the module itself changes or exports (exported in any form, mutated, a member written with a
+/// value not proven primitive, given a getter through a member `Object.prototype` gives, the
+/// list handed to the callback as `.map`'s third argument), a record value not a primitive
+/// literal, a getter, a namespace member, or a snapshot of anything but a plain signal's
+/// accessor (a store's member, a memo, a `let`), stays reported. A list or a row only handed on
+/// is no control since #386 ([`module_data_handed_on_not_reported`]).
 #[test]
 fn rows_and_snapshots_reachable_elsewhere_stay_reported() {
     let prelude = "import { createSignal, createStore, createMemo } from 'solid-js';\nconst [t, setT] = createSignal(0);\nexport const bump = () => setT(1);\nconst [st, setSt] = createStore({ list: [1, 2] });\nexport const write = () => setSt((s) => { s.list.push(3); });\n";
@@ -919,14 +924,6 @@ fn rows_and_snapshots_reachable_elsewhere_stay_reported() {
             &format!("items.map({inner})"),
         ),
         rows(
-            "const items = [{ lines: 2 }];\nexport const peek = () => items;",
-            &format!("items.map({inner})"),
-        ),
-        rows(
-            "const items = [{ lines: 2 }];\nexport const set = () => { items[0].lines = 4; };",
-            &format!("items.map({inner})"),
-        ),
-        rows(
             "const items = [{ lines: t() }];",
             &format!("items.map({inner})"),
         ),
@@ -937,10 +934,6 @@ fn rows_and_snapshots_reachable_elsewhere_stay_reported() {
         rows(
             "const items = [{ lines: 2 }];",
             "items.map((item, i, all) => <ul>{Array.from({ length: item.lines }).map(() => <li>{all.length}</li>)}</ul>)",
-        ),
-        rows(
-            "const items = [{ lines: 2 }];\nlet kept;",
-            "items.map((item) => <ul ref={() => (kept = item)}>{Array.from({ length: item.lines }).map(() => <li />)}</ul>)",
         ),
         rows(
             "const items = [{ lines: 2 }];",
@@ -999,6 +992,449 @@ fn rows_and_snapshots_reachable_elsewhere_stay_reported() {
             reported
                 .iter()
                 .any(|span| span.starts_with("Array.from") || span.starts_with("inv.")),
+            "{source}\n{reported:?}"
+        );
+    }
+}
+
+/// #386 (corpus audit P1, `reviews/opus-corpus-fp-audit.md`): fourteen of the fifteen corpus
+/// lists that read nothing reactive, each as the corpus writes it, and the audit's twin
+/// (`audit/corpus-fps/twins/p1-nothing-reactive.tsx`). The list's expression never re-runs, so
+/// `.map` makes each row once, as `<For>` would (runtime pair `prefer-for-nothing-reactive`:
+/// only `<For>`'s own body and hydration keys differ). Not reported, typed or not:
+///
+/// - ark's toc examples (×10): `Array.from({ length: item.lines })`, `[...Array(item.lines)]`,
+///   `section.lines ?? 5` over a row of a `const` literal of primitive records, handed to
+///   components (`items={items}`, `item={item}`) and to a call (`createTreeCollection`), nested
+///   rows (`section.children?.map((child) => …)`) included (`CheckCx::module_data`);
+/// - kobalte's stories (×2): a `const` made by `[…literals].map((label) => ({ label, state }))`,
+///   only mapped (a fresh array no other code holds: `CheckCx::literal_list`);
+/// - solid-primitives' platform demo: `Object.entries` of a relative namespace import;
+/// - TanStack's kitchen-sink: a spread chosen by `auth.status === "loggedOut"`, a member of a
+///   plain object of the module (`CheckCx::plain_object`) that its own methods write and a
+///   component is handed.
+///
+/// The fifteenth, solid-router's `claims.spec.tsx:1071` (`uniqueLinks.filter((link) =>
+/// !link.end)` over records reached through a local function, `flatMap`, a `Map` and a spread
+/// of its iterator), is left reported: proving those records plain needs dataflow through
+/// local functions and collections (a follow-up).
+#[test]
+fn corpus_lists_reading_nothing_reactive_not_reported() {
+    for source in [
+        // ark toc/examples/basic.tsx (and single-active, with-collapsible, with-hover,
+        // with-indicator, tests/basic).
+        r#"import { Toc } from '@ark-ui/solid/toc'
+import styles from 'styles/toc.module.css'
+
+const items = [
+  { value: '01-introduction', depth: 2, label: 'Introduction', lines: 12 },
+  { value: '01-usage', depth: 2, label: 'Usage', lines: 14 },
+]
+
+export const Basic = () => {
+  let contentRef: HTMLElement | null = null
+  return (
+    <Toc.Root class={styles.Root} items={items} scrollEl={() => contentRef}>
+      <Toc.Content class={styles.Content} ref={(el) => (contentRef = el)}>
+        {items.map((item) => (
+          <section>
+            <h2 id={item.value}>{item.label}</h2>
+            <div class={styles.DummyText}>
+              {Array.from({ length: item.lines }).map(() => (
+                <div class={styles.DummyLine} />
+              ))}
+            </div>
+          </section>
+        ))}
+      </Toc.Content>
+      <Toc.Nav class={styles.Nav}>
+        <Toc.List class={styles.List}>
+          {items.map((item) => (
+            <Toc.Item class={styles.Item} item={item}>
+              <Toc.Link class={styles.Link} href={`#${item.value}`}>
+                {item.label}
+              </Toc.Link>
+            </Toc.Item>
+          ))}
+        </Toc.List>
+      </Toc.Nav>
+    </Toc.Root>
+  )
+}
+"#,
+        // ark toc/examples/nested.tsx (and with-rail).
+        r#"import { Toc } from '@ark-ui/solid/toc'
+import { Dynamic } from 'solid-js/web'
+import styles from 'styles/toc.module.css'
+
+const items = [
+  { value: '02-introduction', depth: 2, label: 'Introduction', lines: 10 },
+  { value: '02-installation', depth: 3, label: 'Installation', lines: 8 },
+]
+
+export const Nested = () => {
+  let contentRef: HTMLElement | null = null
+  return (
+    <Toc.Root class={styles.Root} items={items} scrollEl={() => contentRef}>
+      <Toc.Content class={styles.Content} ref={(el) => (contentRef = el)}>
+        {items.map((item) => (
+          <section>
+            <Dynamic component={item.depth === 2 ? 'h2' : 'h3'} id={item.value}>
+              {item.label}
+            </Dynamic>
+            <div class={styles.DummyText}>
+              {[...Array(item.lines)].map(() => (
+                <div class={styles.DummyLine} />
+              ))}
+            </div>
+          </section>
+        ))}
+      </Toc.Content>
+    </Toc.Root>
+  )
+}
+"#,
+        // ark toc/examples/with-tree-view.tsx (two reports).
+        r#"import { Toc } from '@ark-ui/solid/toc'
+import { createTreeCollection } from '@ark-ui/solid/tree-view'
+import { createSignal } from 'solid-js'
+
+type TocNode = { id: string; name: string; depth: number; lines?: number; children?: TocNode[] }
+
+const sections: TocNode[] = [
+  {
+    id: '09-guides',
+    name: 'Guides',
+    depth: 2,
+    lines: 10,
+    children: [
+      { id: '09-quick-start', name: 'Quick Start', depth: 3, lines: 6 },
+      { id: '09-manual-setup', name: 'Manual Setup', depth: 3, lines: 5 },
+    ],
+  },
+  { id: '09-advanced', name: 'Advanced', depth: 2 },
+]
+
+const collection = createTreeCollection<TocNode>({
+  nodeToValue: (node) => node.id,
+  rootNode: { id: 'ROOT', name: '', depth: 0, children: sections },
+})
+
+const allItems = sections.flatMap((section) => [
+  { value: section.id, depth: section.depth },
+  ...(section.children ?? []).map((child) => ({ value: child.id, depth: child.depth })),
+])
+
+export const WithTreeView = () => {
+  const [expandedValue, setExpandedValue] = createSignal<string[]>([])
+  return (
+    <Toc.Root
+      items={allItems}
+      collection={collection}
+      expanded={expandedValue()}
+      onActiveChange={({ activeItems }) => {
+        const activeIds = new Set(activeItems.map((i) => i.value))
+        const next = sections
+          .filter(
+            (section) => activeIds.has(section.id) || (section.children ?? []).some((child) => activeIds.has(child.id)),
+          )
+          .map((s) => s.id)
+        setExpandedValue(next)
+      }}
+    >
+      <Toc.Content>
+        {sections.map((section) => (
+          <section>
+            <h2 id={section.id}>{section.name}</h2>
+            <div>
+              {Array.from({ length: section.lines ?? 5 }).map(() => (
+                <div />
+              ))}
+            </div>
+            {section.children?.map((child) => (
+              <div>
+                <h3 id={child.id}>{child.name}</h3>
+                <div>
+                  {Array.from({ length: child.lines ?? 3 }).map(() => (
+                    <div />
+                  ))}
+                </div>
+              </div>
+            ))}
+          </section>
+        ))}
+      </Toc.Content>
+    </Toc.Root>
+  )
+}
+"#,
+        // kobalte create-disclosure-state.stories.tsx (and create-toggle-state's).
+        r#"import { createDisclosureState } from "../create-disclosure-state";
+
+export const Multiple = {
+	name: "Multiple",
+	render: () => {
+		const sections = ["Introduction", "Details", "Summary"].map((label) => ({
+			label,
+			state: createDisclosureState(),
+		}));
+		return (
+			<div class="flex flex-col gap-2 font-sans w-72">
+				{sections.map(({ label, state }) => (
+					<div class="rounded-md border">
+						<button type="button" class="w-full" onClick={state.toggle}>
+							{label}
+							<span class="text-slate-400 text-xs">{state.isOpen() ? "▲" : "▼"}</span>
+						</button>
+					</div>
+				))}
+			</div>
+		);
+	},
+};
+"#,
+        // solid-primitives platform/dev/index.tsx.
+        r#"import { type Component } from "solid-js";
+
+import * as platform from "../src/index.js";
+
+const App: Component = () => {
+  return (
+    <div class="box-border flex">
+      <ul>
+        {Object.entries(platform).map(([name, value]) => (
+          <li>
+            <h5 class={value ? "text-green-500" : "text-red-500"} textContent={name.substring(2)} />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+};
+
+export default App;
+"#,
+        // TanStack examples/solid/kitchen-sink/src/main.tsx.
+        r#"import { render } from 'solid-js/web'
+import { Link, Outlet, RouterProvider } from '@tanstack/solid-router'
+
+function RootComponent() {
+  return (
+    <div class={`divide-y w-56`}>
+      {(
+        [
+          ['/', 'Home'],
+          ['/dashboard', 'Dashboard'],
+          ...(auth.status === 'loggedOut' ? [['/login', 'Login']] : []),
+        ] as const
+      ).map(([to, label]) => {
+        return (
+          <div>
+            <Link to={to} preload="intent" class={`block py-2 px-3 text-blue-700`} activeProps={{ class: `font-bold` }}>
+              {label}
+            </Link>
+          </div>
+        )
+      })}
+      <Outlet />
+    </div>
+  )
+}
+
+const auth: Auth = {
+  status: 'loggedOut',
+  username: undefined,
+  login: (username: string) => {
+    auth.username = username
+    auth.status = 'loggedIn'
+  },
+  logout: () => {
+    auth.status = 'loggedOut'
+    auth.username = undefined
+  },
+}
+
+function App() {
+  return <RouterProvider router={router} context={{ auth }} />
+}
+
+render(() => <App />, document.getElementById('app')!)
+
+type Auth = {
+  login: (username: string) => void
+  logout: () => void
+  status: 'loggedOut' | 'loggedIn'
+  username?: string
+}
+"#,
+        // The audit's twin (`audit/corpus-fps/twins/p1-nothing-reactive.tsx`).
+        r#"import * as platform from "./platform-ns";
+const items = [{ v: "a", lines: 2 }, { v: "b", lines: 3 }];
+const sections = ["Intro", "Details"].map((label) => ({ label }));
+export function Toc() {
+  return (
+    <div>
+      {items.map((item) => (
+        <section>{Array.from({ length: item.lines }).map(() => <div class="line" />)}</section>
+      ))}
+      <ul>{Object.entries(platform).map(([name, value]) => <li class={value ? "y" : "n"}>{name}</li>)}</ul>
+      {sections.map(({ label }) => <p>{label}</p>)}
+      {([["/", "Home"], ...(auth.status === "loggedOut" ? [["/login", "Login"]] : [])] as const).map(([to, label]) => {
+        return <a href={to}>{label}</a>;
+      })}
+      <button onClick={() => auth.login()}>login</button>
+    </div>
+  );
+}
+
+interface Auth { status: "loggedOut" | "loggedIn"; login: () => void }
+const auth: Auth = { status: "loggedOut", login: () => { auth.status = "loggedIn"; } };
+"#,
+    ] {
+        assert_none(RULE, source);
+        assert!(arrays(source).is_empty(), "{source}");
+        assert!(check_spa(source).is_empty(), "{source}");
+    }
+}
+
+/// #386: the module's own data handed on, or written with primitives, still reads nothing
+/// reactive (`CheckCx::module_data`'s premise: no code makes the module's own literals
+/// reactive, so what a component, a hook, an importer or a local alias given the data does is
+/// the premise's; a violation written through the binding or its rows is seen, the controls in
+/// [`module_data_changed_by_the_module_stays_reported`]). Formerly controls of
+/// [`rows_and_snapshots_reachable_elsewhere_stay_reported`] (the list returned, a member written
+/// with a primitive, a row kept by a `ref`), the literal's fact then requiring that nothing else
+/// hold it. Also: `?? []` and `&&` choosing a list, a plain object's member compared, a member of
+/// a namespace import's entries.
+#[test]
+fn module_data_handed_on_not_reported() {
+    let prelude = "import { createSignal } from 'solid-js';\nimport { useThing, Box } from 'lib';\nimport * as ns from './ns';\nconst [t, setT] = createSignal(0);\nexport const bump = () => setT(1);\n";
+    let inner = "(item) => <ul>{Array.from({ length: item.lines }).map(() => <li />)}</ul>";
+    for (declaration, child) in [
+        ("const items = [{ lines: 2 }];\nexport const peek = () => items;", format!("items.map({inner})")),
+        ("const items = [{ lines: 2 }];\nexport const set = () => { items[0].lines = 4; items[0].lines += 1; items[0].lines++; delete items[0].lines; };", format!("items.map({inner})")),
+        ("const items = [{ lines: 2 }];\nlet kept;", "items.map((item) => <ul ref={() => (kept = item)}>{Array.from({ length: item.lines }).map(() => <li />)}</ul>)".to_owned()),
+        ("const items = [{ lines: 2, more: { n: -1, s: `x` } }];\nuseThing(items, { all: items });", "items.map((item) => <Box row={item}>{[...Array(item.more.n)].map(() => <li />)}</Box>)".to_owned()),
+        ("const items = [{ lines: 2, list: [1, 2] }];", "items.map((item) => <ul>{[...(item.list ?? []), ...(item.lines === 2 && [3])].map(() => <li />)}</ul>)".to_owned()),
+        ("const conf = { on: true, f: () => conf.on = false };\nuseThing(conf);", "[1, ...(!conf.on ? [2] : [])].map(() => <li />)".to_owned()),
+        ("", "Object.keys(ns).map((key) => <li>{key}</li>)".to_owned()),
+        ("type Row = { lines: number };\nconst items = [{ lines: 2 }] satisfies Row[];", format!("items.map({inner})")),
+        // Nested rows; a row of a chain with a computed key (no data itself) only read.
+        ("const groups = [[{ lines: 2 }]];\nconst k = 0;\ngroups[k].forEach((item) => { void item.lines; });", "groups.map((g) => <ol>{g.map((item) => <ul>{Array.from({ length: item.lines }).map(() => <li />)}</ul>)}</ol>)".to_owned()),
+    ] {
+        let source = format!("{prelude}{declaration}\nexport function App() {{ return <div><b>{{t()}}</b>{{{child}}}</div>; }}");
+        let reported = spans(&source, &check(RULE, &source));
+        assert!(
+            !reported.iter().any(|span| span.contains("=> <li")),
+            "{source}\n{reported:?}"
+        );
+    }
+}
+
+/// Controls for #386: the module's data changed by the module itself, a list or a value it
+/// cannot prove plain, stays reported: a `let`; a getter given to a record
+/// (`Object.defineProperty`), a record swapped or given a store's member, the list sorted, a
+/// row written with a value not proven primitive (through `forEach` too, or a row of a chain with
+/// a computed key, itself no data), a `function` callback
+/// reading `arguments` (the array itself); a record holding a function (no data literal); a
+/// plain object's member converted (`length`, `>`) or read deeper, or the object given a getter,
+/// another prototype, or a member at a computed key; a namespace of a package, of a CommonJS
+/// module, or read by `Array.from` (which reads a `length` export); a test reading a signal.
+#[test]
+fn module_data_changed_by_the_module_stays_reported() {
+    let prelude = "import { createSignal, createStore } from 'solid-js';\nimport { useThing } from 'lib';\nimport * as pkg from 'pkg';\nimport * as cjs from './legacy.cjs';\nimport * as ns from './ns';\nconst [t, setT] = createSignal(0);\nexport const bump = () => setT(1);\nconst [st] = createStore({ row: { lines: 2 } });\n";
+    let inner = "(item) => <ul>{Array.from({ length: item.lines }).map(() => <li />)}</ul>";
+    let sources = [
+        ("let items = [{ lines: 2 }];", format!("items.map({inner})")),
+        (
+            "const items = [{ lines: 2 }];\nObject.defineProperty(items[0], 'lines', { get: () => t() });",
+            format!("items.map({inner})"),
+        ),
+        (
+            "const items = [{ lines: 2 }];\nexport const swap = () => { items[0] = st.row; };",
+            format!("items.map({inner})"),
+        ),
+        (
+            "const items = [{ lines: 2 }];\nexport const order = () => items.sort();",
+            format!("items.map({inner})"),
+        ),
+        (
+            "const items = [{ lines: 2 }];\nitems.forEach((item) => { item.lines = st.row.lines; });",
+            format!("items.map({inner})"),
+        ),
+        (
+            "const items = [{ lines: 2 }];\nitems.forEach(function () { arguments[2].push(st.row); });",
+            format!("items.map({inner})"),
+        ),
+        (
+            "const items = [{ lines: 2, f() {} }];",
+            format!("items.map({inner})"),
+        ),
+        (
+            "const items = [{ lines: 2, f: () => 1 }];",
+            format!("items.map({inner})"),
+        ),
+        // Handed on (`useThing(conf)`): the evaluation fact's closed data declines it.
+        (
+            "const conf = { n: 2, f: () => 1 };\nuseThing(conf);",
+            "Array.from({ length: conf.n }).map(() => <li />)".to_owned(),
+        ),
+        (
+            "const conf = { n: 2, f: () => 1 };\nuseThing(conf);",
+            "[1, ...(conf.n > 1 ? [2] : [])].map(() => <li />)".to_owned(),
+        ),
+        (
+            "const conf = { box: { n: 2 }, f: () => 1 };\nuseThing(conf);",
+            "[1, ...(conf.box.n === 2 ? [2] : [])].map(() => <li />)".to_owned(),
+        ),
+        (
+            "const conf = { n: 2, f: () => 1 };\nObject.defineProperty(conf, 'n', { get: () => t() });",
+            "[1, ...(conf.n === 2 ? [2] : [])].map(() => <li />)".to_owned(),
+        ),
+        (
+            "const conf = { n: 2, f: () => 1 };\nconf.__proto__ = st.row;",
+            "[1, ...(conf.lines === 2 ? [2] : [])].map(() => <li />)".to_owned(),
+        ),
+        (
+            "const conf = { n: 2, f: () => 1 };\nconst key = 'n';\nconf[key] = 3;",
+            "[1, ...(conf.n === 2 ? [2] : [])].map(() => <li />)".to_owned(),
+        ),
+        (
+            "",
+            "Object.keys(pkg).map((key) => <li>{key}</li>)".to_owned(),
+        ),
+        (
+            "",
+            "Object.keys(cjs).map((key) => <li>{key}</li>)".to_owned(),
+        ),
+        ("", "Array.from(ns).map(() => <li />)".to_owned()),
+        (
+            "const items = [{ lines: 2 }];",
+            "[1, ...(t() > 0 ? [2] : [])].map(() => <li />)".to_owned(),
+        ),
+        // Exported in TypeScript's form too (as `export default`, `export { items as list }`).
+        (
+            "const items = [{ lines: 2 }];\nexport = items;",
+            format!("items.map({inner})"),
+        ),
+        // A row of a chain with a computed key is no data (not followed).
+        (
+            "const groups = [[{ lines: 2 }]];\nconst k = 0;",
+            "groups[k].map((item) => <ul>{Array.from({ length: item.lines }).map(() => <li />)}</ul>)".to_owned(),
+        ),
+        // A row of a chain with a computed key, written: the records are shared.
+        (
+            "const groups = [[{ lines: 2 }]];\nconst k = 0;\ngroups[k].forEach((item) => { item.lines = st.row.lines; });",
+            "groups.map((g) => <ol>{g.map((item) => <ul>{Array.from({ length: item.lines }).map(() => <li />)}</ul>)}</ol>)".to_owned(),
+        ),
+    ];
+    for (declaration, child) in sources {
+        let source = format!(
+            "{prelude}{declaration}\nexport function App() {{ return <div><b>{{t()}}</b>{{{child}}}</div>; }}"
+        );
+        let reported = spans(&source, &check(RULE, &source));
+        assert!(
+            reported.iter().any(|span| span.contains("=> <li")),
             "{source}\n{reported:?}"
         );
     }
