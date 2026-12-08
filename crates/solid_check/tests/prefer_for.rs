@@ -46,11 +46,10 @@ fn map_child() {
     // #232 (b): `item.name` is not proven a primitive (a function would be called, an object
     // with a getter read, on every run of `.map` and once under `<For>`): no fix.
     assert!(arrays(source)[0].suggestions.is_empty());
+    // Nor a member read in a tracked slot: `item.name` may be a getter, which `.map` runs
+    // again on every run (review opus-232).
     let source = "function List(props) { return <ul>{[...props.items].map((item) => <li>{typeof item.name === \"string\" ? \"named\" : \"\"}</li>)}</ul>; }";
-    assert_eq!(
-        fixed_array(source),
-        "import { For } from \"solid-js\";\nfunction List(props) { return <ul><For each={[...props.items]}>{(item) => <li>{typeof item.name === \"string\" ? \"named\" : \"\"}</li>}</For></ul>; }"
-    );
+    assert!(arrays(source)[0].suggestions.is_empty());
 }
 
 #[test]
@@ -573,11 +572,6 @@ fn a_fix_only_where_the_rows_show_the_same_after_an_update() {
             "const label = x;",
         ),
         // A pattern of names over plain data the list makes: values, which a new list remakes.
-        // A component's props are read where the component reads them, under both forms.
-        (
-            "function Row(props) { return <li>{props.x}</li>; }\nexport const a = <ul>{Array.from(rows()).map((x) => <Row x={x} on={sel() === x} />)}</ul>;",
-            "<Row x={x} on={sel() === x} />",
-        ),
         // Bindings that hold one value: a `const`, a `let` nothing writes, a Solid import, a
         // parameter around the child, a `var` of the callback's own (the oracle's statements).
         (
@@ -592,10 +586,6 @@ fn a_fix_only_where_the_rows_show_the_same_after_an_update() {
         ),
         // The same bindings as values a `typeof` test proves primitive (#232 (b)).
         (
-            "let label = 'x';\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={typeof label === \"string\" ? label : \"\"}>{typeof x === \"string\" && x}</li>)}</ul>;",
-            "title={typeof label === \"string\" ? label : \"\"}",
-        ),
-        (
             "import { Show } from 'solid-js';\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={typeof Show === \"string\" ? Show : \"\"}>{typeof x === \"string\" && x}</li>)}</ul>;",
             "title={typeof Show === \"string\" ? Show : \"\"}",
         ),
@@ -606,10 +596,6 @@ fn a_fix_only_where_the_rows_show_the_same_after_an_update() {
         (
             "class Tag {}\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={typeof Tag === \"string\" ? Tag : \"\"}>{typeof x === \"string\" && x}</li>)}</ul>;",
             "title={typeof Tag === \"string\" ? Tag : \"\"}",
-        ),
-        (
-            "export function A() { try { return null; } catch (e) { return <ul>{Array.from(rows()).map((x) => <li title={typeof e === \"string\" ? e : \"\"}>{typeof x === \"string\" && x}</li>)}</ul>; } }",
-            "title={typeof e === \"string\" ? e : \"\"}",
         ),
         (
             "export const a = <ul>{Array.from(rows()).map((x) => { var y = x; return <li title={typeof y === \"string\" ? y : \"\"}>{typeof x === \"string\" && x}</li>; })}</ul>;",
@@ -1014,15 +1000,38 @@ fn rows_that_tell_the_forms_apart_keep_the_report_without_a_fix() {
         "import { LABEL } from './labels';\nexport const a = <ul>{Array.from(rows()).map((x, i) => <li>{LABEL === 'a' ? i : 0}</li>)}</ul>;",
         "export const a = <ul>{Array.from(rows()).map((x, i) => <li>{navigator.onLine ? i : 0}</li>)}</ul>;",
         "import { Row } from './row';\nexport const a = <ul>{Array.from(rows()).map((x) => <Row />)}</ul>;",
+        // Review (opus-232): a member read may run a getter, per remake under `.map`, once
+        // per row under `<For>`: tracked or not, the module's own object or an item.
+        "const o = { get v() { console.log('get'); return 'a'; } };\nexport const a = <ul>{Array.from(rows()).map((x) => <li class={sel() === o.v ? 'on' : ''}>-</li>)}</ul>;",
+        "const o = { get v() { console.log('get'); return 'a'; } };\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={o.v === 'a' ? 'y' : 'n'}>-</li>)}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x) => <li class={sel() === x.id ? 'on' : ''}>-</li>)}</ul>;",
+        // Review (opus-232), (c): a binding of this module that holds an import's value.
+        "import { LABEL } from './labels';\nconst L = LABEL;\nexport const a = <ul>{Array.from(rows()).map((x, i) => <li>{L === 'a' ? i : 0}</li>)}</ul>;",
+        "import { LABEL } from './labels';\nconst [m] = createSignal(LABEL);\nexport const a = <ul>{Array.from(rows()).map((x, i) => <li>{m() === 'a' ? i : 0}</li>)}</ul>;",
+        // Review (opus-232): a user component's body runs per remake under `.map`.
+        "function Row() { console.log('row'); return <span>r</span>; }\nexport const a = <ul>{Array.from(rows()).map((x) => <li><Row /></li>)}</ul>;",
+        "import { LABEL } from './labels';\nfunction Row() { return <span>{LABEL}</span>; }\nexport const a = <ul>{Array.from(rows()).map((x) => <li><Row /></li>)}</ul>;",
+        // (c) under hydration: a `let` declared outside the callback the constants do not know
+        // (its initializer may hold an import's value; review opus-232).
+        "let label = 'x';\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={typeof label === \"string\" ? label : \"\"}>{typeof x === \"string\" && x}</li>)}</ul>;",
+        // Nor a catch parameter (a value one build may throw and the other not).
+        "export function A() { try { return null; } catch (e) { return <ul>{Array.from(rows()).map((x) => <li title={typeof e === \"string\" ? e : \"\"}>{typeof x === \"string\" && x}</li>)}</ul>; } }",
+        // Even one that runs nothing of its own: no fact proves a component's body pure yet
+        // (a follow-up).
+        "function Row(props) { return <li>{props.x}</li>; }\nexport const a = <ul>{Array.from(rows()).map((x) => <Row x={x} on={sel() === x} />)}</ul>;",
         // A patched built-in (the fix-offer gate, #232 part A).
         "Array.prototype.push = function (...v) { console.log('push'); return v.length; };\nexport const a = <ul>{Array.from(rows()).map((x, i) => <li>{i}</li>)}</ul>;",
     ];
+    let mut offered = Vec::new();
     for body in withheld {
         let source = format!("{header}{body}");
         let diagnostics = check(RULE, &source);
         assert_eq!(diagnostics.len(), 1, "{source}");
-        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+        if !diagnostics[0].suggestions.is_empty() {
+            offered.push(source);
+        }
     }
+    assert!(offered.is_empty(), "offered:\n{}", offered.join("\n---\n"));
     // Kept: Solid accessors and pure built-ins given primitives; the index, a literal, a
     // `typeof` test's binding, a list of primitives' item; a handler reads what it likes.
     let kept = [

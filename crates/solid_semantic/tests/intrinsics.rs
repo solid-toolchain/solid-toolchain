@@ -6239,6 +6239,16 @@ fn markup_free_text_in_innerhtml_is_no_code() {
                 Opaque,
             ),
             ("export const A = () => <p textContent={t} />;", Opaque),
+            // Review (opus-232): Solid's compiler emits a JSX attribute's string as a JS
+            // string, so a backslash escape in it decodes there (`_el$.innerHTML = "<img …>"`).
+            (
+                "export const A = () => <p innerHTML=\"\\x3cimg src=x onerror=alert(1)\\x3e\" />;",
+                Opaque,
+            ),
+            (
+                "export const A = () => <p innerHTML=\"\\u003cb\\u003ex\" />;",
+                Opaque,
+            ),
         ],
         find,
     );

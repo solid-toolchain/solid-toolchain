@@ -79,6 +79,39 @@ const TWINS: &[Twin] = &[
         callback: "(x) => <li>{typeof x === \"string\" && x}</li>",
         offered: false,
     },
+    // Review (opus-232): a getter read in a slot the compiler wraps (tracked or not), a
+    // statement in the callback, a `ref`, a user component's body: each runs per remake under
+    // `.map`, once per row under `<For>`.
+    Twin {
+        name: "review-getter",
+        setup: "const [sel] = createSignal(\"a\");\nconst o = { get v() { console.log(\"get\"); return \"a\"; } };\n",
+        callback: "(x) => <li class={sel() === o.v ? \"on\" : \"\"}>-</li>",
+        offered: false,
+    },
+    Twin {
+        name: "review-body",
+        setup: "const o = { get v() { console.log(\"get\"); return \"a\"; } };\n",
+        callback: "(x) => { const t = o.v; return <li title={t === \"a\" ? \"y\" : \"n\"}>-</li>; }",
+        offered: false,
+    },
+    Twin {
+        name: "review-ref",
+        setup: "",
+        callback: "(x) => <li ref={(el) => console.log(\"ref\")}>-</li>",
+        offered: false,
+    },
+    Twin {
+        name: "review-component",
+        setup: "function Row() { console.log(\"row\"); return <span>r</span>; }\n",
+        callback: "(x) => <li><Row /></li>",
+        offered: false,
+    },
+    Twin {
+        name: "review-untracked-member",
+        setup: "const o = { get v() { console.log(\"get\"); return \"a\"; } };\n",
+        callback: "(x) => <li title={o.v === \"a\" ? \"y\" : \"n\"}>-</li>",
+        offered: false,
+    },
     // Kept: a Solid accessor's read and primitives only.
     Twin {
         name: "fix-kept",

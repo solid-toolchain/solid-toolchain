@@ -65,8 +65,9 @@
 //!   requires every built-in intact); a conversion (arithmetic, relational, `+`, a template's
 //!   part) only of primitives; no `new`, tagged template, assignment, update, `delete`, `in`,
 //!   `instanceof`, `await`, `yield`, spread, `import()` or class. `title={(console.log(x), x)}`
-//!   logs once per run of `.map`. A member read is taken for a plain read: a getter the item
-//!   itself carries is not seen (the residual, as for every member read the proof makes).
+//!   logs once per run of `.map`. A member read only where the effects oracle proves it runs
+//!   no getter (`sel() === o.v` with `get v()`, `sel() === x.id` over items not proven plain
+//!   data: each `.map` run reads it again).
 //! - **(b) every slot's value converts no user code** ([`Prims::safe`]): JSX, or a value proven
 //!   primitive (a literal, a template or operator's result, the index, the item of a list of
 //!   primitives, a binding a `typeof` test narrows, a value the constants know, a literal
@@ -120,6 +121,7 @@ use solid_kernel::{Edit, Span, Suggestion};
 
 use oxc_semantic::SymbolId;
 use oxc_syntax::symbol::SymbolFlags;
+use solid_semantic::calls::SolidComponent;
 use solid_semantic::effects::{Ask as Effects, Builds};
 use solid_semantic::jsx::is_component_tag;
 use solid_semantic::origins::Origins;
@@ -919,6 +921,7 @@ impl<'c, 'x, 'y> Proof<'c, 'x, 'y> {
     fn same_in_both_builds(&self, callback: &Expression<'_>) -> bool {
         let mut names = BuildNames {
             cx: self.cx,
+            callback: callback.span(),
             same: true,
         };
         names.visit_expression(callback);
@@ -1004,6 +1007,18 @@ impl<'c, 'x, 'y> Proof<'c, 'x, 'y> {
 
     fn element(&mut self, element: &JSXElement<'_>) -> bool {
         let native = !is_component_tag(&element.opening_element.name);
+        // A user component's body is user code: `.map` runs it for every row it makes again,
+        // `<For>` once per row (#232: `function Row() { console.log("row"); … }`). Solid's own
+        // components run none but what they are given (`Dynamic` the component it is given).
+        if !native
+            && self
+                .cx
+                .calls()
+                .component(element.node_id())
+                .is_none_or(|component| component == SolidComponent::Dynamic)
+        {
+            return false;
+        }
         for attribute in &element.opening_element.attributes {
             solid_kernel::work::tick();
             let attribute = match attribute {
@@ -1686,15 +1701,35 @@ impl Prims<'_, '_, '_> {
 /// ([`accessor_call`]) or a pure built-in given primitives ([`pure_built_in`]); a conversion
 /// (an arithmetic, relational or bitwise operator, `+`, a unary `+`, `-` or `~`, a template's
 /// part) only of primitives; no `new`, tagged template, `import()`, assignment, update,
-/// `delete`, `in`, `instanceof`, `await`, `yield`, spread or class. A member read is taken
-/// for a read (a getter of the item's own is not seen: the residual). Functions and JSX
-/// written in it are not its own code (the proof walks the JSX).
+/// `delete`, `in`, `instanceof`, `await`, `yield`, spread or class; a member read only where
+/// the effects oracle proves it runs no getter (`o.v` of `{ get v() { … } }`; an item not
+/// proven plain data). Functions and JSX written in it are not its own code (the proof walks
+/// the JSX).
 struct RowCode<'c, 'x, 'y> {
     prims: Prims<'c, 'x, 'y>,
     ok: bool,
 }
 
 impl<'a> Visit<'a> for RowCode<'_, '_, '_> {
+    /// A member read may run a getter (`o.v` of `{ get v() { … } }`, an item that is a class
+    /// instance): only one the effects oracle proves runs no user code is taken.
+    fn visit_expression(&mut self, expression: &Expression<'a>) {
+        if (expression.is_member_expression()
+            || matches!(expression, Expression::ChainExpression(_)))
+            && !self.plain_read(expression)
+            && !self
+                .prims
+                .cx
+                .effects()
+                .vouching(OWN_CODE, &vouched, |oracle| oracle.expression(expression))
+                .is_pure()
+        {
+            self.ok = false;
+            return;
+        }
+        walk::walk_expression(self, expression);
+    }
+
     fn enter_node(&mut self, kind: oxc_ast::AstKind<'a>) {
         solid_kernel::work::tick();
         use oxc_ast::AstKind;
@@ -1806,6 +1841,25 @@ impl<'a> Visit<'a> for RowCode<'_, '_, '_> {
 }
 
 impl RowCode<'_, '_, '_> {
+    /// A static member read the facts prove runs no getter: of an object literal of data
+    /// properties only (`{ index }.index`), or of a literal list's row
+    /// (`CheckCx::literal_row`); a key it lacks is `Object.prototype`'s, intact under the
+    /// fix-offer gate.
+    fn plain_read(&self, expression: &Expression<'_>) -> bool {
+        let Expression::StaticMemberExpression(member) = expression else {
+            return false;
+        };
+        !member.optional
+            && match member.object.without_parentheses() {
+                Expression::ObjectExpression(object) => data_only(object),
+                Expression::Identifier(row) => self
+                    .prims
+                    .symbol(row)
+                    .is_some_and(|symbol| self.prims.cx.literal_row(symbol)),
+                _ => false,
+            }
+    }
+
     fn narrowed(&mut self, narrow: Option<SymbolId>, visit: impl FnOnce(&mut Self)) {
         let pushed = narrow.is_some();
         self.prims.narrowed.extend(narrow);
@@ -1818,14 +1872,52 @@ impl RowCode<'_, '_, '_> {
 
 /// The names a callback reads that may hold another value in the server's build than in the
 /// client's (#232 (c), [`Proof::same_in_both_builds`]).
+///
+/// A binding declared outside the callback holds what its initializer or its writes gave it,
+/// which may be an import's (`const L = LABEL`, `createSignal(LABEL)`): only one the constants
+/// know (`CheckCx::value`), a plain signal's accessor that holds a literal for good
+/// (`Calls::held`), a function, a class or a Solid import is taken (review opus-232).
 struct BuildNames<'c, 'x, 'y> {
     cx: &'c CheckCx<'x, 'y>,
+    /// The callback's span: a binding declared inside is the row's own.
+    callback: Span,
     same: bool,
+}
+
+impl BuildNames<'_, '_, '_> {
+    /// The binding `identifier` resolves to, when it is declared outside the callback and is
+    /// neither an import (asked apart) nor a function or a class.
+    fn outer(&self, identifier: &IdentifierReference<'_>) -> Option<SymbolId> {
+        let scoping = &self.cx.facts.scoping;
+        let symbol = scoping
+            .get_reference(identifier.reference_id.get()?)
+            .symbol_id()?;
+        let flags = scoping.symbol_flags(symbol);
+        let span = scoping.symbol_span(symbol);
+        (!flags.is_import()
+            && !flags.intersects(SymbolFlags::Function | SymbolFlags::Class)
+            && !(self.callback.start <= span.start && span.end <= self.callback.end))
+            .then_some(symbol)
+    }
 }
 
 impl<'a> Visit<'a> for BuildNames<'_, '_, '_> {
     fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
         solid_kernel::work::tick();
+    }
+
+    /// An outer binding read as a value: one the constants know.
+    fn visit_expression(&mut self, expression: &Expression<'a>) {
+        if let Expression::Identifier(identifier) = expression
+            && self.outer(identifier).is_some()
+        {
+            use solid_semantic::Value;
+            if !matches!(self.cx.value(expression), Value::Known(_) | Value::OneOf(_)) {
+                self.same = false;
+            }
+            return;
+        }
+        walk::walk_expression(self, expression);
     }
 
     /// A native element's event handler runs on an event, in the client, under both forms:
@@ -1856,6 +1948,11 @@ impl<'a> Visit<'a> for BuildNames<'_, '_, '_> {
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        // A plain signal that holds a literal for good holds it in both builds.
+        if accessor_call(self.cx, call).is_some_and(|getter| self.cx.calls().held(getter).is_some())
+        {
+            return;
+        }
         // A pure built-in's callee is the same in both builds.
         if pure_built_in(self.cx, &call.callee).is_some() {
             for argument in &call.arguments {
@@ -1874,7 +1971,10 @@ impl<'a> Visit<'a> for BuildNames<'_, '_, '_> {
             .and_then(|reference| scoping.get_reference(reference).symbol_id())
         {
             Some(symbol) => {
-                if scoping.symbol_flags(symbol).is_import() && !self.cx.imports().from_solid(symbol)
+                // An outer binding named other than as a value (a tag, a shorthand).
+                if (scoping.symbol_flags(symbol).is_import()
+                    && !self.cx.imports().from_solid(symbol))
+                    || self.outer(identifier).is_some()
                 {
                     self.same = false;
                 }

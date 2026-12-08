@@ -1514,6 +1514,14 @@ fn reads_after_await_never_stale_review() {
             "",
             "<p><button onClick={async () => { setS(2); await null; }} />{m()}</p>",
         ),
+        // Review (opus-232): a content property empties the element's children, not the
+        // element: the button still shows, and a click on it writes `s`.
+        module(
+            "1",
+            "return s();",
+            "",
+            "<p><button textContent=\"Go\" onClick={() => setS(2)} />{m()}</p>",
+        ),
         module(
             "1",
             "return s();",
