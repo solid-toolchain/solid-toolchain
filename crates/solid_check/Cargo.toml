@@ -8,8 +8,10 @@ readme = "README.md"
 description = "Read-only checks (lint rules) over the compiler's tree, facts and plans."
 
 [dependencies]
+oxc_allocator.workspace = true
 oxc_ast.workspace = true
 oxc_ast_visit.workspace = true
+oxc_parser.workspace = true
 oxc_semantic.workspace = true
 oxc_span.workspace = true
 oxc_str.workspace = true
@@ -23,7 +25,6 @@ solid_syntax.workspace = true
 xxhash-rust.workspace = true
 
 [dev-dependencies]
-oxc_allocator.workspace = true
 # The work counter, for the scaling kit (tests/support/scaling.rs).
 solid_kernel = { workspace = true, features = ["count-work"] }
 

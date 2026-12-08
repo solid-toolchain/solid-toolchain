@@ -1218,6 +1218,27 @@ fn linear() {
         },
         check,
     );
+    // #316: in an opaque module, n exported components each holding sinks and nested
+    // functions: the exports found once, each sink two binary searches.
+    assert_linear(
+        "no-innerhtml: global reads in an opaque module",
+        500,
+        |n| {
+            let components: String = (0..n)
+                .map(|i| {
+                    format!(
+                        "export const C{i} = () => {{ const f = () => 1; const g = () => 2; return <div><p innerHTML={{location.hash + \"{i}\"}} /><p innerHTML={{`${{window.name}}`}} /></div>; }};\n"
+                    )
+                })
+                .collect();
+            format!("eval(\"1\");\n{components}")
+        },
+        |source| {
+            let found = run(&JSX, source).len();
+            assert!(found > 0);
+            found
+        },
+    );
     // #73: proven conflicts, each element's markup and value compared once.
     assert_linear(
         "no-innerhtml: proven conflicts",
@@ -1402,5 +1423,261 @@ fn every_fix_applies_once() {
         let fix = diagnostics[0].suggestions.first().expect("a fix");
         let fixed = fix.apply(source);
         assert!(run(&JSX, &fixed).is_empty(), "{fixed}");
+    }
+}
+
+/// The kinds reported on a whole module (not wrapped by [`module`]).
+fn module_kinds(setup: &Setup, source: &str) -> Vec<&'static str> {
+    reports(setup, source)
+        .into_iter()
+        .map(|(kind, ..)| kind)
+        .collect()
+}
+
+fn opaque_eval_reports(eval: &str) -> Vec<&'static str> {
+    module_kinds(
+        &JSX,
+        &format!("{eval}\nexport const C = () => <div innerHTML={{location.hash}} />;\n"),
+    )
+}
+
+#[test]
+fn opaque_eval_var_is_silent() {
+    assert!(opaque_eval_reports(r#"eval("var location = 1");"#).is_empty());
+}
+
+#[test]
+fn opaque_eval_function_is_silent() {
+    assert!(opaque_eval_reports(r#"eval("function location(){}");"#).is_empty());
+}
+
+#[test]
+fn opaque_eval_non_literal_is_silent() {
+    assert!(opaque_eval_reports("eval(s);").is_empty());
+}
+
+#[test]
+fn opaque_eval_literal_reports() {
+    assert_eq!(opaque_eval_reports(r#"eval("1");"#), ["dangerous"]);
+}
+
+#[test]
+fn opaque_eval_lexical_declaration_is_silent() {
+    // Only code that cannot certainly throw counts as inert; a declaration is not admitted
+    // (`eval("let x; let x;")` throws, so would a strict-mode early error in one).
+    assert!(opaque_eval_reports(r#"eval("let x = 1");"#).is_empty());
+}
+
+#[test]
+fn opaque_eval_that_may_throw_is_silent() {
+    // A throwing string stops the module before the export runs (#316 review follow-up).
+    for source in [
+        r#"eval("throw 1");"#,
+        r#"eval("null.x");"#,
+        r#"eval("010");"#,
+        r#"eval("u"); let u;"#,
+        r#"const f = () => { throw 1 }; eval("f()");"#,
+    ] {
+        assert_eq!(opaque_eval_reports(source), [] as [&str; 0], "{source}");
+    }
+}
+
+#[test]
+fn opaque_eval_checks_all_calls_and_parses_the_cooked_source() {
+    for source in [
+        r#"eval("if (true) { function location() {} }");"#,
+        r#"eval("class Location {}");"#,
+        r#"eval("for (var location of []) {}");"#,
+        r#"eval("\x76ar location = 1");"#,
+        r#"eval(`var location = 1`);"#,
+        r#"eval("var {");"#,
+        r#"eval("eval(code)");"#,
+        r#"eval("with ({}) {}");"#,
+        r#"eval("1"); eval(s);"#,
+        r#"eval(s); eval("1");"#,
+        r#"eval("1"); const run = () => eval(s);"#,
+        r#"(0, eval)("var location = 1");"#,
+        r#"(0, eval)(s);"#,
+        r#"(eval(s), eval)("1");"#,
+        r#"eval("1", eval(s));"#,
+        r#"eval("1"); eval`1`;"#,
+        // Declarations are not admitted as inert (they may throw).
+        r#"eval("const x = 'var'; /* function f() {} */ x");"#,
+        r#"eval("1"); (0, eval)(`let x = 1`);"#,
+        r#"eval("1"); new Function(s);"#,
+        r#"eval("1"); const run = eval; run(s);"#,
+        r#"eval("1"); globalThis["eval"](s);"#,
+    ] {
+        assert_eq!(opaque_eval_reports(source), [] as [&str; 0], "{source}");
+    }
+    for source in [r#"eval(`1`);"#, r#"(0, eval)("1");"#, r#"eval?.("1");"#] {
+        assert_eq!(opaque_eval_reports(source), ["dangerous"], "{source}");
+    }
+}
+
+#[test]
+fn opaque_eval_deep_source_is_silent() {
+    let malformed = format!(r#"eval("{}");"#, "[".repeat(512));
+    assert!(opaque_eval_reports(&malformed).is_empty());
+
+    let source = format!(r#"eval("{}1{}");"#, "(".repeat(10_000), ")".repeat(10_000));
+    assert!(opaque_eval_reports(&source).is_empty());
+}
+
+#[test]
+fn opaque_eval_report_is_local_to_the_module_and_has_no_fix() {
+    let sinks = r#"export const C = () => <div><div innerHTML={location.hash} /><div innerHTML={window.name} /></div>;"#;
+    let safe = format!("eval(\"1\");\n{sinks}");
+    let unknown = format!("{sinks}\neval(s);");
+    for source in [&safe, &unknown, &safe] {
+        let diagnostics = run(&JSX, source);
+        assert_eq!(diagnostics.len(), if source == &safe { 2 } else { 0 });
+        assert!(
+            diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.suggestions.is_empty())
+        );
+    }
+}
+
+/// #316: literal evals that cannot declare in sloppy code keep the global-read report on
+/// reachable elements of exported functions.
+#[test]
+fn an_opaque_module_keeps_a_value_read_from_a_global() {
+    for source in [
+        // The issue's reproducer.
+        "eval(\"1\");\nexport const C = () => <div innerHTML={window.location.hash} />;\n",
+        "export const C = () => <div innerHTML={location.hash} />;\neval(\"1\");\n",
+        "eval(\"1\");\nexport const C = function () { const x = 1; return <div innerHTML={document.cookie} />; };\n",
+        "eval(\"1\");\nexport default function () { return <main><div innerHTML={payload} /></main>; }\n",
+        "eval(\"1\");\nexport default () => <div prop:innerHTML={location.hash} />;\n",
+        "eval(\"1\");\nconst C = () => <div innerHTML={location?.hash} />;\nexport { C };\n",
+        "eval(\"1\");\nconst C = () => <div innerHTML={window[\"name\"]} />;\nexport default C;\n",
+        "eval(\"1\");\nexport const C = () => <div innerHTML={\"<p>\" + location.hash} />;\n",
+        "eval(\"1\");\nexport const C = () => <div innerHTML={`<p>${location.hash}</p>`} />;\n",
+        "eval(\"1\");\nexport const C = () => <div innerHTML={(0, location.hash)} />;\n",
+        // A literal condition still folds.
+        "eval(\"1\");\nexport const C = () => <div>{true && <div innerHTML={location.hash} />}</div>;\n",
+    ] {
+        assert_eq!(module_kinds(&JSX, source), ["dangerous"], "{source}");
+    }
+    // `.tsx`: the wrappers TypeScript adds run nothing.
+    let typed =
+        "eval(\"1\");\nexport const C = () => <div innerHTML={(location as any).hash!} />;\n";
+    assert_eq!(module_kinds(&TYPED, typed), ["dangerous"], "{typed}");
+}
+
+/// #316: what stays silent in an opaque module: whatever rests on a claim `eval` may break, or
+/// on facts the module's opacity hides (a `const`'s value, the call graph, a condition).
+#[test]
+fn an_opaque_module_withdraws_what_eval_may_break() {
+    for source in [
+        // Eval can declare within a function too in sloppy output. A reference to eval can escape.
+        "export const C = () => { eval(\"var location = { hash: '' }\"); return <div innerHTML={location.hash} />; };",
+        "const ev = globalThis.eval; const eval2 = ev;\nexport const C = () => <div innerHTML={(eval, location.hash)} />;\n",
+        "import { location } from \"./html\";\neval(\"1\");\nexport const C = () => <div innerHTML={location.hash} />;\n",
+        // The module's own text, a parameter, a `let`, a call, an import.
+        "const H = \"<b>x</b>\";\neval(\"1\");\nexport const C = () => <div innerHTML={H} />;\n",
+        "eval(\"1\");\nexport const C = (props) => <div innerHTML={props.html} />;\n",
+        "let h = \"<b>x</b>\";\neval(\"1\");\nexport const C = () => <div innerHTML={h} />;\n",
+        "eval(\"1\");\nexport const C = () => <div innerHTML={decodeURIComponent(location.hash)} />;\n",
+        "import { html } from \"./html\";\neval(\"1\");\nexport const C = () => <div innerHTML={html} />;\n",
+        "import styles from \"./a.module.css\";\neval(\"1\");\nexport const C = () => <div innerHTML={styles.home} />;\n",
+        // Globals no program writes, and `arguments`.
+        "eval(\"1\");\nexport const C = () => <div innerHTML={undefined} />;\n",
+        "eval(\"1\");\nexport const C = () => <div innerHTML={NaN} />;\n",
+        "eval(\"1\");\nexport function C() { return <div innerHTML={arguments[0]} />; }\n",
+        // A condition the opaque constants do not fold (a `const` would, eval or not).
+        "const OFF = false;\neval(\"1\");\nexport const C = () => <div>{OFF && <div innerHTML={location.hash} />}</div>;\n",
+        "const OFF = false;\neval(\"1\");\nexport const C = () => <div innerHTML={OFF ? location.hash : \"\"} />;\n",
+        "eval(\"1\");\nexport const C = () => <div innerHTML={location.hash || \"\"} />;\n",
+        "const OFF = false;\neval(\"1\");\nexport function C() { if (OFF) return null; return <div innerHTML={location.hash} />; }\n",
+        // A literal condition that rules it out.
+        "eval(\"1\");\nexport const C = () => <div>{false && <div innerHTML={location.hash} />}</div>;\n",
+        // In a component's children: the component decides whether to read them.
+        "import { Show } from \"solid-js\";\neval(\"1\");\nexport const C = () => <Show when={false}><div innerHTML={location.hash} /></Show>;\n",
+        // A function the module does not export (it may never be called), a nested one, a
+        // class's field, a default.
+        "eval(\"1\");\nconst C = () => <div innerHTML={location.hash} />;\n",
+        "eval(\"1\");\nexport const C = () => { const f = () => <div innerHTML={location.hash} />; return null; };\n",
+        "eval(\"1\");\nexport const C = () => { class K { x = <div innerHTML={location.hash} />; } return null; };\n",
+        "eval(\"1\");\nexport const C = (x = <div innerHTML={location.hash} />) => null;\n",
+        // An exported binding the module writes, or one that is no `const`.
+        "eval(\"1\");\nexport function C() { return <div innerHTML={location.hash} />; }\nC = () => null;\n",
+        "eval(\"1\");\nexport let C = () => <div innerHTML={location.hash} />;\n",
+        // A function declaration: a string `eval` runs may rebind it (`C = () => null`), and
+        // the importers read the binding (or its value when `export default C;` runs).
+        "eval(\"1\");\nexport function C() { return <div innerHTML={location.hash} />; }\n",
+        "eval(\"C = () => null\");\nexport function C() { return <div innerHTML={location.hash} />; }\n",
+        "eval(\"1\");\nfunction C() { return <div innerHTML={location.hash} />; }\nexport { C };\n",
+        "eval(\"1\");\nfunction C() { return <div innerHTML={location.hash} />; }\nexport default C;\n",
+        "eval(\"1\");\nexport default function C() { return <div innerHTML={location.hash} />; }\n",
+        // A generator's body runs only as its iterator is driven.
+        "eval(\"1\");\nexport const C = function* () { yield <div innerHTML={location.hash} />; };\n",
+        "eval(\"1\");\nexport default function* () { yield <div innerHTML={location.hash} />; }\n",
+        // After a call of a local function that always throws: certain had `eval` left its
+        // binding as written, undecided otherwise (a `const` no string rebinds, a declaration
+        // one may).
+        "const boom = () => { throw new Error(); };\neval(\"1\");\nexport const C = () => { boom(); return <div innerHTML={location.hash} />; };\n",
+        "function boom() { throw new Error(); }\neval(\"1\");\nexport const C = () => { boom(); return <div innerHTML={location.hash} />; };\n",
+        "const boom = () => { throw new Error(); };\neval(\"1\");\nboom();\nexport const C = () => <div innerHTML={location.hash} />;\n",
+        // After a throw at the module's top level: its body never completes.
+        "eval(\"1\");\nexport const C = () => <div innerHTML={location.hash} />;\nthrow new Error();\n",
+        // At the module's top level.
+        "eval(\"1\");\nexport const node = <div innerHTML={location.hash} />;\n",
+        // A void element's children never build.
+        "eval(\"1\");\nexport const C = () => <input><div innerHTML={location.hash} /></input>;\n",
+    ] {
+        assert!(module_kinds(&JSX, source).is_empty(), "{source}");
+    }
+    // A possible classic script (no `import` nor `export`): sloppy code, where a direct eval
+    // may declare a `var` that shadows the global, and `with`.
+    for source in [
+        "function C() { eval(\"var location = { hash: '' }\"); return <div innerHTML={location.hash} />; }\n",
+        "function C() { with ({ location: { hash: \"\" } }) { return <div innerHTML={location.hash} />; } }\n",
+    ] {
+        let allocator = Allocator::default();
+        let parsed = solid_syntax::parse_source(&allocator, source, SourceType::jsx()).is_ok();
+        if parsed {
+            assert!(module_kinds(&JSX, source).is_empty(), "{source}");
+        }
+    }
+}
+
+/// #316 review probes: declarations a sloppy direct eval hoists into the calling scope,
+/// further evaluation and the literal bound all withhold the report.
+#[test]
+fn opaque_eval_sloppy_declarations_and_the_bound() {
+    let at_bound = format!(r#"eval("{}1");"#, " ".repeat(255));
+    let past_bound = format!(r#"eval("{}1");"#, " ".repeat(256));
+    // The bound counts decoded bytes: 101 of them here.
+    let escaped = format!(r#"eval("{}1");"#, r"\x20".repeat(100));
+    for source in [
+        r#"eval("try { var location = 1 } catch (e) {}");"#,
+        r#"eval("try {} catch (e) { var e = 1 }");"#,
+        r#"eval("switch (1) { case 1: var location }");"#,
+        r#"eval("if (1) function location() {}");"#,
+        r#"eval("l: function location() {}");"#,
+        r#"eval("async function location() {}");"#,
+        r#"eval("for (var k in {}) ;");"#,
+        r#"eval("\u0076ar location = 1");"#,
+        r#"eval("v\u{61}r location = 1");"#,
+        r#"eval(`${"var location = 1"}`);"#,
+        r#"eval(String.raw`var location = 1`);"#,
+        r#"eval("eval('1')");"#,
+        r#"eval("1 <!-- x\nvar location = 1");"#,
+        r#"eval("1\n--> x\nvar location = 1");"#,
+        r#"eval("() => { var location }");"#,
+        r#"eval("1" + "");"#,
+        r#"eval();"#,
+        r#"eval("1"); window.eval("1");"#,
+        r#"eval("1"); eval?.(s);"#,
+        r#"eval("1"); Function("1");"#,
+        past_bound.as_str(),
+    ] {
+        assert_eq!(opaque_eval_reports(source), [] as [&str; 0], "{source}");
+    }
+    for source in [r#"eval('1');"#, at_bound.as_str(), escaped.as_str()] {
+        assert_eq!(opaque_eval_reports(source), ["dangerous"], "{source}");
     }
 }

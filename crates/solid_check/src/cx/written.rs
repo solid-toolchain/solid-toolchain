@@ -31,6 +31,14 @@
 //!   at `key` only what those tags write. A `mergeProps` default is another use of the
 //!   parameter, so it is not followed.
 //!
+//! # An opaque module (#316)
+//!
+//! [`CheckCx::read_from_global`] checks that the module's only opacity is from inert literal
+//! evals ([`CheckCx::evals_inert`]). It then asks whether the value is
+//! read from a global (`solid_semantic::written::global_read`) in a function the module
+//! exports itself ([`CheckCx::runs_in_export`]). The eval check walks the module and parses
+//! the literals once, on the first qualifying global read.
+//!
 //! Cost: the closed bindings, one walk of the module on first need; the forwarded props, one
 //! walk of the module's component tags on the first prop leaf, each attribute's value judged
 //! once; whether a component is rendered only by its tags, once per component; then hash
@@ -43,6 +51,7 @@ use oxc_ast::ast::{
     JSXOpeningElement,
 };
 use oxc_ast_visit::{Visit, walk};
+use oxc_span::GetSpan;
 use oxc_str::CompactStr;
 use oxc_syntax::node::NodeId;
 use rustc_hash::FxHashMap;
@@ -52,10 +61,13 @@ use solid_semantic::written::Written;
 
 use crate::CheckCx;
 
+mod eval;
+
 #[derive(Default)]
 pub(crate) struct Cells {
     answers: RefCell<FxHashMap<NodeId, Written>>,
     closed: OnceCell<ModuleClosed>,
+    eval_only_inert: OnceCell<bool>,
     sites: OnceCell<Sites>,
     /// By component: it escapes nowhere and every site is a tag (one pass over its sites).
     tags_only: RefCell<FxHashMap<FnId, bool>>,
@@ -103,6 +115,28 @@ impl CheckCx<'_, '_> {
         );
         self.shared.written.answers.borrow_mut().insert(node, found);
         found
+    }
+
+    /// Whether an exported function runs a global read in a module made opaque only by inert
+    /// evals ([`Self::evals_inert`]: none declares, assigns, names a module binding or can
+    /// certainly throw, so none stops the export from running; see "An opaque module").
+    pub fn read_from_global(&self, expression: &Expression<'_>) -> bool {
+        self.values().opaque()
+            && solid_semantic::written::global_read(&self.facts.scoping, expression).is_some()
+            && self.runs_in_export(expression.span())
+            && self.evals_inert()
+    }
+
+    /// Whether the module's only opacity is literal evals whose code declares no binding,
+    /// assigns no name, names none of the module's bindings and cannot certainly throw where
+    /// the same code in place would be proven to (`eval::eval_only_inert`): no string touches a
+    /// binding of the module, strict or sloppy, `const` or lowered to `var`, nor stops code that
+    /// would run. Found once (a walk of the module, each literal parsed twice).
+    pub(crate) fn evals_inert(&self) -> bool {
+        *self.shared.written.eval_only_inert.get_or_init(|| {
+            let names = self.facts.scoping.symbol_names().collect();
+            eval::eval_only_inert(&self.module.program, &names)
+        })
     }
 
     /// The module's closed signals, stores and local functions, found once.

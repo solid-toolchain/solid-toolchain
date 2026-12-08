@@ -76,6 +76,20 @@
 //!   template's code runs up to the throw, so this is no `Never`: a rule asks it only for what
 //!   must reach an output (`jsx-no-script-url`).
 //!
+//! - **Run in an export** ([`CheckCx::runs_in_export`], apart from [`CheckCx::dead`], #316):
+//!   the converse a rule may need in an opaque module, where the claims `eval` may break
+//!   (a binding never written, a function never called, a `const`'s value) are withdrawn and
+//!   so is every `Never` resting on them. A node in the own code of a function the module
+//!   exports itself, reached from its start through no condition the facts leave undecided,
+//!   in a build whose module body completes: whoever imports the module may call the
+//!   function, and every condition on the way folds (literals do, opaque or not). The function
+//!   is one no code of the module rebinds (a `const`, an anonymous default export; not a
+//!   function declaration, whose binding a strict `eval` writes, and the importers read it),
+//!   and no generator. The certain throws the opaque reading withdraws (a local function that
+//!   always throws: a string may rebind it) leave the node undecided, not running
+//!   ([`CheckCx::never_unless_rebound`]: the same facts read as though every binding stayed
+//!   as written, whose `Never` silences).
+//!
 //! [`CheckCx::reach`] and every rule reading it keep their answers: this fact is apart, asked
 //! by the rules that adopt ruling M. Every part's `Never` feeds the call graph: a function
 //! whose only sites are in a dead getter or an empty array's callback never runs either.
@@ -91,6 +105,17 @@
 
 use std::cell::OnceCell;
 
+use oxc_ast::ast::{
+    ArrowFunctionExpression, BindingPattern, Class, Declaration, ExportDefaultDeclarationKind,
+    Expression, FormalParameters, Function, FunctionBody, ModuleExportName, Program, Statement,
+    VariableDeclaration, VariableDeclarationKind,
+};
+use oxc_ast_visit::Visit;
+use oxc_semantic::Scoping;
+use oxc_syntax::reference::ReferenceId;
+use oxc_syntax::scope::ScopeFlags;
+use oxc_syntax::symbol::SymbolId;
+use rustc_hash::FxHashSet;
 use solid_kernel::Span;
 use solid_semantic::called::Called;
 use solid_semantic::closed::Closed;
@@ -110,6 +135,19 @@ pub(crate) struct Cells {
     /// The closed world on function values (M10); `None`: not read (an opaque module, or past
     /// the depth gate).
     closed: OnceCell<Option<Closed>>,
+    /// The functions the module exports itself, with the code inside each that runs apart
+    /// ([`CheckCx::runs_in_export`]).
+    exported: OnceCell<Vec<Export>>,
+    /// In an opaque module, the mode facts read as though `eval` left every binding as written
+    /// ([`CheckCx::never_unless_rebound`]); `None` past the depth gate.
+    kept: OnceCell<Option<Modes>>,
+}
+
+/// A function the module exports itself (its span), and the spans of the functions and
+/// classes directly inside it (sorted, disjoint): code that runs apart from its body.
+struct Export {
+    span: Span,
+    apart: Vec<Span>,
 }
 
 impl CheckCx<'_, '_> {
@@ -155,63 +193,104 @@ impl CheckCx<'_, '_> {
         self.shared
             .dead
             .modes
-            .get_or_init(|| {
-                let calls = self.calls();
-                if self.depth().is_err() {
-                    return None;
-                }
-                let outside = self.outside();
-                let component = |node| calls.component(node);
-                let opaque = calls.opaque();
-                let scoping = &self.facts.scoping;
-                // Not a top-level binding named like a component: solid-refresh may register
-                // it in a development build, and its proxy runs a component already rendered
-                // in a memo, which catches what the component throws.
-                let registered = |symbol| {
-                    scoping.symbol_scope_id(symbol) == scoping.root_scope_id()
-                        && scoping
-                            .symbol_name(symbol)
-                            .starts_with(|c: char| c.is_ascii_uppercase())
-                };
-                let bound = |symbol| {
-                    let id = calls.bound(symbol).filter(|_| !opaque)?;
-                    let registered = registered(symbol) || registered(calls.canonical(symbol));
-                    (!registered).then(|| calls.get(id).span.start)
-                };
-                // A local component's props it never reads (D3), and whether an empty array's
-                // methods are the built-ins (D4, F4), asked where the walk needs them.
-                let unread = |symbol, key: &str| self.prop_unread(symbol, key);
-                let arrays = || self.intrinsics().intact(Builtin::ArrayProto);
-                // The host's attestations (W4, W5): the build's static marker is the
-                // analysis's, and whether its optimizer may delete a read of `null`'s property.
-                let render = self.options.host.render;
-                let marker_attested = render.static_marker.known().map(String::as_str)
-                    == Some(self.options.static_marker);
-                let nullish_reads = render.property_reads_kept != Known::Known(false);
-                Some(Modes::find_dead(
-                    &self.module.program,
-                    &self.facts.scoping,
-                    self.imports(),
-                    Some(self.values()),
-                    outside
-                        .as_ref()
-                        .map(|outside| outside as &dyn solid_semantic::values::Outside),
-                    self.meta_env(),
-                    Dead {
-                        control: calls.solid_jsx().then_some(LiteralControl {
-                            component: &component,
-                            jsx: self.facts.jsx(),
-                            marker_attested,
-                        }),
-                        bound: &bound,
-                        unread: Some(&unread),
-                        arrays: Some(&arrays),
-                        nullish_reads,
-                    },
-                ))
-            })
+            .get_or_init(|| self.find_dead_modes(false))
             .as_ref()
             .unwrap_or_else(|| self.modes())
+    }
+
+    /// The mode facts with literal control flow and certain throws read
+    /// (`Modes::find_dead`), past the depth gate `None`. `bindings_kept`: a local function's
+    /// certain throw is read even in an opaque module, as though `eval` left every binding as
+    /// written (see [`CheckCx::never_unless_rebound`]); otherwise an opaque module reads
+    /// none.
+    fn find_dead_modes(&self, bindings_kept: bool) -> Option<Modes> {
+        let calls = self.calls();
+        if self.depth().is_err() {
+            return None;
+        }
+        let outside = self.outside();
+        let component = |node| calls.component(node);
+        let opaque = calls.opaque() && !bindings_kept;
+        let scoping = &self.facts.scoping;
+        // Not a top-level binding named like a component: solid-refresh may register
+        // it in a development build, and its proxy runs a component already rendered
+        // in a memo, which catches what the component throws.
+        let registered = |symbol| {
+            scoping.symbol_scope_id(symbol) == scoping.root_scope_id()
+                && scoping
+                    .symbol_name(symbol)
+                    .starts_with(|c: char| c.is_ascii_uppercase())
+        };
+        let bound = |symbol| {
+            let id = calls.bound(symbol).filter(|_| !opaque)?;
+            let registered = registered(symbol) || registered(calls.canonical(symbol));
+            (!registered).then(|| calls.get(id).span.start)
+        };
+        // A local component's props it never reads (D3), and whether an empty array's
+        // methods are the built-ins (D4, F4), asked where the walk needs them.
+        let unread = |symbol, key: &str| self.prop_unread(symbol, key);
+        let arrays = || self.intrinsics().intact(Builtin::ArrayProto);
+        // The host's attestations (W4, W5): the build's static marker is the
+        // analysis's, and whether its optimizer may delete a read of `null`'s property.
+        let render = self.options.host.render;
+        let marker_attested =
+            render.static_marker.known().map(String::as_str) == Some(self.options.static_marker);
+        let nullish_reads = render.property_reads_kept != Known::Known(false);
+        Some(Modes::find_dead(
+            &self.module.program,
+            &self.facts.scoping,
+            self.imports(),
+            Some(self.values()),
+            outside
+                .as_ref()
+                .map(|outside| outside as &dyn solid_semantic::values::Outside),
+            self.meta_env(),
+            Dead {
+                control: calls.solid_jsx().then_some(LiteralControl {
+                    component: &component,
+                    jsx: self.facts.jsx(),
+                    marker_attested,
+                }),
+                bound: &bound,
+                unread: Some(&unread),
+                arrays: Some(&arrays),
+                nullish_reads,
+            },
+        ))
+    }
+
+    /// Whether, in an opaque module, the node at `span` would be proven never built in `build`
+    /// had `eval` left every binding as written: the dead-code fact read with each local
+    /// function's certain throw (which an opaque module's own reading withdraws: a string may
+    /// rebind the function), after one in the node's function or at the module's top level,
+    /// or in an insert of its template ([`Modes::unmounted`]). A rule that reports in an
+    /// opaque module only what `eval` cannot break stays silent there: whether the string
+    /// rebinds the function is undecided, so is whether the node runs. `false` in a module
+    /// that is not opaque ([`CheckCx::dead`] answers there) and past the depth gate. Computed
+    /// once, on first ask.
+    pub(crate) fn never_unless_rebound(&self, span: Span, build: Build) -> bool {
+        if !self.calls().opaque() {
+            return false;
+        }
+        let Some(modes) = self
+            .shared
+            .dead
+            .kept
+            .get_or_init(|| self.find_dead_modes(true))
+        else {
+            return false;
+        };
+        let mode = match build {
+            Build::Client => Mode::Client,
+            Build::Server => Mode::Server,
+        };
+        let [client, server] = modes.unmounted(span);
+        modes.of(span).of(mode) == Run::Never
+            || modes.load().of(mode) == Run::Never
+            || match build {
+                Build::Client => client,
+                Build::Server => server,
+            }
     }
 
     /// Whether the module's body runs to its end in each build, on the dead-code fact's
@@ -273,6 +352,62 @@ impl CheckCx<'_, '_> {
             .as_ref()
     }
 
+    /// Whether the node at `span` runs whenever a function the module exports itself is called,
+    /// in some build ([`CheckCx::runs_in_export_in`]).
+    pub(crate) fn runs_in_export(&self, span: Span) -> bool {
+        self.runs_in_export_in(span, Build::Client) || self.runs_in_export_in(span, Build::Server)
+    }
+
+    /// Whether the node at `span` runs in `build` whenever a function the module exports itself
+    /// is called (see the module documentation, "Run in an export"): its innermost function
+    /// (no nested function or class between) is one the module exports itself and no code may
+    /// rebind (`export default` of an anonymous function or of an arrow, a `const` bound to a
+    /// function or an arrow exported inline or by name: a function declaration's binding is
+    /// one a string `eval` runs may write, `C = () => null`, which the module's importers
+    /// read); the dead-code fact's mode facts answer [`Run::Runs`] at `span` in the build
+    /// (every condition from the function's creation to it folds in its favour), in the
+    /// function's body (not its head: a default runs only for a missing argument), where the
+    /// module's body completes ([`CheckCx::dead_load`] not `Never`); and neither is `Never`
+    /// had `eval` left every binding as written ([`CheckCx::never_unless_rebound`]: a local
+    /// function that always throws, called on the way). `false` past the depth gate. The
+    /// exports are found once (one pass over the module's top level, one walk of each
+    /// exported function's own code, not into the functions it holds); then binary searches.
+    pub(crate) fn runs_in_export_in(&self, span: Span, build: Build) -> bool {
+        if self.depth().is_err() {
+            return false;
+        }
+        let exported = self
+            .shared
+            .dead
+            .exported
+            .get_or_init(|| exports(&self.module.program, &self.facts.scoping));
+        let index = exported.partition_point(|export| export.span.start <= span.start);
+        let Some(export) = index.checked_sub(1).map(|index| &exported[index]) else {
+            return false;
+        };
+        if span.end > export.span.end {
+            return false;
+        }
+        let inner = export
+            .apart
+            .partition_point(|apart| apart.start <= span.start);
+        if inner
+            .checked_sub(1)
+            .is_some_and(|index| span.end <= export.apart[index].end)
+        {
+            return false;
+        }
+        let mode = match build {
+            Build::Client => Mode::Client,
+            Build::Server => Mode::Server,
+        };
+        let modes = self.dead_modes();
+        modes.of(span).of(mode) == Run::Runs
+            && modes.in_body(export.span.start, span.start)
+            && self.dead_load().of(mode) != Run::Never
+            && !self.never_unless_rebound(span, build)
+    }
+
     /// Whether no module can read the module's bindings once its body fails (research D2), so
     /// that an export of a module whose body never completes is no way to run:
     ///
@@ -309,5 +444,150 @@ impl CheckCx<'_, '_> {
         solid_semantic::imports::acyclic(&self.module.program, |source| {
             solid && solid_semantic::is_solid_module(source)
         })
+    }
+}
+
+/// The functions `program` exports itself (see [`CheckCx::runs_in_export`]), in source order.
+fn exports(program: &Program<'_>, scoping: &Scoping) -> Vec<Export> {
+    // The local names exported by a specifier or `export default name`.
+    let mut named: FxHashSet<SymbolId> = FxHashSet::default();
+    let mut name = |reference: ReferenceId| {
+        if let Some(symbol) = scoping.get_reference(reference).symbol_id() {
+            named.insert(symbol);
+        }
+    };
+    for statement in &program.body {
+        solid_kernel::work::tick();
+        match statement {
+            Statement::ExportNamedDeclaration(export) => {
+                for specifier in &export.specifiers {
+                    if let ModuleExportName::IdentifierReference(local) = &specifier.local {
+                        name(local.reference_id());
+                    }
+                }
+            }
+            Statement::ExportDefaultDeclaration(export) => {
+                if let ExportDefaultDeclarationKind::Identifier(local) = &export.declaration {
+                    name(local.reference_id());
+                }
+            }
+            _ => {}
+        }
+    }
+    // No function declaration but an anonymous default export (whose binding, `*default*`, no
+    // code can name): a strict `eval` writes any binding of the module it names (`C = () =>
+    // null`, a function declaration's binding is mutable), and the module's importers read
+    // that binding (`export function C`, `export { C }`, `export default function C`), or its
+    // value when `export default C;` runs, perhaps after the string did.
+    let mut found: Vec<Export> = Vec::new();
+    for statement in &program.body {
+        solid_kernel::work::tick();
+        match statement {
+            Statement::VariableDeclaration(variables) => {
+                constants(variables, false, &named, &mut found);
+            }
+            Statement::ExportDeclaration(declared) => {
+                if let Declaration::VariableDeclaration(variables) = &declared.declaration {
+                    constants(variables, true, &named, &mut found);
+                }
+            }
+            Statement::ExportDefaultDeclaration(declared) => match &declared.declaration {
+                ExportDefaultDeclarationKind::FunctionDeclaration(function) => {
+                    if function.id.is_none()
+                        && !function.generator
+                        && let Some(body) = &function.body
+                    {
+                        found.push(export(function.span, &function.params, body));
+                    }
+                }
+                other => {
+                    if let Some(expression) = other.as_expression()
+                        && let Some(export) = function_value(expression)
+                    {
+                        found.push(export);
+                    }
+                }
+            },
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The `const` declarators of `variables` bound to a function or an arrow, exported inline
+/// (`exported`) or by a name in `named`.
+fn constants(
+    variables: &VariableDeclaration<'_>,
+    exported: bool,
+    named: &FxHashSet<SymbolId>,
+    found: &mut Vec<Export>,
+) {
+    if variables.kind != VariableDeclarationKind::Const {
+        return;
+    }
+    for declarator in &variables.declarations {
+        solid_kernel::work::tick();
+        let BindingPattern::BindingIdentifier(id) = &declarator.id else {
+            continue;
+        };
+        if !(exported || named.contains(&id.symbol_id())) {
+            continue;
+        }
+        if let Some(export) = declarator.init.as_ref().and_then(function_value) {
+            found.push(export);
+        }
+    }
+}
+
+/// A function or an arrow written as `expression` (through parentheses).
+fn function_value(expression: &Expression<'_>) -> Option<Export> {
+    match expression.without_parentheses() {
+        // A generator's body runs only as its iterator is driven, not at its call.
+        Expression::FunctionExpression(function) if !function.generator => function
+            .body
+            .as_ref()
+            .map(|body| export(function.span, &function.params, body)),
+        Expression::ArrowFunctionExpression(arrow) => {
+            let mut apart = Apart(Vec::new());
+            apart.visit_formal_parameters(&arrow.params);
+            apart.visit_arrow_function_body(&arrow.body);
+            Some(Export {
+                span: arrow.span,
+                apart: apart.0,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// An exported function, with the functions and classes directly inside its own code.
+fn export(span: Span, params: &FormalParameters<'_>, body: &FunctionBody<'_>) -> Export {
+    let mut apart = Apart(Vec::new());
+    apart.visit_formal_parameters(params);
+    apart.visit_function_body(body);
+    Export {
+        span,
+        apart: apart.0,
+    }
+}
+
+/// The functions and classes a walk meets, not walked into: in source order, disjoint.
+struct Apart(Vec<Span>);
+
+impl<'a> Visit<'a> for Apart {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
+    fn visit_function(&mut self, function: &Function<'a>, _: ScopeFlags) {
+        self.0.push(function.span);
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        self.0.push(arrow.span);
+    }
+
+    fn visit_class(&mut self, class: &Class<'a>) {
+        self.0.push(class.span);
     }
 }

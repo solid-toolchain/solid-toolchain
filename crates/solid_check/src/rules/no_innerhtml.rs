@@ -30,7 +30,16 @@
 //! What the facts do not answer is not reported ([`Written::Unknown`], #73 and #65: an opaque
 //! module, a leaf the constants do not fold, the module's own data literal exported or passed
 //! on with no write seen): the value may well be the program's own text, and a report there
-//! would claim an input the facts do not show.
+//! would claim an input the facts do not show. Exception (#316): a global read
+//! (`location.hash`, `window.name`, or such a read in a `+` or template) can report in
+//! an exported function when literal evals are the module's sole source of opacity
+//! ([`CheckCx::read_from_global`]). The eval sources must parse as scripts and contain
+//! no `var`, function or class declarations, including in nested blocks. `let` and
+//! `const` stay scoped to the eval even in sloppy bundles. Unknown arguments, further
+//! evaluation and other opaque uses withhold the report. The existing reachability
+//! checks apply to the function's own code and the module body. Eval can still assign
+//! to an exported function declaration, including `export default function C`; the
+//! check treats the written function body as it does on main.
 //!
 //! **A type proves nothing here.** TypeScript's type of the value says what the program claims
 //! of it, not where it comes from: `html as "<i>x</i>"`, `const t: "<i>x</i>" = input` (an
@@ -170,7 +179,7 @@ use solid_plan::effective::{ContentKey, ContentWriter, Mode, Reasons, Sink, Writ
 use solid_semantic::Needs;
 use solid_semantic::host::Build;
 use solid_semantic::values::{Const, Value};
-use solid_semantic::written::Written;
+use solid_semantic::written::{Unwritten, Written};
 
 use crate::{Check, CheckCx, Visits};
 
@@ -330,14 +339,22 @@ fn report_accepted(cx: &mut CheckCx<'_, '_>, attribute: &JSXAttribute<'_>, diagn
 }
 
 /// `innerHTML` or `prop:innerHTML` whose value may be a string the program does not write: a
-/// leaf whose value comes from elsewhere ([`Written::Dynamic`]). Not where the facts say
-/// nothing of where it comes from ([`Written::Unknown`]: an opaque module, a leaf the
-/// constants do not fold, the module's own data literal whose closure is not decided).
+/// leaf whose value comes from elsewhere ([`Written::Dynamic`]), or, in a module opaque only
+/// through inert literal evals ([`CheckCx::evals_inert`]), a value
+/// read from a global in a function the module exports
+/// ([`CheckCx::read_from_global`], #316). Not where the facts say nothing of where it comes
+/// from ([`Written::Unknown`]: an opaque module, a leaf the constants do not fold, the
+/// module's own data literal whose closure is not decided).
 fn dangerous(cx: &mut CheckCx<'_, '_>, attribute: &JSXAttribute<'_>) {
     let Some(value) = expression(attribute) else {
         return;
     };
-    if !matches!(cx.written(value), Written::Dynamic { .. }) {
+    let dangerous = match cx.written(value) {
+        Written::Dynamic { .. } => true,
+        Written::Unknown(Unwritten::Opaque) => cx.read_from_global(value),
+        Written::Constant | Written::Unknown(Unwritten::Unfolded { .. }) => false,
+    };
+    if !dangerous {
         return;
     }
     let diagnostic = cx.diagnostic(attribute.span, DANGEROUS, Vec::new());

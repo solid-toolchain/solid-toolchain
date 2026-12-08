@@ -62,13 +62,23 @@
 //!   constants call dynamic, as on main: another module, or code of this one through what it
 //!   is given, may write it.
 //!
+//! # An opaque module (#316)
+//!
+//! [`global_read`] finds a leaf whose value is syntactically read from a global: a read
+//! of an unbound name (excluding `undefined`, `NaN`, `Infinity` and `arguments`) or
+//! a chain of member reads rooted at one (`location.hash`, `window["name"]`,
+//! `location?.hash`). It follows the operands of a `+` or template, parentheses,
+//! TypeScript wrappers and a comma's last operand. Result choices of `?:`, `&&`, `||`
+//! and `??` use the constants, which may be opaque. The caller checks whether eval can
+//! introduce a binding that changes name resolution in sloppy output.
+//!
 //! Cost: one walk of the operator spine (the constants' own, kept by node), per leaf that
 //! is a member read one walk up its chain of objects (and once over an array literal's
 //! elements at its root), and each operand of an unfolded `+` or template once (an explicit
 //! stack; each operand's value is the constants', kept by node): linear in the expression. The
 //! constants and the call graph are the module's, computed once.
 
-use oxc_ast::ast::{ArrayExpressionElement, BinaryOperator, Expression};
+use oxc_ast::ast::{ArrayExpressionElement, BinaryOperator, ChainElement, Expression};
 use oxc_semantic::Scoping;
 use oxc_span::Span;
 
@@ -165,6 +175,75 @@ pub fn written_where(
         (None, Some(_)) if values.opaque() => Written::Unknown(Unwritten::Opaque),
         (None, Some(span)) => Written::Unknown(Unwritten::Unfolded { span }),
         (None, None) => Written::Constant,
+    }
+}
+
+/// The first leaf of `expression` read from a global (see the module documentation, "An opaque
+/// module"): followed through parentheses, TypeScript wrappers, the comma operator's last
+/// operand and the operands of `+` and templates. A question about the syntax and the scopes
+/// alone. The caller checks for dynamic declarations. Linear in the expression.
+pub fn global_read(scoping: &Scoping, expression: &Expression<'_>) -> Option<Span> {
+    let mut pending: Vec<&Expression<'_>> = vec![expression];
+    while let Some(expression) = pending.pop() {
+        solid_kernel::work::tick();
+        match expression {
+            Expression::ParenthesizedExpression(inner) => pending.push(&inner.expression),
+            Expression::TSAsExpression(inner) => pending.push(&inner.expression),
+            Expression::TSSatisfiesExpression(inner) => pending.push(&inner.expression),
+            Expression::TSNonNullExpression(inner) => pending.push(&inner.expression),
+            Expression::TSTypeAssertion(inner) => pending.push(&inner.expression),
+            Expression::SequenceExpression(sequence) => {
+                if let Some(last) = sequence.expressions.last() {
+                    pending.push(last);
+                }
+            }
+            Expression::BinaryExpression(binary) if binary.operator == BinaryOperator::Addition => {
+                pending.push(&binary.right);
+                pending.push(&binary.left);
+            }
+            Expression::TemplateLiteral(template) => {
+                pending.extend(template.expressions.iter().rev());
+            }
+            leaf if rooted_at_global(scoping, leaf) => {
+                return Some(oxc_span::GetSpan::span(leaf));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Globals no program writes (their read is a constant), and `arguments` (a function's own).
+const NOT_GLOBAL_DATA: [&str; 4] = ["undefined", "NaN", "Infinity", "arguments"];
+
+/// A read of a global, or a chain of member reads (static, computed, optional; through
+/// parentheses and TypeScript wrappers) rooted at one: no call anywhere on the chain.
+fn rooted_at_global(scoping: &Scoping, expression: &Expression<'_>) -> bool {
+    let mut current = expression;
+    loop {
+        solid_kernel::work::tick();
+        current = match current {
+            Expression::ParenthesizedExpression(inner) => &inner.expression,
+            Expression::TSAsExpression(inner) => &inner.expression,
+            Expression::TSSatisfiesExpression(inner) => &inner.expression,
+            Expression::TSNonNullExpression(inner) => &inner.expression,
+            Expression::TSTypeAssertion(inner) => &inner.expression,
+            Expression::StaticMemberExpression(member) => &member.object,
+            Expression::ComputedMemberExpression(member) => &member.object,
+            Expression::ChainExpression(chain) => match &chain.expression {
+                ChainElement::StaticMemberExpression(member) => &member.object,
+                ChainElement::ComputedMemberExpression(member) => &member.object,
+                _ => return false,
+            },
+            Expression::Identifier(identifier) => {
+                return scoping
+                    .get_reference(identifier.reference_id())
+                    .symbol_id()
+                    .is_none()
+                    && !NOT_GLOBAL_DATA.contains(&identifier.name.as_str());
+            }
+            _ => return false,
+        };
     }
 }
 

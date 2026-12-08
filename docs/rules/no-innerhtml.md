@@ -144,7 +144,30 @@ a member of data some code of the module writes with a value from anywhere, JSX.
 facts do not answer is not (`Written::Unknown`, #73 and #65): an opaque module (a classic
 script, `eval`, nesting past the depth gate) and a leaf the constants do not fold. The value
 may be the program's own text there, and a report would claim an input the facts do not show.
-A member of the module's own data literal stays reported, as on main, when the literal is
+The #316 exception covers a global read (`location.hash`, `window.name`) in the own code of
+a function the module exports. The read can be the value or an operand of a `+` or template,
+through parentheses, TypeScript wrappers or a comma's last operand. The reachability facts
+must show the read runs when the function is called in a build where the module can load.
+
+The module must be opaque solely because of eval calls with literal first arguments, each
+inert (the check jsx-no-script-url uses). The checker parses each string or no-substitution
+template, up to 256 bytes of decoded source, as a script and as strict code. Only the
+expressions jsx-no-script-url lists qualify, so any declaration, any assignment but a plain
+`=` to a global's property (`eval("document.title = 'x'")` still qualifies), a name of one
+of the module's bindings, code that can certainly throw (`eval("throw 1")`,
+`eval("null.x")`, `eval("010")`, a call of a local function that always throws), an argument
+the checker cannot parse, or another dynamic-code trigger withholds the report. So
+`eval("1")` qualifies and `eval("let x = 1")` does not. A top-level
+`eval("var location = 1")` can shadow the global in sloppy bundle output, which is why the
+rule checks the script even when the input is an ES module. A string that throws stops the
+module before the export can run.
+
+The function must be an exported `const` or an anonymous default export, not a generator:
+even strict eval can assign to an exported function declaration, including
+`export default function C`. Global mutations such as installing a getter follow the same
+treatment as ordinary global mutations.
+
+A member of the module's own data literal stays reported when the literal is
 exported (another module may write it), passed on (an alias, a call, `Object.assign(data,
 ...)`), or written with a value from anywhere, a template or `+` of a prop included: the
 module's own code may write through it (`data.body = props.body`, ``data.body =
@@ -314,7 +337,9 @@ Follow-ups: #73 (and #66 item 1, #53).
 - `innerHTML` set through a spread (`{...{ innerHTML: x }}`), a `ref`, or a component's prop.
 - `allowStatic: false` (report every `innerHTML`).
 - What the facts do not answer (#73, #65): any value in an opaque module (a classic script,
-  `eval`, past the depth gate), even a prop; a `const` the constants do not fold.
+  `eval`, past the depth gate), even a prop. A global read in an exported function qualifies
+  for the #316 exception above when every literal eval is inert.
+  A `const` the constants do not fold also stays silent.
 - A conflict the facts do not prove: a value from elsewhere, an expression child or a
   component, `{undefined}`, nested or attributed markup, a choice one of whose outcomes agrees,
   a number (its text is not computed here: `1000000000000000.25` prints `1000000000000000.2`),
