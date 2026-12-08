@@ -287,6 +287,13 @@
 //! as usual, and only Solid's render mounts what a function returns (code that appends a
 //! component's returned nodes itself, `document.body.append(App())`, would mount it).
 //!
+//! Two steps hold only on a premise about the build: a member read of `null` or `undefined`
+//! (an optimizer told that property reads have no effect deletes it) and one in a temporal dead
+//! zone (held on the output of the builds tested only). The answers say whether either was
+//! read anywhere ([`Modes::premised`], both walks): a caller that needs steps every build
+//! keeps (`solid_check`'s `CheckCx::dead_in_every_build`) reads the module again without them
+//! only where one was, and the answers are otherwise the same.
+//!
 //! A bare read of a binding in its temporal dead zone (`u;`, `typeof u;`) or a call of one
 //! (`f(); const f = () => 1`) is not a step: Vite's default production build deletes the read
 //! as an unused identifier and the call of a function it sees is pure, so the code after it
@@ -321,6 +328,8 @@
 //! depth guard, `depth::pruned!`), so they never recurse deeper whatever the module; such a
 //! module answers [`Why::TooDeep`] everywhere. The answers are kept as sorted ranges of the
 //! source, queried by binary search.
+
+use std::cell::Cell;
 
 use oxc_ast::AstKind;
 use oxc_ast::ast::*;
@@ -462,12 +471,29 @@ struct Throws<'s> {
     nullish_reads: bool,
     /// [`Dead::tdz`] (and [`Dead::nullish_reads`]).
     tdz: bool,
+    /// The steps of [`Premised`] that certainly threw somewhere (`Cell`: found where a step is
+    /// read, which only reads the walk).
+    premised: Cell<Premised>,
     /// How many `delete` operands the walk is in: no read there is in a temporal dead zone
     /// (SWC's minifier deletes `delete u.x; const u = {}`, held 2026-12-08).
     deleting: u32,
     /// The `let` and `const` bindings whose value no optimizer folds into a read
     /// ([`Walk::late_variables`]): recorded by the first walk, read by the second.
     late: FxHashSet<SymbolId>,
+}
+
+/// The certain throws ([`Modes::find_dead`]) that hold only on a premise about the build (see
+/// the module documentation, "Certain throws"), by kind: whether one was read anywhere in the
+/// module. Where none was, reading the module without that kind gives the same answers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Premised {
+    /// A member read of the literal `null` or of `undefined`: a build whose optimizer is told
+    /// that a property read has no effect deletes it ([`Dead::nullish_reads`]).
+    pub nullish: bool,
+    /// A member read of a binding in its temporal dead zone ([`Dead::tdz`]): held on the
+    /// output of the builds tested only, and a build lowering `let` to `var` (an ES5 target)
+    /// reads `undefined` or an earlier value there.
+    pub tdz: bool,
 }
 
 /// Whether a node runs in one build (see the module documentation).
@@ -691,6 +717,8 @@ pub struct Modes {
     /// The starts of the `try` statements whose finalizer may end other than normally, sorted
     /// ([`Modes::finally_overrides`]).
     overriding: Vec<u32>,
+    /// The kinds of premised certain throw read ([`Modes::premised`]).
+    premised: Premised,
 }
 
 impl Modes {
@@ -967,6 +995,7 @@ impl Modes {
             nested: 0,
             nullish_reads,
             tdz: tdz && nullish_reads,
+            premised: Cell::new(Premised::default()),
             deleting: 0,
             late,
         };
@@ -978,11 +1007,13 @@ impl Modes {
                 FxHashSet::default(),
             )));
             first.visit_program(program);
-            let (ends, late) = first
+            let (ends, late, premised) = first
                 .throws
-                .map(|throws| (throws.ends, throws.late))
+                .map(|throws| (throws.ends, throws.late, throws.premised.get()))
                 .unwrap_or_default();
-            throws(bound, false, ends, late)
+            let second = throws(bound, false, ends, late);
+            second.premised.set(premised);
+            second
         }));
         walk.visit_program(program);
         if walk.deeper {
@@ -1003,6 +1034,9 @@ impl Modes {
         let mut overriding = std::mem::take(&mut walk.overriding);
         overriding.sort_unstable();
         modes.overriding = overriding;
+        if let Some(throws) = &walk.throws {
+            modes.premised = throws.premised.get();
+        }
         if entangled {
             for answer in &mut modes.answers {
                 answer.client = entangle(answer.client);
@@ -1022,6 +1056,7 @@ impl Modes {
             entangled: false,
             unmounted: Vec::new(),
             overriding: Vec::new(),
+            premised: Premised::default(),
         }
     }
 
@@ -1100,6 +1135,13 @@ impl Modes {
         &self.overriding
     }
 
+    /// The kinds of certain throw resting on a premise about the build that were read, in
+    /// either walk ([`Premised`]; none but from [`Modes::find_dead`]): a caller that needs
+    /// answers every build keeps reads the module again without a kind only where it is set.
+    pub fn premised(&self) -> Premised {
+        self.premised
+    }
+
     /// How many ranges the answers are kept in.
     pub fn ranges(&self) -> usize {
         self.starts.len()
@@ -1130,6 +1172,7 @@ fn flatten(mut intervals: Vec<(u32, u32, u32, Reach)>) -> Modes {
         entangled: false,
         unmounted: Vec::new(),
         overriding: Vec::new(),
+        premised: Premised::default(),
     };
     let push = |modes: &mut Modes, at: u32, reach: Reach| {
         if *modes.starts.last().expect("one range") == at {
@@ -3853,16 +3896,12 @@ impl Walk<'_> {
         };
         let both = |certain: bool| [certain; 2];
         match expression {
-            Expression::StaticMemberExpression(member) if !member.optional => both(
-                throws.nullish_reads
-                    && (self.nullish_literal(&member.object)
-                        || self.in_dead_zone(throws, &member.object)),
-            ),
-            Expression::ComputedMemberExpression(member) if !member.optional => both(
-                throws.nullish_reads
-                    && (self.nullish_literal(&member.object)
-                        || self.in_dead_zone(throws, &member.object)),
-            ),
+            Expression::StaticMemberExpression(member) if !member.optional => {
+                both(self.member_throws(throws, &member.object))
+            }
+            Expression::ComputedMemberExpression(member) if !member.optional => {
+                both(self.member_throws(throws, &member.object))
+            }
             // Marked `/*#__PURE__*/`: terser and Rolldown delete it when its value is unused.
             Expression::CallExpression(call) if !call.optional && !call.pure && !throws.first => {
                 let start = match call.callee.get_inner_expression() {
@@ -3880,6 +3919,26 @@ impl Walk<'_> {
             Expression::JSXElement(element) => self.tag_throws(element),
             _ => [false; 2],
         }
+    }
+
+    /// Whether a member read (not optional) of `object` certainly throws: `object` is the
+    /// literal `null` or `undefined`, or a binding in its temporal dead zone
+    /// ([`Walk::in_dead_zone`]), on the premise of [`Dead::nullish_reads`]. Records the kind
+    /// in [`Throws::premised`].
+    fn member_throws(&self, throws: &Throws<'_>, object: &Expression<'_>) -> bool {
+        if !throws.nullish_reads {
+            return false;
+        }
+        let mut premised = throws.premised.get();
+        if self.nullish_literal(object) {
+            premised.nullish = true;
+        } else if self.in_dead_zone(throws, object) {
+            premised.tdz = true;
+        } else {
+            return false;
+        }
+        throws.premised.set(premised);
+        true
     }
 
     /// At the root of a template (a native element no scan has met), under Solid's transform

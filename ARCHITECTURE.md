@@ -510,6 +510,25 @@ the tree (a cache hit's facts included); with `passes`, on the first analysis th
 `transform`'s `checks: true | { [rule]: level }` (an unknown rule or level is an option error).
 `types.d.ts` (`CheckOptions`, `CheckRules`, `CheckRuleId`) and the package README document them.
 
+*Dead code: silencing and proving* (#390). The dead-code fact (`CheckCx::dead`, research
+D0–D4) has two readings. A rule that stays silent where code never runs (ruling M), or a fact
+that only withholds a claim where it does, reads the generous one: every certain throw, some
+of which hold only on a premise about the build. A consumer that reports, grants a fix or
+proves a path ends because code never runs reads `CheckCx::dead_in_every_build`: the same fact
+built only from steps every build keeps, with no member read in a temporal dead zone (terser
+and SWC delete some, an ES5 target reads `undefined` or the previous iteration's value) and a
+member read of `null` or `undefined` only where the host attests the build keeps it
+(`RenderConfig::property_reads_kept` known `true`: a build told that property reads have no
+effect deletes it). Proving today: the setter walk that withholds `components-return-once`'s
+fixes (`CheckCx::settle_writes`), its dispatch sites (`CheckCx::dispatches`) and the
+starvation window that vouches a timer runs (`CheckCx::vouch_event_loop`). Everything else is
+silencing: ruling M's rules, fact M1's dead writes (`CheckCx::dead_write`: a write ruled out
+only ever makes a signal unchanging, which silences), the template and load answers
+(`CheckCx::unmounted`, `CheckCx::dead_load`), and the `Runs` claims a `Never` can only
+withdraw (`CheckCx::runs_in_export`, `CheckCx::lands`). The strict reading is computed only in
+a module where the generous one read a premised step (`Modes::premised`); elsewhere the two
+answer the same.
+
 *Rules* (eslint-plugin-solid's names and semantics, MIT, narrowed to what the facts decide;
 every one tested reported and not reported, every fix applied and re-checked):
 
@@ -594,7 +613,12 @@ every one tested reported and not reported, every fix applied and re-checked):
   commits at the first flush, after
   the run read the value, and the fix would change what the render settles to. A test made of
   plain signals' reads (through derived accessors, `!`, `===`, logicals) asks only their
-  setters; any other asks every setter of the module.
+  setters; any other asks every setter of the module. A write or a dispatch counts as none
+  only where it never runs in every build (`CheckCx::dead_in_every_build`, #390): a certain
+  throw resting on a premise about the build (a member read in a temporal dead zone, or of
+  `null` or `undefined` where the host does not attest that the build keeps it,
+  `RenderConfig::property_reads_kept`) rules out nothing there, since a fix must never change
+  behaviour.
   Components:
   functions holding JSX of their own, not lowercase-named (a declarator's name, or an object
   literal property's key: `{ control: () => <b /> }`, unless the key names a component or the

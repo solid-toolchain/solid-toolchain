@@ -95,7 +95,9 @@ global timer is not in executes' list of steps that complete, so what follows it
     window may not end (#329: the code that may run between its registration and its task: the
     rest of the registering task, every function on the stack at the registration, a user's
     listener included, the microtasks queued and every other timer's code; not code proven
-    never to run, not a native element's listener for a user's input the module never
+    never to run in every build (#390, `CheckCx::dead_in_every_build`: a read in a temporal
+    dead zone, or of `null` where the host does not attest the build keeps it, proves no code
+    dead here, since some build deletes it), not a native element's listener for a user's input the module never
     dispatches, not the timer's own code after the write, not the module's code before a
     registration in its body). F1-Q asks it per registration, so starving code elsewhere
     silences only the timers whose window holds it: a
