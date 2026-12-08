@@ -120,7 +120,14 @@
 //! `promise.then`, a stored or returned function, code that runs once (an IIFE, `untrack` or
 //! `onSettled` in the body, a native `ref`, an effect whose compute does not re-run), a
 //! cleanup, a computation or an effect created under an owner the module does not show to
-//! outlive it (a `createRoot` callback, and every helper it calls).
+//! outlive it (a `createRoot` callback, and every helper it calls). Nor a value handed whole to
+//! a component of this module that reads that prop at most once per instance (#385 R2,
+//! [`CheckCx::read_once_by_receiver`]: `<B key={x} />`, `B` rendered only by this module's
+//! tags and direct calls, every render site seen, its plain props parameter used only as
+//! `p.k` reads, `p.key` read only in setup outside JSX or in the own code of an in-place
+//! `onSettled` callback written as a statement of its body, or inside an `onMount` callback of
+//! `solid-js`, which Solid 2.0.4 does not export: the call throws, the callback never runs).
+//! A getter there would show nothing new either; asked last, of a use about to be reported.
 //! eslint-plugin-solid reports most of those as untracked reads.
 //!
 //! The lifetime premise: every report assumes the component may still be mounted when the
@@ -560,6 +567,12 @@ fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Vec<Group> {
                 .entry(symbol)
                 .or_insert_with(|| cx.snapshot_constant(component, &captures, snapshot))
         {
+            continue;
+        }
+        // Handed whole to a component of this module that reads that prop at most once per
+        // instance (#385 R2, `CheckCx::read_once_by_receiver`): a getter there would show
+        // nothing new either. Asked last.
+        if matches!(kind, Stale::Jsx) && !shorthand && cx.read_once_by_receiver(span) {
             continue;
         }
         let found = report(cx, symbol, snapshot, scope, span, shorthand, kind);

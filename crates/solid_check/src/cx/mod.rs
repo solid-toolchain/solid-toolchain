@@ -25,6 +25,7 @@ mod intrinsics;
 mod listeners;
 mod literal_consts;
 mod modes;
+mod once_reads;
 mod origins;
 mod props;
 mod raw_text;
@@ -106,6 +107,7 @@ pub struct Shared {
     server_dom: server_dom::Cells,
     delivery: delivery::Cells,
     raw_text: raw_text::Cells,
+    once_reads: once_reads::Cells,
     returned: returned::Cells,
     hydration: hydration::Cells,
 }

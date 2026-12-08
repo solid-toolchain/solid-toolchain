@@ -1,0 +1,2 @@
+# #385 R2, the corpus shape: `Solid.onMount` is undefined under Solid 2.0.4, so the receiver
+# throws before reading the prop; A (snapshot) and B (read in place) are equal across an update.
