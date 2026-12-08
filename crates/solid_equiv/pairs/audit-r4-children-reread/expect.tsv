@@ -1,0 +1,17 @@
+# Ledger-complete audit R4, the read-side limit: the destructured static children (A) and
+# `props.children` (B) read inside `<Show>`. After the clicks hide and show it again, B's
+# `<Show>` runs the children getter again and builds a new `<Outlet />` ("outlet 1", a second
+# "outlet body" and its `order` entry); A inserts the node it built first ("outlet 0"). So
+# `solid/no-destructure` stays reported for this read. The creation order moves as in
+# audit-r4-static-children, so the hydration keys shift and cross-build hydration differs too.
+client	console
+client	dom
+client	order
+hydrate A→B vs A/A	order
+hydrate B/B vs A/A	console
+hydrate B/B vs A/A	dom
+hydrate B/B vs A/A	order
+hydrate B→A vs A/A	dom
+hydrate B→A vs A/A	hydration
+ssr-hydratable	html
+ssr-hydratable	html-bytes

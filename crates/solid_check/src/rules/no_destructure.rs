@@ -21,7 +21,15 @@
 //!   as a plain data property (#145) or nothing at the key, with no spread, and its props never
 //!   written nor handed on (`CheckCx::props_unwritten`); a plain local, or a default the
 //!   evaluation fact proves constant; a rest only when every prop is): each local holds what `props.key` reads at every read, which never
-//!   changes. Setup code counts: what it computes from the local is stale (a
+//!   changes. `children` alone may instead be untracked (audit R4, `CheckCx::prop_untracked`):
+//!   every site passes it as above or as one bare component tag (`<Outlet />`,
+//!   `<Boundary {...props} />`: a getter that runs that component under Solid's `untrack` and
+//!   reads nothing else), and the local is read once, as the whole child expression of native
+//!   elements in the JSX the body's top-level `return` gives (`Scan::untracked_children`):
+//!   `props.children` there would be an insert that tracks nothing, which runs once and builds
+//!   what the destructuring built. Anywhere it may be read again (twice, in a function, in
+//!   `<Show>` or another component's children, beside a signal, in a loop) it would build new
+//!   nodes the local does not, so it stays reported. Setup code counts: what it computes from the local is stale (a
 //!   runtime oracle rendered both forms and updated the props), but so is what it computes from
 //!   `props.key` read at the same moment. So not reported either when every local is read at
 //!   most once, handed to a call (its callee or an argument, inside literals too) in the
@@ -195,7 +203,7 @@ use solid_semantic::host::Build;
 
 use super::narrowing::{self, Alias, Narrowing, Path, Root};
 use super::setup_reads::{After, setup_once};
-use super::tracked::read_beyond_once;
+use super::tracked::{native, read_beyond_once};
 use super::{Scopes, member_access, props_objects, quote, snapshot_name, static_key, unwrap_ts};
 use crate::types::TypeScope;
 use crate::{Check, CheckCx, ComponentFn, Visits};
@@ -399,9 +407,48 @@ impl<'a> Scan<'_, '_, 'a> {
                     (Some(object), Some(captures)) => {
                         cx.props_member_constant(component, captures, object, key)
                     }
-                    _ => cx.prop_constant(id, key).is_constant(),
+                    _ => {
+                        cx.prop_constant(id, key).is_constant()
+                            || self.untracked_children(component, id, key, &property.value)
+                    }
                 }
         })
+    }
+
+    /// Whether the parameter's `children` (`value`, its local, no default) is untracked at
+    /// every render site (`CheckCx::prop_untracked`: constant, plain, or one bare component tag
+    /// as the only child, `<Doc><Outlet /></Doc>`, whose getter runs that component under
+    /// Solid's `untrack` and reads nothing else) and the local is read once, as a whole child
+    /// expression of native elements in the JSX the body's top-level `return` gives
+    /// ([`returned_child`]). The compiler inserts that child once (`insert(el, children)`);
+    /// `props.children` there would be an insert whose effect reads the getter and so tracks
+    /// nothing: it runs once too, and builds what the destructuring built (the same component,
+    /// run the same way). Nowhere else: a read the component evaluates again (in a function, a
+    /// component's children, `<Show>`, a condition beside a signal, a loop) would run the
+    /// getter again with `props.children` and build new nodes, which the local does not.
+    fn untracked_children(
+        &self,
+        component: ComponentFn<'_, 'a>,
+        id: solid_semantic::calls::FnId,
+        key: &str,
+        value: &BindingPattern<'a>,
+    ) -> bool {
+        let BindingPattern::BindingIdentifier(local) = value else {
+            return false;
+        };
+        let Some(symbol) = local.symbol_id.get() else {
+            return false;
+        };
+        key == "children"
+            && self
+                .cx
+                .facts
+                .scoping
+                .get_resolved_reference_ids(symbol)
+                .len()
+                == 1
+            && returned_child(self.cx, component, symbol)
+            && self.cx.prop_untracked(id, key).is_constant()
     }
 
     fn symbol(&self, identifier: &IdentifierReference<'_>) -> Option<SymbolId> {
@@ -1443,6 +1490,44 @@ impl<'a> Visit<'a> for Uses<'_, '_, 'a> {
         }
         walk::walk_jsx_member_expression_object(self, object);
     }
+}
+
+/// Whether `symbol` is read as the whole expression of a child (`{children}`) of a native
+/// element ([`native`]) inside native elements only, up to the JSX element a top-level
+/// `return` of `component`'s body gives (or its expression body), through parentheses: the
+/// body runs once, and that JSX is evaluated once, so the child is inserted once.
+fn returned_child(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>, symbol: SymbolId) -> bool {
+    fn found(cx: &CheckCx<'_, '_>, element: &JSXElement<'_>, symbol: SymbolId) -> bool {
+        native(cx, &element.opening_element.name)
+            && element.children.iter().any(|child| {
+                solid_kernel::work::tick();
+                match child {
+                    JSXChild::Element(element) => found(cx, element, symbol),
+                    JSXChild::ExpressionContainer(container) => {
+                        matches!(container.expression.as_expression(),
+                            Some(Expression::Identifier(identifier))
+                            if identifier.reference_id.get().and_then(|reference| {
+                                cx.facts.scoping.get_reference(reference).symbol_id()
+                            }) == Some(symbol))
+                    }
+                    _ => false,
+                }
+            })
+    }
+    let returned = |expression: &Expression<'_>| {
+        matches!(expression.without_parentheses(), Expression::JSXElement(element)
+            if found(cx, element, symbol))
+    };
+    if let ComponentFn::Arrow(arrow) = component
+        && let Some(expression) = arrow.get_expression()
+    {
+        return returned(expression);
+    }
+    component.statements().iter().any(|statement| {
+        solid_kernel::work::tick();
+        matches!(statement, Statement::ReturnStatement(ret)
+            if ret.argument.as_ref().is_some_and(&returned))
+    })
 }
 
 /// The call an expression statement makes, through parentheses, type syntax and an optional

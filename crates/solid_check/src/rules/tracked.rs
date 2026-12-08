@@ -63,7 +63,7 @@ impl<W: Fn(SymbolId) -> bool> BeyondOnce<'_, '_, '_, W> {
 
 /// A native element whose event handlers and `ref` the DOM output binds once: a lowercase tag
 /// that is not a custom element or a universal renderer's.
-fn native(cx: &CheckCx<'_, '_>, name: &JSXElementName<'_>) -> bool {
+pub(crate) fn native(cx: &CheckCx<'_, '_>, name: &JSXElementName<'_>) -> bool {
     matches!(name, JSXElementName::Identifier(tag)
         if !tag.name.contains('-') && !cx.options.universal_tag(&tag.name))
 }

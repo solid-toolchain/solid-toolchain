@@ -128,6 +128,14 @@
 //!   building it; several, text only included (`A{/* c */}B`), a getter building a new array at
 //!   each read (`Getter { fresh: true }`, never stable). A `children` attribute is an attribute
 //!   like any other, the children after it.
+//! - **Untracked, a weaker answer** ([`PropConstancy::untracked`], audit R4): every value at the
+//!   key `Constant`, `Plain`, or a getter whose evaluation tracks nothing. Only one such getter
+//!   is known: one bare component tag as the only kept child (`<Outlet />`, or a lone spread of
+//!   a binding, `<Boundary {...props} />`: [`Tags::untracked_child`]), which every emitter
+//!   writes as `createComponent(Tag, {})` / `createComponent(Tag, name)`, run by Solid 2.0.4
+//!   under `untrack`. Each read builds new nodes, so [`PropConstancy::prop`] stays `Unknown`
+//!   there; `solid/no-destructure` alone asks this, for a `children` read once where the
+//!   compiler evaluates it once.
 //! - **A spread of an object literal** whose every property is a plain data property at a
 //!   static key: its properties count as attributes. When the compiler passes the whole literal
 //!   plain (no call, member access, … in it: `Dynamic::is_dynamic(false, false)`, the render
@@ -372,6 +380,9 @@ struct Found {
     frozen: Option<(SymbolId, CompactStr)>,
     /// The primitive the constants know it is ([`known`]), for [`PropConstancy::constant`].
     known: Option<Const>,
+    /// A getter whose evaluation tracks nothing ([`Tags::untracked_child`]: one bare component
+    /// tag as the only child), for [`PropConstancy::untracked`].
+    untracked: bool,
 }
 
 impl Found {
@@ -386,6 +397,7 @@ impl Found {
             this: This::Free,
             frozen: None,
             known: None,
+            untracked: false,
         }
     }
 
@@ -400,6 +412,7 @@ impl Found {
             this: This::Bound,
             frozen: None,
             known: None,
+            untracked: false,
         }
     }
 
@@ -441,6 +454,9 @@ struct Passed {
 struct Key {
     /// Why some value is neither constant nor plain: the first one added.
     unproven: Option<Unproven>,
+    /// Why some value is neither constant, plain nor a getter that tracks nothing
+    /// ([`PropConstancy::untracked`]): the first one added.
+    tracked: Option<Unproven>,
     /// Some value is not the same at every read ([`PropConstancy::stable`]).
     unstable: bool,
     /// Some value, called as a method of the props object, may use `this`
@@ -452,14 +468,18 @@ struct Key {
 }
 
 impl Key {
-    fn add(&mut self, value: SiteValue, span: Span, stable: bool, bound: bool) {
+    fn add(&mut self, value: SiteValue, span: Span, stable: bool, bound: bool, untracked: bool) {
         solid_kernel::work::tick();
+        let why = match value {
+            SiteValue::Constant | SiteValue::Plain => None,
+            SiteValue::Getter { .. } => Some(Unproven::Changing(span)),
+            SiteValue::Unknown(why) => Some(why),
+        };
         if self.unproven.is_none() {
-            self.unproven = match value {
-                SiteValue::Constant | SiteValue::Plain => None,
-                SiteValue::Getter { .. } => Some(Unproven::Changing(span)),
-                SiteValue::Unknown(why) => Some(why),
-            };
+            self.unproven = why;
+        }
+        if self.tracked.is_none() && !(untracked && matches!(value, SiteValue::Getter { .. })) {
+            self.tracked = why;
         }
         self.unstable |= !stable;
         self.bound |= bound;
@@ -720,7 +740,13 @@ impl Component {
                 This::Bound => true,
             };
             let key = self.keys.entry(found.key).or_default();
-            key.add(found.value, found.span, found.stable, bound);
+            key.add(
+                found.value,
+                found.span,
+                found.stable,
+                bound,
+                found.untracked,
+            );
             key.passed.push(Passed {
                 site,
                 value: found.value,
@@ -765,7 +791,7 @@ impl Component {
                     self.keys
                         .entry(key.clone())
                         .or_default()
-                        .add(slot.value, slot.span, false, true);
+                        .add(slot.value, slot.span, false, true, false);
                 }
             }
         }
@@ -1423,6 +1449,27 @@ impl PropConstancy {
         }
     }
 
+    /// Whether no read of `props.key` of the component `id` tracks anything, at every render
+    /// site: every value a site passes there is [`SiteValue::Constant`], [`SiteValue::Plain`]
+    /// or a getter that tracks nothing (one bare component tag as the only child:
+    /// `<Doc><Outlet /></Doc>`, [`Tags::untracked_child`]). Weaker than [`PropConstancy::prop`]:
+    /// each read of such a getter runs the component again and builds new nodes, so the value
+    /// is not the same at every read; but a tracked read subscribes to nothing, so it never runs
+    /// again for a change of the prop. Asked by `solid/no-destructure` only, for `children`
+    /// read once where the compiler evaluates it once.
+    pub fn untracked(&self, id: FnId, key: &str) -> Constancy {
+        let Some(component) = self.seen(id) else {
+            return Constancy::Unknown(Unproven::Sites);
+        };
+        if let Some(why) = component.unknown {
+            return Constancy::Unknown(why);
+        }
+        match component.keys.get(key).and_then(|key| key.tracked) {
+            Some(why) => Constancy::Unknown(why),
+            None => Constancy::Constant,
+        }
+    }
+
     /// Whether `props.key` of the component `id` reads the same value, the same object, at
     /// every read until a reactive write, at every render site: every site is matched and
     /// every key at it known (no spread of unknown keys, no namespaced attribute), and every tag
@@ -1685,6 +1732,7 @@ impl Tags<'_> {
             this: this_of(expression, self.constant),
             frozen,
             known: self.known(expression),
+            untracked: false,
         }
         .reffed()
     }
@@ -1744,6 +1792,44 @@ impl Tags<'_> {
                 ..found
             }
         }
+    }
+
+    /// Whether `element`, a component tag's only kept child, compiles to a `children` getter
+    /// whose evaluation tracks nothing ([`PropConstancy::untracked`]): a component tag naming a
+    /// binding (an identifier starting with an uppercase letter that resolves to a symbol: no
+    /// member, which may run a getter, nor a global, which may be one), with no kept child
+    /// and no attribute, or one spread of a binding's identifier and nothing else. Every
+    /// emitter writes the getter as `createComponent(Tag, {})` or `createComponent(Tag, name)`
+    /// (the server ones `Tag({})`, `Tag(name)`; @solidjs/babel-plugin 2.0.4's output, DOM, SSR,
+    /// hydratable and universal alike): it reads two bindings, then runs the component, which
+    /// Solid 2.0.4's `createComponent` runs under `untrack` (every client build: `solid.js`,
+    /// `solid.dev.js` and `solid.observe.js`; the server builds call the component directly,
+    /// so its reads belong to the computation running the outer component, which builds the
+    /// destructured local again whenever it runs again). Anything else
+    /// in the getter may track: an attribute's value or a child evaluated in it (a plain value
+    /// converts, a spread object's getters or a store's traps run), `merge`'s sources, a member
+    /// tag's object.
+    fn untracked_child(&self, element: &JSXElement<'_>) -> bool {
+        let JSXElementName::IdentifierReference(name) = &element.opening_element.name else {
+            return false;
+        };
+        let lone_binding = match element.opening_element.attributes.as_slice() {
+            [] => true,
+            [JSXAttributeItem::SpreadAttribute(spread)] => {
+                matches!(&spread.argument, Expression::Identifier(argument)
+                    if self.symbol(argument).is_some())
+            }
+            _ => false,
+        };
+        lone_binding
+            && name
+                .name
+                .starts_with(|first: char| first.is_ascii_uppercase())
+            && self.symbol(name).is_some()
+            && !element.children.iter().any(|child| {
+                solid_kernel::work::tick();
+                crate::jsx::component_child_kept(child)
+            })
     }
 
     /// What a tag's attributes and children pass.
@@ -1841,6 +1927,11 @@ impl Tags<'_> {
                 }
                 // `{...value}`: the render plan's test for a spread child (no marker).
                 [JSXChild::Spread(spread)] => self.child(&spread.expression, false, span),
+                // `<Outlet />`, `<Boundary {...props} />`: a getter that tracks nothing.
+                [JSXChild::Element(element)] if self.untracked_child(element) => Found {
+                    untracked: true,
+                    ..Found::nodes("children", span)
+                },
                 _ => Found::nodes("children", span),
             };
             summary.found.push(found);
@@ -2017,6 +2108,7 @@ impl Tags<'_> {
                     this: this_of(&property.value, constant),
                     frozen: None,
                     known: self.known(&property.value),
+                    untracked: false,
                 });
             }
         }

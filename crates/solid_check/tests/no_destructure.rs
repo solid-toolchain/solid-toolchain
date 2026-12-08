@@ -2029,3 +2029,124 @@ fn reads_only_in_setup_are_not_reported() {
         assert_eq!(check(RULE, &source).len(), 1, "{source}");
     }
 }
+
+/// Ledger-complete audit R4 (tanstack start `__root.tsx`, `RootDocument`/`RootLayout` ×10): a
+/// module-local component whose every render site passes one bare component tag as its only
+/// child (`<Outlet />`, `<DefaultCatchBoundary {...props} />`), and which reads its `children`
+/// once, as a child of the native elements its top-level `return` gives. The children getter
+/// runs that component under Solid's `untrack` and reads nothing else, so `props.children`
+/// there would be an insert that tracks nothing: destructuring loses no update
+/// (`PropConstancy::untracked`; runtime pair `solid_equiv/pairs/audit-r4-static-children`).
+/// Each silent form beside its twins a step apart, which stay reported.
+#[test]
+fn static_component_children_are_untracked() {
+    const HEAD: &str = "import { createSignal, Show, type JSX } from 'solid-js';\nimport { Outlet, Boundary, keep, BOX } from './h';\nconst [s, setS] = createSignal(0);\nexport { setS };\n";
+    const SITES: &str = "\nexport const App = () => <Doc>\n  <Outlet />\n</Doc>;\nexport const Err = (props: any) => <Doc><Boundary {...props} /></Doc>;";
+    const DOC: &str = "function Doc({ children }: { children: JSX.Element }) {\n  return (\n    <html><body><h1>{s()}</h1><main>{children}</main></body></html>\n  );\n}";
+    // The audit's twin itself, as the corpus writes it.
+    assert_none(
+        RULE,
+        include_str!("../../../audit/ledger-complete/twins/r4-static-children.tsx"),
+    );
+    let silent = [
+        format!("{HEAD}{DOC}{SITES}"),
+        // An arrow's expression body; a `function` reading it as a direct child.
+        format!("{HEAD}const Doc = ({{ children }}) => <main>{{children}}</main>;{SITES}"),
+        format!(
+            "{HEAD}function Doc({{ children }}) {{ keep(BOX); return <main>{{children}}</main>; }}{SITES}"
+        ),
+        // A local component, text children and no children at other sites.
+        format!(
+            "{HEAD}function Local() {{ return <i>{{s()}}</i>; }}\n{DOC}\nexport const A = () => <><Doc><Local /></Doc><Doc>text</Doc><Doc /></>;"
+        ),
+        // A function child is passed plain (`children: () => s()`, constant since #145, before
+        // R4): the local holds that function, which the insert calls, tracked, either way.
+        format!("{HEAD}{DOC}{SITES}\nexport const B = () => <Doc>{{() => s()}}</Doc>;"),
+    ];
+    for source in &silent {
+        assert_none(RULE, source);
+    }
+    let reported = [
+        // Sites: a signal read as the child, a conditional, a prop's value, a call given a
+        // function (getters all), several children, a fragment, an element.
+        format!("{HEAD}{DOC}{SITES}\nexport const B = () => <Doc>{{s()}}</Doc>;"),
+        format!(
+            "{HEAD}{DOC}{SITES}\nexport const B = () => <Doc>{{s() ? <Outlet /> : null}}</Doc>;"
+        ),
+        format!(
+            "{HEAD}{DOC}{SITES}\nexport const B = (props: any) => <Doc>{{props.content}}</Doc>;"
+        ),
+        format!("{HEAD}{DOC}{SITES}\nexport const B = () => <Doc>{{keep(() => s())}}</Doc>;"),
+        format!("{HEAD}{DOC}{SITES}\nexport const B = () => <Doc><Outlet /><Outlet /></Doc>;"),
+        format!("{HEAD}{DOC}{SITES}\nexport const B = () => <Doc><><Outlet /></></Doc>;"),
+        format!("{HEAD}{DOC}{SITES}\nexport const B = () => <Doc><div>{{s()}}</div></Doc>;"),
+        // The child component's tag: an attribute (evaluated in the getter, or `merge`d with a
+        // spread), a spread of a member, nested children, a member tag, a global.
+        format!("{HEAD}{DOC}{SITES}\nexport const B = () => <Doc><Outlet a={{s()}} /></Doc>;"),
+        format!(
+            "{HEAD}{DOC}{SITES}\nexport const B = (props: any) => <Doc><Outlet {{...props}} a=\"x\" /></Doc>;"
+        ),
+        format!(
+            "{HEAD}{DOC}{SITES}\nexport const B = () => <Doc><Outlet {{...BOX.props}} /></Doc>;"
+        ),
+        format!("{HEAD}{DOC}{SITES}\nexport const B = () => <Doc><Outlet>{{s()}}</Outlet></Doc>;"),
+        format!("{HEAD}{DOC}{SITES}\nexport const B = () => <Doc><BOX.View /></Doc>;"),
+        format!("{HEAD}{DOC}{SITES}\nexport const B = () => <Doc><Missing /></Doc>;"),
+        // An exported component: other modules' tags are unseen.
+        format!("{HEAD}export {DOC}{SITES}"),
+        // The read: twice, in `<Show>`'s children, beside a signal, in a closure, as an
+        // attribute, in a component's children, a fragment, a return that is not the body's
+        // own statement, a default, the body form.
+        format!(
+            "{HEAD}function Doc({{ children }}) {{ return <main>{{children}}{{children}}</main>; }}{SITES}"
+        ),
+        format!(
+            "{HEAD}function Doc({{ children }}) {{ return <main><Show when={{s()}}>{{children}}</Show></main>; }}{SITES}"
+        ),
+        format!(
+            "{HEAD}function Doc({{ children }}) {{ return <main>{{s() > 0 && children}}</main>; }}{SITES}"
+        ),
+        format!(
+            "{HEAD}function Doc({{ children }}) {{ const read = () => children; return <main>{{read()}}</main>; }}{SITES}"
+        ),
+        format!(
+            "{HEAD}function Doc({{ children }}) {{ return <main title={{children}} />; }}{SITES}"
+        ),
+        format!(
+            "{HEAD}function Doc({{ children }}) {{ return <Boundary>{{children}}</Boundary>; }}{SITES}"
+        ),
+        format!("{HEAD}function Doc({{ children }}) {{ return <>{{children}}</>; }}{SITES}"),
+        format!(
+            "{HEAD}function Doc({{ children }}) {{ if (BOX) {{ return <main>{{children}}</main>; }} return <i />; }}{SITES}"
+        ),
+        format!(
+            "{HEAD}function Doc({{ children }}) {{ for (const x of BOX) keep(<main>{{children}}</main>); return <i />; }}{SITES}"
+        ),
+        format!(
+            "{HEAD}function Doc({{ children = <i /> }}) {{ return <main>{{children}}</main>; }}{SITES}"
+        ),
+        format!(
+            "{HEAD}function Doc(props) {{ const {{ children }} = props; return <main>{{children}}</main>; }}{SITES}"
+        ),
+        // Another key beside `children`, passed a signal's read.
+        format!(
+            "{HEAD}function Doc({{ children, n }}) {{ return <main>{{n}}{{children}}</main>; }}{SITES}\nexport const B = () => <Doc n={{s()}}><Outlet /></Doc>;"
+        ),
+    ];
+    for source in &reported {
+        assert_eq!(
+            check(RULE, source).len(),
+            1,
+            "{source}\n{:#?}",
+            check(RULE, source)
+        );
+    }
+    // The runtime pairs' A sides: the silent one renders as `props.children` does; the read in
+    // `<Show>` builds a new `<Outlet />` with `props.children` when it shows again.
+    assert_none(
+        RULE,
+        include_str!("../../solid_equiv/pairs/audit-r4-static-children/a.tsx"),
+    );
+    let reread = include_str!("../../solid_equiv/pairs/audit-r4-children-reread/a.tsx");
+    assert_eq!(check(RULE, reread).len(), 1, "{reread}");
+}

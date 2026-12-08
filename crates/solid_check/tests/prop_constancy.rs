@@ -354,6 +354,14 @@ fn children() {
     );
     assert_eq!(reported(RETURN_ONCE, &component("<Box><i /></Box>")), 1);
     assert_eq!(reported(RETURN_ONCE, &component("<Box> {p.x} </Box>")), 1);
+    // One bare component tag (audit R4): its getter tracks nothing, but each read builds new
+    // nodes, so the value is not constant; only `solid/no-destructure` asks the weaker
+    // `PropConstancy::untracked`.
+    let source = format!(
+        "import {{ Outlet }} from \"./o\";\n{}",
+        component("<Box><Outlet /></Box><Box><Outlet {...p} /></Box>")
+    );
+    assert_eq!(reported(RETURN_ONCE, &source), 1);
     // One expression child the compiler passes plain (`children: "x"`).
     assert_none(RETURN_ONCE, &component("<Box>{\"x\"}</Box><Box>{p}</Box>"));
     // A closing tag does not hide another use (here an export).

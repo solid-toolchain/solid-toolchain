@@ -88,6 +88,17 @@ impl CheckCx<'_, '_> {
         self.prop_constancy().prop(id, key)
     }
 
+    /// Whether no read of the prop `key` of the component `id` tracks anything
+    /// ([`PropConstancy::untracked`]: constant, plain, or one bare component tag as the only
+    /// child, whose getter builds new nodes at each read). Built only for a component this
+    /// module renders alone ([`CheckCx::renders_alone`]).
+    pub fn prop_untracked(&self, id: FnId, key: &str) -> Constancy {
+        if !self.renders_alone(id) {
+            return Constancy::Unknown(Unproven::Sites);
+        }
+        self.prop_constancy().untracked(id, key)
+    }
+
     /// What each render site of the component `id` passes at `key` (research C1,
     /// [`PropConstancy::values`]): `Err(Unproven::Sites)` unless this module renders it alone
     /// ([`CheckCx::renders_alone`]) and the walk matched every site.

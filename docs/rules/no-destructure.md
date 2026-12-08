@@ -363,3 +363,46 @@ A local that is a `ref`'s whole value (`ref={r}`) is assigned the element when i
 function: the compiler writes `r = el` (on a component, `ref(r$) { … r = r$ }`). After the fix
 that is `props.r = el`, a write to the getter the compiler defines, which drops it. Any such
 `ref` withholds the fix (`-ref-bare-null.tsx`).
+
+## Static component children (ledger-complete audit R4)
+
+```tsx
+function RootDocument({ children }) {
+  return <html><body>{children}</body></html>;
+}
+const RootComponent = () => <RootDocument><Outlet /></RootDocument>;
+const errorComponent = (props) => <RootDocument><DefaultCatchBoundary {...props} /></RootDocument>;
+// not reported: RootDocument is module-local, and no update of `children` can be lost
+```
+
+The compiler passes one component child as a getter, `get children() { return
+createComponent(Outlet, {}); }` (`createComponent(Boundary, props)` for a lone spread; the server
+builds call `Outlet({})`; @solidjs/babel-plugin 2.0.4, every mode). Solid 2.0.4's
+`createComponent` runs the component under `untrack` (production, development and observe
+builds), so evaluating the getter subscribes to nothing. `{props.children}` would compile to an
+insert whose effect reads only that getter: it runs once and never again, and builds what the
+destructuring built. So the destructured local loses no update.
+
+That holds only where the local is read once, at a place the compiler evaluates once. The rule
+asks (`Scan::untracked_children`, `PropConstancy::untracked`):
+
+- the component is rendered only by its module's tags, its props never written nor handed on
+  (as for constant props);
+- every site passes `children` constant, plain, or as **one bare component tag**: an identifier
+  starting with an uppercase letter that resolves to a binding, with no attribute or exactly one
+  spread of a binding's identifier, and no kept child. Anything else may track in the getter:
+  an attribute's value evaluated there (a conversion, an object spread's getters, a store's
+  traps), `merge`'s sources beside a spread, a member tag's object (its getter), a global tag,
+  a nested child, a signal read as the child, a conditional, a prop's value;
+- the parameter binds `children` directly (no default), and its one reference is the whole
+  expression of a child (`{children}`) of native elements, inside native elements only, up to
+  the JSX a top-level `return` of the body gives (or an arrow's expression body). Read twice,
+  in a closure, inside `<Show>` or another component's children, beside a signal
+  (`{s() && children}`), as an attribute, under an `if` or a loop, `props.children` would build
+  new nodes at each evaluation where the local inserts the one it holds: still reported.
+
+Only the creation order moves (the local builds `<Outlet />` before the component's template,
+`props.children` inside its insert), so the hydration keys shift between the two forms; each
+build hydrates its own HTML the same (`crates/solid_equiv/pairs/audit-r4-static-children`).
+`solid/components-return-once` and `solid/reactivity` do not ask this weaker answer: for them
+the value is not the same at every read.
