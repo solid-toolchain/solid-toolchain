@@ -1,6 +1,5 @@
-//! The declaration check for the global-read exception (#316), and its stricter form for a
-//! literal written in place (`jsx-no-script-url`, [`eval_only_inert`]): no string writes a
-//! name either.
+//! The declaration check for the global-read exception (#316, `no-innerhtml`), in its strict
+//! form ([`eval_only_inert`]): no string writes a name either.
 
 use oxc_allocator::Allocator;
 use oxc_ast::{

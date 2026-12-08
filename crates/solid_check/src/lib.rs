@@ -228,7 +228,7 @@ pub fn unfiltered<R>(run: impl FnOnce() -> R) -> R {
 pub const EXECUTES_OPT_OUTS: &[(&str, &str)] = &[
     (
         "solid/jsx-no-script-url",
-        "a `javascript:` URL in code that may run is the sink, not only in code proven to run: ruling M instead, silent only where the dead-code fact proves the element is never built (`CheckCx::dead`)",
+        "the claim is the source's (#388): JSX that writes a `javascript:` URL into a URL sink is the defect wherever it is, run or not",
     ),
     (
         "solid/reactivity",

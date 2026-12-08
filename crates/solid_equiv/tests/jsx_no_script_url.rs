@@ -11,9 +11,12 @@
 //! - **reported**: a URL sink (the catalog, `solid_html::url::url_attribute`, which is the HTML
 //!   and SVG specifications' data) holds a `javascript:` URL in at least one run: the fresh DOM
 //!   after mount, the server's markup, or the hydrated DOM;
-//! - **silent, safe**: no run holds one (an `isServer` branch neither build takes, a NUL the
-//!   parser replaces, `&Tab;` left undecoded, a URL attribute of an element whose namespace
-//!   makes it no URL, an element the parser does not make, a later writer replacing it);
+//! - **reported, unreached** (#388): no run holds one, but the JSX writes the URL into a URL
+//!   attribute (an `isServer` branch neither build takes, code after a throw, a component
+//!   that drops its children): the claim is the source's;
+//! - **silent, safe**: no run holds one (a NUL the parser replaces, `&Tab;` left undecoded, a
+//!   URL attribute of an element whose namespace makes it no URL, an element the parser does
+//!   not make, a later writer replacing it);
 //! - **silent, missed** (a documented false negative): a run holds one, and the probe says why.
 //!
 //! The reviews' reproducers (sol-pr19, rereview-opus-pr19, rereview-sol-pr19) that concern
@@ -45,9 +48,13 @@ enum Expect {
     Safe,
     /// Silent, and a run holds one: a documented false negative.
     Missed,
+    /// Reported (this many reports), and no run holds one (#388): the JSX writes the URL, but
+    /// the element never lands (code that never runs, a component that drops its children).
+    /// The claim is the source's.
+    Unreached(usize),
 }
 
-use Expect::{Missed, Reported, Safe};
+use Expect::{Missed, Reported, Safe, Unreached};
 
 /// A probe: the module's definitions (they define `Inner`, the component the harness renders),
 /// and what the rule and the runs must show.
@@ -351,7 +358,7 @@ function Inner() {
   if (isServer) return <div>Server</div>;
   return isServer ? <a href="javascript:void(0)">discarded</a> : <div>Client</div>;
 }"#,
-        Safe,
+        Unreached(1),
     ),
     // rereview-opus N4.
     probe(
@@ -360,7 +367,7 @@ function Inner() {
   if (isServer === true) return <div>Server</div>;
   return isServer ? <a href="javascript:void(0)">x</a> : <div>Client</div>;
 }"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"import { isServer } from "@solidjs/web";
@@ -368,7 +375,7 @@ function Inner() {
   if (isServer) { if (1 > 0) { return <div>Server</div>; } }
   return isServer ? <a href="javascript:void(0)">x</a> : <div>Client</div>;
 }"#,
-        Safe,
+        Unreached(1),
     ),
     // rereview-sol §7: both branches return.
     probe(
@@ -378,7 +385,7 @@ function Inner() {
   else return <div>Client</div>;
   return <a href="javascript:void(0)">discarded</a>;
 }"#,
-        Safe,
+        Unreached(1),
     ),
     // A live client-only branch, and a server-only one (its markup is what the hydrating client
     // adopts, before it renders the client's).
@@ -390,7 +397,7 @@ const Inner = () => <div>{isServer ? <b>s</b> : <a href="javascript:void(0)">c</
     probe(
         r#"import { isServer } from "@solidjs/web";
 const Inner = () => <div>{isServer ? <a href="javascript:void(0)">s</a> : <b>c</b>}</div>;"#,
-        Missed,
+        Reported(1),
     ),
     // ---- Checklist probes (IMPLEMENTER-CHECKLIST B, C) --------------------------------------
     // B3: a built-in the program replaces: the constants' fold of `String(…)` is no proof (the
@@ -433,11 +440,11 @@ const Inner = () => <div>{isServer ? <a href="javascript:void(0)">s</a> : <b>c</
     // C3: a `switch` whose case returns, a `try` whose block returns.
     probe(
         r#"function Inner() { switch (1) { case 1: return <b />; } return <a href="javascript:void(0)" />; }"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"function Inner() { try { return <b />; } finally { void 0; } return <a href="javascript:void(0)" />; }"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"function Inner() { try { return <b />; } finally { return <a href="javascript:void(0)" />; } }"#,
@@ -562,7 +569,7 @@ const Inner = () => <div>{isServer ? <Link to="javascript:void(0)" /> : null}</d
         r#"import { isServer } from "@solidjs/web";
 function Link(props) { return <a href={props.to}>link</a>; }
 const Inner = () => <div>{isServer ? <Link to="javascript:void(0)" /> : null}</div>;"#,
-        Missed,
+        Reported(1),
     ),
     // The component renders the element only in the client build.
     probe(
@@ -576,12 +583,12 @@ const Inner = () => <Link to="javascript:void(0)" />;"#,
         r#"import { isServer } from "@solidjs/web";
 function Link(props) { return <a href={props.to}>link</a>; }
 const Inner = () => <div>{isServer && !isServer ? <Link to="javascript:void(0)" /> : null}</div>;"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"function Link(props) { if (false) { return <a href={props.to}>link</a>; } return <span>s</span>; }
 const Inner = () => <Link to="javascript:void(0)" />;"#,
-        Safe,
+        Unreached(1),
     ),
     // Read only in a handler, or through a sanitizer: no element writes it.
     probe(
@@ -733,7 +740,7 @@ const Inner = () => <Link ok={false} to="javascript:void(0)" />;"#,
         r#"import { Show } from "solid-js";
 function Link(props) { return <Show when={props.show}><a href={props.to}>link</a></Show>; }
 const Inner = () => <><Link show={true} to="/" /><Link show={false} to="javascript:void(0)" /></>;"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"import { Show } from "solid-js";
@@ -745,7 +752,7 @@ const Inner = () => <Link show={false} to="javascript:void(0)" />;"#,
         r#"import { Switch, Match } from "solid-js";
 function Link(props) { return <Switch fallback={<span>no</span>}><Match when={props.show}><a href={props.to}>link</a></Match></Switch>; }
 const Inner = () => <Link show={false} to="javascript:void(0)" />;"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"function Link(props) { if (props.hide) return null; return <a href={props.to}>link</a>; }
@@ -779,13 +786,13 @@ const Inner = () => <Link to="javascript:void(0)" />;"#,
         r#"import { Show } from "solid-js";
 function Link(props) { return <Show when={false}><a href={props.to}>link</a></Show>; }
 const Inner = () => <Link to="javascript:void(0)" />;"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"function Hide(props) { return <span>h</span>; }
 function Link(props) { return <Hide><a href={props.to}>link</a></Hide>; }
 const Inner = () => <Link to="javascript:void(0)" />;"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"import { For } from "solid-js";
@@ -802,7 +809,7 @@ const Inner = () => <Link to="javascript:void(0)" />;"#,
         r#"const open = () => false;
 function Link(props) { return <div>{open() && <a href={props.to}>link</a>}</div>; }
 const Inner = () => <Link to="javascript:void(0)" />;"#,
-        Safe,
+        Unreached(1),
     ),
     // Round 2: a site that may never run (a false `<Show>`, a wrapper that drops its children,
     // an empty `<For>`, a data condition), and one that does (`<Loading>` with nothing pending:
@@ -814,31 +821,31 @@ const Inner = () => <Link to="javascript:void(0)" />;"#,
         r#"import { Show } from "solid-js";
 function Link(props) { return <a href={props.to}>link</a>; }
 const Inner = () => <Show when={false}><Link to="javascript:void(0)" /></Show>;"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"function Hide() { return <span>hidden</span>; }
 function Link(props) { return <a href={props.to}>link</a>; }
 const Inner = () => <Hide><Link to="javascript:void(0)" /></Hide>;"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"import { For } from "solid-js";
 function Link(props) { return <a href={props.to}>link</a>; }
 const Inner = () => <For each={[]}>{() => <Link to="javascript:void(0)" />}</For>;"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const show = () => false;
 function Link(props) { return <a href={props.to}>link</a>; }
 const Inner = () => (show() ? <Link to="javascript:void(0)" /> : <span>blocked</span>);"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"import { Loading } from "solid-js";
 function Link(props) { return <a href={props.to}>link</a>; }
 const Inner = () => <Loading fallback={<span>wait</span>}><Link to="javascript:void(0)" /></Loading>;"#,
-        Missed,
+        Reported(1),
     ),
     probe(
         r#"const u = "javascript:void(0)"; const ok = (u) => !/^javascript:/i.test(u);
@@ -926,7 +933,7 @@ const Inner = () => <Link to={U} />;"#,
 function AssertSafe(props) { if (String(props.url).startsWith("javascript:")) throw new Error("x"); return null; }
 function Link(props) { return <div><AssertSafe url={props.to} /><a href={props.to}>link</a></div>; }
 const Inner = () => <Errored fallback={<span>e</span>}><Link to="javascript:void(0)" /></Errored>;"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"function Link(props) { return <a href={props.to}>link</a>; }
@@ -937,12 +944,12 @@ const Inner = () => <div>{true ? <Link to={" JavaScript:void(0)"} /> : null}</di
     probe(
         r#"function Link(props) { return <a href={props.to}>link</a>; }
 const Inner = () => { if (false) { return <Link to="javascript:void(0)" />; } return <span>s</span>; };"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"function Link(props) { return <a href={props.to}>link</a>; }
 const Inner = () => { return <span>s</span>; return <Link to="javascript:void(0)" />; };"#,
-        Safe,
+        Unreached(1),
     ),
     // Written in the element: a template of literals, `as const` erased; an entity-encoded
     // string attribute (the transform decodes it: the prop is `javascript:void(0)`).
@@ -953,49 +960,50 @@ const Inner = () => <Link to={`${"javascript:"}void(0)`} />;"#,
     ),
 ];
 
-/// Code that never runs (ruling M, #261: `CheckCx::dead`): each dead form beside a twin a token
-/// apart that runs, held to the runtime by `the_rule_agrees_with_the_runtime` (production) and
-/// `dead_forms_hold_in_development`.
+/// Code that never runs (ruling M's forms, #261): each dead form beside a twin a token apart
+/// that runs, held to the runtime by `the_rule_agrees_with_the_runtime` (production) and
+/// `dead_forms_hold_in_development`. Since #388 both are reported: the dead form is
+/// `Unreached` (no run holds its URL), the twin `Reported`.
 const DEAD: &[Probe] = &[
     // D1, Solid's control flow with a literal condition: never read.
     probe(
         r#"import { Show } from "solid-js";
 const Inner = () => <main><Show when={false}><div><a href="javascript:void(0)">x</a></div></Show></main>;"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"import { Show } from "solid-js";
 const Inner = () => <main><Show when={true}><div><a href="javascript:void(0)">x</a></div></Show></main>;"#,
-        // #230: a component's children: undecided (F1's K-Show and W-a need F4).
-        Missed,
+        // #388: reported, and the URL lands (#230 had missed it as undecided).
+        Reported(1),
     ),
     probe(
         r#"import { Show } from "solid-js";
 const Inner = () => <main><Show when={false}>{() => <div><a href="javascript:void(0)">x</a></div>}</Show></main>;"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"import { Show } from "solid-js";
 const Inner = () => <main><Show when={false} fallback={<div><a href="javascript:void(0)">x</a></div>}>x</Show></main>;"#,
-        // #230: a component's children: undecided (F1's K-Show and W-a need F4).
-        Missed,
+        // #388: reported, and the URL lands (#230 had missed it as undecided).
+        Reported(1),
     ),
     probe(
         r#"import { For } from "solid-js";
 const Inner = () => <main><For each={[]}>{() => <div><a href="javascript:void(0)">x</a></div>}</For></main>;"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"import { For } from "solid-js";
 const Inner = () => <main><For each={[1]}>{() => <div><a href="javascript:void(0)">x</a></div>}</For></main>;"#,
-        // #230: a component's children: undecided (F1's K-Show and W-a need F4).
-        Missed,
+        // #388: reported, and the URL lands (#230 had missed it as undecided).
+        Reported(1),
     ),
     // S2 and D2, after a certain throw (an IIFE, a member read of `null`, a call of a helper
     // that always throws).
     probe(
         r#"const Inner = () => { try { (() => { throw 0; })(); return <main><div><a href="javascript:void(0)">x</a></div></main>; } catch {} return <main />; };"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const Inner = () => { try { (() => {})(); return <main><div><a href="javascript:void(0)">x</a></div></main>; } catch {} return <main />; };"#,
@@ -1003,7 +1011,7 @@ const Inner = () => <main><For each={[1]}>{() => <div><a href="javascript:void(0
     ),
     probe(
         r#"const Inner = () => { try { null.x; return <main><div><a href="javascript:void(0)">x</a></div></main>; } catch {} return <main />; };"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const Inner = () => { try { void null; return <main><div><a href="javascript:void(0)">x</a></div></main>; } catch {} return <main />; };"#,
@@ -1011,17 +1019,17 @@ const Inner = () => <main><For each={[1]}>{() => <div><a href="javascript:void(0
     ),
     probe(
         r#"const Inner = () => { const f = () => { null.x; return <div><a href="javascript:void(0)">x</a></div>; }; try { return <main>{f()}</main>; } catch {} return <main />; };"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const Inner = () => { const f = () => { void null; return <div><a href="javascript:void(0)">x</a></div>; }; try { return <main>{f()}</main>; } catch {} return <main />; };"#,
         Reported(1),
     ),
     // D2, a member read of a binding in its temporal dead zone (the test's own pins:
-    // `solid_check/tests/jsx_no_script_url.rs`, `a_dead_zone_or_an_overriding_finally_is_not_reported`).
+    // `solid_check/tests/jsx_no_script_url.rs`, `a_dead_zone_a_finally_or_a_class_throw_is_reported`).
     probe(
         r#"const Inner = () => { try { u.x; let u = { x: 1 }; return <main><div><a href="javascript:void(0)">x</a></div></main>; } catch {} return <main />; };"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const Inner = () => { try { let u = { x: 1 }; u.x; return <main><div><a href="javascript:void(0)">x</a></div></main>; } catch {} return <main />; };"#,
@@ -1029,11 +1037,11 @@ const Inner = () => <main><For each={[1]}>{() => <div><a href="javascript:void(0
     ),
     probe(
         r#"const Inner = () => { try { typeof K.name; const K = null; return <main><div><a href="javascript:void(0)">x</a></div></main>; } catch {} return <main />; };"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const Inner = () => { try { switch (1) { case 1: u.x; case 2: let u = {}; } return <main><div><a href="javascript:void(0)">x</a></div></main>; } catch {} return <main />; };"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const Inner = () => { try { const g = () => u.x; let u = {}; g(); return <main><div><a href="javascript:void(0)">x</a></div></main>; } catch {} return <main />; };"#,
@@ -1043,7 +1051,7 @@ const Inner = () => <main><For each={[1]}>{() => <div><a href="javascript:void(0
     // element is built, never the component's result.
     probe(
         r#"const Inner = () => { try { return <main><div><a href="javascript:void(0)">x</a></div></main>; } finally { return <main />; } };"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const Inner = () => { try { return <main><div><a href="javascript:void(0)">x</a></div></main>; } finally {} };"#,
@@ -1051,11 +1059,11 @@ const Inner = () => <main><For each={[1]}>{() => <div><a href="javascript:void(0
     ),
     probe(
         r#"const Inner = () => { try { try { return <main><div><a href="javascript:void(0)">x</a></div></main>; } finally { throw 0; } } catch {} return <main />; };"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const Inner = () => { const v = <main><div><a href="javascript:void(0)">x</a></div></main>; try { return v; } finally { if (globalThis.document !== null) return <main />; } };"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const Inner = () => { try { return <main><div><a href="javascript:void(0)">x</a></div></main>; } catch { return <main />; } };"#,
@@ -1063,7 +1071,7 @@ const Inner = () => <main><For each={[1]}>{() => <div><a href="javascript:void(0
     ),
     // A finalizer that always ends normally (a `break` of its own loop or label, a dead
     // `return`, a `throw` it catches) leaves the block's `return` the result (the test's own
-    // pins: `solid_check/tests/jsx_no_script_url.rs`, `a_finally_that_ends_normally_is_reported`);
+    // pins: `solid_check/tests/jsx_no_script_url.rs`, `a_dead_zone_a_finally_or_a_class_throw_is_reported`);
     // a `catch` pattern that throws again does not.
     probe(
         r#"const Inner = () => { try { try { return <main><div><a href="javascript:void(0)">x</a></div></main>; } finally { for (const i of [1]) { break; } } } catch {} return <main />; };"#,
@@ -1083,24 +1091,24 @@ const Inner = () => <main><For each={[1]}>{() => <div><a href="javascript:void(0
     ),
     probe(
         r#"const Inner = () => { try { try { return <main><div><a href="javascript:void(0)">x</a></div></main>; } finally { try { throw null; } catch ({ a }) { void a; } } } catch {} return <main />; };"#,
-        Safe,
+        Unreached(1),
     ),
     // A certain throw where a class is defined (a static initializer or block, a field's
     // computed key) ends the finalizer abruptly, and the code after the class never runs; an
     // instance field's initializer runs at construction. A loop whose body breaks among its own
     // statements ends (the test's own pins: `solid_check/tests/jsx_no_script_url.rs`,
-    // `a_finally_that_ends_normally_is_reported`, `a_certain_throw_where_a_class_is_defined_is_not_reported`).
+    // `a_dead_zone_a_finally_or_a_class_throw_is_reported`).
     probe(
         r#"const Inner = () => { try { try { return <main><div><a href="javascript:void(0)">x</a></div></main>; } finally { class A { static x = null.y; } } } catch {} return <main />; };"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const Inner = () => { try { try { return <main><div><a href="javascript:void(0)">x</a></div></main>; } finally { class A { [null.y] = 1; } } } catch {} return <main />; };"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const Inner = () => { try { try { return <main><div><a href="javascript:void(0)">x</a></div></main>; } finally { class A { static a = 1; static { null.y; } } } } catch {} return <main />; };"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const Inner = () => { try { try { return <main><div><a href="javascript:void(0)">x</a></div></main>; } finally { class A { x = null.y; } } } catch {} return <main />; };"#,
@@ -1108,7 +1116,7 @@ const Inner = () => <main><For each={[1]}>{() => <div><a href="javascript:void(0
     ),
     probe(
         r#"const Inner = () => { try { class A { static x = null.y; } return <main><div><a href="javascript:void(0)">x</a></div></main>; } catch {} return <main />; };"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const Inner = () => { try { class A { static m() { null.y; } } return <main><div><a href="javascript:void(0)">x</a></div></main>; } catch {} return <main />; };"#,
@@ -1131,19 +1139,19 @@ const Inner = () => <main><For each={[1]}>{() => <div><a href="javascript:void(0
         r#"const boom = () => { throw new Error("b"); };
 const T = () => <main><a href="javascript:void(0)">x</a>{boom()}</main>;
 const Inner = () => { try { return T(); } catch { return <b>e</b>; } };"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"function boom(n) { throw new Error("b" + n); }
 const T = () => <main>{boom(1)}<div><p><a href="javascript:void(0)">x</a></p></div></main>;
 const Inner = () => { try { return T(); } catch { return <b>e</b>; } };"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const boom = () => { throw new Error("b"); };
 const T = () => <main><div><a href="javascript:void(0)">x</a></div><p>{boom()}</p></main>;
 const Inner = () => { try { return T(); } catch { return <b>e</b>; } };"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const fine = () => "y";
@@ -1153,14 +1161,14 @@ const Inner = () => { try { return T(); } catch { return <b>e</b>; } };"#,
     ),
     // A ref takes the element before the insert runs: under a boundary (where the insert does
     // not throw) its fallback may mount it. The rule declines a template with a ref; here it
-    // is silent as a component's children (#230).
+    // is reported as the JSX that writes it (#388).
     probe(
         r#"import { Errored } from "solid-js";
 let keep = null;
 const boom = () => { throw new Error("b"); };
 const T = () => <main><a ref={(el) => (keep = el)} href="javascript:void(0)">x</a>{boom()}</main>;
 const Inner = () => <Errored fallback={() => keep}><T /></Errored>;"#,
-        Missed,
+        Reported(1),
     ),
     // The same under a boundary, with no ref: the fallback in place of the template.
     probe(
@@ -1168,36 +1176,36 @@ const Inner = () => <Errored fallback={() => keep}><T /></Errored>;"#,
 const boom = () => { throw new Error("b"); };
 const T = () => <main><a href="javascript:void(0)">x</a>{boom()}</main>;
 const Inner = () => <Errored fallback={<b>e</b>}><T /></Errored>;"#,
-        Safe,
+        Unreached(1),
     ),
     // A component child that never returns, under the client's eager `createComponent`.
     probe(
         r#"const Inner = () => { const B = () => { throw new Error("b"); }; const T = () => <main><a href="javascript:void(0)">x</a><B /></main>; try { return T(); } catch { return <b>e</b>; } };"#,
-        Safe,
+        Unreached(1),
     ),
     // #261 S9: an own `forEach` replacing the built-in; #254: a guard over a constant string.
     probe(
         r#"const Inner = () => { let v = "none"; const xs = [0]; xs.forEach = () => {}; xs.forEach(() => { v = <a href="javascript:void(0)">x</a>; }); return <main>{v}</main>; };"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const Inner = () => { let v = "none"; [].forEach(() => { v = <a href="javascript:void(0)">x</a>; }); return <main>{v}</main>; };"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const U = "javascript:void(0)"; const Inner = () => U.startsWith("javascript:") ? <b>blocked</b> : <a href={U}>x</a>;"#,
-        Safe,
+        Unreached(1),
     ),
     // Under a boundary the client's insert does not throw: the template is returned, and code
     // that mounts it itself holds the URL (the premise: only Solid's render mounts what an
-    // entry returns). Silent here as a component's children (#230).
+    // entry returns). Reported (#388).
     probe(
         r#"import { Errored } from "solid-js";
 const boom = () => { throw new Error("b"); };
 const T = () => <main><a href="javascript:void(0)">x</a>{boom()}</main>;
 const U = () => { const el = T(); queueMicrotask(() => document.body.append(el)); return el; };
 const Inner = () => <Errored fallback={<b>e</b>}><U /></Errored>;"#,
-        Missed,
+        Reported(1),
     ),
     // Hydration, an insert that throws in the client alone: the server's markup holds the
     // template with the server's value (safe here), and the client's throw comes before any
@@ -1208,7 +1216,7 @@ const Inner = () => <Errored fallback={<b>e</b>}><U /></Errored>;"#,
 const boom = () => { if (!isServer) throw new Error("b"); return ""; };
 const T = () => <main><a href={isServer ? "/" : "javascript:void(0)"}>x</a>{boom()}</main>;
 const Inner = () => { try { return T(); } catch { return <b>e</b>; } };"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"import { isServer } from "@solidjs/web";
@@ -1216,12 +1224,12 @@ import { Errored } from "solid-js";
 const boom = () => { if (!isServer) throw new Error("b"); return ""; };
 export const T = () => <main><a href={isServer ? "/" : "javascript:void(0)"}>x</a>{boom()}</main>;
 const Inner = () => <Errored fallback={<b>e</b>}><T /></Errored>;"#,
-        Safe,
+        Unreached(1),
     ),
     // S3 and D0, a function never called.
     probe(
         r#"const Inner = () => { const never = () => <div><a href="javascript:void(0)">x</a></div>; return <main />; };"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const Inner = () => { const once = () => <div><a href="javascript:void(0)">x</a></div>; return <main>{once()}</main>; };"#,
@@ -1231,19 +1239,19 @@ const Inner = () => <Errored fallback={<b>e</b>}><T /></Errored>;"#,
     probe(
         r#"const W = (p) => <p />;
 const Inner = () => <main><W><div><a href="javascript:void(0)">x</a></div></W></main>;"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const W = (p) => <p>{p.children}</p>;
 const Inner = () => <main><W><div><a href="javascript:void(0)">x</a></div></W></main>;"#,
-        // #230: a component's children: undecided (F1's K-Show and W-a need F4).
-        Missed,
+        // #388: reported, and the URL lands (#230 had missed it as undecided).
+        Reported(1),
     ),
     // A forwarded site (#80 item 1) never run.
     probe(
         r#"function Link(props) { return <a href={props.to}>link</a>; }
 const Inner = () => { const never = () => <Link to="javascript:void(0)" />; return <main />; };"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"function Link(props) { return <a href={props.to}>link</a>; }
@@ -1253,7 +1261,7 @@ const Inner = () => { const once = () => <Link to="javascript:void(0)" />; retur
     probe(
         r#"function Link(props) { return <a href={props.to}>link</a>; }
 const Inner = () => { try { null.x; return <main><Link to="javascript:void(0)" /></main>; } catch {} return <main />; };"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"function Link(props) { return <a href={props.to}>link</a>; }
@@ -1262,35 +1270,35 @@ const Inner = () => { try { void null; return <main><Link to="javascript:void(0)
     ),
 ];
 
-/// #230: a sink that does not land (a component's children, a callback, a condition never
-/// decided, a local component rendered only there) is silent, and no run holds its URL; each
-/// twin lands and is reported.
+/// A sink that does not land (a component's children, a callback, a condition never decided,
+/// a local component rendered only there): #230 left it silent; since #388 it is reported
+/// (`Unreached`: no run holds its URL); each twin lands and is reported.
 const UNRENDERED: &[Probe] = &[
-    // #230 review: built and dropped (in no function's result), stored, a component rendered
-    // or a helper called for nothing: in no output. Held by a `const` read in the result, or
-    // by a `let`'s one write before it: reported; a `let` written again: in no output.
+    // Built and dropped (in no function's result), stored, a component rendered or a helper
+    // called for nothing, a `let` written again: in no output, reported (#388). Held by a
+    // `const` read in the result, or by a `let`'s one write before it: the URL lands.
     probe(
         r#"const Inner = () => { const x = <a href="javascript:void(0)">x</a>; return <main />; };"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const Inner = () => <main>{void <a href="javascript:void(0)">x</a>}{[<a href="javascript:void(0)">y</a>].length}</main>;"#,
-        Safe,
+        Unreached(2),
     ),
     probe(
         r#"const keep = [];
 const Inner = () => { keep.push(<a href="javascript:void(0)">x</a>); return <main />; };"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const L = () => <a href="javascript:void(0)">x</a>;
 const Inner = () => { const unused = <L />; L(); return <main />; };"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const el = <a href="javascript:void(0)">x</a>;
 const Inner = () => <main />;"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const Inner = () => { const x = <a href="javascript:void(0)">x</a>; return <main>{x}</main>; };"#,
@@ -1302,14 +1310,14 @@ const Inner = () => <main />;"#,
     ),
     probe(
         r#"const Inner = () => { let v = <a href="javascript:void(0)">x</a>; v = "none"; return <main>{v}</main>; };"#,
-        Safe,
+        Unreached(1),
     ),
     // A wrapper that drops its children (its spread hides its reads from D3).
     probe(
         r#"const W = (p) => <p {...p} children={null} />;
 const L = () => <a href="javascript:void(0)">x</a>;
 const Inner = () => <main><W><L /></W></main>;"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const W = (p) => <p {...p} children={null} />;
@@ -1323,7 +1331,7 @@ const Inner = () => <main><W /><L /></main>;"#,
 const L = () => <a href="javascript:void(0)">x</a>;
 const M = () => <div><L /></div>;
 const Inner = () => <main><Show when={false}><M /></Show></main>;"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const L = () => <a href="javascript:void(0)">x</a>;
@@ -1335,14 +1343,14 @@ const Inner = () => <main><M /></main>;"#,
         r#"import { For } from "solid-js";
 const L = () => <a href="javascript:void(0)">x</a>;
 const Inner = () => <main><For each={[]}>{() => <L />}</For></main>;"#,
-        Safe,
+        Unreached(1),
     ),
     // A guard the rule cannot decide (it is false here), and an empty array's callback.
     probe(
         r#"const ok = (u) => !u.toLowerCase().startsWith("javascript:");
 const U = "javascript:void(0)";
 const Inner = () => <main>{ok(U) ? <a href={U}>x</a> : null}</main>;"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const U = "javascript:void(0)";
@@ -1352,7 +1360,7 @@ const Inner = () => <main><a href={U}>x</a></main>;"#,
     probe(
         r#"const L = () => <a href="javascript:void(0)">x</a>;
 const Inner = () => <main>{[].map(() => <L />)}</main>;"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const L = () => <a href="javascript:void(0)">x</a>;
@@ -1364,7 +1372,7 @@ const Inner = () => <main>{L()}</main>;"#,
         r#"function Link(props) { return <a href={props.to}>link</a>; }
 const W = (p) => <p {...p} children={null} />;
 const Inner = () => <main><W><Link to="javascript:void(0)" /></W></main>;"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"function Link(props) { return <a href={props.to}>link</a>; }
@@ -1406,19 +1414,19 @@ const CHECKED: &[Probe] = &[
     // S1: a path no build takes.
     probe(
         r#"const U = "javascript:void(0)"; const Inner = () => (false ? <a href={U}>x</a> : <b />);"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const U = "javascript:void(0)"; const Inner = () => <b>{false && <a href={U}>x</a>}</b>;"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const U = "javascript:void(0)"; function Inner() { return <b />; return <a href={U}>x</a>; }"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const U = "javascript:void(0)"; function Dead() { return <a href={U}>x</a>; } const Inner = () => <b />;"#,
-        Safe,
+        Unreached(1),
     ),
     probe(
         r#"const U = "javascript:void(0)"; const Inner = () => <a href={false ? U : "/"}>x</a>;"#,
@@ -1620,7 +1628,7 @@ fn the_rule_agrees_with_the_runtime() {
     for (&(probe, checked), source) in probes.iter().zip(&sources) {
         let found = rule(source, checked);
         let expected = match probe.expect {
-            Reported(count) => count,
+            Reported(count) | Unreached(count) => count,
             Safe | Missed => 0,
         };
         if found.len() != expected {
@@ -1661,7 +1669,7 @@ fn the_rule_agrees_with_the_runtime() {
         let any = held.iter().any(|held| *held);
         let agrees = match probe.expect {
             Reported(_) | Missed => any,
-            Safe => !any,
+            Safe | Unreached(_) => !any,
         };
         if agrees {
             checked += 1;
@@ -2454,7 +2462,7 @@ fn a_template_inserted_into_raw_text_holds_to_the_runtime() {
     let mut failures = Vec::new();
     for ((probe, expect), source) in probes.iter().zip(&sources) {
         let expected = match expect {
-            Reported(count) => *count,
+            Reported(count) | Unreached(count) => *count,
             Safe | Missed => 0,
         };
         let found = rule(source, false).len();
@@ -2532,19 +2540,18 @@ fn a_template_inserted_into_raw_text_holds_to_the_runtime() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// #316's idea, here: in a module `eval` makes opaque, where every `eval` is given an inert
-/// string (written in place; its code declares nothing, writes no name, runs no `eval`), a
-/// literal URL written in place in the result of a component the module exports itself, which
-/// no code rebinds, is reported, and lands in the DOM whatever the string runs: no string
-/// changes a literal, and an inert one touches no binding of the module. Run as real ES modules
+/// #316's idea, here: in a module `eval` makes opaque, a literal URL written in place is
+/// reported (#388: wherever it is written, whatever the strings run): no string changes a
+/// literal. Where every `eval` is given an inert string it lands in the DOM. Run as real ES modules
 /// (`runner/esm.cjs`; the case runner runs a module as sloppy CommonJS): the probe imported as
 /// this compiler wrote it (`native`: not bundled, its imports of `@solidjs/web` pointed at that
 /// package bundled alone), under jsdom's globals; it renders `App` and marks each URL
-/// attribute's protocol (Node's WHATWG `URL`). Beside them, what the rule stays silent on: a
-/// string that declares or writes a name (missed where the module keeps the language's
-/// semantics: its `var` stays in the string's scope, the assignment to the `const` throws,
-/// marked), a function declaration the string rebinds, and the same assignment under esbuild's
-/// bundler (`bundled`), which lowers the `const` to `var`: the string rebinds the export.
+/// attribute's protocol (Node's WHATWG `URL`). Beside them: a string that declares or writes a
+/// name (the URL lands where the module keeps the language's semantics: its `var` stays in the
+/// string's scope, the assignment to the `const` throws, marked), a function declaration the
+/// string rebinds, and the same assignment under esbuild's bundler (`bundled`), which lowers
+/// the `const` to `var`: the string rebinds the export, and the URL never lands (reported:
+/// the JSX writes it).
 struct OpaqueProbe {
     body: &'static str,
     /// The rule reports it.
@@ -2599,33 +2606,35 @@ const OPAQUE_PROBES: &[OpaqueProbe] = &[
         lands: true,
         bundled: true,
     },
-    // Silent, missed: strings that declare or write a name, which the module's strict code
-    // and its `const` withstand (a sloppy bundle or a lowered `const` would not).
+    // #388: strings that declare or write a name, which the module's strict code and its
+    // `const` withstand (a sloppy bundle or a lowered `const` would not): reported, and the URL
+    // lands (#316 had missed them).
     opaque(
         "eval(\"var href = '/'; var App = null; var render = null\");\nexport const App = () => <a href={\"javascript:x\"}>x</a>;",
-        false,
+        true,
         true,
     ),
     opaque(
         "export const App = () => <a href=\"javascript:x\">x</a>;\ntry { eval(\"App = () => null\"); } catch (error) { m(error.name); }",
-        false,
+        true,
         true,
     ),
     opaque(
         "export const App = () => { try { eval(\"App = () => null\"); } catch (error) { m(error.name); } return <div><a href=\"javascript:x\">x</a></div>; };",
-        false,
+        true,
         true,
     ),
-    // Silent, safe: a function declaration the string rebinds; the assignment to the `const`
-    // under esbuild's bundler, which lowers it to `var`.
+    // #388: reported, though the URL never lands: a function declaration the string rebinds;
+    // the assignment to the `const` under esbuild's bundler, which lowers it to `var`. The JSX
+    // writes it (the claim is the source's).
     opaque(
         "eval(\"App = () => document.createTextNode('safe')\");\nexport function App() { return <a href=\"javascript:x\">x</a>; }",
-        false,
+        true,
         false,
     ),
     OpaqueProbe {
         body: "export const App = () => <a href=\"javascript:x\">x</a>;\neval(\"App = () => document.createTextNode('safe')\");",
-        reported: false,
+        reported: true,
         lands: false,
         bundled: true,
     },
