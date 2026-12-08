@@ -1,7 +1,10 @@
 //! Type grants (adviser rulings 2026-12-07 §4, the T-gates): what the type layer may establish
 //! about a runtime value, for a fix the facts alone cannot offer. [`CheckCx::never_blank_renders`]
 //! is the first: the value of an expression is never `0`, `-0`, `0n`, `""` or `NaN`, so as a
-//! JSX child it renders nothing whenever it is falsy. [`CheckCx::report_granting`] reports a
+//! JSX child it renders nothing whenever it is falsy. [`CheckCx::primitive_items_grant`] is the
+//! second (rule: prefer-for, #232 (b)): every item of `Array.from(props.items)` or
+//! `[...props.items]` is a primitive, the member read as a prop is here (T5, T6) and the type
+//! layer deciding [`Ask::PrimitiveItemsMember`] in T3's place. [`CheckCx::report_granting`] reports a
 //! diagnostic with a suggestion offered only where every question of the grant answers yes.
 //!
 //! A grant is a list of questions for a **fix gate** ([`crate::types::Pending::gate`]), never a
@@ -91,64 +94,21 @@ impl<'a> CheckCx<'_, 'a> {
         value: &Expression<'a>,
         component: ComponentFn<'_, 'a>,
     ) -> Option<Grant> {
-        if !self.types
-            || self.calls().opaque()
-            || solid_semantic::pragmas::ambiguous(&self.module.program)
-        {
-            return None;
-        }
-        // T1: a canonical `// @ts-check` decides it; otherwise the programs do.
-        let mut questions = match solid_semantic::pragmas::ts_check(&self.module.program) {
-            Some(true) => Vec::new(),
-            Some(false) => return None,
-            None => vec![Question::checked()],
-        };
-        if self.server_code().holds(value.span()) {
-            return None;
-        }
+        let mut questions = self.grant_prelude(value.span())?;
         let index = self.grants_index();
         let mut spans: Vec<Span> = vec![value.span()];
         let mut roots: Vec<(SymbolId, Span, Option<SymbolId>)> = Vec::new();
         let value = parenthesized(value);
         match value {
             Expression::StaticMemberExpression(member) => {
-                let Expression::Identifier(object) = &member.object else {
-                    return None;
-                };
-                let props = self.symbol_of(object)?;
-                let parameter = self.grant_props_parameter(component, props)?;
-                if !index.only_member_reads(props) {
-                    return None;
-                }
-                // T6: no caller the module shows; an export at most.
-                let calls = self.calls();
-                let function = calls.function(component.node_id())?;
-                if !calls.sites(function).is_empty()
-                    || (calls.escapes(function) && !calls.exported_only(function))
-                {
-                    return None;
-                }
-                // B5-B7 of the review: the type importers see is the parameter's own.
-                let declaration = self.grant_declaration(index, component)?;
-                spans.push(declaration);
-                let name = member.property.span;
-                // No escape in the name: the type layer reads it from the text.
-                if self
-                    .module
-                    .source()
-                    .get(name.start as usize..name.end as usize)
-                    != Some(member.property.name.as_str())
-                {
-                    return None;
-                }
-                // The property as the props' type declares it, not as narrowed at the read:
-                // the props are read again whenever they change (`Ask::NeverBlankMember`).
-                questions.extend([
-                    Question::new(Ask::NeverBlankMember, Span::new(parameter.start, name.end)),
-                    Question::new(Ask::Declared, name),
-                    // No error over the whole declaration (an annotation, an overload).
-                    Question::new(Ask::Unreported, declaration),
-                ]);
+                let props = self.props_member(
+                    index,
+                    member,
+                    |_| Some(PropsFn::from(component)),
+                    Ask::NeverBlankMember,
+                    &mut questions,
+                    &mut spans,
+                )?;
                 roots.push((props, member.span, None));
             }
             Expression::CallExpression(call) if !call.optional && call.arguments.is_empty() => {
@@ -193,6 +153,175 @@ impl<'a> CheckCx<'_, 'a> {
             }
             _ => return None,
         }
+        self.grant_settle(index, questions, &spans, roots)
+    }
+
+    /// The grant that every item of `receiver`, the receiver of a `.map` whose callback's item
+    /// a row reads (rule: prefer-for, #232 (b)), is a primitive: the questions to gate the
+    /// `<For>` fix on, or `None` where the facts refuse it already. The receiver is
+    /// `Array.from(props.name)` (one argument, the global `Array`) or `[...props.name]` (one
+    /// element, a spread), whose items are those of the array the props member holds; the
+    /// member is read as [`CheckCx::never_blank_renders`] reads one (the T-gates, T6's
+    /// unseen-caller premise included), and the type layer decides
+    /// [`Ask::PrimitiveItemsMember`]: the property as the props' type declares it is an array
+    /// of primitives. T2 asks [`Ask::Unreported`] over the whole receiver.
+    pub fn primitive_items_grant(&self, receiver: &Expression<'a>) -> Option<Grant> {
+        let member = self.copied_props_member(receiver)?;
+        let mut questions = self.grant_prelude(receiver.span())?;
+        let index = self.grants_index();
+        let mut spans: Vec<Span> = vec![receiver.span()];
+        let props = self.props_member(
+            index,
+            member,
+            |props| index.props_functions.get(&props).copied(),
+            Ask::PrimitiveItemsMember,
+            &mut questions,
+            &mut spans,
+        )?;
+        // T4 at the receiver: `Array.from(props.items)` is itself a call handed the member (the
+        // global's, which narrows nothing), not one that may narrow it.
+        self.grant_settle(
+            index,
+            questions,
+            &spans,
+            vec![(props, receiver.span(), None)],
+        )
+    }
+
+    /// The member `props.name` whose items `receiver` copies, for
+    /// [`CheckCx::primitive_items_grant`]: `Array.from(props.name)` (one argument, the global
+    /// `Array`) or `[...props.name]` (one element, a spread). A syntactic test, asked before any
+    /// walk.
+    pub fn copied_props_member<'e>(
+        &self,
+        receiver: &'e Expression<'a>,
+    ) -> Option<&'e StaticMemberExpression<'a>> {
+        let member = match parenthesized(receiver) {
+            Expression::CallExpression(call)
+                if !call.optional
+                    && call.arguments.len() == 1
+                    && matches!(&call.callee, Expression::StaticMemberExpression(callee)
+                        if !callee.optional
+                            && callee.property.name == "from"
+                            && matches!(&callee.object, Expression::Identifier(array)
+                                if array.name == "Array" && self.global(array))) =>
+            {
+                call.arguments[0].as_expression()?
+            }
+            Expression::ArrayExpression(array) => match array.elements.as_slice() {
+                [ArrayExpressionElement::SpreadElement(spread)] => &spread.argument,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        match parenthesized(member) {
+            Expression::StaticMemberExpression(member)
+                if !member.optional && matches!(member.object, Expression::Identifier(_)) =>
+            {
+                Some(member)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `identifier` resolves to no binding of the module.
+    fn global(&self, identifier: &IdentifierReference<'_>) -> bool {
+        identifier.reference_id.get().is_some_and(|reference| {
+            self.facts
+                .scoping
+                .get_reference(reference)
+                .symbol_id()
+                .is_none()
+        })
+    }
+
+    /// T0 and T1 of a grant over a value at `span`: the first questions, or `None` where the
+    /// facts refuse it (no type layer for the rule, a module with `eval` or `with`, pragmas
+    /// TypeScript versions read apart, `// @ts-nocheck`, server-only code).
+    fn grant_prelude(&self, span: Span) -> Option<Vec<Question>> {
+        if !self.types
+            || self.calls().opaque()
+            || solid_semantic::pragmas::ambiguous(&self.module.program)
+        {
+            return None;
+        }
+        // T1: a canonical `// @ts-check` decides it; otherwise the programs do.
+        let questions = match solid_semantic::pragmas::ts_check(&self.module.program) {
+            Some(true) => Vec::new(),
+            Some(false) => return None,
+            None => vec![Question::checked()],
+        };
+        if self.server_code().holds(span) {
+            return None;
+        }
+        Some(questions)
+    }
+
+    /// A props member `member` (`props.name`) as a grant reads it (T5, T6): `ask` of the
+    /// property as the props' type declares it, and the props' symbol, or `None` where the
+    /// facts refuse it. `function` gives the function whose first parameter the props are.
+    fn props_member(
+        &self,
+        index: &Index,
+        member: &StaticMemberExpression<'a>,
+        function: impl FnOnce(SymbolId) -> Option<PropsFn>,
+        ask: Ask,
+        questions: &mut Vec<Question>,
+        spans: &mut Vec<Span>,
+    ) -> Option<SymbolId> {
+        if member.optional {
+            return None;
+        }
+        let Expression::Identifier(object) = &member.object else {
+            return None;
+        };
+        let props = self.symbol_of(object)?;
+        let component = function(props)?;
+        let parameter = self.grant_props_parameter(component, props)?;
+        if !index.only_member_reads(props) {
+            return None;
+        }
+        // T6: no caller the module shows; an export at most.
+        let calls = self.calls();
+        let function = calls.function(component.node)?;
+        if !calls.sites(function).is_empty()
+            || (calls.escapes(function) && !calls.exported_only(function))
+        {
+            return None;
+        }
+        // B5-B7 of the review: the type importers see is the parameter's own.
+        let declaration = self.grant_declaration(index, component)?;
+        spans.push(declaration);
+        let name = member.property.span;
+        // No escape in the name: the type layer reads it from the text.
+        if self
+            .module
+            .source()
+            .get(name.start as usize..name.end as usize)
+            != Some(member.property.name.as_str())
+        {
+            return None;
+        }
+        // The property as the props' type declares it, not as narrowed at the read: the props
+        // are read again whenever they change (`Ask::NeverBlankMember`).
+        questions.extend([
+            Question::new(ask, Span::new(parameter.start, name.end)),
+            Question::new(Ask::Declared, name),
+            // No error over the whole declaration (an annotation, an overload).
+            Question::new(Ask::Unreported, declaration),
+        ]);
+        Some(props)
+    }
+
+    /// T2 and T4 of a grant whose value is at `spans[0]`, read through `spans` and `roots`: the
+    /// grant's questions, or `None` where the facts refuse it.
+    fn grant_settle(
+        &self,
+        index: &Index,
+        mut questions: Vec<Question>,
+        spans: &[Span],
+        roots: Vec<(SymbolId, Span, Option<SymbolId>)>,
+    ) -> Option<Grant> {
         // T2: no error at the value, no suppression over the chain.
         questions.push(Question::new(Ask::Unreported, spans[0]));
         if spans.iter().any(|span| index.suppressed(*span)) {
@@ -277,19 +406,10 @@ impl<'a> CheckCx<'_, 'a> {
     /// name, and a binding annotated only where its props parameter is not (then contextually
     /// typed by the annotation, exactly; annotated both, `strictFunctionTypes` off compares them
     /// bivariantly and silently). Anything else: none.
-    fn grant_declaration(&self, index: &Index, component: ComponentFn<'_, 'a>) -> Option<Span> {
-        let span = match component {
-            ComponentFn::Function(function) => function.span,
-            ComponentFn::Arrow(arrow) => arrow.span,
-        };
-        let placement = index.placements.get(&span)?;
+    fn grant_declaration(&self, index: &Index, component: PropsFn) -> Option<Span> {
+        let placement = index.placements.get(&component.span)?;
         let scoping = &self.facts.scoping;
-        let annotated_parameter = component
-            .params()
-            .items
-            .first()
-            .is_some_and(|parameter| parameter.type_annotation.is_some());
-        (!(placement.annotated && annotated_parameter)
+        (!(placement.annotated && component.annotated)
             && !placement
                 .name
                 .as_ref()
@@ -303,23 +423,15 @@ impl<'a> CheckCx<'_, 'a> {
 
     /// The binding identifier's span, where `symbol` is `component`'s first parameter, a plain
     /// identifier with no default, never written.
-    fn grant_props_parameter(
-        &self,
-        component: ComponentFn<'_, 'a>,
-        symbol: SymbolId,
-    ) -> Option<Span> {
-        let parameter = component.params().items.first()?;
-        let BindingPattern::BindingIdentifier(binding) = &parameter.pattern else {
-            return None;
-        };
+    fn grant_props_parameter(&self, component: PropsFn, symbol: SymbolId) -> Option<Span> {
+        let (binding, parameter) = component.parameter?;
         let scoping = &self.facts.scoping;
-        (parameter.initializer.is_none()
-            && binding.symbol_id.get() == Some(symbol)
+        (parameter == symbol
             && scoping
                 .get_resolved_reference_ids(symbol)
                 .iter()
                 .all(|&reference| !scoping.get_reference(reference).is_write()))
-        .then_some(binding.span)
+        .then_some(binding)
     }
 
     /// Whether a call the module holds may narrow the reference rooted at `root` read at
@@ -408,6 +520,46 @@ struct Placement {
     annotated: bool,
 }
 
+/// The function whose first parameter holds the props a grant reads (T6): a component
+/// ([`ComponentFn`]), or a function the module exports as itself ([`Index::props_functions`]).
+#[derive(Clone, Copy)]
+pub(crate) struct PropsFn {
+    span: Span,
+    node: oxc_syntax::node::NodeId,
+    /// The first parameter's binding (its span, its symbol), a plain identifier with no
+    /// default.
+    parameter: Option<(Span, SymbolId)>,
+    /// The first parameter has a type annotation.
+    annotated: bool,
+}
+
+impl PropsFn {
+    fn new(span: Span, node: oxc_syntax::node::NodeId, params: &FormalParameters<'_>) -> Self {
+        let first = params.items.first();
+        Self {
+            span,
+            node,
+            parameter: first.and_then(|parameter| match &parameter.pattern {
+                BindingPattern::BindingIdentifier(binding) if parameter.initializer.is_none() => {
+                    Some((binding.span, binding.symbol_id.get()?))
+                }
+                _ => None,
+            }),
+            annotated: first.is_some_and(|parameter| parameter.type_annotation.is_some()),
+        }
+    }
+}
+
+impl From<ComponentFn<'_, '_>> for PropsFn {
+    fn from(component: ComponentFn<'_, '_>) -> Self {
+        let span = match component {
+            ComponentFn::Function(function) => function.span,
+            ComponentFn::Arrow(arrow) => arrow.span,
+        };
+        Self::new(span, component.node_id(), component.params())
+    }
+}
+
 /// A `const [get, set] = createSignal(…)` declarator.
 struct Signal {
     call: oxc_syntax::node::NodeId,
@@ -441,6 +593,9 @@ struct Index {
     exported: FxHashSet<SymbolId>,
     /// The functions exported as themselves, by span.
     placements: FxHashMap<Span, Placement>,
+    /// Each function [`Index::placements`] holds, by its first parameter's symbol (a plain
+    /// identifier with no default).
+    props_functions: FxHashMap<SymbolId, PropsFn>,
     /// The names of function signatures with no body (overloads, `declare function`).
     overloads: FxHashSet<String>,
 }
@@ -566,6 +721,7 @@ impl<'s> Builder<'s> {
                 consts: FxHashMap::default(),
                 exported: FxHashSet::default(),
                 placements: FxHashMap::default(),
+                props_functions: FxHashMap::default(),
                 overloads: FxHashSet::default(),
             },
             callees: FxHashSet::default(),
@@ -585,8 +741,8 @@ impl<'s> Builder<'s> {
     /// `function`, exported as itself by `statement`.
     fn place_function(&mut self, function: &Function<'_>, statement: Span) {
         let id = function.id.as_ref();
-        self.index.placements.insert(
-            function.span,
+        self.place(
+            PropsFn::new(function.span, function.node_id(), &function.params),
             Placement {
                 bindings: id.and_then(|id| id.symbol_id.get()).into_iter().collect(),
                 name: id.map(|id| id.name.to_string()),
@@ -594,6 +750,14 @@ impl<'s> Builder<'s> {
                 annotated: false,
             },
         );
+    }
+
+    /// The function `function`, exported as `placement` says.
+    fn place(&mut self, function: PropsFn, placement: Placement) {
+        if let Some((_, props)) = function.parameter {
+            self.index.props_functions.insert(props, function);
+        }
+        self.index.placements.insert(function.span, placement);
     }
 
     /// Each reference's verdict, once the walk is done.
@@ -980,17 +1144,20 @@ impl<'a> Visit<'a> for Builder<'_> {
                     let Some(init) = &declarator.init else {
                         continue;
                     };
-                    let (span, own) = match parenthesized(init) {
-                        Expression::ArrowFunctionExpression(arrow) => (arrow.span, None),
+                    let (function, own) = match parenthesized(init) {
+                        Expression::ArrowFunctionExpression(arrow) => (
+                            PropsFn::new(arrow.span, arrow.node_id(), &arrow.params),
+                            None,
+                        ),
                         Expression::FunctionExpression(function) => (
-                            function.span,
+                            PropsFn::new(function.span, function.node_id(), &function.params),
                             function.id.as_ref().and_then(|id| id.symbol_id.get()),
                         ),
                         _ => continue,
                     };
                     let bindings = binding.symbol_id.get().into_iter().chain(own).collect();
-                    self.index.placements.insert(
-                        span,
+                    self.place(
+                        function,
                         Placement {
                             bindings,
                             name: Some(binding.name.to_string()),
@@ -1018,8 +1185,8 @@ impl<'a> Visit<'a> for Builder<'_> {
                 if let Some(expression) = kind.as_expression() {
                     match parenthesized(expression) {
                         Expression::ArrowFunctionExpression(arrow) => {
-                            self.index.placements.insert(
-                                arrow.span,
+                            self.place(
+                                PropsFn::new(arrow.span, arrow.node_id(), &arrow.params),
                                 Placement {
                                     bindings: Vec::new(),
                                     name: None,

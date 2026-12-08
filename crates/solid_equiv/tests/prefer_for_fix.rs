@@ -378,3 +378,184 @@ fn rows_that_tell_the_forms_apart() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// A twin whose fix only a type grant offers (#232 (b), `CheckCx::primitive_items_grant`): the
+/// component module the rule checks (every type question answering yes, what tsrs answers for
+/// these shapes: `solid_types_tsrs`'s `tests/prefer_for_grant.rs`), and the harness appended to
+/// both sides (an `App` rendering it, a timer writing its list once the first render settles).
+struct Typed {
+    name: &'static str,
+    component: &'static str,
+    harness: &'static str,
+    /// Whether the sides differ in behaviour (the residual only).
+    differ: bool,
+}
+
+const TYPED: &[Typed] = &[
+    // The issue's typed string row: `{item}` and `title={item}` over `props.items: string[]`.
+    Typed {
+        name: "typed-string",
+        component: "export function List(props: { items: string[] }) {\n  return <ul>{Array.from(props.items).map((item) => <li title={item}>{item}</li>)}</ul>;\n}\n",
+        harness: "import { createSignal } from \"solid-js\";\nconst [rows, setRows] = createSignal([\"a\", \"b\"]);\nsetTimeout(() => setRows([...rows(), \"NEW\"]));\nexport const App = () => <List items={rows()} />;\n",
+        differ: false,
+    },
+    Typed {
+        name: "typed-number-spread",
+        component: "export function List(props: { items: number[] }) {\n  return <ul>{[...props.items].map((n, i) => <li data-n={n} title={`${i}`}>{n}</li>)}</ul>;\n}\n",
+        harness: "import { createSignal } from \"solid-js\";\nconst [rows, setRows] = createSignal([1, 0, NaN]);\nsetTimeout(() => setRows([-0, ...rows(), 2]));\nexport const App = () => <><List items={rows()} />{rows().length > 3 ? \"NEW\" : \"OLD\"}</>;\n",
+        differ: false,
+    },
+    Typed {
+        name: "typed-nullish",
+        component: "export function List(props: { items: (string | null | undefined | boolean)[] }) {\n  return <ul>{Array.from(props.items).map((item) => <li>{item}</li>)}</ul>;\n}\n",
+        harness: "import { createSignal } from \"solid-js\";\nconst [rows, setRows] = createSignal<(string | null | undefined | boolean)[]>([\"a\", null, undefined, true, false, \"\"]);\nsetTimeout(() => setRows([\"NEW\", ...rows()]));\nexport const App = () => <List items={rows()} />;\n",
+        differ: false,
+    },
+    // The residual (the premise, `docs/rules/prefer-for.md`): a caller passing `any` that holds
+    // objects. `.map` converts each again on every run, `<For>` once per row.
+    Typed {
+        name: "typed-residual-any",
+        component: "export function List(props: { items: string[] }) {\n  return <ul>{Array.from(props.items).map((item) => <li title={item}>-</li>)}</ul>;\n}\n",
+        harness: "import { createSignal } from \"solid-js\";\nlet n = 0;\nconst tag = () => ({ toString() { n += 1; return \"t\" + n; } });\nconst [rows, setRows] = createSignal<any>([tag(), tag()]);\nsetTimeout(() => setRows([...rows(), \"NEW\"]));\nexport const App = () => <List items={rows()} />;\n",
+        differ: true,
+    },
+];
+
+/// The rule's suggestions on `component` with every type question answering yes, under a
+/// host attesting `hydratable: false` (#232 (c) keeps a prop's list unproven otherwise); and
+/// with no type layer.
+fn typed_rule(component: &str) -> (Vec<Diagnostic>, Vec<Diagnostic>) {
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, component, SourceType::tsx()).unwrap();
+    let render = RenderConfig {
+        generate: Known::Known(OutputMode::Dom),
+        hydratable: Known::Known(false),
+        ..RenderConfig::UNKNOWN
+    };
+    let built_ins: Vec<String> = ["For", "Show", "Switch", "Match", "Index"]
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
+    let options = AnalysisOptions {
+        built_ins: &built_ins,
+        host: Host {
+            render: &render,
+            ..Host::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let check = solid_check::rule(RULE).unwrap();
+    let checked = solid_check::run_typed(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[solid_check::RuleSetting::new(check, Severity::Warning)],
+        &solid_check::Shared::default(),
+    );
+    let mut typed = checked.diagnostics.clone();
+    let mut fast = checked.diagnostics;
+    for case in &checked.pending {
+        typed.extend(
+            case.resolve(|_| solid_check::types::Answer::Yes)
+                .iter()
+                .cloned(),
+        );
+        fast.extend(case.unknown().iter().cloned());
+    }
+    (typed, fast)
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn typed_rows_a_grant_proves_primitive() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("prefer-for-typed");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut failures = Vec::new();
+    let mut cases = Vec::new();
+    let mut run_twins = Vec::new();
+    for twin in TYPED {
+        let (typed, fast) = typed_rule(twin.component);
+        // No type layer: the report, no fix.
+        if fast.len() != 1 || !fast[0].suggestions.is_empty() {
+            failures.push(format!("{}: fast facts {fast:#?}", twin.name));
+        }
+        let [found] = typed.as_slice() else {
+            failures.push(format!("{}: expected one report: {typed:#?}", twin.name));
+            continue;
+        };
+        let [fix] = found.suggestions.as_slice() else {
+            failures.push(format!(
+                "{}: expected the granted fix: {found:#?}",
+                twin.name
+            ));
+            continue;
+        };
+        let fixed = format!("{}{}", fix.apply(twin.component), twin.harness);
+        let once = format!("{}{}", twin.component, twin.harness);
+        let input = |source: &str| Input {
+            path: dir.join(format!("{}.tsx", twin.name)),
+            filename: format!("{}.tsx", twin.name),
+            source: source.to_owned(),
+            kind: InputKind::Jsx,
+        };
+        let mut case = CaseInput::single(input(&once));
+        case.variants = Some([[None, None], [Some(input(&fixed)), None]]);
+        cases.push(case);
+        run_twins.push(twin);
+    }
+    let ours = Backend::parse("ours").unwrap();
+    let config = Config {
+        a: &ours,
+        b: &ours,
+        threads: 2,
+        save_a: None,
+        normalize_keys: true,
+        fix_check: None,
+        dump: true,
+        progress: false,
+    };
+    for (twin, result) in run_twins.iter().zip(run(&cases, &config)) {
+        let name = twin.name;
+        if result.crash.is_some() {
+            failures.push(format!("{name}: crashed: {:?}", result.crash));
+            continue;
+        }
+        let logs = result
+            .logs
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        if result.stats["rendered"].as_bool() != Some(true) || logs.contains("\"error ") {
+            failures.push(format!("{name}: did not render cleanly: {logs}"));
+        }
+        if !logs.contains("NEW") {
+            failures.push(format!("{name}: the write never showed: {logs}"));
+        }
+        let same_build: Vec<_> = result
+            .differences
+            .iter()
+            .filter(|difference| {
+                !difference.scenario.contains("A→B") && !difference.scenario.contains("B→A")
+            })
+            .collect();
+        // What the fix changes by design (the rows `<For>` keeps); anything else is behaviour.
+        let behaviour: Vec<_> = same_build
+            .iter()
+            .filter(|difference| !matches!(difference.category.as_str(), "order" | "hydration"))
+            .collect();
+        if behaviour.is_empty() == twin.differ {
+            failures.push(format!(
+                "{name}: expected {}, got {behaviour:#?}",
+                if twin.differ {
+                    "a difference in behaviour (the residual)"
+                } else {
+                    "no difference but the rows kept"
+                }
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

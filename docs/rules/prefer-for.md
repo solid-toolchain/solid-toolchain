@@ -39,13 +39,55 @@ withheld wherever the row's code can tell them apart (#146, #232):
   given primitives, a member read that may run a getter, `new`, a write, a user component, a
   `ref`.
 - **(b) A slot's value is not proven a primitive** (an object's `toString`, a `using`
-  resource's `Symbol.toPrimitive`): `.map` converts it again on every run.
+  resource's `Symbol.toPrimitive`): `.map` converts it again on every run. The facts prove
+  literals, operators' results, the index, the items of a literal list of primitives,
+  `Object.keys`, a `typeof` test's binding; the type layer may prove the item (below).
 - **The receiver** is not a dense array the facts prove made where it is written (`<For>`
   renders a row for each hole `.map` skips, and nothing over a custom collection).
 - **Inside JSX a user component is handed**, unless the component is proven to insert it in
   place (the rows are created at another time during hydration, #61).
 - **A module that patches or observes a built-in** (fact F4): `<For>` stops calling
   `Array.prototype.map` and makes other runtime calls.
+
+### The item proven a primitive by its type (#232 (b))
+
+With the type layer (the project host with types, `solid_typed`), the item counts as a
+primitive over `Array.from(props.items)` (one argument, the global `Array`) or
+`[...props.items]` (one spread, nothing else) where TypeScript proves the props member
+**declared** an array of primitives: `Array<T>` or `ReadonlyArray<T>` (or a union of such
+arrays) whose element type is `string`, `number`, `bigint`, `boolean`, a literal of those,
+`null` or `undefined`, or a union of these (`Ask::PrimitiveItemsMember`). The fix is then
+offered only where every question of the grant answers yes (`CheckCx::primitive_items_grant`,
+the T-gates `components-return-once`'s `<Show>` grant uses): a project checks the file (no
+`// @ts-nocheck`, no unchecked JavaScript), the member's declaration is checked (not in a
+`.d.ts`), TypeScript reports nothing over the receiver or the exporting statement, no
+`@ts-ignore`/`@ts-expect-error` covers them, no call may narrow the props where they are read,
+the fixed text type-checks as the original (`Ask::Verify`), and the props are those of a
+function the module exports as itself and never calls or renders (its callers are unseen).
+
+```tsx
+// Fix offered with the type layer (hydratable: false):
+export function List(props: { items: string[] }) {
+  return <ul>{Array.from(props.items).map((item) => <li title={item}>{item}</li>)}</ul>;
+}
+```
+
+Never granted: `any`, `unknown`, a type parameter (constrained or not), `object`, `{}`,
+`String`, a branded `string & { … }` (a primitive at runtime, but not one the checker's flags
+state), an enum, `symbol`, a template literal type, a tuple, a `Set`, an optional member
+(`Array.from(undefined)` throws), a cast or a map function in the receiver, a component the
+module renders. Without a type layer (`--no-types`, a file no program holds, an unknown
+answer) the report stands without the fix.
+
+**The premise: TypeScript's soundness.** The type is a claim about what the callers pass, and
+TypeScript does not check every way a value gets there. Accepted, not checked (as for
+`components-return-once`'s grant): a caller passing `any` (`JSON.parse(text)` assigned to a
+`string[]`, a `fetch` response's `.json()`), a cast in a caller (`rows as string[]`), an
+unchecked JavaScript caller, an array a covariant alias wrote an object into
+(`const w: (string | object)[] = items; w.push({})`), an array instance with an own
+`Symbol.iterator`. Where such a caller hands objects, `.map` converts each again on every run
+and `<For>` once per row (runtime twin `typed-residual-any`). The grant never reads through
+`any` itself: a member typed `any`, `any[]` or `unknown[]` answers no.
 
 ### Under hydration (#232 (c))
 
