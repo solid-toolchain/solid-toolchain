@@ -15,7 +15,7 @@ use solid_emit_dom::{
     DomEmitter, DomOptions, Layout, Nested, Refusal, Sources, build_delegate_events, build_node,
     build_prelude, const_this, iife, return_body,
 };
-use solid_kernel::{Imports, Names};
+use solid_kernel::{HelperRenames, Imports, Names};
 use solid_plan::{CapturePlacement, Plans, RootKey, RootSite, Unsupported};
 use solid_syntax::Module;
 
@@ -51,6 +51,10 @@ pub(super) fn splice<'a>(
         }
     };
 
+    // A helper whose generated local the module already spells (`import { _$insert }`, a
+    // binding or parameter at any depth, a global it reads) is imported and called under a fresh
+    // local instead; official 2.0.3 declares it twice or calls the user's (issue #359).
+    let _renames = HelperRenames::install(imports.colliding_locals(&[], &mut names));
     super::anchor_coverage_pragmas(module, plans);
     let memo = options.memo_wrapper.map(|memo| format!("_${memo}"));
     let mut splicer = Splicer {
@@ -84,6 +88,10 @@ pub(super) fn splice<'a>(
 
     if let Some(statement) = build_delegate_events(&cx.ast, &layout) {
         module.program.body.push(statement);
+    }
+    if let Some(span) = super::unrenamed_helper(&imports, &is_taken) {
+        cx.unsupported = Some(span);
+        return;
     }
     let prelude = build_prelude(&cx.ast, &imports, &layout);
     if !prelude.is_empty() {

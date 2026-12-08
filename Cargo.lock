@@ -2284,6 +2284,7 @@ dependencies = [
  "oxc_codegen",
  "oxc_sourcemap",
  "oxc_span 0.161.0",
+ "oxc_str 0.161.0",
  "oxc_syntax 0.161.0",
  "rustc-hash",
  "stacker",

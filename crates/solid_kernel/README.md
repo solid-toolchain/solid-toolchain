@@ -13,7 +13,7 @@ Bottom (kernel). Depends on no internal crate.
 ## Depends on / Used by
 
 - **Depends on:** none (oxc_allocator, oxc_ast, oxc_ast_visit, oxc_codegen, oxc_sourcemap,
-  oxc_span, oxc_syntax, rustc-hash).
+  oxc_span, oxc_str, oxc_syntax, rustc-hash).
 - **Used by:** every compiler crate except `solid_style` and `solid_props`: `solid_html`,
   `solid_syntax`, `solid_tsrx`, `solid_tsrx_typecheck`, `solid_semantic`, `solid_plan`,
   `solid_emit_dom`, `solid_emit_ssr`, `solid_passes`, `solid_compile`, and the harnesses
@@ -27,7 +27,10 @@ Bottom (kernel). Depends on no internal crate.
   without indentation, so output stays linear in nesting, #143) and `Printed`; `compose_maps`:
   `src/lib.rs`.
 - `Names`, `Imports`, `Import` (generated names and helper imports shared by every root a pass
-  emits): `src/names.rs`.
+  emits); `HelperRenames`, `helper`, `helper_local` (a helper whose generated local the module
+  already spells is imported and called under a fresh one, `Imports::colliding_locals`, issue
+  #359; the emitters build every helper reference through `helper`, never a user's name):
+  `src/names.rs`.
 - `work` (the work counter: `tick`, `add`, `count`, `counted`; a thread-local count of the
   units of work the walks and scans do, for the scaling gate, `crates/solid_scaling`; empty and
   free unless the `count-work` feature is on, which no shipped build turns on): `src/work.rs`.

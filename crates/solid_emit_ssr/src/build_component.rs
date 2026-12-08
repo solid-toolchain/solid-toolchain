@@ -26,6 +26,7 @@ use crate::build::{
 use crate::component::children_getter;
 use crate::condition::{condition_value, not_not};
 use crate::{ComponentLayout, FragmentLayout, Label, NodeLayout};
+use solid_kernel::helper;
 
 /// A node lowered in place, as the value its parent holds.
 pub(crate) fn node<'a>(cx: &mut Cx<'_, 'a>, layout: &NodeLayout<'_>) -> Expression<'a> {
@@ -126,7 +127,7 @@ pub(crate) fn component<'a>(cx: &mut Cx<'_, 'a>, layout: &ComponentLayout<'_>) -
                             *span,
                             callable_test(ast, *span, id),
                             LogicalOperator::And,
-                            apply_ref(ast, *span, id),
+                            apply_ref(ast, *span, helper(ast, *span, "_$applyRef"), id),
                             ast,
                         );
                         ref_method(ast, *span, vec![statement(ast, *span, test)])
@@ -145,7 +146,7 @@ pub(crate) fn component<'a>(cx: &mut Cx<'_, 'a>, layout: &ComponentLayout<'_>) -
                         let test = Expression::new_conditional_expression(
                             *span,
                             callable_test(ast, *span, id),
-                            apply_ref(ast, *span, id),
+                            apply_ref(ast, *span, helper(ast, *span, "_$applyRef"), id),
                             fallback,
                             ast,
                         );
@@ -167,7 +168,7 @@ pub(crate) fn component<'a>(cx: &mut Cx<'_, 'a>, layout: &ComponentLayout<'_>) -
                         let test = Expression::new_conditional_expression(
                             *span,
                             callable_test(ast, *span, id),
-                            apply_ref(ast, *span, id),
+                            apply_ref(ast, *span, helper(ast, *span, "_$applyRef"), id),
                             fallback,
                             ast,
                         );
@@ -576,7 +577,7 @@ fn build_callee<'a>(
     reference: Option<oxc_semantic::ReferenceId>,
 ) -> Expression<'a> {
     match callee {
-        Callee::BuiltIn(name) => identifier(ast, SPAN, &format!("_${name}")),
+        Callee::BuiltIn(name) => helper(ast, SPAN, &format!("_${name}")),
         Callee::Identifier(name) => {
             let identifier = IdentifierReference::new(SPAN, Ident::from_str_in(name, ast), ast);
             identifier.reference_id.set(reference);
@@ -717,7 +718,8 @@ fn member<'a>(
     )
 }
 
-/// `callee(...arguments)`, the callee an identifier, every node spanned `span`.
+/// `callee(...arguments)`, the callee a runtime helper's generated local ([`helper`]), every
+/// node spanned `span`.
 fn call_named<'a>(
     ast: &AstBuilder<'a>,
     span: Span,
@@ -727,7 +729,7 @@ fn call_named<'a>(
     call(
         ast,
         span,
-        identifier(ast, span, callee),
+        helper(ast, span, callee),
         ArenaVec::from_iter_in(arguments.into_iter().map(Argument::from), ast),
     )
 }

@@ -83,3 +83,22 @@ fn anchor_coverage_pragmas(module: &mut Module<'_>, plans: &solid_plan::Plans) {
         }
     }
 }
+
+/// An internal error when an import would bind a local the module already spells: every helper
+/// requested after [`solid_kernel::Imports::colliding_locals`] ran must have been in its list,
+/// or the output would declare the name twice or capture the user's (issue #359).
+fn unrenamed_helper(
+    imports: &solid_kernel::Imports,
+    is_taken: &dyn Fn(&str) -> bool,
+) -> Option<solid_plan::Unsupported> {
+    imports
+        .sorted()
+        .into_iter()
+        .any(|import| solid_kernel::helper_local(&import.local, is_taken))
+        .then(|| {
+            solid_plan::Unsupported::internal(
+                oxc_span::Span::default(),
+                "a helper import whose local the module already spells",
+            )
+        })
+}

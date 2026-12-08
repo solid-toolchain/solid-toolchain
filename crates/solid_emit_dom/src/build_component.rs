@@ -18,6 +18,7 @@ use crate::build::{
     member, string, take, thunk, thunk_with, var_statement,
 };
 use crate::{ComponentLayout, FragmentLayout, Label, NodeLayout};
+use solid_kernel::helper;
 
 /// `_$createComponent(Callee, props[, name[, location]])`, with the `var _ref$ = call()` setup
 /// of its call refs.
@@ -117,7 +118,7 @@ pub(crate) fn build_component<'a>(
                             *span,
                             callable_test(ast, *span, id),
                             LogicalOperator::And,
-                            apply_ref(ast, *span, id),
+                            apply_ref(ast, *span, helper(ast, *span, "_$applyRef"), id),
                             ast,
                         );
                         ref_method(ast, *span, vec![statement(ast, *span, test)])
@@ -130,7 +131,7 @@ pub(crate) fn build_component<'a>(
                         let test = Expression::new_conditional_expression(
                             *span,
                             callable_test(ast, *span, id),
-                            apply_ref(ast, *span, id),
+                            apply_ref(ast, *span, helper(ast, *span, "_$applyRef"), id),
                             fallback,
                             ast,
                         );
@@ -152,7 +153,7 @@ pub(crate) fn build_component<'a>(
                         let test = Expression::new_conditional_expression(
                             *span,
                             callable_test(ast, *span, id),
-                            apply_ref(ast, *span, id),
+                            apply_ref(ast, *span, helper(ast, *span, "_$applyRef"), id),
                             fallback,
                             ast,
                         );
@@ -440,7 +441,7 @@ fn build_callee<'a>(
     this_names: &rustc_hash::FxHashMap<oxc_syntax::node::NodeId, String>,
 ) -> Expression<'a> {
     match callee {
-        Callee::BuiltIn(name) => identifier(ast, SPAN, &format!("_${name}")),
+        Callee::BuiltIn(name) => helper(ast, SPAN, &format!("_${name}")),
         Callee::Identifier(name) => identifier(ast, SPAN, name),
         Callee::Member {
             object,

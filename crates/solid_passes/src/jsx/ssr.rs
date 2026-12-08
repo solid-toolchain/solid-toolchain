@@ -19,7 +19,7 @@ use solid_emit_ssr::{
     Builder, Built, Layout, Refusal, SsrEmitter, SsrOptions, build_node, build_prelude, const_this,
     iife,
 };
-use solid_kernel::{Imports, Names};
+use solid_kernel::{HelperRenames, Imports, Names};
 use solid_plan::{CapturePlacement, Plans, RootKey, Unsupported};
 use solid_syntax::Module;
 
@@ -46,6 +46,10 @@ pub(super) fn run<'a>(options: &SsrOptions<'_>, module: &mut Module<'a>, cx: &mu
         }
     };
 
+    // A helper whose generated local the module already spells is imported and called under a
+    // fresh local (issue #359); `escape` and `ssr` are requested while building.
+    let _renames =
+        HelperRenames::install(imports.colliding_locals(&["_$escape", "_$ssr"], &mut names));
     super::anchor_coverage_pragmas(module, plans);
     let memo = options.memo_wrapper.map(|memo| format!("_${memo}"));
     let mut wont_escape = rustc_hash::FxHashSet::default();
@@ -150,6 +154,10 @@ pub(super) fn run<'a>(options: &SsrOptions<'_>, module: &mut Module<'a>, cx: &mu
     } else {
         Vec::new()
     };
+    if let Some(span) = super::unrenamed_helper(&imports, &is_taken) {
+        cx.unsupported = Some(span);
+        return;
+    }
     let prelude = build_prelude(&cx.ast, &imports, &layout, &program_vars, shapes);
     if !prelude.is_empty() {
         let body = &mut module.program.body;
