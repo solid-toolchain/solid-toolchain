@@ -4,7 +4,9 @@
 
 use oxc_span::Span;
 
-use super::dom::{self, Disposition, DomAttrOptions, PlanValue, Synthesized, WriteShape};
+use super::dom::{
+    self, Disposition, DomAttrOptions, PlanValue, Synthesized, WriteShape, promoted_children,
+};
 use super::ssr::{self, Classified, WriteForm};
 use super::universal;
 use super::writers::Reasons;
@@ -1508,17 +1510,6 @@ fn blank(element: &Element) -> Vec<EffectiveAttr> {
 /// The children of `element` that render when its JSX children do.
 fn all_children(element: &Element) -> Vec<usize> {
     (0..element.children.len()).collect()
-}
-
-/// The last `children` attribute, which the client renders when the plan promoted it.
-fn promoted_children(element: &Element) -> Option<usize> {
-    if element.children_source != ChildrenSource::ChildrenAttribute {
-        return None;
-    }
-    element
-        .attrs
-        .iter()
-        .rposition(|slot| matches!(slot, AttrSlot::Children(_)))
 }
 
 fn dom_fact(

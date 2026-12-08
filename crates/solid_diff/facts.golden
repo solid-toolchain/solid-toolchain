@@ -34,6 +34,8 @@ dom-children-attribute-empty-children.jsx	dom	f86ea804f7c34665
 dom-children-attribute-empty-children.jsx	dom/static-marker	f86ea804f7c34665
 dom-children-attribute-folded-walk.jsx	dom	57183339c87fce17
 dom-children-attribute-folded-walk.jsx	dom/static-marker	57183339c87fce17
+dom-children-attribute-unrendered-jsx.tsx	dom	9bc84de31a4274c1
+dom-children-attribute-unrendered-jsx.tsx	dom/static-marker	9bc84de31a4274c1
 dom-children-attribute-void.tsx	dom	0aa63064b5ccd9cb
 dom-children-attribute-void.tsx	dom/static-marker	0aa63064b5ccd9cb
 dom-children-attribute-walk.jsx	dom	0cbe0b7202e40156
@@ -382,6 +384,8 @@ server-fn-ts-jsx.tsx	dom	c81688403c629021
 server-fn-ts-jsx.tsx	dom/static-marker	c81688403c629021
 source-names-prefixes.tsx	dom	ed48e7f155d019b6
 source-names-prefixes.tsx	dom/static-marker	ed48e7f155d019b6
+spread-children-attribute-unrendered-jsx.tsx	dom	76558c5a35560392
+spread-children-attribute-unrendered-jsx.tsx	dom/static-marker	76558c5a35560392
 ssr-attrs-objects.tsx	dom	2c32b94d4ae3a063
 ssr-attrs-objects.tsx	dom/static-marker	2c32b94d4ae3a063
 ssr-attrs-runtime.tsx	dom	65346b5ec793d480
@@ -518,6 +522,8 @@ universal-attrs-quirks.tsx	dom	d9e8fbee4fdb4abe
 universal-attrs-quirks.tsx	dom/static-marker	d9e8fbee4fdb4abe
 universal-attrs.tsx	dom	ea3ba9e1cda01f76
 universal-attrs.tsx	dom/static-marker	7f73b4b86e6f9e38
+universal-children-attribute-unrendered-jsx.tsx	dom	4b2bcba1aa2e396c
+universal-children-attribute-unrendered-jsx.tsx	dom/static-marker	4b2bcba1aa2e396c
 universal-children-attribute.tsx	dom	751e9170114eb0eb
 universal-children-attribute.tsx	dom/static-marker	751e9170114eb0eb
 universal-class-fields.tsx	dom	d9c6d543012c6662
