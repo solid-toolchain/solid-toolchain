@@ -1191,6 +1191,7 @@ config/refresh-jsx	crates/solid_diff/probes/ssr-root-value-root.tsx	af64724c8602
 config/refresh-jsx	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/ssr-select-written-values.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/ssr-selects.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
+config/refresh-jsx	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/ssr-spreads.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/ssr-static-attributes.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
@@ -2959,6 +2960,7 @@ jsx/dom	crates/solid_diff/probes/ssr-root-value-root.tsx	870982758ab1f65c - - - 
 jsx/dom	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom	crates/solid_diff/probes/ssr-selects.tsx	e78f4c2d89a38341 - - - - -
+jsx/dom	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	45d20d35799555cd - - - - -
 jsx/dom	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom	crates/solid_diff/probes/ssr-spreads.tsx	039248a3cd1b3d51 - - - - -
 jsx/dom	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
@@ -4326,6 +4328,7 @@ jsx/dom-hydratable	crates/solid_diff/probes/ssr-root-value-root.tsx	2c44325e32c7
 jsx/dom-hydratable	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	ccc6d6b2327fa088 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/ssr-select-written-values.tsx	3bfa8fb55ce44102 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/ssr-selects.tsx	5ff29e11dd053d7c - - - - -
+jsx/dom-hydratable	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	1d8ae16561f262a2 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	1de8b29897ed75b3 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/ssr-spreads.tsx	1a69192a02271913 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/ssr-static-attributes.tsx	c5360ff0f43eb456 - - - - -
@@ -5693,6 +5696,7 @@ jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-root-value-root.tsx	2c44325e
 jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	ccc6d6b2327fa088 - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-select-written-values.tsx	109eeeab672da4cb - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-selects.tsx	eb0c926bbb0b1720 - - - - -
+jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	ca655dca44fe2ee4 - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	5ddfc2a08e8ddbdf - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-spreads.tsx	96c519af11422c08 - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-static-attributes.tsx	c5360ff0f43eb456 - - - - -
@@ -7060,6 +7064,7 @@ jsx/dom/built-ins	crates/solid_diff/probes/ssr-root-value-root.tsx	870982758ab1f
 jsx/dom/built-ins	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/ssr-selects.tsx	e78f4c2d89a38341 - - - - -
+jsx/dom/built-ins	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	45d20d35799555cd - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/ssr-spreads.tsx	039248a3cd1b3d51 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
@@ -8427,6 +8432,7 @@ jsx/dom/delegated-events	crates/solid_diff/probes/ssr-root-value-root.tsx	870982
 jsx/dom/delegated-events	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/ssr-selects.tsx	e78f4c2d89a38341 - - - - -
+jsx/dom/delegated-events	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	45d20d35799555cd - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/ssr-spreads.tsx	039248a3cd1b3d51 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
@@ -9794,6 +9800,7 @@ jsx/dom/dev	crates/solid_diff/probes/ssr-root-value-root.tsx	870982758ab1f65c - 
 jsx/dom/dev	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/ssr-select-written-values.tsx	4b73b7935687ef84 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/ssr-selects.tsx	ea213985ea37d956 - - - - -
+jsx/dom/dev	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	9547c4127ad3e02d - - - - -
 jsx/dom/dev	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	22382df54b9e5063 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/ssr-spreads.tsx	39daf7024a846d79 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/ssr-static-attributes.tsx	c43eb08bf080b941 - - - - -
@@ -11161,6 +11168,7 @@ jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-root-value-root.tsx	87
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-selects.tsx	164d34eca6fd8c49 - - - - -
+jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	45d20d35799555cd - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-spreads.tsx	533718f7584a9fa3 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
@@ -12528,6 +12536,7 @@ jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-root-value-root.tsx	8709
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-selects.tsx	6ae10a7c6e066bbd - - - - -
+jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	45d20d35799555cd - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-spreads.tsx	f487c097529aefbc - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
@@ -13895,6 +13904,7 @@ jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-root-value-root.tsx	8709827
 jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-selects.tsx	e78f4c2d89a38341 - - - - -
+jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	45d20d35799555cd - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-spreads.tsx	039248a3cd1b3d51 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
@@ -15262,6 +15272,7 @@ jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-root-value-root.tsx	9
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	ddd36324a853b3d2 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-select-written-values.tsx	c83d41adb74fb869 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-selects.tsx	c166f36e9e169808 - - - - -
+jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	12612450bba4a03c - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	e68656aa57288ada - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-spreads.tsx	f3b6b4f6f677c6b4 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-static-attributes.tsx	d9ab8814af5b9b3e - - - - -
@@ -16629,6 +16640,7 @@ jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-root-value-root.tsx	87098275
 jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-selects.tsx	e78f4c2d89a38341 - - - - -
+jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	45d20d35799555cd - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-spreads.tsx	039248a3cd1b3d51 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
@@ -17996,6 +18008,7 @@ jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-root-value-root.tsx	8709
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-selects.tsx	2e98ac95a4ef672d - - - - -
+jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	45d20d35799555cd - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-spreads.tsx	bb0a601001478f13 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
@@ -19363,6 +19376,7 @@ jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-root-value-root.tsx	870982
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-selects.tsx	df154f4af9d67651 - - - - -
+jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	45d20d35799555cd - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-spreads.tsx	92d4a63bd70ddd03 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
@@ -20730,6 +20744,7 @@ jsx/dom/module-name	crates/solid_diff/probes/ssr-root-value-root.tsx	6c5690cc7f7
 jsx/dom/module-name	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	21fb3b711cf85180 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/ssr-select-written-values.tsx	c26581953dcdcf66 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/ssr-selects.tsx	51a6cce4a28abab9 - - - - -
+jsx/dom/module-name	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	4ab0ac74ffbafddd - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	5873e26c2a34c951 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/ssr-spreads.tsx	ddf46d867a34f491 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/ssr-static-attributes.tsx	9933d0644f79b0ab - - - - -
@@ -22097,6 +22112,7 @@ jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-root-value-root.
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-selects.tsx	e78f4c2d89a38341 - - - - -
+jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	8ca7ac283688df16 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-spreads.tsx	039248a3cd1b3d51 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
@@ -23464,6 +23480,7 @@ jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-root-value-root.tsx	8709
 jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-selects.tsx	e78f4c2d89a38341 - - - - -
+jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	45d20d35799555cd - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-spreads.tsx	039248a3cd1b3d51 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-static-attributes.tsx	c1bb4e0c32383047 - - - - -
@@ -24831,6 +24848,7 @@ jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-root-value-root.tsx	870982
 jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-selects.tsx	e78f4c2d89a38341 - - - - -
+jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	45d20d35799555cd - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-spreads.tsx	039248a3cd1b3d51 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-static-attributes.tsx	c4b6b60fb4d9994e - - - - -
@@ -26198,6 +26216,7 @@ jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-root-value-root.tsx	87
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-selects.tsx	df154f4af9d67651 - - - - -
+jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	45d20d35799555cd - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-spreads.tsx	0db78f388a6d66d2 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
@@ -27565,6 +27584,7 @@ jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-root-value-root.
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-selects.tsx	e78f4c2d89a38341 - - - - -
+jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	45d20d35799555cd - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-spreads.tsx	039248a3cd1b3d51 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-static-attributes.tsx	db04ced599111675 - - - - -
@@ -28932,6 +28952,7 @@ jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-root-value-root.ts
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-selects.tsx	ad872d9aaba52ebb - - - - -
+jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	45d20d35799555cd - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-spreads.tsx	039248a3cd1b3d51 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
@@ -30299,6 +30320,7 @@ jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-root-value-root.tsx	8709827
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	ff334099fd57aea2 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-select-written-values.tsx	a27d140971dbd074 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-selects.tsx	dbeb7d75a5aeefad - - - - -
+jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	45d20d35799555cd - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-spreads.tsx	250d3242c5ad3011 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-static-attributes.tsx	edea96c2d452ffd5 - - - - -
@@ -31666,6 +31688,7 @@ jsx/dom/require-import-source	crates/solid_diff/probes/ssr-root-value-root.tsx	7
 jsx/dom/require-import-source	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	f94ffc5ce70fda18 - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/ssr-select-written-values.tsx	47f6f2987c15c93c - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/ssr-selects.tsx	1b256dcd76add584 - - - - -
+jsx/dom/require-import-source	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	ff3822f79725a628 - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	90d0cca669c2f6cf - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/ssr-spreads.tsx	d418a80a3d7a05c2 - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/ssr-static-attributes.tsx	fe868bd4debefd75 - - - - -
@@ -33033,6 +33056,7 @@ jsx/dom/source-map	crates/solid_diff/probes/ssr-root-value-root.tsx	870982758ab1
 jsx/dom/source-map	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 0500b71cd2d4c570 - - - -
 jsx/dom/source-map	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 8461d2ec2ec27f21 - - - -
 jsx/dom/source-map	crates/solid_diff/probes/ssr-selects.tsx	e78f4c2d89a38341 5e15e34ee25f55e2 - - - -
+jsx/dom/source-map	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	45d20d35799555cd 50a1e0711a438f2a - - - -
 jsx/dom/source-map	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 3e5e24405cb44ca6 - - - -
 jsx/dom/source-map	crates/solid_diff/probes/ssr-spreads.tsx	039248a3cd1b3d51 171542b3985806be - - - -
 jsx/dom/source-map	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 dad10f0b1065bfba - - - -
@@ -34400,6 +34424,7 @@ jsx/dom/source-names	crates/solid_diff/probes/ssr-root-value-root.tsx	870982758a
 jsx/dom/source-names	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/ssr-select-written-values.tsx	4b73b7935687ef84 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/ssr-selects.tsx	000a4fc81fba4e6e - - - - -
+jsx/dom/source-names	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	9547c4127ad3e02d - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	22382df54b9e5063 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/ssr-spreads.tsx	39daf7024a846d79 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
@@ -35767,6 +35792,7 @@ jsx/dom/static-marker	crates/solid_diff/probes/ssr-root-value-root.tsx	870982758
 jsx/dom/static-marker	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/ssr-selects.tsx	e78f4c2d89a38341 - - - - -
+jsx/dom/static-marker	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	45d20d35799555cd - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/ssr-spreads.tsx	ab1ea9609d1f98ca - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
@@ -37134,6 +37160,7 @@ jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-root-value-root.tsx	870982758ab1
 jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-selects.tsx	e78f4c2d89a38341 - - - - -
+jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	45d20d35799555cd - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-spreads.tsx	039248a3cd1b3d51 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
@@ -38501,6 +38528,7 @@ jsx/dom/validate-off	crates/solid_diff/probes/ssr-root-value-root.tsx	870982758a
 jsx/dom/validate-off	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/ssr-selects.tsx	e78f4c2d89a38341 - - - - -
+jsx/dom/validate-off	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	45d20d35799555cd - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/ssr-spreads.tsx	039248a3cd1b3d51 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
@@ -39868,6 +39896,7 @@ jsx/dynamic	crates/solid_diff/probes/ssr-root-value-root.tsx	870982758ab1f65c - 
 jsx/dynamic	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	5acdbee8dd51158f - - - - -
 jsx/dynamic	crates/solid_diff/probes/ssr-select-written-values.tsx	76b7340c3bd3f337 - - - - -
 jsx/dynamic	crates/solid_diff/probes/ssr-selects.tsx	af64724c8602eb6e - - - - 1a7d068d8ca52d64
+jsx/dynamic	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	49530aebf05a1aac - - - - -
 jsx/dynamic	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	1bbbec95e0f7c196 - - - - -
 jsx/dynamic	crates/solid_diff/probes/ssr-spreads.tsx	af64724c8602eb6e - - - - ffa497ef9e512903
 jsx/dynamic	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
@@ -41235,6 +41264,7 @@ jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-root-value-root.tsx	2c44325e
 jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	325c2bbe0be04533 - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-select-written-values.tsx	f541271b53178f9b - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-selects.tsx	af64724c8602eb6e - - - - 1a7d068d8ca52d64
+jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	add5ea9c479d0721 - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	c3e05035a32fadca - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-spreads.tsx	af64724c8602eb6e - - - - ffa497ef9e512903
 jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-static-attributes.tsx	3c0f86e1ba83056d - - - - -
@@ -42602,6 +42632,7 @@ jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-root-value-root.tsx	2c44
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	325c2bbe0be04533 - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-select-written-values.tsx	be39bc52bb0703d6 - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-selects.tsx	af64724c8602eb6e - - - - 1a7d068d8ca52d64
+jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	9e27a4dfb44edf85 - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	dfabb51057aece28 - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-spreads.tsx	af64724c8602eb6e - - - - ffa497ef9e512903
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-static-attributes.tsx	3c0f86e1ba83056d - - - - -
@@ -43969,6 +44000,7 @@ jsx/dynamic/dev	crates/solid_diff/probes/ssr-root-value-root.tsx	870982758ab1f65
 jsx/dynamic/dev	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	5acdbee8dd51158f - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/ssr-select-written-values.tsx	60ec18e76607f32d - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/ssr-selects.tsx	af64724c8602eb6e - - - - 1a7d068d8ca52d64
+jsx/dynamic/dev	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	759650de6992075c - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	d74c1fbfe89bcbe2 - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/ssr-spreads.tsx	af64724c8602eb6e - - - - ffa497ef9e512903
 jsx/dynamic/dev	crates/solid_diff/probes/ssr-static-attributes.tsx	148a1ace15b69846 - - - - -
@@ -45336,6 +45368,7 @@ jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-root-value-root.tsx	a38
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	98d607a650a9631a - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-select-written-values.tsx	80b5cf2999c89ce6 - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-selects.tsx	11223b036176fdea - - - - -
+jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	471bacc6e5d0886b - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	83dc196c66339bda - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-spreads.tsx	fcf0a4bc4a80180e - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-static-attributes.tsx	1f70122312363a3f - - - - -
@@ -46703,6 +46736,7 @@ jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-root-value-root
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	36c8214acb6dd20a - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-select-written-values.tsx	d91004170ecc03d1 - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-selects.tsx	af64724c8602eb6e - - - - 1a7d068d8ca52d64
+jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	5e2fd38cb10a6e2b - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	f98165d6e703c7e6 - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-spreads.tsx	af64724c8602eb6e - - - - ffa497ef9e512903
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-static-attributes.tsx	39095806f78957f4 - - - - -
@@ -48070,6 +48104,7 @@ jsx/dynamic/source-map	crates/solid_diff/probes/ssr-root-value-root.tsx	87098275
 jsx/dynamic/source-map	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	5acdbee8dd51158f 0500b71cd2d4c570 - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/ssr-select-written-values.tsx	76b7340c3bd3f337 8461d2ec2ec27f21 - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/ssr-selects.tsx	af64724c8602eb6e - - - - 1a7d068d8ca52d64
+jsx/dynamic/source-map	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	49530aebf05a1aac af0e1b5ad0db2706 - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	1bbbec95e0f7c196 3e5e24405cb44ca6 - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/ssr-spreads.tsx	af64724c8602eb6e - - - - ffa497ef9e512903
 jsx/dynamic/source-map	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 dad10f0b1065bfba - - - -
@@ -49088,7 +49123,7 @@ jsx/ssr	conformance/solid/packages/web/test/server/sibling-loading-4807.gen.spec
 jsx/ssr	conformance/solid/packages/web/test/server/single-script-nonce.spec.tsx	e9b33c0ce61ea0da - - - - -
 jsx/ssr	conformance/solid/packages/web/test/server/site-order-hydration-4042.spec.tsx	b8e8463eb82b047f - - - - -
 jsx/ssr	conformance/solid/packages/web/test/server/slot-hydration-3567.spec.tsx	e10c17666f7d9267 - - - - -
-jsx/ssr	conformance/solid/packages/web/test/server/spread-function-source.spec.tsx	f93d5618626cc6bb - - - - -
+jsx/ssr	conformance/solid/packages/web/test/server/spread-function-source.spec.tsx	3ad27e0bf6b9fd71 - - - - -
 jsx/ssr	conformance/solid/packages/web/test/server/spread-hydration.spec.tsx	ea078b669b60c0c0 - - - - -
 jsx/ssr	conformance/solid/packages/web/test/server/spread-omit.spec.tsx	02ba9ce7f4c903fc - - - - -
 jsx/ssr	conformance/solid/packages/web/test/server/spread-scope-child.spec.tsx	296adaf87529c406 - - - - -
@@ -49437,6 +49472,7 @@ jsx/ssr	crates/solid_diff/probes/ssr-root-value-root.tsx	d221ee84f0989fbb - - - 
 jsx/ssr	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	532e73dffc9c2faf - - - - -
 jsx/ssr	crates/solid_diff/probes/ssr-select-written-values.tsx	e2002ec12399978d - - - - -
 jsx/ssr	crates/solid_diff/probes/ssr-selects.tsx	ce1b31da964a9105 - - - - -
+jsx/ssr	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	69ea467670cb55e9 - - - - -
 jsx/ssr	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	bbeb84449a64295d - - - - -
 jsx/ssr	crates/solid_diff/probes/ssr-spreads.tsx	5303aba2459e2822 - - - - -
 jsx/ssr	crates/solid_diff/probes/ssr-static-attributes.tsx	1db219c17e08cba3 - - - - -
@@ -50455,7 +50491,7 @@ jsx/ssr-hydratable	conformance/solid/packages/web/test/server/sibling-loading-48
 jsx/ssr-hydratable	conformance/solid/packages/web/test/server/single-script-nonce.spec.tsx	e9b33c0ce61ea0da - - - - -
 jsx/ssr-hydratable	conformance/solid/packages/web/test/server/site-order-hydration-4042.spec.tsx	aecaf43db42ee1c0 - - - - -
 jsx/ssr-hydratable	conformance/solid/packages/web/test/server/slot-hydration-3567.spec.tsx	ff68d054951a1b0c - - - - -
-jsx/ssr-hydratable	conformance/solid/packages/web/test/server/spread-function-source.spec.tsx	ce63c208f4281ae3 - - - - -
+jsx/ssr-hydratable	conformance/solid/packages/web/test/server/spread-function-source.spec.tsx	5e9d027f26c45bbd - - - - -
 jsx/ssr-hydratable	conformance/solid/packages/web/test/server/spread-hydration.spec.tsx	f246b5a9b337a517 - - - - -
 jsx/ssr-hydratable	conformance/solid/packages/web/test/server/spread-omit.spec.tsx	5ff1c9cf59d17296 - - - - -
 jsx/ssr-hydratable	conformance/solid/packages/web/test/server/spread-scope-child.spec.tsx	e10b7b45955a5aa1 - - - - -
@@ -50804,6 +50840,7 @@ jsx/ssr-hydratable	crates/solid_diff/probes/ssr-root-value-root.tsx	fc0a39193491
 jsx/ssr-hydratable	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	835a99bf40a79912 - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/ssr-select-written-values.tsx	bae7b1099c79221b - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/ssr-selects.tsx	e6f05cb38feef443 - - - - -
+jsx/ssr-hydratable	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	f588eb8625ef9a88 - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	5408212c3590abce - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/ssr-spreads.tsx	4a582a7640db3996 - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/ssr-static-attributes.tsx	b37ff4d53d66efa1 - - - - -
@@ -51822,7 +51859,7 @@ jsx/ssr-hydratable/source-map	conformance/solid/packages/web/test/server/sibling
 jsx/ssr-hydratable/source-map	conformance/solid/packages/web/test/server/single-script-nonce.spec.tsx	e9b33c0ce61ea0da 5406e610b9668e92 - - - -
 jsx/ssr-hydratable/source-map	conformance/solid/packages/web/test/server/site-order-hydration-4042.spec.tsx	aecaf43db42ee1c0 f8d396f425de6b39 - - - -
 jsx/ssr-hydratable/source-map	conformance/solid/packages/web/test/server/slot-hydration-3567.spec.tsx	ff68d054951a1b0c 6ac86bb64fb0235b - - - -
-jsx/ssr-hydratable/source-map	conformance/solid/packages/web/test/server/spread-function-source.spec.tsx	ce63c208f4281ae3 8f8e28a60a928789 - - - -
+jsx/ssr-hydratable/source-map	conformance/solid/packages/web/test/server/spread-function-source.spec.tsx	5e9d027f26c45bbd ba3a8e9b8634da56 - - - -
 jsx/ssr-hydratable/source-map	conformance/solid/packages/web/test/server/spread-hydration.spec.tsx	f246b5a9b337a517 13b4d9eb950d281e - - - -
 jsx/ssr-hydratable/source-map	conformance/solid/packages/web/test/server/spread-omit.spec.tsx	5ff1c9cf59d17296 1d2bd2116f0496c8 - - - -
 jsx/ssr-hydratable/source-map	conformance/solid/packages/web/test/server/spread-scope-child.spec.tsx	e10b7b45955a5aa1 6fd1a225813ae1cd - - - -
@@ -52171,6 +52208,7 @@ jsx/ssr-hydratable/source-map	crates/solid_diff/probes/ssr-root-value-root.tsx	f
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	835a99bf40a79912 4fb0a98967068970 - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/ssr-select-written-values.tsx	bae7b1099c79221b 4900745283ee38fb - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/ssr-selects.tsx	e6f05cb38feef443 499e845cc6250197 - - - -
+jsx/ssr-hydratable/source-map	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	f588eb8625ef9a88 ffc8b8d9e5a12185 - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	5408212c3590abce 31626ef3874d5573 - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/ssr-spreads.tsx	4a582a7640db3996 7f6a768811a80be6 - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/ssr-static-attributes.tsx	b37ff4d53d66efa1 43b11f165f03e81e - - - -
@@ -53189,7 +53227,7 @@ jsx/ssr/dev	conformance/solid/packages/web/test/server/sibling-loading-4807.gen.
 jsx/ssr/dev	conformance/solid/packages/web/test/server/single-script-nonce.spec.tsx	5bd8a88d0768cdf9 - - - - -
 jsx/ssr/dev	conformance/solid/packages/web/test/server/site-order-hydration-4042.spec.tsx	b06980104686b61f - - - - -
 jsx/ssr/dev	conformance/solid/packages/web/test/server/slot-hydration-3567.spec.tsx	26aae43422c8eba5 - - - - -
-jsx/ssr/dev	conformance/solid/packages/web/test/server/spread-function-source.spec.tsx	8a352c21449d4e44 - - - - -
+jsx/ssr/dev	conformance/solid/packages/web/test/server/spread-function-source.spec.tsx	16522825253abc23 - - - - -
 jsx/ssr/dev	conformance/solid/packages/web/test/server/spread-hydration.spec.tsx	6466eb6a6ee6ddb1 - - - - -
 jsx/ssr/dev	conformance/solid/packages/web/test/server/spread-omit.spec.tsx	9d332ebcfd7d75f8 - - - - -
 jsx/ssr/dev	conformance/solid/packages/web/test/server/spread-scope-child.spec.tsx	840e6d8c181c8d97 - - - - -
@@ -53538,6 +53576,7 @@ jsx/ssr/dev	crates/solid_diff/probes/ssr-root-value-root.tsx	d221ee84f0989fbb - 
 jsx/ssr/dev	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	532e73dffc9c2faf - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/ssr-select-written-values.tsx	e2002ec12399978d - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/ssr-selects.tsx	11aa8d48dc338a9c - - - - -
+jsx/ssr/dev	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	69ea467670cb55e9 - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	bbeb84449a64295d - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/ssr-spreads.tsx	9511233861efba94 - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/ssr-static-attributes.tsx	1db219c17e08cba3 - - - - -
@@ -54556,7 +54595,7 @@ jsx/ssr/hoist-props-off	conformance/solid/packages/web/test/server/sibling-loadi
 jsx/ssr/hoist-props-off	conformance/solid/packages/web/test/server/single-script-nonce.spec.tsx	e9b33c0ce61ea0da - - - - -
 jsx/ssr/hoist-props-off	conformance/solid/packages/web/test/server/site-order-hydration-4042.spec.tsx	b408a9ae6afd24e6 - - - - -
 jsx/ssr/hoist-props-off	conformance/solid/packages/web/test/server/slot-hydration-3567.spec.tsx	b387d4476cc25a6b - - - - -
-jsx/ssr/hoist-props-off	conformance/solid/packages/web/test/server/spread-function-source.spec.tsx	23abc79572964a41 - - - - -
+jsx/ssr/hoist-props-off	conformance/solid/packages/web/test/server/spread-function-source.spec.tsx	c23b37ad1fafc33a - - - - -
 jsx/ssr/hoist-props-off	conformance/solid/packages/web/test/server/spread-hydration.spec.tsx	afe1b3b03b91f222 - - - - -
 jsx/ssr/hoist-props-off	conformance/solid/packages/web/test/server/spread-omit.spec.tsx	d7d36770e7f45400 - - - - -
 jsx/ssr/hoist-props-off	conformance/solid/packages/web/test/server/spread-scope-child.spec.tsx	8cb86437399ec3dc - - - - -
@@ -54905,6 +54944,7 @@ jsx/ssr/hoist-props-off	crates/solid_diff/probes/ssr-root-value-root.tsx	d221ee8
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	532e73dffc9c2faf - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/ssr-select-written-values.tsx	e2002ec12399978d - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/ssr-selects.tsx	ce1b31da964a9105 - - - - -
+jsx/ssr/hoist-props-off	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	69ea467670cb55e9 - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	bbeb84449a64295d - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/ssr-spreads.tsx	acc3951aa4720d3b - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/ssr-static-attributes.tsx	1db219c17e08cba3 - - - - -
@@ -55923,7 +55963,7 @@ jsx/ssr/hoist-props-off/source-map	conformance/solid/packages/web/test/server/si
 jsx/ssr/hoist-props-off/source-map	conformance/solid/packages/web/test/server/single-script-nonce.spec.tsx	e9b33c0ce61ea0da 5406e610b9668e92 - - - -
 jsx/ssr/hoist-props-off/source-map	conformance/solid/packages/web/test/server/site-order-hydration-4042.spec.tsx	b408a9ae6afd24e6 a3fc8aa978d9768b - - - -
 jsx/ssr/hoist-props-off/source-map	conformance/solid/packages/web/test/server/slot-hydration-3567.spec.tsx	b387d4476cc25a6b 409b33da08ab9676 - - - -
-jsx/ssr/hoist-props-off/source-map	conformance/solid/packages/web/test/server/spread-function-source.spec.tsx	23abc79572964a41 130525b3fd66639c - - - -
+jsx/ssr/hoist-props-off/source-map	conformance/solid/packages/web/test/server/spread-function-source.spec.tsx	c23b37ad1fafc33a cf42a94e3fa59cce - - - -
 jsx/ssr/hoist-props-off/source-map	conformance/solid/packages/web/test/server/spread-hydration.spec.tsx	afe1b3b03b91f222 e2c6b8150c640f18 - - - -
 jsx/ssr/hoist-props-off/source-map	conformance/solid/packages/web/test/server/spread-omit.spec.tsx	d7d36770e7f45400 1775b960d14ecf58 - - - -
 jsx/ssr/hoist-props-off/source-map	conformance/solid/packages/web/test/server/spread-scope-child.spec.tsx	8cb86437399ec3dc 44a121027341fc51 - - - -
@@ -56272,6 +56312,7 @@ jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/ssr-root-value-root.
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	532e73dffc9c2faf 4fea2042d5eef308 - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/ssr-select-written-values.tsx	e2002ec12399978d eea25b4c50bc4cd8 - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/ssr-selects.tsx	ce1b31da964a9105 aa16c88a45449c78 - - - -
+jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	69ea467670cb55e9 1024f5ce7738c9a8 - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	bbeb84449a64295d cf367117420a4b44 - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/ssr-spreads.tsx	acc3951aa4720d3b cd61dba249ce309f - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/ssr-static-attributes.tsx	1db219c17e08cba3 12c3addb9b9ebc84 - - - -
@@ -57290,7 +57331,7 @@ jsx/ssr/hoist-props-off/source-names	conformance/solid/packages/web/test/server/
 jsx/ssr/hoist-props-off/source-names	conformance/solid/packages/web/test/server/single-script-nonce.spec.tsx	5bd8a88d0768cdf9 - - - - -
 jsx/ssr/hoist-props-off/source-names	conformance/solid/packages/web/test/server/site-order-hydration-4042.spec.tsx	5f9f0562adbb4f4d - - - - -
 jsx/ssr/hoist-props-off/source-names	conformance/solid/packages/web/test/server/slot-hydration-3567.spec.tsx	7c29a64dc814a9fe - - - - -
-jsx/ssr/hoist-props-off/source-names	conformance/solid/packages/web/test/server/spread-function-source.spec.tsx	f79fdfce08a8ac80 - - - - -
+jsx/ssr/hoist-props-off/source-names	conformance/solid/packages/web/test/server/spread-function-source.spec.tsx	cd08e35bf6346e07 - - - - -
 jsx/ssr/hoist-props-off/source-names	conformance/solid/packages/web/test/server/spread-hydration.spec.tsx	ce923f85968d703d - - - - -
 jsx/ssr/hoist-props-off/source-names	conformance/solid/packages/web/test/server/spread-omit.spec.tsx	a7b169bd35a1de30 - - - - -
 jsx/ssr/hoist-props-off/source-names	conformance/solid/packages/web/test/server/spread-scope-child.spec.tsx	a4552241a3e05be5 - - - - -
@@ -57639,6 +57680,7 @@ jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/ssr-root-value-roo
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	532e73dffc9c2faf - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/ssr-select-written-values.tsx	e2002ec12399978d - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/ssr-selects.tsx	11aa8d48dc338a9c - - - - -
+jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	69ea467670cb55e9 - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	bbeb84449a64295d - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/ssr-spreads.tsx	5f4123e2a31b7901 - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/ssr-static-attributes.tsx	1db219c17e08cba3 - - - - -
@@ -58657,7 +58699,7 @@ jsx/ssr/no-wrap-conditionals	conformance/solid/packages/web/test/server/sibling-
 jsx/ssr/no-wrap-conditionals	conformance/solid/packages/web/test/server/single-script-nonce.spec.tsx	e9b33c0ce61ea0da - - - - -
 jsx/ssr/no-wrap-conditionals	conformance/solid/packages/web/test/server/site-order-hydration-4042.spec.tsx	b8e8463eb82b047f - - - - -
 jsx/ssr/no-wrap-conditionals	conformance/solid/packages/web/test/server/slot-hydration-3567.spec.tsx	e10c17666f7d9267 - - - - -
-jsx/ssr/no-wrap-conditionals	conformance/solid/packages/web/test/server/spread-function-source.spec.tsx	f93d5618626cc6bb - - - - -
+jsx/ssr/no-wrap-conditionals	conformance/solid/packages/web/test/server/spread-function-source.spec.tsx	3ad27e0bf6b9fd71 - - - - -
 jsx/ssr/no-wrap-conditionals	conformance/solid/packages/web/test/server/spread-hydration.spec.tsx	ea078b669b60c0c0 - - - - -
 jsx/ssr/no-wrap-conditionals	conformance/solid/packages/web/test/server/spread-omit.spec.tsx	02ba9ce7f4c903fc - - - - -
 jsx/ssr/no-wrap-conditionals	conformance/solid/packages/web/test/server/spread-scope-child.spec.tsx	296adaf87529c406 - - - - -
@@ -59006,6 +59048,7 @@ jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/ssr-root-value-root.tsx	d2
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	532e73dffc9c2faf - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/ssr-select-written-values.tsx	e2002ec12399978d - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/ssr-selects.tsx	d940a4896e2b4eb5 - - - - -
+jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	69ea467670cb55e9 - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	bbeb84449a64295d - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/ssr-spreads.tsx	85a4c6061120bd36 - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/ssr-static-attributes.tsx	1db219c17e08cba3 - - - - -
@@ -60024,7 +60067,7 @@ jsx/ssr/source-map	conformance/solid/packages/web/test/server/sibling-loading-48
 jsx/ssr/source-map	conformance/solid/packages/web/test/server/single-script-nonce.spec.tsx	e9b33c0ce61ea0da 5406e610b9668e92 - - - -
 jsx/ssr/source-map	conformance/solid/packages/web/test/server/site-order-hydration-4042.spec.tsx	b8e8463eb82b047f e528a0184ab52a47 - - - -
 jsx/ssr/source-map	conformance/solid/packages/web/test/server/slot-hydration-3567.spec.tsx	e10c17666f7d9267 7afbf042469de653 - - - -
-jsx/ssr/source-map	conformance/solid/packages/web/test/server/spread-function-source.spec.tsx	f93d5618626cc6bb a22d37cb25cc9966 - - - -
+jsx/ssr/source-map	conformance/solid/packages/web/test/server/spread-function-source.spec.tsx	3ad27e0bf6b9fd71 bee5c706f2ab9e60 - - - -
 jsx/ssr/source-map	conformance/solid/packages/web/test/server/spread-hydration.spec.tsx	ea078b669b60c0c0 ad1b9bfe41b92e37 - - - -
 jsx/ssr/source-map	conformance/solid/packages/web/test/server/spread-omit.spec.tsx	02ba9ce7f4c903fc bc5153145256a519 - - - -
 jsx/ssr/source-map	conformance/solid/packages/web/test/server/spread-scope-child.spec.tsx	296adaf87529c406 9fb50245f75421ec - - - -
@@ -60373,6 +60416,7 @@ jsx/ssr/source-map	crates/solid_diff/probes/ssr-root-value-root.tsx	d221ee84f098
 jsx/ssr/source-map	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	532e73dffc9c2faf 4fea2042d5eef308 - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/ssr-select-written-values.tsx	e2002ec12399978d eea25b4c50bc4cd8 - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/ssr-selects.tsx	ce1b31da964a9105 aa16c88a45449c78 - - - -
+jsx/ssr/source-map	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	69ea467670cb55e9 1024f5ce7738c9a8 - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	bbeb84449a64295d cf367117420a4b44 - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/ssr-spreads.tsx	5303aba2459e2822 e8cab2c4119b2016 - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/ssr-static-attributes.tsx	1db219c17e08cba3 12c3addb9b9ebc84 - - - -
@@ -61391,7 +61435,7 @@ jsx/ssr/source-names	conformance/solid/packages/web/test/server/sibling-loading-
 jsx/ssr/source-names	conformance/solid/packages/web/test/server/single-script-nonce.spec.tsx	5bd8a88d0768cdf9 - - - - -
 jsx/ssr/source-names	conformance/solid/packages/web/test/server/site-order-hydration-4042.spec.tsx	a65abb3d499c3722 - - - - -
 jsx/ssr/source-names	conformance/solid/packages/web/test/server/slot-hydration-3567.spec.tsx	cb5df9ab1439ea40 - - - - -
-jsx/ssr/source-names	conformance/solid/packages/web/test/server/spread-function-source.spec.tsx	d7219c30009b129a - - - - -
+jsx/ssr/source-names	conformance/solid/packages/web/test/server/spread-function-source.spec.tsx	265b82fad4dc9ba2 - - - - -
 jsx/ssr/source-names	conformance/solid/packages/web/test/server/spread-hydration.spec.tsx	6466eb6a6ee6ddb1 - - - - -
 jsx/ssr/source-names	conformance/solid/packages/web/test/server/spread-omit.spec.tsx	36c8eeec77599434 - - - - -
 jsx/ssr/source-names	conformance/solid/packages/web/test/server/spread-scope-child.spec.tsx	3018b28587d93ba9 - - - - -
@@ -61740,6 +61784,7 @@ jsx/ssr/source-names	crates/solid_diff/probes/ssr-root-value-root.tsx	d221ee84f0
 jsx/ssr/source-names	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	532e73dffc9c2faf - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/ssr-select-written-values.tsx	e2002ec12399978d - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/ssr-selects.tsx	11aa8d48dc338a9c - - - - -
+jsx/ssr/source-names	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	69ea467670cb55e9 - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	bbeb84449a64295d - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/ssr-spreads.tsx	9511233861efba94 - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/ssr-static-attributes.tsx	1db219c17e08cba3 - - - - -
@@ -63107,6 +63152,7 @@ jsx/universal	crates/solid_diff/probes/ssr-root-value-root.tsx	a382169ddda5d4ad 
 jsx/universal	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	98d607a650a9631a - - - - -
 jsx/universal	crates/solid_diff/probes/ssr-select-written-values.tsx	80b5cf2999c89ce6 - - - - -
 jsx/universal	crates/solid_diff/probes/ssr-selects.tsx	11223b036176fdea - - - - -
+jsx/universal	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	471bacc6e5d0886b - - - - -
 jsx/universal	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	83dc196c66339bda - - - - -
 jsx/universal	crates/solid_diff/probes/ssr-spreads.tsx	fcf0a4bc4a80180e - - - - -
 jsx/universal	crates/solid_diff/probes/ssr-static-attributes.tsx	1f70122312363a3f - - - - -
@@ -64474,6 +64520,7 @@ jsx/universal/built-ins	crates/solid_diff/probes/ssr-root-value-root.tsx	a382169
 jsx/universal/built-ins	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	98d607a650a9631a - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/ssr-select-written-values.tsx	80b5cf2999c89ce6 - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/ssr-selects.tsx	11223b036176fdea - - - - -
+jsx/universal/built-ins	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	471bacc6e5d0886b - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	83dc196c66339bda - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/ssr-spreads.tsx	fcf0a4bc4a80180e - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/ssr-static-attributes.tsx	1f70122312363a3f - - - - -
@@ -65841,6 +65888,7 @@ jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-root-value-root.
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	98d607a650a9631a - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-select-written-values.tsx	80b5cf2999c89ce6 - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-selects.tsx	95b4d788ca431c6a - - - - -
+jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	471bacc6e5d0886b - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	83dc196c66339bda - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-spreads.tsx	24f16e1fe650480a - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-static-attributes.tsx	1f70122312363a3f - - - - -
@@ -67208,6 +67256,7 @@ jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-root-value-root.ts
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	98d607a650a9631a - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-select-written-values.tsx	80b5cf2999c89ce6 - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-selects.tsx	6da3353f833d8e23 - - - - -
+jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	471bacc6e5d0886b - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	83dc196c66339bda - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-spreads.tsx	062c25435d0d990f - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-static-attributes.tsx	1f70122312363a3f - - - - -
@@ -68575,6 +68624,7 @@ jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-root-value-root.tsx	a3
 jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	98d607a650a9631a - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-select-written-values.tsx	80b5cf2999c89ce6 - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-selects.tsx	11223b036176fdea - - - - -
+jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	471bacc6e5d0886b - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	83dc196c66339bda - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-spreads.tsx	fcf0a4bc4a80180e - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-static-attributes.tsx	1f70122312363a3f - - - - -
@@ -69942,6 +69992,7 @@ jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-root-value-root.ts
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	98d607a650a9631a - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-select-written-values.tsx	80b5cf2999c89ce6 - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-selects.tsx	a36a3b32b62288ce - - - - -
+jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	471bacc6e5d0886b - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	83dc196c66339bda - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-spreads.tsx	f59be9ab51f68900 - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-static-attributes.tsx	1f70122312363a3f - - - - -
@@ -71309,6 +71360,7 @@ jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-root-value-root.tsx	
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	98d607a650a9631a - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-select-written-values.tsx	80b5cf2999c89ce6 - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-selects.tsx	a6eb13cd7b3a83a5 - - - - -
+jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	471bacc6e5d0886b - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	83dc196c66339bda - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-spreads.tsx	9f0976f06e36f591 - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-static-attributes.tsx	1f70122312363a3f - - - - -
@@ -72676,6 +72728,7 @@ jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-root-value-root.
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	98d607a650a9631a - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-select-written-values.tsx	80b5cf2999c89ce6 - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-selects.tsx	a6eb13cd7b3a83a5 - - - - -
+jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	471bacc6e5d0886b - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	83dc196c66339bda - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-spreads.tsx	de07c7f89a67ca6e - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-static-attributes.tsx	1f70122312363a3f - - - - -
@@ -74043,6 +74096,7 @@ jsx/universal/source-map	crates/solid_diff/probes/ssr-root-value-root.tsx	7e85ed
 jsx/universal/source-map	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	45f426783ee19588 72052142eb0d77cc - - - -
 jsx/universal/source-map	crates/solid_diff/probes/ssr-select-written-values.tsx	3ea94646a2f08945 ac284be7e6953e6d - - - -
 jsx/universal/source-map	crates/solid_diff/probes/ssr-selects.tsx	ebf237bbd27a94b1 ce22a14f7d3d1f1e - - - -
+jsx/universal/source-map	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	b93a4328c0f4129b e93172bc1d9ccfa6 - - - -
 jsx/universal/source-map	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	248a2a4d9a9870b5 975b9f6a1d549052 - - - -
 jsx/universal/source-map	crates/solid_diff/probes/ssr-spreads.tsx	5f4b1b2f9c8d4420 e5d8e90d412cdc64 - - - -
 jsx/universal/source-map	crates/solid_diff/probes/ssr-static-attributes.tsx	870bbd4426a38880 54c21ebf4047557b - - - -
@@ -75410,6 +75464,7 @@ jsx/universal/static-marker	crates/solid_diff/probes/ssr-root-value-root.tsx	a38
 jsx/universal/static-marker	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	98d607a650a9631a - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/ssr-select-written-values.tsx	80b5cf2999c89ce6 - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/ssr-selects.tsx	11223b036176fdea - - - - -
+jsx/universal/static-marker	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	471bacc6e5d0886b - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	83dc196c66339bda - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/ssr-spreads.tsx	fcf0a4bc4a80180e - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/ssr-static-attributes.tsx	1f70122312363a3f - - - - -
@@ -76777,6 +76832,7 @@ jsx/unsupported-generate	crates/solid_diff/probes/ssr-root-value-root.tsx	af6472
 jsx/unsupported-generate	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/ssr-select-written-values.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/ssr-selects.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
+jsx/unsupported-generate	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/ssr-spreads.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/ssr-static-attributes.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
@@ -78284,6 +78340,7 @@ lazy	crates/solid_diff/probes/ssr-root-value-root.tsx	7134a9ff75d797f5 - - - - -
 lazy	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	f94ffc5ce70fda18 - - - - -
 lazy	crates/solid_diff/probes/ssr-select-written-values.tsx	47f6f2987c15c93c - - - - -
 lazy	crates/solid_diff/probes/ssr-selects.tsx	1b256dcd76add584 - - - - -
+lazy	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	ff3822f79725a628 - - - - -
 lazy	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	90d0cca669c2f6cf - - - - -
 lazy	crates/solid_diff/probes/ssr-spreads.tsx	d418a80a3d7a05c2 - - - - -
 lazy	crates/solid_diff/probes/ssr-static-attributes.tsx	fe868bd4debefd75 - - - - -
@@ -79817,6 +79874,7 @@ lazy/source-map	crates/solid_diff/probes/ssr-root-value-root.tsx	7134a9ff75d797f
 lazy/source-map	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	f94ffc5ce70fda18 - - - - -
 lazy/source-map	crates/solid_diff/probes/ssr-select-written-values.tsx	47f6f2987c15c93c - - - - -
 lazy/source-map	crates/solid_diff/probes/ssr-selects.tsx	1b256dcd76add584 - - - - -
+lazy/source-map	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	ff3822f79725a628 - - - - -
 lazy/source-map	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	90d0cca669c2f6cf - - - - -
 lazy/source-map	crates/solid_diff/probes/ssr-spreads.tsx	d418a80a3d7a05c2 - - - - -
 lazy/source-map	crates/solid_diff/probes/ssr-static-attributes.tsx	fe868bd4debefd75 - - - - -
@@ -81172,6 +81230,7 @@ refresh/esm	crates/solid_diff/probes/ssr-root-value-root.tsx	af64724c8602eb6e - 
 refresh/esm	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/ssr-select-written-values.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/ssr-selects.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
+refresh/esm	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/ssr-spreads.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/ssr-static-attributes.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
@@ -82458,6 +82517,7 @@ refresh/no-filename	crates/solid_diff/probes/ssr-root-value-root.tsx	7134a9ff75d
 refresh/no-filename	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	f94ffc5ce70fda18 - - - - -
 refresh/no-filename	crates/solid_diff/probes/ssr-select-written-values.tsx	47f6f2987c15c93c - - - - -
 refresh/no-filename	crates/solid_diff/probes/ssr-selects.tsx	1b256dcd76add584 - - - - -
+refresh/no-filename	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	ff3822f79725a628 - - - - -
 refresh/no-filename	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	3e6dfb4fa1b7062a c2efa2de35b3c014 - - - -
 refresh/no-filename	crates/solid_diff/probes/ssr-spreads.tsx	d6630e4573fdb0fe feb23d289375ab9d - - - -
 refresh/no-filename	crates/solid_diff/probes/ssr-static-attributes.tsx	fe868bd4debefd75 - - - - -
@@ -83744,6 +83804,7 @@ refresh/no-fix-render	crates/solid_diff/probes/ssr-root-value-root.tsx	7134a9ff7
 refresh/no-fix-render	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	f94ffc5ce70fda18 - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/ssr-select-written-values.tsx	47f6f2987c15c93c - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/ssr-selects.tsx	1b256dcd76add584 - - - - -
+refresh/no-fix-render	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	ff3822f79725a628 - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	ba658083734c71af - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/ssr-spreads.tsx	57766c37de6d4be0 - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/ssr-static-attributes.tsx	fe868bd4debefd75 - - - - -
@@ -85030,6 +85091,7 @@ refresh/not-granular	crates/solid_diff/probes/ssr-root-value-root.tsx	7134a9ff75
 refresh/not-granular	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	f94ffc5ce70fda18 - - - - -
 refresh/not-granular	crates/solid_diff/probes/ssr-select-written-values.tsx	47f6f2987c15c93c - - - - -
 refresh/not-granular	crates/solid_diff/probes/ssr-selects.tsx	1b256dcd76add584 - - - - -
+refresh/not-granular	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	ff3822f79725a628 - - - - -
 refresh/not-granular	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	25ee7c8451b96b80 - - - - -
 refresh/not-granular	crates/solid_diff/probes/ssr-spreads.tsx	968be8ace25a7fb4 - - - - -
 refresh/not-granular	crates/solid_diff/probes/ssr-static-attributes.tsx	fe868bd4debefd75 - - - - -
@@ -86316,6 +86378,7 @@ refresh/source-map	crates/solid_diff/probes/ssr-root-value-root.tsx	7134a9ff75d7
 refresh/source-map	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	f94ffc5ce70fda18 - - - - -
 refresh/source-map	crates/solid_diff/probes/ssr-select-written-values.tsx	47f6f2987c15c93c - - - - -
 refresh/source-map	crates/solid_diff/probes/ssr-selects.tsx	1b256dcd76add584 - - - - -
+refresh/source-map	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	ff3822f79725a628 - - - - -
 refresh/source-map	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	ba658083734c71af 063ab5479eb87e2d - - - -
 refresh/source-map	crates/solid_diff/probes/ssr-spreads.tsx	57766c37de6d4be0 e77a9b89d6265a9d - - - -
 refresh/source-map	crates/solid_diff/probes/ssr-static-attributes.tsx	fe868bd4debefd75 - - - - -
@@ -87602,6 +87665,7 @@ refresh/standard	crates/solid_diff/probes/ssr-root-value-root.tsx	7134a9ff75d797
 refresh/standard	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	f94ffc5ce70fda18 - - - - -
 refresh/standard	crates/solid_diff/probes/ssr-select-written-values.tsx	47f6f2987c15c93c - - - - -
 refresh/standard	crates/solid_diff/probes/ssr-selects.tsx	1b256dcd76add584 - - - - -
+refresh/standard	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	ff3822f79725a628 - - - - -
 refresh/standard	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	ba658083734c71af - - - - -
 refresh/standard	crates/solid_diff/probes/ssr-spreads.tsx	57766c37de6d4be0 - - - - -
 refresh/standard	crates/solid_diff/probes/ssr-static-attributes.tsx	fe868bd4debefd75 - - - - -
@@ -88888,6 +88952,7 @@ refresh/vite	crates/solid_diff/probes/ssr-root-value-root.tsx	7134a9ff75d797f5 -
 refresh/vite	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	f94ffc5ce70fda18 - - - - -
 refresh/vite	crates/solid_diff/probes/ssr-select-written-values.tsx	47f6f2987c15c93c - - - - -
 refresh/vite	crates/solid_diff/probes/ssr-selects.tsx	1b256dcd76add584 - - - - -
+refresh/vite	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	ff3822f79725a628 - - - - -
 refresh/vite	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	58784de57daa17a8 - - - - -
 refresh/vite	crates/solid_diff/probes/ssr-spreads.tsx	144a05f97c5ac815 - - - - -
 refresh/vite	crates/solid_diff/probes/ssr-static-attributes.tsx	fe868bd4debefd75 - - - - -
@@ -90174,6 +90239,7 @@ refresh/webpack5	crates/solid_diff/probes/ssr-root-value-root.tsx	af64724c8602eb
 refresh/webpack5	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/ssr-select-written-values.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/ssr-selects.tsx	af64724c8602eb6e - - - - 150908041c060664
+refresh/webpack5	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/ssr-spreads.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/ssr-static-attributes.tsx	af64724c8602eb6e - - - - 150908041c060664
@@ -92636,6 +92702,7 @@ source-names	crates/solid_diff/probes/ssr-root-value-root.tsx	7134a9ff75d797f5 -
 source-names	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	f94ffc5ce70fda18 - - - - -
 source-names	crates/solid_diff/probes/ssr-select-written-values.tsx	47f6f2987c15c93c - - - - -
 source-names	crates/solid_diff/probes/ssr-selects.tsx	1b256dcd76add584 - - - - -
+source-names	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	ff3822f79725a628 - - - - -
 source-names	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	90d0cca669c2f6cf - - - - -
 source-names	crates/solid_diff/probes/ssr-spreads.tsx	d418a80a3d7a05c2 - - - - -
 source-names	crates/solid_diff/probes/ssr-static-attributes.tsx	fe868bd4debefd75 - - - - -
@@ -94088,6 +94155,7 @@ source-names/cwd-root	crates/solid_diff/probes/ssr-root-value-root.tsx	7134a9ff7
 source-names/cwd-root	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	f94ffc5ce70fda18 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/ssr-select-written-values.tsx	47f6f2987c15c93c - - - - -
 source-names/cwd-root	crates/solid_diff/probes/ssr-selects.tsx	1b256dcd76add584 - - - - -
+source-names/cwd-root	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	ff3822f79725a628 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	90d0cca669c2f6cf - - - - -
 source-names/cwd-root	crates/solid_diff/probes/ssr-spreads.tsx	d418a80a3d7a05c2 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/ssr-static-attributes.tsx	fe868bd4debefd75 - - - - -
@@ -95540,6 +95608,7 @@ source-names/no-filename	crates/solid_diff/probes/ssr-root-value-root.tsx	7134a9
 source-names/no-filename	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	f94ffc5ce70fda18 - - - - -
 source-names/no-filename	crates/solid_diff/probes/ssr-select-written-values.tsx	47f6f2987c15c93c - - - - -
 source-names/no-filename	crates/solid_diff/probes/ssr-selects.tsx	1b256dcd76add584 - - - - -
+source-names/no-filename	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	ff3822f79725a628 - - - - -
 source-names/no-filename	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	90d0cca669c2f6cf - - - - -
 source-names/no-filename	crates/solid_diff/probes/ssr-spreads.tsx	d418a80a3d7a05c2 - - - - -
 source-names/no-filename	crates/solid_diff/probes/ssr-static-attributes.tsx	fe868bd4debefd75 - - - - -
@@ -96992,6 +97061,7 @@ source-names/no-locations	crates/solid_diff/probes/ssr-root-value-root.tsx	7134a
 source-names/no-locations	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	f94ffc5ce70fda18 - - - - -
 source-names/no-locations	crates/solid_diff/probes/ssr-select-written-values.tsx	47f6f2987c15c93c - - - - -
 source-names/no-locations	crates/solid_diff/probes/ssr-selects.tsx	1b256dcd76add584 - - - - -
+source-names/no-locations	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	ff3822f79725a628 - - - - -
 source-names/no-locations	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	90d0cca669c2f6cf - - - - -
 source-names/no-locations	crates/solid_diff/probes/ssr-spreads.tsx	d418a80a3d7a05c2 - - - - -
 source-names/no-locations	crates/solid_diff/probes/ssr-static-attributes.tsx	fe868bd4debefd75 - - - - -
@@ -98444,6 +98514,7 @@ source-names/source-map	crates/solid_diff/probes/ssr-root-value-root.tsx	7134a9f
 source-names/source-map	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	f94ffc5ce70fda18 - - - - -
 source-names/source-map	crates/solid_diff/probes/ssr-select-written-values.tsx	47f6f2987c15c93c - - - - -
 source-names/source-map	crates/solid_diff/probes/ssr-selects.tsx	1b256dcd76add584 - - - - -
+source-names/source-map	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	ff3822f79725a628 - - - - -
 source-names/source-map	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	90d0cca669c2f6cf - - - - -
 source-names/source-map	crates/solid_diff/probes/ssr-spreads.tsx	d418a80a3d7a05c2 - - - - -
 source-names/source-map	crates/solid_diff/probes/ssr-static-attributes.tsx	fe868bd4debefd75 - - - - -
@@ -99875,6 +99946,7 @@ vite/client-dev	crates/solid_diff/probes/ssr-root-value-root.tsx	2c44325e32c781e
 vite/client-dev	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	ccc6d6b2327fa088 47316f57ed774ad5 - - - -
 vite/client-dev	crates/solid_diff/probes/ssr-select-written-values.tsx	109eeeab672da4cb 0b1892480e4f1492 - - - -
 vite/client-dev	crates/solid_diff/probes/ssr-selects.tsx	eb0c926bbb0b1720 2a1abf4e50a68f1c - - - -
+vite/client-dev	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	ca655dca44fe2ee4 18f4541521d4ffef - - - -
 vite/client-dev	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	5665a4a61c8f1afc 65ec38dd447a3fb4 - - - -
 vite/client-dev	crates/solid_diff/probes/ssr-spreads.tsx	fa6d9b6063cb5fea 94979a7f5085e184 - - - -
 vite/client-dev	crates/solid_diff/probes/ssr-static-attributes.tsx	c5360ff0f43eb456 6f537205d9347ef1 - - - -
@@ -100893,7 +100965,7 @@ vite/ssr	conformance/solid/packages/web/test/server/sibling-loading-4807.gen.spe
 vite/ssr	conformance/solid/packages/web/test/server/single-script-nonce.spec.tsx	e9b33c0ce61ea0da f9568e38800e081a - - - -
 vite/ssr	conformance/solid/packages/web/test/server/site-order-hydration-4042.spec.tsx	aecaf43db42ee1c0 8442c0f8b8a935b1 - - - -
 vite/ssr	conformance/solid/packages/web/test/server/slot-hydration-3567.spec.tsx	ff68d054951a1b0c 40717b106f302ca3 - - - -
-vite/ssr	conformance/solid/packages/web/test/server/spread-function-source.spec.tsx	ce63c208f4281ae3 8cd455995a112db1 - - - -
+vite/ssr	conformance/solid/packages/web/test/server/spread-function-source.spec.tsx	5e9d027f26c45bbd 8c736bd581a2fcbe - - - -
 vite/ssr	conformance/solid/packages/web/test/server/spread-hydration.spec.tsx	f246b5a9b337a517 ab0d21b4360a34f6 - - - -
 vite/ssr	conformance/solid/packages/web/test/server/spread-omit.spec.tsx	5ff1c9cf59d17296 987711a66d552230 - - - -
 vite/ssr	conformance/solid/packages/web/test/server/spread-scope-child.spec.tsx	e10b7b45955a5aa1 2212387678954c15 - - - -
@@ -101242,6 +101314,7 @@ vite/ssr	crates/solid_diff/probes/ssr-root-value-root.tsx	fc0a391934915dbb e6c1c
 vite/ssr	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	835a99bf40a79912 ae8b314bb22c7728 - - - -
 vite/ssr	crates/solid_diff/probes/ssr-select-written-values.tsx	bae7b1099c79221b 6c045cb404dccdc3 - - - -
 vite/ssr	crates/solid_diff/probes/ssr-selects.tsx	e6f05cb38feef443 8653403ed98cedbf - - - -
+vite/ssr	crates/solid_diff/probes/ssr-spread-form-defaults.tsx	f588eb8625ef9a88 b039d662faa10abd - - - -
 vite/ssr	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	5408212c3590abce 13fffcf194cf016b - - - -
 vite/ssr	crates/solid_diff/probes/ssr-spreads.tsx	4a582a7640db3996 f9c82b6b0fa3512e - - - -
 vite/ssr	crates/solid_diff/probes/ssr-static-attributes.tsx	b37ff4d53d66efa1 1a8ad88350cb3076 - - - -

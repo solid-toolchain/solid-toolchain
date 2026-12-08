@@ -118,6 +118,7 @@ impl<'p> Lowering<'_, '_, '_, '_, 'p> {
             .iter()
             .rposition(|entry| matches!(entry, SpreadEntry::Source { .. }))
             .unwrap_or(0);
+        let defaults = solid_plan::effective::ssr::SpreadFormDefaults::of(&spread.entries);
         let mut sources = Vec::with_capacity(spread.entries.len());
         let mut running = Vec::new();
         let mut keys = Vec::new();
@@ -154,7 +155,15 @@ impl<'p> Lowering<'_, '_, '_, '_, 'p> {
                         }
                         continue;
                     }
-                    (name.as_str(), *span, value)
+                    // A stateful property's default writes the attribute; its live form beside
+                    // it is the client's (upstream c70acfd): dropped, with the roots in it.
+                    let Some(key) = defaults.key(tag, name) else {
+                        if let SpreadValue::Expression { value, .. } = value {
+                            self.drop_source(value.0);
+                        }
+                        continue;
+                    };
+                    (key, *span, value)
                 }
                 SpreadEntry::Key { span, value, .. } => ("_key", *span, value),
             };

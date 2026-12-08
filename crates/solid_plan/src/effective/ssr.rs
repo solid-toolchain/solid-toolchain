@@ -373,6 +373,60 @@ pub fn spread_omits(name: &str, has_jsx_children: bool) -> bool {
         || solid_semantic::jsx::is_event_name(name)
 }
 
+/// The default forms of stateful properties a spread element writes as attributes (by name as
+/// written), read once per element for [`SpreadFormDefaults::key`].
+#[derive(Clone, Copy, Default)]
+pub struct SpreadFormDefaults(u8);
+
+const FORM_PAIRS: [(&str, &str); 4] = [
+    ("value", "defaultValue"),
+    ("checked", "defaultChecked"),
+    ("selected", "defaultSelected"),
+    ("muted", "defaultMuted"),
+];
+
+impl SpreadFormDefaults {
+    pub fn of(entries: &[crate::SpreadEntry]) -> Self {
+        let mut present = 0;
+        for entry in entries {
+            solid_kernel::work::tick();
+            if let crate::SpreadEntry::Prop { name, .. } = entry
+                && let Some(i) = FORM_PAIRS.iter().position(|(_, default)| name == default)
+            {
+                present |= 1 << i;
+            }
+        }
+        Self(present)
+    }
+
+    /// The key a server spread writes the attribute `name` under (upstream c70acfd,
+    /// solidjs/solid#5347), as the template path's special case does: on a tag where the
+    /// default form is a DOM property (`defaultValue`/`defaultChecked` on `<input>`,
+    /// `defaultValue` on `<textarea>`, `defaultSelected` on `<option>`, `defaultMuted` on
+    /// `<video>`/`<audio>`), the default supplies the initial HTML under the attribute's name
+    /// (`defaultChecked` -> `checked`), and the live property written beside an attribute of the
+    /// default's name (before or after any source) is client-only: `None`, the server never
+    /// evaluates it. Any other name is kept. A source's keys are the runtime's (`ssrElement`).
+    pub fn key<'n>(self, tag: &str, name: &'n str) -> Option<&'n str> {
+        let Some(i) = FORM_PAIRS
+            .iter()
+            .position(|(key, default)| name == *key || name == *default)
+        else {
+            return Some(name);
+        };
+        let (key, default) = FORM_PAIRS[i];
+        if solid_html::dom_with_state(tag, default) != Some(solid_html::State::Locked) {
+            Some(name)
+        } else if name == default {
+            Some(key)
+        } else if self.0 & (1 << i) != 0 {
+            None
+        } else {
+            Some(name)
+        }
+    }
+}
+
 /// Which of a server spread's entries are baked into the markup after it (Babel's SSR
 /// `createElement` tail): the props after the last source that the server writes as markup
 /// rather than passing them to `ssrElement`, whose keys it then skips in the sources. A lone
@@ -388,6 +442,7 @@ pub fn spread_tail(element: &Element, spread: &crate::Spread) -> Vec<bool> {
         .iter()
         .rposition(|entry| matches!(entry, crate::SpreadEntry::Source { .. }))
         .unwrap_or(0);
+    let defaults = SpreadFormDefaults::of(&spread.entries);
     for (index, entry) in spread.entries.iter().enumerate().skip(last + 1) {
         solid_kernel::work::tick();
         let (key, value) = match entry {
@@ -396,7 +451,10 @@ pub fn spread_tail(element: &Element, spread: &crate::Spread) -> Vec<bool> {
                 if spread_omits(name, element.flags.has_jsx_children) {
                     continue;
                 }
-                (name.as_str(), value)
+                let Some(key) = defaults.key(tag, name) else {
+                    continue;
+                };
+                (key, value)
             }
             crate::SpreadEntry::Key { value, .. } => ("_key", value),
         };
