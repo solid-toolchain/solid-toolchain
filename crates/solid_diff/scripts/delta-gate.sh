@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # The delta gate (crates/solid_diff/README.md, "The delta gate"): every diagnostic and every
 # suggestion that changes between a base and a head, over the pinned corpus, the in-repo inputs
-# and the rules' test sources, the fuzz fix reproductions and the composition matrix. It reports
-# and never fails on a change (exit 0); it fails only when it cannot measure a side.
+# and the rules' test sources, the fuzz fix reproductions and the composition matrix. It reports;
+# it fails (exit 1) when it cannot measure a side, and on one kind of change only: a corpus
+# report the verdict ledger forbids (--no-verdicts, below).
 #
 #   crates/solid_diff/scripts/delta-gate.sh [--base <rev>] [--head <rev>]
 #       [--only corpus|fixtures|matrix|projects]... [--rule <id>]... [--dir <dir>]
 #       [--target-dir <dir>] [--corpus <dir>] [--store <dir>] [--debug] [--fresh]
 #       [--no-client-host] [--no-client-host-corpus] [--no-hydration] [--no-hydration-corpus]
+#       [--no-verdicts]
 #
 # --base   default: `git merge-base HEAD origin/main`.
 # --head   default: HEAD (a commit: commit, or make a WIP commit, first).
@@ -54,6 +56,13 @@
 #          withholding that depends on hydration has rows only there.
 # --no-hydration-corpus  the hydration passes leave the corpus out (the fixtures and the matrix
 #          only).
+# --no-verdicts  do not read the corpus verdict ledger (#391). By default, when the corpus is
+#          checked, the head's `packages/compiler/corpus/verdicts.tsv` (else this checkout's)
+#          reads every corpus report lost or gained: the last section, `### Corpus verdicts`,
+#          counts them per rule and pass by verdict (FALSE, TRUE, TRUE-P, UNSURE, unaudited),
+#          and the gate exits 1 when a pass gains a report at a site the ledger marks FALSE, or
+#          a report the ledger has no verdict for in a rule that has FALSE rows. A lost report,
+#          a fix and every other row never fail it.
 #
 # The output: every changed row, labelled by its pass (`compile`, `client-host`, `project`), then a summary
 # with one line per rule, set and pass (both sides' reports and fixes, and how many were lost,
@@ -79,7 +88,7 @@ main() {
   here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
   root=$(git -C "$here" rev-parse --show-toplevel)
   local base="" head="HEAD" dir="$root/target/delta-gate" target="" corpus="" store="" profile=--release
-  local sets="" rules=() fresh=0 client=1 client_corpus=1 hydration=1 hydration_corpus=1
+  local sets="" rules=() fresh=0 client=1 client_corpus=1 hydration=1 hydration_corpus=1 verdicts=1
   while [ $# -gt 0 ]; do
     case "$1" in
       --base) base=$2; shift 2 ;;
@@ -96,6 +105,7 @@ main() {
       --no-client-host-corpus) client_corpus=0; shift ;;
       --no-hydration) hydration=0; shift ;;
       --no-hydration-corpus) hydration_corpus=0; shift ;;
+      --no-verdicts) verdicts=0; shift ;;
       -h|--help) sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d;s/^# \{0,1\}//'; return 0 ;;
       *) echo "delta-gate.sh: unknown argument $1 (--help)" >&2; return 2 ;;
     esac
@@ -386,13 +396,34 @@ main() {
       --hydration-sets "$hydration_sets")
   fi
   if [ "$checks" = 0 ]; then base_report=-; head_report=-; fi
+  # The corpus verdict ledger (#391): the head's, else this checkout's.
+  if [ "$verdicts" = 1 ] && has corpus && [ -n "$corpus" ] && [ "$checks" = 1 ]; then
+    local ledger="$dir/verdicts.tsv" ledger_path=packages/compiler/corpus/verdicts.tsv
+    if git cat-file -e "$head_sha:$ledger_path" 2>/dev/null; then
+      git show "$head_sha:$ledger_path" > "$ledger"
+    elif [ -e "$root/$ledger_path" ]; then
+      echo "delta gate: the head has no $ledger_path: this checkout's is read" >&2
+      cp "$root/$ledger_path" "$ledger"
+    else
+      ledger=""
+    fi
+    if [ -n "$ledger" ]; then passes+=(--verdicts "$ledger" --corpus "$corpus"); fi
+  fi
+  local verdict_status=0
   node "$here/delta-gate.mjs" diff \
     "$base_report" "$head_report" "$out" \
-    --sets "$sets" ${filters[@]+"${filters[@]}"} ${passes[@]+"${passes[@]}"}
+    --sets "$sets" ${filters[@]+"${filters[@]}"} ${passes[@]+"${passes[@]}"} || verdict_status=$?
   echo "delta gate: the table: $out.md (every row untruncated: $out.tsv); per rule: $out.summary.md (for a PR body), $out.summary.tsv, $out.summary.json" >&2
   if [ "$hydration" = 1 ] && [ "$checks" = 1 ]; then
     echo "delta gate: the hydration passes: $out.hydration.md ($out.hydration.tsv); per rule: $out.hydration.summary.md" >&2
   fi
+  if [ -e "$out.verdicts.md" ]; then
+    echo "delta gate: the corpus verdicts: $out.verdicts.md ($out.verdicts.tsv)" >&2
+  fi
+  if [ "$verdict_status" != 0 ]; then
+    echo "delta gate: FAILED: the head gains a corpus report the verdict ledger forbids (\`### Corpus verdicts\` above)" >&2
+  fi
+  return "$verdict_status"
 }
 
 resolve() {
