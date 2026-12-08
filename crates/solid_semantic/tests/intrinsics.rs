@@ -92,6 +92,64 @@ fn controls_stay_intact() {
     }
 }
 
+#[test]
+fn quoted_content_properties_use_the_decoded_jsx_string() {
+    for source in [
+        r#"export const App = () => <p textContent="&#72;ello" />;"#,
+        r#"export const App = () => <p innerHTML="&#72;ello" />;"#,
+        r#"export const App = () => <p innerHTML="&#92;x3cimg>" />;"#,
+    ] {
+        assert!(all_intact(source), "intact expected:\n{source}");
+    }
+    check(
+        &[
+            (
+                r#"export const App = () => <p innerHTML="&lt;b&gt;x" />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <p innerHTML={"\x3cb\x3ex"} />;"#,
+                Opaque,
+            ),
+            // Babel's DOM output decodes a quoted text's escapes: `<b>x`, and an `<img>` that
+            // runs its handler (#232 review, #361).
+            (
+                r#"export const App = () => <p innerHTML="\x3cb\x3ex" />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <p innerHTML="\x3cimg src=x onerror=Array.prototype.map=null\x3e" />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <p textContent="\u003c" />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <p innerHTML="text"><b>child</b></p>;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <p innerHTML="text" children="child" />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <script textContent="code" />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = () => <p is="custom-p" innerHTML="text" />;"#,
+                Opaque,
+            ),
+            (
+                r#"export const App = (props) => <p {...props} innerHTML="text" />;"#,
+                Opaque,
+            ),
+        ],
+        find,
+    );
+}
+
 /// Every route of the module documentation, each alone.
 #[test]
 fn every_route_gives_not_intact() {

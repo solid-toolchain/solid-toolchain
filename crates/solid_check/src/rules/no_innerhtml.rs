@@ -64,6 +64,19 @@
 //!
 //! [`TypeScope::Unchecked`]: crate::types::TypeScope::Unchecked
 //!
+//! # A quoted value's text (#361)
+//!
+//! What a quoted `innerHTML="…"` holds is the compiler's reading of its text. This compiler and
+//! the official `@solidjs/compiler` decode its character references and keep its backslashes
+//! (`\x3c` stays four characters). `@solidjs/babel-plugin` 2.0.3 (which `@solidjs/vite-plugin`
+//! compiles with) agrees in SSR, but in DOM mode prints the attribute's source text as the
+//! JavaScript string it assigns (`_el$.innerHTML = "\x3cb\x3ex"`): its escapes are decoded
+//! (`<b>x`, markup) and its references are not (`&#72;ello`, which `innerHTML` reads as `Hello`
+//! and `textContent` writes as written). No host attests which compiler builds a module except
+//! a compile by this one ([`CheckCx::host_compiles`]), so the reports that read the value ("not
+//! HTML", the conflict) read a quoted text holding a backslash or a reference only there
+//! ([`content_value`]). A string in braces is JavaScript's under every compiler.
+//!
 //! # Children conflict
 //!
 //! From the render facts' writers of the content sink (`Writers::of(Sink::Content)`, their
@@ -330,6 +343,23 @@ fn dangerous(cx: &mut CheckCx<'_, '_>, attribute: &JSXAttribute<'_>) {
     cx.report_where_accepted(&REJECTED, attribute.span, diagnostic);
 }
 
+/// The value `innerHTML` holds ([`CheckCx::attribute_value`]), unknown for a quoted text the
+/// compilers read apart (the module documentation, "A quoted value's text"): one holding a
+/// backslash, which Babel's DOM output decodes as a JavaScript escape, or a character reference,
+/// which it leaves for `innerHTML` to read; known where this compiler builds the module.
+fn content_value(cx: &CheckCx<'_, '_>, value: &JSXAttributeValue<'_>) -> Value {
+    if let JSXAttributeValue::StringLiteral(literal) = value
+        && !cx.host_compiles()
+        && literal
+            .value
+            .as_str()
+            .is_none_or(solid_semantic::entities::babel_property_differs)
+    {
+        return Value::Unknown;
+    }
+    cx.attribute_value(value)
+}
+
 /// A constant that holds no markup, which `textContent` writes the same.
 fn not_html(
     cx: &mut CheckCx<'_, '_>,
@@ -340,7 +370,7 @@ fn not_html(
     let Some(value) = attribute.value.as_ref() else {
         return;
     };
-    let Value::Known(constant) = cx.attribute_value(value) else {
+    let Value::Known(constant) = content_value(cx, value) else {
         return;
     };
     if markup_text(tag, &constant) != MarkupText::Text {
@@ -497,7 +527,7 @@ fn conflict(cx: &mut CheckCx<'_, '_>, element: &JSXElement<'_>, tag: &str, found
         content_differs(tag, constant, &markup) == Some(true)
             && !rebuilt_wrapper_may_agree(tag, constant, &markup)
     };
-    let proven = match cx.attribute_value(value) {
+    let proven = match content_value(cx, value) {
         Value::Known(constant) => differs(&constant),
         Value::OneOf(constants) => constants.iter().all(differs),
         Value::Dynamic(_) | Value::Unknown => false,

@@ -405,6 +405,17 @@ fn check(
     if !may_be_script(cx, attribute) {
         return;
     }
+    // #361: `@solidjs/babel-plugin`'s DOM output (`@solidjs/vite-plugin`'s compiler) assigns a
+    // quoted `prop:` value's source text as its JavaScript string: `prop:href="javascript&#58;x"`
+    // is a relative URL there, `java\x73cript:x` a script. Read only where this compiler
+    // builds the module.
+    if name.starts_with("prop:")
+        && !cx.host_compiles()
+        && matches!(&attribute.value, Some(JSXAttributeValue::StringLiteral(literal))
+            if literal.value.as_str().is_none_or(solid_semantic::entities::babel_property_differs))
+    {
+        return;
+    }
     // Identity: Solid's transform compiles the module's JSX (no `@jsx…` pragma, no
     // redirected `@solidjs/web`: `Calls::solid_jsx`, from the host the facts are built with).
     if !cx.calls().solid_jsx() {

@@ -64,7 +64,7 @@
 use oxc_allocator::Allocator;
 use solid_check::types::TypeScope;
 use solid_diff::{Input, InputKind};
-use solid_equiv::{Backend, CaseInput, CaseResult, Config, run};
+use solid_equiv::{Backend, CaseInput, CaseResult, Config, Mode, run, runner_dir};
 use solid_kernel::{Diagnostic, Severity, SourceType};
 use solid_semantic::AnalysisOptions;
 use solid_semantic::host::{Host, Known, OutputMode, RenderConfig};
@@ -190,6 +190,25 @@ const PROBES: &[Probe] = &[
         "<div innerHTML={`${LONG}${props.html}`} />",
         &["dangerous"],
         Payload(true),
+    ),
+    // #361: a quoted attribute decodes JSX entities. A brace expression decodes JavaScript
+    // escapes. A backslash in a quoted attribute survives code generation as literal text.
+    probe(
+        r#"<div innerHTML="&lt;img id=&quot;pwn&quot;&gt;" />"#,
+        &[],
+        Payload(true),
+    ),
+    probe(
+        r#"<div innerHTML={'\x3cimg id="pwn"\x3e'} />"#,
+        &[],
+        Payload(true),
+    ),
+    // Under this compiler: text, no `<img>`. `@solidjs/babel-plugin`'s DOM output decodes the
+    // escapes and writes the `<img>` (`quoted_text_under_both_compilers`): silent.
+    probe(
+        r#"<div innerHTML='\x3cimg id="pwn"\x3e' />"#,
+        &[],
+        Payload(false),
     ),
     // ---- sol-pr20-r2 1: a literal type on outside text ---------------------------------------
     typed(
@@ -1764,4 +1783,162 @@ fn module_closed_literals() {
     }
     eprintln!("no-innerhtml module-closed: {} probes", CLOSED_PROBES.len());
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// Runs `script` (a runner file) under Node with `input` on stdin.
+fn node(script: &str, input: &str) -> Vec<u8> {
+    let mut child = std::process::Command::new("node")
+        .arg(runner_dir().join(script))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("node");
+    {
+        use std::io::Write as _;
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.as_bytes()).unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+/// #361: a quoted `innerHTML`/`textContent` text under both client compilers. This compiler
+/// (as `@solidjs/compiler`) keeps a backslash and decodes a reference; `@solidjs/babel-plugin`
+/// 2.0.3's DOM output (`runner/babel.cjs`, what `@solidjs/vite-plugin` compiles with) prints the
+/// source text as the property's JavaScript string: the escapes decoded, the references left
+/// for `innerHTML` to read. Each probe's element is rendered in the client build, plain and
+/// hydratable (run fresh), and marks its element children and its text. Where they differ the
+/// rule (no host attesting the compiler) reports nothing: "not HTML" would be false under Babel
+/// (`<b>x` is markup), and its `textContent` fix would change what the element shows.
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn quoted_text_under_both_compilers() {
+    // (the element, the rule's kinds, (children, text) under this compiler, under Babel)
+    type Quoted = (
+        &'static str,
+        &'static [&'static str],
+        (&'static str, &'static str),
+        (&'static str, &'static str),
+    );
+    const PROBES: &[Quoted] = &[
+        (
+            r#"<p id="t" innerHTML="\x3cb\x3ex" />"#,
+            &[],
+            ("0", r"\x3cb\x3ex"),
+            ("1", "x"),
+        ),
+        (
+            r#"<p id="t" innerHTML="\u003cb\u003ex" />"#,
+            &[],
+            ("0", r"\u003cb\u003ex"),
+            ("1", "x"),
+        ),
+        (
+            r#"<p id="t" innerHTML="&#72;ello" />"#,
+            &[],
+            ("0", "Hello"),
+            ("0", "Hello"),
+        ),
+        // The fix the rule would offer on the probe above: Babel shows the reference.
+        (
+            r#"<p id="t" textContent="&#72;ello" />"#,
+            &[],
+            ("0", "Hello"),
+            ("0", "&#72;ello"),
+        ),
+        // Both compilers agree: reported, and the fix holds.
+        (
+            r#"<p id="t" innerHTML="Hello" />"#,
+            &["not-html"],
+            ("0", "Hello"),
+            ("0", "Hello"),
+        ),
+        (
+            r#"<p id="t" textContent="Hello" />"#,
+            &[],
+            ("0", "Hello"),
+            ("0", "Hello"),
+        ),
+        (
+            r#"<p id="t" innerHTML={"\x3cb\x3ex"} />"#,
+            &[],
+            ("1", "x"),
+            ("1", "x"),
+        ),
+    ];
+    let module = |jsx: &str| {
+        format!(
+            "import {{ render, isServer }} from \"@solidjs/web\";\nexport const App = () => {jsx};\nif (!isServer) {{\n  render(() => <App />, document.body);\n  const t = document.getElementById(\"t\");\n  m(String(t.children.length));\n  m(t.textContent);\n}}\n"
+        )
+    };
+    let sources: Vec<String> = PROBES.iter().map(|(jsx, ..)| module(jsx)).collect();
+    let requests: Vec<_> = sources
+        .iter()
+        .flat_map(|source| {
+            [false, true].map(|hydratable| {
+                serde_json::json!({ "source": source, "hydratable": hydratable, "dev": false })
+            })
+        })
+        .collect();
+    let babel: Vec<String> = serde_json::from_slice(&node(
+        "babel.cjs",
+        &serde_json::to_string(&requests).unwrap(),
+    ))
+    .unwrap();
+    let ours = Backend::parse("ours").unwrap();
+    let mut input = Vec::new();
+    for (index, source) in sources.iter().enumerate() {
+        let key = format!("quoted/{index}");
+        let compile = |mode: Mode| match ours.compile(&key, "probe.jsx", source, mode) {
+            Ok(code) => code,
+            Err(error) => format!("throw new Error({:?});", format!("compile: {error}")),
+        };
+        input.push(serde_json::json!({
+            "key": key,
+            "env": "production",
+            "client": compile(Mode::Dom),
+            "hydrate": compile(Mode::DomHydratable),
+            "server": "",
+        }));
+        input.push(serde_json::json!({
+            "key": format!("{key}/babel"),
+            "env": "production",
+            "client": babel[index * 2],
+            "hydrate": babel[index * 2 + 1],
+            "server": "",
+        }));
+    }
+    let stdout = node("modes.cjs", &serde_json::to_string(&input).unwrap());
+    let results: Vec<serde_json::Value> = serde_json::from_slice(&stdout).unwrap();
+    let mut failures = Vec::new();
+    for (index, (jsx, kinds, ours, babel)) in PROBES.iter().enumerate() {
+        let reported: Vec<&str> = rule(&sources[index], false)
+            .iter()
+            .map(|diagnostic| kind(&diagnostic.message))
+            .collect();
+        if reported != *kinds {
+            failures.push(format!("{jsx}: reported {reported:?}, expected {kinds:?}"));
+        }
+        for (result, (compiler, (children, text))) in results[index * 2..index * 2 + 2]
+            .iter()
+            .zip([("ours", ours), ("babel", babel)])
+        {
+            for build in ["client", "hydrate"] {
+                let marks = &result[build];
+                if *marks != serde_json::json!([children, text]) {
+                    failures.push(format!(
+                        "{jsx} {compiler} {build}: {marks}, expected [{children:?}, {text:?}], errors {}",
+                        result["errors"]
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
