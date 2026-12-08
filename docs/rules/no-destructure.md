@@ -242,44 +242,25 @@ parameter itself, the component is rendered by this module's tags alone
 (`PropConstancy::qualifies`: no export, no direct call, no row callback, no spread or
 namespaced attribute at a tag), it neither writes nor hands on its props object
 (`CheckCx::props_unwritten`), and every tag passes, along each local's path, object literals of
-data properties down to a stable value (`PropConstancy::literal`):
+data properties (`PropConstancy::literal`):
 
+- the compiler passes the attribute plain: evaluated once, when the tag runs, never behind a
+  getter (#400, below);
 - every key but the last names an object literal of data properties at static keys: no getter,
-  setter, method, spread, computed key or `__proto__`, and the key given once at the tag;
-- the last key's value is stable: the compiler passes the attribute plain (evaluated once when
-  the tag runs), or the value is a constant the evaluation fact proves that builds no object
-  (not a literal, a call, `new`, a function or JSX).
+  setter, method, spread, computed key or `__proto__`, and the key given once at the tag.
 
 The objects the moved read goes through are then built by the parent's JSX and held by no code
-but the component's own, which the hand-off and write checks above already watch. They run no
-code of their own, and the value at the end is the same at every read. A value the parent names
+but the component's own, which the hand-off and write checks above already watch. Each moved read
+is an own data property's: it runs no code, and the value at the end is the same at every read. A value the parent names
 (`inbox={BOX}`), computes (`inbox={make()}`) or spreads, and any parent outside the module, is
 not proven: no fix. This is a choice for safety over recall: a type (`inbox: { value: string }`)
 proves nothing about sharing or getters, so no type grants the member fix.
 
-**The parameter fix needs every key the same at every read until a reactive write.** It is
-offered only where the component is rendered by this module's tags alone, neither writes nor
-hands on its props, and every tag passes every key the pattern takes one of
-(`PropConstancy::stable`):
+**The parameter fix** needed every key the same at every read until a reactive write
+(`PropConstancy::stable`: nothing, a string, a value passed plain, a constant that builds no
+object, or a bare read of a signal holding a value). Since #400 it is never offered (below).
 
-- nothing, or a string;
-- a value the compiler passes plain: evaluated once when the tag runs, a data property of the
-  props (`items={LIST}`, `inbox={{ value: v }}`, a function child);
-- a constant the evaluation fact proves that builds no object (`n={1}`, `label={LABELS.save}`);
-- a bare read of a signal holding a value (`inbox={box()}`, with `const [box, setBox] =
-  createSignal(…)` imported from Solid, never written, its initial value not a function:
-  `Origins::value_signal`). It returns the same value, the same object, until its setter runs:
-  the reactive write the fix is meant to follow.
-
-Not stable: `ref`, JSX, a child that is not text or plain, a call, a member read of plain data,
-a memo or a derived signal (computed, and possibly pending where the destructuring read was
-not), a signal read inside a larger expression (`box() ?? {}`), a prop the parent forwards (its
-own parent may compute it at each read), a literal spread at the tag that computes any of its
-values anew (the compiler passes it as a function source, evaluated again at the read of every
-key), and any key a spread of a binding gives (`<A {...P} />`: the moved read runs `P.inbox`
-again, after a call may have written it; probe `site-spread-binding`).
-
-**A key that follows a signal gets no parameter fix either (#247).** The bare read of a signal is
+**A key that follows a signal got no parameter fix either (#247).** The bare read of a signal is
 the same until its setter runs, but after that write the effects the compiler writes for the
 moved read run again, and what they do is more than the attribute or text following the prop
 (`solid_equiv/tests/no_destructure.rs`, `later_reads_the_fix_would_change`, checked at
@@ -299,10 +280,8 @@ runtime):
 
 Which of these a module holds is not decidable from the module (another module may patch a
 built-in), and no premise grants it. Where every key is constant the pattern is not reported
-at all (the constancy exception), so the parameter fix is in effect never offered: the report
-stays, and the rewrite is the author's. The way back is a narrow, proven-quiet effect (the
-`rules/no-destructure-c1` branch's whitelist) together with a stated premise for patches made
-in other modules.
+at all (the constancy exception), so the parameter fix was in effect never offered: the report
+stays, and the rewrite is the author's. #400 removed it.
 
 **Rendered the same first, checked at runtime** (`solid_equiv`, every same-build mode the
 same), and withheld since #247 all the same: a value passed plain whose getter counts its
@@ -355,11 +334,53 @@ Observed from another module, the attribute's calls come in another order; a tex
 A key that follows a signal (`open={closed()}`) is read once by the destructuring. A local
 read in a function written in the component (an event handler, a timer, a callback) holds that
 first value when the function runs later; the moved read (`props.open`) holds what the signal
-holds then. The parameter fix is withheld for such a key
-(`crates/solid_fuzz/fixes/no-destructure-handler-bare.tsx`). Since #247 it is withheld for any
-key that follows a signal, wherever its local is read (above).
+holds then. The parameter fix was withheld for such a key
+(`crates/solid_fuzz/fixes/no-destructure-handler-bare.tsx`), since #247 for any key that follows
+a signal, and since #400 it is never offered (below).
 
 A local that is a `ref`'s whole value (`ref={r}`) is assigned the element when it is no
 function: the compiler writes `r = el` (on a component, `ref(r$) { … r = r$ }`). After the fix
 that is `props.r = el`, a write to the getter the compiler defines, which drops it. Any such
 `ref` withholds the fix (`-ref-bare-null.tsx`).
+
+## Fixes withheld where the moved read runs a getter's code (#400)
+
+Destructuring runs every listed prop's getter once, when the pattern binds: for the parameter,
+before the component's body. Property access runs it at each use: later (after the body, and
+after the template code before the use) and once per read. A getter that runs code therefore
+runs at another time and another number of times. Found in the R4 review (`opus-r4.md`, F1):
+
+```tsx
+let current = "none";
+function Outlet() { return <span>{current}</span>; }
+function Doc({ children }) { current = "doc"; return <main>{children}</main>; }
+<Doc><Outlet /></Doc>   // "none"; as props.children, "doc"
+```
+
+`crates/solid_equiv/pairs/audit-r4-creation-order` pins it (client DOM, console, SSR), and
+`audit-r4-creation-order-ids` the corpus shape, a component before the insert: `createUniqueId`
+ids swap. A call at the site (`a={f()}`), a memo or store read (which throws while pending, and
+runs the memo), JSX, a member read (a getter of the object) all run code in the getter.
+
+**The parameter form is never fixed.** The only keys whose read provably runs no code are those
+passed plain (evaluated once at the site, a data property of the props) or constant, and a
+pattern of such keys alone is not reported (the constancy exception): no reported pattern is
+left to fix. Since #247 the fix had been withheld wherever a key follows a signal, so it was
+already in effect never offered; the code is gone.
+
+**The member fix needs every site to pass the path plain.** `const { value } = props.inbox`
+becomes `props.inbox.value` at each use. With `inbox={{ value: "a", n: tick() }}` the compiler
+finds the literal dynamic and passes it behind a getter, which builds the literal again and
+calls `tick()` at each read: once in the destructuring, once per moved read in the fix
+(`crates/solid_equiv/pairs/no-destructure-member-getter`). Main offered that fix: it asked of
+the path's last value only that it be constant, not of the literal's other values. Now no path
+is a literal one unless every tag passes the attribute plain (`PropConstancy::literal`); each
+moved read then reads own data properties of objects built once, which runs no code and returns
+the same value whenever and however often it runs. A literal of literals and plain bindings
+(`inbox={{ value: { text: v } }}`) keeps the fix. Withheld: a call, a signal or memo read, a
+member read or JSX anywhere in the literal, at any one site; an exported component (no site
+seen).
+
+The rule's twins are `the_parameter_form_is_never_fixed` and
+`a_getter_at_a_site_withholds_the_member_fix` in `crates/solid_check/tests/no_destructure.rs`.
+

@@ -756,9 +756,7 @@ every one tested reported and not reported, every fix applied and re-checked):
   M proves it runs in the server build; only `document` (no server runtime defines it); only
   where the host attests the pass (`serverDirective`) and no DOM shim (`server_installs_dom`),
   and TypeScript accepts the token (the `Ask::Rejected` gate, in server code).
-- `solid/no-destructure`: props destructured in a component's parameter (fixed to `props` and
-  `props.key` at each use, a shorthand kept, when every property is plain, every use a read, and
-  `props` is neither bound nor read in the function but by a local the fix removes) or in its
+- `solid/no-destructure`: props destructured in a component's parameter (never fixed: #400) or in its
   body (`const { a } = props`, the props being the parameter or Solid's `merge`/`mergeProps`/
   `omit`/`splitProps` of it), unless no local is read anywhere but where Solid binds a value
   once by design (a native element's handler or `ref` given the local, a component's tag,
@@ -771,9 +769,10 @@ every one tested reported and not reported, every fix applied and re-checked):
   or a forwarded props object gives, #385 R3: `CheckCx::prop_constancy`): there it holds what
   `props.key` would; and a prop's value destructured in the body (`const { a } =
   props.inbox`) when one of its locals is read in a tracked JSX position (a read through it
-  included: `a()`), fixed by reading each member at its uses and removing the declaration. No
-  fix for a default (`merge` keeps an explicit `undefined`, a default does not) or a rest
-  (`omit` is Solid 2's). A called local stays an unbound call (`(0, props.show)()`: `this` stays
+  included: `a()`), fixed by reading each member at its uses and removing the declaration,
+  where every render site passes the member's prop plain, an object literal of data properties
+  along the path (a getter the compiler writes runs its literal's code at each moved read,
+  #400). A called local stays an unbound call (`(0, props.show)()`: `this` stays
   `undefined`, and `{show()}` still inserts the callee itself); no fix where a local is called in
   a function of the component's own (a handler: with the prop absent, the error names the
   callee as written) or used as a tag (`<props.Icon>` is a method call on the server) (#61).
