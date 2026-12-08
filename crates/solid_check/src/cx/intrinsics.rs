@@ -5,7 +5,7 @@ use std::cell::OnceCell;
 
 use rustc_hash::FxHashSet;
 use solid_kernel::Span;
-use solid_semantic::intrinsics::{Intrinsics, TypedKey};
+use solid_semantic::intrinsics::{Builtin, Intrinsics, TypedKey};
 
 use crate::types::{Ask, Question, TypeScope};
 use solid_syntax::Module;
@@ -29,6 +29,22 @@ impl CheckCx<'_, '_> {
             }
             Intrinsics::find(&self.module.program, &self.facts.scoping)
         })
+    }
+
+    /// Whether the module visibly replaces or observes no built-in at all: every F4 group
+    /// [intact](Intrinsics::intact), so neither the global object reached nor code from a
+    /// string. A fix that moves what the first render does from the element's creation into a
+    /// computation (a local's read into an effect, a returned branch into `<Show>` or a
+    /// fragment) changes which DOM methods and built-ins the runtime calls, and in what order,
+    /// with no prop changing: a patch the module makes sees it (#350:
+    /// `Element.prototype.setAttribute` sees `title` set after `data-a`,
+    /// `Array.prototype.push` counts the calls the effect adds). Such fixes are withheld where
+    /// this is `false`. Which built-ins Solid's runtime calls in the code a fix adds is not
+    /// enumerated here: any group touched withholds them. A patch in another module is not
+    /// seen (#350's part 2, the premise awaits a ruling).
+    pub fn builtins_intact(&self) -> bool {
+        let intrinsics = self.intrinsics();
+        Builtin::ALL.iter().all(|&group| intrinsics.intact(group))
     }
 }
 

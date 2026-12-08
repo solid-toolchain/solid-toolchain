@@ -4427,10 +4427,13 @@ fn a_listener_foreign_code_may_dispatch_to_withholds_the_fixes() {
             "<div><label><input onClick={() => setS(true)} />x</label><Clicker /></div>",
             2,
         ),
+        // A custom element beside the listener dispatches nothing to it, but its code runs
+        // with the element the fix builds in a computation: F4 counts it against the DOM, and
+        // the fixes are withheld for that (#350, `a_built_in_the_module_patches_withholds_the_fixes`).
         (
             "",
             "<div><b onClick={() => setS(true)}>no</b><x-clicker /></div>",
-            2,
+            0,
         ),
         (
             "let el!: HTMLElement;\nqueueMicrotask(() => { console.log(`${el}`); });",
@@ -4467,10 +4470,13 @@ fn a_listener_foreign_code_may_dispatch_to_withholds_the_fixes() {
             "<b ref={(el) => el.scrollIntoView()} onClick={() => setS(true)}>no</b>",
             2,
         ),
+        // Dispatches nothing, but a content sink written on an element the module cannot
+        // tell (`textContent`): F4 vouches for no built-in, and the fixes are withheld for
+        // that (#350, `a_built_in_the_module_patches_withholds_the_fixes`).
         (
             "let el!: HTMLElement;\nqueueMicrotask(() => { if (el.isConnected) el.textContent = 'x'; });",
             "<b ref={el} onClick={() => setS(true)}>no</b>",
-            2,
+            0,
         ),
         (
             "const node = <b onClick={() => setS(true)}>no</b>;",
@@ -4499,4 +4505,29 @@ fn a_listener_foreign_code_may_dispatch_to_withholds_the_fixes() {
         "<b onClick={() => setS(true)}>no</b>",
     );
     assert_eq!(check(RULE, &source)[0].suggestions.len(), 2, "{source}");
+}
+
+/// #350: the fixes build the branch the component returned in a computation (`<Show>`, a
+/// fragment's conditional), so the first render runs more of the runtime with no prop
+/// changing: a patched `Array.prototype.push` counts other calls (`solid_fuzz/tests/fixes.rs`,
+/// `a_patched_built_in_withholds_the_fixes_that_move_creation`). Any F4 group the module
+/// touches withholds them; the report stays.
+#[test]
+fn a_built_in_the_module_patches_withholds_the_fixes() {
+    let component =
+        "export function C(props) {\n  if (props.x) return <i>a</i>;\n  return <b>b</b>;\n}\n";
+    let fixes = |patch: &str| -> Vec<usize> {
+        check(RULE, &format!("{patch}{component}"))
+            .iter()
+            .map(|diagnostic| diagnostic.suggestions.len())
+            .collect()
+    };
+    assert_eq!(fixes(""), [2]);
+    for patch in [
+        "const push = Array.prototype.push;\nArray.prototype.push = function (...a) { return push.apply(this, a); };\n",
+        "const set = Element.prototype.setAttribute;\nElement.prototype.setAttribute = function (n, v) { return set.call(this, n, v); };\n",
+        "new MutationObserver(() => {}).observe(document, { childList: true, subtree: true });\n",
+    ] {
+        assert_eq!(fixes(patch), [0], "{patch}");
+    }
 }

@@ -5707,3 +5707,51 @@ fn review_f4_holes_followups() {
         assert!(document(source), "document intact expected:\n{source}");
     }
 }
+
+/// #350 review: a listener of a legacy mutation event (`DOMAttrModified`, `DOMNodeInserted`, ...)
+/// observes the DOM's writes synchronously, in order, with no built-in patched: an observer
+/// like a `MutationObserver` (route 7), named in a string or a JSX `on:` attribute. Other event
+/// names stay intact.
+#[test]
+fn a_mutation_event_is_an_observer() {
+    check(
+        &[
+            (
+                "document.addEventListener(\"DOMAttrModified\", (e) => log(e.attrName));",
+                Intact(Dom),
+            ),
+            (
+                "document.addEventListener(\"DOMNodeInserted\", f);",
+                Intact(Dom),
+            ),
+            (
+                "document.addEventListener(\"DOMNodeInsertedIntoDocument\", f, true);",
+                Intact(Dom),
+            ),
+            (
+                "document.addEventListener(\"DOMNodeRemoved\", f);",
+                Intact(Dom),
+            ),
+            (
+                "document.addEventListener(\"DOMSubtreeModified\", f);",
+                Intact(Dom),
+            ),
+            (
+                "document.addEventListener(\"DOMCharacterDataModified\", f);",
+                Intact(Dom),
+            ),
+            (
+                "export const A = () => <div on:DOMSubtreeModified={f}><p /></div>;",
+                Intact(Dom),
+            ),
+        ],
+        find,
+    );
+    twins(
+        Dom,
+        &[
+            "document.addEventListener(\"DOMContentLoaded\", f);",
+            "export const A = () => <div on:click={f}><p /></div>;",
+        ],
+    );
+}
