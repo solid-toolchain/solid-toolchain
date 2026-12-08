@@ -17,6 +17,8 @@ pub struct Names<'t> {
     taken: &'t dyn Fn(&str) -> bool,
     counters: FxHashMap<String, u32>,
     generated: FxHashSet<String>,
+    /// [`Names::parameter`]'s answers, by base.
+    parameters: FxHashMap<String, String>,
 }
 
 impl<'t> Names<'t> {
@@ -25,12 +27,32 @@ impl<'t> Names<'t> {
             taken,
             counters: FxHashMap::default(),
             generated: FxHashSet::default(),
+            parameters: FxHashMap::default(),
         }
     }
 
     /// Whether this allocator handed `name` out.
     pub fn generated(&self, name: &str) -> bool {
         self.generated.contains(name)
+    }
+
+    /// The parameter every generated function of one kind binds (a component's `ref(r$) {…}`):
+    /// `base` when the module spells no such name, else one fresh name ([`Names::fresh`]) that
+    /// all of them share. Each such function is its own scope and reads only module code and
+    /// its own temps, so one name serves them all; a fresh one keeps the parameter from
+    /// shadowing a user binding the function reads (`ref={o[r$]}`, #362). Babel's plugin, and
+    /// upstream 2.0.3, write `base` always.
+    pub fn parameter(&mut self, base: &str) -> String {
+        if let Some(name) = self.parameters.get(base) {
+            return name.clone();
+        }
+        let name = if (self.taken)(base) {
+            self.fresh(base)
+        } else {
+            base.to_owned()
+        };
+        self.parameters.insert(base.to_owned(), name.clone());
+        name
     }
 
     pub fn fresh(&mut self, base: &str) -> String {
@@ -264,6 +286,22 @@ mod tests {
             assert_eq!(helper_local("_$insert", str::to_owned), "_$insert2");
         }
         assert_eq!(helper_local("_$insert", str::to_owned), "_$insert");
+    }
+
+    #[test]
+    fn a_parameter_is_its_base_unless_the_module_spells_it() {
+        let free = |_: &str| false;
+        let mut names = Names::new(&free);
+        assert_eq!(names.parameter("r$"), "r$");
+        assert_eq!(names.parameter("r$"), "r$");
+        // Nothing else is consumed: `_ref$` still starts at its base.
+        assert_eq!(names.fresh("_ref$"), "_ref$");
+
+        let taken = |name: &str| name == "r$" || name == "r$2";
+        let mut names = Names::new(&taken);
+        assert_eq!(names.parameter("r$"), "r$3");
+        // Shared by every function that binds it.
+        assert_eq!(names.parameter("r$"), "r$3");
     }
 
     #[test]

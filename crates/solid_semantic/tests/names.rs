@@ -21,6 +21,23 @@ fn taken_names_are_bindings_and_references_only() {
 }
 
 #[test]
+fn the_plain_generated_bases_are_recorded_with_their_numbers() {
+    let allocator = Allocator::default();
+    // `r$` and `e` are the bases the transform writes without `_` (#362): a binding or a
+    // reference of one, bare or numbered, is taken; a property or another suffix is not.
+    let source = "const r$ = 1; function f(e) { return r$3 + e12; } o.e2; ({ r$2: 1 });";
+    let module = solid_syntax::parse(&allocator, &Document::new(source, "t.tsx")).unwrap();
+    let facts = analyze(&module, Needs::TAKEN_NAMES, &AnalysisOptions::default());
+    let taken = facts.taken_names();
+    for name in ["r$", "r$3", "e", "e12"] {
+        assert!(taken.contains(name), "{name}");
+    }
+    for name in ["r$2", "e2", "e3"] {
+        assert!(!taken.contains(name), "{name}");
+    }
+}
+
+#[test]
 fn built_in_tags_are_shadowed_by_bindings_in_scope() {
     let allocator = Allocator::default();
     let source = "const a = <Show />; function f(For) { return <For />; } function g() { return <For />; } const later = <Show />; enum Switch {} const s = <Switch />; import type { Match } from 'm'; const m = <Match />; interface Index {} const i = <Index />; namespace Dynamic { export const x = 1; } const d = <Dynamic />;";

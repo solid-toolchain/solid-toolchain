@@ -105,9 +105,15 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
                 .location_base
                 .map(|base| self.loc(base, component.opening_span.start)),
         });
+        let ref_param = if ref_ids.is_empty() {
+            String::new()
+        } else {
+            self.cx.names.parameter("r$")
+        };
         Ok(ComponentLayout {
             plan: component,
             ref_ids,
+            ref_param,
             children,
             label,
             merge,

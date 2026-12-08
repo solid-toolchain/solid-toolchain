@@ -254,7 +254,12 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
                 } else {
                     match handler.bound {
                         Some(bound) => EventForm::ListenerBound {
-                            data: bound.data_plain.is_some(),
+                            // The handler and the data are read in the listener, so its
+                            // parameter must not shadow a name they read.
+                            event: bound
+                                .data_plain
+                                .is_some()
+                                .then(|| self.cx.names.parameter("e")),
                             strict: bound.data_plain.is_none() && strict(bound.handler_plain),
                         },
                         None if handler.resolvable => EventForm::Listener,

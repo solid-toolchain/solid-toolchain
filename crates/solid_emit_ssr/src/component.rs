@@ -119,9 +119,15 @@ impl<'p> Lowering<'_, '_, '_, '_, 'p> {
                 }),
             }
         });
+        let ref_param = if ref_ids.is_empty() {
+            String::new()
+        } else {
+            self.names.parameter("r$")
+        };
         Ok(ComponentLayout {
             plan: component,
             ref_ids,
+            ref_param,
             children,
             label,
             merge,

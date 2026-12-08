@@ -65,6 +65,14 @@ pass's intended output, not the plugin's):
   merges (interfaces, type aliases, ambient `declare` declarations,
   bodiless overload signatures; `merge-type-only`) are erased by the TS
   strip and still wrap.
+- **Overload signatures of a wrapped component** (#362; `merge-type-only`):
+  the plugin keeps `export function C(x: number): any;` next to the
+  `const C = $$component(...)` it makes of the implementation, so the
+  TypeScript output declares `C` twice (esbuild strips the signature, so
+  the JS runs; a type-preserving consumer rejects it). The native pass drops
+  the overload signatures of every component it hoists; the const's type is
+  inferred from the implementation. A function that is not a component keeps
+  its signatures.
 - **Imported JSX tags in `dependencies`** (`deps-jsx-imports`): the plugin's
   `getForeignBindings` skips plain JSX identifier tags entirely (only
   member-expression roots count). That is right for same-module components —

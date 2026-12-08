@@ -11,7 +11,8 @@
 //! 1. fixes render calls: `render(...)` becomes `const _cleanup = render(...);
 //!    if (hot) hot.dispose(_cleanup);` (a block when it was a lone `if`/loop body);
 //! 2. hoists component `function` declarations to the top of the module, in the order the Babel
-//!    plugin's requeueing produces, leaving `export { F }` / `export default F` behind;
+//!    plugin's requeueing produces, leaving `export { F }` / `export default F` behind and
+//!    dropping their overload signatures (the const they become declares the name);
 //! 3. wraps each registration in `$$component(...)`, declaring the registry right before the
 //!    first one, and ends the module with `if (hot) { ...$$refresh(...) }`;
 //! 4. prepends the runtime imports, the last one created first.
@@ -419,6 +420,18 @@ impl<'a> Rewriter<'a, '_> {
                 other => rest.push(other),
             }
         }
+        // A hoisted function becomes `const F = $$component(…)`, so its overload signatures
+        // (`function F(): T;`, exported or not) would declare `F` a second time in the
+        // TypeScript output. The const's type is inferred from the implementation. (Babel's
+        // plugin keeps them, upstream 2.0.3 too: #362.)
+        let names: Vec<Ident<'a>> = hoisted
+            .iter()
+            .map(|statement| match statement {
+                Statement::FunctionDeclaration(function) => function_name(function),
+                _ => unreachable!("only function declarations are hoisted"),
+            })
+            .collect();
+        rest.retain(|statement| overload_name(statement).is_none_or(|name| !names.contains(&name)));
         hoisted.reverse();
         if first_exported == Some(true) {
             hoisted.rotate_right(1);
@@ -791,6 +804,27 @@ fn function_name<'a>(function: &Function<'a>) -> Ident<'a> {
         .as_ref()
         .expect("component functions are named")
         .name
+}
+
+/// The name an overload signature declares (`function F(): T;`, `export function F(): T;`,
+/// `export default function F(): T;`): a function declaration without a body.
+fn overload_name<'a>(statement: &Statement<'a>) -> Option<Ident<'a>> {
+    let function = match statement {
+        Statement::FunctionDeclaration(function) => function,
+        Statement::ExportDeclaration(export) => match &export.declaration {
+            Declaration::FunctionDeclaration(function) => function,
+            _ => return None,
+        },
+        Statement::ExportDefaultDeclaration(export) => match &export.declaration {
+            ExportDefaultDeclarationKind::FunctionDeclaration(function) => function,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    if function.body.is_some() {
+        return None;
+    }
+    function.id.as_ref().map(|id| id.name)
 }
 
 /// `const <name> = <init>;`, every node spanning `span`.

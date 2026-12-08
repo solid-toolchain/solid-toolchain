@@ -161,6 +161,9 @@ pub struct ComponentLayout<'p> {
     pub plan: &'p Component,
     /// The `_ref$` of each ref evaluated once, in prop order.
     pub ref_ids: Vec<String>,
+    /// The parameter of the `ref(r$) {…}` methods (empty when there are none): `r$` unless the
+    /// module spells it (#362).
+    pub ref_param: String,
     /// The layouts of the node children, in order.
     pub children: Vec<NodeLayout<'p>>,
     /// `sourceNames.components`: the tag, and with `.locations` where it is written.
