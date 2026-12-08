@@ -110,7 +110,10 @@
 //!   the host attests the production build keeps it (`RenderConfig::property_reads_kept` known
 //!   `true`; Rollup's `smallest`, Rolldown's `treeshake.propertyReadSideEffects: false` and
 //!   terser's `pure_getters` delete it, and an unknown host may set them), at every depth (a
-//!   function whose only end is such a read is no certain throw at its calls either). Read
+//!   function whose only end is such a read is no certain throw at its calls either), and no
+//!   step in the arguments of a `console` method's call (terser's `drop_console`, esbuild's and
+//!   Oxc's `drop: ["console"]` delete the call, arguments and all, and no host attests their
+//!   absence). Read
 //!   where a `Never` proves: the setter walk that withholds `components-return-once`'s fixes
 //!   (`CheckCx::settle_writes_of`), its dispatch sites (`CheckCx::dispatches`), and the
 //!   starvation window behind fact F1-Q (`CheckCx::vouch_event_loop`). A call marked
@@ -192,9 +195,9 @@ impl CheckCx<'_, '_> {
 
     /// [`CheckCx::dead`] built only from steps that hold in every build, for a rule (or a
     /// fact) that reports because code never runs or because a path ends (see the module
-    /// documentation, "Silencing and proving"): no member read in a temporal dead zone, and a
-    /// member read of `null` or `undefined` only where the host attests the build keeps it
-    /// (`RenderConfig::property_reads_kept` known `true`). The same answers as
+    /// documentation, "Silencing and proving"): no member read in a temporal dead zone, no step
+    /// in a `console` call's arguments, and a member read of `null` or `undefined` only where
+    /// the host attests the build keeps it (`RenderConfig::property_reads_kept` known `true`). The same answers as
     /// [`CheckCx::dead`] in a module where that fact read neither (`Modes::premised`), read
     /// again (one more pair of walks, and the call graph) only where it did.
     pub fn dead_in_every_build(&self, span: Span, build: Build) -> bool {
@@ -219,7 +222,7 @@ impl CheckCx<'_, '_> {
             .get_or_init(|| {
                 let premised = self.dead_modes().premised();
                 let kept = self.options.host.render.property_reads_kept == Known::Known(true);
-                if !(premised.tdz || (premised.nullish && !kept)) {
+                if !(premised.tdz || premised.console || (premised.nullish && !kept)) {
                     return None;
                 }
                 let modes = self.find_dead_modes(false, true)?;
@@ -331,6 +334,8 @@ impl CheckCx<'_, '_> {
                 // initialize a binding a sloppy bundle lowered to `var`. Not in every build:
                 // held on the output of the builds tested only.
                 tdz: !opaque && !every_build,
+                // A build dropping `console` deletes the call, arguments and all.
+                console_calls: !every_build,
             },
         ))
     }

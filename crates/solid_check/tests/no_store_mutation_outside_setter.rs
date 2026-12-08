@@ -1268,8 +1268,10 @@ fn routes_f4_leaves_to_the_premise_stay_declined() {
 /// `undefined` (Rolldown's `treeshake.propertyReadSideEffects: false` deletes it, class and
 /// all: review 2026-12-08), directly, in a class's static or as the only end of a function
 /// called, unless the host attests the build keeps it (`RenderConfig::property_reads_kept` known
-/// `true`: reported there); a member read in a temporal dead zone, under either host. Twins: a
-/// `throw` statement, a throwing function's call, reported under both.
+/// `true`: reported there); a member read in a temporal dead zone, under either host; any step in
+/// a `console` call's arguments, under either host (a build dropping `console` deletes the call).
+/// Twins: a `throw` statement, a throwing function's call (after a `console` call), reported
+/// under both.
 #[test]
 fn starvation_needs_a_throw_every_build_keeps_390() {
     let kept = Run {
@@ -1312,7 +1314,34 @@ fn starvation_needs_a_throw_every_build_keeps_390() {
             false,
             false,
         ),
+        // A step in a `console` call's arguments: terser's `drop_console`, esbuild's and Oxc's
+        // `drop: ["console"]` delete the call, arguments and all (review of #390).
+        (
+            "function boom() { throw 0; }\nsetTimeout(() => { console.log(boom()); while (true) {} }, 0);",
+            false,
+            false,
+        ),
+        (
+            "function boom() { throw 0; }\nsetTimeout(() => { console[\"warn\"](1, (() => boom())()); while (true) {} }, 0);",
+            false,
+            false,
+        ),
+        (
+            "setTimeout(() => { console.log(null.y); while (true) {} }, 0);",
+            false,
+            false,
+        ),
+        (
+            "function boom() { throw 0; }\nsetTimeout(() => { console.log((() => { throw 0; })()); while (true) {} }, 0);",
+            false,
+            false,
+        ),
         // Twins.
+        (
+            "function boom() { throw 0; }\nsetTimeout(() => { console.log(1); boom(); while (true) {} }, 0);",
+            true,
+            true,
+        ),
         (
             "setTimeout(() => { throw 0; while (true) {} }, 0);",
             true,
