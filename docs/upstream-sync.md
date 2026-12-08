@@ -55,11 +55,11 @@ cargo run -p solid_equiv --release -- --official /tmp/official            # conf
 cargo run -p solid_equiv --release -- --official /tmp/official --set corpus
 ```
 
-It reports, per allowlist reason, how many of its inputs behave the same. Against 2.0.3 every
-behaviour difference is on an allowlisted input and matches its reason (the README's table);
-CI checks the list of them (`crates/solid_equiv/official-expected.tsv`). A new allowlist entry
-should say whether behaviour changes; after re-recording the official run, review the new lines
-of that file (`--record-expected`) before committing them.
+It reports, per allowlist reason, how many of its inputs behave the same. Against 2.0.4 (and
+2.0.3 before it) every behaviour difference is on an allowlisted input and matches its reason
+(the README's table); CI checks the list of them (`crates/solid_equiv/official-expected.tsv`).
+A new allowlist entry should say whether behaviour changes; after re-recording the official run,
+review the new lines of that file (`--record-expected`) before committing them.
 
 ## Acting on the report
 
@@ -78,9 +78,9 @@ snapshot's new outcomes re-recorded (`solid-diff --record`), after checking each
 
 The entries come from four sources:
 
-- **oxc 0.160.** Upstream 2.0.3 builds on oxc 0.144; this compiler moved to 0.160 in 1aef65f,
-  whose message lists the codegen changes and their counts: source-map mappings (a later
-  mapping at the same source position names the previous token, one at the same generated
+- **oxc 0.160.** Upstream 2.0.3 (and 2.0.4) builds on oxc 0.144; this compiler moved to 0.160
+  in 1aef65f, whose message lists the codegen changes and their counts: source-map mappings
+  (a later mapping at the same source position names the previous token, one at the same generated
   position replaces the earlier, JSX spread braces, private names), integers printed as hex when
   no longer than decimal, JSX expression containers at comma precedence, a line comment before a
   conditional's alternate on its own line. A lone surrogate is read as WTF-8, so a string
@@ -102,38 +102,36 @@ The entries come from four sources:
 
 ## Sync point
 
-Upstream reviewed through **solidjs/solid `caba92afb`** (`main`, 2026-12-01; previous sync point
-5420b4a, the `@solidjs/compiler@2.0.3` release) and **solidjs/solid-vite-plugin `cbc6ce2`**
-(`main`, unchanged since the 3.0.1 release this fork starts from). npm `latest` is still
-`@solidjs/compiler` 2.0.3 and `@solidjs/vite-plugin` 3.0.1.
+Upstream reviewed through **solidjs/solid `c6b68980d`** (`main` and the `@solidjs/compiler@2.0.4`
+release, 2026-12-09; previous sync point caba92afb) and **solidjs/solid-vite-plugin `cbc6ce2`**
+(unchanged since the 3.0.1 release this fork starts from). npm `latest` is `@solidjs/compiler`
+2.0.4 and `@solidjs/vite-plugin` 3.0.1; `conformance/solid/` is vendored from the 2.0.4 release.
 
-The 17 solidjs/solid commits since 5420b4a, each against what this compiler relies on (compile
+The 39 solidjs/solid commits since caba92afb, each against what this compiler relies on (compile
 output, diagnostics, options, the napi API and types, the Vite plugin, the runtime helpers the
 output imports):
 
 | commit | change | decision |
 | --- | --- | --- |
-| 46e665b, 162d46a, 50a4bfd, cc4b6cf, e0f2ad4, f7b6b9c, a3df43a, 510bb8d | `@solidjs/signals` internals (thin store engine, cleanup/transaction phases, hydration ref reads, keyed reconcile) | nothing to port: no compiler-facing export changes |
-| 0b703b4 | `solid-js` exports the `NoFn` type | nothing to port: a type export; neither the output nor the typecheck projection names it |
-| 01ecce0 | `dynamic()` with a string tag passes the tag to `spread()` as its `name` | already equivalent: the runtime now labels it as compiled `<tag {...props}>` already is; `spread`'s signature is unchanged |
-| 91260dc, 8fa0476, caba92a | `@solidjs/web` server/client internals (Errored fallback in the shell, deferred-hydration node retention, entry `Link` headers) | nothing to port: no helper the output imports is renamed or re-signed |
-| ad1f561, 395d24e, 3448597, bcbb86f | size caps, bench lane, a flaky-test gate | not compiler-facing |
+| c70acfd04 | compiler: named form defaults in SSR spreads (#5347) | **ported** (`ssr: a spread element's stateful default writes its attribute`): on `<input>`/`<textarea>`/`<option>`/`<video>`/`<audio>` a spread element's `defaultX` writes the attribute `x` in the sources and the baked tail, and the live `x` beside it (anywhere on the element) is client-only, never evaluated on the server. Fixture: the vendored `spread-function-source.spec.tsx` (the 11 new divergences of the 2026-12-07 run, #351) and the probe `ssr-spread-form-defaults.tsx`, identical to 2.0.4 |
+| 625b7abb1 | babel-plugin: keep a component's explicit `children` when its body is only comments or indentation (#5298), and a compiler parity probe | nothing to port: the official compiler (and this one) already kept it; Babel now agrees. The allowlist row for a *native* element's `children` attribute stays (upstream is unchanged there); its note records Babel 2.0.4. The parity case joins `packages/compiler/__tests__/parity-probes.test.js` when the pinned `@solidjs/babel-plugin` (2.0.3) moves to 2.0.4 |
+| 9dc8c2fa3 | compiler: the secondary passes exported to Rust hosts (#5345) | nothing to port: an API refactor (napi derives behind the `node` feature, `TransformResult` moved); the Node API and the output are unchanged. `solid_compile` already exports `transform_directives`, `transform_lazy`, `transform_refresh` and `transform_source_names` to Rust hosts |
+| b72a5315e, 4752ff15b, d92fc73f2, 6e6963b09, 185a5c2fe, e77da6fb0, 349a7bc65 | `@solidjs/web` client internals (aliased optional refs, a removed spread key, class-map tokens named like `Object.prototype` members, the hydration event queue, sibling boundaries and root preloads, head-asset adoption, stylesheet preload flip) | nothing to port: no helper the output imports is renamed or re-signed (their exported declarations are identical) |
+| c787ec875, 6e69108a1, 0df6d1986, 97d54b0f0, cf3006cda | `@solidjs/web` server internals (root hole content in `renderToStream`, a module script after a same-URL modulepreload, a spread `defaultMuted` on audio/video rendered as `muted`, frames failing before the shell, the Loading fallback after a post-shell failure) | nothing to port: runtime behaviour under the same `ssrElement`/`ssr*` signatures; 0df6d1986 is the runtime half of what c70acfd04 compiles |
+| 00fba003d, 1465dfdd4, 789839837, be566afd1, 14f48f441 | `solid-js` server signals (omitted props in SSR function spreads, `lazy` on a derived signal, a server render effect's cleanup, `For`'s defaulted index, raw dates/maps in projections) | nothing to port: runtime only |
+| a50909b12 | `For` returns its `mapArray` directly; a dev diagnostic for creating on an ancestor owner | nothing to port: the compiler does not lower `<For>` |
+| 7aed9cb8c | `@solidjs/html` keeps nested children when copying props | not compiler-facing (tagged templates) |
+| cbc14c8d1, 7de459573, 5a729a9b4, 623a4f6b2 | server functions and frames (GET file arguments, per-mount sites, frame addresses, `cache: "no-store"`) | nothing to port: runtime of `@solidjs/web/server-functions` and frames; the directive pass's output and imports are unchanged |
+| a88836ff3, 9f7d51d69, ae5ce50b1, 44f26d601, 6181f4b20, a440e01b2, 56bca547a, 0e29f3711 | `@solidjs/signals` internals (async warnings, error boundaries, settled errors, projection drafts, optimistic lists, lowered `Show` over `isPending`, declared reloads, `together` reveals) | nothing to port: no compiler-facing export changes |
+| 7d4f466f1, a3676778b, e3bee610f, cc3575fbf, c6b68980d | Windows scripts, a terser bump, a changeset, the version bump | not compiler-facing |
 
-`packages/compiler`, `packages/babel-plugin` and the root Cargo/pnpm manifests are byte-identical
-between 5420b4a and caba92afb, so the official compiler at `main` is the published 2.0.3; nothing
-was ported and the allowlist is unchanged.
+`packages/compiler` changed only in c70acfd04 and 9dc8c2fa3; upstream still builds on oxc 0.144,
+so the oxc rows of the allowlist stand as they are.
 
-**Inputs at `main`.** Nine `packages/web/test` specs changed and four were added
-(`hydration/errored-nested-preflush-4287.spec.tsx`, `hydration/ref-snapshot-read-5232.spec.tsx`,
-`server/entry-link-headers.spec.tsx`, `server/ssr-errored-nested-preflush-4287.spec.tsx`): the 13
-paths the fork had ahead of the release. They are runtime suites that are compile inputs here, not
-compiler fixtures. Re-vendored from caba92afb for a check only: 362,235 outcomes against the
-official compiler, 40,818 different, **0 new** (34 more allowlisted differences, all on the four
-new specs and under existing reasons: 18 oxc maps, 8 batch 2 step 9, 6 batch 1 step 18, 2 batch 4
-step 19); `solid-diff` moved 884 of 98,500 snapshot outcomes, all on those 13 paths (their source
-changed), and 0 corpus outcomes. They were **not** committed: `conformance/solid/` stays vendored
-from the release the weekly job compares with, which would otherwise report the 13 paths as
-changed inputs until the next release brings them in through the normal re-vendor.
+**Inputs.** Re-vendored from the 2.0.4 release (26 `packages/web/test` specs changed, 13 added,
+no Babel fixture changed): `solid-diff` moved 2,737 of 101,380 snapshot outcomes, all on those
+39 paths, and 0 corpus outcomes. The four specs the fork had ahead of 2.0.3 (noted at
+caba92afb) arrive with it.
 
 ## Behaviour notes (no upstream action)
 
@@ -164,8 +162,28 @@ changed inputs until the next release brings them in through the normal re-vendo
 
 ## Recorded result
 
-2026-12-01, `@solidjs/compiler` 2.0.3 (npm `latest`, solidjs/solid 5420b4a, the release whose
-tag the conformance sync defaults to; its compiler is unchanged on `main` through caba92afb)
+2026-12-09, `@solidjs/compiler` 2.0.4 (npm `latest`, solidjs/solid c6b68980d) against this
+compiler (the sync branch: conformance re-vendored at 2.0.4, c70acfd04 ported), on macOS arm64
+(the official darwin-arm64 binding), in about 23 s:
+
+| | outcomes |
+| --- | ---: |
+| compared (101,453 in-repo + 263,735 corpus) | 365,188 |
+| identical in canonical form | 317,576 |
+| different, all intended (allowlist) | 47,612 |
+| **new divergence** | **0** |
+
+By kind: 32,922 `map`, 13,284 `code`, 893 `our-error`, 387 `error-message`, 126
+`upstream-error`, 1 `kind`. By input: 31,219 corpus, 8,902 `conformance/solid`, 7,265 probes,
+226 pass fixtures. The per-reason counts are the run's report (`--report`); the largest are
+32,922 oxc source maps, 7,052 batch 4 step 19 and 931 batch 1 step 18. The 2026-12-07 weekly
+run's 11 new divergences (#351) were all `spread-function-source.spec.tsx` in the SSR tasks,
+c70acfd04's own test: ported. solid-equiv against 2.0.4: 1,323 cases, 80 different, exactly
+`official-expected.tsv` (unchanged; CI now pins 2.0.4).
+
+The previous result, 2026-12-01, `@solidjs/compiler` 2.0.3 (then npm `latest`, solidjs/solid
+5420b4a, the release whose tag the conformance sync defaulted to; its compiler was unchanged on
+`main` through caba92afb)
 against this compiler (`main` after the solid-equiv fixes: the module-level `this` capture, the
 allowlist's precise reasons) with `conformance/solid/` vendored from that release, on macOS arm64
 (the official darwin-arm64 binding), in about 10 s:
