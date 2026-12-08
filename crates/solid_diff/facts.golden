@@ -58,6 +58,8 @@ dom-components-pragma.tsx	dom	2fdc9c18997e46c8
 dom-components-pragma.tsx	dom/static-marker	2fdc9c18997e46c8
 dom-components-props.tsx	dom	0389a46ee0c25051
 dom-components-props.tsx	dom/static-marker	9fa766ea361b29d9
+dom-components-ref-parameter.tsx	dom	f59d14e73c63e0ca
+dom-components-ref-parameter.tsx	dom/static-marker	f59d14e73c63e0ca
 dom-components-refs.tsx	dom	92f8a0377ae5a9cb
 dom-components-refs.tsx	dom/static-marker	92f8a0377ae5a9cb
 dom-components-show.tsx	dom	417975f532fce09d
@@ -116,6 +118,8 @@ dom-error-removed-svg.tsx	dom	705487f8f95e740e
 dom-error-removed-svg.tsx	dom/static-marker	705487f8f95e740e
 dom-error-wrapped-declarator.tsx	dom	8f226600cc00d867
 dom-error-wrapped-declarator.tsx	dom/static-marker	8f226600cc00d867
+dom-events-listener-parameter.tsx	dom	4103ce12ee358d48
+dom-events-listener-parameter.tsx	dom/static-marker	4103ce12ee358d48
 dom-export-in-block-spans.tsx	dom	af64724c8602eb6e
 dom-export-in-block-spans.tsx	dom/static-marker	af64724c8602eb6e
 dom-fragments-child-error.tsx	dom	7d06b3b8692e1e98
@@ -350,6 +354,8 @@ refresh-merge.tsx	dom	47172fd8f0d06690
 refresh-merge.tsx	dom/static-marker	47172fd8f0d06690
 refresh-names.tsx	dom	664efc48ad2fe435
 refresh-names.tsx	dom/static-marker	664efc48ad2fe435
+refresh-overload-signature.tsx	dom	2ce779c26e6e6e26
+refresh-overload-signature.tsx	dom/static-marker	2ce779c26e6e6e26
 refresh-registered.tsx	dom	c54b213c88527bfd
 refresh-registered.tsx	dom/static-marker	c54b213c88527bfd
 refresh-reload-render-first.tsx	dom	1d956435445cfb18

@@ -1713,21 +1713,24 @@ fn event_statements<'a>(
         EventForm::DelegatedHelper { strict: wrap } => {
             vec![helper(strict(ast, span, handler, *wrap), true)]
         }
-        EventForm::ListenerBound { data, strict: wrap } => {
+        EventForm::ListenerBound {
+            event: parameter_name,
+            strict: wrap,
+        } => {
             let bound = handler;
-            let value = match (data, data_value) {
-                (true, Some(data_value)) => {
+            let value = match (parameter_name, data_value) {
+                (Some(name), Some(data_value)) => {
                     // `e => handler(data, e)`, the data read at dispatch.
                     let call = call_with(
                         ast,
                         span,
                         bound,
-                        vec![data_value, identifier(ast, span, "e")],
+                        vec![data_value, identifier(ast, span, name)],
                     );
                     arrow_with(
                         ast,
                         span,
-                        vec![parameter(ast, span, named_pattern(ast, span, "e"))],
+                        vec![parameter(ast, span, named_pattern(ast, span, name))],
                         vec![Statement::new_return_statement(span, Some(call), ast)],
                     )
                 }

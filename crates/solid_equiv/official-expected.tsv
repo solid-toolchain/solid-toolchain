@@ -135,6 +135,9 @@ crates/solid_diff/probes/dom-class-inside-root.tsx	ssr-hydratable	calls
 crates/solid_diff/probes/dom-class-inside-root.tsx	ssr-hydratable	error
 crates/solid_diff/probes/dom-class-inside-root.tsx	ssr-hydratable	html
 crates/solid_diff/probes/dom-class-inside-root.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/dom-components-ref-parameter.tsx	client	calls
+crates/solid_diff/probes/dom-components-ref-parameter.tsx	hydrate A→B vs A/A	calls
+crates/solid_diff/probes/dom-components-ref-parameter.tsx	hydrate B/B vs A/A	calls
 crates/solid_diff/probes/dom-content-property-empty-children.jsx	client	calls
 crates/solid_diff/probes/dom-content-property-empty-children.jsx	client	dom
 crates/solid_diff/probes/dom-content-property-empty-children.jsx	hydrate A→B vs A/A	calls
@@ -184,6 +187,9 @@ crates/solid_diff/probes/dom-error-ref-optional-nested.tsx	compile dom	compile
 crates/solid_diff/probes/dom-error-ref-optional-nested.tsx	compile domH	compile
 crates/solid_diff/probes/dom-error-ref-optional-nested.tsx	compile ssr	compile
 crates/solid_diff/probes/dom-error-ref-optional-nested.tsx	compile ssrH	compile
+crates/solid_diff/probes/dom-events-listener-parameter.tsx	client	calls
+crates/solid_diff/probes/dom-events-listener-parameter.tsx	hydrate A→B vs A/A	calls
+crates/solid_diff/probes/dom-events-listener-parameter.tsx	hydrate B/B vs A/A	calls
 crates/solid_diff/probes/dom-export-in-block-spans.tsx	compile dom	compile
 crates/solid_diff/probes/dom-export-in-block-spans.tsx	compile domH	compile
 crates/solid_diff/probes/dom-export-in-block-spans.tsx	compile ssr	compile

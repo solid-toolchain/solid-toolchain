@@ -77,17 +77,19 @@ pub fn callable_test<'a>(ast: &AstBuilder<'a>, span: Span, id: &str) -> Expressi
     Expression::new_logical_expression(span, typeof_ref, LogicalOperator::Or, is_array, ast)
 }
 
-/// `_$applyRef(id, r$)`, `apply` the helper's reference (its local may be renamed, issue #359).
+/// `_$applyRef(id, r$)`, `apply` the helper's reference (its local may be renamed, issue #359),
+/// `r$` the ref method's `parameter`.
 #[inline]
 pub fn apply_ref<'a>(
     ast: &AstBuilder<'a>,
     span: Span,
     apply: Expression<'a>,
     id: &str,
+    parameter: &str,
 ) -> Expression<'a> {
     let mut arguments = ArenaVec::with_capacity_in(2, ast);
     arguments.push(Argument::from(identifier(ast, span, id)));
-    arguments.push(Argument::from(identifier(ast, span, "r$")));
+    arguments.push(Argument::from(identifier(ast, span, parameter)));
     Expression::new_call_expression(span, apply, None, arguments, false, ast)
 }
 
@@ -255,14 +257,17 @@ pub fn target_temps<'a>(
     }
 }
 
-/// `ref(r$) { ...statements }`.
+/// `ref(r$) { ...statements }`, `r$` the `parameter` (`Names::parameter("r$")`: Babel's name
+/// unless the module spells it).
 #[inline]
 pub fn ref_method<'a>(
     ast: &AstBuilder<'a>,
     span: Span,
+    parameter: &str,
     statements: Vec<Statement<'a>>,
 ) -> ObjectPropertyKind<'a> {
-    let pattern = BindingPattern::new_binding_identifier(span, Ident::from_str_in("r$", ast), ast);
+    let pattern =
+        BindingPattern::new_binding_identifier(span, Ident::from_str_in(parameter, ast), ast);
     let param = FormalParameter::new(
         span,
         ArenaVec::new_in(ast),

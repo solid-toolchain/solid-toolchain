@@ -10,15 +10,49 @@ use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use rustc_hash::FxHashSet;
 
-/// Every name a binding or reference in the module spells that starts with `_`, as every name
-/// the JSX transform generates does (`_el$`, `_tmpl$2`, …): the others can never collide.
+/// Every name a binding or reference in the module spells that the JSX transform could
+/// generate: one that starts with `_`, as nearly all of them do (`_el$`, `_tmpl$2`, …), or one
+/// of the [`PLAIN_BASES`] with its number (and a few that only start like one, `e2x`: see
+/// [`recorded`]). The others can never collide.
 #[derive(Debug, Default)]
 pub struct TakenNames(FxHashSet<String>);
 
+/// The bases of the names the JSX transform generates without a leading `_`, as Babel's
+/// plugin writes them: a component ref method's parameter (`ref(r$) {…}`) and a bound
+/// listener's event (`e => handler(data, e)`). Each is taken fresh when the module spells it
+/// (`r$2`, `e2`, …; #362).
+pub const PLAIN_BASES: [&str; 2] = ["r$", "e"];
+
+/// Whether `name` may be a generated name: it starts with `_`, or it is one of the
+/// [`PLAIN_BASES`], bare or followed by a number.
+fn generated_shape(name: &str) -> bool {
+    name.starts_with('_')
+        || PLAIN_BASES.iter().any(|base| {
+            name.strip_prefix(base)
+                .is_some_and(|number| number.bytes().all(|byte| byte.is_ascii_digit()))
+        })
+}
+
+/// Whether the scan records `name`: it starts with `_`, or with one of the [`PLAIN_BASES`]
+/// followed by nothing or a digit. A superset of the [`generated_shape`]s (`e2x` too), which
+/// answers every [`TakenNames::contains`] the same: only generated names are asked for. Only
+/// the byte after the base is read, so the check costs the same for every name, however many
+/// digits it carries: validating them all charged a module of `e0`…`e255` the digits each
+/// name gains at items 10 and 100 (+139 counter curvature in the scaling gate's `e{i}` shapes).
+fn recorded(name: &str) -> bool {
+    let rest = match name.as_bytes() {
+        [b'_', ..] => return true,
+        [b'r', b'$', rest @ ..] | [b'e', rest @ ..] => rest,
+        _ => return false,
+    };
+    rest.first().is_none_or(u8::is_ascii_digit)
+}
+
 impl TakenNames {
-    /// Whether the module spells `name`, a generated name (it starts with `_`).
+    /// Whether the module spells `name`, a generated name (it starts with `_`, or is one of
+    /// the [`PLAIN_BASES`] with its number).
     pub fn contains(&self, name: &str) -> bool {
-        debug_assert!(name.starts_with('_'), "not a generated name: {name}");
+        debug_assert!(generated_shape(name), "not a generated name: {name}");
         self.0.contains(name)
     }
 }
@@ -63,7 +97,7 @@ struct Scan {
 
 impl Scan {
     fn take(&mut self, name: &str) {
-        if name.starts_with('_') && !self.taken.contains(name) {
+        if recorded(name) && !self.taken.contains(name) {
             self.taken.insert(name.to_owned());
         }
     }
@@ -154,5 +188,28 @@ impl<'a> Visit<'a> for Scan {
             self.reassigned.insert(identifier.name.to_string());
         }
         walk::walk_update_expression(self, it);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_scan_records_every_generated_shape_and_few_others() {
+        // Every name a query may ask for is recorded, for every plain base.
+        for base in PLAIN_BASES.iter().copied().chain(["_el$"]) {
+            for suffix in ["", "2", "12", "100", "x", "2x"] {
+                let name = format!("{base}{suffix}");
+                assert!(!generated_shape(&name) || recorded(&name), "{name}");
+            }
+        }
+        // A superset only where a digit follows the base, never what user code spells most.
+        for name in ["e2x", "r$9a"] {
+            assert!(recorded(name) && !generated_shape(name), "{name}");
+        }
+        for name in ["effect", "el", "event", "r", "ref", "r$x", "$", "", "E2"] {
+            assert!(!recorded(name), "{name}");
+        }
     }
 }
