@@ -539,14 +539,29 @@ struct Ran {
 
 /// Runs the compiled cases in the development build (`runner/dev_writes.cjs`).
 fn run_dev(cases: &[(String, String)]) -> Vec<Ran> {
+    let hosted: Vec<(String, String, Option<String>)> = cases
+        .iter()
+        .map(|(key, source)| (key.clone(), source.clone(), None))
+        .collect();
+    run_dev_hosted(&hosted)
+}
+
+/// [`run_dev`], each case with its importer where it has one: the probe is then served as
+/// `./component.js`, and the importer renders it its own way.
+fn run_dev_hosted(cases: &[(String, String, Option<String>)]) -> Vec<Ran> {
     let backend = Backend::parse("ours+dev=true").unwrap();
     let input: Vec<serde_json::Value> = cases
         .iter()
-        .map(|(key, source)| {
+        .map(|(key, source, host)| {
             let probe = backend
                 .compile(key, "probe.tsx", source, Mode::Dom)
                 .unwrap_or_else(|error| panic!("{key}: {error}"));
-            serde_json::json!({ "key": key, "probe": probe })
+            let host = host.as_ref().map(|host| {
+                backend
+                    .compile(key, "host.tsx", host, Mode::Dom)
+                    .unwrap_or_else(|error| panic!("{key} (host): {error}"))
+            });
+            serde_json::json!({ "key": key, "probe": probe, "host": host })
         })
         .collect();
     let mut child = std::process::Command::new("node")
@@ -1106,4 +1121,128 @@ fn when_callbacks_run_agrees_with_the_development_build() {
         failures.join("\n"),
         ran.trace
     );
+}
+
+/// Ruling RC (rendered context): an exported component is set up by Solid 2.0.4's
+/// `createComponent` however an importer renders it, under a fresh root that allows children,
+/// so the write the rule reports in its own setup (or in a memo its setup creates) throws in
+/// the development build: rendered by `render()`, by a tag among a native element's children,
+/// by `<Dynamic>`, through `lazy`. The documented residual runs the write without a throw:
+/// the importer calls it as a plain function with no owner, renders it from a cleanup
+/// (`disposalDepth > 0`), or calls it from a ref callback (`inRefCallback()`); rendering it
+/// from a ref callback, even through `runWithOwner`, never runs it
+/// (`PRIMITIVE_IN_EFFECT_CALLBACK`: no root is created there). Each importer is a module of its
+/// own (`host.tsx`) that imports the probe as `./component.js`.
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn exported_components() {
+    const SETUP: &str = r#"import { createSignal, createMemo } from "solid-js";
+export function C() {
+  const [a, setA] = createSignal(0);
+  __w("c"), setA(1), __ok("c");
+  return <p>{a()}</p>;
+}
+"#;
+    const MEMO: &str = r#"import { createSignal, createMemo } from "solid-js";
+export function C() {
+  const [a, setA] = createSignal(0);
+  const m = createMemo(() => { __w("c"), setA(1), __ok("c"); return 1; });
+  return <p>{m()}</p>;
+}
+"#;
+    // An importer: renders `C` its own way, re-exports the marks and its disposer.
+    let host = |body: &str| {
+        format!(
+            r#"import {{ createRoot, createSignal, onCleanup, getOwner, runWithOwner, lazy, Loading, flush }} from "solid-js";
+import {{ render, Dynamic }} from "@solidjs/web";
+import {{ C, __marks }} from "./component.js";
+export {{ __marks }};
+const el = document.createElement("div");
+document.body.appendChild(el);
+let d;
+try {{
+{body}
+}} catch (error) {{
+  console.error("host: " + (error && error.message || String(error)));
+}}
+export const dispose = () => d && d();
+"#
+        )
+    };
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Write {
+        Throws,
+        Runs,
+        Never,
+    }
+    use Write::*;
+    // (id, component, importer's body, what the development build does with the write)
+    let cases: &[(&str, &str, &str, Write)] = &[
+        ("render", SETUP, "d = render(() => <C />, el);", Throws),
+        (
+            "tag in a div",
+            SETUP,
+            "createRoot((dispose) => { d = dispose; return <div><C /></div>; });",
+            Throws,
+        ),
+        (
+            "Dynamic",
+            SETUP,
+            "d = render(() => <Dynamic component={C} />, el);",
+            Throws,
+        ),
+        (
+            "lazy",
+            SETUP,
+            // Never disposed: the runner disposes before the module resolves.
+            "const L = lazy(() => Promise.resolve({ default: C }));\nrender(() => <Loading fallback={null}><L /></Loading>, el);",
+            Throws,
+        ),
+        ("memo in C", MEMO, "d = render(() => <C />, el);", Throws),
+        // The residual: no owner, a disposal, a ref callback.
+        ("ownerless call", SETUP, "C({});", Runs),
+        (
+            "rendered in a cleanup",
+            SETUP,
+            "createRoot((dispose) => { d = dispose; onCleanup(() => { render(() => <C />, el); }); return null; });",
+            Runs,
+        ),
+        (
+            "rendered in a ref callback",
+            SETUP,
+            "d = render(() => { const o = getOwner(); return <div ref={(node) => runWithOwner(o, () => { render(() => <C />, node); })} />; }, el);",
+            Never,
+        ),
+        (
+            "called in a ref callback",
+            SETUP,
+            "d = render(() => { const o = getOwner(); return <div ref={(node) => runWithOwner(o, () => { C({}); })} />; }, el);",
+            Runs,
+        ),
+    ];
+    let hosted: Vec<(String, String, Option<String>)> = cases
+        .iter()
+        .map(|(id, component, body, _)| ((*id).to_owned(), flagged(component), Some(host(body))))
+        .collect();
+    // The rule's verdict is the component module's alone: every importer sees the same report.
+    assert_eq!(reported(&flagged(SETUP)), ["c"]);
+    assert_eq!(reported(&flagged(MEMO)), ["c"]);
+    let ran = run_dev_hosted(&hosted);
+    let mut failures = Vec::new();
+    for ((id, _, _, expected), ran) in cases.iter().zip(&ran) {
+        let hit = ran.hits.iter().any(|key| key == "c");
+        let ok = ran.oks.iter().any(|key| key == "c");
+        let write = match (hit, ok) {
+            (false, _) => Never,
+            (true, false) => Throws,
+            (true, true) => Runs,
+        };
+        if write != *expected {
+            failures.push(format!(
+                "{id}: expected {expected:?}, got {write:?} (hits {:?}, oks {:?}, errors {:?})",
+                ran.hits, ran.oks, ran.errors
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

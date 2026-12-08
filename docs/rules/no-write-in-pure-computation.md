@@ -36,6 +36,14 @@ const app = <Counter />;  // rendered here only (an exported `App` rendering it:
   declaration or a `const`, under Solid's JSX), that does not escape and that no site runs but
   those tags. In development every tag's `createComponent` runs the setup in a new root
   (`observedComponent` → `createRoot`), whatever runs the tag, so the setup always has an owner.
+  Or (ruling RC, rendered context: `Premise::RenderedContext`, read by this rule alone) an
+  exported component, set up by an importer's `createComponent` (a tag, `<Dynamic>`, `lazy`, a
+  router, `render()`), and the compute functions its own setup creates in place: one F1
+  enters as an exported component (component-shaped, a plain binding never written, neither
+  `async` nor a generator, at most one parameter and no rest: `createComponent` passes props alone, the module proven to load: ruling L), that escapes by its exports
+  alone and that no site of the module runs but tags written in code nothing outside runs.
+  Every module gate below stays (no `onCleanup` in the module, the build, the client's chains);
+  nothing deeper than its own setup (a local component it renders, a helper it calls).
 - **The setter is proven.** The second element of the standard `const [x, setX] = …` tuple
   (`PrimitiveCall::setter`) of a proven `createStore` (`storeSetter`'s guard has no exemption);
   or of a proven `createSignal` whose first argument is provably not a function
@@ -98,7 +106,7 @@ const app = <Counter />;  // rendered here only (an exported `App` rendering it:
 | A write in a function the scope holds: an IIFE, `untrack(() => …)`, an array callback, a local helper (`reset()`), a compute function passed by name | The call graph gives no call site `Reach::Yes` (only `runWithOwner(null, fn)`, which runs with no owner, where a write is allowed: checked in the runtime). The old engine's helper fixed point, `await` ordering and array-origin callbacks are gone with it. |
 | `createDeferred`, `createProjection`, a derived signal's or store's function, `createOptimistic`, `createOptimisticStore` | No verified role (or setter) in the facts. |
 | `createEffect(fn)`, `createEffect(fn, init)`, an effect half by name or as `{ effect }` | The one-argument form throws `MISSING_EFFECT_FN` before computing; Solid 1's `createEffect(fn, initialValue)` is TypeScript's error (review finding 5); a half by name is not proven. |
-| A component that is exported, passed, stored, rendered through an alias or `<Dynamic>`, also called directly, a `let`, or declared in a block | It may run outside `createComponent` (another module, a handler) where no owner is open (review findings 1a, 1b, 3). Type-only references (`typeof Toast`) are no uses. |
+| A component that is passed, stored, rendered through an alias or `<Dynamic>` here, also called directly, a `let`, or declared in a block; an exported one used so, or also rendered by a tag of an escaping function (another exported component) or of the module's top level | It may run outside `createComponent` (another module, a handler) where no owner is open (review findings 1a, 1b, 3). Type-only references (`typeof Toast`) are no uses. F1 follows no tag of an exported component, so the module's own `<App />` proves nothing of it. |
 | An anonymous component-shaped function (object property, array element, return value, `new` argument, ternary branch, `export default`, a HOC's argument) | Same: not rendered by a tag naming its own binding (review finding 1a). |
 | Options through a binding, a spread, a computed key, `__proto__`, a getter, or `ownedWrite` set to anything but the literal `false` | `ownedWrite` may be set (the runtime skips its guard). |
 | A setter through an alias, a member, a parameter, an import, a `let` tuple | Not the standard tuple's binding called by name. |
@@ -125,7 +133,7 @@ a test in `crates/solid_check/tests/no_write_in_pure_computation.rs`, now silent
 | 1a. Anonymous component-shaped functions (object values, array elements, returns, `new` args, ternary branches) reported as setup | Components only from `Rendered::Written` with no escape and only render sites | `anonymous_component_shapes_are_silent` |
 | 1b. A type reference blocked the "only called" demotion | The facts count value uses only; a function only called is no component | `type_references_do_not_make_a_component` |
 | 2. Writes under `if (isServer)` / after `if (!isServer) return` | Nothing in a module mentioning `isServer`; since #105, the mode facts (`Run::Runs` in the client build) | `server_guards_silence_the_module`, `client_writes_in_a_module_with_server_paths_are_reported` |
-| 3. Exported PascalCase function called imperatively from another module | An exported component escapes: silent | `components_that_escape_or_are_called_are_silent` |
+| 3. Exported PascalCase function called imperatively from another module | An exported component escapes: silent. Since ruling RC, an exported component's setup is reported: another module calling it as a plain function is the documented residual (Limits) | `components_that_escape_or_are_called_are_silent`, `exported_components` |
 | 4. Maintainability (`Declared`, dead `KNOWN` entries, duplicated component logic, `closures` re-derived) | `solid_semantic::purity` (841 lines) is gone: the rule reads `calls` | — |
 | 5. `createEffect(fn, initIdent)` reported though TypeScript rejects it | Only a literal effect half | `effect_half_not_written_in_place` |
 | The review's other cases (`d_ref`, `j_sw`, `i_effect_ident`, `q.jsx`, `r.tsx`) | Silent | `review_reproducers`, `anonymous_component_shapes_are_silent` |
@@ -158,6 +166,14 @@ The gate at `8980badd` (`gate2-pr10.md`). Each reproducer is a failing test firs
 
 ## Limits
 
+- **An exported component is assumed to be rendered by Solid** (ruling RC). An importer that
+  calls it as a plain function with no owner, or renders it while a cleanup runs, gets no
+  error from this write. Each needs code outside the module: `C()` with no owner open,
+  `onCleanup(() => render(() => <C />, el))`, or a call from a ref callback
+  (`ref={el => runWithOwner(o, () => C({}))}`): `solid_equiv`'s
+  `pure_writes::exported_components` pins each of the three as no throw (a `render` from a
+  ref callback creates no root: the setup never runs), and the rendered forms (a tag,
+  `render()`, `<Dynamic>`, `lazy`, a memo in the component) as throws.
 - **`flush()` in another module's cleanup.** A cleanup that calls `flush()` may re-run this
   module's pulled computations (a `<Show>` that now renders a component tag) inside the
   disposal, where the write does not throw. No module-local fact sees that. In Solid 2.0.4 it

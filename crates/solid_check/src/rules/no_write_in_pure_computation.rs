@@ -17,7 +17,16 @@
 //!   ([`Rendered::Written`]), that does not escape and that no site runs but those tags. In
 //!   development every tag's `createComponent` runs the setup under a new root, whatever runs
 //!   the tag. Not `createDeferred`, `createProjection` or a derived signal or store (no verified
-//!   role), not an exported, passed, stored or directly called component.
+//!   role), not a passed, stored or directly called component. Ruling RC (rendered context,
+//!   [`Premise::RenderedContext`], read by this rule alone): an exported component F1 enters
+//!   as one (`Chains::enter_exported`: component-shaped, a plain binding never written, the
+//!   module loaded) declaring at most one parameter and no rest (`createComponent` passes
+//!   props alone) that escapes by its exports alone and that no site of the module runs
+//!   but tags (each in code nothing outside runs, below), and a compute function its own
+//!   setup creates in place: an importer's `createComponent` sets it up, under a fresh root
+//!   that allows children, outside a disposal and a ref callback. Nothing deeper (a local
+//!   component it renders, a helper it calls). Residual: an importer calling it as a plain
+//!   function with no owner, or rendering it while a cleanup runs, gets no error.
 //! - **The scope is created only by this module's own code** (merge gate B1). Solid 2.0.4's
 //!   guard stands down while an owner is disposed (`disposalDepth > 0`: `onCleanup` callbacks
 //!   and effect-returned cleanups), so a scope created there writes freely. Every site that
@@ -119,8 +128,9 @@ use solid_kernel::Span;
 use solid_semantic::calls::{
     Calls, FnId, FunctionKind, PrimitiveCall, Reach, Rendered, Role, Site, SiteKind, SolidPrimitive,
 };
+use solid_semantic::components::ComponentShapes;
 use solid_semantic::effects::Completion;
-use solid_semantic::executes::{Chains, computes_at_creation};
+use solid_semantic::executes::{Chains, Premise, computes_at_creation};
 
 use solid_semantic::host::Build;
 use solid_semantic::modes::Run;
@@ -172,6 +182,7 @@ impl Check for NoWriteInPureComputation {
             members: FxHashSet::default(),
             cleanup: false,
             meta: false,
+            many: FxHashSet::default(),
         };
         walk.visit_program(&cx.module.program);
         let Walk {
@@ -180,6 +191,7 @@ impl Check for NoWriteInPureComputation {
             mut writes,
             cleanup,
             meta,
+            many,
             ..
         } = walk;
         // Merge gate B1: a cleanup registered here may create any scope of the module while
@@ -220,7 +232,14 @@ impl Check for NoWriteInPureComputation {
         if setters.is_empty() {
             return;
         }
-        let contexts = contexts(calls);
+        // The component shapes, asked only of an exported function (ruling RC).
+        let shapes = std::cell::OnceCell::new();
+        let component = |node| {
+            shapes
+                .get_or_init(|| ComponentShapes::find_used(&cx.module.program, calls))
+                .contains(node)
+        };
+        let contexts = contexts(calls, &component, &many);
         if contexts.is_empty() {
             return;
         }
@@ -245,14 +264,13 @@ impl Check for NoWriteInPureComputation {
             // Merge gate B3: `createComponent` always passes props, so a component's
             // parameter default never runs (a compute function's does: `prev` starts
             // `undefined`).
-            if write.parameter && matches!(scope, Scope::Component) {
+            if write.parameter && matches!(scope, Scope::Component(_)) {
                 continue;
             }
             // Once per scope: a component's tags and writes may both be many.
-            if !*created
-                .entry(function)
-                .or_insert_with(|| created_here(calls, function))
-            {
+            if !*created.entry(function).or_insert_with(|| {
+                created_here(calls, function, rendered_by(calls, &contexts, function))
+            }) {
                 continue;
             }
             // The build (#105): the write runs in the client build, whose development build
@@ -271,10 +289,10 @@ impl Check for NoWriteInPureComputation {
             }
             // The scope is created on a way the client build runs, and nothing before the write
             // may complete abruptly there (#105 review: `Run::Runs` claims nothing of a call).
-            let client = client.get_or_insert_with(|| Prefix::new(cx, calls));
+            let client = client.get_or_insert_with(|| Prefix::new(cx, calls, &contexts));
             if !client
-                .as_ref()
-                .is_some_and(|client| client.runs_to(function, write.span))
+                .as_mut()
+                .is_some_and(|client| client.runs_to(function, write.span, &component))
             {
                 continue;
             }
@@ -303,11 +321,16 @@ fn imports_a_setter(cx: &CheckCx<'_, '_>) -> bool {
 #[derive(Clone, Copy)]
 enum Scope {
     Compute(SolidPrimitive),
-    Component,
+    /// A component; with [`Premise::RenderedContext`], an exported one (ruling RC).
+    Component(Option<Premise>),
 }
 
 /// The proven pure scopes, by function.
-fn contexts(calls: &Calls) -> FxHashMap<FnId, Scope> {
+fn contexts(
+    calls: &Calls,
+    component: &dyn Fn(NodeId) -> bool,
+    many: &FxHashSet<NodeId>,
+) -> FxHashMap<FnId, Scope> {
     let mut contexts = FxHashMap::default();
     for (function, role, call) in calls.callbacks() {
         if role != Role::Compute {
@@ -342,10 +365,62 @@ fn contexts(calls: &Calls) -> FxHashMap<FnId, Scope> {
             .iter()
             .all(|site| site.kind == SiteKind::Callback(Role::Render))
         {
-            contexts.insert(id, Scope::Component);
+            contexts.insert(id, Scope::Component(None));
+        }
+    }
+    // The functions a plain binding holds, collected once: `Calls::plainly_bound` is linear in
+    // the module's plain bindings, and a module may export many components.
+    let plain = std::cell::OnceCell::new();
+    let plainly_bound = |id| {
+        plain
+            .get_or_init(|| calls.plain_bindings().collect::<FxHashSet<FnId>>())
+            .contains(&id)
+    };
+    // Ruling RC: an exported component (component-shaped, `crate::components`), rendered by
+    // Solid's `createComponent` wherever an importer renders it. Escaping by its exports alone
+    // (not passed, stored, read as a member, written into JSX here), held by a plain binding,
+    // and no site of this module but its tags: no direct call. At most one parameter, no rest:
+    // `createComponent` passes props alone, so a function declaring more (`Toast(message,
+    // options)`) is called some other way, maybe where no owner is open. Whether it is entered as an
+    // exported component (P2's conditions, the module loaded: ruling L) is the client's
+    // chains' to say ([`Prefix::new`]).
+    for id in calls.ids() {
+        let function = calls.get(id);
+        if function.kind == FunctionKind::Function
+            && function
+                .node
+                .is_some_and(|node| component(node) && !many.contains(&node))
+            && calls.exported_only(id)
+            && plainly_bound(id)
+            && !function.deferred
+            && !function.derived
+            && calls
+                .sites(id)
+                .iter()
+                .all(|site| site.kind == SiteKind::Callback(Role::Render))
+        {
+            contexts
+                .entry(id)
+                .or_insert(Scope::Component(Some(Premise::RenderedContext)));
         }
     }
     contexts
+}
+
+/// Ruling RC: the exported component (a [`Premise::RenderedContext`] scope) whose own setup
+/// creates `scope`, a compute function written in place there: code outside the module runs
+/// that component only as Solid renders it, so its setup creates `scope` as this module's
+/// code does. Nothing deeper (a local component it renders, a helper it calls).
+fn rendered_by(calls: &Calls, contexts: &FxHashMap<FnId, Scope>, scope: FnId) -> Option<FnId> {
+    if !matches!(contexts.get(&scope), Some(Scope::Compute(_))) {
+        return None;
+    }
+    let parent = calls.get(scope).parent?;
+    let rendered = matches!(
+        contexts.get(&parent),
+        Some(Scope::Component(Some(Premise::RenderedContext)))
+    );
+    (rendered && calls.sites(scope).iter().all(|site| site.from == parent)).then_some(parent)
 }
 
 /// Merge gate B1: the scope is created only by this module's own code, never by code outside it
@@ -358,20 +433,23 @@ fn contexts(calls: &Calls) -> FxHashMap<FnId, Scope> {
 /// component other than Solid's own control flow (merge gate B4: [`Site::props`], a getter
 /// the component may read in its cleanup), and so is every function enclosing it up to the
 /// module. A compute function itself escapes (`Escape::Exposed`: an external source's bridge
-/// receives it), but its first run, the one that throws, is at its creation.
+/// receives it), but its first run, the one that throws, is at its creation. `rendered`: the
+/// exported component whose setup creates it in place ([`rendered_by`], ruling RC), which
+/// code outside runs only as Solid renders it.
 ///
 /// [`Site::props`]: solid_semantic::calls::Site::props
-fn created_here(calls: &Calls, scope: FnId) -> bool {
+fn created_here(calls: &Calls, scope: FnId, rendered: Option<FnId>) -> bool {
+    let outside = |id: FnId| Some(id) != rendered && calls.runs(id).outside;
     if calls.sites(scope).iter().any(|site| {
         solid_kernel::work::tick();
-        site.props || calls.runs(site.from).outside
+        site.props || outside(site.from)
     }) {
         return false;
     }
     let mut parent = calls.get(scope).parent;
     while let Some(id) = parent {
         solid_kernel::work::tick();
-        if calls.runs(id).outside {
+        if outside(id) {
             return false;
         }
         parent = calls.get(id).parent;
@@ -398,7 +476,7 @@ fn message(cx: &CheckCx<'_, '_>, setter: SymbolId, of: SolidPrimitive, scope: Sc
             "The {what} setter `{name}` is called in the compute half of `{}`: it is tracked and must be pure, and Solid 2's development build throws there in the browser (REACTIVE_WRITE_IN_OWNED_SCOPE). Move the write into the effect half (the second argument)",
             primitive.name()
         ),
-        Scope::Component => format!(
+        Scope::Component(_) => format!(
             "The {what} setter `{name}` is called during component setup: an owned scope, where Solid 2's development build throws in the browser (REACTIVE_WRITE_IN_OWNED_SCOPE). Initialize the state with the right value, or move the write into an effect half or an event handler"
         ),
     }
@@ -428,6 +506,9 @@ struct Walk<'w, 'c, 'a> {
     cleanup: bool,
     /// The module reads `import.meta`.
     meta: bool,
+    /// The functions declaring more than one parameter, or a rest parameter: never what
+    /// `createComponent` calls (it passes props alone), so never an exported scope (ruling RC).
+    many: FxHashSet<NodeId>,
 }
 
 /// A function the walk is in.
@@ -493,6 +574,13 @@ impl Walk<'_, '_, '_> {
             } else {
                 frame.jsx -= 1;
             }
+        }
+    }
+
+    /// Records `function` in [`Walk::many`] where it declares more than one parameter or a rest.
+    fn arity(&mut self, function: NodeId, params: &FormalParameters<'_>) {
+        if params.items.len() > 1 || params.rest.is_some() {
+            self.many.insert(function);
         }
     }
 
@@ -582,12 +670,14 @@ impl<'a> Visit<'a> for Walk<'_, '_, 'a> {
         {
             self.scopes.insert(function.node_id());
         }
+        self.arity(function.node_id(), &function.params);
         self.enter(function.node_id());
         walk::walk_function(self, function, flags);
         self.frames.pop();
     }
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        self.arity(arrow.node_id(), &arrow.params);
         self.enter(arrow.node_id());
         walk::walk_arrow_function_expression(self, arrow);
         self.frames.pop();
@@ -712,15 +802,42 @@ fn plain_options(options: &Expression<'_>) -> bool {
 /// when called ([`starts`]); never into a generator. A write or a site inside a loop or a
 /// `catch` clause of its own function (one that may run zero times) is not proven run.
 struct Prefix<'p> {
+    cx: &'p CheckCx<'p, 'p>,
     calls: &'p Calls,
     completion: &'p Completion,
     chains: Chains,
+    /// The function literals a proven Solid primitive runs when it is called.
+    proven_callbacks: FxHashSet<FnId>,
+    /// Ruling RC's steps not taken yet ([`Exported`]).
+    exported: Exported,
+}
+
+/// Ruling RC's steps after the module's own chains: enter the exported components
+/// (`Chains::enter_exported`), then follow their chains. Each is taken on the first question
+/// about a function no chain reached so far, and no further than it takes to reach it: a write
+/// the module's own code runs (a memo at its top level) needs neither, and one in an exported
+/// component's own body needs the entry alone, where following the component's chains would
+/// enter every function it runs for nothing. The same steps in the same order, only later or
+/// not at all, give the same answers: each enters only functions not reached yet and changes
+/// nothing a reached one holds, which is all [`Chains::runs_to`] reads, and the oracle is
+/// built afresh the same way (`CheckCx::completes_oracle`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Exported {
+    /// No exported component is a scope: no step.
+    Done,
+    /// Enter the exported components, then follow their chains.
+    Enter,
+    /// Follow the entered components' chains.
+    Spread,
 }
 
 impl<'p> Prefix<'p> {
-    fn new(cx: &'p CheckCx<'_, '_>, calls: &'p Calls) -> Option<Self> {
+    fn new(
+        cx: &'p CheckCx<'p, 'p>,
+        calls: &'p Calls,
+        contexts: &FxHashMap<FnId, Scope>,
+    ) -> Option<Self> {
         let completion = cx.completion()?;
-        // The function literals a proven Solid primitive runs when it is called.
         let proven_callbacks: FxHashSet<FnId> = calls
             .callbacks()
             .filter(|&(_, role, call)| {
@@ -730,32 +847,81 @@ impl<'p> Prefix<'p> {
             })
             .map(|(function, _, _)| function)
             .collect();
-        // A callback given to anything else may never be called; `runWithOwner` runs its
-        // function only where the site is certain.
-        let accept = |site: &Site| match site.kind {
-            SiteKind::Callback(role) if role != Role::Render => {
-                proven_callbacks.contains(&site.to) && (role != Role::WithOwner || site.certain)
-            }
-            _ => true,
-        };
+        // Ruling RC: the exported components, entered once the module's own chains are
+        // followed (their first chains stay the module's), only where one is a scope.
+        let rendered = contexts
+            .values()
+            .any(|scope| matches!(scope, Scope::Component(Some(Premise::RenderedContext))));
+        if rendered {
+            completion.vouch_renders(&|group| cx.intrinsics().intact(group));
+        }
         let chains = cx.completes_oracle(Build::Client, |oracle, ask| {
             let mut chains = Chains::new(calls);
             chains.enter(FnId::MODULE, None, completion, oracle, ask);
-            chains.spread(calls, completion, oracle, ask, &accept);
+            chains.spread(calls, completion, oracle, ask, &|site| {
+                accept(&proven_callbacks, site)
+            });
             chains
         });
         Some(Prefix {
+            cx,
             calls,
             completion,
             chains,
+            proven_callbacks,
+            exported: if rendered {
+                Exported::Enter
+            } else {
+                Exported::Done
+            },
         })
     }
 
     /// The client build runs `function` on a chain and its own code up to the write at `span`
     /// with nothing before it that may complete abruptly.
-    fn runs_to(&self, function: FnId, span: oxc_span::Span) -> bool {
+    fn runs_to(
+        &mut self,
+        function: FnId,
+        span: oxc_span::Span,
+        component: &dyn Fn(NodeId) -> bool,
+    ) -> bool {
+        while self.exported != Exported::Done && !self.chains.reached(function) {
+            let Prefix {
+                cx,
+                calls,
+                completion,
+                chains,
+                proven_callbacks,
+                exported,
+            } = self;
+            cx.completes_oracle(Build::Client, |oracle, ask| match exported {
+                Exported::Enter => {
+                    chains.enter_exported(calls, completion, oracle, ask, component, false);
+                    *exported = Exported::Spread;
+                }
+                Exported::Spread => {
+                    chains.spread(calls, completion, oracle, ask, &|site| {
+                        accept(proven_callbacks, site)
+                    });
+                    *exported = Exported::Done;
+                }
+                Exported::Done => {}
+            });
+        }
         self.chains
             .runs_to(self.calls, self.completion, function, span)
+    }
+}
+
+/// The sites the chains follow: a callback given to anything but a proven Solid primitive that
+/// runs it when called may never be called; `runWithOwner` runs its function only where the
+/// site is certain.
+fn accept(proven_callbacks: &FxHashSet<FnId>, site: &Site) -> bool {
+    match site.kind {
+        SiteKind::Callback(role) if role != Role::Render => {
+            proven_callbacks.contains(&site.to) && (role != Role::WithOwner || site.certain)
+        }
+        _ => true,
     }
 }
 
