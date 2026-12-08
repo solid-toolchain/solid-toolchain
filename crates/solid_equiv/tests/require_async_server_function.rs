@@ -826,3 +826,39 @@ fn reported_server_functions_return_a_value_on_the_server_and_a_promise_on_the_c
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// RASF-1 review: a module-level file whose other export is a call. The server build registers
+/// every export when it loads the module and `registerServerReference` throws on a value that
+/// is not a function, so nothing registers and no client call gets a Promise of `f`'s value:
+/// the rule is silent unless every export is proven a function. Its twin, every export written
+/// as a function, loads and is reported (the client's call is a Promise).
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn module_level_reports_only_where_every_export_is_a_function() {
+    let throws = "\"use server\";\nfunction createDb() { return { q: 1 }; }\nexport const db = createDb();\nexport function f(n: number) { return n + 1; }";
+    let loads = "\"use server\";\nconst createDb = function () { return { q: 1 }; };\nexport const db = createDb;\nexport function f(n: number) { return n + 1; }";
+    let cases: Vec<serde_json::Value> = [throws, loads]
+        .iter()
+        .map(|source| {
+            serde_json::json!({
+                "key": source,
+                "server": compile(source, "server"),
+                "client": compile(source, "client"),
+                "call": "f",
+                "args": [1],
+            })
+        })
+        .collect();
+    let results = run(&cases);
+    let error = results[0]["error"].as_str().unwrap_or("");
+    assert!(
+        error.contains("is not a function: a module-level"),
+        "the server build throws when it loads the module: {}",
+        results[0]
+    );
+    assert!(!reported(throws), "silent: an export may not be a function");
+    assert!(results[1]["error"].is_null(), "{}", results[1]);
+    assert_eq!(results[1]["reference"], "value:2");
+    assert_eq!(results[1]["client"], "promise:2");
+    assert!(reported(loads), "every export is a function: reported");
+}
