@@ -1285,6 +1285,45 @@ const DEAD_SINKS: [(&str, &str); 5] = [
 
 /// (`Inner`'s body with `SINK`, the kinds reported, built in the DOM, built on the server).
 const DEAD_FORMS: &[(&str, [bool; 5], bool, bool)] = &[
+    // #355, a native element's `children` attribute it does not render: dropped unevaluated.
+    (
+        "<main children={SINK}>real</main>",
+        [false; 5],
+        false,
+        false,
+    ),
+    ("<main children={SINK} />", [true; 5], true, true),
+    (
+        "<main children={SINK} children={null} />",
+        [false; 5],
+        false,
+        false,
+    ),
+    (
+        "<main children={null} children={SINK} />",
+        [true; 5],
+        true,
+        true,
+    ),
+    (
+        "<main children={(void 0, SINK)}>real</main>",
+        [false; 5],
+        false,
+        false,
+    ),
+    // A component's `ref` that is no ref target: dropped unevaluated by every build.
+    (
+        "{ const W = () => <i />; return <W ref={SINK} />; }",
+        [false; 5],
+        false,
+        false,
+    ),
+    (
+        "{ const W = () => <i />; return <W ref={(0, SINK)} />; }",
+        [false; 5],
+        false,
+        false,
+    ),
     // S1, a dead path.
     (
         "{ let v = \"none\"; if (false) v = SINK; return <main>{v}</main>; }",

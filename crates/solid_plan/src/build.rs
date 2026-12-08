@@ -710,7 +710,7 @@ impl Builder<'_, '_> {
             // the attribute stands, as without them and as a component's does. The universal
             // transform knows no void elements.
             Some(attribute)
-                if significant_children(&element.children) == 0
+                if solid_semantic::jsx::significant_children(&element.children) == 0
                     && (universal || !solid_html::is_void_element(&tag)) =>
             {
                 Some(self.children_attribute(attribute, universal)?)
@@ -719,7 +719,7 @@ impl Builder<'_, '_> {
         };
         // Children that render nothing are none here too: they displace no `innerHTML`,
         // `textContent`, `innerText` or spread `children`, in every mode.
-        let significant = significant_children(&element.children);
+        let significant = solid_semantic::jsx::significant_children(&element.children);
         flags.has_jsx_children = significant > 0 || promoted.is_some();
         flags.several_children = significant > 1;
         let mut children = Vec::with_capacity(element.children.len() + 1);
@@ -1551,7 +1551,7 @@ impl Builder<'_, '_> {
                 value,
                 kind,
                 span,
-                calls: calls_outside_functions(expression),
+                calls: solid_semantic::jsx::calls_outside_functions(expression),
             }));
         }
         if is_event_name(&name) {
@@ -2122,36 +2122,6 @@ impl<'a> Visit<'a> for ThisSites<'_> {
 }
 
 /// An event handler that reads nothing when it is bound (dev mode wraps the others).
-/// Whether evaluating `expression` calls anything (Babel's `callsOutsideFunctions`): a call,
-/// `new`, a tagged template or `import()`, outside the functions in it.
-fn calls_outside_functions(expression: &Expression<'_>) -> bool {
-    #[derive(Default)]
-    struct Calls(bool);
-    impl<'a> Visit<'a> for Calls {
-        fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
-            solid_kernel::work::tick();
-        }
-
-        fn visit_call_expression(&mut self, _: &CallExpression<'a>) {
-            self.0 = true;
-        }
-        fn visit_import_expression(&mut self, _: &ImportExpression<'a>) {
-            self.0 = true;
-        }
-        fn visit_new_expression(&mut self, _: &NewExpression<'a>) {
-            self.0 = true;
-        }
-        fn visit_tagged_template_expression(&mut self, _: &TaggedTemplateExpression<'a>) {
-            self.0 = true;
-        }
-        fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
-        fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
-    }
-    let mut calls = Calls::default();
-    calls.visit_expression(expression);
-    calls.0
-}
-
 fn is_plain_handler(expression: &Expression<'_>) -> bool {
     matches!(
         expression,
@@ -2257,26 +2227,6 @@ pub(crate) fn jsx_string<'a>(literal: &StringLiteral<'a>) -> Result<&'a str, Uns
         .value
         .as_str()
         .ok_or_else(|| Unsupported::internal(literal.span, "lone surrogate in a JSX string"))
-}
-
-/// Babel's `filterChildren` + `checkLength` count: children that render content.
-fn significant_children(children: &[JSXChild<'_>]) -> usize {
-    children
-        .iter()
-        .filter(|child| match child {
-            JSXChild::Text(text) => {
-                let raw = text.value.as_str();
-                let filtered = matches!(raw.chars().next(), Some('\r' | '\n'))
-                    && raw.chars().all(char::is_whitespace);
-                !filtered
-                    && (raw.chars().any(|c| !c.is_whitespace()) || raw.chars().all(|c| c == ' '))
-            }
-            JSXChild::ExpressionContainer(container) => {
-                !matches!(container.expression, JSXExpression::EmptyExpression(_))
-            }
-            _ => true,
-        })
-        .count()
 }
 
 /// A function expression, through TypeScript wrappers and parentheses.

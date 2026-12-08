@@ -1,3 +1,5 @@
+children-attribute-bare-after.tsx	dom	7ef64b36f3bd00b6
+children-attribute-bare-after.tsx	dom/static-marker	7ef64b36f3bd00b6
 dom-attrs-events.tsx	dom	b62ff4b0253705cc
 dom-attrs-events.tsx	dom/static-marker	b62ff4b0253705cc
 dom-attrs-lone-surrogate.tsx	dom	6a22c952f89d10f3
@@ -496,6 +498,8 @@ ssr-select-written-values.tsx	dom	9dd383565af7dbd5
 ssr-select-written-values.tsx	dom/static-marker	9dd383565af7dbd5
 ssr-selects.tsx	dom	37d7fe1125f67c7c
 ssr-selects.tsx	dom/static-marker	37d7fe1125f67c7c
+ssr-spread-ref-jsx.tsx	dom	de7c5b0434733867
+ssr-spread-ref-jsx.tsx	dom/static-marker	de7c5b0434733867
 ssr-spreads.tsx	dom	cfa4d4dd05038457
 ssr-spreads.tsx	dom/static-marker	670128bc86052c69
 ssr-static-attributes.tsx	dom	e2df8482f6b96d43

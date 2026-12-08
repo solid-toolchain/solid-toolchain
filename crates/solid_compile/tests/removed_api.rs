@@ -404,3 +404,43 @@ fn a_universal_spreads_unrendered_children_jsx_is_dropped() {
         }
     }
 }
+
+/// #355: beside a spread, the server runs a `ref` only where evaluating it calls something (in
+/// the markup thunk, after the spread). Any other is dropped with the roots in it, as the
+/// official compiler 2.0.3 drops it: JSX there failed with "a root laid out and not in the
+/// output". The client builds evaluate it in every case, as official does.
+#[test]
+fn a_server_spreads_ref_without_a_call_is_dropped() {
+    let built_ins = solid_compile::default_built_ins();
+    let elements: Vec<String> = ELEMENTS.iter().map(|tag| (*tag).to_owned()).collect();
+    // (shape, whether the server's output writes `mark`).
+    let shapes = [
+        ("<div {...p} ref={<mark />} />", false),
+        ("<div {...p} ref={<><mark /></>} />", false),
+        ("<div {...p} ref={c ? <mark /> : r} />", false),
+        ("<div {...p} ref={[<mark />]} />", false),
+        ("<div {...p} ref={x.y[<mark />]} />", false),
+        ("<div {...p} ref={() => <mark />} />", false),
+        ("<div {...p} ref={<Mark />} />", false),
+        ("<div ref={<mark />} {...p}>x</div>", false),
+        // A call outside any function in it: run in the thunk.
+        ("<div {...p} ref={(log(), <mark />)} />", true),
+        ("<div {...p} ref={<mark>{f()}</mark>} />", true),
+        // Without a spread the server evaluates it, as official does.
+        ("<div ref={<mark />} />", true),
+    ];
+    for (shape, written) in shapes {
+        let source = format!("// @ts-nocheck\nexport const a = {shape};\n");
+        for (name, generate) in generates(&elements) {
+            let output = transform(&source, &options(generate, &built_ins))
+                .unwrap_or_else(|error| panic!("{name}: {error:?}\n{shape}"));
+            let server = matches!(name, "ssr" | "ssr-hydratable");
+            assert_eq!(
+                output.code.to_lowercase().contains("mark"),
+                written || !server,
+                "{name}: {shape}\n{}",
+                output.code
+            );
+        }
+    }
+}

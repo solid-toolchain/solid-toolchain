@@ -18,6 +18,14 @@ conformance/solid/packages/babel-plugin/test/__universal_fixtures__/components/c
 conformance/solid/packages/babel-plugin/test/__universal_fixtures__/components/code.js	compile domH	compile
 conformance/solid/packages/babel-plugin/test/__universal_fixtures__/components/code.js	compile ssr	compile
 conformance/solid/packages/babel-plugin/test/__universal_fixtures__/components/code.js	compile ssrH	compile
+crates/solid_diff/probes/children-attribute-bare-after.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/children-attribute-bare-after.tsx	hydrate B/B vs A/A	hydration
+crates/solid_diff/probes/children-attribute-bare-after.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/children-attribute-bare-after.tsx	hydrate B→A vs A/A	hydration
+crates/solid_diff/probes/children-attribute-bare-after.tsx	ssr	html
+crates/solid_diff/probes/children-attribute-bare-after.tsx	ssr	html-bytes
+crates/solid_diff/probes/children-attribute-bare-after.tsx	ssr-hydratable	html
+crates/solid_diff/probes/children-attribute-bare-after.tsx	ssr-hydratable	html-bytes
 crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	client	dom
 crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	hydrate B/B vs A/A	dom
 crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	hydrate B→A vs A/A	dom

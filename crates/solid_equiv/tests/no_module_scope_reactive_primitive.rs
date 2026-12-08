@@ -644,6 +644,43 @@ const PROBES: &[Probe] = &[
         true,
         false,
     ),
+    // #355: a native element's `ref` beside a spread. The server build drops one that calls
+    // nothing with its JSX (`Child` never runs: no leak); one that calls is `ssrElement`'s last
+    // argument, run after the spread's attributes. Official 2.0.3 under 2.0.4's server build
+    // renders the same: no leak, a leak, a leak, and none where `props.f` is absent (a throw
+    // before `Child`, caught: the report the rule withholds would be false).
+    (
+        "#355 a ref beside a spread calling nothing (the server drops it)",
+        SIGNAL,
+        "setA(props.v);",
+        "export function App(props) { return <div><Reader /><div {...props} ref={<Child v={props.v} />} /></div>; }",
+        false,
+        false,
+    ),
+    (
+        "#355 a ref beside a spread that calls (not followed: the spread)",
+        HELPERS,
+        "setA(props.v);",
+        "export function App(props) { return <div><Reader /><div {...props} ref={(pass(), <Child v={props.v} />)} /></div>; }",
+        true,
+        false,
+    ),
+    (
+        "#355 a ref that calls, no spread (twin)",
+        HELPERS,
+        "setA(props.v);",
+        "export function App(props) { return <div><Reader /><div ref={(pass(), <Child v={props.v} />)} /></div>; }",
+        true,
+        true,
+    ),
+    (
+        "#355 a ref beside a spread calling an absent prop throws",
+        SIGNAL,
+        "setA(props.v);",
+        "export function App(props) { try { return <div><Reader /><div {...props} ref={(props.f(), <Child v={props.v} />)} /></div>; } catch { return <div><Reader /></div>; } }",
+        false,
+        false,
+    ),
     (
         "S8 an alias (not followed)",
         SIGNAL,

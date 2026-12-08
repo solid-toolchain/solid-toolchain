@@ -89,7 +89,18 @@
 //! a component element's props and children (`<Show when={…}>{x}</Show>`: the component decides
 //! whether and when it reads them; [`Why::Component`], below every other undecided condition
 //! on the way, but a `<Show>` `lowerShow` may rewrite into a ternary, which is data), while a
-//! native element's run where the element is created.
+//! native element's run where the element is created. A native element's `children` attribute
+//! it does not render (#355, `crate::jsx::unrendered_children_attributes`: beside JSX children
+//! that render something, or shadowed by a later valued one, on an element without a spread)
+//! is dropped unevaluated by every build of Solid's transform, as a void element's children are
+//! by the DOM and SSR ones (#282): never `Runs`, the build's ([`Why::Environment`], a `Never`
+//! inside kept); with literal control flow read, where Solid's transform is proven to compile
+//! the module, `Never`. So is a component's `ref` that is no ref target
+//! (`crate::jsx::dropped_component_refs`: not a function, an array, a call, `this`, an
+//! identifier or a member, `ref={<b />}`, `ref={c ? a : b}`), which every build drops
+//! unevaluated, spread or not. A native element's `ref` beside a spread whose evaluation calls
+//! nothing (`crate::jsx::server_dropped_refs`) is dropped by the server build alone: its
+//! server reach is `Never` there, or the build's ([`Why::Environment`]), its client's as is.
 //!
 //! **Server functions** ([`Modes::find_extracted`] only: every other constructor reads none).
 //! A function the host's server-function pass extracts (its own sites, the caller's) is not
@@ -834,6 +845,8 @@ impl Modes {
             optional: None,
             components: Vec::new(),
             voids: Vec::new(),
+            unrendered: FxHashSet::default(),
+            server_dropped: FxHashSet::default(),
             control: control.map(|control| control.component),
             jsx: control.map(|control| control.jsx),
             marker_attested: control.is_some_and(|control| control.marker_attested),
@@ -1780,6 +1793,14 @@ struct Walk<'s> {
     components: Vec<(Reach, Reach)>,
     /// For each JSX element entered, its tag's span when it is a void element's (#282).
     voids: Vec<Option<Span>>,
+    /// The `children` attributes (by node) of the native elements entered that no build renders
+    /// (#355, `crate::jsx::unrendered_children_attributes`), and the components' `ref`s every
+    /// build drops (`crate::jsx::dropped_component_refs`). By node, not span: a lowered
+    /// element (TSRX) may have attributes with an empty span.
+    unrendered: FxHashSet<NodeId>,
+    /// The `ref` attributes (by node) of the native elements entered that the server build
+    /// drops (`crate::jsx::server_dropped_refs`: beside a spread, calling nothing).
+    server_dropped: FxHashSet<NodeId>,
     /// Which of Solid's components a JSX element renders, proven ([`Modes::find_with_control`]);
     /// `None`: literal control flow is not read.
     control: Option<&'s dyn Fn(NodeId) -> Option<SolidComponent>>,
@@ -2550,6 +2571,18 @@ impl<'a> Visit<'a> for Walk<'_> {
                 _ => {}
             }
         }
+        if let AstKind::JSXElement(element) = kind {
+            for attribute in crate::jsx::unrendered_children_attributes(element)
+                .chain(crate::jsx::dropped_component_refs(element))
+            {
+                solid_kernel::work::tick();
+                self.unrendered.insert(attribute.node_id());
+            }
+            for attribute in crate::jsx::server_dropped_refs(element) {
+                solid_kernel::work::tick();
+                self.server_dropped.insert(attribute.node_id());
+            }
+        }
         match kind {
             AstKind::JSXElement(element) => {
                 self.voids.push(match &element.opening_element.name {
@@ -2696,6 +2729,55 @@ impl<'a> Visit<'a> for Walk<'_> {
     /// (behind a getter; a function literal passed as it is: created, never called), a function
     /// literal a `<For each={[]}>` never calls.
     fn visit_jsx_attribute(&mut self, attribute: &JSXAttribute<'a>) {
+        // A native element's `children` attribute no build renders (#355), or a component's
+        // `ref` that is no ref target: the compiler drops its value unevaluated. Never, where Solid's transform is proven to compile the module
+        // (literal control flow read); otherwise the build's, never a `Runs`.
+        if let Some(value) = &attribute.value
+            && self.unrendered.contains(&attribute.node_id())
+            && !value.span().is_empty()
+        {
+            let reach = self.reach;
+            if self.control.is_some() {
+                self.never(value.span(), |walk| {
+                    walk::walk_jsx_attribute(walk, attribute)
+                });
+            } else {
+                let unknown = Run::Unknown(Why::Environment(attribute.name.span()));
+                let built = |run: Run| if run == Run::Never { run } else { unknown };
+                let dropped = Reach {
+                    client: built(reach.client),
+                    server: built(reach.server),
+                };
+                self.with_reach(value.span(), dropped, |walk| {
+                    walk::walk_jsx_attribute(walk, attribute);
+                });
+            }
+            self.reach = reach;
+            return;
+        }
+        // A native element's `ref` beside a spread that calls nothing: the server build drops
+        // it unevaluated, the client builds apply it. Never there, where Solid's transform is
+        // proven to compile the module; otherwise the build's, never a `Runs`.
+        if let Some(value) = &attribute.value
+            && self.server_dropped.contains(&attribute.node_id())
+            && !value.span().is_empty()
+        {
+            let reach = self.reach;
+            let server = if self.control.is_some() || reach.server == Run::Never {
+                Run::Never
+            } else {
+                Run::Unknown(Why::Environment(attribute.name.span()))
+            };
+            let dropped = Reach {
+                client: reach.client,
+                server,
+            };
+            self.with_reach(value.span(), dropped, |walk| {
+                walk::walk_jsx_attribute(walk, attribute);
+            });
+            self.reach = reach;
+            return;
+        }
         let control = self.parts.last().copied().unwrap_or_default();
         let name = match &attribute.name {
             JSXAttributeName::Identifier(name) => name.name.as_str(),

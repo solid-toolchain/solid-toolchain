@@ -1077,3 +1077,97 @@ fn a_void_elements_children_are_the_builds() {
         ],
     );
 }
+
+/// #355: every build drops a native element's `children` attribute it does not render (beside
+/// JSX children that render something, or shadowed by a later valued one) unevaluated: never
+/// `Runs`, the build's (a `Never` inside stays). Where Solid's transform is proven to compile
+/// the module, the dead-code facts read it `Never` (`solid_check`'s `CheckCx::dead`). The one
+/// it renders, and one where the builds disagree (beside children that render nothing, a bare
+/// `children` after it, a spread, a component's), keep their reach.
+#[test]
+fn an_unrendered_children_attribute_is_the_builds() {
+    check(
+        &format!(
+            "{WEB}const a = <div children={{m(\"a\")}}>text</div>;
+            const b = <div children={{m(\"b\")}} children={{m(\"c\")}} />;
+            const c = <div children=\"s\" children={{m(\"d\")}}>{{m(\"e\")}}</div>;
+            const d = <div children={{(m(\"f\"), <i title={{m(\"g\")}} />)}}><b /></div>;
+            const e = <div children={{false && m(\"h\")}}>text</div>;
+            const f = <div children={{m(\"i\")}}>{{/* c */}}</div>;
+            const g = <div children={{m(\"j\")}} children />;
+            const h = <div {{...data}} children={{m(\"k\")}}>text</div>;
+            const i = <p children={{m(\"l\")}} children=\"s\"><svg:g children={{m(\"m\")}}>t</svg:g></p>;"
+        ),
+        &[
+            ("a", "EE"),
+            ("b", "EE"),
+            ("c", "RR"),
+            ("d", "EE"),
+            ("e", "RR"),
+            ("f", "EE"),
+            ("g", "EE"),
+            ("h", "NN"),
+            ("i", "RR"),
+            ("j", "RR"),
+            ("k", "RR"),
+            ("l", "EE"),
+            ("m", "EE"),
+        ],
+    );
+}
+
+/// Every build drops a component's `ref` that is no ref target (`ref={<b />}`, a sequence, a
+/// conditional, spread or not) unevaluated, as official 2.0.3 and the Babel plugin do: never
+/// `Runs`, the build's. One it applies (a call, an array, a function, an identifier, a member,
+/// `as`/`satisfies` around one) keeps a component prop's reach, a native element's `ref` its own.
+#[test]
+fn a_dropped_component_ref_is_the_builds() {
+    check(
+        &format!(
+            "{WEB}const a = <C ref={{<b title={{m(\"a\")}} />}} />;
+            const b = <C ref={{(m(\"b\"), r)}} />;
+            const c = <C {{...data}} ref={{data.c ? m(\"c\") : r}} />;
+            const d = <C ref={{m(\"d\")}} />;
+            const e = <C ref={{[m(\"e\")]}} />;
+            const f = <C ref={{(m(\"f\") as any)}} />;
+            const g = <div ref={{(m(\"g\"), r)}} />;
+            const h = <C.D ref={{`${{m(\"h\")}}`}} />;"
+        ),
+        &[
+            ("a", "EE"),
+            ("b", "EE"),
+            ("c", "EE"),
+            ("d", "CC"),
+            ("e", "CC"),
+            ("f", "CC"),
+            ("g", "RR"),
+            ("h", "EE"),
+        ],
+    );
+}
+
+/// Beside a spread, the server build drops a native element's `ref` whose evaluation calls
+/// nothing, with the JSX in it (official 2.0.3 and the Babel plugin alike); the client builds
+/// apply it. One that calls something (a call in its JSX too) and one without a spread keep
+/// their reach.
+#[test]
+fn a_spread_s_ref_calling_nothing_is_the_server_build_s() {
+    check(
+        &format!(
+            "{WEB}const a = <div {{...data}} ref={{<b title={{() => m(\"a\")}} />}} />;
+            const b = <div ref={{data.c ? <i title={{() => m(\"b\")}} /> : r}} {{...data}} />;
+            const c = <div {{...data}} ref={{(m(\"c\"), r)}} />;
+            const d = <div ref={{<b title={{() => m(\"d\")}} />}} />;
+            const e = <div {{...data}} ref={{() => m(\"e\")}} />;
+            const f = <div {{...data}} ref={{<b title={{m(\"f\")}} />}} />;"
+        ),
+        &[
+            ("a", "RE"),
+            ("b", "DE"),
+            ("c", "RR"),
+            ("d", "RR"),
+            ("e", "RE"),
+            ("f", "RR"),
+        ],
+    );
+}
