@@ -250,6 +250,31 @@ fn a_renamed_apply_ref_and_a_fresh_ref_parameter_stay_apart() {
 }
 
 #[test]
+fn unrelated_user_names_keep_the_default_listener_and_ref_parameters() {
+    let source = r#"declare const C: any;
+declare function handler(data: any, event: any): void;
+const e2x = "the data";
+const r$9a: any = {};
+export const a = <><button onClick={[handler, e2x]} /><C ref={r$9a.current} /></>;
+"#;
+    for hydratable in [false, true] {
+        // Use a direct listener so the compiler emits the event parameter for click.
+        let generate = Generate::Dom(DomOptions {
+            delegate_events: false,
+            ..dom(hydratable)
+        });
+        let code = compile(source, generate, None);
+        let at = format!("hydratable={hydratable}:\n{code}");
+        assert!(code.contains("(e) => {"), "{at}");
+        assert!(code.contains("return handler(e2x, e);"), "{at}");
+        assert!(code.contains("ref(r$) {"), "{at}");
+        assert!(code.contains("r$9a.current = r$;"), "{at}");
+        let errors = early_errors(&code);
+        assert!(errors.is_empty(), "{at}\n{errors:?}");
+    }
+}
+
+#[test]
 fn a_ref_method_keeps_babel_s_parameter_when_the_module_spells_none() {
     // A property or a type member named `r$` is no binding.
     let source = "declare const C: any;\nconst o: { r$: any } = { r$: 1 };\nexport const a = <C ref={o.r$} />;\n";

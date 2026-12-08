@@ -189,3 +189,63 @@ fn long_output_keeps_each_summary_and_succeeds() {
     assert_eq!(lines.len(), 1820);
     assert!(summary.len() < 1024 * 1024, "{} bytes", summary.len());
 }
+
+#[test]
+fn multibyte_output_fits_the_byte_limit_and_keeps_each_summary() {
+    let base = "界".repeat(137);
+    let head = "語".repeat(137);
+    let file = "路".repeat(100);
+    let rows = |pass: &str, count| {
+        format!(
+            "| fixtures/{file}.tsx | solid/a | {base}… | {head}… | changed message | {pass} |\n"
+        )
+        .repeat(count)
+    };
+    let text = format!(
+        "1200 changed row(s) over compile (fixtures).\n\n{}\n\
+         Per rule (compile):\nsolid/a  fixtures  compile\n\n\
+         ### Hydration passes\n\n600 changed row(s) over hydratable (fixtures).\n\n{}\n\
+         Per rule (hydratable):\nsolid/a  fixtures  hydratable\n",
+        rows("compile", 1200),
+        rows("hydratable", 600),
+    );
+    // Reading the result as a String also checks that every retained line is valid UTF-8.
+    let summary = summary("multibyte", &text);
+    assert!(summary.len() < 1024 * 1024, "{} bytes", summary.len());
+    assert!(summary.contains(&rows("compile", 1)));
+    assert!(summary.contains(&rows("hydratable", 1)));
+    assert!(summary.contains("### Hydration passes\n"));
+    assert!(summary.contains("```text\nsolid/a  fixtures  compile\n```"));
+    assert!(summary.contains("```text\nsolid/a  fixtures  hydratable\n```"));
+    assert_eq!(summary.matches("more line(s) of this section").count(), 2);
+}
+
+/// Each per-rule summary has a byte budget of its own (200 KiB), the hydration section's rows
+/// theirs (200 KiB): with every share at its line count, long multibyte lines would otherwise
+/// pass the 1 MiB limit (rows 400 KiB + 400 KiB, summaries 2 × 300 lines of 1 KiB).
+#[test]
+fn multibyte_summaries_fit_their_byte_budget() {
+    let cell = "界".repeat(137);
+    let rows = |pass: &str, count| {
+        format!("| fixtures/a.tsx | solid/a | {cell}… | {cell}… | changed message | {pass} |\n")
+            .repeat(count)
+    };
+    let summary_lines =
+        |pass: &str| format!("solid/{}  fixtures  {pass}\n", "語".repeat(340)).repeat(300);
+    let text = format!(
+        "1200 changed row(s) over compile (fixtures).\n\n{}\n\
+         Per rule (compile):\n{}\n\
+         ### Hydration passes\n\n600 changed row(s) over hydratable (fixtures).\n\n{}\n\
+         Per rule (hydratable):\n{}",
+        rows("compile", 1200),
+        summary_lines("compile"),
+        rows("hydratable", 600),
+        summary_lines("hydratable"),
+    );
+    let summary = summary("multibyte-summaries", &text);
+    assert!(summary.len() < 1024 * 1024, "{} bytes", summary.len());
+    assert_eq!(summary.matches("more line(s) of this section").count(), 2);
+    assert_eq!(summary.matches("more line(s) of this summary").count(), 2);
+    assert!(summary.contains("### Hydration passes\n"));
+    assert!(summary.contains("```text\nsolid/語"));
+}
