@@ -26,7 +26,7 @@
 use oxc_ast::ast::*;
 use solid_kernel::{Edit, Span, Suggestion};
 
-use crate::{Check, CheckCx, Visits};
+use crate::{Check, CheckCx, FixOutput, Visits};
 
 /// Which components should self-close when they can.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,6 +157,12 @@ pub(crate) const RULE: crate::RuleMeta =
         .with_options(&["component", "html"]);
 
 impl Check for SelfClosingComp {
+    /// Self-closing an element without children, or writing its closing tag, compiles to the
+    /// same template and props (the fix-offer gate, #232 part A).
+    fn fix_output(&self) -> FixOutput {
+        FixOutput::Same
+    }
+
     fn rule(&self) -> &'static str {
         "solid/self-closing-comp"
     }

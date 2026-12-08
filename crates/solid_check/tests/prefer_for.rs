@@ -502,6 +502,10 @@ fn a_fix_only_where_the_rows_show_the_same_after_an_update() {
         // A function made there (called later with what it captured), a branch it returns from.
         "export const a = <ul>{Array.from(rows()).map((x) => { const f = () => x; return <li title={f}>{x}</li>; })}</ul>;",
         "const on = true;\nexport const a = <ul>{Array.from(rows()).map((x) => { if (on) return <b>{x}</b>; return <i>{x}</i>; })}</ul>;",
+        // The fix-offer gate (#232 part A): `Object.entries` of a value not written in place
+        // may read `location` off the global object (F4 opaque), and a patch there would see
+        // `<For>` stop calling `Array.prototype.map`.
+        "export const a = <ul>{Object.entries(rows()).map(([key, value]) => <li title={key}>{value}</li>)}</ul>;",
     ] {
         let source = format!("{header}{body}");
         let diagnostics = check(RULE, &source);
@@ -553,10 +557,6 @@ fn a_fix_only_where_the_rows_show_the_same_after_an_update() {
         (
             "export const a = <ul>{([{ label: 'a', n: sel() }] as const).map(({ label, n }) => <li title={label}>{n}</li>)}</ul>;",
             "{({ label, n }) => <li title={label}>{n}</li>}",
-        ),
-        (
-            "export const a = <ul>{Object.entries(rows()).map(([key, value]) => <li title={key}>{value}</li>)}</ul>;",
-            "{([key, value]) => <li title={key}>{value}</li>}",
         ),
         // A component's props are read where the component reads them, under both forms.
         (

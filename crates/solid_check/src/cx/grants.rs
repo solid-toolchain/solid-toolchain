@@ -225,6 +225,11 @@ impl<'a> CheckCx<'_, 'a> {
         if self.server_code().holds(span) || !self.runs(span) {
             return;
         }
+        // The fix-offer gate (`CheckCx::push`, #232 part A): no fix, granted or not.
+        if self.withholds_fixes() {
+            self.report(span, message, Vec::new());
+            return;
+        }
         // T7: the fix gate too (`Ask::Verify`), asked with the grant's own questions.
         let mut questions = grant;
         questions.extend(Question::verify(&granted));

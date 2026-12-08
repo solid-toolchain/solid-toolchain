@@ -6181,3 +6181,65 @@ fn review_of_f4_precision() {
         find,
     );
 }
+
+/// #232 part A: `innerHTML` or `textContent` spelled in place as text with no `<` and no `&`, on
+/// a native element whose content is not code (not `script`, not `style`), writes that text and
+/// nothing else: no code. Anything else stays opaque: a value not spelled in place, markup, a
+/// character reference (it may decode to `<`), a `<script>` or `<style>`, a custom element, a
+/// component's prop, `prop:innerHTML`, `outerHTML`.
+#[test]
+fn markup_free_text_in_innerhtml_is_no_code() {
+    for source in [
+        "export const A = () => <p innerHTML=\"Hello\" />;",
+        "export const A = () => <p innerHTML={\"Hello\"} />;",
+        "export const A = () => <p innerHTML={`Hello world`} />;",
+        "export const A = () => <div innerHTML=\"a > b\" />;",
+        "export const A = () => <p textContent=\"Hi\" />;",
+        "export const A = () => <p innerHTML={5} />;",
+        "export const A = () => <p innerHTML={(1e21)} />;",
+        "export const A = () => <p innerHTML={-1.5} />;",
+        "export const A = () => <p textContent={\"Hi\"} />;",
+        "export const A = () => <template innerHTML=\"x\" />;",
+    ] {
+        assert!(all_intact(source), "every group intact expected:\n{source}");
+    }
+    check(
+        &[
+            (
+                "export const A = () => <p innerHTML=\"<b>x</b>\" />;",
+                Opaque,
+            ),
+            ("export const A = () => <p innerHTML=\"&lt;b>\" />;", Opaque),
+            (
+                "export const A = () => <p innerHTML={\"&lt;img>\"} />;",
+                Opaque,
+            ),
+            ("export const A = () => <p innerHTML={html} />;", Opaque),
+            ("export const A = () => <p innerHTML={5n} />;", Opaque),
+            (
+                "const t = \"Hello\"; export const A = () => <p innerHTML={t} />;",
+                Opaque,
+            ),
+            ("export const A = () => <p innerHTML={`a${b}`} />;", Opaque),
+            (
+                "export const A = () => <style innerHTML=\"p{}\" />;",
+                Opaque,
+            ),
+            (
+                "export const A = () => <style textContent=\"x\" />;",
+                Opaque,
+            ),
+            ("export const A = () => <x-a innerHTML=\"x\" />;", Opaque),
+            ("export const A = () => <A innerHTML=\"x\" />;", Opaque),
+            ("export const A = () => <p prop:innerHTML=\"x\" />;", Opaque),
+            ("export const A = () => <p outerHTML=\"x\" />;", Opaque),
+            ("export const A = () => <p innerhtml=\"x\" />;", Opaque),
+            (
+                "export const A = () => <p {...{ innerHTML: \"x\" }} />;",
+                Opaque,
+            ),
+            ("export const A = () => <p textContent={t} />;", Opaque),
+        ],
+        find,
+    );
+}

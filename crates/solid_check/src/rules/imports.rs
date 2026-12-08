@@ -48,7 +48,7 @@ use solid_syntax::comments::Meaning;
 
 use crate::fix::{self, PlainComments};
 use crate::types::{Ask, Question, SolidModule, TypeScope};
-use crate::{Check, CheckCx, Needs};
+use crate::{Check, CheckCx, FixOutput, Needs};
 
 pub struct Imports;
 
@@ -146,6 +146,12 @@ fn preferred(name: &str) -> Option<SolidModule> {
 pub(crate) const RULE: crate::RuleMeta = crate::RuleMeta::new(&Imports, crate::Presets::all(1));
 
 impl Check for Imports {
+    /// Reported only where the import does not link: the module does not load as written
+    /// (the fix-offer gate, #232 part A).
+    fn fix_output(&self) -> FixOutput {
+        FixOutput::NotLoaded
+    }
+
     fn rule(&self) -> &'static str {
         "solid/imports"
     }

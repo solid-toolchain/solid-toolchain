@@ -2585,7 +2585,10 @@ struct Scan<'s, 'a> {
     /// The attributes being visited are a native element's ([`inert`]).
     native: bool,
     /// This JSX element has no children. Narrowed while its opening tag is visited to where
-    /// a quoted content property can be checked for markup-free text.
+    /// a content property can be checked for markup-free text: a [native](Scan::native)
+    /// element's whose content is not code (any tag but `script` and `style`, any case), with
+    /// no spread and no `children` or `is` attribute. Its `innerHTML` or `textContent` spelled
+    /// as markup-free text writes that text and nothing else (#232 part A, #361).
     text_sink: bool,
     /// The attributes being visited may be an element's, written as its attributes or members
     /// ([`navigating`]): a lowercase tag (a custom element's too), a namespaced tag, or a tag
@@ -7098,7 +7101,13 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         let decoded = spelled
             .filter(|text| text.contains('&'))
             .map(decode_jsx_attribute_entities);
-        // A backslash is no markup-free text: `@solidjs/babel-plugin`'s DOM output (which
+        // `<p innerHTML="Hello" />`, `<p textContent={"Hi"} />`, `<p innerHTML={-5} />` on a
+        // native element whose content is not code (`text_sink`): markup-free text or a number,
+        // spelled in place, parses to that text alone (#232 part A). A binding's value is not
+        // followed (`innerHTML={T}`).
+        //
+        // A quoted text is read decoded ([`decode_jsx_attribute_entities`]), and a backslash in
+        // it is no markup-free text: `@solidjs/babel-plugin`'s DOM output (which
         // `@solidjs/vite-plugin` compiles with) prints a quoted property's source text as its
         // JavaScript string, escapes decoded (`innerHTML="\x3cimg onerror=…\x3e"` writes an
         // `<img>`), while this compiler and `@solidjs/compiler` keep the backslash; no host
@@ -7107,11 +7116,41 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         let markup_free = self.text_sink
             && namespace.is_none()
             && matches!(name, "innerHTML" | "textContent")
-            && spelled.is_some_and(|text| !text.contains('\\'))
-            && decoded
-                .as_deref()
-                .or(spelled)
-                .is_some_and(|text| !text.contains(['<', '&']));
+            && match &attribute.value {
+                Some(JSXAttributeValue::StringLiteral(_)) => spelled
+                    .filter(|text| !text.contains('\\'))
+                    .map(|text| decoded.as_deref().unwrap_or(text))
+                    .filter(|text| !text.contains(['<', '&'])),
+                Some(JSXAttributeValue::ExpressionContainer(container)) => {
+                    match container.expression.as_expression() {
+                        // A number's text is digits, a sign, `.`, `e`, `Infinity` or `NaN`.
+                        Some(expression)
+                            if match expression.get_inner_expression() {
+                                Expression::NumericLiteral(_) => true,
+                                Expression::UnaryExpression(unary) => {
+                                    matches!(
+                                        unary.operator,
+                                        UnaryOperator::UnaryNegation | UnaryOperator::UnaryPlus
+                                    ) && matches!(
+                                        unary.argument.get_inner_expression(),
+                                        Expression::NumericLiteral(_)
+                                    )
+                                }
+                                _ => false,
+                            } =>
+                        {
+                            Some("")
+                        }
+                        // A `&` may decode to `<` and is not taken.
+                        Some(expression) => {
+                            Self::spelled_text(expression).filter(|text| !text.contains(['<', '&']))
+                        }
+                        None => None,
+                    }
+                }
+                _ => None,
+            }
+            .is_some();
         if !markup_free
             && (listed(CODE_MEMBERS, name)
                 || (self.scripted && listed(CODE_WRITES, name))

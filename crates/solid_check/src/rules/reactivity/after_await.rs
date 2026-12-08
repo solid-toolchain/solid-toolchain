@@ -455,7 +455,8 @@ fn returned_read(expression: &Expression<'_>) -> Option<(Span, bool)> {
 ///   handler written in place on an element of that template (a tag of [`FOLLOWED`]; a
 ///   `button`'s `type` absent or `"button"`),
 ///   whose tag F1 proves created (its handler set with it) and whose owner lives on (M6 P2), that neither it nor an ancestor of the template makes inert
-///   (`disabled`, `inert`, `hidden`, `popover`, a `ref`, a spread, a namespaced attribute; only
+///   (`disabled`, `inert`, `hidden`, `popover`, a `ref`, a spread, a namespaced attribute, a
+///   content property: `innerHTML`, `textContent`, `innerText`, `children`; only
 ///   tags of [`FOLLOWED`] on the way), in a module whose own code reaches no element and leaves the listeners and the DOM
 ///   intact ([`CheckCx::may_reach_elements`]: shape 6's `ref` with a capture listener). A
 ///   premise: a user can click a button the page shows (no page style hides it).
@@ -608,9 +609,23 @@ fn walk_shown(cx: &CheckCx<'_, '_>, element: &JSXElement<'_>, clean: bool, shown
             continue;
         };
         let name = name.name.as_str();
-        if ["ref", "disabled", "inert", "hidden", "popover"]
-            .iter()
-            .any(|blocked| name.eq_ignore_ascii_case(blocked))
+        // A content property (`innerHTML`, `textContent`, `innerText`, `children`) replaces
+        // what the element holds: a read inside may never show. This was F4's to silence
+        // while any such attribute made the module opaque; markup-free text no longer does
+        // (#232 part A).
+        if [
+            "ref",
+            "disabled",
+            "inert",
+            "hidden",
+            "popover",
+            "innerhtml",
+            "textcontent",
+            "innertext",
+            "children",
+        ]
+        .iter()
+        .any(|blocked| name.eq_ignore_ascii_case(blocked))
         {
             clean = false;
         }
