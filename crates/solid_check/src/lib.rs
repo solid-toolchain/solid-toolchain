@@ -35,7 +35,7 @@ use solid_syntax::Module;
 use types::{ImportedToken, Pending, Question};
 
 mod attested;
-pub use attested::Unattested;
+pub use attested::{Unattested, marker_excerpt, marker_reason};
 mod built_ins;
 mod cx;
 pub mod depth;
@@ -791,7 +791,7 @@ pub fn run_typed(
     let rules = match out.unattested {
         Unattested::No => rules,
         Unattested::BuiltIns => return out,
-        Unattested::Marker => {
+        Unattested::Marker(_) => {
             blind = rules
                 .iter()
                 .filter(|setting| setting.check.marker_blind())
