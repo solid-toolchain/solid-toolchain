@@ -2471,7 +2471,7 @@ fn crossing(body: Option<&FunctionBody<'_>>) -> bool {
 /// constructor runs at the clone) or an `is` attribute, a spread, a `ref`, a `use:` directive,
 /// an event handler of any spelling (a detached image still loads and fires `error`), and
 /// markup written as HTML (`innerHTML`, which may hold an inline handler).
-fn hands_out(element: &JSXElement<'_>) -> bool {
+pub fn hands_out(element: &JSXElement<'_>) -> bool {
     let custom = match &element.opening_element.name {
         JSXElementName::Identifier(name) => name.name.contains('-'),
         JSXElementName::NamespacedName(_) => false,

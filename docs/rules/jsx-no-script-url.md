@@ -63,6 +63,7 @@ browser treats as a URL, in a build that may render it. Each step is a fact:
 | Value gate | the transform's entity decoder; `Values::each_leaf`, `Values::prefix` | a string written in place that is no `javascript:` URL, or a value whose every leaf the constants know is none (a member read, a call, a prop), is dropped before anything is planned |
 | Build | `CheckCx::lands` (#230: `CheckCx::reach`, `CheckCx::dead`, the call graph) | the client's (DOM; a hydrating client when the host says so, judged both as it adopts the markup and as it renders fresh) and the server's (unless the host says none renders), each where the element lands: it is in its function's result (returned, through `?:`, `||`, `??`, the right of `&&`, an array literal, a sequence's last, a native element's or a fragment's children, or a `const` of that function read there; not built and dropped, stored or at the module's top level) and runs whenever an entry runs (an exported function), with `Run::Runs` in its own function and at each render site or direct call up to that entry, each in its own function's result (no data, environment or component condition; no callback, no function passed or stored), and the dead-code fact does not prove the build never builds it (ruling M, below) |
 | Emitted | `Render::emitted` | the mode emits the element |
+| Placed | `CheckCx::inserted_into_text` | not a template inserted below an element a raw text element's content turns into text (`<title><b>{<a …/>}</b></title>`): the client never places it, the server's markup holds it as text |
 | Sink | `Render::namespace`, `solid_html::url` | the namespace the parser creates the element in, in that mode, makes the attribute a URL sink |
 | Final writer | `Render::writers` | the attribute is the sink's winner; nothing else on the element may write it (a `ref` aside: it runs after the attributes are written) |
 | Text | the render facts' write, `print`, `Values::prefix` | a folded value parsed as markup; a known run-time value printed by Solid 2.0.4's table; a known start that decides the scheme |
@@ -76,6 +77,21 @@ writes it, which the module does not see: only a root whose own tag decides it (
 HTML wherever it is) and what is below it has a namespace there. So `<a href>` returned by a
 component is judged in the DOM's template, which is what a fresh client builds; the server's
 markup of the same root is not judged.
+
+A template inserted into text (`CheckCx::inserted_into_text`, opus-355 review): where an
+expression container's whole expression is a native element written below an element `E` in
+the content of an HTML raw text or escapable raw text element `P` (`script`, `style`, `xmp`,
+`iframe`, `noembed`, `noframes`, `plaintext`, `title`, `textarea`; `E` never `P` itself), the
+template's parse makes `P`'s content one text node: the client's walk to `E` reaches it or
+`null`, and Solid's `insert` throws there, so the client never places the inserted template
+(one of native elements and text only, none of which hands its nodes to code: no `ref`,
+spread, handler, `use:`, custom element, `innerHTML` or `children` attribute). The server's markup holds it inside
+`P`'s text where nothing written before it in `P` may end that text (no element of `P`'s tag,
+container, component, expression attribute, `<` or entity before it). Inserted into `P` itself
+(`<title>{<a …/>}</title>`), the client appends a real element: reported. `noscript` (parsed
+per the scripting flag) and a `select` (a browser whose parser keeps `<b>` there places the
+element) are not claimed. Missed: a component or insert that ends `P`'s text in the server's
+markup before a root the markup does not decide (`<a>`), which then holds an HTML `<a>`.
 
 The known start (`Values::prefix`) is new too: the constants' answer for a string whose start
 is known when the rest is not (a template's quasis and known substitutions up to the first

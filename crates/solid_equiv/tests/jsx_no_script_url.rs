@@ -1623,3 +1623,191 @@ fn dead_forms_hold_in_development() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// The raw text and escapable raw text elements whose content the HTML parser reads as text
+/// (`solid_check`'s `CheckCx::inserted_into_text`).
+const RAW_TEXT_TAGS: &[&str] = &[
+    "script",
+    "style",
+    "xmp",
+    "iframe",
+    "noembed",
+    "noframes",
+    "plaintext",
+    "title",
+    "textarea",
+];
+
+/// The opus-355 review's claim (`jsx-no-script-url` and JSX in `<title>`, `<script>`, ...), per
+/// raw text tag `P`: the probe's shape with `P` for its tag, and what the rule and the runs
+/// must show. A template inserted below an element `P`'s content turns into text is never
+/// placed by the client (`insert` into a text node or `null` throws) and is text in the
+/// server's markup; inserted into `P` itself, the client appends a real element.
+const RAW_TEXT: &[(&str, Expect)] = &[
+    (
+        r#"const Inner = () => <div><P><b>{<a href="javascript:void(0)">x</a>}</b></P></div>;"#,
+        Safe,
+    ),
+    (
+        r#"const Inner = () => <div><P><i>{<b><a href="javascript:void(0)">x</a></b>}</i></P></div>;"#,
+        Safe,
+    ),
+    (
+        r#"const Inner = () => <div><P><a href="javascript:void(0)">x</a></P></div>;"#,
+        Safe,
+    ),
+    // The twins: inserted into `P` itself, the client appends the element.
+    (
+        r#"const Inner = () => <div><P>{<a href="javascript:void(0)">x</a>}</P></div>;"#,
+        Reported(1),
+    ),
+    (
+        r#"const Inner = () => <div><P>x{<b><a href="javascript:void(0)">x</a></b>}</P></div>;"#,
+        Reported(1),
+    ),
+    // A template that hands its node to code: mounted by it.
+    (
+        r#"const Inner = () => <div><P><b>{<a ref={(el) => document.body.append(el)} href="javascript:void(0)">x</a>}</b></P></div>;"#,
+        Reported(1),
+    ),
+    // Content written by a `children` attribute: a `ref` there hands out its element, whose
+    // parent is the template's root.
+    (
+        r#"const Inner = () => <div><P><b>{<a href="javascript:void(0)" children={<i ref={(el) => queueMicrotask(() => document.body.append(el.parentNode))} />} />}</b></P></div>;"#,
+        Reported(1),
+    ),
+];
+
+/// Server twins: markup before the template that ends `P`'s text in the server's markup (a
+/// component's `</title>`), where the template's root is a breakout tag.
+const RAW_TEXT_SERVER: &[Probe] = &[
+    probe(
+        r#"const C = () => <title />;
+const Inner = () => <div><title><i><C />{<b><a href="javascript:void(0)">x</a></b>}</i></title></div>;"#,
+        Reported(1),
+    ),
+    // The same breakout before a root the server's markup does not decide (`<a>`, which may be
+    // SVG's where a caller writes it): the client never places it, and the server's markup is
+    // not judged there. A miss: the breakout puts an HTML `<a>` in the server's markup.
+    probe(
+        r#"const C = () => <title />;
+const Inner = () => <div><title><i><C />{<a href="javascript:void(0)">x</a>}</i></title></div>;"#,
+        Missed,
+    ),
+    probe(
+        r#"const Inner = () => <div><title><i title="t" hidden>{<p>t<a href="javascript:void(0)">x</a></p>}</i></title></div>;"#,
+        Safe,
+    ),
+];
+
+/// [`RAW_TEXT`] and [`RAW_TEXT_SERVER`] against Solid 2.0.4, compiled by this compiler and by
+/// the official `@solidjs/compiler` 2.0.3 (where `pnpm install` put it), each with `validate:
+/// false`: by default both refuse some of these templates as malformed (`<title><b>`), which
+/// the rule does not take as attested, and the output is otherwise the same; ours in the
+/// development build too. The fresh DOM after mount, the server's markup as the parser builds
+/// it, and the hydrated DOM.
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn a_template_inserted_into_raw_text_holds_to_the_runtime() {
+    let probes: Vec<(String, Expect)> = RAW_TEXT_TAGS
+        .iter()
+        .flat_map(|tag| {
+            RAW_TEXT.iter().map(move |(shape, expect)| {
+                (
+                    shape
+                        .replace("<P>", &format!("<{tag}>"))
+                        .replace("</P>", &format!("</{tag}>")),
+                    *expect,
+                )
+            })
+        })
+        .chain(
+            RAW_TEXT_SERVER
+                .iter()
+                .map(|probe| (probe.source.to_owned(), probe.expect)),
+        )
+        .collect();
+    let sources: Vec<String> = probes
+        .iter()
+        .map(|(source, _)| format!("// @ts-nocheck\n{source}\n{HARNESS}"))
+        .collect();
+    let mut failures = Vec::new();
+    for ((probe, expect), source) in probes.iter().zip(&sources) {
+        let expected = match expect {
+            Reported(count) => *count,
+            Safe | Missed => 0,
+        };
+        let found = rule(source, false).len();
+        if found != expected {
+            failures.push(format!(
+                "{probe}: the rule reports {found}, the probe says {expected}"
+            ));
+        }
+    }
+    // The official compiler pnpm installed (with its native binding beside it), linked where a
+    // backend spec can name it: its store path holds a `+`, the spec's separator.
+    let installed = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../node_modules/.pnpm/@solidjs+compiler@2.0.3/node_modules");
+    let official = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("official-2.0.3");
+    let link = official.join("node_modules");
+    if !link.exists() {
+        std::fs::create_dir_all(&official).unwrap();
+        std::os::unix::fs::symlink(installed.canonicalize().unwrap(), &link).unwrap();
+    }
+    let backends = [
+        (
+            Backend::parse("ours+validate=false").unwrap(),
+            Build::Production,
+        ),
+        (
+            Backend::parse("ours+validate=false+dev=true").unwrap(),
+            Build::Development,
+        ),
+        (
+            Backend::parse(&format!("official:{}+validate=false", official.display())).unwrap(),
+            Build::Production,
+        ),
+    ];
+    let cases: Vec<CaseInput> = sources
+        .iter()
+        .enumerate()
+        .map(|(at, source)| CaseInput::single(input(&format!("raw-text-{at}"), source)))
+        .collect();
+    for (backend, build) in &backends {
+        let config = Config {
+            a: backend,
+            b: backend,
+            threads: 2,
+            save_a: None,
+            normalize_keys: false,
+            fix_check: None,
+            dump: true,
+            progress: false,
+        };
+        for ((probe, expect), result) in probes.iter().zip(run_in(&cases, &config, *build)) {
+            let label = &backend.label;
+            if result.crashed() {
+                failures.push(format!("{label}: {probe}: crashed: {:?}", result.crash));
+                continue;
+            }
+            let held = result.logs.as_ref().and_then(|logs| {
+                Some([
+                    scans(logs, "client a:dom", "after")?,
+                    scans(logs, "hydrate a:domH", "before")?,
+                    scans(logs, "hydrate a:domH", "after")?,
+                ])
+            });
+            let Some(held) = held else {
+                failures.push(format!("{label}: {probe}: no scan: {:?}", result.logs));
+                continue;
+            };
+            let held = held.map(|scan| holds_script_url(&scan));
+            if held.iter().any(|held| *held) != matches!(expect, Reported(_) | Missed) {
+                failures.push(format!(
+                    "{label}: {probe}: a `javascript:` URL in the DOM, the server's markup, the hydrated DOM: {held:?}, the probe says {expect:?}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
