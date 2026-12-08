@@ -452,8 +452,26 @@ mod tests {
             &[T("><p>"), O("<i>"), O("</i>"), O(""), T("</p></div>")],
             &[T(">"), H, O("<x-y>"), H, T("</div>")],
             // Ranges at a part's start and end, around holes, in consecutive parts.
-            &[O("<u>"), T(">"), H, O("<b>"), T("x"), O("</b>"), H, O("<i>")],
-            &[T("><p>"), O("<b>é</b>"), H, O("ü"), H, T("</p>"), O("<tr>"), H],
+            &[
+                O("<u>"),
+                T(">"),
+                H,
+                O("<b>"),
+                T("x"),
+                O("</b>"),
+                H,
+                O("<i>"),
+            ],
+            &[
+                T("><p>"),
+                O("<b>é</b>"),
+                H,
+                O("ü"),
+                H,
+                T("</p>"),
+                O("<tr>"),
+                H,
+            ],
             // Parts with no range between parts with ranges; trailing empty parts.
             &[T(">"), O("<a>"), H, T("<p>"), H, O("<td>"), H, H, H],
             // Markup a range hides that would change the scan's state if read.
@@ -486,6 +504,9 @@ mod tests {
             }
         }
         parts.push_str("</div>");
-        assert_eq!(parts.validation_markup(), parts.validation_markup_reference());
+        assert_eq!(
+            parts.validation_markup(),
+            parts.validation_markup_reference()
+        );
     }
 }
