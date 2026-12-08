@@ -67,11 +67,15 @@ configured, as the table shows, so the message makes no claim about the server's
     the former);
   - where the pass rejects the file (a re-export, a destructured export, …): the compile
     fails and nothing registers;
-  - where an export is never a function (`export const x = 1`, `solid/valid-use-server`):
-    `registerServerReference` throws when the server build loads the module, so every client
-    call rejects;
+  - unless every export is proven a function (a function declaration, or an arrow or
+    function expression, through TS wrappers and aliases): the server build registers every
+    export when it loads the module, and `registerServerReference` throws on any other value,
+    so every client call rejects. That covers `export const x = 1` (`solid/valid-use-server`)
+    and an export the syntax does not settle: `export const db = createDb()`, a wrapper's
+    call, `new`, a member, a class (probed: a call giving an object throws at load);
   - for a function no export reaches, one nested in an export, or one passed to a wrapper
-    (`export const f = wrap(() => …)` registers what the wrapper returns).
+    (`export const f = wrap(() => …)` registers what the wrapper returns, and makes the file
+    silent).
 - The function must not be `async`, must not be a generator, and must have at least one
   `return <value>`.
 - Every `return` of its own body must give a value that is never a Promise, whatever the

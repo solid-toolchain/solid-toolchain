@@ -29,9 +29,9 @@
 //! (`CheckCx::server_module`, the pass's export trace; [`exported_functions`]). The server build
 //! registers each export's traced value, the client build is a reference per export, the same
 //! `createServerReference` a function-level site gets (probed). Nothing where the analysis
-//! options' directive is not the host's, where the pass rejects the file, or where an export is
-//! never a function (`registerServerReference` throws when the server loads the module: every
-//! client call rejects).
+//! options' directive is not the host's, where the pass rejects the file, or unless every export
+//! is proven a function (`registerServerReference` throws on any other value when the server
+//! loads the module: every client call rejects).
 //!
 //! **Value kinds** (M15, [`Kinds`], [`conversion`]): a read that gives a primitive whenever it
 //! gives anything. Solid's `isServer`, imported by name from `@solidjs/web` (2.0.4: `const
@@ -163,29 +163,26 @@ impl Check for RequireAsyncServerFunction {
         // a reference per export, whose call fetches (the same `createServerReference` a
         // function-level site gets). Only where the analysis options' directive is the host's
         // (`CheckCx::server_module` is found under the former) and the pass accepts the file
-        // (otherwise the compile fails and nothing registers), and where no export is a value
-        // that is never a function: `registerServerReference` throws on it when the server
-        // build loads the module (`solid/valid-use-server`), so every client call rejects.
+        // (otherwise the compile fails and nothing registers), and where every export is a
+        // function written as one: `registerServerReference` throws on any other value when
+        // the server build loads the module (`solid/valid-use-server`'s runtime oracle), so
+        // an export not proven a function (`export const db = createDb()`) may make every
+        // client call reject.
         let exported: Vec<NodeId>;
         let sites: &[NodeId] =
             if solid_semantic::server::module_level(&cx.module.program, directive) {
                 if cx.options.server.directive != directive.as_str() {
                     return;
                 }
-                let Some(exports) = cx
+                let Some(functions) = cx
                     .server_module()
                     .filter(|server| server.error.is_none())
                     .and_then(|server| server.module.as_ref())
-                    .filter(|exports| {
-                        exports
-                            .bindings
-                            .iter()
-                            .all(|binding| binding.not_a_function.is_none())
-                    })
+                    .and_then(|exports| exported_functions(&cx.module.program, exports))
                 else {
                     return;
                 };
-                exported = exported_functions(&cx.module.program, exports);
+                exported = functions;
                 &exported
             } else {
                 cx.server_functions(directive)
@@ -268,51 +265,82 @@ impl Check for RequireAsyncServerFunction {
 
 /// The functions a module-level directive file registers ([`ModuleExports`]), sorted: a
 /// top-level function declaration the pass bubbles (`Binding::Function`), or a top-level
-/// declarator's initializer when it is a function written directly (`Binding::Variable`; any
-/// other initializer, such as a wrapper's call, is no function the rule reads). The generated
-/// default binding (`export default () => …`) is left out, as at function level: TypeScript may
-/// give it an expected type.
-fn exported_functions(program: &Program<'_>, exports: &ModuleExports) -> Vec<NodeId> {
+/// declarator's initializer when it is a function written directly (`Binding::Variable`).
+/// `None` unless every registered value is proven a function (a function declaration, or an
+/// arrow or function expression through TS wrappers): the server build registers every
+/// export when it loads the module, and `registerServerReference` throws on a value that is
+/// not a function (a call's result, `new`, a member, a class), so every client call rejects.
+/// A wrapped function (`(() => …) as T`) and the generated default binding (`export default
+/// () => …`) are proven functions but no site, as at function level: TypeScript may give them
+/// an expected type.
+fn exported_functions(program: &Program<'_>, exports: &ModuleExports) -> Option<Vec<NodeId>> {
+    fn function_written(expression: &Expression<'_>) -> bool {
+        match expression {
+            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) => true,
+            Expression::TSAsExpression(inner) => function_written(&inner.expression),
+            Expression::TSSatisfiesExpression(inner) => function_written(&inner.expression),
+            Expression::TSNonNullExpression(inner) => function_written(&inner.expression),
+            Expression::TSTypeAssertion(inner) => function_written(&inner.expression),
+            _ => false,
+        }
+    }
     let mut declarators: FxHashSet<NodeId> = FxHashSet::default();
     let mut functions: Vec<NodeId> = Vec::new();
+    let mut default_export = false;
     for binding in &exports.bindings {
         match binding.binding {
             Binding::Function(function) => functions.push(function),
             Binding::Variable(declarator) => {
                 declarators.insert(declarator);
             }
-            Binding::DefaultExport => {}
+            Binding::DefaultExport => default_export = true,
         }
     }
-    if !declarators.is_empty() {
-        for statement in &program.body {
-            solid_kernel::work::tick();
-            let declaration = match statement {
-                Statement::VariableDeclaration(declaration) => declaration,
-                Statement::ExportDeclaration(export) => match &export.declaration {
-                    Declaration::VariableDeclaration(declaration) => declaration,
-                    _ => continue,
-                },
+    let mut found = 0;
+    for statement in &program.body {
+        solid_kernel::work::tick();
+        let declaration = match statement {
+            Statement::VariableDeclaration(declaration) => declaration,
+            Statement::ExportDeclaration(export) => match &export.declaration {
+                Declaration::VariableDeclaration(declaration) => declaration,
                 _ => continue,
-            };
-            for declarator in &declaration.declarations {
-                if !declarators.contains(&declarator.node_id()) {
-                    continue;
-                }
-                match &declarator.init {
-                    Some(Expression::ArrowFunctionExpression(arrow)) => {
-                        functions.push(arrow.node_id())
+            },
+            Statement::ExportDefaultDeclaration(export) if default_export => {
+                let function = match &export.declaration {
+                    ExportDefaultDeclarationKind::FunctionDeclaration(function) => {
+                        function.body.is_some()
                     }
-                    Some(Expression::FunctionExpression(function)) => {
-                        functions.push(function.node_id())
-                    }
-                    _ => {}
+                    declaration => declaration.as_expression().is_some_and(function_written),
+                };
+                if !function {
+                    return None;
                 }
+                default_export = false;
+                continue;
+            }
+            _ => continue,
+        };
+        for declarator in &declaration.declarations {
+            if !declarators.contains(&declarator.node_id()) {
+                continue;
+            }
+            found += 1;
+            match &declarator.init {
+                Some(Expression::ArrowFunctionExpression(arrow)) => functions.push(arrow.node_id()),
+                Some(Expression::FunctionExpression(function)) => {
+                    functions.push(function.node_id())
+                }
+                Some(init) if function_written(init) => {}
+                _ => return None,
             }
         }
     }
+    // Every traced declarator, and the default export, read.
+    if found != declarators.len() || default_export {
+        return None;
+    }
     functions.sort_unstable();
-    functions
+    Some(functions)
 }
 
 /// The site being read: its head and what its `return`s proved so far.
