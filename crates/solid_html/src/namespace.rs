@@ -29,8 +29,8 @@ pub fn root_namespace(tag: &str, xmlns: Option<&str>) -> Namespace {
     match crate::xml_wrapper(tag, xmlns) {
         Some("svg") => Namespace::Svg,
         Some(_) => Namespace::MathMl,
-        None if tag == "svg" => Namespace::Svg,
-        None if tag == "math" => Namespace::MathMl,
+        None if tag.eq_ignore_ascii_case("svg") => Namespace::Svg,
+        None if tag.eq_ignore_ascii_case("math") => Namespace::MathMl,
         None => Namespace::Html,
     }
 }

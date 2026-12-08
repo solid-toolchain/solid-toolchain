@@ -3076,3 +3076,122 @@ fn an_opaque_module_withdraws_what_eval_may_break() {
         assert_silent(source);
     }
 }
+
+/// #374 follow-up (`solid_equiv/tests/jsx_no_script_url.rs`, `SELECT_FAMILY_AND_FOREIGN`): a
+/// breakout tag in foreign content (any case; a `font` with `color` too) pops SVG or MathML in
+/// the server's markup as in the client's template, so what follows is parsed as HTML (an HTML
+/// `textarea` or `title`, whose `<a>` is text): the server's family is not built as written
+/// either, and is not judged where the host says a server renders. A void tag only reparents
+/// what follows, in the same namespace: still reported there.
+#[test]
+fn server_markup_after_a_breakout_is_not_reported() {
+    const SPAN: &str = r#"href="javascript:x""#;
+    let server = RenderConfig {
+        server_render: Known::Known(true),
+        ..dom_render()
+    };
+    let hydrating = RenderConfig {
+        hydratable: Known::Known(true),
+        ..server.clone()
+    };
+    let mut failures = Vec::new();
+    let mut expect = |source: &str, expected: &[&str]| {
+        for render in [&server, &hydrating] {
+            for setup in [&JSX, &TSX] {
+                let found = run_under(setup, Some(render), source);
+                if spans(source, &found) != expected {
+                    failures.push(format!("expected {expected:?}: {source}"));
+                }
+            }
+        }
+    };
+    for source in [
+        "export const A = () => <div><svg><fONT color=\"red\" /><textarea><a href=\"javascript:x\" /></textarea></svg></div>;",
+        "export const A = () => <div><svg><font color=\"red\" /><textarea><a href=\"javascript:x\" /></textarea></svg></div>;",
+        "export const A = () => <div><svg><b /><textarea><a href=\"javascript:x\" /></textarea></svg></div>;",
+        "export const A = () => <div><svg><bR /><textarea><a href=\"javascript:x\" /></textarea></svg></div>;",
+        "export const A = () => <div><svg><dIV /><title><a href=\"javascript:x\" /></title></svg></div>;",
+        "export const A = () => <div><svg><g><b /></g><textarea><a href=\"javascript:x\" /></textarea></svg></div>;",
+        // Misses: the `<a>` after the breakout is HTML's, which holds the URL (an `mtext`
+        // after it is an HTML element too); one before it is built as written, but the flag is
+        // the family's (as on the client).
+        "export const A = () => <div><math><b /><mtext><a href=\"javascript:x\" /></mtext></math></div>;",
+        "export const A = () => <div><svg><b /><a href=\"javascript:x\" /></svg></div>;",
+        "export const A = () => <div><svg><a href=\"javascript:x\" /></svg><svg><b /></svg></div>;",
+    ] {
+        expect(source, &[]);
+    }
+    let void = "export const A = () => <div><svg><input /><a href=\"javascript:x\" /></svg></div>;";
+    if spans(void, &run_under(&JSX, Some(&server), void)) != [SPAN] {
+        failures.push(format!("expected the server's report: {void}"));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// #374 follow-up: the HTML parser lowercases tag names (an element's tag starts lowercase in
+/// JSX, and the compilers write it as written): `sVG` opens SVG (an SVG `iframe` has no URL
+/// sink), `pLAINTEXT`, `tEXTAREA` and `tITLE` read their content as text, a `fORM` in a form (or
+/// a `form` in a `fORM`) makes no element (`solid_equiv`'s `SELECT_FAMILY_AND_FOREIGN`, the
+/// Chromium and parse5 probes).
+#[test]
+fn a_tag_name_in_any_case_is_the_parser_s() {
+    const SPAN: &str = r#"href="javascript:x""#;
+    let server = RenderConfig {
+        server_render: Known::Known(true),
+        ..dom_render()
+    };
+    let hydrating = RenderConfig {
+        hydratable: Known::Known(true),
+        ..server.clone()
+    };
+    let mut failures = Vec::new();
+    for source in [
+        "export const A = () => <sVG><iframe src=\"javascript:x\" /></sVG>;",
+        "export const A = () => <div><sVG><b /><textarea><a href=\"javascript:x\" /></textarea></sVG></div>;",
+        "export const A = () => <div><pLAINTEXT /><a href=\"javascript:x\" /></div>;",
+        "export const A = () => <div><tEXTAREA><a href=\"javascript:x\" /></tEXTAREA></div>;",
+        "export const A = () => <div><tITLE><b>{<a href=\"javascript:x\" />}</b></tITLE></div>;",
+        "export const A = () => <div><form><fORM action=\"javascript:x\" /></form></div>;",
+        "export const A = () => <div><fORM><form action=\"javascript:x\" /></fORM></div>;",
+        "export const A = () => <div><select><oPTION><a href=\"javascript:x\" /></oPTION></select></div>;",
+        "export const A = () => <div><sELECT><b><a href=\"javascript:x\" /></b></sELECT></div>;",
+    ] {
+        for render in [None, Some(&server), Some(&hydrating)] {
+            for setup in [&JSX, &TSX] {
+                if !run_under(setup, render, source).is_empty() {
+                    failures.push(format!("expected silent: {source}"));
+                }
+            }
+        }
+    }
+    // Still reported: an `oPTION` outside a select keeps its elements; `mATH`'s `mi` is a
+    // text integration point, whose `<a>` is HTML's.
+    for source in [
+        "export const A = () => <div><oPTION><a href=\"javascript:x\" /></oPTION></div>;",
+        "export const A = () => <div><mATH><mi><a href=\"javascript:x\" /></mi></mATH></div>;",
+    ] {
+        if reported(&JSX, source) != [SPAN] {
+            failures.push(format!("expected reported: {source}"));
+        }
+    }
+    // A template rooted at `sVG` is SVG (`root_namespace`), as one rooted at `svg`: its `<a>`'s
+    // `href`, and its XLink `xlink:href` in a file TypeScript does not check (the review's
+    // probe: newly reported with the root's namespace, `SELECT_FAMILY_AND_FOREIGN`).
+    for (source, span) in [
+        (
+            "export const A = () => <sVG><a href=\"javascript:x\" /></sVG>;",
+            SPAN,
+        ),
+        (
+            "export const A = () => <sVG><a xlink:href=\"javascript:x\" /></sVG>;",
+            r#"xlink:href="javascript:x""#,
+        ),
+    ] {
+        for render in [None, Some(&server), Some(&hydrating)] {
+            if spans(source, &run_under(&JSX, render, source)) != [span] {
+                failures.push(format!("expected reported: {source}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

@@ -693,3 +693,27 @@ fn autocorrect_false_where_no_form_owner_decides() {
         silent(jsx);
     }
 }
+
+/// #374 follow-up: the HTML parser lowercases tag names, so an element written in a raw text
+/// element, a `<template>`, a `<noscript>` or a `<select>` (or an `<option>` in one) of any case
+/// is not built as written (`solid_equiv`'s probes, Chromium and parse5). A tag of its own in
+/// another case (`dIV`, `iMG`) is not checked: the tag list is matched as written, and an
+/// `iMG` would otherwise be judged as a tag not draggable by default.
+#[test]
+fn tag_names_in_any_case() {
+    for jsx in [
+        "<div><tEMPLATE><div draggable /></tEMPLATE></div>",
+        "<div><nOSCRIPT><div draggable /></nOSCRIPT></div>",
+        "<div><tEXTAREA><div draggable /></tEXTAREA></div>",
+        "<div><tITLE><div draggable /></tITLE></div>",
+        "<div><pLAINTEXT><div draggable /></pLAINTEXT></div>",
+        "<div><sELECT><div draggable /></sELECT></div>",
+        "<div><select><oPTION><div draggable /></oPTION></select></div>",
+        "<div><sELECT><oPTION><div draggable /></oPTION></sELECT></div>",
+        "<div><sVG><b /><div draggable /></sVG></div>",
+        "<div><dIV draggable /></div>",
+        "<div><iMG draggable /></div>",
+    ] {
+        silent(jsx);
+    }
+}

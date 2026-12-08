@@ -132,6 +132,22 @@ compiler) and to Chromium's and parse5's parsers:
   the compilers close (a void tag, written with no end tag, stays open and takes what follows:
   not judged on the client).
 
+Silent since the #374 follow-up, each held to the runtime in `solid_equiv`
+(`SELECT_FAMILY_AND_FOREIGN`) and to Chromium's and parse5's parsers:
+
+- the server's markup after a breakout tag in foreign content (`<svg><b /><textarea><a …/>
+  </textarea></svg>`, a `font` with `color` in any case): the breakout pops the foreign
+  content there as in the client's template, so what follows is HTML's (an HTML `textarea` or
+  `title`, whose `<a>` is text). The family is not built as written in any web mode
+  (`MARKUP_FOREIGN`); missed: an `<a>` written after the breakout, which is then HTML's
+  (`<svg><b /><a …/></svg>`). A void tag reparents what follows in the same namespace: the
+  server's markup is still judged;
+- a tag name in any case, which the HTML tokenizer lowercases (only a lowercase-initial JSX
+  tag is an element, and the compilers write it as written): `<sVG>` opens SVG (an SVG
+  `iframe` has no URL sink), `<pLAINTEXT>`, `<tEXTAREA>`, `<tITLE>` hold text, a `<fORM>` in a
+  `<form>` (or a `<form>` in a `<fORM>`) makes no element, an `<oPTION>` in a `<select>` is
+  the select's family.
+
 The known start (`Values::prefix`) is new too: the constants' answer for a string whose start
 is known when the rest is not (a template's quasis and known substitutions up to the first
 unknown one, a `+` after a string, through `const`s), kept by node and computed in one pass

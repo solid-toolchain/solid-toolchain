@@ -423,7 +423,7 @@ impl Walk {
             return false;
         }
         self.visit_jsx_opening_element(&element.opening_element);
-        if let Some(&raw_tag) = RAW_TEXT.iter().find(|&&raw| raw == tag)
+        if let Some(&raw_tag) = RAW_TEXT.iter().find(|&&raw| raw.eq_ignore_ascii_case(tag))
             && children_are_content(element)
         {
             self.inside = Some(Inside {
