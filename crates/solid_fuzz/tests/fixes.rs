@@ -362,7 +362,7 @@ fn a_tracked_read_renders_the_same_first() {
 #[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
 fn a_list_renders_the_same_through_for() {
     // `Array.from`: `solid/prefer-for` offers `<For>` only over a receiver proven an array.
-    let source = "export function List(props) { return <ul>{Array.from(props.items).map((item) => <li>{item}</li>)}</ul>; }\n";
+    let source = "export function List(props) { return <ul>{Array.from(props.items).map((item) => <li>{typeof item === \"string\" && item}</li>)}</ul>; }\n";
     let (case, offer) = offer(source, "solid/prefer-for", "Render the list with <For>");
     assert!(runtime(&case, &offer).is_none());
     // The same `<For>` over one item less: the first render differs.
@@ -402,6 +402,29 @@ fn no_offer(source: &str, rule: &str, fix: &str) -> bool {
 
 fn fix_of(source: &str, rule: &str, fix: &str) -> (Case, Offer) {
     offer(source, rule, fix)
+}
+
+/// A fix the rule withholds on `source` (the fix-offer gate, #232 part A: the module patches,
+/// observes or reaches a built-in F4 tracks), replayed: `rule`'s `fix` on `template` (the same
+/// shape without what F4 sees), its edits `edits` on `source`. For a probe of the check itself,
+/// whose module needs what F4 sees.
+fn withheld_replay(
+    source: &str,
+    rule: &str,
+    fix: &str,
+    template: &str,
+    edits: &[(&str, &str)],
+) -> (Case, Offer) {
+    let case = case_of(source);
+    assert!(
+        fixes::offers(&case, &fixes::fix_tasks(), &fixes::one_rule(rule))
+            .iter()
+            .all(|offer| offer.fix != fix),
+        "{rule} offers `{fix}` on {source}: the gate should withhold it"
+    );
+    let (_, template) = fix_of(template, rule, fix);
+    let offer = with_edits(&case, &template, edits);
+    (case, offer)
 }
 
 /// `offer` with its edits replaced by `edits`, each (the first occurrence of `from` in the
@@ -537,13 +560,27 @@ fn an_event_handler_rename_changes_nothing_else() {
     };
     behaviour_fails(&case, &b2, "calls");
 
-    // A spread's constant listener becomes the attribute.
+    // A spread's constant listener becomes the attribute. F4 takes the string on an `on…`
+    // attribute for code: the gate withholds the fix (#232 part A); replayed by hand.
     let source = "// @ts-nocheck\nexport function A() { return <u {...{ title: \"t\" }} onClick=\"code()\">x</u>; }\n";
-    let (case, offer) = fix_of(
-        source,
-        "solid/event-handlers",
-        "Rename `onClick` to `onclick`",
+    let case = case_of(source);
+    assert!(
+        fixes::offers(
+            &case,
+            &fixes::fix_tasks(),
+            &fixes::one_rule("solid/event-handlers")
+        )
+        .is_empty()
     );
+    let (_, template) = fix_of(
+        "// @ts-nocheck\nexport function A(props) { return <div onclick={() => props.a(1)}>x</div>; }\n",
+        "solid/event-handlers",
+        "Rename `onclick` to `onClick`",
+    );
+    let offer = Offer {
+        fix: "Rename `onClick` to `onclick`".to_owned(),
+        ..with_edits(&case, &template, &[("onClick", "onclick")])
+    };
     assert!(
         runtime(&case, &offer).is_none(),
         "{:?}",
@@ -807,7 +844,7 @@ fn a_first_render_fix_keeps_its_handlers_and_calls() {
         &tampered(&case, &offer, "props.a(1)", "props.b(1)"),
         "calls",
     );
-    let source = "export function List(props) { return <ul>{Array.from(props.items).map((item) => <li onClick={() => props.pick(item)}>{item}</li>)}</ul>; }\n";
+    let source = "export function List(props) { return <ul>{Array.from(props.items).map((item) => <li onClick={() => props.pick(item)}>{typeof item === \"string\" && item}</li>)}</ul>; }\n";
     let (case, offer) = fix_of(source, "solid/prefer-for", "Render the list with <For>");
     assert!(
         runtime(&case, &offer).is_none(),
@@ -1226,11 +1263,15 @@ fn the_blind_spots_of_58_are_observed() {
 
     // An object-valued property swapped for another that prints the same shape: other data,
     // another class, or another object of the same data where one was shared.
+    // A class's `constructor` reaches `Function` (F4): the gate withholds the fix here, so it
+    // is replayed from the same element without the classes.
     let source = "// @ts-nocheck\nclass Stream { constructor(id) { this.id = id; } }\nclass Track { constructor(id) { this.id = id; } }\nconst one = new Stream(1);\nconst same = new Stream(1);\nexport const A = () => <label className=\"a\"><video prop:srcObject={one} /><audio prop:srcObject={one} /><canvas prop:data={{ n: 1 }} /></label>;\n";
-    let (case, offer) = fix_of(
+    let (case, offer) = withheld_replay(
         source,
         "solid/no-react-specific-props",
         "Rename `className` to `class`",
+        "// @ts-nocheck\nexport const A = () => <label className=\"a\">x</label>;\n",
+        &[("className", "class")],
     );
     assert!(
         runtime(&case, &offer).is_none(),
@@ -1810,8 +1851,8 @@ fn a_list_shows_after_an_update_what_map_shows() {
     let stale = rewritten(
         &case,
         &stale,
-        "{i() + 1}:{x}\n          </li>\n        )",
-        "{n}:{x}\n          </li>\n        ))(i() + 1)",
+        "{i() + 1}:{typeof x === \"string\" && x}\n          </li>\n        )",
+        "{n}:{typeof x === \"string\" && x}\n          </li>\n        ))(i() + 1)",
     );
     behaviour_fails(&case, &stale, "dom");
     // A signal read where the callback runs (FP-PF2): the selection no longer moves.

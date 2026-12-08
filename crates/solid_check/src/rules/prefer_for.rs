@@ -55,6 +55,38 @@
 //! insert that prop in place (#118: `<div>{props.children}</div>`, read nowhere else): the
 //! getter is then read only inside the compiler's insertion, where both forms create their rows.
 //!
+//! Nor where the row's code can tell the two forms apart (#232). `.map` evaluates every slot of
+//! the row again for every row it makes again; `<For>` once per row. So:
+//!
+//! - **(a) a tracked slot's code runs no user code** ([`RowCode`]): a call only of a Solid
+//!   accessor (`Origins::accessor`, a plain signal's getter: `Calls::plain_signal`) or of a
+//!   pure built-in given primitives (`String`, `Number`, `Boolean`, `Math`'s `abs`, `ceil`,
+//!   `floor`, `max`, `min`, `round`, `sign`, `sqrt`, `trunc`: the fix-offer gate already
+//!   requires every built-in intact); a conversion (arithmetic, relational, `+`, a template's
+//!   part) only of primitives; no `new`, tagged template, assignment, update, `delete`, `in`,
+//!   `instanceof`, `await`, `yield`, spread, `import()` or class. `title={(console.log(x), x)}`
+//!   logs once per run of `.map`. A member read is taken for a plain read: a getter the item
+//!   itself carries is not seen (the residual, as for every member read the proof makes).
+//! - **(b) every slot's value converts no user code** ([`Prims::safe`]): JSX, or a value proven
+//!   primitive (a literal, a template or operator's result, the index, the item of a list of
+//!   primitives, a binding a `typeof` test narrows, a value the constants know, a literal
+//!   list's row member, a signal proven to hold a literal for good, a pure built-in's result),
+//!   or a plain array or object literal of those (`style={{ width: w }}`). `title={x}` with an
+//!   object `x` runs its `toString` per run (a `using` resource's `Symbol.toPrimitive` after
+//!   its disposal); a function child is called. No type grants a primitive yet (a follow-up):
+//!   `{item.name}` over `props.items` is reported without a fix.
+//! - **(c) under hydration** (unless the host attests `hydratable: false` or no server render),
+//!   no value may differ between the server's build and the client's: the module reads no
+//!   environment (`solid_semantic::modes::reads_environment`: `isServer`, `import.meta`, a host
+//!   global), and the callback reads no import but Solid's and no global but `undefined`,
+//!   `NaN`, `Infinity` and the pure built-ins called (an imported component may read
+//!   `isServer`), a native element's event handlers aside. `<For>` keeps the hydrated rows
+//!   with the server's value after an update, where `.map` makes them again with the client's.
+//!
+//! Runtime twins of each: `solid_equiv/tests/prefer_for_fix.rs`. And the fix-offer gate
+//! (`FixOutput`, #232 part A): a module that patches or observes a built-in (fact F4) gets no
+//! fix (`<For>` stops calling `Array.prototype.map` and pushes other runtime work).
+//!
 //! The fix only over a receiver the facts prove a **dense** array made where it is written
 //! (`Origins::dense_array`, #171): an array literal without a hole (spreads leave none),
 //! `Array.from(…)`, `Object.keys`/`values`/`entries(…)`, `Array(a, b)`/`Array.of(a, b)` (not one
@@ -581,7 +613,31 @@ fn callback_for(
             BindingPattern::BindingIdentifier(index) => index.symbol_id.get(),
             _ => None,
         });
+        let item = params.items.first().and_then(|item| match &item.pattern {
+            BindingPattern::BindingIdentifier(item) => item.symbol_id.get(),
+            _ => None,
+        });
+        // #232 (c): under hydration, a row whose value may differ between the server's build
+        // and the client's (`isServer`, `import.meta`, a host global anywhere in the module)
+        // is kept by `<For>` with the server's value after an update, where `.map` makes it
+        // again with the client's.
+        let hydrates = hydrates(cx);
+        if hydrates
+            && solid_semantic::modes::reads_environment(
+                &cx.module.program,
+                &cx.facts.scoping,
+                cx.imports(),
+            )
+        {
+            return None;
+        }
         let mut proof = Proof::new(cx, symbol, callback.span());
+        proof.item = item;
+        proof.primitive_items = item.is_some() && primitive_items(cx, array);
+        proof.hydrates = hydrates;
+        if hydrates && !proof.same_in_both_builds(callback) {
+            return None;
+        }
         proof.body(body).then_some(proof)
     };
     let Some(index) = params.items.get(1) else {
@@ -833,6 +889,12 @@ struct Proof<'c, 'x, 'y> {
     tracked: usize,
     /// A tracked expression's walk found JSX that is not proven.
     refused: bool,
+    /// The item, a plain binding (#232 (b): primitive when [`Proof::primitive_items`]).
+    item: Option<SymbolId>,
+    /// The receiver is proven to hold primitives only ([`primitive_items`]).
+    primitive_items: bool,
+    /// The output may hydrate server-rendered markup ([`hydrates`], #232 (c)).
+    hydrates: bool,
 }
 
 impl<'c, 'x, 'y> Proof<'c, 'x, 'y> {
@@ -843,6 +905,33 @@ impl<'c, 'x, 'y> Proof<'c, 'x, 'y> {
             callback,
             tracked: 0,
             refused: false,
+            item: None,
+            primitive_items: false,
+            hydrates: false,
+        }
+    }
+
+    /// #232 (c): no name the callback reads (its nested functions' too, and the component
+    /// tags it renders) may hold another value in the server's build than in the client's: an
+    /// import of a module other than Solid's (it may read `isServer`), or a global the module
+    /// does not bind (`window`, `navigator`, `Date`), but `undefined`, `NaN`, `Infinity` and
+    /// the pure built-ins [`pure_built_in`] calls.
+    fn same_in_both_builds(&self, callback: &Expression<'_>) -> bool {
+        let mut names = BuildNames {
+            cx: self.cx,
+            same: true,
+        };
+        names.visit_expression(callback);
+        names.same
+    }
+
+    /// The facts [`primitive`] and [`safe`] read.
+    fn prims(&self) -> Prims<'_, 'x, 'y> {
+        Prims {
+            cx: self.cx,
+            index: self.index,
+            item: self.item.filter(|_| self.primitive_items),
+            narrowed: Vec::new(),
         }
     }
 
@@ -1049,13 +1138,31 @@ impl<'c, 'x, 'y> Proof<'c, 'x, 'y> {
     /// A native element's child or attribute value: tracked by an effect of its own when the
     /// compiler wraps it (dynamic, unmarked; with an index read it is a call once fixed), else
     /// evaluated where the element is made.
+    ///
+    /// #232: `.map` evaluates the slot again for every row it makes again, `<For>` once per
+    /// row. So the slot's value must be one whose conversion runs no user code
+    /// ([`Prims::safe`]: a primitive, JSX, a plain literal of those; (b): `title={x}` with an
+    /// object `x` calls its `toString` per run), and a tracked slot's code may call only a
+    /// Solid accessor or a pure built-in, and convert only primitives ([`RowCode`], (a):
+    /// `title={(console.log(x), x)}` logs per run).
     fn slot(&mut self, expression: &Expression<'_>) -> bool {
+        if !self.prims().safe(expression) {
+            return false;
+        }
         let facts = self.cx.facts.jsx().get(expression.node_id());
         let marked = facts.is_none_or(|dynamic| dynamic.marked);
         let wrapped = !marked
             && (facts.is_some_and(|dynamic| dynamic.without_tags) || self.reads_index(expression));
         if !wrapped {
             return self.value(expression);
+        }
+        let mut code = RowCode {
+            prims: self.prims(),
+            ok: true,
+        };
+        code.visit_expression(expression);
+        if !code.ok {
+            return false;
         }
         self.visit_expression(expression);
         !std::mem::take(&mut self.refused)
@@ -1259,4 +1366,524 @@ impl<'a> Visit<'a> for ReadsIndex<'_> {
     fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
 
     fn visit_class(&mut self, _: &Class<'a>) {}
+}
+
+/// Whether the output may hydrate server-rendered markup: unless the host attests it does not
+/// (`hydratable: false`) or that no server render exists (#232 (c)).
+fn hydrates(cx: &CheckCx<'_, '_>) -> bool {
+    let config = cx.render_config();
+    config.hydratable.known() != Some(&false) && config.server_render.known() != Some(&false)
+}
+
+/// Whether every item of the receiver is a primitive (#232 (b)): an array literal (through
+/// TypeScript's wrappers) whose elements are each [`Prims::primitive`] (no spread), or
+/// `Object.keys(…)` of the global `Object` (strings).
+fn primitive_items(cx: &CheckCx<'_, '_>, array: &Expression<'_>) -> bool {
+    match super::unwrap_ts(array) {
+        Expression::ArrayExpression(literal) => {
+            let prims = Prims {
+                cx,
+                index: None,
+                item: None,
+                narrowed: Vec::new(),
+            };
+            literal.elements.iter().all(|element| match element {
+                ArrayExpressionElement::SpreadElement(_) => false,
+                ArrayExpressionElement::Elision(_) => true,
+                element => element
+                    .as_expression()
+                    .is_some_and(|element| prims.primitive(element)),
+            })
+        }
+        Expression::CallExpression(call) => {
+            let Expression::StaticMemberExpression(callee) = &call.callee else {
+                return false;
+            };
+            let Expression::Identifier(object) = &callee.object else {
+                return false;
+            };
+            object.name == "Object"
+                && callee.property.name == "keys"
+                && !call.optional
+                && unbound(cx, object)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `identifier` resolves to no binding of the module (a global).
+fn unbound(cx: &CheckCx<'_, '_>, identifier: &IdentifierReference<'_>) -> bool {
+    identifier.reference_id.get().is_some_and(|reference| {
+        cx.facts
+            .scoping
+            .get_reference(reference)
+            .symbol_id()
+            .is_none()
+    })
+}
+
+/// The global functions a row's tracked code may call (#232 (a)): with every built-in intact
+/// (the fix-offer gate's premise, `FixOutput`), each runs no user code given primitives
+/// and returns a primitive. `Boolean` converts nothing; the others convert their arguments,
+/// which must be primitives.
+fn pure_built_in(cx: &CheckCx<'_, '_>, callee: &Expression<'_>) -> Option<bool> {
+    const MATH: &str = "abs ceil floor max min round sign sqrt trunc";
+    match callee.without_parentheses() {
+        Expression::Identifier(name) if unbound(cx, name) => match name.name.as_str() {
+            "Boolean" => Some(false),
+            "String" | "Number" => Some(true),
+            _ => None,
+        },
+        Expression::StaticMemberExpression(member) => match &member.object {
+            Expression::Identifier(object)
+                if object.name == "Math"
+                    && unbound(cx, object)
+                    && MATH
+                        .split(' ')
+                        .any(|name| name == member.property.name.as_str()) =>
+            {
+                Some(true)
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether `call` reads a Solid accessor (#232 (a)): a call of no argument of a binding
+/// declared from one of Solid's accessor primitives (`Origins::accessor`) or a plain
+/// signal's getter (`Calls::plain_signal`). It reads the value; no user code runs.
+fn accessor_call(cx: &CheckCx<'_, '_>, call: &CallExpression<'_>) -> Option<SymbolId> {
+    let Expression::Identifier(callee) = call.callee.without_parentheses() else {
+        return None;
+    };
+    if !call.arguments.is_empty() || call.optional {
+        return None;
+    }
+    let symbol = cx
+        .facts
+        .scoping
+        .get_reference(callee.reference_id.get()?)
+        .symbol_id()?;
+    (cx.origins().accessor(symbol, cx.imports()) == solid_semantic::origins::Accessor::Yes
+        || cx.calls().plain_signal(symbol))
+    .then_some(symbol)
+}
+
+/// What a row's values are proven to be (#232 (b)).
+struct Prims<'c, 'x, 'y> {
+    cx: &'c CheckCx<'x, 'y>,
+    /// The index (a number).
+    index: Option<SymbolId>,
+    /// The item, where the receiver holds primitives only.
+    item: Option<SymbolId>,
+    /// The bindings a `typeof` test proves primitive where the walk is.
+    narrowed: Vec<SymbolId>,
+}
+
+impl Prims<'_, '_, '_> {
+    fn symbol(&self, identifier: &IdentifierReference<'_>) -> Option<SymbolId> {
+        self.cx
+            .facts
+            .scoping
+            .get_reference(identifier.reference_id.get()?)
+            .symbol_id()
+    }
+
+    /// The binding a test proves primitive when it holds (`typeof x === "string"`, with
+    /// `"number"`, `"boolean"` or `"bigint"`), and when it fails (`!==`).
+    fn typeof_test(&self, test: &Expression<'_>) -> Option<(SymbolId, bool)> {
+        let Expression::BinaryExpression(binary) = test.without_parentheses() else {
+            return None;
+        };
+        let holds = match binary.operator {
+            BinaryOperator::StrictEquality | BinaryOperator::Equality => true,
+            BinaryOperator::StrictInequality | BinaryOperator::Inequality => false,
+            _ => return None,
+        };
+        let ((Expression::UnaryExpression(unary), Expression::StringLiteral(kind))
+        | (Expression::StringLiteral(kind), Expression::UnaryExpression(unary))) = (
+            binary.left.without_parentheses(),
+            binary.right.without_parentheses(),
+        )
+        else {
+            return None;
+        };
+        if unary.operator != UnaryOperator::Typeof
+            || !kind
+                .value
+                .as_str()
+                .is_some_and(|kind| ["string", "number", "boolean", "bigint"].contains(&kind))
+        {
+            return None;
+        }
+        let Expression::Identifier(name) = unary.argument.without_parentheses() else {
+            return None;
+        };
+        Some((self.symbol(name)?, holds))
+    }
+
+    /// `branch` with `symbol` narrowed to a primitive when `narrow`.
+    fn narrowing<R>(&mut self, narrow: Option<SymbolId>, branch: impl FnOnce(&mut Self) -> R) -> R {
+        let pushed = narrow.is_some();
+        self.narrowed.extend(narrow);
+        let result = branch(self);
+        if pushed {
+            self.narrowed.pop();
+        }
+        result
+    }
+
+    /// Whether every value `expression` may give is a primitive (#232 (b)): a literal, a
+    /// template, an operator's result, the index, the item of a list of primitives, a binding
+    /// a `typeof` test narrows, a value the constants know (`CheckCx::value`), a literal list
+    /// row's member (`CheckCx::literal_row`), a plain signal held a literal for good
+    /// (`Calls::held`), a pure built-in's result; through `?:`, `&&`, `||`, `??` and `,`.
+    fn primitive(&self, expression: &Expression<'_>) -> bool {
+        solid_kernel::work::tick();
+        let expression = super::unwrap_ts(expression);
+        match expression {
+            Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+            | Expression::BigIntLiteral(_)
+            | Expression::TemplateLiteral(_)
+            | Expression::UnaryExpression(_)
+            | Expression::BinaryExpression(_) => true,
+            Expression::Identifier(identifier) => match self.symbol(identifier) {
+                Some(symbol) => {
+                    Some(symbol) == self.index
+                        || Some(symbol) == self.item
+                        || self.narrowed.contains(&symbol)
+                        || self.known(expression)
+                }
+                None => matches!(identifier.name.as_str(), "undefined" | "NaN" | "Infinity"),
+            },
+            Expression::LogicalExpression(logical) => match logical.operator {
+                // A falsy left side is a primitive.
+                LogicalOperator::And => {
+                    let narrow = self
+                        .typeof_test(&logical.left)
+                        .and_then(|(symbol, holds)| holds.then_some(symbol));
+                    let mut inner = self.clone_narrowed();
+                    inner.narrowing(narrow, |prims| prims.primitive(&logical.right))
+                }
+                LogicalOperator::Or | LogicalOperator::Coalesce => {
+                    self.primitive(&logical.left) && self.primitive(&logical.right)
+                }
+            },
+            Expression::ConditionalExpression(conditional) => {
+                let test = self.typeof_test(&conditional.test);
+                let mut inner = self.clone_narrowed();
+                inner.narrowing(
+                    test.and_then(|(symbol, holds)| holds.then_some(symbol)),
+                    |prims| prims.primitive(&conditional.consequent),
+                ) && inner.narrowing(
+                    test.and_then(|(symbol, holds)| (!holds).then_some(symbol)),
+                    |prims| prims.primitive(&conditional.alternate),
+                )
+            }
+            Expression::SequenceExpression(sequence) => sequence
+                .expressions
+                .last()
+                .is_some_and(|last| self.primitive(last)),
+            Expression::StaticMemberExpression(member) => {
+                let Expression::Identifier(row) = &member.object else {
+                    return false;
+                };
+                !member.optional
+                    && self
+                        .symbol(row)
+                        .is_some_and(|symbol| self.cx.literal_row(symbol))
+            }
+            Expression::CallExpression(call) => {
+                accessor_call(self.cx, call)
+                    .is_some_and(|getter| self.cx.calls().held(getter).is_some())
+                    || pure_built_in(self.cx, &call.callee).is_some()
+            }
+            _ => false,
+        }
+    }
+
+    /// The constants know every value `expression` may give, none an array.
+    fn known(&self, expression: &Expression<'_>) -> bool {
+        use solid_semantic::Value;
+        use solid_semantic::values::Const;
+        match self.cx.value(expression) {
+            Value::Known(value) => !matches!(value, Const::Array(_)),
+            Value::OneOf(values) => values.iter().all(|value| !matches!(value, Const::Array(_))),
+            _ => false,
+        }
+    }
+
+    fn clone_narrowed(&self) -> Prims<'_, '_, '_> {
+        Prims {
+            cx: self.cx,
+            index: self.index,
+            item: self.item,
+            narrowed: self.narrowed.clone(),
+        }
+    }
+
+    /// Whether a slot given `expression` converts nothing that may run user code (#232 (b)):
+    /// JSX (a node), a [`Prims::primitive`], an array literal of such values, an object
+    /// literal of plain properties holding primitives (a `style` or `class` object: Solid
+    /// writes each value), through `?:`, `&&`, `||` and `??`.
+    fn safe(&self, expression: &Expression<'_>) -> bool {
+        solid_kernel::work::tick();
+        match super::unwrap_ts(expression) {
+            Expression::JSXElement(_) | Expression::JSXFragment(_) => true,
+            Expression::ConditionalExpression(conditional) => {
+                let test = self.typeof_test(&conditional.test);
+                let mut inner = self.clone_narrowed();
+                inner.narrowing(
+                    test.and_then(|(symbol, holds)| holds.then_some(symbol)),
+                    |prims| prims.safe(&conditional.consequent),
+                ) && inner.narrowing(
+                    test.and_then(|(symbol, holds)| (!holds).then_some(symbol)),
+                    |prims| prims.safe(&conditional.alternate),
+                )
+            }
+            Expression::LogicalExpression(logical) => match logical.operator {
+                LogicalOperator::And => {
+                    let narrow = self
+                        .typeof_test(&logical.left)
+                        .and_then(|(symbol, holds)| holds.then_some(symbol));
+                    let mut inner = self.clone_narrowed();
+                    inner.narrowing(narrow, |prims| prims.safe(&logical.right))
+                }
+                LogicalOperator::Or | LogicalOperator::Coalesce => {
+                    self.primitive(&logical.left) && self.safe(&logical.right)
+                }
+            },
+            Expression::ArrayExpression(array) => {
+                array.elements.iter().all(|element| match element {
+                    ArrayExpressionElement::SpreadElement(_) => false,
+                    ArrayExpressionElement::Elision(_) => true,
+                    element => element
+                        .as_expression()
+                        .is_some_and(|element| self.safe(element)),
+                })
+            }
+            Expression::ObjectExpression(object) => {
+                object.properties.iter().all(|property| match property {
+                    ObjectPropertyKind::ObjectProperty(property) => {
+                        static_key(&property.key).is_some_and(|key| key != "__proto__")
+                            && self.primitive(&property.value)
+                    }
+                    ObjectPropertyKind::MethodProperty(_)
+                    | ObjectPropertyKind::SpreadProperty(_) => false,
+                })
+            }
+            expression => self.primitive(expression),
+        }
+    }
+}
+
+/// A tracked slot's own code (#232 (a)): `.map` runs it again for every row it makes again,
+/// `<For>` once per row, so it may run no user code: a call only of a Solid accessor
+/// ([`accessor_call`]) or a pure built-in given primitives ([`pure_built_in`]); a conversion
+/// (an arithmetic, relational or bitwise operator, `+`, a unary `+`, `-` or `~`, a template's
+/// part) only of primitives; no `new`, tagged template, `import()`, assignment, update,
+/// `delete`, `in`, `instanceof`, `await`, `yield`, spread or class. A member read is taken
+/// for a read (a getter of the item's own is not seen: the residual). Functions and JSX
+/// written in it are not its own code (the proof walks the JSX).
+struct RowCode<'c, 'x, 'y> {
+    prims: Prims<'c, 'x, 'y>,
+    ok: bool,
+}
+
+impl<'a> Visit<'a> for RowCode<'_, '_, '_> {
+    fn enter_node(&mut self, kind: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+        use oxc_ast::AstKind;
+        if matches!(
+            kind,
+            AstKind::NewExpression(_)
+                | AstKind::TaggedTemplateExpression(_)
+                | AstKind::ImportExpression(_)
+                | AstKind::AssignmentExpression(_)
+                | AstKind::UpdateExpression(_)
+                | AstKind::AwaitExpression(_)
+                | AstKind::YieldExpression(_)
+                | AstKind::SpreadElement(_)
+                | AstKind::Class(_)
+        ) {
+            self.ok = false;
+        }
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if accessor_call(self.prims.cx, call).is_some() {
+            return;
+        }
+        match pure_built_in(self.prims.cx, &call.callee) {
+            Some(converts) => {
+                if converts
+                    && !call.arguments.iter().all(|argument| {
+                        argument
+                            .as_expression()
+                            .is_some_and(|argument| self.prims.primitive(argument))
+                    })
+                {
+                    self.ok = false;
+                }
+                for argument in &call.arguments {
+                    self.visit_argument(argument);
+                }
+            }
+            None => self.ok = false,
+        }
+    }
+
+    fn visit_binary_expression(&mut self, binary: &BinaryExpression<'a>) {
+        match binary.operator {
+            BinaryOperator::StrictEquality | BinaryOperator::StrictInequality => {}
+            BinaryOperator::In | BinaryOperator::Instanceof => self.ok = false,
+            _ => {
+                if !(self.prims.primitive(&binary.left) && self.prims.primitive(&binary.right)) {
+                    self.ok = false;
+                }
+            }
+        }
+        walk::walk_binary_expression(self, binary);
+    }
+
+    fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
+        match unary.operator {
+            UnaryOperator::Delete => self.ok = false,
+            UnaryOperator::UnaryNegation | UnaryOperator::UnaryPlus | UnaryOperator::BitwiseNot
+                if !self.prims.primitive(&unary.argument) =>
+            {
+                self.ok = false;
+            }
+            _ => {}
+        }
+        walk::walk_unary_expression(self, unary);
+    }
+
+    fn visit_template_literal(&mut self, template: &TemplateLiteral<'a>) {
+        if !template
+            .expressions
+            .iter()
+            .all(|part| self.prims.primitive(part))
+        {
+            self.ok = false;
+        }
+        walk::walk_template_literal(self, template);
+    }
+
+    fn visit_conditional_expression(&mut self, conditional: &ConditionalExpression<'a>) {
+        self.visit_expression(&conditional.test);
+        let test = self.prims.typeof_test(&conditional.test);
+        let narrow =
+            |holds: bool| test.and_then(|(symbol, when)| (when == holds).then_some(symbol));
+        self.narrowed(narrow(true), |code| {
+            code.visit_expression(&conditional.consequent)
+        });
+        self.narrowed(narrow(false), |code| {
+            code.visit_expression(&conditional.alternate)
+        });
+    }
+
+    fn visit_logical_expression(&mut self, logical: &LogicalExpression<'a>) {
+        self.visit_expression(&logical.left);
+        let narrow = (logical.operator == LogicalOperator::And)
+            .then(|| self.prims.typeof_test(&logical.left))
+            .flatten()
+            .and_then(|(symbol, holds)| holds.then_some(symbol));
+        self.narrowed(narrow, |code| code.visit_expression(&logical.right));
+    }
+
+    fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
+
+    fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+
+    fn visit_jsx_element(&mut self, _: &JSXElement<'a>) {}
+
+    fn visit_jsx_fragment(&mut self, _: &JSXFragment<'a>) {}
+}
+
+impl RowCode<'_, '_, '_> {
+    fn narrowed(&mut self, narrow: Option<SymbolId>, visit: impl FnOnce(&mut Self)) {
+        let pushed = narrow.is_some();
+        self.prims.narrowed.extend(narrow);
+        visit(self);
+        if pushed {
+            self.prims.narrowed.pop();
+        }
+    }
+}
+
+/// The names a callback reads that may hold another value in the server's build than in the
+/// client's (#232 (c), [`Proof::same_in_both_builds`]).
+struct BuildNames<'c, 'x, 'y> {
+    cx: &'c CheckCx<'x, 'y>,
+    same: bool,
+}
+
+impl<'a> Visit<'a> for BuildNames<'_, '_, '_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
+    /// A native element's event handler runs on an event, in the client, under both forms:
+    /// what it reads makes no row's value.
+    fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
+        let opening = &element.opening_element;
+        if is_component_tag(&opening.name) {
+            walk::walk_jsx_element(self, element);
+            return;
+        }
+        for attribute in &opening.attributes {
+            if let JSXAttributeItem::Attribute(attribute) = attribute {
+                let handler = match &attribute.name {
+                    JSXAttributeName::Identifier(name) => {
+                        name.name.len() > 2 && name.name.starts_with("on")
+                    }
+                    JSXAttributeName::NamespacedName(name) => name.namespace.name == "on",
+                };
+                if handler {
+                    continue;
+                }
+            }
+            self.visit_jsx_attribute_item(attribute);
+        }
+        for child in &element.children {
+            self.visit_jsx_child(child);
+        }
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        // A pure built-in's callee is the same in both builds.
+        if pure_built_in(self.cx, &call.callee).is_some() {
+            for argument in &call.arguments {
+                self.visit_argument(argument);
+            }
+            return;
+        }
+        walk::walk_call_expression(self, call);
+    }
+
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        let scoping = &self.cx.facts.scoping;
+        match identifier
+            .reference_id
+            .get()
+            .and_then(|reference| scoping.get_reference(reference).symbol_id())
+        {
+            Some(symbol) => {
+                if scoping.symbol_flags(symbol).is_import() && !self.cx.imports().from_solid(symbol)
+                {
+                    self.same = false;
+                }
+            }
+            None => {
+                if !matches!(identifier.name.as_str(), "undefined" | "NaN" | "Infinity") {
+                    self.same = false;
+                }
+            }
+        }
+    }
 }

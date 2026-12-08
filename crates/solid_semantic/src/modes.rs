@@ -1161,7 +1161,7 @@ fn flatten(mut intervals: Vec<(u32, u32, u32, Reach)>) -> Modes {
 }
 
 /// Whether the module reads its environment at all (see the module documentation).
-fn reads_environment(program: &Program<'_>, scoping: &Scoping, imports: &Imports) -> bool {
+pub fn reads_environment(program: &Program<'_>, scoping: &Scoping, imports: &Imports) -> bool {
     imports.iter().any(|(_, import)| {
         is_solid_module(&import.source) && (import.imported == "isServer" || import.is_namespace())
     }) || scoping

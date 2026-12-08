@@ -111,7 +111,7 @@ fn prefer_for_reports_only_in_a_checked_module() {
     let found = check_typed_as(PREFER_FOR, jsx, solid_kernel::SourceType::jsx(), unchecked).0;
     assert!(found.is_empty(), "{found:#?}");
     // A list the facts prove a dense array needs no type answer: fixed anywhere.
-    let literal = "// @ts-nocheck\nexport const L = (props) => <ul>{[props.a, props.b].map((x) => <li>{x}</li>)}</ul>;\n";
+    let literal = "// @ts-nocheck\nexport const L = (props) => <ul>{[props.a, props.b].map((x) => <li>{typeof x === \"string\" && x}</li>)}</ul>;\n";
     assert_eq!(shown(&check_typed(PREFER_FOR, literal, yes).0), [1]);
 }
 
@@ -297,7 +297,7 @@ fn prefer_for_asks_nothing_about_a_known_array() {
             "Array.from",
         ),
         (
-            "function L(props) { return <ul>{[props.a, props.b].map((x) => <li>{x}</li>)}</ul>; }",
+            "function L(props) { return <ul>{[props.a, props.b].map((x) => <li>{typeof x === \"string\" && x}</li>)}</ul>; }",
             "a literal of reads",
         ),
         (
@@ -343,10 +343,10 @@ fn prefer_for_function_arguments_from_scopes() {
         "function L(props) { return <ul>{[...props.items].map(function (x) { return <li>{arguments.length}</li>; })}</ul>; }"
     ));
     assert!(fixed(
-        "export function L(props) { return <ul>{[...props.items].map(function (x) { return <li title=\"arguments\">{x}</li>; })}</ul>; }"
+        "export function L(props) { return <ul>{[...props.items].map(function (x) { return <li title=\"arguments\">{typeof x === \"string\" && x}</li>; })}</ul>; }"
     ));
     assert!(fixed(
-        "export function L(props) { return <ul>{[...props.items].map(function (x) { return <li onClick={function () { return arguments; }}>{x}</li>; })}</ul>; }"
+        "export function L(props) { return <ul>{[...props.items].map(function (x) { return <li onClick={function () { return arguments; }}>{typeof x === \"string\" && x}</li>; })}</ul>; }"
     ));
 }
 

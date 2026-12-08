@@ -238,7 +238,9 @@
 //!   `getAttributeNode(NS)`, `setAttributeNode(NS)` or `evaluate` (an XPath result): each
 //!   hands out an `Attr`, whose `value` written is the attribute's (#328:
 //!   `b.toggleAttribute("onclick"); b.getAttributeNode("onclick").value = s`); the same names
-//!   as JSX attributes; `setAttribute`, `setAttributeNS`, `createAttribute(NS)` or
+//!   as JSX attributes (but `innerHTML` or `textContent` on a native element other than
+//!   `<script>` and `<style>` given a number or a string spelled in place with no `<` and no
+//!   `&`: that text alone, #232 part A); `setAttribute`, `setAttributeNS`, `createAttribute(NS)` or
 //!   `toggleAttribute` of a name the module does not spell, of an `on…` name (any case) or
 //!   `srcdoc`; `createElement(NS)` of a tag the module does not spell; one of those seven held
 //!   other than as a direct callee (`el.setAttribute.call(…)`, an alias, a destructuring key);

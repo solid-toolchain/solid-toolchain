@@ -258,6 +258,9 @@ Fixes a fact newly lets through, each a reproduction in `fixes/` the gate render
   a `<Dynamic>` that renders `<plaintext>`, which reads the rest of the markup as text, or an
   `innerHTML="<textarea>"`, before the element in its own root). The two forms print the same
   bytes, so the markup around them parses alike: 4 offers, 4 rendered, 0 failing.
+  Since #232 the `innerHTML` reproduction keeps its report without the fix: markup in
+  `innerHTML` is code F4 does not read, so `builtins_intact()` fails and the central fix gate
+  (`FixOutput::Changes`) withholds it. The `<Dynamic>` one still offers its fixes.
 
 ### Fixed findings (#60)
 
