@@ -98,16 +98,28 @@ fn typed_projects_copies_links_and_prunes() {
         !out.join("old@c0").exists(),
         "a checkout the corpus no longer holds"
     );
-    // Kept on a second run: a file written in the copy stays.
+    // Kept on a second run: a file written in the copy stays; Solid is linked again from the
+    // `node_modules` given now (a reinstall that moved it leaves no dangling link).
     write(&app.join("marker"), "");
+    let moved = root.join("node_modules-moved");
+    std::fs::rename(&modules, &moved).unwrap();
+    assert!(!app.join("node_modules/solid-js/package.json").exists());
     let output = node(&[
         Path::new("typed-projects"),
         &corpus,
         &out,
         Path::new("--node-modules"),
-        &modules,
+        &moved,
     ]);
     assert!(app.join("marker").exists());
+    for package in ["solid-js", "@solidjs/web", "@solidjs/signals"] {
+        assert!(
+            app.join("node_modules")
+                .join(package)
+                .join("package.json")
+                .is_file()
+        );
+    }
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("0 made, 2 kept"),
         "{}",
