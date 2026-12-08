@@ -26,7 +26,8 @@ async function run(testCase) {
         logLevel: "silent",
         conditions: testCase.env === "development" ? ["development"] : [],
         define: { "process.env.NODE_ENV": JSON.stringify(testCase.env) }
-      }
+      },
+      { shared: true }
     );
     const module = { exports: {} };
     new Function("require", "module", "exports", built)(require, module, module.exports);

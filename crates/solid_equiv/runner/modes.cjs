@@ -32,6 +32,7 @@ const { build } = require("./bundle.cjs");
 const { JSDOM } = requireFromCompiler("jsdom");
 
 async function bundle(code, platform, env, vite, esm) {
+  // With `vite`, the probe tests the define reaching the runtime: bundled in full.
   const output = await build({
     stdin: { contents: code, resolveDir: compilerDir, sourcefile: "probe.ts", loader: "ts" },
     bundle: true,
@@ -52,7 +53,7 @@ async function bundle(code, platform, env, vite, esm) {
           }
         : {})
     }
-  });
+  }, { shared: !vite });
   // An ES module's own exports (`export { App };`) leave with the module syntax.
   const text = esm ? output.replace(/^export\s*\{[^}]*\};?\s*$/gm, "") : output;
   // The module's body as an `async` function's: a top-level `await` waits there, and the

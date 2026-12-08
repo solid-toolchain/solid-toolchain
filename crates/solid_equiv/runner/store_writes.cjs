@@ -80,7 +80,7 @@ async function bundle(probe, dev) {
       logLevel: "silent",
       define: { "process.env.NODE_ENV": dev ? '"development"' : '"production"' }
     },
-    { files }
+    { files, shared: true }
   );
 }
 

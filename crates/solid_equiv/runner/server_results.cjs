@@ -54,7 +54,8 @@ async function bundle(code, conditions, extra, env = "production") {
       logLevel: "silent",
       conditions,
       define: { "process.env.NODE_ENV": JSON.stringify(env) }
-    }
+    },
+    { shared: true }
   );
   const module = { exports: {} };
   new Function("require", "module", "exports", built)(require, module, module.exports);

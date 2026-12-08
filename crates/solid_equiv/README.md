@@ -613,5 +613,15 @@ Bundles (`runner/bundle.cjs`): every bundle a runner makes with esbuild is memoi
 process and on disk (`target/solid-equiv-bundles`, or the directory `SOLID_EQUIV_BUNDLE_CACHE`
 names; `off` turns it off), keyed by its options (code, platform, format, conditions, define,
 nodePaths, ...), its virtual files, esbuild's version, the lockfile and the installed Solid
-packages, and checked against the contents of every other file it read. `SOLID_EQUIV_BUNDLE_STATS=1`
+packages, and checked against the contents of every other file it read. The oracle runners
+(`modes.cjs`, `store_writes.cjs`, `dev_writes.cjs`, `requests.cjs`, `captures.cjs`,
+`use_server.cjs`, `server_results.cjs`) bundle a probe without Solid's runtime: each import of
+`solid-js`, `@solidjs/web` or `@solidjs/signals` resolves as before (the probe's platform and
+conditions) and is bound to that file in a runtime bundled once per set of entries and options.
+The runtime's code is part of the probe's text and evaluated by its first import of Solid, so
+each evaluation of a probe gets a runtime of its own (`tests/bundles.rs` holds a probe that writes
+a signal into the runtime's module state and one that reads it, and probes that must run the same
+as bundled in full). A probe that fails to build, or would bundle a file the runtime holds, is
+bundled in full; so are `entries.cjs`'s (they test bundling itself) and `modes.cjs`'s `vite`
+probes. `SOLID_EQUIV_FULL_BUNDLES=1` bundles every probe in full; `SOLID_EQUIV_BUNDLE_STATS=1`
 prints a runner's counts on stderr.

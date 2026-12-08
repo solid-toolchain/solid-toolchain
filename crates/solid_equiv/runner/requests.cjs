@@ -32,7 +32,8 @@ async function bundle(code, env) {
       logLevel: "silent",
       conditions: env === "development" ? ["development"] : [],
       define: { "process.env.NODE_ENV": JSON.stringify(env) }
-    }
+    },
+    { shared: true }
   );
 }
 

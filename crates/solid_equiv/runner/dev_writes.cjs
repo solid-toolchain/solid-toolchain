@@ -111,7 +111,7 @@ async function bundle(probe) {
       logLevel: "silent",
       define: { "process.env.NODE_ENV": '"development"' }
     },
-    { files }
+    { files, shared: true }
   );
 }
 
