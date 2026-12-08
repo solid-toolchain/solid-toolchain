@@ -1,0 +1,15 @@
+# Review of audit R4 (opus-r4): destructured static children run the child before the parent's
+# body (A); props.children at its insert (B). A body write the child reads renders differently.
+client	console
+client	dom
+hydrate A→B vs A/A	console
+hydrate B/B vs A/A	console
+hydrate B/B vs A/A	dom
+hydrate B→A vs A/A	dom
+hydrate B→A vs A/A	hydration
+ssr	console
+ssr	html
+ssr	html-bytes
+ssr-hydratable	console
+ssr-hydratable	html
+ssr-hydratable	html-bytes
