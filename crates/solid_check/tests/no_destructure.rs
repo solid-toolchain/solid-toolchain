@@ -1912,3 +1912,94 @@ fn a_built_in_the_module_patches_withholds_the_member_fix() {
         assert_eq!(fixes(patch), [0], "{patch}");
     }
 }
+
+/// #389: a pattern whose every local is read once, in the component's setup, handed to a call,
+/// before any code that could change what a prop's getter returns, is not reported:
+/// `props.key` read there returns what the local holds (`rules/setup_reads.rs`). Each silent
+/// form beside its twin a step apart, which stays reported: a call, an assignment, a member
+/// read or a global's read between the destructuring and the read; a read in JSX, a closure,
+/// an effect or a loop; a read bound into a local (`solid/reactivity` reports its
+/// property-access twin when JSX shows it); a local read twice, written, or defaulted by code;
+/// a rest or a nested pattern.
+#[test]
+fn reads_only_in_setup_are_not_reported() {
+    const IMPORTS: &str = "import { createSignal, createEffect } from 'solid-js';\nimport { useHotkeys, keep, flush, BOX } from './h';\n";
+    let silent = [
+        // The corpus site (ark `hotkeys-options.test.tsx:10`): the locals handed to a call.
+        "const Form = ({ onPlain, onModifier, onOptIn }) => {\n  useHotkeys({ commands: [{ id: 'p', hotkey: 's', action: onPlain }, { id: 'm', action: onModifier }, { id: 'o', action: onOptIn, options: { enableOnFormTags: true } }] });\n  return <input aria-label=\"note\" />;\n};",
+        // A signal's initial value: `createSignal(props.initial)` is the same value.
+        "function A({ initial }) { const [n] = createSignal(initial); return <i>{n()}</i>; }",
+        // Stored where later code reads it: the value is what `props.a` returned then.
+        "function A({ a }) { const held = keep(a); return <i>{held}</i>; }",
+        // Unread locals, literal and function defaults, an erased type query.
+        "function A({ a, b }) { keep(a); return <i />; }",
+        "function A({ a = 1, b = () => {} }) { keep(a); return <i />; }",
+        "function A({ a }: { a: string }) { const x: typeof a = keep(a); return <i>{x}</i>; }",
+        // A branch taken once, a strict comparison, a function created first.
+        "function A({ a }) { const x = keep(a === 1 ? 'one' : 'other'); return <i>{x}</i>; }",
+        "function A({ a, b }) { keep(a || b); return <i />; }",
+        "function A({ a }) { const x = BOX ? 1 : 2; keep(a, x); return <i />; }",
+        "function A({ a }) { const f = () => 1; keep(a, f); return <i />; }",
+        // The callee itself, read before it runs.
+        "function A({ init }) { init(); return <i />; }",
+        // The body form, the declarators after it and the statements after it.
+        "function A(props) { const { a } = props, x = keep(a); return <i>{x}</i>; }",
+        "function A(props) { keep(props); const { a } = props; keep(a); return <i />; }",
+    ];
+    for source in silent {
+        // Exported: a component no one renders never runs, and is not reported (#262).
+        assert_none(RULE, &format!("{IMPORTS}export {source}"));
+    }
+    let reported = [
+        // The intervening write: a call, or an assignment, between the destructuring and the
+        // read can change what the getter returns (`label={BOX.v}`): the local is stale.
+        "function A({ a }) { flush(); keep(a); return <i />; }",
+        "function A({ a }) { BOX.v = 2; keep(a); return <i />; }",
+        "function A(props) { const { a } = props; flush(); keep(a); return <i />; }",
+        "function A({ a }) { const [n, setN] = createSignal(0); setN(1); keep(a); return <i />; }",
+        // A member read may run a getter; a global's read too (a getter of the global object);
+        // a conversion runs `toString`.
+        "function A({ a }) { BOX.v; keep(a); return <i />; }",
+        "function A({ a }) { keepGlobal(a); return <i />; }",
+        "function A({ a }) { `${BOX}`; keep(a); return <i />; }",
+        "function A({ a }) { const x = BOX + 1; keep(a); return <i />; }",
+        // Bound or computed into a local: `solid/reactivity` reports the property-access twin
+        // (`const x = props.a`) where JSX shows it, so this stays the report here.
+        "function A({ a }) { const x = a; return <i title={x}>{x}</i>; }",
+        "function A({ a }) { const x = a === 1 ? 'one' : 'other'; return <i>{x}</i>; }",
+        "function A({ a, b }) { const x = a || b; return <i>{x}</i>; }",
+        "function A({ a }) { const x = a; keep(x); return <i />; }",
+        "const A = ({ a }) => a ?? <i />;",
+        // A branch that runs code, then the read.
+        "function A({ a, b }) { const x = b ? flush() : 1; keep(a); return <i />; }",
+        // Read where the JSX tracks it, in a closure, an effect, a handler, a loop.
+        "function A({ a }) { return <i>{a}</i>; }",
+        "function A({ a }) { const read = () => a; return <i onClick={read} />; }",
+        "function A({ a }) { createEffect(() => a, (v) => keep(v)); return <i />; }",
+        "function A({ a }) { for (const x of [1]) keep(a); return <i />; }",
+        "function A({ a }) { if (BOX) keep(a); return <i />; }",
+        // Read twice (two reads of `props.a` may return two objects), or written.
+        "function A({ a }) { keep(a, a); return <i />; }",
+        "function A({ a }) { a = keep(a); return <i>{a}</i>; }",
+        // A read after JSX built in setup (it may run a child component's code).
+        "function A({ a }) { const j = <B />; keep(a, j); return j; }",
+        // A default that runs code, or reads another local, while the pattern binds.
+        "function A({ a, b = flush() }) { keep(a); return <i />; }",
+        "function A({ a, b = a }) { keep(b); return <i />; }",
+        // A rest (a snapshot later code may read as an object), a nested pattern.
+        "function A({ a, ...rest }) { keep(a, rest); return <i />; }",
+        "function A({ a: { b } }) { keep(b); return <i />; }",
+        // A spread runs the iterator; an object spread runs getters; `await`.
+        "function A({ a }) { keep(...BOX, a); return <i />; }",
+        "function A({ a }) { keep({ ...BOX, a }); return <i />; }",
+        "async function A({ a }) { keep(a); return <i />; }",
+        // A `var` read before the destructuring that binds it.
+        "function A(props) { keep(a); var { a } = props; return <i />; }",
+        // An `eval` makes the module opaque.
+        "function A({ a }) { keep(a); return <i />; }\neval('');",
+    ];
+    for source in reported {
+        let source = format!("{IMPORTS}export {source}");
+        assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    }
+}
