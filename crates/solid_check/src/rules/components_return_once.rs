@@ -347,7 +347,7 @@ impl<'a> Scan<'_, '_, 'a> {
                     || evidence.stale(&tests)
                     || self.settle_writes(&tests)
                     || !conditional_branches(conditional)
-                        .all(|branch| builds_alone(self.cx, branch))
+                        .all(|branch| builds_alone(self.cx, &evidence.props_objects(), branch))
                 {
                     Vec::new()
                 } else {
@@ -364,7 +364,7 @@ impl<'a> Scan<'_, '_, 'a> {
                 if !fixable
                     || evidence.stale(&[&logical.left])
                     || self.settle_writes(&[&logical.left])
-                    || !builds_alone(self.cx, &logical.right)
+                    || !builds_alone(self.cx, &evidence.props_objects(), &logical.right)
                 {
                     Vec::new()
                 } else {
@@ -545,10 +545,11 @@ impl<'a> Scan<'_, '_, 'a> {
         }
         let then = early_return.argument.as_ref();
         // #384: both branches move into a computation.
+        let props = evidence.props_objects();
         if !then
             .into_iter()
             .chain(otherwise)
-            .all(|branch| builds_alone(self.cx, branch))
+            .all(|branch| builds_alone(self.cx, &props, branch))
         {
             return Vec::new();
         }
@@ -2098,6 +2099,18 @@ fn inert_root(root: &JSXElement<'_>) -> bool {
     true
 }
 
+impl Evidence<'_, '_, '_, '_> {
+    /// The component's props objects (`super::props_objects`): the members a branch may read
+    /// ([`builds_alone`]).
+    fn props_objects(&self) -> FxHashSet<SymbolId> {
+        super::props_objects(
+            self.cx,
+            self.component.params(),
+            self.component.statements(),
+        )
+    }
+}
+
 /// The branches of a final `return`'s conditional chain: each consequent, and the last
 /// alternate (the tests are the conditions the fixes move on purpose).
 fn conditional_branches<'b, 'a>(
@@ -2140,13 +2153,19 @@ const BRANCH: solid_semantic::effects::Ask = solid_semantic::effects::Ask {
 /// `pairs/audit-cro-call-branch`). So every part of each branch evaluated while it is built
 /// is a value's read ([`BuildsAlone::read`]), and its JSX is made of parts the renderer builds
 /// without running the component's code there ([`BuildsAlone::element`]).
-fn builds_alone(cx: &CheckCx<'_, '_>, branch: &Expression<'_>) -> bool {
-    BuildsAlone { cx }.value(branch)
+fn builds_alone(
+    cx: &CheckCx<'_, '_>,
+    props: &FxHashSet<SymbolId>,
+    branch: &Expression<'_>,
+) -> bool {
+    BuildsAlone { cx, props }.value(branch)
 }
 
 /// [`builds_alone`]'s walk.
 struct BuildsAlone<'c, 'x, 'y> {
     cx: &'c CheckCx<'x, 'y>,
+    /// The component's props objects (`super::props_objects`).
+    props: &'c FxHashSet<SymbolId>,
 }
 
 impl BuildsAlone<'_, '_, '_> {
@@ -2183,11 +2202,15 @@ impl BuildsAlone<'_, '_, '_> {
     /// A value's read: what the effects oracle proves runs no user code (`CheckCx::effects`:
     /// a literal, a binding, `!`, `===`, an object or array literal of such; a read before its
     /// binding's declaration ran is vouched for: it throws in both places, tracked or not), a
-    /// member of a read (a prop's getter, a store's proxy: the value the parent passed or the
-    /// store holds), a call with no argument of a signal's or memo's accessor (`Calls::tracked`:
-    /// its value), and operators, templates and array literals over reads (a conversion runs the
-    /// value's own `toString`). No other call, no `new`, tagged template, assignment, `await`
-    /// or function made there that is called (a function written there is only created).
+    /// member of a source ([`BuildsAlone::source`]: a prop's getter, a store's proxy: the value
+    /// the parent passed or the store holds), a call with no argument of a signal's or memo's
+    /// accessor (`Calls::tracked`: its value), and operators, templates and array literals over
+    /// reads, each operand a conversion runs on a value it may convert
+    /// ([`BuildsAlone::converted`]). No other call, no `new`, tagged template, assignment,
+    /// `await` or function made there that is called (a function written there is only
+    /// created). A member of any other object, or a conversion of one, may run a getter, a
+    /// `toString` or a `valueOf` the module wrote (`local.x`, `` `${local}` ``): no read (review
+    /// of #384).
     fn read(&self, expression: &Expression<'_>) -> bool {
         solid_kernel::work::tick();
         if self
@@ -2199,28 +2222,37 @@ impl BuildsAlone<'_, '_, '_> {
             return true;
         }
         match super::unwrap_ts(expression) {
-            Expression::StaticMemberExpression(member) => self.read(&member.object),
+            Expression::StaticMemberExpression(member) => self.source(&member.object),
             Expression::ComputedMemberExpression(member) => {
-                self.read(&member.object) && self.read(&member.expression)
+                self.source(&member.object) && self.converted(&member.expression)
             }
             Expression::ChainExpression(chain) => match &chain.expression {
-                ChainElement::StaticMemberExpression(member) => self.read(&member.object),
+                ChainElement::StaticMemberExpression(member) => self.source(&member.object),
                 ChainElement::ComputedMemberExpression(member) => {
-                    self.read(&member.object) && self.read(&member.expression)
+                    self.source(&member.object) && self.converted(&member.expression)
                 }
                 ChainElement::CallExpression(call) => self.accessor_call(call),
                 _ => false,
             },
             Expression::CallExpression(call) => self.accessor_call(call),
             Expression::TemplateLiteral(template) => {
-                template.expressions.iter().all(|part| self.read(part))
+                template.expressions.iter().all(|part| self.converted(part))
             }
-            Expression::UnaryExpression(unary) => {
-                unary.operator != UnaryOperator::Delete && self.read(&unary.argument)
-            }
-            Expression::BinaryExpression(binary) => {
-                self.read(&binary.left) && self.read(&binary.right)
-            }
+            Expression::UnaryExpression(unary) => match unary.operator {
+                UnaryOperator::Delete => false,
+                UnaryOperator::LogicalNot | UnaryOperator::Typeof | UnaryOperator::Void => {
+                    self.read(&unary.argument)
+                }
+                _ => self.converted(&unary.argument),
+            },
+            Expression::BinaryExpression(binary) => match binary.operator {
+                BinaryOperator::StrictEquality | BinaryOperator::StrictInequality => {
+                    self.read(&binary.left) && self.read(&binary.right)
+                }
+                // A proxy's `has`, `Symbol.hasInstance`: the oracle's alone.
+                BinaryOperator::In | BinaryOperator::Instanceof => false,
+                _ => self.converted(&binary.left) && self.converted(&binary.right),
+            },
             Expression::LogicalExpression(logical) => {
                 self.read(&logical.left) && self.read(&logical.right)
             }
@@ -2236,6 +2268,126 @@ impl BuildsAlone<'_, '_, '_> {
                     || matches!(element, ArrayExpressionElement::Elision(_))
             }),
             _ => false,
+        }
+    }
+
+    /// An object whose members the branch may read ([`BuildsAlone::read`]): a component's props
+    /// (the compiler's getters: the parent's expressions, which the fix is for) or a store (its
+    /// proxy), and members of those. Any other object's member may be a getter of the module's
+    /// own (`const o = { get x() { return render(); } }`, an import, a class instance).
+    fn source(&self, expression: &Expression<'_>) -> bool {
+        solid_kernel::work::tick();
+        match super::unwrap_ts(expression) {
+            Expression::Identifier(identifier) => self.tracked_source(identifier),
+            Expression::StaticMemberExpression(member) => self.source(&member.object),
+            Expression::ComputedMemberExpression(member) => {
+                self.source(&member.object) && self.converted(&member.expression)
+            }
+            _ => false,
+        }
+    }
+
+    /// `identifier` is one of the component's props objects (`super::props_objects`) or a
+    /// store (`Calls::tracked`).
+    fn tracked_source(&self, identifier: &IdentifierReference<'_>) -> bool {
+        identifier
+            .reference_id
+            .get()
+            .and_then(|reference| self.cx.facts.scoping.get_reference(reference).symbol_id())
+            .is_some_and(|symbol| {
+                self.props.contains(&symbol)
+                    || matches!(
+                        self.cx.calls().tracked(symbol),
+                        Some(Tracked::Props | Tracked::Store)
+                    )
+            })
+    }
+
+    /// The host attests that the compiler binds a dynamic attribute in an effect
+    /// (`RenderConfig::effect_wrapper`, known and on; a default is no attestation).
+    fn effect_wrapped(&self) -> bool {
+        self.cx.render_config().effect_wrapper.known() == Some(&true)
+    }
+
+    /// A native element's attribute value set where the element is made: a value a
+    /// conversion may run on ([`BuildsAlone::converted`]), or an object or array literal of
+    /// such (a `style` or `class` object: data properties with keys written statically or
+    /// converted, no getter, method or spread).
+    fn attribute_value(&self, expression: &Expression<'_>) -> bool {
+        solid_kernel::work::tick();
+        match super::unwrap_ts(expression) {
+            Expression::ObjectExpression(object) => {
+                object.properties.iter().all(|property| match property {
+                    // A getter or method is a `MethodProperty`.
+                    ObjectPropertyKind::ObjectProperty(property) => {
+                        property
+                            .key
+                            .as_expression()
+                            .is_none_or(|key| self.converted(key))
+                            && self.attribute_value(&property.value)
+                    }
+                    ObjectPropertyKind::SpreadProperty(_)
+                    | ObjectPropertyKind::MethodProperty(_) => false,
+                })
+            }
+            Expression::ArrayExpression(array) => array.elements.iter().all(|element| {
+                matches!(element, ArrayExpressionElement::Elision(_))
+                    || element
+                        .as_expression()
+                        .is_some_and(|element| self.attribute_value(element))
+            }),
+            expression => self.converted(expression),
+        }
+    }
+
+    /// A member tag rooted at a source ([`BuildsAlone::source`]): `<props.icon />`.
+    fn member_tag_source(&self, member: &JSXMemberExpression<'_>) -> bool {
+        let mut object = &member.object;
+        loop {
+            match object {
+                JSXMemberExpressionObject::MemberExpression(inner) => object = &inner.object,
+                JSXMemberExpressionObject::IdentifierReference(identifier) => {
+                    return self.tracked_source(identifier);
+                }
+                JSXMemberExpressionObject::ThisExpression(_) => return false,
+            }
+        }
+    }
+
+    /// An operand a conversion runs on (`ToPrimitive`, `ToPropertyKey`): a read whose value is a
+    /// primitive (a template, an operator's result, a value the constants know), or a source's
+    /// value (a prop's or store member, an accessor's: its own conversion, as the original runs
+    /// it). A binding or an object the module holds may have a `toString` or `valueOf` of its
+    /// own.
+    fn converted(&self, expression: &Expression<'_>) -> bool {
+        solid_kernel::work::tick();
+        match super::unwrap_ts(expression) {
+            Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+            | Expression::BigIntLiteral(_) => true,
+            Expression::StaticMemberExpression(_)
+            | Expression::ComputedMemberExpression(_)
+            | Expression::ChainExpression(_)
+            | Expression::CallExpression(_)
+            | Expression::TemplateLiteral(_)
+            | Expression::UnaryExpression(_)
+            | Expression::BinaryExpression(_) => self.read(expression),
+            Expression::ConditionalExpression(conditional) => {
+                self.read(&conditional.test)
+                    && self.converted(&conditional.consequent)
+                    && self.converted(&conditional.alternate)
+            }
+            expression => {
+                self.read(expression)
+                    && self
+                        .cx
+                        .values()
+                        .of(&self.cx.facts.scoping, expression)
+                        .candidates()
+                        .is_some()
+            }
         }
     }
 
@@ -2282,6 +2434,13 @@ impl BuildsAlone<'_, '_, '_> {
         if matches!(name, JSXElementName::ThisExpression(_)) || member_tag_this(name) {
             return false;
         }
+        // A member tag's object is read where the element is made: a source's member only
+        // (`<props.icon />`), never a getter the module wrote (`<local.Tag />`).
+        if let JSXElementName::MemberExpression(member) = name
+            && !self.member_tag_source(member)
+        {
+            return false;
+        }
         let native = !solid_semantic::jsx::is_component_tag(name);
         let attributes = &element.opening_element.attributes;
         // A component's one spread, with no child, is its props object as it is
@@ -2314,11 +2473,22 @@ impl BuildsAlone<'_, '_, '_> {
                     .expression
                     .as_expression()
                     .is_none_or(|expression| {
+                        if !native {
+                            return self.wrapped(expression, true) || self.value(expression);
+                        }
                         // A native element's `ref` and listeners are evaluated where it is
                         // made, whatever they are (`var _ref$ = h();`,
                         // `addEvent(el, "click", mk())`).
-                        !(native && eager_attribute(attribute)) && self.wrapped(expression, !native)
-                            || self.value(expression)
+                        if eager_attribute(attribute) {
+                            return self.value(expression);
+                        }
+                        // Another attribute: in an effect of its own only where the host
+                        // attests `effectWrapper` (ATTACKS "Client template order": without
+                        // one it is set where the element is made); else set there, its value
+                        // converted (`class={local}` runs `local.toString`; a style object's
+                        // members are read).
+                        self.effect_wrapped() && self.wrapped(expression, false)
+                            || self.attribute_value(expression)
                     }),
             };
             if !ok {

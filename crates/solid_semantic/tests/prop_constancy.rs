@@ -1186,3 +1186,61 @@ export const Mount = (p: any) => <div>{{(Object.keys(embed) as (keyof typeof emb
     );
     assert!(unknown(prop(&source, "id")).is_some(), "{source}");
 }
+
+#[test]
+fn review_385_lookup_escapes() {
+    let shape = |extra: &str| {
+        format!(
+            r#"
+import {{ createSignal, Dynamic }} from 'solid-js';
+const [t] = createSignal('a');
+const Eye = (props) => {{ /*C*/ const id = props.id; return <svg id={{id}} />; }};
+const Dot = (props) => <i id={{props.id}} />;
+const icons = {{ Eye, Dot }};
+export const Mount = () => <div>{{Object.keys(icons).map(name => {{ const C = icons[name]; return <C id={{name}} />; }})}}</div>;
+{extra}
+"#
+        )
+    };
+    assert_eq!(prop(&shape(""), "id"), Constancy::Constant);
+    let mut holes = Vec::new();
+    for extra in [
+        "export const X = () => icons.Eye({ id: t() });",
+        "export const X = () => icons['Eye']({ id: t() });",
+        "export const X = () => <icons.Eye id={t()} />;",
+        "export const X = () => icons.Eye.call(null, { id: t() });",
+        "export const X = () => new icons.Eye({ id: t() });",
+        "export const X = () => <Dynamic component={icons.Eye} id={t()} />;",
+        "export const X = () => Object.keys(icons).map(k => icons[k]({ id: t() }));",
+        "export const X = () => { for (const k in icons) icons[k]({ id: t() }); };",
+        "export const X = () => { const { Eye: E } = icons; return <E id={t()} />; };",
+        "export const X = () => [icons.Eye].map(F => <F id={t()} />);",
+        "export const X = () => (0, icons.Eye)({ id: t() });",
+        "export const X = () => icons?.Eye({ id: t() });",
+        "export const X = () => icons.Eye?.({ id: t() });",
+        "export const X = () => (icons.Eye as any)({ id: t() });",
+        "export const X = () => { const E = icons.Eye; return E({ id: t() }); };",
+        "export const X = () => { let E = icons.Eye; return <E id={t()} />; };",
+        "export const X = () => Object.assign({}, icons).Eye({ id: t() });",
+        "export const X = () => ({ ...icons }).Eye({ id: t() });",
+        "export const X = () => Reflect.get(icons, 'Eye')({ id: t() });",
+        "export const X = () => icons.Eye`x`;",
+        "export const X = () => { const C = icons.Eye; return <C id={t()} />; };",
+        "export { icons as ic };",
+        "export default icons;",
+        "const Object = { keys: (o) => [o.Eye({ id: t() })] }; export const Y = Object.keys(icons);",
+        "export const X = () => { const C = icons.Eye; return <><C id={t()} /></>; };",
+        "export const X = () => Object.keys(icons, icons.Eye({ id: t() }));",
+        "export const X = () => Object.keys((icons.Eye({ id: t() }), icons));",
+    ] {
+        let source = shape(extra);
+        if unknown(prop(&source, "id")).is_none() {
+            holes.push(extra);
+        }
+    }
+    assert!(
+        holes.is_empty(),
+        "Constant despite an unseen run:\n{}",
+        holes.join("\n")
+    );
+}
