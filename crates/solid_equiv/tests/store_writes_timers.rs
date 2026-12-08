@@ -479,6 +479,30 @@ const PROBES: &[(&str, &str)] = &[
         "274 inline handler attribute clicked",
         "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst b = document.createElement(\"button\");\nb.setAttribute(\"onclick\", [\"for(let i=0;i<1000;i++)clear\", \"Timeout(i)\"].join(\"\"));\ndocument.body.append(b);\nb.click();\nexport const App = () => <p />;\nexport const result = () => state.count;",
     ),
+    // #348: Solid's `spread` of a `const` holding an object literal writes an `on…` string as
+    // `setAttribute`'s inline handler, which the runner's click runs (F4 opaque); the twin's
+    // `title` writes no code. (A JSX spread does the same on a node cloned from Solid's
+    // template: Chromium runs the handler, jsdom 26 does not compile one set before the
+    // clone is inserted: `reviews/f4-348-probes/adopt.cjs`.)
+    (
+        "348 const literal spread, inline handler clicked",
+        "import { createStore } from \"solid-js\";\nimport { spread } from \"@solidjs/web\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 500);\nconst o = { onclick: [\"for(let i=0;i<1000;i++)clear\", \"Timeout(i)\"].join(\"\"), \"data-probe\": \"\" };\nconst b = document.createElement(\"button\");\nspread(b, o);\ndocument.body.append(b);\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "348 twin const literal spread, title clicked",
+        "import { createStore } from \"solid-js\";\nimport { spread } from \"@solidjs/web\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 500);\nconst o = { title: [\"for(let i=0;i<1000;i++)clear\", \"Timeout(i)\"].join(\"\"), \"data-probe\": \"\" };\nconst b = document.createElement(\"button\");\nspread(b, o);\ndocument.body.append(b);\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    // #348: Solid's `template` markup is parsed as HTML, which decodes a character reference
+    // (`java&#x73;cript:` is `javascript:`, clicked by the runner); the twin's URL is a hash
+    // (`#&#x73;ection`).
+    (
+        "348 template markup's character reference, href clicked",
+        "import { createStore } from \"solid-js\";\nimport { template } from \"@solidjs/web\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 500);\nconst t = template(\"<a data-probe href=\\\"java&#x73;cript:for(let i=0;i<1000;i++)clear&#x54;imeout(i)\\\">x</a>\");\ndocument.body.append(t());\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
+    (
+        "348 twin template markup's character reference, hash href clicked",
+        "import { createStore } from \"solid-js\";\nimport { template } from \"@solidjs/web\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 500);\nconst t = template(\"<a data-probe href=\\\"#&#x73;ection\\\">x</a>\");\ndocument.body.append(t());\nexport const App = () => <p />;\nexport const result = () => state.count;",
+    ),
     (
         "274 twin title attribute clicked",
         "import { createStore } from \"solid-js\";\nconst [state, setState] = createStore({ count: 0 });\nsetTimeout(() => { state.count = 1; }, 20);\nconst b = document.createElement(\"button\");\nb.setAttribute(\"title\", [\"for(let i=0;i<1000;i++)clear\", \"Timeout(i)\"].join(\"\"));\ndocument.body.append(b);\nb.click();\nexport const App = () => <p />;\nexport const result = () => state.count;",
@@ -703,6 +727,8 @@ const REPORTED: &[&str] = &[
     "274 twin interval given a function",
     "274 twin hash href clicked",
     "274 twin title attribute clicked",
+    "348 twin const literal spread, title clicked",
+    "348 twin template markup's character reference, hash href clicked",
     "274 twin spelled computed read",
     "274 twin spelled destructuring",
     "274 twin Object.keys",
@@ -755,6 +781,8 @@ const NEVER_RAN: &[&str] = &[
     "274 interval given a string, cancelling",
     "274 javascript: href clicked",
     "274 inline handler attribute clicked",
+    "348 const literal spread, inline handler clicked",
+    "348 template markup's character reference, href clicked",
     "274 kept computed read reaches a canceller",
     "274 kept Reflect reaches a canceller",
     "274 kept computed destructuring reaches a canceller",
@@ -772,6 +800,10 @@ const SCRIPTS: &[&str] = &[
     "274 twin hash href clicked",
     "274 inline handler attribute clicked",
     "274 twin title attribute clicked",
+    "348 const literal spread, inline handler clicked",
+    "348 twin const literal spread, title clicked",
+    "348 template markup's character reference, href clicked",
+    "348 twin template markup's character reference, hash href clicked",
     "274 kept Object.values reaches location",
     "274 twin Object.keys",
 ];

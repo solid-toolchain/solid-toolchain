@@ -5813,3 +5813,152 @@ fn a_mutation_event_is_an_observer() {
         ],
     );
 }
+
+/// #348, what #342's follow-ups left (twins: `reviews/f4-348-probes/`, Chromium 159, jsdom 26,
+/// Node 26). `open` through an alias of a binding that holds it (`o.call(document, u,
+/// "_self", "")` runs a `javascript:` URL, Chromium), and the global `document`'s `open` held
+/// other than called (`run(document.open, u)`: another function may call it so, Chromium); a
+/// JSX spread or Solid's `spread` of a `const` holding an object literal, judged as the literal
+/// written in place, with the `on…` members and the keys the module does not spell written on
+/// it (`setAttribute("onclick", s)`, then a click, runs `s`: jsdom, Chromium); Node's
+/// `Module#_compile` (runs its string: Node 26); a character reference in the markup
+/// `template` or `ssr` is given, decoded as the HTML parser does (`java&#x73;cript:` is a
+/// `javascript:` URL a click runs: Chromium, jsdom; a reference the decoder does not know,
+/// `&colon;`, may be any character); a namespace of Solid's web module held (as a helper
+/// held is); and `Object.fromEntries` given pairs pushed, filtered, concatenated, spread or
+/// reduced.
+///
+/// Left, each with its twin: `navigation.navigate` through an alias (Chromium 159 throws
+/// `NotSupportedError` for a `javascript:` URL: no code runs) and a `<meta http-equiv=refresh>`
+/// written through a spread, `attr:`, `prop:`, `<Dynamic>` or the DOM (Chromium refuses to
+/// refresh to a `javascript:` URL); an `open` read off a receiver the module cannot tell and
+/// passed on (`setOpen(props.open)`: a component's flag, 14 corpus modules pass one).
+#[test]
+fn follow_ups_of_348() {
+    let opaque: Vec<(&str, Not)> = [
+        // `open` through an alias chain, in either order.
+        "export const f = (d, u) => { const o = d.open; const o2 = o; o2(u, \"\", \"\"); };",
+        "export const f = (d, u) => { const o = d.open; let o2; o2 = o; o2.call(d, u, \"\", \"\"); };",
+        "function g(u) { const o2 = o; o2.call(document, u, \"_self\", \"\"); }\nconst o = document.open;\nexport { g };",
+        // The global `document`'s `open` held, then passed on.
+        "export const f = (u) => run(document.open, u);",
+        "export const f = (u) => { const o = document.open; run(o, u); };",
+        "export const f = (u) => { const { open } = document; run(open, u); };",
+        "export const f = (u) => { const o = window.document.open; run(o, u); };",
+        "export const f = (u) => { const o = document.open; const o2 = o; return [o2, u]; };",
+        "export const f = () => document.open;",
+        // A spread of a `const` holding an object literal.
+        "export const C = (p) => { const o = { innerHTML: p.s }; return <div {...o} />; };",
+        "export const C = (p) => { const o = { onload: p.s }; return <img {...o} />; };",
+        "export const C = (p) => { const o = { href: p.s }; return <a {...o} />; };",
+        "export const C = () => { const o = { onclick: \"go()\" }; const q = o; return <div {...q} />; };",
+        "const o = { srcdoc: \"<script>go()</scr\" + \"ipt>\" }; export const C = () => <iframe {...o} />;",
+        "import { spread } from \"@solidjs/web\"; export const f = (el, s) => { const o = { onclick: s }; spread(el, o); };",
+        "export const C = (p) => { const o = {}; o.onload = p.s; return <img {...o} />; };",
+        "export const C = (p) => { const o = {}; o[p.k] = p.s; return <img {...o} />; };",
+        "export const C = (p) => { const o = { a: 1 }; o[\"on\" + \"click\"] = p.s; return <div {...o} />; };",
+        // Node's `Module#_compile`.
+        "import Module from \"node:module\"; export const f = (s) => new Module(\"x\")._compile(s, \"x.js\");",
+        "export const f = (m, s) => m._compile(s, \"x.js\");",
+        "export const f = (s) => module._compile(s, \"x.js\");",
+        "export const f = (m) => { const { _compile } = m; return _compile; };",
+        "export const f = (m, s) => m[\"_com\" + \"pile\"](s, \"x\");",
+        // A character reference in `template`'s or `ssr`'s markup.
+        "import { template } from \"@solidjs/web\"; export const t = template(\"<a href=java&#x73;cript:go()>x</a>\");",
+        "import { template } from \"@solidjs/web\"; export const t = template(\"<a href=\\\"java&#X73;cript:go()\\\">x</a>\");",
+        "import { template } from \"@solidjs/web\"; export const t = template(\"<a href=java&#115cript:go()>x</a>\");",
+        "import { template } from \"@solidjs/web\"; export const t = template(\"<a href=javascript&colon;go()>x</a>\");",
+        "import { template } from \"@solidjs/web\"; export const t = template(\"<a href=java&Tab;script:go()>x</a>\");",
+        "import { template } from \"@solidjs/web\"; export const t = template(`<a href=\"java&#x0073;cript:go()\">x</a>`);",
+        "import * as web from \"@solidjs/web\"; export const t = web.template(\"<a href=java&#x73;cript:go()>x</a>\");",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr(\"<a href=java&#x73;cript:go()>x</a>\");",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<a href=java&#x73;cript:go()>x</a>\"]);",
+        // A namespace of Solid's web module held.
+        "import * as web from \"@solidjs/web\"; export { web };",
+        "import * as web from \"solid-js/web\"; export const w = web;",
+        "import * as web from \"@solidjs/web\"; run(web);",
+        "import * as web from \"@solidjs/web\"; export const s = web.spread;",
+        "import * as web from \"@solidjs/web\"; run(web.setAttribute);",
+        "import * as web from \"@solidjs/web\"; export const f = () => { const { ...rest } = web; return rest; };",
+    ]
+    .iter()
+    .map(|row| (*row, Opaque))
+    .collect();
+    check(&opaque, find);
+    let patch = [
+        "export const f = (k, f) => { const pairs = []; pairs.push([k, f]); return Object.fromEntries(pairs); };",
+        "export const f = (k, f) => { const pairs = [[\"a\", 1]]; pairs.unshift([k, f]); return Object.fromEntries(pairs); };",
+        "export const f = (k, f) => { const pairs = []; pairs.splice(0, 0, [k, f]); return Object.fromEntries(pairs); };",
+        "export const f = (k, f, i) => { const pairs = [[\"a\", 1]]; pairs[i] = [k, f]; return Object.fromEntries(pairs); };",
+        "export const f = (k, f) => Object.fromEntries([[k, f]].filter(Boolean));",
+        "export const f = (k, f) => Object.fromEntries([[\"a\", 1]].concat([[k, f]]));",
+        "export const f = (ks, f) => Object.fromEntries(ks.reduce((a, k) => [...a, [k, f]], []));",
+        "export const f = (k, f) => { const pairs = [[k, f]]; return Object.fromEntries([...pairs]); };",
+        "export const f = (k, f) => { const pairs = [[k, f]]; return Object.fromEntries(pairs.slice()); };",
+        "export const f = (k, f) => Object.fromEntries(new Map([...[[k, f]]]));",
+    ];
+    for group in [Timer, Listener, Builtin::Conversions, Builtin::Error] {
+        let rows: Vec<(&str, Not)> = patch.iter().map(|row| (*row, Intact(group))).collect();
+        check(&rows, find);
+    }
+    intact_twins(&[
+        // A component's `open` flag passed on, or `document.open` called.
+        "export const C = (props) => { setOpen(props.open); return null; };",
+        "export const f = (d, u) => { const o = d.open; const o2 = o; return o2 ? 1 : 0; };",
+        "export const f = () => { document.open(); document.close(); };",
+        "export const f = () => { const o = document.open; o.call(document); };",
+        // A spread of a `const` literal whose keys write no code.
+        "export const C = (p) => { const o = { class: \"a\", title: p.t, onClick: p.f }; return <div {...o} />; };",
+        "export const C = (p) => { const o = {}; o.title = p.t; o.onClick = p.f; return <div {...o} />; };",
+        "export const C = (p) => { const o = { href: \"/home\" }; return <a {...o} />; };",
+        "export const C = (p) => { const o = { onclick: () => p.go() }; return <div {...o} />; };",
+        // Not `_compile`.
+        "export const f = (c, s) => c.compile(s);",
+        "export const f = (s) => compile(s);",
+        // References the parser decodes to text that runs nothing.
+        "import { template } from \"@solidjs/web\"; export const t = template(\"<p>&nbsp;&amp;&lt;b&gt;</p>\");",
+        "import { template } from \"@solidjs/web\"; export const t = template(\"<a href=\\\"/x?a=1&amp;b=2\\\">x</a>\");",
+        "import { template } from \"@solidjs/web\"; export const t = template(\"<p>&#8230;</p>\");",
+        "import { ssr } from \"@solidjs/web\"; export const t = ssr([\"<p>a &amp; b\", \"</p>\"]);",
+        // The namespace read for a member, called, or destructured.
+        "import * as web from \"@solidjs/web\"; export const f = (el) => web.render(() => null, el);",
+        "import * as web from \"@solidjs/web\"; export const s = web.isServer;",
+        "import * as web from \"@solidjs/web\"; export const f = (el, s) => { const { spread } = web; spread(el, { title: s }); };",
+        "import * as web from \"@solidjs/web\"; export const f = (el, s) => web.spread(el, { title: s });",
+        "export * as web from \"@solidjs/web\";",
+        "export * from \"@solidjs/web\";",
+        // Entries the module does not build, or pairs of spelled keys.
+        "export const f = (entries) => Object.fromEntries(entries.filter(Boolean));",
+        "export const f = (entries) => Object.fromEntries([...entries]);",
+        "export const f = () => { const pairs = [[\"a\", 1]]; pairs.push([\"b\", 2]); return Object.fromEntries(pairs); };",
+        "export const f = (xs) => { const ys = []; ys.push(xs); return ys; };",
+    ]);
+}
+
+/// Review of #348: a `let` literal's later keys, and every key written on a spread literal
+/// judged as the spread writes it (Solid 2.0.4's `assignProp`: `prop:X` is `node[X] = v`,
+/// `xlink:href` a navigating attribute); a namespace of Solid's web module read for a JSX
+/// component (`<web.Portal>`, `<web.Dynamic>`: 2 solid-devtools corpus modules) or in a type
+/// is not held.
+#[test]
+fn review_of_348() {
+    let opaque: Vec<(&str, Not)> = [
+        "export const C = (p) => { let o = {}; o.onclick = p.s; return <div {...o} />; };",
+        "export const C = (p) => { const o = {}; o[\"prop:innerHTML\"] = p.s; return <div {...o} />; };",
+        "export const C = (p) => { const o = {}; o[\"prop:href\"] = p.s; return <a {...o} />; };",
+        "export const C = (p) => { const o = {}; o[\"xlink:href\"] = p.s; return <a {...o} />; };",
+        "import { spread } from \"@solidjs/web\"; export const f = (el, s) => { const o = {}; o[\"prop:outerHTML\"] = s; spread(el, o); };",
+        "import * as web from \"@solidjs/web\"; export const C = () => <web.template />;",
+    ]
+    .iter()
+    .map(|row| (*row, Opaque))
+    .collect();
+    check(&opaque, find);
+    intact_twins(&[
+        "export const C = (p) => { let o = {}; o.onClick = p.f; o.title = p.t; return <div {...o} />; };",
+        "export const C = (p) => { const o = {}; o[\"prop:value\"] = p.v; o[\"attr:onclick\"] = p.s; return <input {...o} />; };",
+        "import * as web from \"@solidjs/web\"; export const C = (p) => <web.Portal mount={p.m}><web.Dynamic component={p.c} /></web.Portal>;",
+        "import * as web from \"@solidjs/web\"; export type R = typeof web.render;",
+        "import * as web from \"@solidjs/web\"; export const f = (x: typeof web) => x;",
+    ]);
+}
