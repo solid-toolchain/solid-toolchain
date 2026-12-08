@@ -29,16 +29,15 @@
 //!   `setup_reads::setup_once`: `useHotkeys({ action: onSave })`, `createSignal(initial)`):
 //!   `props.key` read there returns what the local holds, so property access changes nothing.
 //!   A read bound or computed into a local (`const label = name`) still counts:
-//!   `solid/reactivity` reports its property-access twin where JSX shows it. Fixed (since #247, in effect
-//!   never: every key it may fix must be constant, and then the pattern is not reported; below)
-//!   when it can be written faithfully: every property a
-//!   plain `key` or `key: local` (no default, no nested pattern, no rest, no computed key but a
-//!   string literal), every use of the locals a read (`local` becomes `props.key`, a shorthand
-//!   `{ local }` becomes `{ local: props.key }`), and the name `props` bound or read nowhere in
-//!   the function but by a local the fix removes (`({ props })` becomes `(props)`, its uses
-//!   `props.props`). A default is not fixed: `merge({ a: 5 }, props)` keeps an explicit
-//!   `a={undefined}` (Solid's `merge` takes a key that is present), the default does not; a rest
-//!   would need `omit`, which a Solid 1 project does not have.
+//!   `solid/reactivity` reports its property-access twin where JSX shows it. Never fixed (#400):
+//!   the pattern runs every listed prop's getter once, when the parameter binds, before the
+//!   body; `props.key` runs it at each use, later and possibly more than once. A getter that
+//!   runs code (a component child, `createUniqueId`, a call at the site, a memo or store read
+//!   that may throw while pending) then runs at another time and another number of times
+//!   (`solid_equiv` pairs `audit-r4-creation-order`, `audit-r4-creation-order-ids`). A key whose
+//!   read provably runs no code is passed plain or constant at every render site, and a pattern
+//!   of such keys alone is not reported (above): no reported pattern is left to fix. (Since #247
+//!   the fix had been withheld wherever a key follows a signal, so already in effect never.)
 //! - **Body, the props object** (`const { a } = props`): reported like the parameter (the
 //!   same constancy exception, through `merge`/`omit`, and the same setup-only exception from
 //!   just after the declarator); no
@@ -56,7 +55,7 @@
 //!   only over an array, which nothing proves of a prop's member (a `Set` has no `0`, a
 //!   string's is half a surrogate pair; #146).
 //!
-//! Both fixes keep a call unbound: a called local becomes `(0, props.key)()`, so the callee's
+//! The member fix keeps a call unbound: a called local becomes `(0, props.key)()`, so the callee's
 //! `this` stays `undefined` (`props.key()` would pass the props), and `{show()}` still inserts
 //! the callee itself (the compiler's plain zero-argument call: with no props, nothing). Not
 //! fixed: a local called in a function of the component's own (`onClick={() => onPick()}`), which
@@ -114,46 +113,27 @@
 //! every path. No call is proven to leave its arguments alone (`String(props.inbox)` counts). A
 //! hand-off of the local's own value, of a value below it or beside it (`mutate(value)`,
 //! `` `${value}` ``, `mutate(props.other)`) gives the code the object the moved read returns,
-//! and keeps the fix as far as hand-offs go; so does the parameter form, whose only path above
-//! a local's is the props object, which it cannot name but through `arguments` (refused).
+//! and keeps the fix as far as hand-offs go.
 //!
 //! Nor is the member fix offered unless the path is proven plain data at every render site
-//! (#192, #195): the props the component's parameter itself, the component rendered by this
-//! module's tags alone and neither writing nor handing on its props object
-//! (`CheckCx::props_unwritten`), and every tag passing, along each local's path, object literals
-//! of data properties down to a value read once or a constant that builds no object
-//! (`CheckCx::props_literal_path`). Anything else may be an object the parent shares with
-//! another prop or a closure (`inbox={BOX} target={BOX}`, `bump={() => BOX.value++}`), builds
-//! anew at each read (`inbox={{ value: { text: t() } }}`: a mutation of the local's object is
-//! lost to the moved reads), or computes in a getter, a method or a proxy trap of its own that
-//! the component's code runs in between (an object spread runs the getters, bound or not).
+//! (#192, #195, #400): the props the component's parameter itself, the component rendered by
+//! this module's tags alone and neither writing nor handing on its props object
+//! (`CheckCx::props_unwritten`), and every tag passing at the path's first key, plain (the
+//! compiler evaluates it once, when the tag runs), object literals of data properties along
+//! each local's path (`CheckCx::props_literal_path`). Each moved read is then an own data
+//! property's: it runs no code and returns the same value, the same object, whenever and however
+//! often it runs. Anything else may be an object the parent shares with another prop or a
+//! closure (`inbox={BOX} target={BOX}`, `bump={() => BOX.value++}`), builds anew at each read
+//! (`inbox={{ value: { text: t() } }}`: a mutation of the local's object is lost to the moved
+//! reads), runs code at each read (a literal the compiler finds dynamic is a getter evaluating
+//! every value in it: `inbox={{ value: "a", n: tick() }}` calls `tick` once per moved read,
+//! after the body, where the destructuring called it once; `no-destructure-member-getter`), or
+//! computes in a getter, a method or a proxy trap of its own that the component's code runs in
+//! between (an object spread runs the getters, bound or not).
 //!
-//! The parameter fix is offered only where every key the pattern takes is proven the same
-//! value, the same object, at every read, forever (`CheckCx::prop_stable` and
-//! `CheckCx::prop_constant`): the component rendered by this module's tags alone, its props
-//! neither written nor handed on, and every tag passing the key nothing, a string, a value the
-//! compiler passes plain (evaluated once), or a constant that builds no object. Anything else
-//! may give each read a new object (`item={{ id }}`: `item === initial` turns false, a
-//! mutation of the local's object is lost, a getter or trap runs once per read: #192), a new
-//! JSX node (`icon={<b />}` rendered twice: one node moves, two do not), or plain data a call
-//! of the component's changed in between (`inbox={BOX.inner}`, then `swap()`: #195).
-//!
-//! A key that follows a signal (`open={o()}`) gets no fix either (#247), though the moved read
-//! returns what the local held until the signal is written: after the write, the effects the
-//! compiler writes for the moved read run again, and what they do is more than the attribute or
-//! text following the prop. A falsy `style` (`""`, `0`) removes the attribute and puts it back
-//! last; a `children` attribute on a native element inserts and removes nodes; a
-//! `MutationObserver` the module names by a computed key, or that an imported helper makes,
-//! runs its callback; a DOM method or built-in patched in this module or another
-//! (`Element.prototype.setAttribute`, the `CharacterData.prototype.data` setter,
-//! `Array.prototype.push`, which Solid's scheduler calls) runs at each update; a sibling
-//! attribute's call runs again; a handler reads the new value where the local kept the first
-//! one (#224). Which of these a module holds is not decidable from the module. Where every key
-//! is constant the pattern is not reported at all, so the parameter fix is in effect never
-//! offered: the report stays, the rewrite is the author's (`solid_equiv/tests/no_destructure.rs`,
-//! `later_reads_the_fix_would_change`). A local that is a `ref`'s whole value refuses every
-//! fix: the compiler assigns the element to a value that is no function (`ref={r}` compiles to
-//! `r = el`), and `props.r = el` writes a getter that drops it.
+//! A local that is a `ref`'s whole value refuses the member fix: the compiler assigns the
+//! element to a value that is no function (`ref={r}` compiles to `r = el`), and `props.r = el`
+//! writes a getter that drops it.
 //!
 //! Nor is the member fix offered where the module visibly replaces or observes a built-in
 //! (fact F4, `CheckCx::builtins_intact`, #350). A local used in the JSX is written when the
@@ -196,7 +176,7 @@ use solid_semantic::host::Build;
 use super::narrowing::{self, Alias, Narrowing, Path, Root};
 use super::setup_reads::{After, setup_once};
 use super::tracked::read_beyond_once;
-use super::{Scopes, member_access, props_objects, quote, snapshot_name, static_key, unwrap_ts};
+use super::{Scopes, member_access, props_objects, snapshot_name, static_key, unwrap_ts};
 use crate::types::TypeScope;
 use crate::{Check, CheckCx, ComponentFn, Visits};
 
@@ -292,8 +272,8 @@ impl<'a> Scan<'_, '_, 'a> {
                 if self.constant_pattern(pattern, None, component) {
                     return;
                 }
-                let fix = self.fix(parameter, pattern, component);
-                self.found.push((pattern.span, PARAMETER.to_owned(), fix));
+                // Never fixed (#400): see the module documentation.
+                self.found.push((pattern.span, PARAMETER.to_owned(), None));
             }
             BindingPattern::BindingIdentifier(_) => self.body(component, statements),
             _ => {}
@@ -681,15 +661,17 @@ impl<'a> Scan<'_, '_, 'a> {
     /// Whether every local's path (`paths`, each two keys or more: `inbox.value`) is a plain
     /// data path at every render site: the member's root is the component's parameter itself,
     /// the component is rendered by this module's tags alone and neither writes nor hands on
-    /// its props object, and every tag passes along the path object literals of data
-    /// properties down to a stable value (`inbox={{ value: v }}`, `CheckCx::props_literal_path`).
-    /// The moved read then goes through objects no code but the component's own holds, with no
-    /// getter, method or prototype of their own, to a value that is the same at every read: what
-    /// the destructuring read (#192, #195). Anything else may be an object the parent shares
-    /// with another prop or a closure (`inbox={BOX} target={BOX}`, `bump={() => BOX.value++}`),
-    /// builds again at each read (`inbox={{ value: { text: t() } }}`), or computes in a getter,
-    /// a method or a proxy trap of its own, which the component's code may run in between: the
-    /// fix is not offered. Asked last, after every cheaper test passed.
+    /// its props object, and every tag passes, plain, object literals of data properties along
+    /// the path (`inbox={{ value: v }}`, evaluated once when the tag runs:
+    /// `CheckCx::props_literal_path`). The moved read then reads own data properties of objects
+    /// no code but the component's own holds, with no getter or method of their own: it runs no
+    /// code and returns what the destructuring read, whenever and however often it runs (#192,
+    /// #195, #400). Anything else may be an object the parent shares with another prop or a
+    /// closure (`inbox={BOX} target={BOX}`, `bump={() => BOX.value++}`), builds again at each
+    /// read (`inbox={{ value: { text: t() } }}`), runs code at each read (a getter the compiler
+    /// writes evaluates every value of the literal: `inbox={{ value: "a", n: tick() }}`), or
+    /// computes in a getter, a method or a proxy trap of its own, which the component's code
+    /// may run in between: the fix is not offered. Asked last, after every cheaper test passed.
     fn literal_provenance(
         &self,
         component: ComponentFn<'_, 'a>,
@@ -717,45 +699,6 @@ impl<'a> Scan<'_, '_, 'a> {
             let keys: Vec<&str> = path.iter().map(String::as_str).collect();
             cx.props_literal_path(id, &keys)
         })
-    }
-
-    /// Whether every key `pattern` takes is proven the same value, the same object, at every
-    /// read, forever: the component rendered by this module's tags alone, its props neither
-    /// written nor handed on, and each key stable (`CheckCx::prop_stable`: passed plain, or a
-    /// constant that builds no object) and constant (`CheckCx::prop_constant`). The parameter
-    /// fix moves each read (`props.inbox`) from the destructuring to every use, so the parent's
-    /// expression runs again there. Anything else may give each read a new object (an alias's
-    /// identity, a mutation of the local's, a getter run per read: #192), a new JSX node (one
-    /// node inserted twice moves, two do not), or plain data a call of the component's changed
-    /// in between (#195).
-    ///
-    /// A key that follows a signal (`open={o()}`, stable but not constant) is refused too
-    /// (#247): after a write the moved read changes what the effects the compiler wrote do, and
-    /// that is more than the attribute or text following the prop. A falsy `style` removes the
-    /// attribute and puts it back last; a `children` attribute inserts and removes nodes; a
-    /// `MutationObserver` (named by a computed key, or made by an imported helper) runs its
-    /// callback; a patched DOM method or built-in (`Element.prototype.setAttribute`,
-    /// `Array.prototype.push`, which Solid's scheduler calls) runs its code at each update; a
-    /// sibling attribute's call runs again (C1's reproductions). None of it is decidable from
-    /// one module. Since every key constant is not reported ([`Scan::constant_pattern`]), the
-    /// parameter fix is in effect withheld wherever the rule reports. Asked last.
-    fn stable_parameter(
-        &self,
-        component: ComponentFn<'_, 'a>,
-        pattern: &ObjectPattern<'a>,
-    ) -> bool {
-        let cx = self.cx;
-        let Some(id) = cx.calls().function(component.node_id()) else {
-            return false;
-        };
-        cx.renders_alone(id)
-            && cx.props_unwritten(component, id, &cx.captures(component))
-            && pattern.properties.iter().all(|property| {
-                solid_kernel::work::tick();
-                static_key(&property.key).is_some_and(|key| {
-                    cx.prop_stable(id, key) && cx.prop_constant(id, key).is_constant()
-                })
-            })
     }
 
     /// The paths below the props `component` may hand on ([`HandOffs`]). The props objects hold
@@ -832,71 +775,6 @@ impl<'a> Scan<'_, '_, 'a> {
         component.visit(&mut walk);
         (walk.handed, walk.members)
     }
-
-    /// The parameter rewritten to `props` and every use of its locals to a property access.
-    fn fix(
-        &self,
-        parameter: &FormalParameter<'a>,
-        pattern: &ObjectPattern<'a>,
-        component: ComponentFn<'_, 'a>,
-    ) -> Option<Suggestion> {
-        if parameter.initializer.is_some()
-            || pattern.rest.is_some()
-            || self.reads_arguments(component)
-            || self.coverage_unknowable()
-        {
-            return None;
-        }
-        // Each local's symbol, and the access it becomes.
-        let mut accesses: FxHashMap<SymbolId, (String, bool)> = FxHashMap::default();
-        for property in &pattern.properties {
-            let BindingPattern::BindingIdentifier(local) = &property.value else {
-                return None;
-            };
-            let key = match &property.key {
-                PropertyKey::StaticIdentifier(key) => key.name.as_str(),
-                PropertyKey::StaticStringLiteral(key) | PropertyKey::StringLiteral(key) => {
-                    key.value.as_str()?
-                }
-                _ => return None,
-            };
-            let access = member_access(key);
-            let plain = access.starts_with('.');
-            let access = if plain {
-                format!("props{access}")
-            } else {
-                format!("props[{}]", quote(key))
-            };
-            accesses.insert(local.symbol_id.get()?, (access, plain));
-        }
-        let none = narrowing::Props::default();
-        let narrow = Narrow::of(self.cx, component, &none, &accesses);
-        let mut uses = Uses::new(self.cx, &accesses, narrow);
-        uses.check_props = true;
-        component.visit(&mut uses);
-        // `props` is no binding before the fix: only what the locals were narrowed by is lost.
-        if uses.refused
-            || uses.spells_props
-            || !uses.complete(&accesses)
-            || uses.narrowing_lost(|_| None, false)
-        {
-            return None;
-        }
-        // No hand-off above a local is possible (#181): each local's path is one key
-        // (`props.inbox`), and only the props object itself is above it, which the component
-        // cannot name but through `arguments` (refused above). Handing on a local, or a member
-        // of it, gives the code the object `props.inbox` returns, which the moved read sees as
-        // the local did, unless the parent's getter builds a new one at each read (#192).
-        if !self.stable_parameter(component, pattern) {
-            return None;
-        }
-        let mut edits = uses.edits;
-        edits.push(Edit::new(pattern.span, "props"));
-        Some(Suggestion::new(
-            "Use `props` and read each prop where it is used",
-            edits,
-        ))
-    }
 }
 
 /// `span` (a statement) with the indentation before it and the line end after it, when it
@@ -928,10 +806,6 @@ struct Uses<'s, 'c, 'a> {
     locals: &'s FxHashMap<SymbolId, (String, bool)>,
     edits: Vec<Edit>,
     shorthands: FxHashSet<ReferenceId>,
-    /// Whether the name `props` must be free: bound or read somewhere in the function by
-    /// anything but a local the fix replaces.
-    check_props: bool,
-    spells_props: bool,
     /// The root every access starts at, when it must mean the same binding at each use.
     root: Option<(&'s str, SymbolId)>,
     /// The locals called (`show()`, `` tag`x` ``): their access stays an unbound callee,
@@ -1068,8 +942,6 @@ impl<'s, 'c, 'a> Uses<'s, 'c, 'a> {
             locals,
             edits: Vec::new(),
             shorthands: FxHashSet::default(),
-            check_props: false,
-            spells_props: false,
             root: None,
             callees: FxHashSet::default(),
             functions: 0,
@@ -1197,18 +1069,6 @@ impl<'a> Visit<'a> for Uses<'_, '_, 'a> {
         self.scopes.leave();
     }
 
-    fn visit_binding_identifier(&mut self, identifier: &BindingIdentifier<'a>) {
-        if self.check_props
-            && identifier.name == "props"
-            && !identifier
-                .symbol_id
-                .get()
-                .is_some_and(|symbol| self.locals.contains_key(&symbol))
-        {
-            self.spells_props = true;
-        }
-    }
-
     fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
         if property.shorthand
             && let Expression::Identifier(value) = &property.value
@@ -1230,9 +1090,6 @@ impl<'a> Visit<'a> for Uses<'_, '_, 'a> {
 
     fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
         let local = self.local(identifier);
-        if self.check_props && identifier.name == "props" && local.is_none() {
-            self.spells_props = true;
-        }
         // A props object's binding written (`props = other`, `for (props of list)`): the reads
         // moved to the uses would read another object.
         if let Some(props) = self.props

@@ -525,9 +525,9 @@ struct Component {
     consts: FxHashMap<SymbolId, FxHashSet<CompactStr>>,
     /// The tags (named or member) added: each a summary.
     tags: u32,
-    /// Each key path a tag passes inside object literals ([`Summary::literals`]): how many tags
-    /// pass one there, whether every one of them is an object literal there, and whether every
-    /// one of them is stable (the same value, the same object, at every read).
+    /// Each key path a tag passes inside object literals the compiler passes plain
+    /// ([`Summary::literals`]): how many tags pass one there, and whether every one of them is
+    /// an object literal there.
     literals: FxHashMap<Vec<CompactStr>, LiteralPath>,
 }
 
@@ -536,7 +536,6 @@ struct Component {
 struct LiteralPath {
     tags: u32,
     object: bool,
-    stable: bool,
 }
 
 /// A spread `const` literal's keys ([`PropConstancy::consts`]).
@@ -734,11 +733,9 @@ impl Component {
             let slot = self.literals.entry(path).or_insert(LiteralPath {
                 tags: 0,
                 object: true,
-                stable: true,
             });
             slot.tags += 1;
             slot.object &= found.object;
-            slot.stable &= found.stable;
         }
         self.records.push(Site {
             hidden: None,
@@ -1464,13 +1461,16 @@ impl PropConstancy {
     }
 
     /// Whether every render site of the component `id` is a tag, and every tag passes at
-    /// `path`'s first key an object literal of data properties ([`literal_paths`]), each key
-    /// of `path` but the last naming such a literal again, and the last one a stable value:
-    /// `props.inbox.value` (`["inbox", "value"]`) reads at every tag what the tag wrote
-    /// there (`inbox={{ value: v }}`, `v` evaluated once or constant), through objects that no
-    /// code but the component's own holds, and that hold no getter, method or prototype of
-    /// their own. `false` for a path of fewer than two keys, a component with a spread or a
-    /// namespaced attribute at a tag, or rendered by a direct call or a row callback.
+    /// `path`'s first key, plain, an object literal of data properties ([`literal_paths`]),
+    /// each key of `path` but the last naming such a literal again: `props.inbox.value`
+    /// (`["inbox", "value"]`) reads at every tag what the tag wrote there when it ran
+    /// (`inbox={{ value: v }}`, evaluated once), through own data properties of objects that
+    /// no code but the component's own holds, and that hold no getter or method of their own.
+    /// Each read runs no code and returns the same value, the same object (#400: never a
+    /// getter the compiler writes, which builds the literal and evaluates every value in it,
+    /// a call's included, at each read). `false` for a path of fewer than two keys, a component
+    /// with a spread or a namespaced attribute at a tag, or rendered by a direct call or a row
+    /// callback.
     pub fn literal(&self, id: FnId, path: &[&str]) -> bool {
         let Some(component) = self.seen(id) else {
             return false;
@@ -1492,7 +1492,7 @@ impl PropConstancy {
                 return false;
             };
             let last = index + 1 == path.len();
-            if found.tags != component.tags || (!last && !found.object) || (last && !found.stable) {
+            if found.tags != component.tags || (!last && !found.object) {
                 return false;
             }
         }
@@ -1748,7 +1748,6 @@ impl Tags<'_> {
 
     /// What a tag's attributes and children pass.
     fn summary(&self, element: &JSXElement<'_>) -> Summary {
-        let constant = self.constant;
         let mut summary = Summary::default();
         for attribute in &element.opening_element.attributes {
             solid_kernel::work::tick();
@@ -1780,13 +1779,11 @@ impl Tags<'_> {
                             match container.expression.as_expression() {
                                 Some(expression) => {
                                     let plain = self.plain(expression, true, true);
-                                    literal_paths(
-                                        key,
-                                        expression,
-                                        plain,
-                                        constant,
-                                        &mut summary.literals,
-                                    );
+                                    // Behind a getter, a literal is built again at each read,
+                                    // and every value in it evaluated then (#400).
+                                    if plain {
+                                        literal_paths(key, expression, &mut summary.literals);
+                                    }
                                     self.found(key, expression, plain, span)
                                 }
                                 None => Found::unknown(key, Unproven::Value(span), span),
@@ -2377,20 +2374,18 @@ fn data_object(object: &ObjectExpression<'_>) -> bool {
     })
 }
 
-/// The key paths an attribute's value (`expression`, at `key`) shows through object literals of
-/// data properties ([`data_object`]), into `out`: `key` itself when its value is one, then each
-/// of its properties, through nested literals (up to [`LITERAL_DEPTH`] keys; a worklist). A
-/// path is an object when its value is such a literal, and stable when it reads the same value,
-/// the same object, at every read of the prop: always when the compiler passes the attribute
-/// plain (evaluated once, when the tag runs); behind a getter (the literal built again at each
-/// read) when the value is constant and builds no object ([`builds_object`]). An object built
-/// behind a getter is new at each read, which nothing else holds: what matters is what it
-/// holds.
+/// The key paths an attribute's value (`expression`, at `key`, an attribute the compiler passes
+/// plain) shows through object literals of data properties ([`data_object`]), into `out`: `key`
+/// itself when its value is one, then each of its properties, through nested literals (up to
+/// [`LITERAL_DEPTH`] keys; a worklist). A path is an object when its value is such a literal.
+/// Passed plain, the literal is evaluated once, when the tag runs: each path reads an own data
+/// property, which runs no code and returns the same value, the same object, at every read.
+/// Behind a getter (a value the compiler finds dynamic, `inbox={{ value: v, n: f() }}`) the
+/// literal is built again at each read and every value in it evaluated then, a call's included:
+/// no path is shown there (#400).
 fn literal_paths(
     key: &str,
     expression: &Expression<'_>,
-    plain: bool,
-    constant: &dyn Fn(&Expression<'_>) -> bool,
     out: &mut Vec<(Vec<CompactStr>, LiteralPath)>,
 ) {
     let Expression::ObjectExpression(object) = unwrapped(expression) else {
@@ -2405,7 +2400,6 @@ fn literal_paths(
         LiteralPath {
             tags: 1,
             object: true,
-            stable: plain,
         },
     ));
     let mut stack = vec![(root, &**object)];
@@ -2420,8 +2414,7 @@ fn literal_paths(
             };
             let mut child = path.clone();
             child.push(name.into());
-            let value = &property.value;
-            match unwrapped(value) {
+            match unwrapped(&property.value) {
                 Expression::ObjectExpression(inner)
                     if child.len() < LITERAL_DEPTH && data_object(inner) =>
                 {
@@ -2430,7 +2423,6 @@ fn literal_paths(
                         LiteralPath {
                             tags: 1,
                             object: true,
-                            stable: plain,
                         },
                     ));
                     stack.push((child, &**inner));
@@ -2440,7 +2432,6 @@ fn literal_paths(
                     LiteralPath {
                         tags: 1,
                         object: false,
-                        stable: plain || (constant(value) && !builds_object(value)),
                     },
                 )),
             }
