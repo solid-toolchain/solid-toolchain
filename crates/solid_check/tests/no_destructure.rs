@@ -2043,3 +2043,88 @@ fn a_member_read_of_the_props_value_between_two_reads_keeps_the_report() {
     let diagnostics = check(RULE, source);
     assert_eq!(diagnostics.len(), 2, "{diagnostics:#?}");
 }
+
+/// #400 (review opus-r4, F1): destructuring evaluates each listed prop's getter once, when the
+/// pattern binds (before the component's body); the fix's `props.x` evaluates it at each use,
+/// later and possibly more than once. A getter that runs code (a component child, a call at
+/// the site, a signal or store read, a member read that may be a getter) then runs at another
+/// time and another number of times (`solid_equiv` pairs `audit-r4-creation-order`,
+/// `audit-r4-creation-order-ids`, `no-destructure-member-getter`). The parameter form is never
+/// fixed: a key whose read provably runs no code is passed plain or constant, and a pattern of
+/// such keys alone is not reported.
+#[test]
+fn the_parameter_form_is_never_fixed() {
+    let outlet = "function Outlet() { return <span />; }\n";
+    for source in [
+        // A component child, its creation moved past the body and the template before it.
+        format!(
+            "let current = 'none';\n{outlet}function Doc({{ children }}) {{ current = 'doc'; return <main>{{children}}</main>; }}\nexport const App = () => <Doc><Outlet /></Doc>;"
+        ),
+        format!(
+            "{outlet}function Doc({{ children, title }}) {{ return <main title={{title}}>{{children}}</main>; }}\nexport const App = () => <Doc title=\"t\"><Outlet /></Doc>;"
+        ),
+        // A call at the site, run again at each read.
+        "function A({ a, b }) { return <p>{a}{b}</p>; }\nexport const App = () => <A a={tick()} b=\"x\" />;".to_owned(),
+        // A member read at the site (a getter of the object may run).
+        "const BOX = { v: 1 };\nexport function bump() { BOX.v++; }\nfunction A({ a }) { return <p>{a}</p>; }\nexport const App = () => <A a={BOX.v} />;".to_owned(),
+        // A signal's read (#247) and a memo's (may throw while pending).
+        format!(
+            "function A({{ a }}) {{ return <p>{{a}}</p>; }}{}",
+            signal_site("<A a={s()} />")
+        ),
+        "import { createMemo } from 'solid-js';\nconst m = createMemo(() => 1);\nfunction A({ a }) { return <p>{a}</p>; }\nexport const App = () => <A a={m()} />;".to_owned(),
+        // No render site seen: an exported component.
+        "export function A({ a }) { return <p>{a}</p>; }".to_owned(),
+        "function A({ a }) { return <p>{a}</p>; }\nexport { A as B };".to_owned(),
+    ] {
+        withheld(&source);
+    }
+}
+
+/// #400: the member fix moves each read of `props.inbox` to the use. Offered only where every
+/// render site passes `inbox` plain (an object literal the compiler evaluates once, when the tag
+/// runs): each moved read is then an own data property's, which runs no code. A literal the
+/// compiler finds dynamic is a getter built again at each read, every value in it evaluated
+/// then (a sibling's call too): withheld.
+#[test]
+fn a_getter_at_a_site_withholds_the_member_fix() {
+    let fixes = |component: &str, site: &str| -> Vec<usize> {
+        let source = format!(
+            "import {{ createSignal, createMemo }} from 'solid-js';\nconst [s, setS] = createSignal(1);\nexport {{ setS }};\nconst m = createMemo(() => ({{ text: 'm' }}));\nconst K = {{ x: 'k' }};\nlet v = {{ text: 'v' }};\nfunction tick() {{ return 1; }}\nfunction Outlet() {{ return <span />; }}\nfunction Mailbox(props) {{\n{component}\n}}\nexport const App = () => {site};"
+        );
+        check(RULE, &source)
+            .iter()
+            .map(|diagnostic| diagnostic.suggestions.len())
+            .collect()
+    };
+    let shallow = "  const { value } = props.inbox;\n  return <p>{value}</p>;";
+    let deep = "  const { text } = props.inbox.value;\n  return <p>{text}</p>;";
+    for site in [
+        // A call beside the path: it runs at each moved read.
+        "<Mailbox inbox={{ value: { text: 't' }, n: tick() }} />",
+        "<Mailbox inbox={{ value: { text: 't' }, n: { m: tick() } }} />",
+        // A signal's or a memo's read beside the path or at it.
+        "<Mailbox inbox={{ value: { text: 't' }, n: s() }} />",
+        "<Mailbox inbox={{ value: m() }} />",
+        // A member read (a getter of `K` may run), JSX (a component created again).
+        "<Mailbox inbox={{ value: { text: K.x } }} />",
+        "<Mailbox inbox={{ value: { text: 't' }, n: <Outlet /> }} />",
+        // One site plain, another behind a getter.
+        "<><Mailbox inbox={{ value: { text: 't' } }} /><Mailbox inbox={{ value: { text: 't' }, n: tick() }} /></>",
+    ] {
+        assert_eq!(fixes(shallow, site), [0], "{site}");
+        assert_eq!(fixes(deep, site), [0], "{site}");
+    }
+    // Kept: object literals of literals and plain bindings, evaluated once at every site.
+    for site in [
+        "<Mailbox inbox={{ value: { text: 't' }, n: 1 }} />",
+        "<Mailbox inbox={{ value: v }} />",
+        "<Mailbox inbox={{ value: { text: v } }} />",
+        "<><Mailbox inbox={{ value: { text: 'a' } }} /><Mailbox inbox={{ value: v }} /></>",
+    ] {
+        assert_eq!(fixes(shallow, site), [1], "{site}");
+        if !site.contains("{ value: v }") {
+            assert_eq!(fixes(deep, site), [1], "{site}");
+        }
+    }
+}

@@ -161,7 +161,7 @@ pub const DECLARED: &[Declared] = &[
         rule: "solid/no-destructure",
         fix: "",
         contract: Contract::SAME_FIRST_RENDER_READS,
-        why: "destructured props are read once; read as `props.x` where used they show the same first, then update; read there, a getter runs once per use (a read, counted once)",
+        why: "a destructured prop's members are read once; read as `props.inbox.x` where used (the parameter form is never fixed, #400) they show the same first; the path is an object literal every site passes plain, so a moved read runs no getter (reads counted once all the same)",
     },
     Declared {
         rule: "solid/prefer-for",

@@ -1,0 +1,8 @@
+# #400: a member fix behind a getter (`inbox={{ value: "a", n: tick() }}`). Destructured (A),
+# the getter and `tick()` run once, before the body; main's fix (B) runs them after the body, at
+# each moved read. The DOM is the same; the console order and count differ.
+client	console
+hydrate A→B vs A/A	console
+hydrate B/B vs A/A	console
+ssr	console
+ssr-hydratable	console
