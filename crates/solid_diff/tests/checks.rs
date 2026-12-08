@@ -261,9 +261,24 @@ impl Hydration {
     fn report_variable(self) -> &'static str {
         match self {
             Hydration::Unknown => "SOLID_DIFF_CHECKS_HYDRATION_UNKNOWN_REPORT",
+            // delta-gate.sh greps checks.rs for this name. Renaming it in the gate makes
+            // older bases with the current name look like they predate the hydration passes.
             Hydration::Hydratable => "SOLID_DIFF_CHECKS_HYDRATABLE_REPORT",
         }
     }
+}
+
+#[test]
+fn delta_gate_detects_the_hydratable_report_variable() {
+    // The gate can copy this reporter to a revision that has no script at build time.
+    let gate = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/scripts/delta-gate.sh"
+    ))
+    .expect("read delta-gate.sh");
+    let variable = Hydration::Hydratable.report_variable();
+    assert!(gate.contains(&format!("!= *{variable}*")));
+    assert!(gate.contains(&format!("export {variable}=")));
 }
 
 /// The rules' diagnostics on `source` in a hydration pass ([`Hydration`]), of the compile
