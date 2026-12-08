@@ -1787,9 +1787,10 @@ struct Walk<'s> {
     components: Vec<(Reach, Reach)>,
     /// For each JSX element entered, its tag's span when it is a void element's (#282).
     voids: Vec<Option<Span>>,
-    /// The starts of the `children` attributes of the native elements entered that no build
-    /// renders (#355, `crate::jsx::unrendered_children_attributes`).
-    unrendered: FxHashSet<u32>,
+    /// The `children` attributes (by node) of the native elements entered that no build renders
+    /// (#355, `crate::jsx::unrendered_children_attributes`). By node, not span: a lowered
+    /// element (TSRX) may have attributes with an empty span.
+    unrendered: FxHashSet<NodeId>,
     /// Which of Solid's components a JSX element renders, proven ([`Modes::find_with_control`]);
     /// `None`: literal control flow is not read.
     control: Option<&'s dyn Fn(NodeId) -> Option<SolidComponent>>,
@@ -2563,7 +2564,7 @@ impl<'a> Visit<'a> for Walk<'_> {
         if let AstKind::JSXElement(element) = kind {
             for attribute in crate::jsx::unrendered_children_attributes(element) {
                 solid_kernel::work::tick();
-                self.unrendered.insert(attribute.span.start);
+                self.unrendered.insert(attribute.node_id());
             }
         }
         match kind {
@@ -2716,7 +2717,8 @@ impl<'a> Visit<'a> for Walk<'_> {
         // its value unevaluated. Never, where Solid's transform is proven to compile the module
         // (literal control flow read); otherwise the build's, never a `Runs`.
         if let Some(value) = &attribute.value
-            && self.unrendered.contains(&attribute.span.start)
+            && self.unrendered.contains(&attribute.node_id())
+            && !value.span().is_empty()
         {
             let reach = self.reach;
             if self.control.is_some() {
