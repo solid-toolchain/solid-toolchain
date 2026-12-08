@@ -97,6 +97,9 @@ pub struct Placement {
     /// A hydrating client adopts it as the server rendered it, without a template: it is a
     /// server-only root or a document shell root (`html`, `head`, `body`), or inside one.
     pub adopted: bool,
+    /// No `select` may be open around it (`false`, the default, where one may: the parsers
+    /// disagree on an `option`'s children there, [`parser_keeps`]).
+    pub outside_select: bool,
 }
 
 /// What one native element writes in one mode.
@@ -430,7 +433,7 @@ impl Effective {
     fn reduce(&mut self, element: &Element, mode: Mode, placement: Placement) {
         let effective = self;
         if effective.renderer == Renderer::Universal {
-            confine(element, effective);
+            confine(element, effective, placement);
             return;
         }
         resolve_collisions(&mut effective.attributes, &mut effective.merged);
@@ -452,7 +455,7 @@ impl Effective {
                 hydration(effective);
             }
         }
-        confine(element, effective);
+        confine(element, effective, placement);
         normalize_markup(effective);
         // The server's document shell tags merge into the page's own (the parser adds only the
         // attributes the page's lack), and a hydrating client adopts the page's.
@@ -521,7 +524,7 @@ impl Effective {
 ///   raw-text element on the server nor falsy on a hydratable server; or JSX
 ///   children that are all text and elements the parser keeps ([`parser_keeps`]). No source:
 ///   none.
-fn confine(element: &Element, effective: &mut Effective) {
+fn confine(element: &Element, effective: &mut Effective, placement: Placement) {
     let client = !effective.mode.server();
     let opaque = effective.spread
         || effective.renderer == Renderer::Universal
@@ -640,7 +643,9 @@ fn confine(element: &Element, effective: &mut Effective) {
             if children
                 .iter()
                 .all(|&index| match element.children.get(index) {
-                    Some(crate::PlanNode::Element(child)) => parser_keeps(tag, &child.tag),
+                    Some(crate::PlanNode::Element(child)) => {
+                        parser_keeps(tag, &child.tag, !placement.outside_select)
+                    }
                     Some(crate::PlanNode::Text { .. }) => true,
                     _ => false,
                 })
@@ -1009,13 +1014,21 @@ pub(super) fn raw_text(tag: &str) -> bool {
 
 /// Whether the HTML parser keeps a `child` element written in a `parent` as an element child
 /// of it: not in raw or escapable raw text (`<style>`, `<title>`, `<textarea>`…, in any
-/// namespace, which is not tracked), and in a select only its options and groups.
-pub(super) fn parser_keeps(parent: &str, child: &str) -> bool {
+/// namespace, which is not tracked), and in a select only its options and groups. Where
+/// `select_open` says a `select` may be open around the parent, an `option` keeps nothing and
+/// an `optgroup` only options (the older parsers' "in select" mode; the customizable select's
+/// keeps more); where none may be, they are ordinary elements, but an `option` or `optgroup`
+/// start tag closes an `option` it is written directly in, and a ruby part's (`rb`, `rp`, `rt`,
+/// `rtc`) may pop either from under a `ruby` (`solid_html::namespace::child_namespace`).
+pub(super) fn parser_keeps(parent: &str, child: &str, select_open: bool) -> bool {
+    let ruby_part = matches!(child, "rb" | "rp" | "rt" | "rtc");
     match parent {
-        "option" => false,
+        "option" if select_open => false,
+        "option" => !matches!(child, "option" | "optgroup") && !ruby_part,
         _ if raw_text(parent) => false,
         "select" => matches!(child, "option" | "optgroup" | "hr"),
-        "optgroup" => child == "option",
+        "optgroup" if select_open => child == "option",
+        "optgroup" => !ruby_part,
         _ => true,
     }
 }

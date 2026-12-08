@@ -32,9 +32,10 @@
 //!   conditional's branch, read from that template's root down, as the client clones it and
 //!   the component inserts the clone through the DOM; whether the component renders it is the
 //!   reach question, as for any root. Not where the parser drops or replaces it, `<select>`,
-//!   `<option>`, an ancestor's `innerHTML` or spread, `<template>`, `<noscript>`, a family with
-//!   an HTML element in foreign content, a client property that may replace children). Code a
-//!   `ref`, a spread or a custom element elsewhere in the module runs at mount is not asked
+//!   an `<option>` a `select` may be open around, an ancestor's `innerHTML` or spread,
+//!   `<template>`, `<noscript>`, a family with an HTML element in foreign content, a client
+//!   property that may replace children). Code a `ref`, a spread or a custom element
+//!   elsewhere in the module runs at mount is not asked
 //!   (#85 item 4): it may move the element or write the attribute afterwards, as any later
 //!   code may, and the report states what Solid prints for the boolean, not what later code
 //!   does. The element's own `ref` or spread is a writer of the attribute (below).
@@ -264,10 +265,11 @@ fn kept_everywhere(
     };
     let node = element.node_id();
     // The parser makes an element of it where it is written: not dropped in a `<select>` or an
-    // `<option>`, replaced by an ancestor's `innerHTML`, inert in a `<template>`, text in a
-    // `<noscript>` (the render facts' tree membership as the fresh client builds it, before
-    // user code at mount, which may change anything afterwards; the server's markup is the
-    // same layout, parsed by the same rules).
+    // `<option>` a `select` may be open around, replaced by an ancestor's `innerHTML`, inert
+    // in a `<template>`, text in a `<noscript>` (the render facts' tree membership as the
+    // fresh client builds it, before user code at mount, which may change anything
+    // afterwards; the server's markup is the same layout, parsed by the same rules, but for an
+    // `<option>` a caller may write in a `select`).
     // In a component's JSX child or prop (imported or not), read from the template's own root:
     // whether the component renders it is not asked, as for any root, and the report is of
     // the attribute wherever the element renders.
