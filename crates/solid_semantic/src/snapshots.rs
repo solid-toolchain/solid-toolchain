@@ -404,6 +404,10 @@ pub enum Typed {
     Annotated,
 }
 
+/// A read of [`Snapshot::nested`]: the props object, the key, and the member of the prop's
+/// value read (`props.data.type`: `Some("type")`), if any.
+pub type NestedRead = (SymbolId, CompactStr, Option<CompactStr>);
+
 /// Why a snapshot's read is not proven safe to repeat ([`Inline::Unproven`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unsafe {
@@ -485,6 +489,12 @@ pub struct Snapshot {
     /// those props ever change ([`Captures::props_constant`]): if none does, nothing the
     /// snapshot holds can go stale. Shared, as [`Snapshot::candidates`].
     pub props: Option<Arc<[(SymbolId, CompactStr)]>>,
+    /// When every read is a member of a props object as for [`Snapshot::props`], but some
+    /// two static keys deep (`props.data.type`; [`Snapshot::props`] is then `None`): each read,
+    /// the object, the key, and the member of the prop's value read (`Some("type")`). A
+    /// reader may then ask whether those props ever change, and whether each such member of a
+    /// prop's value does.
+    pub nested: Option<Arc<[NestedRead]>>,
     /// A branch of a choice in the initializer is JSX (`b() ? <i /> : <b />`: rendered branches
     /// in the module documentation, research C6): the binding holds the nodes of the branch
     /// chosen when the body ran. Its source is read in a test (a conditional's, a logical's
@@ -537,6 +547,7 @@ impl Clone for Snapshot {
             folded: self.folded,
             granted: self.granted,
             props: self.props.clone(),
+            nested: self.nested.clone(),
             rendered: self.rendered,
             never: self.never,
         }
@@ -1828,6 +1839,7 @@ impl Walk<'_> {
                 folded: snapshot.folded,
                 granted: snapshot.granted,
                 props: snapshot.props.clone(),
+                nested: snapshot.nested.clone(),
                 rendered: snapshot.rendered,
                 never: None,
             },
@@ -1999,6 +2011,7 @@ impl Walk<'_> {
                         folded: false,
                         granted: false,
                         props: None,
+                        nested: None,
                         rendered: false,
                         never: None,
                     },
@@ -2008,6 +2021,28 @@ impl Walk<'_> {
                 }
             }
         }
+    }
+
+    /// `object.k1.k2`, `object` a props object, two static keys, no `?.`: the object, `k1` and
+    /// `k2`.
+    fn nested_props(&self, expression: &Expression<'_>) -> Option<NestedRead> {
+        let Expression::StaticMemberExpression(member) = expression else {
+            return None;
+        };
+        let Expression::StaticMemberExpression(inner) = &member.object else {
+            return None;
+        };
+        let Expression::Identifier(object) = &inner.object else {
+            return None;
+        };
+        let object = self.symbol(object)?;
+        (!member.optional && !inner.optional && self.props(object).is_some()).then(|| {
+            (
+                object,
+                inner.property.name.to_compact_str(),
+                Some(member.property.name.to_compact_str()),
+            )
+        })
     }
 
     /// A call or a static member chain read once: `Some((leaf, intended))`, `None` when it is
@@ -2340,7 +2375,7 @@ impl Walk<'_> {
         // The first read declined with a reason: the binding's, when nothing else is read.
         let mut declined: Option<Unproven> = None;
         // Every read a member of a props object, on any branch: each one, object and key.
-        let mut props: Option<Vec<(SymbolId, CompactStr)>> = Some(Vec::new());
+        let mut props: Option<Vec<NestedRead>> = Some(Vec::new());
         // A choice's branch is JSX ([`Snapshot::rendered`]).
         let mut rendered = false;
         // (expression, evaluated only on a branch that may not run)
@@ -2428,7 +2463,12 @@ impl Walk<'_> {
                         // and no obstacle: the value computed is stale by its other reads.
                         if let Some(why) = self.why.take() {
                             declined.get_or_insert(why);
-                            props = None;
+                            // `props.k1.k2`, a member of a prop's value: kept as a read of
+                            // the prop `k1` and its value's member `k2` ([`Snapshot::nested`]).
+                            match (why, props.as_mut(), self.nested_props(expression)) {
+                                (Unproven::Field, Some(reads), Some(read)) => reads.push(read),
+                                _ => props = None,
+                            }
                             continue;
                         }
                         return None;
@@ -2456,7 +2496,11 @@ impl Walk<'_> {
                         ) => match &member.object {
                             Expression::Identifier(object) => match self.symbol(object) {
                                 Some(object) => {
-                                    reads.push((object, member.property.name.to_compact_str()));
+                                    reads.push((
+                                        object,
+                                        member.property.name.to_compact_str(),
+                                        None,
+                                    ));
                                 }
                                 None => props = None,
                             },
@@ -2531,7 +2575,18 @@ impl Walk<'_> {
             through: None,
             folded,
             granted: false,
-            props: props.map(Arc::from),
+            nested: props
+                .as_ref()
+                .filter(|reads| reads.iter().any(|(.., member)| member.is_some()))
+                .map(|reads| Arc::from(reads.as_slice())),
+            props: props
+                .filter(|reads| reads.iter().all(|(.., member)| member.is_none()))
+                .map(|reads| {
+                    reads
+                        .into_iter()
+                        .map(|(object, key, _)| (object, key))
+                        .collect()
+                }),
             rendered,
             never: None,
         })
