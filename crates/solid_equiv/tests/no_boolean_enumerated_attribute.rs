@@ -1236,6 +1236,32 @@ const Inner = () => <main><Pre /><Target /><Keyword /></main>;"#,
         &[(0, true), (1, true)],
         &[("target", "keyword", "true")],
     ),
+    // A `<NoHydration>` element has no key, so no client template claims it as its root, and it
+    // stays where the client renders text...
+    (
+        "nohydration-text",
+        r#"
+const Inner = () => isServer
+  ? <main><NoHydration><div data-probe="target" draggable /></NoHydration></main>
+  : <main>{"text"}</main>;"#,
+        &[EMPTY],
+        &[EMPTY],
+        &[(0, false)],
+        &[],
+    ),
+    // ...but a client template that claims its keyed ancestor walks to it as a static child,
+    // and that child's `prop:` writes the keyword.
+    (
+        "nohydration-walk",
+        r#"
+const Inner = () => isServer
+  ? <main><NoHydration><div data-probe="target" draggable /></NoHydration></main>
+  : <main><div data-probe="client" prop:draggable={true} /></main>;"#,
+        &[EMPTY],
+        &[TRUE],
+        &[(0, false)],
+        &[],
+    ),
     // A client-only element misses its key: Solid 2.0.4 creates it detached and never shows it.
     (
         "client-only",
@@ -1361,11 +1387,14 @@ fn adviser_twins() {
                 check_log(&lines, "after", json!([after]))?;
                 check_log(&lines, "identity", json!([identity]))?;
                 check_log(&lines, "click", json!(clicks))?;
-                // Production warns of nothing; development warns of the mismatch or the miss.
+                // Production warns of nothing; development warns of a tag mismatch, a key miss or an
+                // unclaimed node.
                 let warned = lines
                     .iter()
                     .any(|line| line.starts_with("console warn Hydration"));
-                let expect_warning = dev && name != "server-site-client-prop";
+                // The others claim the node silently in both builds.
+                let expect_warning =
+                    dev && matches!(name, "key-shift" | "client-only" | "server-only-text");
                 if warned != expect_warning {
                     return Err(format!("warned {warned}, expected {expect_warning}"));
                 }
