@@ -183,6 +183,12 @@ impl<'a> CheckCx<'_, 'a> {
             &mut questions,
             &mut spans,
         )?;
+        // The array the member holds is only ever copied: nothing in the module hands it on,
+        // writes into it or casts it (`props.items.push(JSON.parse(text))` in a handler puts
+        // an `any` the type does not state in it; review opus-type-grant).
+        if !index.only_copied(props, member.property.name.as_str()) {
+            return None;
+        }
         // T4 at the receiver: `Array.from(props.items)` is itself a call handed the member (the
         // global's, which narrows nothing), not one that may narrow it.
         self.grant_settle(
@@ -628,6 +634,10 @@ struct Index {
     props_functions: FxHashMap<SymbolId, PropsFn>,
     /// The names of function signatures with no body (overloads, `declare function`).
     overloads: FxHashSet<String>,
+    /// Each static member `x.name` of a binding `x` the module reads anywhere but as what a
+    /// copy iterates (the one argument of the global `Array.from`, a spread's argument): its
+    /// value may be handed on, written into or cast (`x.name.push(v as any)`).
+    uncopied: FxHashSet<(SymbolId, String)>,
 }
 
 impl Index {
@@ -646,6 +656,11 @@ impl Index {
 
     fn only_member_reads(&self, symbol: SymbolId) -> bool {
         self.uses.get(&symbol).is_none_or(|uses| !uses.not_member)
+    }
+
+    /// Whether every read of `symbol`'s member `name` in the module is one a copy iterates.
+    fn only_copied(&self, symbol: SymbolId, name: &str) -> bool {
+        !self.uncopied.contains(&(symbol, name.to_owned()))
     }
 
     /// Whether `producer`, a value written to the signal whose setter is `chain.setter`, is
@@ -708,6 +723,10 @@ struct Builder<'s> {
     members: FxHashSet<ReferenceId>,
     deleted: FxHashSet<ReferenceId>,
     references: Vec<(ReferenceId, SymbolId)>,
+    /// The static members `x.name` of a binding, by span, with their object's reference.
+    member_reads: Vec<(Span, ReferenceId, String)>,
+    /// The spans of the static members a copy iterates ([`Index::uncopied`]).
+    copied: FxHashSet<Span>,
     in_const: bool,
     /// Inside an `export` declaration (`export const [g, s] = …`).
     in_export: bool,
@@ -753,11 +772,14 @@ impl<'s> Builder<'s> {
                 placements: FxHashMap::default(),
                 props_functions: FxHashMap::default(),
                 overloads: FxHashSet::default(),
+                uncopied: FxHashSet::default(),
             },
             callees: FxHashSet::default(),
             members: FxHashSet::default(),
             deleted: FxHashSet::default(),
             references: Vec::new(),
+            member_reads: Vec::new(),
+            copied: FxHashSet::default(),
             in_const: false,
             in_export: false,
         }
@@ -816,6 +838,14 @@ impl<'s> Builder<'s> {
             }
             if !self.members.contains(&reference) || self.deleted.contains(&reference) {
                 uses.not_member = true;
+            }
+        }
+        for (span, reference, name) in std::mem::take(&mut self.member_reads) {
+            solid_kernel::work::tick();
+            if !self.copied.contains(&span)
+                && let Some(symbol) = self.scoping.get_reference(reference).symbol_id()
+            {
+                self.index.uncopied.insert((symbol, name));
             }
         }
         self.index
@@ -1016,6 +1046,8 @@ impl<'a> Visit<'a> for Builder<'_> {
             && let Some(reference) = object.reference_id.get()
         {
             self.members.insert(reference);
+            self.member_reads
+                .push((member.span, reference, member.property.name.to_string()));
         }
         if let Expression::UnaryExpression(unary) = expression
             && unary.operator == oxc_syntax::operator::UnaryOperator::Delete
@@ -1029,6 +1061,9 @@ impl<'a> Visit<'a> for Builder<'_> {
     }
 
     fn visit_spread_element(&mut self, spread: &SpreadElement<'a>) {
+        if let Expression::StaticMemberExpression(member) = parenthesized(&spread.argument) {
+            self.copied.insert(member.span);
+        }
         // `{ ...props }` reads the members (an array or argument spread iterates: also a read).
         if let Expression::Identifier(object) = parenthesized(&spread.argument)
             && let Some(reference) = object.reference_id.get()
@@ -1083,6 +1118,12 @@ impl<'a> Visit<'a> for Builder<'_> {
                     && callee.property.name == "from"
                     && matches!(&callee.object, Expression::Identifier(array)
                         if array.name == "Array" && self.symbol(array).is_none()));
+        if copies
+            && let Some(Expression::StaticMemberExpression(member)) =
+                call.arguments[0].as_expression().map(parenthesized)
+        {
+            self.copied.insert(member.span);
+        }
         for argument in call.arguments.iter().filter(|_| !copies) {
             let root = match argument {
                 Argument::SpreadElement(spread) => self.root(&spread.argument),

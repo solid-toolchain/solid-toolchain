@@ -1453,10 +1453,11 @@ fn item_grants_cost_linear_work() {
         .count()
     };
     // Calls handed the props in handlers (functions that do not enclose the lists): each
-    // grant's T4 asks of its own functions only.
+    // grant's T4 asks of its own functions only. Another member than the lists' (a call
+    // handed a list's own member withholds its grant).
     let handlers = |n: usize| {
         let maps: String = (0..n)
-            .map(|i| format!("<button onClick={{() => use(props.p{i})}} />{{Array.from(props.p{i}).map((item) => <li>{{item}}</li>)}}"))
+            .map(|i| format!("<button onClick={{() => use(props.q{i})}} />{{Array.from(props.p{i}).map((item) => <li>{{item}}</li>)}}"))
             .collect();
         format!(
             "export function List(props: {{ [k: string]: string[] }}) {{\n  return <ul>{maps}</ul>;\n}}\n"
@@ -1466,4 +1467,83 @@ fn item_grants_cost_linear_work() {
     assert_eq!(measure(&handlers(3)), 3);
     support::scaling::assert_linear("item grants: n lists of one props", 64, lists, measure);
     support::scaling::assert_linear("item grants: n lists, n handlers", 64, handlers, measure);
+}
+
+/// `<For>` keeps a row whose new item is `===` its old one: `-0` for `0`. Only `/` and `**`
+/// tell the zeros apart (`1 / -0` is `-Infinity`; every conversion to a string gives `"0"`),
+/// so a row dividing by a binding its callback declares (the item, an alias of it) is not
+/// fixed, whether the type layer grants the item (`number[]`) or the facts prove it (an
+/// operator's result in a literal list). Runtime twin: `typed-negative-zero`.
+#[test]
+fn no_fix_where_a_row_tells_negative_zero_apart() {
+    for source in [
+        "export function List(props) {\n  return <ul>{[props.a * 1, 1].map((n, i) => <li>{i + 1 / n}</li>)}</ul>;\n}\n",
+        "export function List(props) {\n  return <ul>{[props.a * 1, 1].map((n, i) => <li>{i + n ** -1}</li>)}</ul>;\n}\n",
+        "export function List(props: { items: number[] }) {\n  return <ul>{Array.from(props.items).map((n, i) => <li>{i + 1 / n}</li>)}</ul>;\n}\n",
+        "export function List(props: { items: number[] }) {\n  return <ul>{Array.from(props.items).map((n, i) => <li title={`${i}${1 / n}`}>x</li>)}</ul>;\n}\n",
+        "export function List(props: { items: number[] }) {\n  return <ul>{[...props.items].map((n, i) => <li>{i + n ** -1}</li>)}</ul>;\n}\n",
+        "export function List(props: { items: number[] }) {\n  return <ul>{Array.from(props.items).map((n, i) => <li>{i + 1 / Math.sign(n)}</li>)}</ul>;\n}\n",
+    ] {
+        let (typed, _) = check_typed_under(
+            RULE,
+            source,
+            solid_kernel::SourceType::tsx(),
+            spa_render(),
+            |_, _| Answer::Yes,
+        );
+        for found in [check_spa(source), typed] {
+            assert_eq!(found.len(), 1, "{source}: {found:#?}");
+            assert!(found[0].suggestions.is_empty(), "{source}: {found:#?}");
+        }
+    }
+    // Dividing by the index, or by nothing the callback declares, still is.
+    for source in [
+        "export function List(props: { items: number[] }) {\n  return <ul>{Array.from(props.items).map((n, i) => <li title={n}>{i / 2}</li>)}</ul>;\n}\n",
+        "export function List(props: { items: number[] }) {\n  return <ul>{Array.from(props.items).map((n, i) => <li>{i + n * -1}</li>)}</ul>;\n}\n",
+    ] {
+        let (typed, _) = check_typed_under(
+            RULE,
+            source,
+            solid_kernel::SourceType::tsx(),
+            spa_render(),
+            |_, _| Answer::Yes,
+        );
+        assert_eq!(typed.len(), 1, "{source}: {typed:#?}");
+        assert_eq!(typed[0].suggestions.len(), 1, "{source}: {typed:#?}");
+    }
+}
+
+/// The grant reads the array the props member holds as its type declares it; the module may
+/// not put anything else in it (review opus-type-grant): no use of the member but a copy
+/// (`Array.from(props.items)`, a spread). A write in a handler, which no narrowing check sees
+/// (it runs in a nested function), an `any` pushed, a cast, a call handed the array, a member
+/// read of it: no fix. Two copies of one member: both fixed.
+#[test]
+fn no_type_grant_where_the_module_touches_the_props_list() {
+    let fixes = |source: &str| -> Vec<usize> {
+        let (typed, _) = check_typed_under(
+            RULE,
+            source,
+            solid_kernel::SourceType::tsx(),
+            spa_render(),
+            |_, _| Answer::Yes,
+        );
+        typed.iter().map(|found| found.suggestions.len()).collect()
+    };
+    for source in [
+        "export function List(props: { items: string[] }) {\n  return <ul onClick={() => props.items.push(JSON.parse(\"{}\"))}>{Array.from(props.items).map((item) => <li title={item}>{item}</li>)}</ul>;\n}\n",
+        "export function List(props: { items: string[] }) {\n  return <ul onClick={() => { props.items[0] = JSON.parse(\"{}\"); }}>{Array.from(props.items).map((item) => <li title={item}>{item}</li>)}</ul>;\n}\n",
+        "export function List(props: { items: string[] }) {\n  const go = () => (props.items as any[]).push({});\n  return <ul onClick={go}>{Array.from(props.items).map((item) => <li title={item}>{item}</li>)}</ul>;\n}\n",
+        "export function List(props: { items: string[] }) {\n  return <ul onClick={() => Object.assign(props.items, [{}])}>{Array.from(props.items).map((item) => <li title={item}>{item}</li>)}</ul>;\n}\n",
+        "export function List(props: { items: string[] }) {\n  queueMicrotask(() => props.items.splice(0, 0, JSON.parse(\"{}\")));\n  return <ul>{[...props.items].map((item) => <li title={item}>{item}</li>)}</ul>;\n}\n",
+        "export function List(props: { items: string[] }) {\n  return <ul data-n={props.items.length}>{Array.from(props.items).map((item) => <li title={item}>{item}</li>)}</ul>;\n}\n",
+    ] {
+        assert_eq!(fixes(source), [0], "{source}");
+    }
+    assert_eq!(
+        fixes(
+            "export function List(props: { items: string[] }) {\n  return <ul>{Array.from(props.items).map((item) => <li title={item}>{item}</li>)}{[...(props.items)].map((item) => <i>{item}</i>)}</ul>;\n}\n"
+        ),
+        [1, 1]
+    );
 }

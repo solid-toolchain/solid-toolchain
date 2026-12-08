@@ -411,6 +411,16 @@ const TYPED: &[Typed] = &[
         harness: "import { createSignal } from \"solid-js\";\nconst [rows, setRows] = createSignal<(string | null | undefined | boolean)[]>([\"a\", null, undefined, true, false, \"\"]);\nsetTimeout(() => setRows([\"NEW\", ...rows()]));\nexport const App = () => <List items={rows()} />;\n",
         differ: false,
     },
+    // `-0` after `0`: `<For>` pairs rows by `===` (`0 === -0`) and keeps the row made for `0`;
+    // `.map` makes it again with `-0`. Only `/` and `**` tell the zeros apart (`{i + 1 / n}`
+    // is not fixed: the rule test `no_fix_where_a_row_tells_negative_zero_apart`); the
+    // arithmetic still fixed does not.
+    Typed {
+        name: "typed-negative-zero",
+        component: "export function List(props: { items: number[] }) {\n  return <ul>{Array.from(props.items).map((n, i) => <li title={n}>{i + n * -1}</li>)}</ul>;\n}\n",
+        harness: "import { createSignal } from \"solid-js\";\nconst [rows, setRows] = createSignal([0, 1]);\nsetTimeout(() => setRows([-0, 1]));\nexport const App = () => <><List items={rows()} />{Object.is(rows()[0], -0) ? \"NEW\" : \"OLD\"}</>;\n",
+        differ: false,
+    },
     // The residual (the premise, `docs/rules/prefer-for.md`): a caller passing `any` that holds
     // objects. `.map` converts each again on every run, `<For>` once per row.
     Typed {

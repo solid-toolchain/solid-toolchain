@@ -254,6 +254,61 @@ const ROWS: &[Row] = &[
         text: "/** @param {{ items: string[] }} props */\nexport function List(props) {\n  return <ul>{Array.from(props.items).map((item) => <li>{item}</li>)}</ul>;\n}\n",
         fixes: 0,
     },
+    // Review probes (opus-type-grant): the member as TypeScript declares it, however spelled.
+    // An annotated binding: the parameter typed by it, exactly.
+    Row {
+        name: "component_type",
+        extension: "tsx",
+        text: "import type { Component } from \"solid-js\";\nexport const List: Component<{ items: string[] }> = (props) => <ul>{Array.from(props.items).map((item) => <li>{item}</li>)}</ul>;\n",
+        fixes: 1,
+    },
+    // Declaration merging: TypeScript checks callers against the merged type.
+    Row {
+        name: "merged",
+        extension: "tsx",
+        text: "interface Props { items: string[] }\ninterface Props { other?: number }\nexport function List(props: Props) {\n  return <ul>{Array.from(props.items).map((item) => <li>{item}</li>)}</ul>;\n}\n",
+        fixes: 1,
+    },
+    Row {
+        name: "readonly_member",
+        extension: "tsx",
+        text: "interface Props { readonly items: string[] }\nexport function List(props: Props) {\n  return <ul>{[...props.items].map((item) => <li>{item}</li>)}</ul>;\n}\n",
+        fixes: 1,
+    },
+    // A union of props types: the property's type is the union of its arrays.
+    Row {
+        name: "props_union",
+        extension: "tsx",
+        text: "export function List(props: { items: string[] } | { items: number[] }) {\n  return <ul>{[...props.items].map((item) => <li>{item}</li>)}</ul>;\n}\n",
+        fixes: 1,
+    },
+    // An index signature declares no property `items` (`getTypeOfPropertyOfType`: none).
+    Row {
+        name: "index_signature",
+        extension: "tsx",
+        text: "export function List(props: { [key: string]: string[] }) {\n  return <ul>{Array.from(props.items).map((item) => <li>{item}</li>)}</ul>;\n}\n",
+        fixes: 0,
+    },
+    // A string member is no array type (its characters would be primitives, but no is no).
+    Row {
+        name: "string_or_list",
+        extension: "tsx",
+        text: "export function List(props: { items: string | string[] }) {\n  return <ul>{Array.from(props.items).map((item) => <li>{item}</li>)}</ul>;\n}\n",
+        fixes: 0,
+    },
+    // `mergeProps`, `splitProps`: the props handed to a call (T5), the receiver no parameter's member.
+    Row {
+        name: "merge_props",
+        extension: "tsx",
+        text: "import { mergeProps } from \"solid-js\";\nexport function List(props: { items: string[] }) {\n  const merged = mergeProps({ items: [] as string[] }, props);\n  return <ul>{Array.from(merged.items).map((item) => <li>{item}</li>)}</ul>;\n}\n",
+        fixes: 0,
+    },
+    Row {
+        name: "split_props",
+        extension: "tsx",
+        text: "import { splitProps } from \"solid-js\";\nexport function List(props: { items: string[]; other: number }) {\n  const [local] = splitProps(props, [\"items\"]);\n  return <ul>{Array.from(local.items).map((item) => <li>{item}</li>)}</ul>;\n}\n",
+        fixes: 0,
+    },
     // `any` from `JSON.parse`, rendered here: a caller the module shows (T6).
     Row {
         name: "caller_any",

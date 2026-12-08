@@ -1219,6 +1219,7 @@ impl<'c, 'x, 'y> Proof<'c, 'x, 'y> {
         }
         let mut code = RowCode {
             prims: self.prims(),
+            callback: self.callback,
             ok: true,
         };
         code.visit_expression(expression);
@@ -1750,10 +1751,53 @@ impl Prims<'_, '_, '_> {
 /// `delete`, `in`, `instanceof`, `await`, `yield`, spread or class; a member read only where
 /// the effects oracle proves it runs no getter (`o.v` of `{ get v() { … } }`; an item not
 /// proven plain data). Functions and JSX written in it are not its own code (the proof walks
-/// the JSX).
+/// the JSX). No `/` or `**` of a binding the callback declares but the index (the item, an
+/// alias of it): `<For>` keeps a row whose new item is `===` its own (`-0` for `0`), which
+/// only they tell apart (`1 / -0` is `-Infinity`), while `.map` makes it again.
 struct RowCode<'c, 'x, 'y> {
     prims: Prims<'c, 'x, 'y>,
+    /// The callback: a binding declared in it may hold the item.
+    callback: Span,
     ok: bool,
+}
+
+impl RowCode<'_, '_, '_> {
+    /// Whether `expression` reads a binding the callback declares, other than the index.
+    fn reads_callback_binding(&self, expression: &Expression<'_>) -> bool {
+        struct Reads<'s> {
+            scoping: &'s oxc_semantic::Scoping,
+            callback: Span,
+            index: Option<SymbolId>,
+            found: bool,
+        }
+        impl<'a> Visit<'a> for Reads<'_> {
+            fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+                solid_kernel::work::tick();
+                let Some(symbol) = identifier
+                    .reference_id
+                    .get()
+                    .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
+                else {
+                    return;
+                };
+                let declared = self.scoping.symbol_span(symbol);
+                if Some(symbol) != self.index
+                    && self.callback.start <= declared.start
+                    && declared.end <= self.callback.end
+                {
+                    self.found = true;
+                }
+            }
+        }
+        let mut reads = Reads {
+            scoping: &self.prims.cx.facts.scoping,
+            callback: self.callback,
+            index: self.prims.index,
+            found: false,
+        };
+        reads.visit_expression(expression);
+        reads.found
+    }
 }
 
 impl<'a> Visit<'a> for RowCode<'_, '_, '_> {
@@ -1822,6 +1866,12 @@ impl<'a> Visit<'a> for RowCode<'_, '_, '_> {
         match binary.operator {
             BinaryOperator::StrictEquality | BinaryOperator::StrictInequality => {}
             BinaryOperator::In | BinaryOperator::Instanceof => self.ok = false,
+            BinaryOperator::Division | BinaryOperator::Exponential
+                if self.reads_callback_binding(&binary.left)
+                    || self.reads_callback_binding(&binary.right) =>
+            {
+                self.ok = false;
+            }
             _ => {
                 if !(self.prims.primitive(&binary.left) && self.prims.primitive(&binary.right)) {
                     self.ok = false;

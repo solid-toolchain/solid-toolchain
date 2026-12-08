@@ -42,6 +42,9 @@ withheld wherever the row's code can tell them apart (#146, #232):
   resource's `Symbol.toPrimitive`): `.map` converts it again on every run. The facts prove
   literals, operators' results, the index, the items of a literal list of primitives,
   `Object.keys`, a `typeof` test's binding; the type layer may prove the item (below).
+- **A row divides by its item** (`1 / n`, `n ** -1`, or an alias the callback declares):
+  `<For>` keeps a row whose new item is `===` its own, so the row made for `0` stays for `-0`,
+  which only `/` and `**` tell apart (`1 / -0` is `-Infinity`).
 - **The receiver** is not a dense array the facts prove made where it is written (`<For>`
   renders a row for each hole `.map` skips, and nothing over a custom collection).
 - **Inside JSX a user component is handed**, unless the component is proven to insert it in
@@ -76,7 +79,9 @@ Never granted: `any`, `unknown`, a type parameter (constrained or not), `object`
 `String`, a branded `string & { … }` (a primitive at runtime, but not one the checker's flags
 state), an enum, `symbol`, a template literal type, a tuple, a `Set`, an optional member
 (`Array.from(undefined)` throws), a cast or a map function in the receiver, a component the
-module renders. Without a type layer (`--no-types`, a file no program holds, an unknown
+module renders, a list the module uses other than by copying it (`props.items.push(v)` in a
+handler, `props.items[0] = v`, `use(props.items)`, `props.items.length`: it may put there what
+the type does not state). Without a type layer (`--no-types`, a file no program holds, an unknown
 answer) the report stands without the fix.
 
 **The premise: TypeScript's soundness.** The type is a claim about what the callers pass, and
