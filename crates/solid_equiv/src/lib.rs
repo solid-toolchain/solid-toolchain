@@ -366,7 +366,13 @@ pub fn run_in(cases: &[CaseInput], config: &Config, build: Build) -> Vec<CaseRes
                     }
                     let kind = json["kind"].as_str().unwrap_or_default().to_owned();
                     let result = match worker.run(&json) {
-                        Ok(reply) => parse_result(&case.key, kind, &reply),
+                        Ok(reply) => {
+                            if reply["restart"] == true {
+                                // An irreversible change to the host was reported for this case.
+                                worker = Worker::spawn(build);
+                            }
+                            parse_result(&case.key, kind, &reply)
+                        }
                         Err(why) => {
                             // The worker died or hung: report the case, start a new worker.
                             worker = Worker::spawn(build);

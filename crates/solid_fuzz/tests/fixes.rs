@@ -2802,9 +2802,8 @@ fn type_granted_fixes_keep_their_contract() {
 /// DOM methods and built-ins the runtime calls, and in what order, with no prop changing. A
 /// patch in the module sees it: each fix renders the same unpatched, the rule withholds it
 /// under the patch (`CheckCx::builtins_intact`), and main's fix there fails the check on what
-/// the patch logs. Each patch wraps the realm's own method (kept on the prototype) and logs to
-/// the console of the run that loaded it: a worker runs every case in one window, whose
-/// prototypes a run does not put back.
+/// the patch logs. Each patch wraps the realm's own method and logs to the console of the run
+/// that loaded it.
 #[test]
 #[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
 fn a_patched_built_in_withholds_the_fixes_that_move_creation() {

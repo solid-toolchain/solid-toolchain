@@ -3,7 +3,8 @@
 //! in CI's `solid-equiv` job: `cargo test -p solid_equiv --release -- --include-ignored`.
 #![cfg(feature = "harness")]
 
-use solid_equiv::{Backend, Config, Set, cases, pairs, run};
+use solid_diff::{Input, InputKind};
+use solid_equiv::{Backend, CaseInput, CaseResult, Config, Set, cases, pairs, run};
 
 fn config<'a>(a: &'a Backend, b: &'a Backend) -> Config<'a> {
     Config {
@@ -106,6 +107,179 @@ fn options_on_and_off() {
         })
         .collect();
     assert!(unexpected.is_empty(), "{}", unexpected.join("\n"));
+}
+
+fn isolation_pair(name: &str, source: &str, other: &str) -> CaseInput {
+    let input = |source: &str| Input {
+        path: format!("worker-isolation/{name}.tsx").into(),
+        filename: format!("{name}.tsx"),
+        source: source.to_owned(),
+        kind: InputKind::Jsx,
+    };
+    let mut case = CaseInput::single(input(source));
+    case.variants = Some([[None, None], [Some(input(other)), None]]);
+    case
+}
+
+fn run_on_one_worker(cases: &[CaseInput]) -> Vec<CaseResult> {
+    let ours = Backend::parse("ours").unwrap();
+    let config = Config {
+        threads: 1,
+        dump: true,
+        ..config(&ours, &ours)
+    };
+    run(cases, &config)
+}
+
+fn assert_first_mount(result: &CaseResult, expected: &str) {
+    assert!(result.equal(), "{result:?}");
+    let mount = result.logs.as_ref().unwrap()["client a:dom #1"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .find(|entry| entry.starts_with("dom mount: "));
+    assert_eq!(mount, Some(expected), "{}", result.key);
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn a_dom_patch_cannot_hide_the_next_cases_difference() {
+    let patch = r#"
+      Element.prototype.setAttribute = function () {};
+      export const App = () => <p>patch</p>;
+    "#;
+    let results = run_on_one_worker(&[
+        isolation_pair("disable-set-attribute", patch, patch),
+        isolation_pair(
+            "different-attributes",
+            r#"export const App = () => <p ref={el => el.setAttribute("title", "A")}>same</p>;"#,
+            r#"export const App = () => <p ref={el => el.setAttribute("title", "B")}>same</p>;"#,
+        ),
+    ]);
+    assert!(results[0].equal(), "{:?}", results[0]);
+    assert!(!results[1].crashed());
+    assert!(
+        results[1].differences.iter().any(|d| {
+            d.scenario == "client"
+                && d.category == "dom"
+                && d.a.contains(r#"title="A""#)
+                && d.b.contains(r#"title="B""#)
+        }),
+        "{:?}",
+        results[1]
+    );
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn a_push_patch_cannot_change_the_next_cases_count() {
+    let count = r#"
+      export function App() {
+        const items = [];
+        items.harnessProbe = true;
+        items.push("one");
+        return <p>{items.length}</p>;
+      }
+    "#;
+    let patch = format!(
+        r#"
+          const key = Symbol.for("equiv-test-original-push");
+          const push = Array.prototype[key] ??= Array.prototype.push;
+          Array.prototype.push = function (...values) {{
+            if (this.harnessProbe) return push.call(this, ...values, "extra");
+            return push.apply(this, values);
+          }};
+          {count}
+        "#
+    );
+    let results = run_on_one_worker(&[
+        isolation_pair("patch-push", &patch, &patch),
+        isolation_pair("count-pushes", count, count),
+    ]);
+    for (result, expected) in results
+        .iter()
+        .zip([r#"dom mount: <p>"2"</p>"#, r#"dom mount: <p>"1"</p>"#])
+    {
+        assert_first_mount(result, expected);
+    }
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn custom_element_definitions_are_local_to_one_run() {
+    let define = r#"
+      const name = "equiv-isolation";
+      class Probe extends HTMLElement {}
+      window.customElements.define(name, Probe);
+      export const App = () => <p>{window.document.createElement(name) instanceof Probe ? "upgraded" : "missing"}</p>;
+    "#;
+    let check = r#"
+      export const App = () => <p>{window.customElements.get("equiv-isolation") ? "leaked" :
+        document !== window.document && globalThis.document === window.document &&
+        customElements === window.customElements && Element === window.Element ? "fresh" : "stale globals"}</p>;
+    "#;
+    let results = run_on_one_worker(&[
+        isolation_pair("define-custom-element", define, define),
+        isolation_pair("empty-registry", check, check),
+    ]);
+    for (result, expected) in results.iter().zip([
+        r#"dom mount: <p>"upgraded"</p>"#,
+        r#"dom mount: <p>"fresh"</p>"#,
+    ]) {
+        assert_first_mount(result, expected);
+    }
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn shared_host_descriptors_are_restored_after_an_error() {
+    let patch = r#"
+      const key = Symbol.for("equiv-test-shared-host");
+      Object.defineProperty(window.document, key, { value: 1, configurable: true });
+      Object.defineProperty(globalThis, key, { value: 1, configurable: true });
+      const d = Object.getOwnPropertyDescriptor(window.console, "log");
+      Object.defineProperty(window.console, "log", { ...d, enumerable: !d.enumerable });
+      delete globalThis.Text;
+      throw new Error("after patching");
+    "#;
+    let check = r#"
+      const key = Symbol.for("equiv-test-shared-host");
+      export const App = () => <p>{!Object.hasOwn(window.document, key) &&
+        !Object.hasOwn(globalThis, key) && globalThis.Text === window.Text &&
+        Object.getOwnPropertyDescriptor(window.console, "log").enumerable ? "restored" : "leaked"}</p>;
+    "#;
+    let results = run_on_one_worker(&[
+        isolation_pair("patch-shared-host", patch, patch),
+        isolation_pair("check-shared-host", check, check),
+    ]);
+    assert!(results[0].equal(), "{:?}", results[0]);
+    assert_first_mount(&results[1], r#"dom mount: <p>"restored"</p>"#);
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn an_irreversible_patch_retires_the_worker() {
+    let patch = r#"
+      Object.defineProperty(Array, "equivTestLocked", { value: true });
+      export const App = () => <p />;
+    "#;
+    let check = r#"
+      export const App = () => <p>{Array.equivTestLocked ? "leaked" : "fresh worker"}</p>;
+    "#;
+    let results = run_on_one_worker(&[
+        isolation_pair("lock-shared-property", patch, patch),
+        isolation_pair("check-fresh-worker", check, check),
+    ]);
+    assert!(
+        results[0]
+            .crash
+            .as_deref()
+            .is_some_and(|message| message.contains("could not restore shared host objects")),
+        "{:?}",
+        results[0]
+    );
+    assert_first_mount(&results[1], r#"dom mount: <p>"fresh worker"</p>"#);
 }
 
 #[test]

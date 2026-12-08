@@ -11,36 +11,13 @@
 // A spec case (Solid's runtime specs) runs its tests once per side in the spec's mode.
 
 const readline = require("readline");
-const { requireFromCompiler } = require("./paths.cjs");
 const { Run } = require("./run.cjs");
 const { compare: compareLogs } = require("./compare.cjs");
 const { prepare } = require("./runtime.cjs");
+const { RestoreError, withRunWindow } = require("./window.cjs");
 
-const { JSDOM, VirtualConsole } = requireFromCompiler("jsdom");
-const dom = new JSDOM("<!doctype html><html><head></head><body></body></html>", {
-  url: "http://localhost/",
-  pretendToBeVisual: true,
-  virtualConsole: new VirtualConsole()
-});
-// The window's globals, as vitest's jsdom environment installs them: the runtime and the
-// compiled modules read `Node`, `HTMLElement`, `Event`, `window`, … as globals.
-for (const key of Object.getOwnPropertyNames(dom.window)) {
-  if (key in globalThis || key.startsWith("_")) continue;
-  try {
-    globalThis[key] = dom.window[key];
-  } catch {}
-}
-globalThis.window = dom.window;
-// Node's own (experimental) Web Storage would warn once per process and persist nothing useful;
-// the window's is per origin and cleared before every run (run.cjs).
-for (const key of ["localStorage", "sessionStorage"]) {
-  Object.defineProperty(globalThis, key, { value: dom.window[key], configurable: true, writable: true });
-}
-for (const key of ["Node", "Element", "HTMLElement", "SVGElement", "Event", "MouseEvent", "KeyboardEvent", "CustomEvent", "DocumentFragment", "Text", "Comment", "MutationObserver", "navigator", "location", "history", "getComputedStyle"]) {
-  try {
-    globalThis[key] = dom.window[key];
-  } catch {}
-}
+const stringify = JSON.stringify;
+const toWellFormed = Function.prototype.call.bind(String.prototype.toWellFormed);
 
 function graph(caseData, side, mode) {
   const modules = {};
@@ -70,14 +47,16 @@ async function runCase(caseData) {
   const notes = [];
   let runs = 0;
   const logs = caseData.dump ? {} : null;
-  const window = dom.window;
   const run = async (side, mode, env, scenario, arg, extra = null) => {
     runs++;
     if (process.env.SOLID_EQUIV_TRACE) process.stderr.write(`solid-equiv trace: ${caseData.key} ${scenario} ${side}:${mode}\n`);
-    const r = new Run({ graph: graph(caseData, side, mode), env, window, options: { ...options, side, ...extra } });
-    const entries = await r[scenario](arg);
-    if (logs) logs[`${scenario} ${side}:${mode}${arg !== undefined ? " (html given)" : ""} #${runs}`] = entries;
-    return { entries, html: r.html };
+    const result = await withRunWindow(async window => {
+      const r = new Run({ graph: graph(caseData, side, mode), env, window, options: { ...options, side, ...extra } });
+      const entries = await r[scenario](arg);
+      return { entries, html: r.html };
+    });
+    if (logs) logs[`${scenario} ${side}:${mode}${arg !== undefined ? " (html given)" : ""} #${runs}`] = result.entries;
+    return result;
   };
   const compare = (a, b) =>
     compareLogs(a, b, { callsAsSet: !!fixCheck, callsOrdered: !!fixCheck?.callsOrdered, readsOnce: !!fixCheck?.readsOnce });
@@ -209,13 +188,16 @@ lines.on("line", line => {
       try {
         result = await runCase(caseData);
       } catch (error) {
-        result = { key: caseData.key, runs: 0, ms: 0, differences: [], notes: [], crash: String(error && error.stack || error) };
+        result = {
+          key: caseData.key, runs: 0, ms: 0, differences: [], notes: [],
+          crash: String(error && error.stack || error), restart: error instanceof RestoreError
+        };
       }
     } catch (error) {
       result = { key: "?", runs: 0, ms: 0, differences: [], notes: [], crash: `bad request: ${error}` };
     }
     // Lone surrogates (inputs that hold them) as U+FFFD: the reply must be valid UTF-8 JSON.
-    process.stdout.write(JSON.stringify(result, (_, value) => (typeof value === "string" ? value.toWellFormed() : value)) + "\n");
+    process.stdout.write(stringify(result, (_, value) => (typeof value === "string" ? toWellFormed(value) : value)) + "\n");
   });
 });
 lines.on("close", () => queue.then(() => process.exit(0)));
