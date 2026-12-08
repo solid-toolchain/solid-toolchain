@@ -97,8 +97,8 @@ impl CheckCx<'_, '_> {
     ///   value, a member call such as `setS.bind`, stored, exported): whoever receives it may
     ///   call it then.
     ///
-    /// A use in code proven never to run in either build (`CheckCx::dead`) is none. Once per
-    /// module.
+    /// A use in code proven never to run in either build, on steps every build keeps
+    /// (`CheckCx::dead_in_every_build`), is none. Once per module.
     pub fn settle_writes(&self) -> bool {
         *self.shared.modes.settle_writes.get_or_init(|| {
             let calls = self.calls();
@@ -131,10 +131,11 @@ impl CheckCx<'_, '_> {
                                 work.push(alias);
                             }
                         }
-                        // Code proven never to run in either build (`CheckCx::dead`: a
-                        // literal branch, after a certain throw) writes nothing.
-                        _ if self.dead(used.span, Build::Client)
-                            && self.dead(used.span, Build::Server) => {}
+                        // Code proven never to run in either build writes nothing: a literal
+                        // branch, after a certain throw every build keeps
+                        // (`CheckCx::dead_in_every_build`: what is left out may write here).
+                        _ if self.dead_in_every_build(used.span, Build::Client)
+                            && self.dead_in_every_build(used.span, Build::Server) => {}
                         UseKind::Call { .. } if used.props => break 'walk true,
                         UseKind::Call { .. } => match settles(calls, used.from) {
                             Settles::Yes => break 'walk true,
@@ -747,7 +748,8 @@ impl CheckCx<'_, '_> {
                 .iter()
                 .map(|registration| (registration.callback, registration.call))
                 .collect();
-            let dead = |span: Span| self.dead(span, Build::Client);
+            // Code that never runs starves nothing: only on steps every build keeps.
+            let dead = |span: Span| self.dead_in_every_build(span, Build::Client);
             let arrays_intact = || self.intrinsics().intact(Builtin::ArrayProto);
             self.starvation()
                 .starving(

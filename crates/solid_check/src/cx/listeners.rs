@@ -146,7 +146,8 @@ impl CheckCx<'_, '_> {
     }
 
     /// Whether code of the module may dispatch an event to an element outside code proven
-    /// never to run in the client build: a name [`dispatcher`] matches (a member read or
+    /// never to run in the client build (on steps every build keeps,
+    /// [`CheckCx::dead_in_every_build`]): a name [`dispatcher`] matches (a member read or
     /// called, a key, destructured or not, a value's identifier), or a computed member called
     /// with a key that is not a literal. Always in a module the call graph
     /// cannot read (`eval`, `with`) or above the depth gate.
@@ -159,7 +160,7 @@ impl CheckCx<'_, '_> {
             scan.visit_program(&self.module.program);
             scan.sites
                 .into_iter()
-                .any(|span| !self.dead(span, Build::Client))
+                .any(|span| !self.dead_in_every_build(span, Build::Client))
         })
     }
 

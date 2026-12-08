@@ -95,7 +95,12 @@
   commits at the first flush, after
   the run read the value, and the fix would change what the render settles to. A test made of
   plain signals' reads (through derived accessors, `!`, `===`, logicals) asks only their
-  setters; any other asks every setter of the module.
+  setters; any other asks every setter of the module. A write or a dispatch counts as none
+  only where it never runs in every build (`CheckCx::dead_in_every_build`, #390): a certain
+  throw resting on a premise about the build (a member read in a temporal dead zone, or of
+  `null` or `undefined` where the host does not attest that the build keeps it,
+  `RenderConfig::property_reads_kept`) rules out nothing there, since a fix must never change
+  behaviour.
   Components:
   functions holding JSX of their own, not lowercase-named (a declarator's name, or an object
   literal property's key: `{ control: () => <b /> }`, unless the key names a component or the

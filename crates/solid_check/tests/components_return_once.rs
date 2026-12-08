@@ -4531,3 +4531,98 @@ fn a_built_in_the_module_patches_withholds_the_fixes() {
         assert_eq!(fixes(patch), [0], "{patch}");
     }
 }
+
+/// #390: a write before the first render settles, and a dispatch to a listener, withhold the
+/// fixes unless they never run in every build (`CheckCx::dead_in_every_build`): a fix must
+/// never change behaviour. A certain throw that holds only on a premise about the build does
+/// not rule them out: a read of `null` or `undefined` (a build whose optimizer is told property
+/// reads have no effect deletes it, Rollup's `smallest` preset, Rolldown's
+/// `treeshake.propertyReadSideEffects: false`, terser's `pure_getters`), directly or as the
+/// only end of a function called, unless the host attests the build keeps it
+/// (`RenderConfig::property_reads_kept` known `true`); a member read in a temporal dead zone
+/// (terser and SWC delete some, an ES5 target reads `undefined`), whatever the host. Twins: a
+/// `throw` statement, a call of a function that throws, under either host, keep both fixes.
+#[test]
+fn only_a_certain_throw_every_build_keeps_grants_the_fixes_390() {
+    let guard = "  if (s()) return <i>yes</i>;\n  return <b onClick={() => setS(true)}>no</b>;";
+    let flip = "export const Flip = () => <button onClick={() => setS(true)} />;";
+    let unknown = dom_render();
+    let kept = RenderConfig {
+        property_reads_kept: solid_semantic::host::Known::Known(true),
+        ..dom_render()
+    };
+    // (module code, fixes where the host does not attest kept reads, fixes where it does)
+    let rows: Vec<(String, usize, usize)> = vec![
+        // Setter writes (`CheckCx::settle_writes_of`).
+        (format!("{flip}\nnull.y;\nsetS(true);"), 0, 2),
+        (format!("{flip}\nundefined[0];\nsetS(true);"), 0, 2),
+        (
+            format!("{flip}\nclass A {{ static x = null.y; }}\nsetS(true);"),
+            0,
+            2,
+        ),
+        (
+            format!("{flip}\nfunction boom() {{ null.y; }}\nboom();\nsetS(true);"),
+            0,
+            2,
+        ),
+        (
+            format!("{flip}\nfunction w() {{ u.y; setS(true); let u = {{}}; }}\nw();"),
+            0,
+            0,
+        ),
+        (format!("{flip}\nu.y;\nsetS(true);\nconst u = null;"), 0, 0),
+        // Twins: a `throw`, a call of a function that throws, in every build.
+        (format!("{flip}\nthrow 0;\nsetS(true);"), 2, 2),
+        (
+            format!("{flip}\nfunction boom() {{ throw 0; }}\nboom();\nsetS(true);"),
+            2,
+            2,
+        ),
+        // Dispatch sites (`CheckCx::dispatches`).
+        (
+            "let el!: HTMLElement;\nqueueMicrotask(() => { null.y; el.click(); });".to_owned(),
+            0,
+            2,
+        ),
+        (
+            "let el!: HTMLElement;\nconst boom = () => { null.y; };\nqueueMicrotask(() => { boom(); el.click(); });".to_owned(),
+            0,
+            2,
+        ),
+        (
+            "let el!: HTMLElement;\nqueueMicrotask(() => { u.y; el.click(); let u = {}; });"
+                .to_owned(),
+            0,
+            0,
+        ),
+        // Twins.
+        (
+            "let el!: HTMLElement;\nqueueMicrotask(() => { throw 0; el.click(); });".to_owned(),
+            2,
+            2,
+        ),
+        (
+            "let el!: HTMLElement;\nconst boom = () => { throw 0; };\nqueueMicrotask(() => { boom(); el.click(); });".to_owned(),
+            2,
+            2,
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (module, fixes_unknown, fixes_kept) in &rows {
+        let source = format!(
+            "import {{ createSignal }} from 'solid-js';\nconst [s, setS] = createSignal(false);\n{module}\nexport function App() {{\n{guard}\n}}"
+        );
+        for (render, fixes) in [(&unknown, fixes_unknown), (&kept, fixes_kept)] {
+            let diagnostics = check_under(RULE, &source, false, SourceType::tsx(), render);
+            let shown: Vec<usize> = diagnostics.iter().map(|d| d.suggestions.len()).collect();
+            if shown != [*fixes] {
+                failures.push(format!(
+                    "{source}\nunder kept {:?}: fixes {shown:?}, expected [{fixes}]",
+                    render.property_reads_kept
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n---\n"));
+}

@@ -41,6 +41,24 @@ impl Check for Probe {
             let reach = cx.reach(span);
             let never = |run: Run| if run == Run::Never { "D" } else { "-" };
             let mut line = format!("{key} {} {}", dead(Build::Client), dead(Build::Server));
+            // The reading proving consumers take (`CheckCx::dead_in_every_build`), where it
+            // differs: only the steps every build keeps.
+            let every = |build| {
+                if cx.dead_in_every_build(span, build) {
+                    "D"
+                } else {
+                    "-"
+                }
+            };
+            if (every(Build::Client), every(Build::Server))
+                != (dead(Build::Client), dead(Build::Server))
+            {
+                line.push_str(&format!(
+                    " (every build {} {})",
+                    every(Build::Client),
+                    every(Build::Server)
+                ));
+            }
             if reach.client == Run::Never || reach.server == Run::Never {
                 line.push_str(&format!(
                     " (reach {} {})",
@@ -115,6 +133,11 @@ fn answers_attested(
     .into_iter()
     .map(|diagnostic| diagnostic.message)
     .collect()
+}
+
+/// Whether a probe line answers dead in both builds (whatever the proving reading adds).
+fn both_dead(line: &str) -> bool {
+    line.split(' ').skip(1).take(2).eq(["D", "D"])
 }
 
 /// A helper `f` with `body`, called by `<App>`.
@@ -305,12 +328,12 @@ fn cases() -> Vec<(&'static str, String, Vec<&'static str>)> {
         ("a comment before the braces", app("const g = (x) => x;", "<Show when={false}>{/* note */}{g(\"@a\")}</Show>"), vec!["a D D"]),
         ("an @once-marked fallback", app("const g = (x) => x;", "<Show when={true} fallback={/*@once*/ g(\"@a\")}><i /></Show>"), vec!["a D D"]),
         // D2: a certain throw ends the path.
-        ("null.x", helper("null.x; void \"@a\";"), vec!["a D D"]),
-        ("null[k]", helper("(null)[0]; void \"@a\";"), vec!["a D D"]),
-        ("undefined.x", helper("undefined.x; void \"@a\";"), vec!["a D D"]),
-        ("void null.x", helper("void null.x; void \"@a\";"), vec!["a D D"]),
-        ("typeof null.x", helper("typeof null.x; void \"@a\";"), vec!["a D D"]),
-        ("null.x in an argument", helper("console.log(null.x, () => \"@a\"); void \"@b\";"), vec!["a D D", "b D D"]),
+        ("null.x", helper("null.x; void \"@a\";"), vec!["a D D (every build - -)"]),
+        ("null[k]", helper("(null)[0]; void \"@a\";"), vec!["a D D (every build - -)"]),
+        ("undefined.x", helper("undefined.x; void \"@a\";"), vec!["a D D (every build - -)"]),
+        ("void null.x", helper("void null.x; void \"@a\";"), vec!["a D D (every build - -)"]),
+        ("typeof null.x", helper("typeof null.x; void \"@a\";"), vec!["a D D (every build - -)"]),
+        ("null.x in an argument", helper("console.log(null.x, () => \"@a\"); void \"@b\";"), vec!["a D D (every build - -)", "b D D (every build - -)"]),
         ("twin null?.x", helper("null?.x; void \"@a\";"), vec!["a - -"]),
         ("twin typeof undeclared", helper("typeof undeclared; void \"@a\";"), vec!["a - -"]),
         ("twin undefined declared", helper("const undefined = { x: 1 }; undefined.x; void \"@a\";"), vec!["a - -"]),
@@ -321,7 +344,7 @@ fn cases() -> Vec<(&'static str, String, Vec<&'static str>)> {
         ("twin null.x in a destructuring target", helper("[null.x.y] = [Math.random() < 2 ? \"@a\" : 0];"), vec!["a - -"]),
         ("twin null.x in a native element", "export function App() { return <div>{null.x}{\"@a\"}</div>; }".to_owned(), vec!["a - -"]),
         ("twin null.x caught", helper("try { null.x; } catch {} void \"@a\";"), vec!["a - -"]),
-        ("null.x in try", helper("try { null.x; void \"@a\"; } catch {} void \"@b\";"), vec!["a D D", "b - -"]),
+        ("null.x in try", helper("try { null.x; void \"@a\"; } catch {} void \"@b\";"), vec!["a D D (every build - -)", "b - -"]),
         // Not a TDZ read: Vite's default build (Rolldown) deletes it, and what follows runs.
         ("twin TDZ", helper("x; void \"@a\"; let x = 1;"), vec!["a - -"]),
         ("twin TDZ in a block", helper("{ typeof x; void \"@a\"; const x = 1; }"), vec!["a - -"]),
@@ -329,7 +352,7 @@ fn cases() -> Vec<(&'static str, String, Vec<&'static str>)> {
         ("twin a module whose TDZ read throws at load", "export function App() { void \"@a\"; return <p />; }\n{ y; let y; }".to_owned(), vec!["a - -"]),
         ("twin TDZ in a function called later", helper("const g = () => x; let x = 1; g(); void \"@a\";"), vec!["a - -"]),
         ("twin a parameter default naming the body's binding", "const x = 0;\nfunction f(a = (x, (() => { void \"@a\"; })())) { let x = 1; return a; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a - -"]),
-        ("delete null.x", helper("delete null.x; void \"@a\";"), vec!["a D D"]),
+        ("delete null.x", helper("delete null.x; void \"@a\";"), vec!["a D D (every build - -)"]),
         ("twin TDZ in a namespace", "namespace N { x; void \"@a\"; export const x = 1; }\nexport function App() { return <p />; }".to_owned(), vec!["a - -"]),
         ("twin TDZ at the module's scope", "x; void \"@a\"; let x = 1;\nexport function App() { return <p />; }".to_owned(), vec!["a - -"]),
         // A member read of a binding in its temporal dead zone, written before the binding in
@@ -338,23 +361,23 @@ fn cases() -> Vec<(&'static str, String, Vec<&'static str>)> {
         // to `var` is `undefined` there, and its member read throws as well), and no optimizer
         // folds the binding's value into it (none, `null`, an object, an array, a function, a
         // class).
-        ("TDZ member read", helper("x.y; void \"@a\"; let x = { y: 1 };"), vec!["a D D"]),
-        ("TDZ computed member read", helper("x[\"y\"]; void \"@a\"; const x = { y: 1 };"), vec!["a D D"]),
-        ("TDZ member read under typeof", helper("typeof x.y; void \"@a\"; const x = {};"), vec!["a D D"]),
-        ("TDZ method call", helper("x.y(); void \"@a\"; const x = { y() {} };"), vec!["a D D"]),
-        ("TDZ member read of a let with none", helper("x.y; void \"@a\"; let x;"), vec!["a D D"]),
-        ("TDZ member read of null", helper("x.y; void \"@a\"; const x = null;"), vec!["a D D"]),
-        ("TDZ member read in a block", helper("{ x.y; void \"@a\"; const x = {}; } void \"@b\";"), vec!["a D D", "b D D"]),
-        ("TDZ member read in a labelled block", helper("l: { x.y; void \"@a\"; let x = {}; }"), vec!["a D D"]),
-        ("TDZ member read in a switch case before the declaring case", helper("switch (1) { case 1: x.y; void \"@a\"; case 2: let x = {}; }"), vec!["a D D"]),
+        ("TDZ member read", helper("x.y; void \"@a\"; let x = { y: 1 };"), vec!["a D D (every build - -)"]),
+        ("TDZ computed member read", helper("x[\"y\"]; void \"@a\"; const x = { y: 1 };"), vec!["a D D (every build - -)"]),
+        ("TDZ member read under typeof", helper("typeof x.y; void \"@a\"; const x = {};"), vec!["a D D (every build - -)"]),
+        ("TDZ method call", helper("x.y(); void \"@a\"; const x = { y() {} };"), vec!["a D D (every build - -)"]),
+        ("TDZ member read of a let with none", helper("x.y; void \"@a\"; let x;"), vec!["a D D (every build - -)"]),
+        ("TDZ member read of null", helper("x.y; void \"@a\"; const x = null;"), vec!["a D D (every build - -)"]),
+        ("TDZ member read in a block", helper("{ x.y; void \"@a\"; const x = {}; } void \"@b\";"), vec!["a D D (every build - -)", "b D D (every build - -)"]),
+        ("TDZ member read in a labelled block", helper("l: { x.y; void \"@a\"; let x = {}; }"), vec!["a D D (every build - -)"]),
+        ("TDZ member read in a switch case before the declaring case", helper("switch (1) { case 1: x.y; void \"@a\"; case 2: let x = {}; }"), vec!["a D D (every build - -)"]),
         // A binding declared in a loop: TypeScript's or Babel's ES5 output keeps one `var`
         // across the iterations, so the second one reads the first one's object.
         ("twin TDZ member read in a loop's body", helper("for (const i of [1, 2]) { x.y; void \"@a\"; let x = {}; }"), vec!["a - -"]),
         ("twin TDZ member read in a loop, skipped the first time", helper("for (const i of [0, 1]) { if (i) { x.y; void \"@a\"; } let x = {}; }"), vec!["a - -"]),
         ("twin TDZ member read in a while loop", helper("let i = 0; while (i < 2) { if (i++) { x.y; void \"@a\"; } let x = {}; }"), vec!["a - -"]),
         ("twin TDZ member read in a for loop's switch", helper("for (let i = 0; i < 2; i++) { switch (i) { case 1: x.y; void \"@a\"; } const x = {}; }"), vec!["a - -"]),
-        ("TDZ member read in a loop of a binding declared after it", helper("for (const i of [1]) { x.y; void \"@a\"; } const x = {};"), vec!["a D D"]),
-        ("TDZ member read at the module's scope", "x.y; void \"@a\"; let x = {};\nexport function App() { return <p />; }".to_owned(), vec!["a D D"]),
+        ("TDZ member read in a loop of a binding declared after it", helper("for (const i of [1]) { x.y; void \"@a\"; } const x = {};"), vec!["a D D (every build - -)"]),
+        ("TDZ member read at the module's scope", "x.y; void \"@a\"; let x = {};\nexport function App() { return <p />; }".to_owned(), vec!["a D D (every build - -)"]),
         // Twins: an initializer a minifier inlines (Vite's default build turns
         // `w.length; const w = "abc"` into nothing), a read after the declaration, in a nested
         // function (it throws only where called before the declaration), optional, of a
@@ -387,8 +410,8 @@ fn cases() -> Vec<(&'static str, String, Vec<&'static str>)> {
         ("twin TDZ member read in an arrow's parameter default", "const x = { y: 1 };\nconst f = (a = x.y) => { void \"@a\"; let x = {}; return a; };\nexport function App() { f(); return <p />; }".to_owned(), vec!["a - -"]),
         ("twin TDZ member read of a binding in an outer function", "function f() { const g = () => { x.y; void \"@a\"; }; const x = {}; g(); }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a - -"]),
         ("throwing helper", "const boom = () => { throw new Error(\"boom\"); };\nfunction f() { boom(); void \"@a\"; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a D D"]),
-        ("throwing helper declared after", "function f() { boom(); void \"@a\"; }\nfunction boom() { null.x; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a D D"]),
-        ("throwing helper, an expression body", "const boom = () => null.x;\nfunction f() { boom(); void \"@a\"; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a D D"]),
+        ("throwing helper declared after", "function f() { boom(); void \"@a\"; }\nfunction boom() { null.x; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a D D (every build - -)"]),
+        ("throwing helper, an expression body", "const boom = () => null.x;\nfunction f() { boom(); void \"@a\"; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a D D (every build - -)"]),
         ("twin helper that may return", "const boom = (c) => { if (c) return 1; throw new Error(\"boom\"); };\nfunction f() { boom(true); void \"@a\"; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a - -"]),
         ("twin async helper", "const boom = async () => { throw new Error(\"boom\"); };\nfunction f() { boom(); void \"@a\"; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a - -"]),
         ("twin reassigned helper", "let boom = () => { throw new Error(\"boom\"); };\nboom = () => 0;\nfunction f() { boom(); void \"@a\"; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a - -"]),
@@ -396,7 +419,7 @@ fn cases() -> Vec<(&'static str, String, Vec<&'static str>)> {
         ("twin two levels", "const boom = () => { throw new Error(\"boom\"); };\nconst wrap = () => { boom(); };\nfunction f() { wrap(); void \"@a\"; }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a - -"]),
         ("throwing IIFE", helper("(() => { throw new Error(\"boom\"); })(); void \"@a\";"), vec!["a D D"]),
         ("twin throwing IIFE caught", helper("try { (() => { throw new Error(\"boom\"); })(); } catch {} void \"@a\";"), vec!["a - -"]),
-        ("a call after the throw never runs", "const g = () => { void \"@a\"; };\nfunction f() { null.x; g(); }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a D D"]),
+        ("a call after the throw never runs", "const g = () => { void \"@a\"; };\nfunction f() { null.x; g(); }\nexport function App() { f(); return <p />; }".to_owned(), vec!["a D D (every build - -)"]),
         // A component tag that certainly throws (one defined in a function: solid-refresh may
         // register a top-level one, and its proxy runs it in a memo).
         ("throwing tag before a sibling", "export function App() { const Boom = () => { throw new Error(\"boom\"); };\nconst C = () => { void \"@a\"; return <i />; };\nreturn <div><Boom /><C /></div>; }".to_owned(), vec!["a D D"]),
@@ -562,19 +585,19 @@ fn cases() -> Vec<(&'static str, String, Vec<&'static str>)> {
 /// module whose body never completes has its exports dead only where it is in no import cycle.
 fn load_cases() -> Vec<(&'static str, String, Vec<&'static str>)> {
     vec![
-        ("module throws at load", "export function App() { void \"@a\"; return <p />; }\nnull.x;".to_owned(), vec!["a D D"]),
+        ("module throws at load", "export function App() { void \"@a\"; return <p />; }\nnull.x;".to_owned(), vec!["a D D (every build - -)"]),
         ("module throws at load on the server", "export function App() { void \"@a\"; return <p />; }\nif (isServer) throw new Error(\"client only\");".to_owned(), vec!["a - D"]),
         ("twin module that loads", "export function App() { void \"@a\"; return <p />; }\nnull?.x;".to_owned(), vec!["a - -"]),
         ("twin export called before the throw", "export function App() { void \"@a\"; return <p />; }\nApp();\nnull.x;".to_owned(), vec!["a - -"]),
         ("twin export passed before the throw", "export function App() { void \"@a\"; return <p />; }\nsetTimeout(App);\nnull.x;".to_owned(), vec!["a - -"]),
         // ... in no import cycle (it imports only Solid's packages here), whatever the export's
         // form: nothing reads a binding of a module whose body never completes.
-        ("module throws at load: export default function", "export default function () { void \"@a\"; return <p />; }\nnull.x;".to_owned(), vec!["a D D"]),
-        ("module throws at load: export const arrow", "export const C = () => { void \"@a\"; return <p />; };\nnull.x;".to_owned(), vec!["a D D"]),
-        ("module throws at load: export { f }", "function f() { void \"@a\"; }\nexport { f };\nnull.x;".to_owned(), vec!["a D D"]),
-        ("module throws at load: what only an export calls", "function g() { void \"@a\"; }\nexport function App() { g(); return <p />; }\nnull.x;".to_owned(), vec!["a D D"]),
-        ("module throws at load: a type-only import", "import type { T } from './b';\nexport type { U } from './b';\nexport function App() { void \"@a\"; return <p />; }\nnull.x;".to_owned(), vec!["a D D"]),
-        ("module throws at load: a dynamic import", "export function App() { void \"@a\"; return <p />; }\nimport('./b');\nnull.x;".to_owned(), vec!["a D D"]),
+        ("module throws at load: export default function", "export default function () { void \"@a\"; return <p />; }\nnull.x;".to_owned(), vec!["a D D (every build - -)"]),
+        ("module throws at load: export const arrow", "export const C = () => { void \"@a\"; return <p />; };\nnull.x;".to_owned(), vec!["a D D (every build - -)"]),
+        ("module throws at load: export { f }", "function f() { void \"@a\"; }\nexport { f };\nnull.x;".to_owned(), vec!["a D D (every build - -)"]),
+        ("module throws at load: what only an export calls", "function g() { void \"@a\"; }\nexport function App() { g(); return <p />; }\nnull.x;".to_owned(), vec!["a D D (every build - -)"]),
+        ("module throws at load: a type-only import", "import type { T } from './b';\nexport type { U } from './b';\nexport function App() { void \"@a\"; return <p />; }\nnull.x;".to_owned(), vec!["a D D (every build - -)"]),
+        ("module throws at load: a dynamic import", "export function App() { void \"@a\"; return <p />; }\nimport('./b');\nnull.x;".to_owned(), vec!["a D D (every build - -)"]),
         // Twins: a module that may be in an import cycle. Another module of the cycle evaluates
         // first: it may call a hoisted function before the body throws, or defer a call past a
         // declaration the body evaluates (`solid_equiv`'s `dead_cycle_runs_an_export`).
@@ -599,7 +622,7 @@ fn load_cases() -> Vec<(&'static str, String, Vec<&'static str>)> {
         ("twin a throwing value overwritten before the call (loads)", "export function App() { void \"@a\"; return <p />; }\nlet t = () => { throw 0; };\nt = () => {};\nt();".to_owned(), vec!["a - -"]),
         ("twin a throwing overwrite, not a certain throw (D2 unchanged)", "export function App() { void \"@a\"; return <p />; }\nlet t = () => {};\nt = () => { throw 0; };\nt();".to_owned(), vec!["a - -"]),
         ("twin a throwing generator, its result dropped (loads)", "export function App() { void \"@a\"; return <p />; }\nfunction* t() { throw 0; }\nt();".to_owned(), vec!["a - -"]),
-        ("a cycle: an export const arrow after the throw", "import './b';\nnull.x;\nexport const C = () => { void \"@a\"; return <p />; };".to_owned(), vec!["a D D"]),
+        ("a cycle: an export const arrow after the throw", "import './b';\nnull.x;\nexport const C = () => { void \"@a\"; return <p />; };".to_owned(), vec!["a D D (every build - -)"]),
     ]
 }
 
@@ -724,7 +747,9 @@ fn dead_answers_by_marker_attestation() {
 
 /// D2's premise withdrawn (W5, M13): where the host says the production build may delete an
 /// unused property read (`RenderConfig::property_reads_kept` known `false`), a read of `null` or
-/// `undefined` is no certain throw; known `true` or unknown, the premise stands.
+/// `undefined` is no certain throw; known `true` or unknown, the premise stands for silencing.
+/// The reading proving consumers take (#390) keeps a read of `null` only where it is known
+/// `true`, and a member read in a temporal dead zone nowhere.
 #[test]
 fn dead_null_reads_follow_the_optimizer() {
     let bodies = [
@@ -739,18 +764,28 @@ fn dead_null_reads_follow_the_optimizer() {
         helper("x.y; void \"@a\"; const x = null;"),
     ];
     let mut failures = Vec::new();
-    for body in &bodies {
-        for (kept, dead) in [
-            (Known::Unknown, true),
-            (Known::Known(true), true),
-            (Known::Known(false), false),
+    for (index, body) in bodies.iter().enumerate() {
+        let tdz = index >= 6;
+        // The reading proving consumers take (`CheckCx::dead_in_every_build`): a read of `null`
+        // only where the host attests the build keeps it, a temporal dead zone never.
+        for (kept, want) in [
+            (Known::Unknown, "a D D (every build - -)"),
+            (
+                Known::Known(true),
+                if tdz {
+                    "a D D (every build - -)"
+                } else {
+                    "a D D"
+                },
+            ),
+            (Known::Known(false), "a - -"),
         ] {
             let render = RenderConfig {
                 property_reads_kept: kept.clone(),
                 ..support::vite_render()
             };
             let found = answers_under(body, &render);
-            let want = if dead { vec!["a D D"] } else { vec!["a - -"] };
+            let want = vec![want];
             if found != want {
                 failures.push(format!(
                     "{body} under {kept:?}: found {found:?}, expected {want:?}"
@@ -1031,9 +1066,29 @@ fn unloaded_module_under_the_host() {
     let tail = "export const C = () => { void \"@a\"; return <p />; };\nnull.x;";
     let boxed = "export function C() { void \"@a\"; return <box />; }\nnull.x;";
     let cases: [(&str, &RenderConfig, bool, String, &str); 18] = [
-        ("Vite, the DOM", &vite, false, tail.to_owned(), "a D D"),
-        ("Vite, both builds", &web, false, tail.to_owned(), "a D D"),
-        ("Vite, the server", &ssr, false, tail.to_owned(), "a D D"),
+        // A read of `null` ends the module's body: not in every build (the host does not
+        // attest that its optimizer keeps it), so the proving reading stays live.
+        (
+            "Vite, the DOM",
+            &vite,
+            false,
+            tail.to_owned(),
+            "a D D (every build - -)",
+        ),
+        (
+            "Vite, both builds",
+            &web,
+            false,
+            tail.to_owned(),
+            "a D D (every build - -)",
+        ),
+        (
+            "Vite, the server",
+            &ssr,
+            false,
+            tail.to_owned(),
+            "a D D (every build - -)",
+        ),
         (
             "twin a stylesheet, bundled",
             &bundled,
@@ -1067,7 +1122,7 @@ fn unloaded_module_under_the_host() {
             &bundled,
             false,
             format!("import type {{ Theme }} from './theme.css';\n{tail}"),
-            "a D D",
+            "a D D (every build - -)",
         ),
         (
             "twin a script, bundled",
@@ -1230,7 +1285,7 @@ fn dead_is_linear() {
     ] {
         assert_linear(name, n, prepare, |source| {
             let found = answers(source);
-            assert!(found.iter().all(|line| line.ends_with(" D D")), "{found:?}");
+            assert!(found.iter().all(|line| both_dead(line)), "{found:?}");
         });
     }
     assert_eq!(answers(&nested(256)), ["a - -"], "past the depth gate");
@@ -1279,7 +1334,7 @@ fn dead_slots_is_linear() {
     ] {
         assert_linear(name, n, prepare, |source| {
             let found = answers(source);
-            assert!(found.iter().all(|line| line.ends_with(" D D")), "{found:?}");
+            assert!(found.iter().all(|line| both_dead(line)), "{found:?}");
         });
     }
 }
@@ -1328,7 +1383,7 @@ fn dead_throws_is_linear() {
     ] {
         assert_linear(name, n, prepare, |source| {
             let found = answers(source);
-            assert!(found.iter().all(|line| line.ends_with(" D D")), "{found:?}");
+            assert!(found.iter().all(|line| both_dead(line)), "{found:?}");
         });
     }
 }
