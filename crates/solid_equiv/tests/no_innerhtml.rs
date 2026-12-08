@@ -54,6 +54,11 @@
 //!   twins the ruling reports with no input (an updater returning a literal, `ref={set}`, an
 //!   `async` function) leave the literal or no markup; an export's twin needs another module.
 //!
+//! - **an opaque module (#316)**: a global read in an exported component is reported when
+//!   every eval uses a literal that cannot declare bindings in sloppy code. All the native
+//!   ES module probes (`runner/esm.cjs`) deliver the payload, including the cases the rule
+//!   withholds for sloppy output. The sloppy control shows a `var` shadowing the global.
+//!
 //! sol-pr20's and sol-pr20-r2's reproducers are among the probes. What no runtime decides is not
 //! probed here: TypeScript's answers (`solid_check/tests/no_innerhtml.rs` and the type layer's
 //! own tests), a universal renderer.
@@ -1821,6 +1826,135 @@ fn module_closed_literals() {
         }
     }
     eprintln!("no-innerhtml module-closed: {} probes", CLOSED_PROBES.len());
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// #316: the declaration check accounts for sloppy bundles even though the payload lands
+/// in each of these native ES modules. The second field records the expected diagnostic.
+const OPAQUE_PROBES: &[(&str, bool)] = &[
+    (
+        r#"eval("1");
+export const App = () => <div innerHTML={payload} />;"#,
+        true,
+    ),
+    (
+        // The global lands, but a declaration is not admitted as inert (it may throw).
+        r#"eval("let payload = '<b>safe</b>'");
+export const App = () => <div innerHTML={payload} />;"#,
+        false,
+    ),
+    (
+        r#"eval("var payload = '<b>safe</b>'");
+export const App = () => <div innerHTML={payload} />;"#,
+        false,
+    ),
+    (
+        r#"eval("let payload = '<b>safe</b>'; function shadow() {}");
+export const App = () => <div innerHTML={payload} />;"#,
+        false,
+    ),
+    (
+        r#"const code = "var payload = '<b>safe</b>'"; eval(code);
+export const App = () => <div innerHTML={payload} />;"#,
+        false,
+    ),
+    (
+        r#"export const App = () => { eval("var payload = '<b>safe</b>'"); return <div innerHTML={payload} />; };"#,
+        false,
+    ),
+    (
+        r#"export function App() { (0, eval)("var other = 1"); return <main><div innerHTML={globalThis.payload} /></main>; }"#,
+        false,
+    ),
+    (
+        r#"eval("1");
+export const App = () => <div innerHTML={`<p>${payload}</p>`} />;"#,
+        true,
+    ),
+    (
+        r#"eval("1");
+export const App = () => <div innerHTML={"<p>" + globalThis["payload"]} />;"#,
+        true,
+    ),
+];
+
+/// The eval and the closure share a sloppy function scope, as in a sloppy bundle.
+const SLOPPY_CONTROL: &str = r#"const read = Function("eval(\"var payload = '<b>safe</b>'\"); return () => payload;")();
+export const App = () => <div innerHTML={read()} />;"#;
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn an_opaque_module_keeps_a_value_read_from_a_global() {
+    let module = |body: &str| {
+        format!(
+            "import {{ render }} from \"@solidjs/web\";\nglobalThis.payload = '<img id=\"pwn\">';\n{body}\nrender(() => <App />, document.body);\nm(document.body.innerHTML);\n"
+        )
+    };
+    let mut failures = Vec::new();
+    let sources: Vec<String> = OPAQUE_PROBES
+        .iter()
+        .map(|&(body, _)| body)
+        .chain([SLOPPY_CONTROL])
+        .map(module)
+        .collect();
+    for (&(body, report), source) in OPAQUE_PROBES.iter().zip(&sources) {
+        let found: Vec<&str> = rule(source, false)
+            .iter()
+            .map(|diagnostic| kind(&diagnostic.message))
+            .collect();
+        let expected: &[&str] = if report { &["dangerous"] } else { &[] };
+        if found != expected {
+            failures.push(format!(
+                "{body}: the rule reports {found:?}, expected {expected:?}"
+            ));
+        }
+    }
+    let ours = Backend::parse("ours").unwrap();
+    let input: Vec<serde_json::Value> = sources
+        .iter()
+        .enumerate()
+        .map(|(index, source)| {
+            let key = format!("opaque/{index}");
+            let client = ours
+                .compile(&key, "probe.jsx", source, Mode::Dom)
+                .unwrap_or_else(|error| panic!("{source}: {error}"));
+            serde_json::json!({ "key": key, "client": client })
+        })
+        .collect();
+    let stdout = node("esm.cjs", &serde_json::to_string(&input).unwrap());
+    let results: Vec<serde_json::Value> = serde_json::from_slice(&stdout).unwrap();
+    assert_eq!(results.len(), sources.len());
+    let bodies = OPAQUE_PROBES
+        .iter()
+        .map(|&(body, _)| body)
+        .chain([SLOPPY_CONTROL]);
+    for (index, (body, result)) in bodies.zip(&results).enumerate() {
+        let control = index == OPAQUE_PROBES.len();
+        let marks = &result["marks"];
+        let dom = marks[0].as_str().unwrap_or_default();
+        let lands = dom.contains("id=\"pwn\"") && !dom.contains("safe");
+        let shadowed = dom.contains("<b>safe</b>") && !dom.contains("pwn");
+        let held = if control { shadowed } else { lands };
+        let errors = &result["errors"];
+        if !held
+            || marks.as_array().is_none_or(|marks| marks.len() != 1)
+            || errors.as_array().is_none_or(|errors| !errors.is_empty())
+        {
+            failures.push(format!(
+                "{body}: the DOM {marks}, errors {}, expected {}",
+                result["errors"],
+                if control {
+                    "the string's markup"
+                } else {
+                    "the global's payload"
+                }
+            ));
+        }
+    }
+    eprintln!(
+        "no-innerhtml opaque: {} probes and the control",
+        OPAQUE_PROBES.len()
+    );
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 

@@ -1274,6 +1274,27 @@ fn linear() {
         },
         |source| run(&TYPED, source).len(),
     );
+    // An opaque module: n exported components with literal URLs and nested functions, and n
+    // inert `eval` strings: the evals walked and each string parsed once, the exports found
+    // once, each element two binary searches.
+    assert_linear(
+        "jsx-no-script-url, literal URLs in an opaque module",
+        128,
+        |n| {
+            (0..n)
+                .map(|index| {
+                    format!(
+                        "eval(\"document.title = '{index}'\");\nexport const A{index} = () => {{ const f = () => 1; return <div><a href=\"javascript:{index}\" /><a href={{`javascript:${{\"{index}\"}}`}} /></div>; }};\n"
+                    )
+                })
+                .collect::<String>()
+        },
+        |source| {
+            let found = run(&TYPED, source).len();
+            assert!(found > 0);
+            found
+        },
+    );
     assert_linear(
         "jsx-no-script-url, many attributes on one element",
         128,
@@ -2434,4 +2455,221 @@ fn a_template_inserted_into_raw_text_is_linear() {
         },
         |source| run(&TSX, source).len(),
     );
+}
+
+/// #316's idea, here (an opaque module): `eval` makes the module opaque, which withdraws the
+/// claims a string may break (a binding never written, a function never called, a `const`'s
+/// value, the call graph that proves an element lands) and with them every report. A literal
+/// written in place is not one of them: no string changes its text. Where every `eval` is given
+/// an inert string (written in place; its code declares nothing, writes no name, runs no
+/// `eval`: it touches no binding of the module, strict or wrapped as sloppy code), the URL is
+/// reported where the element lands on claims no such string breaks
+/// (`CheckCx::lands_in_export`): in the result of a function the module exports itself and no
+/// code rebinds, reached from its start through no condition the facts leave undecided, in a
+/// module whose body completes. The runtime half is `solid_equiv/tests/jsx_no_script_url.rs`'s
+/// `an_opaque_module_still_holds_its_own_literal_url`.
+#[test]
+fn an_opaque_module_keeps_its_own_literal_url() {
+    for (source, span) in [
+        // The issue's survey: a quoted attribute, `eval` before or after.
+        (
+            "eval(\"\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
+            "href=\"javascript:x\"",
+        ),
+        (
+            "export const A = () => <a href=\"javascript:x\">x</a>;\neval(\"\");\n",
+            "href=\"javascript:x\"",
+        ),
+        // A string or a template of literals in braces; an entity decoded as the transform
+        // decodes it.
+        (
+            "eval(\"1\");\nexport const A = () => <a href={\"javascript:x\"}>x</a>;\n",
+            "href={\"javascript:x\"}",
+        ),
+        (
+            "eval(\"1\");\nexport const A = () => <a href={`javascript:x`}>x</a>;\n",
+            "href={`javascript:x`}",
+        ),
+        (
+            "eval(\"1\");\nexport const A = () => <a href={`java${\"script\"}:${`x`}`}>x</a>;\n",
+            "href={`java${\"script\"}:${`x`}`}",
+        ),
+        (
+            "eval(\"1\");\nexport const A = () => <a href=\"jav&#x09;ascript:x\">x</a>;\n",
+            "href=\"jav&#x09;ascript:x\"",
+        ),
+        // Each export no code can rebind: a `const`, inline or by name, an anonymous default.
+        (
+            "eval(\"1\");\nexport default () => <div><a href=\"javascript:x\">x</a></div>;\n",
+            "href=\"javascript:x\"",
+        ),
+        (
+            "eval(\"1\");\nexport default function () { return <a href=\"javascript:x\">x</a>; }\n",
+            "href=\"javascript:x\"",
+        ),
+        (
+            "eval(\"1\");\nconst A = () => <a href=\"javascript:x\">x</a>;\nexport { A };\n",
+            "href=\"javascript:x\"",
+        ),
+        (
+            "eval(\"1\");\nconst A = function () { return <a href=\"javascript:x\">x</a>; };\nexport default A;\n",
+            "href=\"javascript:x\"",
+        ),
+        // Strings that try to interfere while touching no binding: empty the body, write the
+        // global object, in the module or in the component; a template written in place.
+        (
+            "export const A = () => { eval(\"document.body.textContent = ''\"); return <a href=\"javascript:x\">x</a>; };\n",
+            "href=\"javascript:x\"",
+        ),
+        (
+            "eval(\"globalThis.A = null; Object.defineProperty(globalThis, 'href', { value: '/' })\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
+            "href=\"javascript:x\"",
+        ),
+        (
+            "eval(`void 0`);\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
+            "href=\"javascript:x\"",
+        ),
+        // What an inert string may still run: calls of a global's methods, arrows over their own
+        // parameters, plain writes of a global's property, the operators that never throw.
+        (
+            "eval(\"document.querySelectorAll('a').forEach((a) => a.remove())\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
+            "href=\"javascript:x\"",
+        ),
+        (
+            "eval(\"'use strict'; window.x === 1 ? !document.title : typeof y, 1n, [``, { k: null }]\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
+            "href=\"javascript:x\"",
+        ),
+        // A literal condition still folds; a local function that returns runs on the way.
+        (
+            "eval(\"1\");\nexport const A = () => <div>{true && <a href=\"javascript:x\">x</a>}</div>;\n",
+            "href=\"javascript:x\"",
+        ),
+        (
+            "const f = () => 1;\neval(\"1\");\nexport const A = () => { f(); return <a href=\"javascript:x\">x</a>; };\n",
+            "href=\"javascript:x\"",
+        ),
+        // Other sinks; inserted into a raw text element itself, the client appends an element
+        // (as in a module with no `eval`).
+        (
+            "eval(\"1\");\nexport const A = () => <form action=\"javascript:x\" />;\n",
+            "action=\"javascript:x\"",
+        ),
+        (
+            "eval(\"1\");\nexport const A = () => <div><title>{<a href=\"javascript:x\" />}</title></div>;\n",
+            "href=\"javascript:x\"",
+        ),
+    ] {
+        for setup in [&JSX, &TSX, &TYPED] {
+            assert_reports(setup, source, &[span]);
+        }
+    }
+}
+
+/// #316's idea, here: what stays silent in an opaque module. A value that is no literal written
+/// in place (a `let`, a `const`, a global, a concatenation), and an element whose landing
+/// rests on a claim `eval` may break or the facts leave undecided.
+#[test]
+fn an_opaque_module_withdraws_what_eval_may_break() {
+    for source in [
+        // A function the module does not export: nothing proves it is called.
+        "eval(\"1\");\nconst A = () => <a href=\"javascript:x\">x</a>;\n",
+        // An `eval` given anything but an inert string written in place: a string that
+        // declares (a sloppy bundle, `iife`, `cjs` or `umd`, lands its `var` in the module's
+        // scope), one that writes a name (a bundler may lower the `const` to `var`), one that
+        // runs `eval`, a value from elsewhere, a string that does not parse.
+        "eval(\"var A = () => null\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
+        "export const A = () => { eval(\"var href = '/'\"); return <a href=\"javascript:x\">x</a>; };\n",
+        "export const A = () => <a href=\"javascript:x\">x</a>;\ntry { eval(\"A = () => null\"); } catch {}\n",
+        "export const A = () => <a href=\"javascript:x\">x</a>;\neval(\"eval('A = null')\");\n",
+        "export const A = () => <a href=\"javascript:x\">x</a>;\neval(location.hash);\n",
+        "const code = \"\";\nexport const A = () => <a href=\"javascript:x\">x</a>;\neval(code);\n",
+        "export const A = () => <a href=\"javascript:x\">x</a>;\neval(`${\"\"}`);\n",
+        "export const A = () => <a href=\"javascript:x\">x</a>;\neval(\"<<\");\n",
+        "export const A = () => <a href=\"javascript:x\">x</a>;\neval();\n",
+        "export const A = () => <a href=\"javascript:x\">x</a>;\neval(\"1\");\nFunction(\"A = null\")();\n",
+        "export const A = () => <a href=\"javascript:x\">x</a>;\neval(\"({ A } = {})\");\n",
+        "export const A = () => <a href=\"javascript:x\">x</a>;\neval(\"for (A in {}) ;\");\n",
+        "export const A = () => <a href=\"javascript:x\">x</a>;\neval(\"(() => { A++; })()\");\n",
+        // A string that certainly throws where the module runs it (review of #316's idea):
+        // its code, written in place, would be proven to (a `throw`, `null`'s property, a local
+        // function that always throws, a read in a binding's dead zone), or it is an early
+        // error in strict code (`010`, `"\\08"`, `yield`, `delete u`, `break`, a duplicate
+        // `let`, a label twice) or for any code; `undefined`'s property, `this`'s, `arguments`.
+        "export const A = () => { eval(\"throw 1\"); return <a href=\"javascript:x\">x</a>; };\n",
+        "eval(\"throw 1\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
+        "eval(\"null.x\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
+        "eval(\"undefined.x\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
+        "eval(\"(void 0).x\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
+        "eval(\"this.x\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
+        "eval(\"arguments\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
+        "function f() { throw 1; }\nexport const A = () => { eval(\"f()\"); return <a href=\"javascript:x\">x</a>; };\n",
+        "const f = () => { throw 1; };\neval(\"f()\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
+        "eval(\"u\");\nlet u = 1;\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
+        "eval(\"({ get a() { throw 1; } }).a\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
+        "eval(\"[1].map(() => { throw 1; })\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
+        "eval(\"document.x((a = null.x) => a)\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
+        "eval(\"new Error()\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
+        "eval(\"'a' in 1\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
+        "eval(\"1n + 1\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
+        "eval(\"010\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
+        "export const A = () => { eval(\"010\"); return <a href=\"javascript:x\">x</a>; };\n",
+        "eval(\"'\\\\08'\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
+        "eval(\"yield\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
+        "eval(\"delete u\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
+        "eval(\"break\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
+        "eval(\"let a; let a;\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
+        "eval(\"x: x: 1\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
+        "eval(\"/(/\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
+        "eval(\"super.x\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
+        // A `let`-held URL (a string may write it); a `const` (not followed here); a global.
+        "let u = \"javascript:x\";\neval(\"u = '/'\");\nexport const A = () => <a href={u}>x</a>;\n",
+        "let u = \"javascript:x\";\neval(\"1\");\nexport const A = () => <a href={u}>x</a>;\n",
+        "const U = \"javascript:x\";\neval(\"1\");\nexport const A = () => <a href={U}>x</a>;\n",
+        "eval(\"1\");\nexport const A = () => <a href={location.hash}>x</a>;\n",
+        "eval(\"1\");\nexport const A = () => <a href={\"javascript:\" + location.hash}>x</a>;\n",
+        // A component a string may rebind: a function declaration's binding is mutable, and
+        // the importers read it (or its value when `export default A;` runs).
+        "eval(\"A = () => null\");\nexport function A() { return <a href=\"javascript:x\">x</a>; }\n",
+        "eval(\"1\");\nexport function A() { return <a href=\"javascript:x\">x</a>; }\n",
+        "eval(\"1\");\nfunction A() { return <a href=\"javascript:x\">x</a>; }\nexport { A };\n",
+        "eval(\"1\");\nfunction A() { return <a href=\"javascript:x\">x</a>; }\nexport default A;\n",
+        "eval(\"1\");\nexport default function A() { return <a href=\"javascript:x\">x</a>; }\n",
+        "eval(\"1\");\nexport let A = () => <a href=\"javascript:x\">x</a>;\n",
+        // A raw text parent: the template inserted below an element whose content is text.
+        "eval(\"1\");\nexport const A = () => <div><title><b>{<a href=\"javascript:x\" />}</b></title></div>;\n",
+        // A component forwarding the URL: its render site and the component's sink rest on the
+        // call graph, which an opaque module withdraws.
+        "eval(\"1\");\nconst Link = (props) => <a href={props.to}>x</a>;\nexport const A = () => <Link to=\"javascript:x\" />;\n",
+        // A local function that always throws, on the way or in an insert of the template:
+        // certain had `eval` left its binding as written, undecided otherwise.
+        "const boom = () => { throw new Error(); };\neval(\"1\");\nexport const A = () => { boom(); return <a href=\"javascript:x\">x</a>; };\n",
+        "function boom() { throw new Error(); }\neval(\"1\");\nexport const A = () => { boom(); return <a href=\"javascript:x\">x</a>; };\n",
+        "const boom = () => { throw new Error(); };\neval(\"1\");\nexport const A = () => <main><a href=\"javascript:x\">x</a>{boom()}</main>;\n",
+        "const boom = () => { throw new Error(); };\neval(\"1\");\nboom();\nexport const A = () => <a href=\"javascript:x\">x</a>;\n",
+        // A module whose body never completes.
+        "eval(\"1\");\nexport const A = () => <a href=\"javascript:x\">x</a>;\nthrow new Error();\n",
+        // Conditions the facts leave undecided; a literal one that rules it out.
+        "eval(\"1\");\nexport const A = () => <div>{location.hash ? <a href=\"javascript:x\">x</a> : null}</div>;\n",
+        "eval(\"1\");\nexport const A = () => { if (location.hash) return null; return <a href=\"javascript:x\">x</a>; };\n",
+        "const ON = true;\neval(\"1\");\nexport const A = () => <div>{ON && <a href=\"javascript:x\">x</a>}</div>;\n",
+        "eval(\"1\");\nexport const A = () => <div>{false && <a href=\"javascript:x\">x</a>}</div>;\n",
+        "import { Show } from \"solid-js\";\neval(\"1\");\nexport const A = () => <Show when={true}><a href=\"javascript:x\">x</a></Show>;\n",
+        // Not in the function's result: built and dropped, held by a binding, in a callback,
+        // in a nested function, a default.
+        "eval(\"1\");\nexport const A = () => { const el = <a href=\"javascript:x\">x</a>; return null; };\n",
+        "eval(\"1\");\nexport const A = () => { const el = <a href=\"javascript:x\">x</a>; return <p>{el}</p>; };\n",
+        "eval(\"1\");\nexport const A = () => { let el = <a href=\"javascript:x\">x</a>; return <p>{el}</p>; };\n",
+        "eval(\"1\");\nexport const A = () => <ul>{[1].map(() => <a href=\"javascript:x\">x</a>)}</ul>;\n",
+        "eval(\"1\");\nexport const A = () => { const f = () => <a href=\"javascript:x\">x</a>; return f(); };\n",
+        "eval(\"1\");\nexport const A = (el = <a href=\"javascript:x\">x</a>) => null;\n",
+        // An `async` component's result is a promise; a generator's body runs as it is driven.
+        "eval(\"1\");\nexport const A = async () => <a href=\"javascript:x\">x</a>;\n",
+        "eval(\"1\");\nexport const A = function* () { return <a href=\"javascript:x\">x</a>; };\n",
+        // At the module's top level.
+        "eval(\"1\");\nexport const el = <a href=\"javascript:x\">x</a>;\n",
+        // A possible classic script (no `import`, no `export`): sloppy code.
+        "eval(\"1\");\nconst A = () => <a href=\"javascript:x\">x</a>;\nA();\n",
+    ] {
+        assert_silent(source);
+    }
 }

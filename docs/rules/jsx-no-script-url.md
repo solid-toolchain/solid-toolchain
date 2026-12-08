@@ -156,6 +156,46 @@ Missed since #230 (a false negative, documented as `Missed` there): the children
 children it reads (F1's K-Show and W-a facts prove them, but only where F4 vouches for the
 built-ins), a branch on `import.meta.env.DEV`.
 
+## An opaque module (#316's idea)
+
+`eval` makes a module opaque: the constants and the call graph answer nothing (a string may
+write a binding, call a function, rebind a component), and with them the proof that an element
+lands, so every report there was withdrawn. A literal written in place is not among the claims a
+string breaks: no string changes its text. In a module where every `eval` is given an inert
+string (every use of `eval` a direct call given a string or a template with no substitution,
+of at most 256 bytes, whose code declares no binding, assigns no name, names no `eval`,
+`Function` or `with`, and cannot certainly throw where the same code written in place would be
+proven to: only expressions of literals, globals (names the module binds nowhere; not
+`undefined`, `this` or `arguments`), their properties, calls of them, a plain `=` to a global's
+property, arrows over their own parameters, `!`, `void`, `typeof`, `===`, `!==`, `&&`, `||`,
+`??`, `?:`, commas, arrays and objects, valid as strict code too: no `throw`, `new`, `null.x`,
+local call, `010` or `break`; `CheckCx::evals_inert`, which no-innerhtml's #316 exception uses too), a value
+written in place (a string attribute, or in braces a string or a template made only of
+literals) is judged by its own text, and reported where the element lands on claims such a
+string leaves standing (`CheckCx::lands_in_export`):
+
+- in the result of a function the module exports itself and no code of it rebinds: a `const`
+  bound to a function or an arrow (`export const A = () => …`, or by name), or an anonymous
+  default export; neither `async` nor a generator;
+- reached from its start in the build through no condition the facts leave undecided (literal
+  ones fold, opaque or not), in a module whose body completes;
+- not after a local function that always throws, or with one in an insert of its template, read
+  as though `eval` left every binding as written (the string may rebind it: undecided, silent).
+
+The rest (emitted, placed outside raw text, the sink, the final writer, TypeScript) is asked as
+anywhere. An inert string touches no binding of the module whether it runs as strict code or a
+bundle wraps it as sloppy code (`iife`, `cjs`, `umd`, where a string's `var` lands in the
+module's scope) or lowers its `const`s to `var` (esbuild's bundler, where an assignment in the
+string rebinds the export): what is left to it is what any code may do. Silent there: an `eval`
+given anything else (`eval(code)`, a string that declares or assigns a name, or that may
+certainly throw: `eval("throw 1")`, `eval("f()")` with `f` a local function that throws), a function
+declaration (`eval("App = …")` rebinds it, and the importers read the binding), a `let`, a
+`const` or a global, an element held by a binding, a component's forwarded prop. Runtime twin:
+`an_opaque_module_still_holds_its_own_literal_url` in
+`crates/solid_equiv/tests/jsx_no_script_url.rs`, real ES modules under jsdom (the URL lands
+whatever an inert string does; a string that declares or assigns is withstood by strict code
+and a `const`, missed, and the same assignment rebinds the export under esbuild's bundler).
+
 ## Forwarded by a component (#80 item 1)
 
 `function Link(props) { return <a href={props.to} />; }` then `<Link to="javascript:x" />` is
@@ -299,6 +339,10 @@ checklist's probes are among them.
   `<a href>` returned as a root).
 - A value whose scheme only a dynamic part decides; a fold that rests on a replaceable
   built-in; a getter or a `toString` that returns one; a `let` something writes.
+- In a module opaque through `eval` (above): any value but a literal written in place, an
+  element outside the result of an export no code rebinds, a forwarded prop, and everything
+  where an `eval` is given anything but an inert string (a `let` the compiler folds into the
+  template is missed: the URL lands).
 - An element written as an attribute's value with no braces (`<Show when={false}
   fallback=<a href="javascript:x" />>`): not reported, though the runtime renders it (found
   in #261's probes, on `main` too).

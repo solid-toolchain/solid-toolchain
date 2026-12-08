@@ -1733,8 +1733,10 @@ dependencies = [
 name = "solid_check"
 version = "0.0.0"
 dependencies = [
+ "oxc_allocator 0.161.0",
  "oxc_ast 0.161.0",
  "oxc_ast_visit 0.161.0",
+ "oxc_parser 0.161.0",
  "oxc_semantic 0.161.0",
  "oxc_span 0.161.0",
  "oxc_str 0.161.0",

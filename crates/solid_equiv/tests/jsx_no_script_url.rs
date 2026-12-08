@@ -20,13 +20,16 @@
 //! native elements are among the probes; a prop a component forwards unchanged is probed with
 //! the shapes it must stay silent on (#80 item 1), imported constants as missed reports.
 //!
+//! In a module `eval` makes opaque, a literal URL written in place is held to the runtime as a
+//! real ES module (`runner/esm.cjs`): [`an_opaque_module_still_holds_its_own_literal_url`].
+//!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
 
 use oxc_allocator::Allocator;
 use solid_check::types::{Answer, TypeScope};
 use solid_diff::{Input, InputKind};
-use solid_equiv::{Backend, Build, CaseInput, Config, run, run_in};
+use solid_equiv::{Backend, Build, CaseInput, Config, Mode, run, run_in, runner_dir};
 use solid_html::namespace::Namespace;
 use solid_html::url::url_attribute;
 use solid_kernel::{Diagnostic, Severity, SourceType};
@@ -2019,4 +2022,199 @@ fn a_template_inserted_into_raw_text_holds_to_the_runtime() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// #316's idea, here: in a module `eval` makes opaque, where every `eval` is given an inert
+/// string (written in place; its code declares nothing, writes no name, runs no `eval`), a
+/// literal URL written in place in the result of a component the module exports itself, which
+/// no code rebinds, is reported, and lands in the DOM whatever the string runs: no string
+/// changes a literal, and an inert one touches no binding of the module. Run as real ES modules
+/// (`runner/esm.cjs`; the case runner runs a module as sloppy CommonJS): the probe imported as
+/// this compiler wrote it (`native`: not bundled, its imports of `@solidjs/web` pointed at that
+/// package bundled alone), under jsdom's globals; it renders `App` and marks each URL
+/// attribute's protocol (Node's WHATWG `URL`). Beside them, what the rule stays silent on: a
+/// string that declares or writes a name (missed where the module keeps the language's
+/// semantics: its `var` stays in the string's scope, the assignment to the `const` throws,
+/// marked), a function declaration the string rebinds, and the same assignment under esbuild's
+/// bundler (`bundled`), which lowers the `const` to `var`: the string rebinds the export.
+struct OpaqueProbe {
+    body: &'static str,
+    /// The rule reports it.
+    reported: bool,
+    /// The run holds a `javascript:` URL.
+    lands: bool,
+    /// Bundled by esbuild, not imported as written.
+    bundled: bool,
+}
+
+const fn opaque(body: &'static str, reported: bool, lands: bool) -> OpaqueProbe {
+    OpaqueProbe {
+        body,
+        reported,
+        lands,
+        bundled: false,
+    }
+}
+
+const OPAQUE_PROBES: &[OpaqueProbe] = &[
+    opaque(
+        "eval(\"\");\nexport const App = () => <a href=\"javascript:x\">x</a>;",
+        true,
+        true,
+    ),
+    opaque(
+        "export const App = () => <a href={`javascript:x`}>x</a>;\neval(\"\");",
+        true,
+        true,
+    ),
+    opaque(
+        "export const App = () => <form action={`java${\"script\"}:x`} />;\neval(\"\");",
+        true,
+        true,
+    ),
+    // Inert strings that try to interfere: write the global object (a global `App`, `href`),
+    // empty the body and drop every link before the component's insert.
+    opaque(
+        "eval(\"globalThis.App = () => null; Object.defineProperty(globalThis, 'href', { value: '/' })\");\nexport const App = () => <a href={\"javascript:x\"}>x</a>;",
+        true,
+        true,
+    ),
+    opaque(
+        "export const App = () => { eval(\"document.body.textContent = ''; document.querySelectorAll('a').forEach((a) => a.remove())\"); return <div><a href=\"javascript:x\">x</a></div>; };",
+        true,
+        true,
+    ),
+    // The same under esbuild's bundler: an inert string touches no binding there either.
+    OpaqueProbe {
+        body: "export const App = () => <a href=\"javascript:x\">x</a>;\neval(\"globalThis.App = null\");",
+        reported: true,
+        lands: true,
+        bundled: true,
+    },
+    // Silent, missed: strings that declare or write a name, which the module's strict code
+    // and its `const` withstand (a sloppy bundle or a lowered `const` would not).
+    opaque(
+        "eval(\"var href = '/'; var App = null; var render = null\");\nexport const App = () => <a href={\"javascript:x\"}>x</a>;",
+        false,
+        true,
+    ),
+    opaque(
+        "export const App = () => <a href=\"javascript:x\">x</a>;\ntry { eval(\"App = () => null\"); } catch (error) { m(error.name); }",
+        false,
+        true,
+    ),
+    opaque(
+        "export const App = () => { try { eval(\"App = () => null\"); } catch (error) { m(error.name); } return <div><a href=\"javascript:x\">x</a></div>; };",
+        false,
+        true,
+    ),
+    // Silent, safe: a function declaration the string rebinds; the assignment to the `const`
+    // under esbuild's bundler, which lowers it to `var`.
+    opaque(
+        "eval(\"App = () => document.createTextNode('safe')\");\nexport function App() { return <a href=\"javascript:x\">x</a>; }",
+        false,
+        false,
+    ),
+    OpaqueProbe {
+        body: "export const App = () => <a href=\"javascript:x\">x</a>;\neval(\"App = () => document.createTextNode('safe')\");",
+        reported: false,
+        lands: false,
+        bundled: true,
+    },
+    // Silent, missed (a follow-up): a `let` the string writes, which this compiler folds into
+    // the template all the same (it sees no write), so the URL lands.
+    opaque(
+        "let u = \"javascript:x\";\neval(\"u = '/safe'\");\nexport const App = () => <a href={u}>x</a>;",
+        false,
+        true,
+    ),
+];
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn an_opaque_module_still_holds_its_own_literal_url() {
+    let module = |body: &str| {
+        format!(
+            "// @ts-nocheck\nimport {{ render }} from \"@solidjs/web\";\n{body}\nrender(() => <App />, document.body);\nm(JSON.stringify([...document.querySelectorAll(\"[href],[action]\")].map((el) => {{ const name = el.hasAttribute(\"href\") ? \"href\" : \"action\"; return [el.localName, name, new URL(el.getAttribute(name), \"https://example.test/\").protocol]; }})));\n"
+        )
+    };
+    let mut failures = Vec::new();
+    let sources: Vec<String> = OPAQUE_PROBES
+        .iter()
+        .map(|probe| module(probe.body))
+        .collect();
+    for (probe, source) in OPAQUE_PROBES.iter().zip(&sources) {
+        let found = rule(source, false).len();
+        if found != usize::from(probe.reported) {
+            failures.push(format!(
+                "{}: the rule reports {found}, expected {}",
+                probe.body,
+                usize::from(probe.reported)
+            ));
+        }
+    }
+    let ours = Backend::parse("ours").unwrap();
+    let input: Vec<serde_json::Value> = OPAQUE_PROBES
+        .iter()
+        .zip(&sources)
+        .enumerate()
+        .map(|(index, (probe, source))| {
+            let key = format!("opaque/{index}");
+            let client = ours
+                .compile(&key, "probe.jsx", source, Mode::Dom)
+                .unwrap_or_else(|error| panic!("{source}: {error}"));
+            serde_json::json!({ "key": key, "client": client, "native": !probe.bundled })
+        })
+        .collect();
+    let stdout = node("esm.cjs", &serde_json::to_string(&input).unwrap());
+    let results: Vec<serde_json::Value> = serde_json::from_slice(&stdout).unwrap();
+    for (probe, result) in OPAQUE_PROBES.iter().zip(&results) {
+        let marks = result["marks"].as_array().cloned().unwrap_or_default();
+        let scan: Vec<(String, String, String)> = marks
+            .last()
+            .and_then(|mark| mark.as_str())
+            .and_then(|mark| serde_json::from_str(mark).ok())
+            .unwrap_or_default();
+        let held = scan
+            .iter()
+            .any(|(_, _, protocol)| protocol == "javascript:");
+        // A string that assigns the `const` throws a TypeError (marked) where the module keeps
+        // the language's semantics.
+        let assigns = probe.body.contains("try { eval(\"App =");
+        let threw = marks.iter().any(|mark| mark.as_str() == Some("TypeError"));
+        let errors = result["errors"]
+            .as_array()
+            .is_some_and(|errors| !errors.is_empty());
+        if held != probe.lands || errors || assigns != threw {
+            failures.push(format!(
+                "{}: marks {marks:?}, errors {}, a `javascript:` URL held: {held}, expected {}",
+                probe.body, result["errors"], probe.lands
+            ));
+        }
+    }
+    eprintln!("jsx-no-script-url opaque: {} probes", OPAQUE_PROBES.len());
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// Runs `script` (a runner file) under Node with `input` on stdin.
+fn node(script: &str, input: &str) -> Vec<u8> {
+    let mut child = std::process::Command::new("node")
+        .arg(runner_dir().join(script))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("node");
+    {
+        use std::io::Write as _;
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.as_bytes()).unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
 }

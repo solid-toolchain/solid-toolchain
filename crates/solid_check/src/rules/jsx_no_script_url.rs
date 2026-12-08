@@ -100,6 +100,39 @@
 //! a `<Show>` fallback, `<For each={[1]}>`'s callback, a local wrapper's children it reads, a
 //! condition the environment decides (`import.meta.env.DEV`).
 //!
+//! # An opaque module (#316's idea)
+//!
+//! `eval` makes a module opaque: the constants, the call graph and with it [`CheckCx::lands`]
+//! answer nothing, since a string may write a binding, call a function, rebind a component.
+//! A literal written in place is not among the claims it breaks: no string changes its text.
+//! So in a module where every `eval` is given an inert string ([`CheckCx::lands_in_export`],
+//! [`CheckCx::evals_inert`]: every use of `eval` a direct call given a string or a template with
+//! no substitution, of at most 256 bytes, whose code declares no binding (`var`, a function or
+//! a class), assigns no name, names no `eval`, `Function` or `with`, and cannot certainly throw
+//! where the same code in place would be proven to: only a few expression forms over literals and
+//! globals, no binding of the module named, valid as strict code too), a value written
+//! in place (a string attribute, a string literal or a template made only of literals in
+//! braces, through parentheses and TypeScript's wrappers) is judged by its own text, printed as
+//! the sink writes it at run time and still a `javascript:` URL as markup parses it (the render
+//! facts may not know whether the compiler folds it). The element must land on claims such a
+//! string leaves standing: in the result of a function the module exports itself (a `const`
+//! bound to a function or an arrow, inline or by name, or an anonymous default export, which no
+//! code rebinds; neither `async` nor a generator), reached from its start in the build through
+//! no condition the facts leave undecided (literal ones fold, opaque or not), in a module whose
+//! body completes, and proven never to run by no certain throw, read as though `eval` left every
+//! binding as written ([`CheckCx::never_unless_rebound`]: a local function that always throws
+//! leaves it undecided). Every other part (emitted, placed outside raw text, the sink, the final
+//! writer, TypeScript) is asked as anywhere. The inert string touches no binding in strict code
+//! or in a bundle that wraps the module as sloppy code (`iife`, `cjs`, `umd`) or lowers its
+//! `const`s to `var` (esbuild's bundler): what is left to it is what any code may do (write a
+//! property of an object it reaches, throw), the premises every report already takes.
+//!
+//! Silent there: an `eval` given anything else (a string that declares or assigns a name, one
+//! that may certainly throw or is an early error in strict code, one that does not parse, a
+//! value from elsewhere), a function declaration (a string may rebind
+//! it), a value that is no literal written in place (a `let`, a `const`, a global, a
+//! concatenation), an element held by a binding, and a component's forwarded prop.
+//!
 //! # Forwarded by a component (#80 item 1)
 //!
 //! A component's render site whose attribute passes a `javascript:` URL **written in the
@@ -197,6 +230,9 @@
 //! - The server's markup of an element under a root whose tag does not decide its namespace
 //!   (a component returning `<a href>`): the DOM's template is reported, not the markup.
 //! - A value only a dynamic part decides; a start longer than the constants' bound.
+//! - In a module opaque through `eval` (above): any value but a literal written in place, any
+//!   element but one in the result of an export no code rebinds, a forwarded prop, and every
+//!   report where an `eval` is given anything but an inert string written in place.
 //!
 //! # Cost
 //!
@@ -458,6 +494,14 @@ fn check(
         name,
         attribute: attribute.span,
     };
+    // In a module opaque only through `eval`, a value written in place is still the module's
+    // own text: no string changes a literal (see the module documentation, "An opaque
+    // module").
+    let own_text = if cx.calls().opaque() {
+        text_in_place(attribute)
+    } else {
+        None
+    };
     let Some((sink, namespace)) = live_sink(
         cx,
         render,
@@ -465,9 +509,12 @@ fn check(
         &|mode| cx.inserted_into_text(element.span, mode),
         // #230: only where the element lands in that build: no condition the build leaves
         // undecided between it and an entry ([`CheckCx::lands`]); ruling M's dead code among
-        // them. Nor in a template an insert of which certainly throws ([`CheckCx::unmounted`]).
+        // them. In an opaque module, a value written in place where the element lands on the
+        // claims `eval` cannot break ([`CheckCx::lands_in_export`]). Nor in a template an
+        // insert of which certainly throws ([`CheckCx::unmounted`]).
         |build| {
-            cx.lands(element.span, build)
+            (cx.lands(element.span, build)
+                || (own_text.is_some() && cx.lands_in_export(element.span, build)))
                 && !cx.unmounted(
                     element.span,
                     match build {
@@ -477,7 +524,12 @@ fn check(
                 )
         },
         unchecked,
-        &|sink, mode| dynamic_script_url(cx, attribute, sink, mode),
+        &|sink, mode| {
+            dynamic_script_url(cx, attribute, sink, mode)
+                || own_text
+                    .as_deref()
+                    .is_some_and(|text| own_script_url(text, sink, mode))
+        },
         // A value whose own text leaves the scheme open in a mode is not judged there (#244).
         &|mode| written.as_ref().is_none_or(|written| written.decides(mode)),
     ) else {
@@ -1296,6 +1348,80 @@ fn dynamic_script_url(
         };
     });
     found
+}
+
+/// The text of a value written in place, as the compiler's output holds it: a string
+/// attribute's (its character references decoded as the transform decodes them), or in braces
+/// a string literal, or a template whose every part is such a literal ([`written_in_place`]),
+/// through parentheses and TypeScript's wrappers. No fact: in an opaque module the constants
+/// answer nothing, and no string `eval` runs changes a literal. `None` for any other value.
+fn text_in_place(attribute: &JSXAttribute<'_>) -> Option<String> {
+    if let Some(text) = literal_text(attribute) {
+        return Some(text.into_owned());
+    }
+    let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value else {
+        return None;
+    };
+    let expression = container.expression.as_expression()?;
+    if !written_in_place(expression) {
+        return None;
+    }
+    // In source order: a template's quasis interleaved with its substitutions.
+    enum Part<'e, 'a> {
+        Expression(&'e Expression<'a>),
+        Text(&'e str),
+    }
+    let mut text = String::new();
+    let mut pending = vec![Part::Expression(expression)];
+    while let Some(part) = pending.pop() {
+        solid_kernel::work::tick();
+        let expression = match part {
+            Part::Text(quasi) => {
+                text.push_str(quasi);
+                continue;
+            }
+            Part::Expression(expression) => expression,
+        };
+        match expression {
+            Expression::StringLiteral(literal) => text.push_str(literal.value.as_str()?),
+            Expression::TemplateLiteral(template) => {
+                let mut parts = Vec::new();
+                for (index, quasi) in template.quasis.iter().enumerate() {
+                    parts.push(Part::Text(quasi.value.cooked.as_ref()?.as_str()?));
+                    if let Some(substitution) = template.expressions.get(index) {
+                        parts.push(Part::Expression(substitution));
+                    }
+                }
+                pending.extend(parts.into_iter().rev());
+            }
+            Expression::ParenthesizedExpression(inner) => {
+                pending.push(Part::Expression(&inner.expression));
+            }
+            Expression::TSAsExpression(inner) => pending.push(Part::Expression(&inner.expression)),
+            Expression::TSSatisfiesExpression(inner) => {
+                pending.push(Part::Expression(&inner.expression));
+            }
+            Expression::TSNonNullExpression(inner) => {
+                pending.push(Part::Expression(&inner.expression));
+            }
+            Expression::TSTypeAssertion(inner) => {
+                pending.push(Part::Expression(&inner.expression));
+            }
+            _ => return None,
+        }
+    }
+    Some(text)
+}
+
+/// Whether the module's own `text` ([`text_in_place`]), written by `sink` in `mode` at run
+/// time, is a `javascript:` URL there, and still one as markup parses it: whether the compiler
+/// sets the literal at run time or folds it into the template's markup, both read it as one
+/// (the render facts may not know which, in an opaque module).
+fn own_script_url(text: &str, sink: &Sink, mode: Mode) -> bool {
+    use solid_semantic::values::{Const, Value};
+    let value = Value::Known(Const::String(std::sync::Arc::from(text)));
+    matches!(print(sink, mode, &value), Printed::Text(printed)
+        if is_javascript_url(&printed) && is_javascript_url(&markup_value(&printed)))
 }
 
 /// Whether the attribute's value may be a `javascript:` URL, before any planning: a string

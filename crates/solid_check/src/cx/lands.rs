@@ -151,6 +151,59 @@ impl CheckCx<'_, '_> {
         found
     }
 
+    /// [`CheckCx::lands`] in a module opaque only through `eval` calls given inert strings
+    /// ([`CheckCx::evals_inert`]: each a string written in place whose code declares no
+    /// binding, assigns no name, runs no `eval` or `Function` and cannot certainly throw where
+    /// the same code in place would be proven to, so it touches no binding of the module and
+    /// stops no code that would run, whether the module runs as strict code or a bundle wraps it as sloppy code or lowers its
+    /// `const`s to `var`), where the call graph withdraws every function and so does
+    /// [`CheckCx::lands`]: whether the element at `span` lands in `build` on claims no such
+    /// string breaks. Its innermost function is one the module exports itself, which no code
+    /// of the module rebinds (a `const` or an anonymous default export), a plain function
+    /// (neither `async` nor a generator: its result is no promise), whose code runs to the
+    /// element from its start in `build`, in a module whose body completes
+    /// ([`CheckCx::runs_in_export_in`], which also asks the dead-code fact as though `eval`
+    /// left every binding as written: [`CheckCx::never_unless_rebound`]); and the element is
+    /// written in the function's result itself (an argument of `return`, an arrow's body,
+    /// through the shapes [`Inserted`] follows; not one a binding holds). The importer renders
+    /// or calls the export, as in [`CheckCx::lands`] (ruling M's premise). `false` in a module
+    /// that is not opaque ([`CheckCx::lands`] answers there) and wherever an `eval` is given
+    /// anything else. Cost: the module walked once for its `eval`s, each string parsed twice
+    /// (as script and as strict code) and checked once.
+    pub fn lands_in_export(&self, span: Span, build: Mode) -> bool {
+        let calls = self.calls();
+        if !calls.opaque() {
+            return false;
+        }
+        if !self.evals_inert() {
+            return false;
+        }
+        let built = match build {
+            Mode::Client => Build::Client,
+            Mode::Server => Build::Server,
+        };
+        let info = calls.get(calls.enclosing(span.start));
+        if info.kind != FunctionKind::Function || info.deferred || info.derived {
+            return false;
+        }
+        self.inserted_starts().contains(&span.start) && self.runs_in_export_in(span, built)
+    }
+
+    /// The starts of the JSX elements, component tags and calls in a function's result
+    /// ([`Inserted`]), found once.
+    fn inserted_starts(&self) -> &FxHashSet<u32> {
+        &self
+            .shared
+            .lands
+            .inserted
+            .get_or_init(|| {
+                let mut inserted = Inserted::default();
+                inserted.visit_program(&self.module.program);
+                inserted
+            })
+            .starts
+    }
+
     /// Whether the JSX element, the component tag or the call starting at `start` is in its
     /// function's result ([`Inserted`]): what the function returns holds it where the renderer
     /// inserts it, so an element built there lands with the result (#230 review: JSX built
@@ -163,14 +216,12 @@ impl CheckCx<'_, '_> {
     /// <a …/>; return <p>{link}</p>`), or its one write, a plain `=` in that function that runs
     /// whenever its body does and ends before the read (`let v; v = <a …/>; return <p>{v}</p>`).
     fn inserted(&self, start: u32) -> bool {
-        let inserted = self.shared.lands.inserted.get_or_init(|| {
-            let mut inserted = Inserted::default();
-            inserted.visit_program(&self.module.program);
-            inserted
-        });
-        if inserted.starts.contains(&start) {
+        if self.inserted_starts().contains(&start) {
             return true;
         }
+        let Some(inserted) = self.shared.lands.inserted.get() else {
+            return false;
+        };
         let Some(&holder) = inserted.held.get(&start) else {
             return false;
         };
