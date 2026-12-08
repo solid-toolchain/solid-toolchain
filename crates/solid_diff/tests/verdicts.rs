@@ -4,7 +4,9 @@
 //! so does an unaudited one in a rule with FALSE rows; a lost report prints its verdict's count
 //! (precision gained for FALSE), and nothing else fails it: a lost report, a gained fix, a
 //! report that moves along its line, a TRUE site, a rule without FALSE rows. The checked-in
-//! ledger is read too: it is well formed, and holds the audits' 93 FALSE rows and #389's.
+//! ledger is read too: it is well formed, and holds the audits' 93 FALSE rows and #389's, and
+//! the FN audit's 15 typed-pass rows. The typed corpus pass (`--typed-base`/`--typed-head`) is
+//! read against the same ledger.
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -357,5 +359,112 @@ fn the_checked_in_ledger_is_well_formed() {
             ("solid/prefer-for", 15),
             ("solid/reactivity", 18),
         ]
+    );
+}
+
+/// The typed corpus pass alone (`--sets typed`, `--typed-base`/`--typed-head`, no compile
+/// reports): the ledger reads its reports as corpus reports. A gain unaudited in a rule with
+/// FALSE rows fails, labelled `typed-project`; the base's reports with no row are counted per
+/// pass; and a base report with no row that the head keeps fails nothing.
+#[test]
+fn the_typed_pass_is_read_against_the_ledger() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("verdicts")
+        .join("typed");
+    let _ = std::fs::remove_dir_all(&dir);
+    let corpus = dir.join("corpus");
+    let app = corpus.join("app@c1");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("a.tsx"), A_TSX).unwrap();
+    std::fs::write(app.join("b.tsx"), B_TSX).unwrap();
+    std::fs::write(dir.join("verdicts.tsv"), ledger()).unwrap();
+    let run = |name: &str, base: &str, head: &str| {
+        std::fs::write(dir.join(format!("{name}.base.txt")), base).unwrap();
+        std::fs::write(dir.join(format!("{name}.head.txt")), head).unwrap();
+        let output = std::process::Command::new("node")
+            .arg(GATE)
+            .args(["diff", "-", "-"])
+            .arg(dir.join(name))
+            .args(["--sets", "typed", "--typed-base"])
+            .arg(dir.join(format!("{name}.base.txt")))
+            .arg("--typed-head")
+            .arg(dir.join(format!("{name}.head.txt")))
+            .arg("--verdicts")
+            .arg(dir.join("verdicts.tsv"))
+            .arg("--corpus")
+            .arg(&corpus)
+            .output()
+            .expect("run node");
+        let stdout = String::from_utf8(output.stdout.clone()).unwrap();
+        Run {
+            output,
+            stdout,
+            dir: dir.clone(),
+        }
+    };
+    // b.tsx's report has no row: kept on both sides, it is counted and passes.
+    let unaudited = entry("c1", "b.tsx", ND, 1, 18, false);
+    let kept = run("kept", &unaudited, &unaudited);
+    assert_eq!(status(&kept), Some(0), "{}{}", kept.stdout, stderr(&kept));
+    assert!(
+        kept.stdout
+            .contains("0 changed row(s) over typed-project (corpus)."),
+        "{}",
+        kept.stdout
+    );
+    assert!(
+        kept.stdout
+            .contains("The base's corpus reports with no ledger row, per pass: typed-project 1."),
+        "{}",
+        kept.stdout
+    );
+    assert!(
+        kept.stdout.contains("on the base's typed-project pass"),
+        "{}",
+        kept.stdout
+    );
+    // Gained by the head: it fails, labelled by the pass.
+    let gained = run("gained", "", &unaudited);
+    assert_eq!(
+        status(&gained),
+        Some(3),
+        "{}{}",
+        gained.stdout,
+        stderr(&gained)
+    );
+    assert!(
+        gained.stdout.contains(
+            "- solid/no-destructure (typed-project) +1 at app@c1/b.tsx:1:18: a report with no verdict, in a rule with FALSE rows"
+        ),
+        "{}",
+        gained.stdout
+    );
+    let summary = std::fs::read_to_string(dir.join("gained.summary.tsv")).unwrap();
+    assert!(
+        summary.contains("solid/no-destructure\tcorpus\ttyped-project\t0\t1\t0\t1\t"),
+        "{summary}"
+    );
+}
+
+/// The ledger's rows for the typed pass's own reports (the FN audit's 15, all TRUE).
+#[test]
+fn the_ledger_holds_the_typed_pass_rows() {
+    let ledger = std::fs::read_to_string(LEDGER).unwrap();
+    let typed: Vec<&str> = ledger
+        .lines()
+        .filter(|line| line.ends_with("(FN audit 84021153a)"))
+        .collect();
+    assert_eq!(typed.len(), 15, "{typed:#?}");
+    assert!(
+        typed
+            .iter()
+            .all(|line| line.split('\t').nth(3) == Some("TRUE"))
+    );
+    assert_eq!(
+        typed
+            .iter()
+            .filter(|line| line.starts_with("solid/no-innerhtml\t"))
+            .count(),
+        10
     );
 }

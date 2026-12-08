@@ -4,9 +4,11 @@
 //   node delta-gate.mjs inputs <out> <sets> [--rule-tests <dir>]... [--fixes <dir>]...
 //   node delta-gate.mjs diff <base report> <head report> <out prefix> [--rule <id>]... [--sets <sets>]
 //       [--client-base <report> --client-head <report> [--client-sets <sets>]]
-//       [--project-base <report> --project-head <report>]
+//       [--project-base <report> --project-head <report>] [--typed-base <report> --typed-head <report>]
 //       [--hydration-unknown-base <report> --hydration-unknown-head <report>]
 //       [--hydratable-base <report> --hydratable-head <report>] [--hydration-sets <sets>]
+//   node delta-gate.mjs typed-projects <corpus> <out> --node-modules <dir>
+//   node delta-gate.mjs typed <solid-check> <projects> <report> --sources <sources.json>
 //
 // `inputs` writes the inputs both sides are checked on, once, so the two read the same files:
 // `rule-tests/` (every string literal of the rules' tests that may be a module, from each
@@ -19,7 +21,9 @@
 // `--client-base`/`--client-head` two `SOLID_DIFF_CHECKS_CLIENT_REPORT` files (the client-host
 // pass, over `--client-sets`), with `--project-base`/`--project-head` two
 // `SOLID_DIFF_PROJECTS_REPORT` files (tests/projects.rs: the `project` pass over the fixture
-// projects, set `projects`; `-` for both compile reports when only the projects ran), and prints
+// projects, set `projects`; `-` for both compile reports when only the projects ran), with
+// `--typed-base`/`--typed-head` two `typed` reports (the `typed-project` pass over the corpus, set
+// `typed`: its reports are corpus reports), and prints
 // one row per change, labelled by its pass: lost report,
 // gained report, changed message, changed span, lost fix, gained fix, changed fix (a fix of the
 // same message whose edits differ). It writes `<out prefix>.md` (the table) and
@@ -40,7 +44,10 @@
 // FALSE rows; nothing else fails it. With `--base-verdicts <ledger>` (the base's), the section
 // also lists the rows the head's ledger removes or gives another verdict: the gate reads the
 // head's ledger, so a change that edits it is named next to what it gains.
+//
+// `typed-projects` and `typed`: the typed corpus pass (below, "the typed corpus pass").
 
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -50,7 +57,9 @@ function main(argv) {
   const [command, ...rest] = argv;
   if (command === "inputs") return inputs(rest);
   if (command === "diff") return diff(rest);
-  console.error("delta-gate.mjs: inputs or diff");
+  if (command === "typed-projects") return typedProjects(rest);
+  if (command === "typed") return typed(rest);
+  console.error("delta-gate.mjs: inputs, diff, typed-projects or typed");
   return 2;
 }
 
@@ -439,6 +448,196 @@ function writeMatrix(out) {
   return files.size;
 }
 
+// --- the typed corpus pass -------------------------------------------------------------------
+
+// `typed-projects <corpus> <out> --node-modules <dir>`: each complete checkout of the fetched
+// corpus (`<source>@<commit>`) as a project of its own under `<out>`, once (a checkout already
+// there is kept: both sides read the same copies). Its files are copied without `.git` and
+// `node_modules`; it gets an empty `.git` (a repository root: the project host reads
+// `.gitignore` and the Vite config inside one), and `solid-js`, `@solidjs/web` and
+// `@solidjs/signals` from `<dir>` (the repository's `packages/compiler/node_modules`: Solid
+// 2.0.4), so the type layer resolves Solid's own types. Nothing else is installed: a checkout's
+// other packages stay unresolved, on both sides. A copy of a checkout the corpus no longer holds
+// is removed.
+function typedProjects(args) {
+  const [corpus, out, ...rest] = args;
+  const options = flags(rest);
+  const modules = options["node-modules"]?.[0];
+  if (!corpus || !out || !modules) {
+    console.error("delta-gate.mjs typed-projects <corpus> <out> --node-modules <dir>");
+    return 2;
+  }
+  fs.mkdirSync(out, { recursive: true });
+  let made = 0;
+  let kept = 0;
+  const names = fs
+    .readdirSync(corpus)
+    .filter(name => name.includes("@") && fs.existsSync(path.join(corpus, name, ".corpus-complete")))
+    .sort();
+  // A copy of a checkout the corpus no longer holds (a bump moved its commit): removed, so the
+  // pass checks the corpus's checkouts only.
+  for (const name of fs.readdirSync(out)) {
+    if (!names.includes(name)) fs.rmSync(path.join(out, name), { recursive: true, force: true });
+  }
+  for (const name of names) {
+    const from = path.join(corpus, name);
+    const to = path.join(out, name);
+    const done = path.join(to, ".git", "typed-project");
+    if (fs.existsSync(done)) {
+      kept++;
+      continue;
+    }
+    fs.rmSync(to, { recursive: true, force: true });
+    fs.cpSync(from, to, {
+      recursive: true,
+      filter: source => ![".git", "node_modules"].includes(path.basename(source)) || source === from
+    });
+    for (const pkg of ["solid-js", "@solidjs/web", "@solidjs/signals"]) {
+      const link = path.join(to, "node_modules", pkg);
+      fs.mkdirSync(path.dirname(link), { recursive: true });
+      fs.symlinkSync(fs.realpathSync(path.join(modules, pkg)), link, "dir");
+    }
+    fs.mkdirSync(path.join(to, ".git"), { recursive: true });
+    fs.writeFileSync(done, "");
+    made++;
+  }
+  console.error(`delta gate typed projects: ${made} made, ${kept} kept, in ${out}`);
+  return 0;
+}
+
+// `typed <solid-check> <projects> <report> --sources <sources.json>`:
+// the `typed-project` pass. `<solid-check>` (tools/types' `solid_typed` build: the type layer,
+// tsrs, in process) checks each project `typed-projects` made, `--format json --no-cache`, with
+// `TYPED_CONFIG` and every rule it ships on (`--list-rules`: a rule off in the preset is turned to
+// `warn`), as the compile pass runs every rule. Its diagnostics are written as checks.rs's report
+// (`typedReport`), keyed as the corpus is (`packages/compiler/corpus/.cache/<source>@<commit>/
+// <path>`), so the diff, the summary and the verdict ledger read them as corpus reports. Only
+// files the compile pass would read are kept (`keepsTypedPath`). Each project adds a
+// `(unchecked-files)` line (`<n> of <m> files left unchecked`), and a project the command line
+// could not check an `(unchecked)` one with its error.
+const TYPED_CONFIG = { extends: "solid/v2-strict", serverDirective: "use server" };
+
+function typed(args) {
+  const [bin, projects, report, ...rest] = args;
+  const options = flags(rest);
+  const sourcesFile = options.sources?.[0];
+  if (!bin || !projects || !report || !sourcesFile) {
+    console.error("delta-gate.mjs typed <solid-check> <projects> <report> --sources <sources.json>");
+    return 2;
+  }
+  const includes = new Map(JSON.parse(fs.readFileSync(sourcesFile, "utf8")).sources.map(s => [s.name, s.include]));
+  const listed = spawnSync(bin, ["--list-rules"], { encoding: "utf8", maxBuffer: 1 << 26 });
+  if (listed.status !== 0) {
+    console.error(`delta gate typed: ${bin} --list-rules failed (${listed.status}): ${listed.stderr}`);
+    return 1;
+  }
+  const rules = offShippedRules(listed.stdout);
+  const config = path.join(path.dirname(report), "typed-solid-check.json");
+  fs.writeFileSync(config, JSON.stringify(TYPED_CONFIG) + "\n");
+  const ruleArgs = rules.flatMap(rule => ["--rule", `${rule}=warn`]);
+  const text = [];
+  for (const name of fs.readdirSync(projects).sort()) {
+    const root = path.join(projects, name);
+    if (!fs.existsSync(path.join(root, ".git", "typed-project"))) continue;
+    const source = name.replace(/@[0-9a-f]+$/, "");
+    const run = spawnSync(bin, [".", "--format", "json", "--no-cache", "--config", config, ...ruleArgs], {
+      cwd: root,
+      encoding: "utf8",
+      maxBuffer: 1 << 30
+    });
+    let json = null;
+    try {
+      if (run.status === 0 || run.status === 1) json = JSON.parse(run.stdout);
+    } catch {
+      json = null;
+    }
+    text.push(typedReport(name, root, json, json ? "" : `exit ${run.status}: ${run.stderr ?? ""}`, file => keepsTypedPath(file, includes.get(source) ?? [""])));
+  }
+  fs.writeFileSync(report, text.join(""));
+  return 0;
+}
+
+// The rules `--list-rules` lists as shipped whose `solid/v2-strict` level is off (`-` or `off`):
+// the rules the preset leaves out. A line: `<id> <recommended> <typescript> <v2> <v2-strict>
+// <status>`, the status `not shipped: <why>` for a rule solid-check does not run.
+export function offShippedRules(listing) {
+  const out = [];
+  for (const line of listing.split("\n")) {
+    const cells = line.trim().split(/\s+/);
+    if (cells.length < 6 || !/^[\w-]+\/[\w-]+$/.test(cells[0])) continue;
+    if (cells[5] === "not" && cells[6] === "shipped:") continue;
+    if (cells[4] === "-" || cells[4] === "off") out.push(cells[0]);
+  }
+  return out;
+}
+
+// Whether the typed pass keeps a report on `file` (a path in its checkout): under one of the
+// source's `include` prefixes, not a declaration file, and in no directory the compile pass's
+// discovery skips (`inputs::walks_directory`: a dot directory, `node_modules`, `dist`, `build`,
+// `coverage`, `__*_fixtures__`).
+export function keepsTypedPath(file, include) {
+  if (!include.some(prefix => file.startsWith(prefix))) return false;
+  if (/\.d\.[cm]?ts$/.test(file)) return false;
+  const dirs = file.split("/").slice(0, -1);
+  return !dirs.some(
+    d => d.startsWith(".") || ["node_modules", "dist", "build", "coverage"].includes(d) || (d.startsWith("__") && d.endsWith("_fixtures__"))
+  );
+}
+
+// A byte offset's 1-based line and column (bytes), as checks.rs's report counts them, from
+// `starts` (each line's first byte).
+function lineColumn(starts, length, offset) {
+  const at = Math.min(offset, length);
+  let low = 0;
+  let high = starts.length - 1;
+  while (low < high) {
+    const mid = (low + high + 1) >> 1;
+    if (starts[mid] <= at) low = mid;
+    else high = mid - 1;
+  }
+  return [low + 1, at - starts[low] + 1];
+}
+
+// One project's report text: `solid-check --format json`'s `json` (`null` with `error` when
+// it failed), keyed `packages/compiler/corpus/.cache/<name>/<path>`, the files `keep` keeps.
+export function typedReport(name, root, json, error, keep) {
+  const key = `${CORPUS_PREFIX}${name}`;
+  if (!json) {
+    const why = error.trim().replace(/\n/g, "\\n") || "no output";
+    return `${key}:1:1 (unchecked)\n  solid-check failed: ${why}\n  > \n  span 1:1-1:1\n`;
+  }
+  let out = `${key}:1:1 (unchecked-files)\n  ${json.unchecked ?? 0} of ${json.checked ?? 0} files left unchecked (an unattested staticMarker or builtIns)\n  > \n  span 1:1-1:1\n`;
+  const files = [...(json.files ?? [])].sort((a, b) => order(a.path, b.path));
+  for (const file of files) {
+    if (!keep(file.path)) continue;
+    let bytes;
+    try {
+      bytes = fs.readFileSync(path.join(root, file.path));
+    } catch {
+      bytes = Buffer.alloc(0);
+    }
+    const starts = [0];
+    for (let at = 0; at < bytes.length; at++) if (bytes[at] === 10) starts.push(at + 1);
+    const at = offset => lineColumn(starts, bytes.length, offset);
+    const diagnostics = [...file.diagnostics].sort((a, b) => a.start - b.start || a.end - b.end || order(a.rule, b.rule));
+    for (const d of diagnostics) {
+      const [line, column] = at(d.start);
+      const [endLine, endColumn] = at(d.end);
+      const snippet = bytes.subarray(d.start, Math.max(d.start, d.end)).toString("utf8").split("\n")[0];
+      out += `${key}/${file.path}:${line}:${column} ${d.rule}\n  ${d.message.replace(/\n/g, "\\n")}\n  > ${snippet}\n  span ${line}:${column}-${endLine}:${endColumn}\n`;
+      for (const s of d.suggestions ?? []) {
+        out += `  fix ${s.message.replace(/\n/g, "\\n")}\n`;
+        for (const e of s.edits) {
+          const [l1, c1] = at(e.start);
+          const [l2, c2] = at(e.end);
+          out += `    edit ${l1}:${c1}-${l2}:${c2} ${JSON.stringify(e.replacement)}\n`;
+        }
+      }
+    }
+  }
+  return out;
+}
+
 // --- diff ------------------------------------------------------------------------------------
 
 // A report: `<key>:<line>:<column> <rule>`, then the message, `> <span's first line>`,
@@ -482,12 +681,14 @@ function setOf(file) {
 
 // The passes, in their order: `compile` (the compile API's `check`, no project host) and
 // `client-host` (a client-build project host: checks.rs's `client_host_diagnostics`), and
-// `project` (`solid-check` over the installed fixture projects: tests/projects.rs).
+// `project` (`solid-check` over the installed fixture projects: tests/projects.rs), and
+// `typed-project` (the types workspace's `solid-check` over each corpus checkout as a project:
+// `typed`; its reports are corpus reports).
 // The hydration passes, a section of their own: `hydration-unknown` (a host that knows the
 // compile but not whether it hydrates: checks.rs's `host_rule_diagnostics`) and `hydratable`
 // (the compile API's `check` with `hydratable: true`).
 const HYDRATION_PASSES = ["hydration-unknown", "hydratable"];
-const PASSES = ["compile", "client-host", "project", ...HYDRATION_PASSES];
+const PASSES = ["compile", "client-host", "project", "typed-project", ...HYDRATION_PASSES];
 
 // The changes between two reports' entries (already filtered), as rows: `pass` labels them.
 // Entries are matched by file, position (the start's line and column) and rule; within one key,
@@ -658,8 +859,8 @@ function diff(args) {
   const options = flags(rest);
   const rules = new Set(options.rule ?? []);
   const sets = new Set((options.sets?.[0] ?? "corpus,fixtures,matrix").split(","));
-  // The checks test's sets: every set but the projects.
-  const checkSets = new Set([...sets].filter(set => set !== "projects"));
+  // The checks test's sets: every set but the projects and the typed corpus pass.
+  const checkSets = new Set([...sets].filter(set => set !== "projects" && set !== "typed"));
   // The client-host pass's sets (default: every set of the checks test).
   const clientSets = new Set((options["client-sets"]?.[0] ?? [...checkSets].join(",")).split(","));
   const reports = [];
@@ -669,6 +870,9 @@ function diff(args) {
   }
   if (options["project-base"] && options["project-head"]) {
     reports.push(["project", options["project-base"][0], options["project-head"][0], new Set(["projects"])]);
+  }
+  if (options["typed-base"] && options["typed-head"]) {
+    reports.push(["typed-project", options["typed-base"][0], options["typed-head"][0], new Set(["corpus"])]);
   }
   section(reports, rules, outPrefix);
   // The hydration passes (#364): a section and files of their own, after the rest, which they
@@ -692,7 +896,7 @@ function diff(args) {
     section(hydration, rules, `${outPrefix}.hydration`);
   }
   // The corpus verdict ledger (#391): last, over every pass that checked the corpus.
-  if (options.verdicts && sets.has("corpus")) {
+  if (options.verdicts && (sets.has("corpus") || sets.has("typed"))) {
     const passes = [...reports, ...hydration].filter(([, , , within]) => within.has("corpus"));
     return verdictSection(options.verdicts[0], options.corpus?.[0], passes, rules, outPrefix, options["base-verdicts"]?.[0]);
   }
@@ -923,9 +1127,17 @@ function verdictSection(ledgerFile, corpus, passes, rules, outPrefix, baseLedger
   const lines = new Map();
   const failures = [];
   let coverage = null;
+  // Per pass, the base's corpus reports the ledger has no row for (a pseudo-rule's line, such as
+  // the typed pass's `(unchecked-files)`, left out): what a pass reports that no audit judged.
+  const unaudited = [];
   for (const [pass, baseReport, headReport] of passes) {
     const base = counts(parseReport(baseReport));
     const head = counts(parseReport(headReport));
+    let none = 0;
+    for (const [key, entries] of base) {
+      if (!key.startsWith("(") && !ledger.byKey.has(key)) none += entries.length;
+    }
+    unaudited.push(`${pass} ${none}`);
     if (!coverage) {
       // The ledger's rows the base reports, on the first pass: a row it does not is fixed, or
       // stale (a corpus bump changed its text).
@@ -970,7 +1182,9 @@ function verdictSection(ledgerFile, corpus, passes, rules, outPrefix, baseLedger
   }
   const verdictCounts = VERDICTS.map(v => `${ledger.rows.filter(r => r.verdict === v && wanted(r.rule)).length} ${v}`).join(", ");
   out.push(
-    `The ledger: ${coverage.total} row(s) (${verdictCounts}); ${coverage.found} of ${coverage.total} found on the base's ${coverage.pass} pass.`
+    `The ledger: ${coverage.total} row(s) (${verdictCounts}); ${coverage.found} of ${coverage.total} found on the base's ${coverage.pass} pass.`,
+    "",
+    `The base's corpus reports with no ledger row, per pass: ${unaudited.join(", ")}.`
   );
   if (coverage.stale.length) {
     out.push(
