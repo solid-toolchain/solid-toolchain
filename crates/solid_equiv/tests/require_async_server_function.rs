@@ -567,6 +567,23 @@ fn probes() -> Vec<Probe> {
             )
         },
         // The configured runtimes (the message's "default").
+        // RASF-1 (#93): a module-level directive file's exports are the server functions; the
+        // client build is a reference per export, the server build registers each.
+        probe(
+            "a module-level file's exported declaration",
+            "\"use server\";\nexport function f(n: number) { return n + 1; }",
+            true,
+        ),
+        probe(
+            "a module-level file's exported arrow, typeof (the corpus site's value)",
+            "\"use server\";\nconst g = (n: number) => { return typeof n; };\nexport { g as f };",
+            true,
+        ),
+        probe(
+            "a module-level file's async export (silent)",
+            "\"use server\";\nexport async function f(n: number) { return n + 1; }",
+            false,
+        ),
         Probe {
             server_config: Some("{ transformDirectResult: (value) => Promise.resolve(value) }"),
             ..probe("transformDirectResult", SYNC, true)
