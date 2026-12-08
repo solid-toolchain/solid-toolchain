@@ -304,3 +304,44 @@ fn an_edited_installed_file_is_bundled_again() {
     let (edited, _) = bundle();
     assert!(edited.contains("second"), "a stale bundle: {edited}");
 }
+
+/// A probe whose options the runtime's bundle would not share (`drop`, `external`, `alias`,
+/// `inject`, ...: each changes what the runtime's own code is) is bundled in full, never joined to
+/// a runtime built without them.
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn options_the_runtime_does_not_share_bundle_in_full() {
+    let script = format!(
+        r#"const {{ build }} = require({runner});
+const options = (extra) => ({{
+  stdin: {{ contents: 'import {{ flush }} from "solid-js"; console.log(typeof flush);', resolveDir: {dir}, loader: "js" }},
+  bundle: true, format: "cjs", platform: "node", logLevel: "silent", ...extra
+}});
+(async () => {{
+  await build(options({{}}), {{ shared: true }});
+  await build(options({{ drop: ["console"] }}), {{ shared: true }});
+  await build(options({{ external: ["seroval"] }}), {{ shared: true }});
+}})();"#,
+        runner = json!(runner_dir().join("bundle.cjs")),
+        dir = json!(runner_dir().join("../../../packages/compiler")),
+    );
+    let output = std::process::Command::new("node")
+        .arg("-e")
+        .arg(script)
+        .env("SOLID_EQUIV_BUNDLE_CACHE", "off")
+        .env("SOLID_EQUIV_BUNDLE_STATS", "1")
+        .env_remove("SOLID_EQUIV_FULL_BUNDLES")
+        .output()
+        .expect("node");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let stats: Value = serde_json::from_str(
+        stderr
+            .lines()
+            .find_map(|line| line.strip_prefix("solid-equiv bundles: "))
+            .unwrap_or_else(|| panic!("no bundle counts: {stderr}")),
+    )
+    .unwrap();
+    assert_eq!(stats["shared"], 1, "{stats}");
+    assert_eq!(stats["full"], 2, "{stats}");
+}

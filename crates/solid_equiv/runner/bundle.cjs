@@ -26,6 +26,8 @@
 //   any error) the probe is bundled in full, so the error reads as before;
 // - one instance per file: a probe whose bundle would hold a file the runtime holds too (it
 //   imports `seroval` itself, or a runtime file by its path) is bundled in full.
+// - the runtime's options: a probe with an option the runtime's bundle does not take
+//   (`SHAREABLE`) is bundled in full.
 // What it does not keep: the runtime's entries are evaluated together, at the first one's place in
 // the module order (a full bundle evaluates each where it is first imported), and code of the
 // runtime the probe never uses is evaluated too (esbuild keeps only what is used of a module
@@ -157,7 +159,7 @@ const keyOf = (options, files, extra) => JSON.stringify({ options, files: files 
 async function build(options, { files, pluginKey, shared = false } = {}) {
   const { plugins = [], ...rest } = options;
   if (plugins.length && pluginKey === undefined) throw new Error("bundle.cjs: plugins need a pluginKey");
-  if (shared && !process.env.SOLID_EQUIV_FULL_BUNDLES && !plugins.length) {
+  if (shared && !process.env.SOLID_EQUIV_FULL_BUNDLES && !plugins.length && Object.keys(rest).every((key) => SHAREABLE.has(key))) {
     const text = await sharedBuild(rest, files);
     if (text !== null) {
       stats.shared++;
@@ -176,6 +178,15 @@ async function build(options, { files, pluginKey, shared = false } = {}) {
     return { value: result.outputFiles[0].text, metafile: result.metafile, base: rest.absWorkingDir || process.cwd() };
   });
 }
+
+// The options a probe may have and still share a runtime: the runtime's own (`runtimeOptions`)
+// and the probe's alone (its code, its output's shape). Any other (`drop`, `external`, `alias`,
+// `inject`, `pure`, `keepNames`, ...) would change the runtime's code in a full bundle and not in
+// a shared runtime: such a probe is bundled in full.
+const SHAREABLE = new Set([
+  "platform", "conditions", "define", "target", "mainFields", "nodePaths", "supported", "jsx", "minifySyntax",
+  "stdin", "bundle", "format", "globalName", "logLevel"
+]);
 
 // The options a runtime bundle shares with the probe's.
 function runtimeOptions(options) {
