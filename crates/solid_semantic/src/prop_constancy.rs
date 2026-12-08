@@ -19,7 +19,7 @@
 //! `Constant` needs **every render site visible** and **every value proven constant**; one site
 //! not seen, or one value not proven, is `Unknown`.
 //!
-//! - **Every render site is one this module shows**, of one of four kinds; every site of the
+//! - **Every render site is one this module shows**, of one of five kinds; every site of the
 //!   function must be seen, and each sees the props object it passes:
 //!   - **a tag naming its binding** ([`Calls::rendered`] is [`Rendered::Written`]: every
 //!     [`Calls::sites`] entry a [`Role::Render`] tag or a direct call below), each tag found
@@ -46,6 +46,20 @@
 //!     escaping: a `<Dynamic>`/`createComponent` use does; a closing tag is part of its
 //!     element), and every use of
 //!     the object is one of the member tags the walk saw or a read that passes nothing on.
+//!
+//!   - **a lookup tag** (`const C = icons[name]; <C id={name} />`, #385, devtools icons.tsx):
+//!     the function is stored (the call graph's first escape [`Escape::Other`], no site of
+//!     its own) in a `const` object literal, by its binding's name (a `const` or a function
+//!     declaration, never redeclared, every use of which is a property value of that one
+//!     literal: `{ Eye }`, `{ a: Icon, b: Icon }`) or written there; every use of the object
+//!     is a lookup `const C = o[k]` / `o.k` (a `const` declarator, through TypeScript's
+//!     wrappers), a read that passes nothing on, `typeof`, or one that gives its keys only
+//!     (`for (k in o)`, `Object.keys(o)` of the global `Object`; a type query is no use);
+//!     every use of each lookup is a component tag seen after its declarator. Each such tag
+//!     is a render site of every function the object holds (the key is not asked: more
+//!     sites, never fewer). An exported or written object, its values or entries read, a
+//!     lookup or a function's binding used any other way, a function held by two objects:
+//!     `Unknown`. The realm's `Object.keys` is assumed intact, as for row callbacks.
 //!
 //!   Every use of the function's binding must be one of these (or `typeof`; a closing tag is
 //!   no use): the call graph keeps a function's first escape only ([`Escape::Other`] for a
@@ -204,7 +218,7 @@ use oxc_semantic::Scoping;
 use oxc_syntax::node::NodeId;
 use oxc_syntax::symbol::SymbolId;
 
-use crate::calls::{Calls, Escape, FnId, Role, SiteKind, UseKind};
+use crate::calls::{Calls, Escape, FnId, FunctionKind, Role, SiteKind, UseKind};
 use crate::jsx::JsxFacts;
 use crate::values::{Const, Value, Values};
 
@@ -782,7 +796,7 @@ fn const_keys(keys: &[(CompactStr, Option<Span>)]) -> ConstKeys {
 
 /// What one tag (or direct call) passes: each key's value, the first attribute that hides
 /// every key, and the spreads of a binding left to check.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Summary {
     found: Vec<Found>,
     unknown: Option<Unproven>,
@@ -899,6 +913,8 @@ impl PropConstancy {
         let mut tags: FxHashMap<u32, FnId> = FxHashMap::default();
         // The qualifying functions run by member tags only (`<o.k />`).
         let mut members: FxHashSet<FnId> = FxHashSet::default();
+        // The candidates that may be run by lookup tags only (`const C = o[k]; <C />`).
+        let mut lookups: FxHashSet<FnId> = FxHashSet::default();
         if calls.opaque() {
             return Self::default();
         }
@@ -907,6 +923,9 @@ impl PropConstancy {
             match Self::run_by(calls, id) {
                 None => continue,
                 Some(RunBy::Own) => {
+                    if Self::lookup_candidate(calls, id) {
+                        lookups.insert(id);
+                    }
                     let sites = calls.sites(id);
                     tags.extend(
                         sites
@@ -940,9 +959,14 @@ impl PropConstancy {
             values,
             tags: &tags,
             members: &members,
+            lookups: &lookups,
             components: &mut components,
             held: FxHashMap::default(),
             member_tags: Vec::new(),
+            lookup_held: FxHashMap::default(),
+            lookup_locals: FxHashMap::default(),
+            lookup_tags: Vec::new(),
+            key_reads: FxHashSet::default(),
             pending: Vec::new(),
             rows: Vec::new(),
             parameters: FxHashSet::default(),
@@ -957,6 +981,10 @@ impl PropConstancy {
             rows,
             parameters,
             uses_this,
+            lookup_held,
+            lookup_locals,
+            lookup_tags,
+            key_reads,
             ..
         } = walk;
 
@@ -1022,6 +1050,40 @@ impl PropConstancy {
                     own(symbol, id, at);
                 }
                 resolved.push((id, tag.summary));
+            }
+        }
+        // Lookup tags (`const C = o[k]; <C />`), each a site of every function `o` holds (the
+        // key is not asked), where every use of `o`, of each `C` and of each function's binding
+        // is accounted for ([`lookup_accounted`]). The functions of an object not accounted for
+        // keep no site: unseen.
+        let mut looked_up: FxHashSet<FnId> = FxHashSet::default();
+        if !lookup_held.is_empty() {
+            let accounted = lookup_accounted(
+                scoping,
+                calls,
+                &lookup_held,
+                &lookup_locals,
+                &lookup_tags,
+                &key_reads,
+            );
+            for (local, _, summary) in lookup_tags {
+                solid_kernel::work::tick();
+                let Some(&(object, _)) = lookup_locals.get(&local) else {
+                    continue;
+                };
+                if !accounted.contains(&object) {
+                    continue;
+                }
+                for &(id, _) in &lookup_held[&object] {
+                    for &(symbol, at, _) in &summary.spreads {
+                        own(symbol, id, at);
+                    }
+                    looked_up.insert(id);
+                    if let Some(component) = components.get_mut(&id) {
+                        component.seen += 1;
+                    }
+                    resolved.push((id, summary.clone()));
+                }
             }
         }
         // Whether a binding is followed: its one function, when every use of it is a matched
@@ -1101,6 +1163,12 @@ impl PropConstancy {
 
         for (&id, component) in components.iter_mut() {
             solid_kernel::work::tick();
+            // Run by lookup tags alone: every use of its binding is the object's property
+            // ([`lookup_accounted`]), so no tag, call or row of its own.
+            if looked_up.contains(&id) {
+                component.sites = component.seen;
+                continue;
+            }
             if members.contains(&id) {
                 let accounted = holders
                     .get(&id)
@@ -1183,6 +1251,19 @@ impl PropConstancy {
             .unwrap_or_default();
         (sites.is_empty() && used.rendered && !used.called && !used.escapes)
             .then_some(RunBy::Members)
+    }
+
+    /// Whether a function run through its own binding ([`RunBy::Own`]) may be run by lookup
+    /// tags instead (`const C = o[k]; <C />`): stored (`Escape::Other`, the call graph's first
+    /// escape), no site of its own, a function or arrow that is neither `async` nor a
+    /// generator. The walk then accounts for every use ([`lookup_accounted`]).
+    fn lookup_candidate(calls: &Calls, id: FnId) -> bool {
+        let info = calls.get(id);
+        calls.sites(id).is_empty()
+            && info.escape == Some(Escape::Other)
+            && info.kind == FunctionKind::Function
+            && info.node.is_some()
+            && !info.deferred
     }
 
     /// What each render site of the component `id` passes at `key` (research C1), one value
@@ -1472,6 +1553,11 @@ enum RunBy {
     Members,
 }
 
+/// A `const` object literal holding lookup candidates (`PropConstancy::lookup_candidate`): each function, with
+/// its binding and that binding's identifier's start when the literal names it (`{ Eye }`,
+/// `{ Eye: Eye }`), none when the function is written there.
+type LookupHeld = Vec<(FnId, Option<(SymbolId, u32)>)>;
+
 /// A member tag `<o.k … />`, matched to its function once the walk has seen `o`'s literal.
 struct MemberTag {
     object: SymbolId,
@@ -1511,10 +1597,23 @@ struct Tags<'w> {
     values: &'w Values,
     tags: &'w FxHashMap<u32, FnId>,
     members: &'w FxHashSet<FnId>,
+    /// The candidates that may be run by lookup tags (`PropConstancy::lookup_candidate`).
+    lookups: &'w FxHashSet<FnId>,
     components: &'w mut FxHashMap<FnId, Component>,
     /// The functions run by member tags, by the `const` object holding them and the key.
     held: FxHashMap<(SymbolId, CompactStr), FnId>,
     member_tags: Vec<MemberTag>,
+    /// The `const` object literals holding lookup candidates, by binding.
+    lookup_held: FxHashMap<SymbolId, LookupHeld>,
+    /// The `const`s initialized with a member of one (`const C = o[k]`), with `o` and the
+    /// start of its identifier there.
+    lookup_locals: FxHashMap<SymbolId, (SymbolId, u32)>,
+    /// The tags naming one of those `const`s, seen after its declarator: the `const`, the
+    /// start of the tag's name, what the tag passes.
+    lookup_tags: Vec<(SymbolId, u32, Summary)>,
+    /// The starts of the identifiers that only give their object's keys: `for (k in o)`'s
+    /// object, `Object.keys(o)`'s argument.
+    key_reads: FxHashSet<u32>,
     /// The tags and direct calls of components run through their binding, in the walk's
     /// order, each with whether it is a tag: added once the second walk is done.
     pending: Vec<(FnId, Summary, bool)>,
@@ -1764,6 +1863,96 @@ impl Tags<'_> {
         component.seen += 1;
         component.see(symbol);
         self.pending.push((id, summary, true));
+    }
+
+    /// `<C … />` naming a `const` looked up in an object holding lookup candidates
+    /// (`const C = o[k]`), its declarator seen before: kept with what it passes.
+    fn lookup_tag(&mut self, element: &JSXElement<'_>) {
+        if self.lookup_locals.is_empty() {
+            return;
+        }
+        let JSXElementName::IdentifierReference(name) = &element.opening_element.name else {
+            return;
+        };
+        let Some(symbol) = self.symbol(name) else {
+            return;
+        };
+        if !self.lookup_locals.contains_key(&symbol) {
+            return;
+        }
+        let summary = self.summary(element);
+        self.lookup_tags.push((symbol, name.span.start, summary));
+    }
+
+    /// `const o = { … }` holding lookup candidates (a binding's name, or a function written
+    /// there), and `const C = o[k]` / `const C = o.k` over one seen before.
+    fn lookup_declarator(&mut self, declarator: &VariableDeclarator<'_>) {
+        let BindingPattern::BindingIdentifier(id) = &declarator.id else {
+            return;
+        };
+        let Some(symbol) = id.symbol_id.get() else {
+            return;
+        };
+        if !self.scoping.symbol_flags(symbol).is_const_variable() {
+            return;
+        }
+        match declarator.init.as_ref().map(unwrapped) {
+            Some(Expression::ObjectExpression(object)) => {
+                let mut held = LookupHeld::new();
+                for property in &object.properties {
+                    solid_kernel::work::tick();
+                    // A data property only (a getter or method is a `MethodProperty`: a
+                    // getter's function runs to read the property, never rendered); and
+                    // `__proto__: X` sets the prototype, no property.
+                    let ObjectPropertyKind::ObjectProperty(property) = property else {
+                        continue;
+                    };
+                    if property.key.is_specific_static_name("__proto__") {
+                        continue;
+                    }
+                    let found = match unwrapped(&property.value) {
+                        Expression::Identifier(value) => self.symbol(value).and_then(|bound| {
+                            let function = self.calls.bound(bound)?;
+                            Some((function, Some((bound, value.span.start))))
+                        }),
+                        Expression::ArrowFunctionExpression(arrow) => {
+                            self.calls.function(arrow.node_id()).map(|f| (f, None))
+                        }
+                        Expression::FunctionExpression(function) => {
+                            self.calls.function(function.node_id()).map(|f| (f, None))
+                        }
+                        _ => None,
+                    };
+                    if let Some(found) = found
+                        && self.lookups.contains(&found.0)
+                    {
+                        held.push(found);
+                    }
+                }
+                if !held.is_empty() {
+                    self.lookup_held.insert(symbol, held);
+                }
+            }
+            Some(
+                Expression::ComputedMemberExpression(_) | Expression::StaticMemberExpression(_),
+            ) => {
+                let member = declarator
+                    .init
+                    .as_ref()
+                    .map(unwrapped)
+                    .and_then(|init| init.as_member_expression());
+                if let Some(member) = member
+                    && !member.optional()
+                    && let Expression::Identifier(object) = member.object()
+                    && let Some(object_symbol) = self.symbol(object)
+                    && self.lookup_held.contains_key(&object_symbol)
+                {
+                    self.lookup_locals
+                        .insert(symbol, (object_symbol, object.span.start));
+                }
+            }
+            _ => {}
+        }
     }
 
     /// `<o.k … />` with `o` an identifier: kept until the walk has seen what `o` holds.
@@ -2065,6 +2254,106 @@ impl Component {
 }
 
 /// A property key written statically (an identifier, or a string), other than `__proto__`.
+/// The objects holding lookup candidates whose every function is run only by the lookup tags
+/// the walk saw (`PropConstancy::lookup_candidate`):
+///
+/// - every use of the object `o` (a `const`) is one of its lookups (`const C = o[k]`, the
+///   walk's `lookup_locals`), a read that passes nothing on (`UseKind::Member { write: false }`,
+///   `typeof`), or gives its keys only (`for (k in o)`, `Object.keys(o)` of the global
+///   `Object`: the walk's `key_reads`): nothing writes `o`, nothing else reads a function out
+///   of it (type positions are no uses);
+/// - every use of each lookup `C` is a component tag the walk saw (a closing tag is no use);
+/// - each function is held by one object only, and every use of its binding, when the
+///   literal names one (a `const` or a function declaration, never redeclared), is a property
+///   value of that literal (`{ a: Icon, b: Icon }`): nothing else runs or hands it on; a
+///   function written in place is held there once.
+///
+/// Each such tag is a render site of every function of `o` (the key is not asked: more sites,
+/// never fewer). Each binding's uses scanned once.
+fn lookup_accounted(
+    scoping: &Scoping,
+    calls: &Calls,
+    held: &FxHashMap<SymbolId, LookupHeld>,
+    locals: &FxHashMap<SymbolId, (SymbolId, u32)>,
+    tags: &[(SymbolId, u32, Summary)],
+    key_reads: &FxHashSet<u32>,
+) -> FxHashSet<SymbolId> {
+    let tag_starts: FxHashSet<u32> = tags.iter().map(|(_, at, _)| *at).collect();
+    let mut lookups: FxHashMap<SymbolId, FxHashSet<u32>> = FxHashMap::default();
+    let mut locals_ok: FxHashMap<SymbolId, bool> = FxHashMap::default();
+    for (&local, &(object, at)) in locals {
+        solid_kernel::work::tick();
+        lookups.entry(object).or_default().insert(at);
+        let tags_only = calls.uses(local).iter().all(|(used, found)| {
+            solid_kernel::work::tick();
+            *used == local
+                && found.kind == (UseKind::Tag { component: true })
+                && tag_starts.contains(&found.span.start)
+        });
+        let entry = locals_ok.entry(object).or_insert(true);
+        *entry &= tags_only;
+    }
+    // Each function's one holder, and where that holder's literal names its binding (`None`
+    // for a function held by two objects, or written in place twice).
+    let mut holder: FxHashMap<FnId, Option<(SymbolId, FxHashSet<u32>)>> = FxHashMap::default();
+    for (&object, functions) in held {
+        for &(id, binding) in functions {
+            let entry = holder
+                .entry(id)
+                .or_insert_with(|| Some((object, FxHashSet::default())));
+            match (entry.as_mut(), binding) {
+                (Some((first, ats)), Some((_, at))) if *first == object => {
+                    ats.insert(at);
+                }
+                (Some((first, ats)), None) if *first == object && ats.is_empty() => {}
+                _ => *entry = None,
+            }
+        }
+    }
+    let mut accounted = FxHashSet::default();
+    for (&object, functions) in held {
+        solid_kernel::work::tick();
+        let Some(starts) = lookups.get(&object) else {
+            continue;
+        };
+        if locals_ok.get(&object) != Some(&true) {
+            continue;
+        }
+        let object_ok = calls.uses(object).iter().all(|(used, found)| {
+            solid_kernel::work::tick();
+            *used == object
+                && match found.kind {
+                    UseKind::Member { write: false } | UseKind::Typeof => true,
+                    UseKind::MemberEscape => starts.contains(&found.span.start),
+                    UseKind::Other | UseKind::Argument { index: 0, .. } => {
+                        key_reads.contains(&found.span.start)
+                    }
+                    _ => false,
+                }
+        });
+        let functions_ok = functions.iter().all(|&(id, binding)| {
+            let Some(Some((_, ats))) = holder.get(&id) else {
+                return false;
+            };
+            binding.is_none_or(|(symbol, _)| {
+                let flags = scoping.symbol_flags(symbol);
+                (flags.is_const_variable() || flags.is_function())
+                    && scoping.symbol_redeclarations(symbol).is_empty()
+                    && calls.uses(symbol).iter().all(|(used, found)| {
+                        solid_kernel::work::tick();
+                        *used == symbol
+                            && found.kind == UseKind::Other
+                            && ats.contains(&found.span.start)
+                    })
+            })
+        });
+        if object_ok && functions_ok {
+            accounted.insert(object);
+        }
+    }
+    accounted
+}
+
 fn static_key<'b>(key: &'b PropertyKey<'_>) -> Option<&'b str> {
     match key {
         PropertyKey::StaticIdentifier(key) => Some(key.name.as_str()),
@@ -2445,6 +2734,7 @@ impl<'a> Visit<'a> for Tags<'_> {
         } else {
             self.member_tag(element);
             self.for_row(element);
+            self.lookup_tag(element);
         }
         walk::walk_jsx_element(self, element);
     }
@@ -2452,7 +2742,30 @@ impl<'a> Visit<'a> for Tags<'_> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         self.call(call);
         self.row(call);
+        // `Object.keys(o)` of the global `Object`: `o`'s own keys, none of its values.
+        if !self.lookups.is_empty()
+            && !call.optional
+            && let Expression::StaticMemberExpression(callee) = unwrapped(&call.callee)
+            && !callee.optional
+            && callee.property.name == "keys"
+            && let Expression::Identifier(object) = &callee.object
+            && object.name == "Object"
+            && self.symbol(object).is_none()
+            && let [Argument::Identifier(argument)] = call.arguments.as_slice()
+        {
+            self.key_reads.insert(argument.span.start);
+        }
         walk::walk_call_expression(self, call);
+    }
+
+    fn visit_for_in_statement(&mut self, statement: &ForInStatement<'a>) {
+        // `for (k in o)`: `o`'s enumerable keys, none of its values.
+        if !self.lookups.is_empty()
+            && let Expression::Identifier(object) = &statement.right
+        {
+            self.key_reads.insert(object.span.start);
+        }
+        walk::walk_for_in_statement(self, statement);
     }
 
     fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
@@ -2483,6 +2796,9 @@ impl<'a> Visit<'a> for Tags<'_> {
     }
 
     fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        if !self.lookups.is_empty() {
+            self.lookup_declarator(declarator);
+        }
         // `const o = { k: <function>, … }` holding a function run by member tags.
         if !self.members.is_empty()
             && let BindingPattern::BindingIdentifier(id) = &declarator.id
