@@ -1303,13 +1303,16 @@ impl Values {
         }
         match value {
             JSXAttributeValue::StringLiteral(literal) => match literal.value.as_str() {
-                Some(text) if text.len() <= MAX_TEXT => {
+                Some(text) if text.contains('&') => {
                     let decoded = crate::entities::decode_jsx_attribute_entities(text);
                     if decoded.len() <= MAX_TEXT {
                         Value::Known(Const::String(Arc::from(decoded)))
                     } else {
                         Value::Unknown
                     }
+                }
+                Some(text) if text.len() <= MAX_TEXT => {
+                    Value::Known(Const::String(Arc::from(text)))
                 }
                 _ => Value::Unknown,
             },

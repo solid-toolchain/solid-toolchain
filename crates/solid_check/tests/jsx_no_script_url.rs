@@ -1925,3 +1925,25 @@ fn a_constant_guard_is_not_reported() {
     }
     assert_reports(&JSX, PLAIN, &["href={U}"]);
 }
+
+/// #361: `@solidjs/babel-plugin`'s DOM output (what `@solidjs/vite-plugin` compiles with) assigns
+/// a quoted `prop:` value's source text as its JavaScript string: `_el$.href =
+/// "javascript&#58;x"` is a relative URL, `"java\x73cript:x"` a script. With no compile by this
+/// compiler attesting the reading, a quoted `prop:` text holding a reference or a backslash is
+/// not judged; a plain one, and the same text as an attribute (a template's, which the HTML
+/// parser decodes alike), still are.
+#[test]
+fn a_quoted_prop_text_the_compilers_read_apart_is_not_judged() {
+    for source in [
+        r#"export const A = () => <a prop:href="javascript&#58;x" />;"#,
+        r#"export const A = () => <a prop:href="&#106;avascript:x" />;"#,
+        r#"export const A = () => <button prop:formAction="javascript&#58;x" />;"#,
+    ] {
+        assert_eq!(reported(&TSX, source), [] as [&str; 0], "{source}");
+    }
+    assert_reports(
+        &TSX,
+        r#"export const A = () => <div><a prop:href="javascript:x" /><a href="javascript&#58;x" /></div>;"#,
+        &[r#"prop:href="javascript:x""#, r#"href="javascript&#58;x""#],
+    );
+}
