@@ -899,3 +899,116 @@ fn methods_of_props_rendered_alone() {
         assert_eq!(reported(RETURN_ONCE, &source), expected, "{why}:\n{source}");
     }
 }
+
+/// #385 (audit R1, devtools icons.tsx): the icons live in a module-private object, rendered
+/// only by tags of a `const` looked up in it (`const C = icons[name]; <C id={name} />`), the
+/// tag passing a `.map` callback's parameter (plain): every render site seen, each value
+/// fixed for the instance. The runtime's agreement is `solid_equiv/tests/prop_constancy.rs`
+/// (`lookup-tag-plain`, `lookup-tag-expression`).
+#[test]
+fn lookup_tags_of_a_private_object() {
+    let module = |object: &str, extra: &str, tag: &str| {
+        format!(
+            "const Close = ({{ id }}) => <svg id={{`c_${{id}}`}} />;\nfunction Open(props) {{ const id = props.id; return <i id={{id}} />; }}\n{object}\nfor (const k in icons) {{}}\n{extra}\nexport const App = (p: any) => <div>{{Object.keys(icons).map((name) => {{ const C = icons[name] as any; return {tag}; }})}}</div>;\n"
+        )
+    };
+    let object = "const icons = { Close, Open, Dot: ({ id }) => <i id={id} /> } as const;";
+    let tag = "<C id={name} />";
+    let source = module(object, "", tag);
+    assert_none(DESTRUCTURE, &source);
+    assert_none(REACTIVITY, &source);
+    // Each case: the reports of `Close`'s destructured parameter and of `Open`'s snapshot.
+    for (why, object, extra, tag, reports) in [
+        (
+            "a value that changes",
+            object,
+            "",
+            "<C id={p.id} />",
+            (1, 1),
+        ),
+        ("a spread", object, "", "<C id={name} {...p} />", (1, 1)),
+        (
+            "the object exported",
+            "export const icons = { Close, Open, Dot: ({ id }) => <i id={id} /> };",
+            "",
+            tag,
+            (1, 1),
+        ),
+        (
+            "the object written",
+            object,
+            "(icons as any).Close = Open;",
+            tag,
+            (1, 1),
+        ),
+        (
+            "its values read",
+            object,
+            "Object.values(icons);",
+            tag,
+            (1, 1),
+        ),
+        (
+            "its entries read",
+            object,
+            "Object.entries(icons);",
+            tag,
+            (1, 1),
+        ),
+        (
+            "a lookup passed on",
+            object,
+            "export const leak = icons.Open;",
+            tag,
+            (1, 1),
+        ),
+        // `Open` has a tag of its own, so the object holds no lookup of it: `Close` keeps its
+        // lookup tags, `Open` its snapshot (the property is a use its own tags don't account).
+        (
+            "a function rendered elsewhere",
+            object,
+            "export const D = () => <Open id=\"x\" />;",
+            tag,
+            (0, 1),
+        ),
+        (
+            "a function passed on",
+            object,
+            "export const leak = Open;",
+            tag,
+            (1, 1),
+        ),
+        (
+            "a function held twice",
+            object,
+            "const more = { Open };\nfor (const k in more) {}",
+            tag,
+            (1, 1),
+        ),
+        (
+            "a `let` object",
+            &object.replace("const icons", "let icons"),
+            "",
+            tag,
+            (1, 1),
+        ),
+    ] {
+        let source = module(object, extra, tag);
+        assert_eq!(
+            (
+                reported(DESTRUCTURE, &source),
+                reported(REACTIVITY, &source)
+            ),
+            reports,
+            "{why}:\n{source}"
+        );
+    }
+    // A lookup used other than as a tag, or a `let` lookup.
+    for source in [
+        module(object, "", "(console.log(C), <C id={name} />)"),
+        module(object, "", tag).replace("const C =", "let C ="),
+    ] {
+        assert_eq!(reported(DESTRUCTURE, &source), 1, "{source}");
+        assert_eq!(reported(REACTIVITY, &source), 1, "{source}");
+    }
+}

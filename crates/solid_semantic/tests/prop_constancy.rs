@@ -1064,3 +1064,125 @@ fn getters_and_methods_are_another_variant() {
         assert!(!prop(&call, "t").is_constant(), "{accessor}");
     }
 }
+
+#[test]
+fn lookup_tags_of_a_private_object() {
+    // #385 (audit R1, devtools icons.tsx): `const C = o[k]; <C … />` over a `const` object
+    // whose every use is a lookup, gives its keys (`for…in`, `Object.keys`) or is a type
+    // query; each function held there alone; each lookup used only as tags. Every tag is a
+    // site of every function the object holds.
+    let shape = |object: &str, extra: &str, tag: &str| {
+        format!(
+            r#"
+import * as s from 'solid-js';
+export type P<ID extends keyof typeof embed> = s.Component<{{id: ID}}>;
+const ArrowRight: P<'ArrowRight'> = ({{id}}) => {{ /*C*/ return <svg id={{`i_${{id}}`}} />; }};
+const Eye = ({{id}}: {{id: string}}) => <svg id={{`i_${{id}}`}} />;
+{object}
+export const icon: any = {{}};
+for (const name in embed) {{ icon[name] = 1; }}
+{extra}
+export const Mount = (p: any) => <div>{{(Object.keys(embed) as (keyof typeof embed)[]).map(name => {{ const IconComp = embed[name] as P<any>; return {tag}; }})}}</div>;
+"#
+        )
+    };
+    let object = "const embed = { ArrowRight, Eye: Eye, Dot: ({id}) => <i id={id} />, Again: ArrowRight } as const;";
+    let tag = "<IconComp id={name} />";
+    assert_eq!(prop(&shape(object, "", tag), "id"), Constancy::Constant);
+    assert_eq!(
+        constancy(&shape(object, "", tag), "C", "id").1,
+        Constancy::Constant
+    );
+    assert_eq!(
+        prop(&shape(object, "", "<IconComp id={name} other={1} />"), "id"),
+        Constancy::Constant
+    );
+    for (why, object, extra, tag) in [
+        ("a value that changes", object, "", "<IconComp id={p.id} />"),
+        ("a spread", object, "", "<IconComp id={name} {...p} />"),
+        (
+            "the object exported",
+            "export const embed = { ArrowRight, Eye };",
+            "",
+            tag,
+        ),
+        ("the object written", object, "embed.Eye = ArrowRight;", tag),
+        ("the object passed on", object, "console.log(embed);", tag),
+        ("its values read", object, "Object.values(embed);", tag),
+        ("its entries read", object, "Object.entries(embed);", tag),
+        (
+            "a lookup passed on",
+            object,
+            "export const leak = embed['ArrowRight'];",
+            tag,
+        ),
+        (
+            "the function's binding used again",
+            object,
+            "export const again = ArrowRight;",
+            tag,
+        ),
+        (
+            "the function rendered directly",
+            object,
+            "export const D = () => <ArrowRight id=\"x\" />;",
+            tag,
+        ),
+        (
+            "held by two objects",
+            object,
+            "const other = { ArrowRight }; for (const k in other) {}",
+            tag,
+        ),
+        (
+            "a `let` object",
+            "let embed = { ArrowRight, Eye };",
+            "",
+            tag,
+        ),
+    ] {
+        assert!(
+            unknown(prop(&shape(object, extra, tag), "id")).is_some(),
+            "{why}: {}",
+            shape(object, extra, tag)
+        );
+    }
+    // The lookup used other than as a tag.
+    let source = shape(
+        object,
+        "",
+        "(console.log(IconComp), <IconComp id={name} />)",
+    );
+    assert!(unknown(prop(&source, "id")).is_some(), "{source}");
+    // A `let` lookup.
+    let source = shape(object, "", tag).replace("const IconComp", "let IconComp");
+    assert!(unknown(prop(&source, "id")).is_some(), "{source}");
+    // A getter's function runs to read the property, and what it returns renders: neither is
+    // held. The data properties beside it keep their lookup tags.
+    let source = shape(
+        "const embed = { ArrowRight, get Eye() { return ({id}: any) => { /*G*/ return <i id={id} />; }; } };",
+        "",
+        tag,
+    );
+    assert_eq!(prop(&source, "id"), Constancy::Constant, "{source}");
+    assert!(
+        unknown(constancy(&source, "G", "id").0).is_some(),
+        "{source}"
+    );
+    let source = shape(
+        "const embed = { ArrowRight, get Eye() { /*G*/ return 1; } };",
+        "",
+        tag,
+    );
+    assert!(
+        unknown(constancy(&source, "G", "id").0).is_some(),
+        "{source}"
+    );
+    // `__proto__: F` sets the prototype: no property, nothing held.
+    let source = shape(
+        "const embed = { __proto__: ArrowRight, Eye } as any;",
+        "",
+        tag,
+    );
+    assert!(unknown(prop(&source, "id")).is_some(), "{source}");
+}

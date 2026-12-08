@@ -6,7 +6,9 @@
 //! is a tag of this module (the component neither escapes nor is called: an exported component
 //! is `Unknown`, its other modules' tags unseen) and every tag passes there a value the compiler
 //! writes as a plain data property (a keyed `<For>` item, a `<Show keyed>` parameter, a
-//! forwarded `ctx={ctx}`), a constant, or nothing (no spread, no namespaced attribute). Built on
+//! forwarded `ctx={ctx}`), a constant, or nothing (no spread, no namespaced attribute). A tag
+//! may name the component itself, a member of a `const` object holding it, or (#385) a `const`
+//! looked up in such an object (`const C = icons[name]; <C id={name} />`). Built on
 //! first use, by a rule about to report on the props premise (never before its cheaper checks),
 //! from the call graph ([`CheckCx::calls`]), the JSX facts (the compiler's plain-or-getter
 //! decision) and the evaluation fact ([`CheckCx::reruns`]); one walk of the module, skipped when

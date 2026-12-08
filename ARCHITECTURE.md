@@ -742,7 +742,8 @@ every one tested reported and not reported, every fix applied and re-checked):
   direct call whose arguments are primitive literals or object literals of them
   (`Calls::function_use`), or every key it takes (a plain local, a default the evaluation
   fact proves constant; a rest only when every prop is) is constant at every render site of a
-  component only this module's tags render (`CheckCx::prop_constancy`): there it holds what
+  component only this module's tags render (its binding's, member tags, or the tags of a
+  lookup `const C = o[k]` of a private `const` object holding it: `CheckCx::prop_constancy`): there it holds what
   `props.key` would; and a prop's value destructured in the body (`const { a } =
   props.inbox`) when one of its locals is read in a tracked JSX position (a read through it
   included: `a()`), fixed by reading each member at its uses and removing the declaration. No
@@ -950,8 +951,9 @@ every one tested reported and not reported, every fix applied and re-checked):
   props`: the props premise, a component's
   props may change; not a key `omit` removes or a later argument of `merge` defines; not when
   every read is a prop the per-prop constancy fact, `CheckCx::prop_constancy`, proves constant
-  at every render site: a component only this module's tags (its binding's, or member tags of a
-  `const` object), direct calls with an object literal of constants and row callbacks over a
+  at every render site: a component only this module's tags (its binding's, member tags of a
+  `const` object, or the tags of a lookup `const C = o[k]` of a private `const` object
+  holding it), direct calls with an object literal of constants and row callbacks over a
   `const` array of such literals run, each passing a constant, a
   value the compiler writes as a plain data property (a keyed `<For>` item, a `<Show keyed>`
   parameter, a forwarded identifier) or nothing, the props never written, `merge`'s default a
