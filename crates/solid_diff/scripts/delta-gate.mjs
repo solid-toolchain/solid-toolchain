@@ -5,6 +5,8 @@
 //   node delta-gate.mjs diff <base report> <head report> <out prefix> [--rule <id>]... [--sets <sets>]
 //       [--client-base <report> --client-head <report> [--client-sets <sets>]]
 //       [--project-base <report> --project-head <report>]
+//       [--hydration-unknown-base <report> --hydration-unknown-head <report>]
+//       [--hydratable-base <report> --hydratable-head <report>] [--hydration-sets <sets>]
 //
 // `inputs` writes the inputs both sides are checked on, once, so the two read the same files:
 // `rule-tests/` (every string literal of the rules' tests that may be a module, from each
@@ -24,7 +26,11 @@
 // `<out prefix>.tsv` (the same rows, untruncated), then the per-rule summary (one line per
 // rule, set and pass: both sides' totals of reports and fixes, and what was lost, gained or
 // changed) to `<out prefix>.summary.tsv`, `.summary.json` and `.summary.md` (for a PR body), and
-// prints it last.
+// prints it. With `--hydration-unknown-*` and `--hydratable-*` (the hydration passes'
+// `SOLID_DIFF_CHECKS_HYDRATION_UNKNOWN_REPORT` and `SOLID_DIFF_CHECKS_HYDRATABLE_REPORT` files,
+// over `--hydration-sets`), a second section follows, under its own heading, with the same
+// table and summary of those passes alone, in `<out prefix>.hydration.md`, `.hydration.tsv` and
+// `.hydration.summary.*`: the first section and its files are what they are without it.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -468,7 +474,11 @@ function setOf(file) {
 // The passes, in their order: `compile` (the compile API's `check`, no project host) and
 // `client-host` (a client-build project host: checks.rs's `client_host_diagnostics`), and
 // `project` (`solid-check` over the installed fixture projects: tests/projects.rs).
-const PASSES = ["compile", "client-host", "project"];
+// The hydration passes, a section of their own: `hydration-unknown` (a host that knows the
+// compile but not whether it hydrates: checks.rs's `host_rule_diagnostics`) and `hydratable`
+// (the compile API's `check` with `hydratable: true`).
+const HYDRATION_PASSES = ["hydration-unknown", "hydratable"];
+const PASSES = ["compile", "client-host", "project", ...HYDRATION_PASSES];
 
 // The changes between two reports' entries (already filtered), as rows: `pass` labels them.
 // Entries are matched by file, position (the start's line and column) and rule; within one key,
@@ -643,8 +653,6 @@ function diff(args) {
   const checkSets = new Set([...sets].filter(set => set !== "projects"));
   // The client-host pass's sets (default: every set of the checks test).
   const clientSets = new Set((options["client-sets"]?.[0] ?? [...checkSets].join(",")).split(","));
-  const keep = (entry, within) => (rules.size === 0 || rules.has(entry.rule)) && within.has(setOf(entry.file));
-  const sides = [];
   const reports = [];
   if (baseFile !== "-" && headFile !== "-") reports.push(["compile", baseFile, headFile, checkSets]);
   if (options["client-base"] && options["client-head"]) {
@@ -653,6 +661,39 @@ function diff(args) {
   if (options["project-base"] && options["project-head"]) {
     reports.push(["project", options["project-base"][0], options["project-head"][0], new Set(["projects"])]);
   }
+  section(reports, rules, outPrefix);
+  // The hydration passes (#364): a section and files of their own, after the rest, which they
+  // leave as it is without them.
+  const hydrationSets = new Set((options["hydration-sets"]?.[0] ?? [...checkSets].join(",")).split(","));
+  const hydration = [];
+  for (const pass of HYDRATION_PASSES) {
+    if (options[`${pass}-base`] && options[`${pass}-head`]) {
+      hydration.push([pass, options[`${pass}-base`][0], options[`${pass}-head`][0], hydrationSets]);
+    }
+  }
+  if (hydration.length) {
+    process.stdout.write(
+      [
+        "",
+        `${HYDRATION_HEADING}: hydration unknown and \`hydratable: true\` (the \`compile\` pass's is \`hydratable: false\`)`,
+        "",
+        ""
+      ].join("\n")
+    );
+    section(hydration, rules, `${outPrefix}.hydration`);
+  }
+  return 0;
+}
+
+// The hydration section's first line on stdout (delta-gate.yml splits the job summary there).
+const HYDRATION_HEADING = "### Hydration passes";
+
+// One section of the output: the changed rows of `reports` (each `[pass, base report, head
+// report, sets]`), as a table on stdout and in `<out prefix>.md` and `.tsv`, then the per-rule
+// summary in `<out prefix>.summary.{tsv,json,md}` and last on stdout.
+function section(reports, rules, outPrefix) {
+  const keep = (entry, within) => (rules.size === 0 || rules.has(entry.rule)) && within.has(setOf(entry.file));
+  const sides = [];
   const rows = [];
   for (const [pass, baseReport, headReport, within] of reports) {
     const baseEntries = parseReport(baseReport).filter(entry => keep(entry, within));
@@ -723,7 +764,6 @@ function diff(args) {
       ""
     ].join("\n")
   );
-  return 0;
 }
 
 process.exitCode = main(process.argv.slice(2));
