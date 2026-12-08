@@ -1,0 +1,5 @@
+# #385 R2 (audit, tanstack solid-start-client GenericHydrate.tsx:360): a snapshot handed to a
+# local component that reads the prop once, in onSettled, vs the read in place: equal here, since
+# no update comes before the settle. Not a proof: a receiver created after an update logs the old
+# value (audit-r2-show-settled), so solid/reactivity still reports A
+# (`a_snapshot_passed_to_a_component_that_reads_it_is_reported`).

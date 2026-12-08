@@ -1011,8 +1011,16 @@ every one tested reported and not reported, every fix applied and re-checked):
   a JSX tag, a use inside an expression marked `/*@static*/` (at any depth), a cleanup or a
   computation under an owner the module does not show to outlive it (`Timing::detached`:
   a `createRoot` callback and what it calls), code whose timing the facts do not show (a
-  callback passed to a component or a function, `queueMicrotask`, `promise.then`), and a
-  module that may be a classic script.
+  callback passed to a component or a function, `queueMicrotask`, `promise.then`), a
+  module that may be a classic script, and a value handed whole (`<B key={x} />`) to a
+  component of this module that never reads that prop where its code runs (#385 R2,
+  `CheckCx::never_read_by_receiver`: `B` rendered only by this module's tags and direct calls,
+  every render site seen; its plain props parameter used only as `p.k` reads, never written,
+  its `arguments` unread; `p.key` read only inside the callback of `onMount` from `solid-js`,
+  which Solid 2.0.4 does not export, so it never runs; a method called on `p` where it runs is
+  inert at every site): a getter there would show nothing new either. A read once per instance
+  (setup, `onSettled`) is not enough: a component created after an update, under `<Show>`,
+  reads the parent's first value from a snapshot and the current one from a getter.
   A second kind: a signal read after an `await` in an async computation (the `async` compute
   function written in place in a proven `createMemo`, `createEffect` or `createRenderEffect`
   created by a top-level statement of a component's body): in its own code (not a callback, a
