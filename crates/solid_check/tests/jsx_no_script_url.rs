@@ -1998,6 +1998,79 @@ fn a_dead_zone_or_an_overriding_finally_is_not_reported() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// A certain throw where a class is defined (a static initializer, a static block, a field's
+/// computed key: `Modes`, "Class definitions") ends the path as one written around it: the
+/// element after it is never built. Twins: code of the class that runs later (an instance
+/// field, a method), that a build may delete (a method's computed key, the heritage, a key
+/// with no initializer), a dead-zone read (not read in a class), a throw caught.
+#[test]
+fn a_certain_throw_where_a_class_is_defined_is_not_reported() {
+    const SINK: &str = r#"<a href="javascript:x">x</a>"#;
+    const SPAN: &str = r#"href="javascript:x""#;
+    // (the component's code before its `return`, reported).
+    let shapes: &[(&str, bool)] = &[
+        ("class A { static x = null.y; }", false),
+        ("class A { static { null.y; } }", false),
+        ("class A { [null.y] = 1; }", false),
+        ("class A { static a = 1; static [null.y] = 2; }", false),
+        ("const B = class { static x = null.y; };", false),
+        (
+            "const boom = () => { throw 0; }; class A { static x = boom(); }",
+            false,
+        ),
+        (
+            "const f = () => { class A { static x = null.y; } }; f();",
+            false,
+        ),
+        // Twins.
+        ("class A { x = null.y; }", true),
+        ("class A { static m() { null.y; } }", true),
+        ("class A { [null.y]() {} }", true),
+        ("class A extends null.y {}", true),
+        ("class A { [null.y]; }", true),
+        ("class A { static x = u.y; } let u = {};", true),
+        ("try { class A { static x = null.y; } } catch {}", true),
+        ("const f = () => { class A { static x = null.y; } };", true),
+        ("class A { static x = null?.y; }", true),
+        // A call marked `/*#__PURE__*/`, or of a function marked `/*#__NO_SIDE_EFFECTS__*/`:
+        // terser and Vite 8's default build (Rolldown) delete it when its value is unused,
+        // class and all, and the code after it runs (review 2026-12-08).
+        (
+            "const boom = () => { throw 0; }; class A { static x = /*#__PURE__*/ boom(); }",
+            true,
+        ),
+        (
+            "const boom = () => { throw 0; }; class A { [/*@__PURE__*/ boom()] = 1; }",
+            true,
+        ),
+        (
+            "/*#__NO_SIDE_EFFECTS__*/ function boom() { throw 0; } class A { static x = boom(); }",
+            true,
+        ),
+        (
+            "const boom = /*#__NO_SIDE_EFFECTS__*/ () => { throw 0; }; const v = boom();",
+            true,
+        ),
+        (
+            "const boom = () => { throw 0; }; const v = /*#__PURE__*/ boom();",
+            true,
+        ),
+        ("const v = /*#__PURE__*/ (() => { throw 0; })();", true),
+    ];
+    let mut failures = Vec::new();
+    for (code, live) in shapes {
+        let shape = format!("export const App = () => {{ {code} return <main>SINK</main>; }};");
+        let source = format!("{}\n", shape.replace("SINK", SINK));
+        let expected: &[&str] = if *live { &[SPAN] } else { &[] };
+        for setup in [&JSX, &TSX] {
+            if reported(setup, &source) != expected {
+                failures.push(format!("expected {expected:?}: {source}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// A finalizer that always ends normally does not override the `return` of its block: a
 /// `break` or `continue` of its own loop, label or `switch`, a `return` or `throw` that never
 /// runs, a `throw` (or a certain throw) a `try` of its own catches (`Modes::finally_overrides`).
@@ -2045,6 +2118,29 @@ fn a_finally_that_ends_normally_is_reported() {
         ),
         ("do { break; } while (true);", "T", true),
         ("if (0.1 + 0.2 === 0.3) return null;", "T", true),
+        // A `while` or `for` loop whose body breaks among its own statements, with no
+        // `continue` of its own: each pass leaves it.
+        ("for (;;) { break; }", "T", true),
+        ("for (;;) break;", "T", true),
+        ("while (true) { void 0; break; }", "T", true),
+        ("for (;;) { if (globalThis.x) void 0; break; }", "T", true),
+        (
+            "while (true) { for (const j of [1]) { continue; } break; }",
+            "T",
+            true,
+        ),
+        ("for (let i = 0; ; i++) { break; }", "T", true),
+        // A class's code that does not run where it is defined, or that a build may delete
+        // there: an instance field's initializer, a method's body, a field's key with no
+        // initializer (Babel's TypeScript preset drops it), a method's computed key and the
+        // heritage (Babel's and SWC's ES5 output put them in a `/*#__PURE__*/` IIFE).
+        ("class A { x = null.y; }", "T", true),
+        ("class A { static m() { null.y; } }", "T", true),
+        ("class A { static x = () => null.y; }", "T", true),
+        ("class A { [null.y]; }", "T", true),
+        ("class A { [null.y]() {} }", "T", true),
+        ("class A extends null.y {}", "T", true),
+        ("class A { static x = globalThis.y; }", "T", true),
         // Twins.
         ("for (const i of [1]) { return null; }", "T", false),
         (
@@ -2066,7 +2162,23 @@ fn a_finally_that_ends_normally_is_reported() {
         ("if (globalThis.x) throw 0;", "T", false),
         ("while (globalThis.x) {}", "T", false),
         ("while (true) {}", "T", false),
-        ("for (;;) { break; }", "T", false),
+        (
+            "for (;;) { if (globalThis.x) continue; break; }",
+            "T",
+            false,
+        ),
+        (
+            "while (true) { if (globalThis.x) { continue; } break; }",
+            "T",
+            false,
+        ),
+        (
+            "m: while (true) { for (const j of [1]) { continue m; } break; }",
+            "T",
+            false,
+        ),
+        ("for (;;) { if (globalThis.x) break; }", "T", false),
+        ("for (;;) { l: { break l; } }", "T", false),
         ("try { throw 0; } catch { throw 1; }", "T", false),
         ("try { throw null; } catch ({ a }) { void a; }", "T", false),
         ("try { void 0; } finally { throw 0; }", "T", false),
@@ -2078,6 +2190,16 @@ fn a_finally_that_ends_normally_is_reported() {
         // leaves it for the loop around; a return the server build may run; a loop left only
         // through a conditional `break`; a `catch` pattern's default (review probes, 2026-12-08).
         ("class A { static { throw 0; } }", "T", false),
+        // A certain throw where a class is defined (follow-up 1, review 2026-12-08): a static
+        // initializer, a static block, a field's computed key, after another static.
+        ("class A { static x = null.y; }", "T", false),
+        ("class A { static #x = null.y; }", "T", false),
+        ("class A { static { null.y; } }", "T", false),
+        ("class A { [null.y] = 1; }", "T", false),
+        ("class A { static [null.y] = 1; }", "T", false),
+        ("class A { static a = 1; static x = null.y; }", "T", false),
+        ("const B = class { static x = null.y; };", "T", false),
+        ("class A { static x = (() => { throw 0; })(); }", "T", false),
         (
             "switch (1) { case 1: continue; }",
             "for (const k of [1]) { T } return null;",

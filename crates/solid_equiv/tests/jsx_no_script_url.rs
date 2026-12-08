@@ -1085,6 +1085,43 @@ const Inner = () => <main><For each={[1]}>{() => <div><a href="javascript:void(0
         r#"const Inner = () => { try { try { return <main><div><a href="javascript:void(0)">x</a></div></main>; } finally { try { throw null; } catch ({ a }) { void a; } } } catch {} return <main />; };"#,
         Safe,
     ),
+    // A certain throw where a class is defined (a static initializer or block, a field's
+    // computed key) ends the finalizer abruptly, and the code after the class never runs; an
+    // instance field's initializer runs at construction. A loop whose body breaks among its own
+    // statements ends (the test's own pins: `solid_check/tests/jsx_no_script_url.rs`,
+    // `a_finally_that_ends_normally_is_reported`, `a_certain_throw_where_a_class_is_defined_is_not_reported`).
+    probe(
+        r#"const Inner = () => { try { try { return <main><div><a href="javascript:void(0)">x</a></div></main>; } finally { class A { static x = null.y; } } } catch {} return <main />; };"#,
+        Safe,
+    ),
+    probe(
+        r#"const Inner = () => { try { try { return <main><div><a href="javascript:void(0)">x</a></div></main>; } finally { class A { [null.y] = 1; } } } catch {} return <main />; };"#,
+        Safe,
+    ),
+    probe(
+        r#"const Inner = () => { try { try { return <main><div><a href="javascript:void(0)">x</a></div></main>; } finally { class A { static a = 1; static { null.y; } } } } catch {} return <main />; };"#,
+        Safe,
+    ),
+    probe(
+        r#"const Inner = () => { try { try { return <main><div><a href="javascript:void(0)">x</a></div></main>; } finally { class A { x = null.y; } } } catch {} return <main />; };"#,
+        Reported(1),
+    ),
+    probe(
+        r#"const Inner = () => { try { class A { static x = null.y; } return <main><div><a href="javascript:void(0)">x</a></div></main>; } catch {} return <main />; };"#,
+        Safe,
+    ),
+    probe(
+        r#"const Inner = () => { try { class A { static m() { null.y; } } return <main><div><a href="javascript:void(0)">x</a></div></main>; } catch {} return <main />; };"#,
+        Reported(1),
+    ),
+    probe(
+        r#"const Inner = () => { try { try { return <main><div><a href="javascript:void(0)">x</a></div></main>; } finally { for (;;) { void 0; break; } } } catch {} return <main />; };"#,
+        Reported(1),
+    ),
+    probe(
+        r#"const Inner = () => { try { try { return <main><div><a href="javascript:void(0)">x</a></div></main>; } finally { while (true) { for (const j of [1]) { continue; } break; } } } catch {} return <main />; };"#,
+        Reported(1),
+    ),
     // An insert of the same template that always throws (D2's call, read at a native
     // element's child): with no boundary above, the client's render effect throws out of the
     // template's code (with one, it routes the throw there and the boundary shows its
