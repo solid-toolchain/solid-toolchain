@@ -72,6 +72,12 @@
   fallback={b}>a</Show>`, `<>{c ? a : b}</>`): nothing runs between the two. No fix where the
   condition reads a binding holding a snapshot (`const ok = !props.user`, `({ on }) => …`):
   moved into JSX it reads the same snapshot, so the fix would change nothing (#149). No fix
+  where a branch runs code of its own while it is built (#384: `props.when._h(props)`,
+  `render()`, a listener or `ref` made by a call, a spread merged where the element is made):
+  the fix builds it in a computation, which a source that code reads would re-run though the
+  condition did not change. A branch is JSX the renderer builds on its own (what the compiler
+  wraps, a component, its props) or reads values whose change it renders (a prop, a store
+  member, a signal's or memo's accessor). No fix
   where code that may run before the first render settles may write what the test reads
   (`CheckCx::settle_writes`, #318, #343: a timer, a microtask, either half of an effect, a
   render effect, a memo, `onSettled`, a ref, an inserted child, a component's setup, the
