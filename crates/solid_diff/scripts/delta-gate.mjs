@@ -711,7 +711,8 @@ function section(reports, rules, outPrefix) {
   ];
   fs.writeFileSync(`${outPrefix}.tsv`, tsv.join("\n") + "\n");
   const cell = text => {
-    const short = text.length > 140 ? `${text.slice(0, 137)}…` : text;
+    const points = Array.from(text);
+    const short = points.length > 140 ? `${points.slice(0, 137).join("")}…` : text;
     return (short || "—").replaceAll("|", "\\|").replaceAll("`", "'");
   };
   const counts = new Map();

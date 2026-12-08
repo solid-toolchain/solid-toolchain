@@ -38,6 +38,9 @@ use solidjs_compiler::{
     CheckOptions, CheckRule, CompileOptions, Diagnostic, Severity, check, check_rules, compile,
 };
 
+const COMPILE_REPORT: &str = "SOLID_DIFF_CHECKS_REPORT";
+const CLIENT_REPORT: &str = "SOLID_DIFF_CHECKS_CLIENT_REPORT";
+
 /// Every JSX input and every script (`.ts`/`.js`/`.mts`/`.mjs`/`.cts`/`.cjs`, no declaration
 /// file): server functions, stores and hooks live in plain modules (#334).
 fn inputs() -> Vec<Input> {
@@ -269,16 +272,35 @@ impl Hydration {
 }
 
 #[test]
-fn delta_gate_detects_the_hydratable_report_variable() {
+fn delta_gate_uses_the_checks_report_variables() {
     // The gate can copy this reporter to a revision that has no script at build time.
     let gate = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/scripts/delta-gate.sh"
     ))
     .expect("read delta-gate.sh");
-    let variable = Hydration::Hydratable.report_variable();
-    assert!(gate.contains(&format!("!= *{variable}*")));
-    assert!(gate.contains(&format!("export {variable}=")));
+    let hydratable = Hydration::Hydratable.report_variable();
+    for variable in [
+        COMPILE_REPORT,
+        CLIENT_REPORT,
+        Hydration::Unknown.report_variable(),
+        hydratable,
+    ] {
+        assert!(
+            gate.contains(&format!("export {variable}=")),
+            "delta-gate.sh must export {variable}"
+        );
+    }
+    for detection in [
+        format!("grep -q {CLIENT_REPORT} "),
+        format!("== *{CLIENT_REPORT}*"),
+        format!("!= *{hydratable}*"),
+    ] {
+        assert!(
+            gate.contains(&detection),
+            "delta-gate.sh must detect the reporter with `{detection}`"
+        );
+    }
 }
 
 /// The rules' diagnostics on `source` in a hydration pass ([`Hydration`]), of the compile
@@ -494,7 +516,7 @@ fn rules_over_every_input() {
     let mut fixes = 0;
     // The client-host pass (`client_host_diagnostics`): its own report, of the same inputs (the
     // corpus only with `SOLID_DIFF_CHECKS_CLIENT_CORPUS`).
-    let client_path = std::env::var_os("SOLID_DIFF_CHECKS_CLIENT_REPORT");
+    let client_path = std::env::var_os(CLIENT_REPORT);
     let client_corpus = std::env::var_os("SOLID_DIFF_CHECKS_CLIENT_CORPUS").is_some();
     let mut client = String::new();
     let mut client_pass = |key: &str, input: &Input, options: &CompileOptions| {
@@ -609,7 +631,7 @@ fn rules_over_every_input() {
                 .or_default() += 1;
         }
     }
-    if let Some(path) = std::env::var_os("SOLID_DIFF_CHECKS_REPORT") {
+    if let Some(path) = std::env::var_os(COMPILE_REPORT) {
         std::fs::write(path, &report).expect("write the report");
     }
     if let Some(path) = &client_path {

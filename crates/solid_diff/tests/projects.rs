@@ -35,9 +35,20 @@ use std::process::Command;
 use serde_json::Value;
 
 const CHILD: &str = "SOLID_DIFF_PROJECTS_CHILD";
+const PROJECTS_REPORT: &str = "SOLID_DIFF_PROJECTS_REPORT";
 
 fn manifest_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+#[test]
+fn delta_gate_uses_the_projects_report_variable() {
+    let gate = std::fs::read_to_string(manifest_dir().join("scripts/delta-gate.sh"))
+        .expect("read delta-gate.sh");
+    assert!(
+        gate.contains(&format!("export {PROJECTS_REPORT}=")),
+        "delta-gate.sh must export {PROJECTS_REPORT}"
+    );
 }
 
 /// The fixture projects' sources: `SOLID_DIFF_PROJECTS` (the delta gate passes the head's to
@@ -373,7 +384,8 @@ fn projects_over_fixtures() {
     if std::env::var_os("SOLID_DIFF_PROJECTS_DIR").is_none() {
         let _ = std::fs::remove_dir_all(&out);
     }
-    if let Some(path) = std::env::var_os("SOLID_DIFF_PROJECTS_REPORT") {
+    let report_path = std::env::var_os(PROJECTS_REPORT);
+    if let Some(path) = &report_path {
         std::fs::write(path, &report).expect("write the project report");
     }
     let path = manifest_dir().join("projects.golden");
@@ -382,7 +394,7 @@ fn projects_over_fixtures() {
         return;
     }
     // The delta gate runs the head's fixtures on both sides: only its report counts there.
-    if std::env::var_os("SOLID_DIFF_PROJECTS_REPORT").is_some() {
+    if report_path.is_some() {
         return;
     }
     let expected = std::fs::read_to_string(&path).unwrap_or_default();
