@@ -1272,6 +1272,17 @@ fn starving_code_is_silent_274() {
     let signal = "import { createSignal, createEffect, createMemo } from \"solid-js\";\nconst [n, setN] = createSignal(0);\n";
     pairs(&[
         ("while (true) {}", "for (let i = 0; i < 1000; i++) {}"),
+        // A certain throw before the loop makes it dead, but not one a build deletes: a call
+        // marked `/*#__PURE__*/` (or of a function marked `/*#__NO_SIDE_EFFECTS__*/`) whose
+        // value is unused, class and all (terser, Rolldown; review 2026-12-08).
+        (
+            "const boom = () => { throw 0; };\nsetTimeout(() => { class A { static x = /*#__PURE__*/ boom(); } while (true) {} }, 0);",
+            "setTimeout(() => { class A { static x = null.y; } while (true) {} }, 0);",
+        ),
+        (
+            "/*#__NO_SIDE_EFFECTS__*/ function boom() { throw 0; }\nsetTimeout(() => { boom(); while (true) {} }, 0);",
+            "function boom() { throw 0; }\nsetTimeout(() => { boom(); while (true) {} }, 0);",
+        ),
         ("for (;;) {}", "for (let i = 0; i <= 1000; i += 1) {}"),
         (
             "do {} while (1);",

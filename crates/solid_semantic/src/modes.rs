@@ -216,9 +216,11 @@
 //!   binding a build lowers to `var` is `undefined` there, whose member read throws as well.
 //!   Read in the second walk only: the first does not record a function whose code such a
 //!   read ends;
-//! - a call, not optional, of a function literal (an IIFE) or of a binding the caller proves
-//!   always holds one function ([`Dead::bound`]), neither `async` nor a generator nor holding a
-//!   directive but `"use strict"` (a pass may leave a stub in its place), whose own
+//! - a call, not optional, not marked `/*#__PURE__*/`, of a function literal (an IIFE) or of a
+//!   binding the caller proves always holds one function ([`Dead::bound`]), neither `async` nor
+//!   a generator nor marked `/*#__NO_SIDE_EFFECTS__*/` nor holding a directive but
+//!   `"use strict"` (a pass may leave a stub in its place; terser and Vite 8's default build
+//!   delete such a call whose value is unused, throw and all, held 2026-12-08), whose own
 //!   code never completes normally in that build: the end of its body is `Never` there, and no
 //!   `return` may run. Its own code only: a first walk records it, with no call read (one
 //!   level, so the answer never depends on which function the walk meets first);
@@ -231,14 +233,35 @@
 //!   `children` an array in one getter).
 //!
 //! No step is read where the code is not evaluated with the code around it: in JSX (the
-//! transform moves its parts into getters and effects), in a class (fields run at
-//! construction), in a destructuring pattern or a `for … in`/`of` target (evaluated after the
+//! transform moves its parts into getters and effects), in a class's instance fields (run at
+//! construction) and decorators (see "Class definitions"), in a destructuring pattern or a `for … in`/`of` target (evaluated after the
 //! value, though written first); an arm keeps the reach it started with. [`Modes::load`] is the
 //! reach at the module body's end: `Never` in a build where it never completes, so that nothing
 //! imports the module ([`crate::called`] then counts an export as no way to run, the converse
 //! of ruling L, only where the caller proves nothing reads its bindings once its body fails:
 //! no import cycle, [`crate::imports::acyclic`], and a loader that rethrows a failed module to
 //! every later import). In a classic script nothing is read.
+//!
+//! **Class definitions** (every walk; [`Defining`]). A class not `declare`d runs, where it is
+//! written, the computed keys of its fields and then its static initializers and static blocks
+//! in the order written. The computed key of each field with an initializer (not abstract, not
+//! `declare`d) starts from where the class is defined; each static initializer and static block
+//! from where the previous one ends; what follows the class from where all of them end (a
+//! certain throw in any of them: never). Their certain throws are read as the code around the
+//! class, but a read in a temporal dead zone (a class lowered to ES5, or a minifier's view of
+//! one, is not held). Held on the output of TypeScript (with and without
+//! `useDefineForClassFields`, ES5 to ESNext, legacy decorators), esbuild, Babel (ES5, loose or
+//! not), SWC (ES5 to ES2022) and Oxc's transform, each alone and then minified by terser,
+//! esbuild, Oxc's minifier and SWC's (2026-12-08): every one throws at the definition (static
+//! fields are assigned right after the class, an instance field's computed key is hoisted into
+//! a temporary evaluated there). Not read: an instance field's initializer (run at
+//! construction), a field's key with no initializer (Babel's TypeScript preset, which
+//! vite-plugin-solid runs, drops the field, key and all, unless `allowDeclareFields`), an accessor (`accessor x`), a decorator (TypeScript's legacy
+//! decorators run after the class), the heritage and a method's computed key (Babel's and SWC's
+//! ES5 output pass them into a class IIFE marked `/*#__PURE__*/`, which a minifier deletes when
+//! the class is unused, throw and all). The keys are not ordered among themselves (Babel hoists
+//! an instance field's key above the class). A method body runs with the reach of where the
+//! class is defined.
 //!
 //! **Unmounted templates** ([`Modes::find_dead`] under Solid's transform only,
 //! [`Modes::unmounted`]). A template is a native element and the native elements written
@@ -281,7 +304,10 @@
 //! and catches nothing); a `break` or `continue` whose target is outside it (or not found);
 //! or a loop whose exit is not certain (it may never end). So a caller asking whether a
 //! `return` of the block or the handler gives its function's result can withdraw. A `break`
-//! of its own loop or label, a dead `return` and a caught `throw` end it normally. A call
+//! of its own loop or label, a dead `return` and a caught `throw` end it normally, and so does
+//! a `while` or `for` loop whose body is a `break` or holds one among its own statements, with
+//! no `continue` of its own that may run (each pass reaches that `break`; `for (;;) { f();
+//! break; }`). A call
 //! that may throw counts as ending normally, as everywhere in this module, and so does a
 //! `for…of` (it ends, as [`Walk::each`] reads it).
 //!
@@ -929,6 +955,7 @@ impl Modes {
             overriding: Vec::new(),
             finalizers: Vec::new(),
             catching: 0,
+            classes: Vec::new(),
         };
         // Certain throws: a first walk records which functions never return; the second reads
         // them at their calls (one level: a call does not count in the first).
@@ -1828,6 +1855,21 @@ struct Finalizer {
     abrupt: bool,
 }
 
+/// A class being defined ([`Walk::classes`]): the steps its definition runs where it is
+/// written (see the module documentation, "Class definitions").
+struct Defining {
+    /// The reach where it is defined.
+    start: Reach,
+    /// [`Throws::nested`] around it: its definition's steps are read as the code around it.
+    nested: u32,
+    /// The reach after its fields' computed keys, each evaluated from `start`.
+    keys: Reach,
+    /// The reach after its static initializers and static blocks so far, in the order written.
+    statics: Reach,
+    /// Not `declare`d: TypeScript emits it.
+    emitted: bool,
+}
+
 /// What ends a finalizer other than normally ([`Walk::abrupt`]).
 #[derive(Clone, Copy)]
 enum Abrupt {
@@ -1972,6 +2014,8 @@ struct Walk<'s> {
     /// How many `try` blocks with a `catch` the walk is in, in the current function's own
     /// code: a `throw` there is caught ([`Finalizer::catching`]).
     catching: u32,
+    /// The classes whose definition the walk is in, innermost last ([`Defining`]).
+    classes: Vec<Defining>,
 }
 
 fn walk_stop(walk: &mut Walk<'_>) -> bool {
@@ -2200,6 +2244,28 @@ impl Walk<'_> {
         if condition != Reach::RUNS {
             self.cuts += 1;
             self.abrupt(Abrupt::Unending);
+        }
+    }
+
+    /// A `while` or `for` loop's exit `condition` where it starts: [`Walk::cut_by`], unless its
+    /// body breaks `direct`ly ([`breaks_directly`]), where only a `continue` of its own may
+    /// begin another pass and the loop may not end ([`Walk::continued`]).
+    fn loop_exit(&mut self, condition: Reach, direct: bool) {
+        if !direct {
+            self.cut_by(condition);
+        } else if condition != Reach::RUNS {
+            self.cuts += 1;
+        }
+    }
+
+    /// After a loop whose body breaks `direct`ly ([`Walk::loop_exit`]), from `start` with the
+    /// exit `condition`: a `continue` of its own that may run begins another pass, and the loop
+    /// may never end.
+    fn continued(&mut self, target: &Target, start: Reach, condition: Reach, direct: bool) {
+        if direct && condition != Reach::RUNS && target.continues != Reach::NEVER {
+            let reach = std::mem::replace(&mut self.reach, start);
+            self.abrupt(Abrupt::Unending);
+            self.reach = reach;
         }
     }
 
@@ -2683,6 +2749,20 @@ fn nests(kind: AstKind<'_>) -> bool {
     )
 }
 
+/// Whether a loop's `body` is a `break`, or a block with one among its own statements: each pass
+/// that goes on reaches it and leaves the loop (no statement before it jumps forward past it),
+/// so only a `continue` of the loop begins another pass.
+fn breaks_directly(body: &Statement<'_>) -> bool {
+    match body {
+        Statement::BreakStatement(_) => true,
+        Statement::BlockStatement(block) => block
+            .body
+            .iter()
+            .any(|statement| matches!(statement, Statement::BreakStatement(_))),
+        _ => false,
+    }
+}
+
 /// Whether a statement is a loop or a `switch`, through labels: its labels go on its target.
 fn loop_like(statement: &Statement<'_>) -> bool {
     match statement {
@@ -3108,12 +3188,14 @@ impl<'a> Visit<'a> for Walk<'_> {
         self.visit_expression(&statement.test);
         let body = start.and(self.condition(&statement.test, Want::Truthy(true)));
         let leaves = self.condition(&statement.test, Want::Truthy(false));
-        self.cut_by(leaves);
+        let direct = breaks_directly(&statement.body);
+        self.loop_exit(leaves, direct);
         let exit = start.and(leaves);
         self.with_reach(statement.body.span(), body, |walk| {
             walk.visit_statement(&statement.body);
         });
         let target = self.pop_target();
+        self.continued(&target, start, leaves, direct);
         self.reach = exit.or(target.breaks);
         self.depth -= 1;
     }
@@ -3154,20 +3236,21 @@ impl<'a> Visit<'a> for Walk<'_> {
         self.pending = pending;
         self.push_target(TargetKind::Loop);
         let start = self.reach;
-        let (body, exit) = match &statement.test {
+        let direct = breaks_directly(&statement.body);
+        let (body, exit, leaves) = match &statement.test {
             Some(test) => {
                 self.visit_expression(test);
                 let leaves = self.condition(test, Want::Truthy(false));
-                self.cut_by(leaves);
+                self.loop_exit(leaves, direct);
                 (
                     start.and(self.condition(test, Want::Truthy(true))),
                     start.and(leaves),
+                    leaves,
                 )
             }
             None => {
-                self.cuts += 1;
-                self.abrupt(Abrupt::Unending);
-                (start, Reach::NEVER)
+                self.loop_exit(Reach::NEVER, direct);
+                (start, Reach::NEVER, Reach::NEVER)
             }
         };
         let body_end = self.with_reach(statement.body.span(), body, |walk| {
@@ -3180,6 +3263,7 @@ impl<'a> Visit<'a> for Walk<'_> {
             });
         }
         let target = self.pop_target();
+        self.continued(&target, start, leaves, direct);
         self.reach = exit.or(target.breaks);
         self.depth -= 1;
     }
@@ -3518,7 +3602,11 @@ impl<'a> Visit<'a> for Walk<'_> {
         let start = self.extracted_start(function.node_id(), start);
         let span = Span::new(function.params.span.start, function.span.end);
         self.heads.push((function.span.start, span.start));
-        let deferred = function.r#async || function.generator || crossing(function.body.as_deref());
+        // Marked `/*#__NO_SIDE_EFFECTS__*/`: a bundler deletes an unused call (Rolldown, 2026-12-08).
+        let deferred = function.r#async
+            || function.generator
+            || function.pure
+            || crossing(function.body.as_deref());
         self.function(
             start,
             span,
@@ -3565,7 +3653,7 @@ impl<'a> Visit<'a> for Walk<'_> {
             ArrowFunctionBody::FunctionBody(body) => Some(&**body),
             _ => None,
         };
-        let deferred = arrow.r#async || crossing(body);
+        let deferred = arrow.r#async || arrow.pure || crossing(body);
         self.function(
             start,
             arrow.span,
@@ -3576,12 +3664,64 @@ impl<'a> Visit<'a> for Walk<'_> {
         );
     }
 
+    /// A class's definition (see the module documentation, "Class definitions"): its fields'
+    /// computed keys, static initializers and static blocks run where it is written, read as
+    /// the code around it; the rest of its code (instance initializers, decorators, its
+    /// heritage, a method's key) is not read.
     fn visit_class(&mut self, class: &Class<'a>) {
         let optional = self.optional.take();
+        let start = self.reach;
+        let nested = self.throws.as_ref().map_or(0, |throws| throws.nested);
+        self.classes.push(Defining {
+            start,
+            nested,
+            keys: start,
+            statics: start,
+            emitted: !class.declare,
+        });
         self.nest(1);
         walk::walk_class(self, class);
         self.nest(-1);
+        let defining = self.classes.pop().expect("its frame");
+        self.reach = defining.keys.and(defining.statics);
         self.optional = optional;
+    }
+
+    fn visit_static_block(&mut self, block: &StaticBlock<'a>) {
+        self.defining(block.span, true, |walk| {
+            walk::walk_static_block(walk, block)
+        });
+    }
+
+    fn visit_property_definition(&mut self, property: &PropertyDefinition<'a>) {
+        if !self.descend() {
+            self.depth -= 1;
+            return;
+        }
+        self.visit_decorators(&property.decorators);
+        // A `declare`d or abstract field is not emitted, nor (Babel's TypeScript preset) one with
+        // no initializer.
+        let emitted = !property.declare
+            && property.r#type == PropertyDefinitionType::PropertyDefinition
+            && property.value.is_some();
+        if emitted {
+            self.defining(property.key.span(), false, |walk| {
+                walk.visit_property_key(&property.key);
+            });
+        } else {
+            self.visit_property_key(&property.key);
+        }
+        if let Some(annotation) = &property.type_annotation {
+            self.visit_ts_type_annotation(annotation);
+        }
+        if let Some(value) = &property.value {
+            if property.r#static && emitted {
+                self.defining(value.span(), true, |walk| walk.visit_expression(value));
+            } else {
+                self.visit_expression(value);
+            }
+        }
+        self.depth -= 1;
     }
 
     fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
@@ -3630,6 +3770,38 @@ fn negate(matched: Run) -> Run {
 }
 
 impl Walk<'_> {
+    /// A step of the innermost class's definition over `span` ([`Defining`]): one of its
+    /// `statics` (from where the previous one ends), else a field's key (from where the class
+    /// is defined; only a computed one runs code), its throws read as the code around the class but for a
+    /// temporal dead zone (a class lowered to ES5 or a minifier's view of one is not held).
+    /// The walk goes on from where the class is defined.
+    fn defining(&mut self, span: Span, statics: bool, walk: impl FnOnce(&mut Self)) {
+        let Some(class) = self.classes.last().filter(|class| class.emitted) else {
+            walk(self);
+            return;
+        };
+        let (start, nested) = (class.start, class.nested);
+        let from = if statics { class.statics } else { start };
+        let saved = self.throws.as_mut().map(|throws| {
+            (
+                std::mem::replace(&mut throws.nested, nested),
+                std::mem::replace(&mut throws.tdz, false),
+            )
+        });
+        let end = self.with_reach(span, from, walk);
+        if let (Some(throws), Some((nested, tdz))) = (&mut self.throws, saved) {
+            throws.nested = nested;
+            throws.tdz = tdz;
+        }
+        let class = self.classes.last_mut().expect("its frame");
+        if statics {
+            class.statics = end;
+        } else {
+            class.keys = class.keys.and(end);
+        }
+        self.reach = start;
+    }
+
     /// Enters (`1`) or leaves (`-1`) code whose throws are not read ([`Throws::nested`]).
     fn nest(&mut self, by: i32) {
         if let Some(throws) = &mut self.throws {
@@ -3680,7 +3852,8 @@ impl Walk<'_> {
                     && (self.nullish_literal(&member.object)
                         || self.in_dead_zone(throws, &member.object)),
             ),
-            Expression::CallExpression(call) if !call.optional && !throws.first => {
+            // Marked `/*#__PURE__*/`: terser and Rolldown delete it when its value is unused.
+            Expression::CallExpression(call) if !call.optional && !call.pure && !throws.first => {
                 let start = match call.callee.get_inner_expression() {
                     Expression::ArrowFunctionExpression(arrow) => Some(arrow.span.start),
                     Expression::FunctionExpression(function) => Some(function.span.start),
