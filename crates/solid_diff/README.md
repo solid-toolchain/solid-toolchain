@@ -209,9 +209,11 @@ crates/solid_diff/scripts/delta-gate.sh --no-client-host --no-hydration  # the c
   - per rule and pass, how many `FALSE`, `TRUE`, `TRUE-P`, `UNSURE` and unaudited reports were
     lost and gained (`<dir>/delta-<base>-<head>.verdicts.tsv`): a lost `FALSE` is precision
     gained, a lost `TRUE` recall lost;
+  - the rows the head's ledger removes or gives another verdict, against the base's (the gate
+    reads the head's ledger: a change that edits it shows it next to what it gains);
   - every report the ledger forbids.
 
-  The gate exits 1 when a pass gains a report at a `FALSE` site, or a report with no verdict
+  The gate exits 3 when a pass gains a report at a `FALSE` site, or a report with no verdict
   in a rule that has `FALSE` rows. The workflow writes its summary and artifact first, then
   fails the job. A lost report, a fix, a changed message or span, and a gain at an audited
   non-`FALSE` site or in a rule without `FALSE` rows never fail it (`tests/verdicts.rs`).

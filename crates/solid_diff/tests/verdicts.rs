@@ -57,6 +57,18 @@ struct Run {
 
 /// `delta-gate.mjs diff` over `base` and `head` (compile pass), the corpus at commit `commit`.
 fn gate(name: &str, base: &str, head: &str, ledger: &str, commit: &str) -> Run {
+    gate_with(name, base, head, ledger, None, commit)
+}
+
+/// `gate`, with the base's ledger (`--base-verdicts`) when given.
+fn gate_with(
+    name: &str,
+    base: &str,
+    head: &str,
+    ledger: &str,
+    base_ledger: Option<&str>,
+    commit: &str,
+) -> Run {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join("verdicts")
         .join(name);
@@ -69,7 +81,11 @@ fn gate(name: &str, base: &str, head: &str, ledger: &str, commit: &str) -> Run {
     std::fs::write(dir.join("base.txt"), base).unwrap();
     std::fs::write(dir.join("head.txt"), head).unwrap();
     std::fs::write(dir.join("verdicts.tsv"), ledger).unwrap();
-    let output = std::process::Command::new("node")
+    let mut command = std::process::Command::new("node");
+    if let Some(base_ledger) = base_ledger {
+        std::fs::write(dir.join("verdicts.base.tsv"), base_ledger).unwrap();
+    }
+    let output = command
         .arg(GATE)
         .arg("diff")
         .arg(dir.join("base.txt"))
@@ -79,6 +95,11 @@ fn gate(name: &str, base: &str, head: &str, ledger: &str, commit: &str) -> Run {
         .arg(dir.join("verdicts.tsv"))
         .arg("--corpus")
         .arg(&corpus)
+        .args(
+            base_ledger
+                .map(|_| vec!["--base-verdicts".into(), dir.join("verdicts.base.tsv")])
+                .unwrap_or_default(),
+        )
         .output()
         .expect("run node");
     let stdout = String::from_utf8(output.stdout.clone()).unwrap();
@@ -105,7 +126,7 @@ fn a_gained_report_at_a_false_site_fails() {
     let base = entry("c1", "a.tsx", ND, 5, 11, false);
     let head = format!("{}{base}", entry("c1", "a.tsx", ND, 3, 11, false));
     let run = gate("gained-false", &base, &head, &ledger(), "c1");
-    assert_eq!(status(&run), Some(1), "{}{}", run.stdout, stderr(&run));
+    assert_eq!(status(&run), Some(3), "{}{}", run.stdout, stderr(&run));
     assert!(
         run.stdout.contains(
             "- solid/no-destructure (compile) +1 at app@c1/a.tsx:3:11: a report at a site the ledger marks FALSE (R1; verdicts.tsv:3)"
@@ -178,7 +199,7 @@ fn an_unaudited_gain_fails_only_in_a_rule_with_false_rows() {
         &ledger(),
         "c1",
     );
-    assert_eq!(status(&run), Some(1), "{}", run.stdout);
+    assert_eq!(status(&run), Some(3), "{}", run.stdout);
     assert!(
         run.stdout
             .contains("a report with no verdict, in a rule with FALSE rows"),
@@ -232,7 +253,8 @@ fn a_malformed_ledger_is_refused() {
         ledger()
     );
     let run = gate("conflict", "", "", &conflicting, "c1");
-    assert_ne!(status(&run), Some(0));
+    // A failure of the script, not a verdict (3): delta-gate.sh tells them apart.
+    assert_eq!(status(&run), Some(1));
     assert!(
         stderr(&run).contains("FALSE at line 3 and TRUE here for one site"),
         "{}",
@@ -254,8 +276,60 @@ fn a_malformed_ledger_is_refused() {
             &format!("{}{row}", ledger()),
             "c1",
         );
-        assert_ne!(status(&run), Some(0), "{name}: {}", run.stdout);
+        assert_eq!(status(&run), Some(1), "{name}: {}", run.stdout);
     }
+}
+
+/// The gate reads the head's ledger: a head that turns its own FALSE row TRUE passes, but the
+/// section names the edit (and a removed row) against the base's ledger.
+#[test]
+fn a_head_that_edits_the_ledger_is_named() {
+    let base_ledger = ledger();
+    let head_ledger = base_ledger
+        .replace("FALSE\t\tR1\tfixed per instance", "TRUE\t\t\tre-audited")
+        .replace(
+            "solid/style-prop\tapp/a.tsx\tconst B = ({ on }\tTRUE\tSAFE\t\tstyle\n",
+            "",
+        );
+    assert_ne!(head_ledger, base_ledger);
+    let head = entry("c1", "a.tsx", ND, 3, 11, false);
+    let run = gate_with(
+        "edited-ledger",
+        "",
+        &head,
+        &head_ledger,
+        Some(&base_ledger),
+        "c1",
+    );
+    assert_eq!(status(&run), Some(0), "{}{}", run.stdout, stderr(&run));
+    assert!(
+        run.stdout
+            .contains("The head's ledger removes or changes 2 row(s) of the base's"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout
+            .contains("- solid/no-destructure `app/a.tsx` `const A = ({ id }`: FALSE → TRUE"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout
+            .contains("- solid/style-prop `app/a.tsx` `const B = ({ on }`: TRUE ×1 removed"),
+        "{}",
+        run.stdout
+    );
+    // The same ledger on both sides: nothing named.
+    let run = gate_with(
+        "same-ledger",
+        "",
+        "",
+        &base_ledger,
+        Some(&base_ledger),
+        "c1",
+    );
+    assert!(!run.stdout.contains("The head's ledger"), "{}", run.stdout);
 }
 
 /// The checked-in ledger reads (well formed, one verdict per site) and holds the audit's FALSE
