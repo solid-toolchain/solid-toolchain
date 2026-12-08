@@ -1328,14 +1328,14 @@ impl RenderFacts {
         }
         // In foreign content, the tree builder makes a foreign element of every start tag but
         // a breakout tag, which leaves the content for HTML (a `font` with `color`, `face` or
-        // `size` too), and builds it as written where its end tag is: not a void element's,
-        // which the compilers write without one (`<svg><input><a>` makes the `a` the
-        // `input`'s child). Any other tag is SVG's or MathML's own element, known or not
+        // `size` too, in any case: the tokenizer lowers `fONT`), and builds it as written where
+        // its end tag is: not a void element's, which the compilers write without one
+        // (`<svg><input><a>` makes the `a` the `input`'s child). Any other tag is SVG's or MathML's own element, known or not
         // (`<svg><plaintext></plaintext>` is no raw text there: the tokenizer's state changes
         // only at an HTML element), and the compilers write its text escaped.
         if mode != Mode::Universal
             && context.foreign
-            && (tag == "font"
+            && (tag.eq_ignore_ascii_case("font")
                 || solid_html::namespace::breaks_out(tag)
                 || solid_html::is_void_element(tag))
         {

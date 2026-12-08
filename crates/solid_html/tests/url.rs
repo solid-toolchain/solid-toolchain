@@ -140,6 +140,18 @@ fn namespaces() {
     assert_eq!(child_namespace(html, "optgroup", "option", false), html);
     assert_eq!(child_namespace(html, "option", "option", false), None);
     assert_eq!(child_namespace(html, "option", "optgroup", false), None);
+    // A ruby part pops the option or optgroup under a `ruby` (`<ruby><option><rt>`: the `rt`
+    // is the option's sibling), not a `span`.
+    for parent in ["option", "optgroup"] {
+        for tag in ["rb", "rp", "rt", "rtc"] {
+            assert_eq!(
+                child_namespace(html, parent, tag, false),
+                None,
+                "{parent} {tag}"
+            );
+        }
+    }
+    assert_eq!(child_namespace(html, "span", "rt", false), html);
     for (parent, tag) in [("option", "a"), ("option", "div"), ("optgroup", "a")] {
         assert_eq!(
             child_namespace(html, parent, tag, true),

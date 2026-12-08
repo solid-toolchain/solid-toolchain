@@ -2305,6 +2305,11 @@ fn an_element_after_plaintext_is_not_reported() {
     for source in [
         "export const A = () => <div><svg><input /><a href=\"javascript:x\" /></svg></div>;",
         "export const A = () => <div><svg><b /><a href=\"javascript:x\" /></svg></div>;",
+        // A `font` with `color` breaks out in any case (the tokenizer lowers `fONT`, the
+        // compilers' attribute-free validation keeps it): the `textarea` after it is HTML's,
+        // whose `<a>` is text.
+        "export const A = () => <div><svg><font color=\"red\" /><textarea><a href=\"javascript:x\" /></textarea></svg></div>;",
+        "export const A = () => <div><svg><fONT color=\"red\" /><textarea><a href=\"javascript:x\" /></textarea></svg></div>;",
     ] {
         expect(source, &[]);
     }
@@ -2365,6 +2370,9 @@ fn an_option_outside_a_select_keeps_its_elements() {
         // An `option` or `optgroup` start tag closes the `option` it is written in.
         "export const A = () => <option><option><a href=\"javascript:x\" /></option></option>;",
         "export const A = () => <option><optgroup><a href=\"javascript:x\" /></optgroup></option>;",
+        // A ruby part pops the option under a `ruby` (the `rt` is the option's sibling).
+        "export const A = () => <ruby><option><rt><a href=\"javascript:x\" /></rt></option></ruby>;",
+        "export const A = () => <ruby><optgroup><rp><a href=\"javascript:x\" /></rp></optgroup></ruby>;",
         // Raw text, an inert template's content.
         "export const A = () => <title><option><a href=\"javascript:x\" /></option></title>;",
     ] {

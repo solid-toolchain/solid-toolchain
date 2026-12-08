@@ -1018,15 +1018,17 @@ pub(super) fn raw_text(tag: &str) -> bool {
 /// `select_open` says a `select` may be open around the parent, an `option` keeps nothing and
 /// an `optgroup` only options (the older parsers' "in select" mode; the customizable select's
 /// keeps more); where none may be, they are ordinary elements, but an `option` or `optgroup`
-/// start tag closes an `option` it is written directly in
-/// (`solid_html::namespace::child_namespace`).
+/// start tag closes an `option` it is written directly in, and a ruby part's (`rb`, `rp`, `rt`,
+/// `rtc`) may pop either from under a `ruby` (`solid_html::namespace::child_namespace`).
 pub(super) fn parser_keeps(parent: &str, child: &str, select_open: bool) -> bool {
+    let ruby_part = matches!(child, "rb" | "rp" | "rt" | "rtc");
     match parent {
         "option" if select_open => false,
-        "option" => !matches!(child, "option" | "optgroup"),
+        "option" => !matches!(child, "option" | "optgroup") && !ruby_part,
         _ if raw_text(parent) => false,
         "select" => matches!(child, "option" | "optgroup" | "hr"),
         "optgroup" if select_open => child == "option",
+        "optgroup" => !ruby_part,
         _ => true,
     }
 }

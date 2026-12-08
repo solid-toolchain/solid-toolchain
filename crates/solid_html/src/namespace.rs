@@ -105,6 +105,12 @@ const NO_ELEMENT_CHILDREN: &[&str] = &[
 /// `select` is open around them (see [`select_drops`]).
 const SELECT_FAMILY: &[&str] = &["option", "optgroup"];
 
+/// Start tags that "generate implied end tags" with a `ruby` in scope (`rb`, `rtc`; `rp`, `rt`
+/// all but an `rtc`), which pops an `option` or `optgroup` that is the current node, and are
+/// then inserted where the pops leave off (`<ruby><option><rt>`: the `rt` is the option's
+/// sibling), where any other element stays the parent (`<ruby><span><rt>`).
+const RUBY_PARTS: &[&str] = &["rb", "rp", "rt", "rtc"];
+
 fn one_of(name: &str, list: &[&str]) -> bool {
     list.iter().any(|item| name.eq_ignore_ascii_case(item))
 }
@@ -132,10 +138,13 @@ pub fn breaks_out(tag: &str) -> bool {
 ///   `button`, `rb`, `rt`, `rp`, `rtc`, a block closing a `p`) pops any other element the
 ///   same way, and makes the tag's element all the same; the standard's other changes for
 ///   the customizable select (`hr`, `input`, `select`, `option`, `optgroup`) apply only with a
-///   `select` in scope.
+///   `select` in scope. But the ruby parts' ([`RUBY_PARTS`]) pop only the elements implied end
+///   tags pop, an `option` and an `optgroup` among them, and then insert the tag's element
+///   where they stop: not as the `option`'s or `optgroup`'s child where a `ruby` is in scope.
 fn select_drops(parent_tag: &str, tag: &str, select_open: bool) -> bool {
     one_of(parent_tag, SELECT_FAMILY)
         && (select_open
+            || one_of(tag, RUBY_PARTS)
             || (parent_tag.eq_ignore_ascii_case("option") && one_of(tag, SELECT_FAMILY)))
 }
 
