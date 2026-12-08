@@ -147,8 +147,9 @@ cargo run --release --manifest-path tools/types/Cargo.toml --bin solid-check -- 
   error (a module that does not parse, or that the compiler refuses) is always an error.
 - Exit code: 0 with no error (and, with `--deny-warnings`, no warning), 1 otherwise, 2 on a
   usage, configuration or I/O error.
-- `--watch`: after the first report, waits for file-system events (batched within 30 ms),
-  applies them with `Project::update`/`remove`, and prints only the files whose results
+- `--watch`: after the first report, waits for file-system events (a batch gathers them
+  until 30 ms pass without one, 250 ms at most, so activity that never pauses cannot postpone
+  it), applies them with `Project::update`/`remove`, and prints only the files whose results
   changed among the edit's dirty set (`path: no problems` when a file's last diagnostic went
   away; one JSON object per batch with `--format json`). New files are filtered by the root
   `.gitignore` only. The configuration file (`--config`, also outside `<dir>`, else
@@ -156,7 +157,9 @@ cargo run --release --manifest-path tools/types/Cargo.toml --bin solid-check -- 
   `--rule` and the resolution flags applied over it as at startup: new levels or presets
   recompute every file's results, and a changed `resolve` section re-resolves every import.
   A configuration that does not read (bad JSON, an unknown preset, rule or level, a removed
-  `--config` file) is reported on stderr and the previous one stays.
+  `--config` file) is reported on stderr and the previous one stays. Once every watch is
+  registered, after the first report, stderr says `solid-check: watching <dir>`: an edit
+  made after that line is heard (the tests wait for it before their first edit).
 - Resolution flags (over the config's `resolve`): `--no-resolve` (relative imports only, the
   behavior before `solid_resolve`), `--platform browser|node` (the default `exports`
   conditions: `solid`, the platform's, `import`, `module`, `default`), `--conditions a,b,c`
