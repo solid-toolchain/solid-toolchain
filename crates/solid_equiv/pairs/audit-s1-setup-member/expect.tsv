@@ -1,0 +1,3 @@
+# Ledger-complete audit S1 (tanstack serialization-adapters RenderNestedData; start _authed.tsx
+# errorComponent x3): every read of the local is in setup; A (destructured) and B (`props.key`)
+# are equal in every scenario, the throw path and an update of the parent's values included.
