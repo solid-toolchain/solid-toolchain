@@ -89,7 +89,13 @@
 //! a component element's props and children (`<Show when={…}>{x}</Show>`: the component decides
 //! whether and when it reads them; [`Why::Component`], below every other undecided condition
 //! on the way, but a `<Show>` `lowerShow` may rewrite into a ternary, which is data), while a
-//! native element's run where the element is created.
+//! native element's run where the element is created. A native element's `children` attribute
+//! it does not render (#355, `crate::jsx::unrendered_children_attributes`: beside JSX children
+//! that render something, or shadowed by a later valued one, on an element without a spread)
+//! is dropped unevaluated by every build of Solid's transform, as a void element's children are
+//! by the DOM and SSR ones (#282): never `Runs`, the build's ([`Why::Environment`], a `Never`
+//! inside kept); with literal control flow read, where Solid's transform is proven to compile
+//! the module, `Never`.
 //!
 //! **Server functions** ([`Modes::find_extracted`] only: every other constructor reads none).
 //! A function the host's server-function pass extracts (its own sites, the caller's) is not
@@ -834,6 +840,7 @@ impl Modes {
             optional: None,
             components: Vec::new(),
             voids: Vec::new(),
+            unrendered: FxHashSet::default(),
             control: control.map(|control| control.component),
             jsx: control.map(|control| control.jsx),
             marker_attested: control.is_some_and(|control| control.marker_attested),
@@ -1780,6 +1787,9 @@ struct Walk<'s> {
     components: Vec<(Reach, Reach)>,
     /// For each JSX element entered, its tag's span when it is a void element's (#282).
     voids: Vec<Option<Span>>,
+    /// The starts of the `children` attributes of the native elements entered that no build
+    /// renders (#355, `crate::jsx::unrendered_children_attributes`).
+    unrendered: FxHashSet<u32>,
     /// Which of Solid's components a JSX element renders, proven ([`Modes::find_with_control`]);
     /// `None`: literal control flow is not read.
     control: Option<&'s dyn Fn(NodeId) -> Option<SolidComponent>>,
@@ -2550,6 +2560,12 @@ impl<'a> Visit<'a> for Walk<'_> {
                 _ => {}
             }
         }
+        if let AstKind::JSXElement(element) = kind {
+            for attribute in crate::jsx::unrendered_children_attributes(element) {
+                solid_kernel::work::tick();
+                self.unrendered.insert(attribute.span.start);
+            }
+        }
         match kind {
             AstKind::JSXElement(element) => {
                 self.voids.push(match &element.opening_element.name {
@@ -2696,6 +2712,31 @@ impl<'a> Visit<'a> for Walk<'_> {
     /// (behind a getter; a function literal passed as it is: created, never called), a function
     /// literal a `<For each={[]}>` never calls.
     fn visit_jsx_attribute(&mut self, attribute: &JSXAttribute<'a>) {
+        // A native element's `children` attribute no build renders (#355): the compiler drops
+        // its value unevaluated. Never, where Solid's transform is proven to compile the module
+        // (literal control flow read); otherwise the build's, never a `Runs`.
+        if let Some(value) = &attribute.value
+            && self.unrendered.contains(&attribute.span.start)
+        {
+            let reach = self.reach;
+            if self.control.is_some() {
+                self.never(value.span(), |walk| {
+                    walk::walk_jsx_attribute(walk, attribute)
+                });
+            } else {
+                let unknown = Run::Unknown(Why::Environment(attribute.name.span()));
+                let built = |run: Run| if run == Run::Never { run } else { unknown };
+                let dropped = Reach {
+                    client: built(reach.client),
+                    server: built(reach.server),
+                };
+                self.with_reach(value.span(), dropped, |walk| {
+                    walk::walk_jsx_attribute(walk, attribute);
+                });
+            }
+            self.reach = reach;
+            return;
+        }
         let control = self.parts.last().copied().unwrap_or_default();
         let name = match &attribute.name {
             JSXAttributeName::Identifier(name) => name.name.as_str(),

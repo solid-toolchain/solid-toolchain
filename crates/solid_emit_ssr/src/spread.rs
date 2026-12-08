@@ -36,7 +36,16 @@ impl<'p> Lowering<'_, '_, '_, '_, 'p> {
         let children = self.spread_children(element, raw)?;
         let hydratable = self.emitter.options.hydratable;
         // A ref that calls something runs its setup where the client's would: after the spread
-        // is applied, in the markup thunk.
+        // is applied, in the markup thunk. Any other is dropped, with the roots in it, as the
+        // official compiler drops it (`ref={<b />}`, `ref={c ? <b /> : r}`: #355).
+        for slot in &element.attrs {
+            if let AttrSlot::Ref(shape) = slot
+                && !shape.calls
+                && let PlanExpr::Source(value) = shape.value
+            {
+                self.drop_source(value.0);
+            }
+        }
         let refs = element
             .attrs
             .iter()

@@ -919,6 +919,7 @@ config/refresh-jsx	conformance/solid/packages/web/test/wait-asset.spec.tsx	af647
 config/refresh-jsx	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
+config/refresh-jsx	crates/solid_diff/probes/children-attribute-bare-after.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/dom-attrs-events.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
@@ -1169,6 +1170,7 @@ config/refresh-jsx	crates/solid_diff/probes/ssr-root-value-root.tsx	af64724c8602
 config/refresh-jsx	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/ssr-select-written-values.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/ssr-selects.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
+config/refresh-jsx	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/ssr-spreads.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/ssr-static-attributes.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
@@ -2664,6 +2666,7 @@ jsx/dom	conformance/solid/packages/web/test/wait-asset.spec.tsx	832c3fe9941e22dd
 jsx/dom	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	235ee7cd7e30e4fd - - - - -
 jsx/dom	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	6c6e621b4951fcff - - - - -
 jsx/dom	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	606c76ab486983bc - - - - -
+jsx/dom	crates/solid_diff/probes/children-attribute-bare-after.tsx	41c4afa32a3a4aa7 - - - - -
 jsx/dom	crates/solid_diff/probes/dom-attrs-events.tsx	b0d19d0149bd673b - - - - -
 jsx/dom	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bac36b02149ae9cd - - - - -
 jsx/dom	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	dce2ac1b22d24005 - - - - -
@@ -2914,6 +2917,7 @@ jsx/dom	crates/solid_diff/probes/ssr-root-value-root.tsx	870982758ab1f65c - - - 
 jsx/dom	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom	crates/solid_diff/probes/ssr-selects.tsx	e78f4c2d89a38341 - - - - -
+jsx/dom	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom	crates/solid_diff/probes/ssr-spreads.tsx	039248a3cd1b3d51 - - - - -
 jsx/dom	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
 jsx/dom	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -4008,6 +4012,7 @@ jsx/dom-hydratable	conformance/solid/packages/web/test/wait-asset.spec.tsx	832c3
 jsx/dom-hydratable	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	e0700a0470ed5fb3 - - - - -
 jsx/dom-hydratable	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	cf8e2c25a99eb7ef - - - - -
 jsx/dom-hydratable	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	18bdc8b22645eabc - - - - -
+jsx/dom-hydratable	crates/solid_diff/probes/children-attribute-bare-after.tsx	7ac97f18f4b3be2f - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/dom-attrs-events.tsx	18955abe1ba5475a - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	f59cdb57ec66ab25 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	256543b0c90d6247 - - - - -
@@ -4258,6 +4263,7 @@ jsx/dom-hydratable	crates/solid_diff/probes/ssr-root-value-root.tsx	2c44325e32c7
 jsx/dom-hydratable	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	ccc6d6b2327fa088 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/ssr-select-written-values.tsx	3bfa8fb55ce44102 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/ssr-selects.tsx	5ff29e11dd053d7c - - - - -
+jsx/dom-hydratable	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	1de8b29897ed75b3 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/ssr-spreads.tsx	1a69192a02271913 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/ssr-static-attributes.tsx	c5360ff0f43eb456 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -5352,6 +5358,7 @@ jsx/dom-hydratable-dev	conformance/solid/packages/web/test/wait-asset.spec.tsx	8
 jsx/dom-hydratable-dev	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	2011896e7cc7c46b - - - - -
 jsx/dom-hydratable-dev	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	c797ed07244880f3 - - - - -
 jsx/dom-hydratable-dev	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	5bcf8c86b6cb87f0 - - - - -
+jsx/dom-hydratable-dev	crates/solid_diff/probes/children-attribute-bare-after.tsx	7ac97f18f4b3be2f - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-attrs-events.tsx	4f3c6ab1dc7ae1da - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	5ff5dec0b088d00a - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	bb0b97be5d11c7c5 - - - - -
@@ -5602,6 +5609,7 @@ jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-root-value-root.tsx	2c44325e
 jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	ccc6d6b2327fa088 - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-select-written-values.tsx	109eeeab672da4cb - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-selects.tsx	eb0c926bbb0b1720 - - - - -
+jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	5ddfc2a08e8ddbdf - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-spreads.tsx	96c519af11422c08 - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-static-attributes.tsx	c5360ff0f43eb456 - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -6696,6 +6704,7 @@ jsx/dom/built-ins	conformance/solid/packages/web/test/wait-asset.spec.tsx	832c3f
 jsx/dom/built-ins	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	235ee7cd7e30e4fd - - - - -
 jsx/dom/built-ins	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	6c6e621b4951fcff - - - - -
 jsx/dom/built-ins	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	606c76ab486983bc - - - - -
+jsx/dom/built-ins	crates/solid_diff/probes/children-attribute-bare-after.tsx	41c4afa32a3a4aa7 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/dom-attrs-events.tsx	b0d19d0149bd673b - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bac36b02149ae9cd - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	dce2ac1b22d24005 - - - - -
@@ -6946,6 +6955,7 @@ jsx/dom/built-ins	crates/solid_diff/probes/ssr-root-value-root.tsx	870982758ab1f
 jsx/dom/built-ins	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/ssr-selects.tsx	e78f4c2d89a38341 - - - - -
+jsx/dom/built-ins	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/ssr-spreads.tsx	039248a3cd1b3d51 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -8040,6 +8050,7 @@ jsx/dom/delegated-events	conformance/solid/packages/web/test/wait-asset.spec.tsx
 jsx/dom/delegated-events	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	235ee7cd7e30e4fd - - - - -
 jsx/dom/delegated-events	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	6c6e621b4951fcff - - - - -
 jsx/dom/delegated-events	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	606c76ab486983bc - - - - -
+jsx/dom/delegated-events	crates/solid_diff/probes/children-attribute-bare-after.tsx	41c4afa32a3a4aa7 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-attrs-events.tsx	b0d19d0149bd673b - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bac36b02149ae9cd - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	dce2ac1b22d24005 - - - - -
@@ -8290,6 +8301,7 @@ jsx/dom/delegated-events	crates/solid_diff/probes/ssr-root-value-root.tsx	870982
 jsx/dom/delegated-events	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/ssr-selects.tsx	e78f4c2d89a38341 - - - - -
+jsx/dom/delegated-events	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/ssr-spreads.tsx	039248a3cd1b3d51 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -9384,6 +9396,7 @@ jsx/dom/dev	conformance/solid/packages/web/test/wait-asset.spec.tsx	832c3fe9941e
 jsx/dom/dev	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	fcac3fb173b22769 - - - - -
 jsx/dom/dev	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	503ca897e90b994b - - - - -
 jsx/dom/dev	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	5f0886cf6261cd38 - - - - -
+jsx/dom/dev	crates/solid_diff/probes/children-attribute-bare-after.tsx	41c4afa32a3a4aa7 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/dom-attrs-events.tsx	ff3b824df1cdbc4b - - - - -
 jsx/dom/dev	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	20dd84c12b958502 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	0421b64dca231ba7 - - - - -
@@ -9634,6 +9647,7 @@ jsx/dom/dev	crates/solid_diff/probes/ssr-root-value-root.tsx	870982758ab1f65c - 
 jsx/dom/dev	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/ssr-select-written-values.tsx	4b73b7935687ef84 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/ssr-selects.tsx	ea213985ea37d956 - - - - -
+jsx/dom/dev	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	22382df54b9e5063 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/ssr-spreads.tsx	39daf7024a846d79 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/ssr-static-attributes.tsx	c43eb08bf080b941 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -10728,6 +10742,7 @@ jsx/dom/effect-wrapper-named	conformance/solid/packages/web/test/wait-asset.spec
 jsx/dom/effect-wrapper-named	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	235ee7cd7e30e4fd - - - - -
 jsx/dom/effect-wrapper-named	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	6c6e621b4951fcff - - - - -
 jsx/dom/effect-wrapper-named	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	606c76ab486983bc - - - - -
+jsx/dom/effect-wrapper-named	crates/solid_diff/probes/children-attribute-bare-after.tsx	41c4afa32a3a4aa7 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-attrs-events.tsx	4ef46bc6a686cdf9 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bac36b02149ae9cd - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	dce2ac1b22d24005 - - - - -
@@ -10978,6 +10993,7 @@ jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-root-value-root.tsx	87
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-selects.tsx	164d34eca6fd8c49 - - - - -
+jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-spreads.tsx	533718f7584a9fa3 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -12072,6 +12088,7 @@ jsx/dom/effect-wrapper-off	conformance/solid/packages/web/test/wait-asset.spec.t
 jsx/dom/effect-wrapper-off	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	235ee7cd7e30e4fd - - - - -
 jsx/dom/effect-wrapper-off	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	6c6e621b4951fcff - - - - -
 jsx/dom/effect-wrapper-off	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	606c76ab486983bc - - - - -
+jsx/dom/effect-wrapper-off	crates/solid_diff/probes/children-attribute-bare-after.tsx	41c4afa32a3a4aa7 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-attrs-events.tsx	caf8e17d71983dc8 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bac36b02149ae9cd - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	dce2ac1b22d24005 - - - - -
@@ -12322,6 +12339,7 @@ jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-root-value-root.tsx	8709
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-selects.tsx	6ae10a7c6e066bbd - - - - -
+jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-spreads.tsx	f487c097529aefbc - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -13416,6 +13434,7 @@ jsx/dom/hoist-props-off	conformance/solid/packages/web/test/wait-asset.spec.tsx	
 jsx/dom/hoist-props-off	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	235ee7cd7e30e4fd - - - - -
 jsx/dom/hoist-props-off	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	6c6e621b4951fcff - - - - -
 jsx/dom/hoist-props-off	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	606c76ab486983bc - - - - -
+jsx/dom/hoist-props-off	crates/solid_diff/probes/children-attribute-bare-after.tsx	41c4afa32a3a4aa7 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-attrs-events.tsx	b0d19d0149bd673b - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bac36b02149ae9cd - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	dce2ac1b22d24005 - - - - -
@@ -13666,6 +13685,7 @@ jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-root-value-root.tsx	8709827
 jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-selects.tsx	e78f4c2d89a38341 - - - - -
+jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-spreads.tsx	039248a3cd1b3d51 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -14760,6 +14780,7 @@ jsx/dom/keep-last-closing-tag	conformance/solid/packages/web/test/wait-asset.spe
 jsx/dom/keep-last-closing-tag	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	f00b5e50c2eefcf0 - - - - -
 jsx/dom/keep-last-closing-tag	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	3bef42f95976d869 - - - - -
 jsx/dom/keep-last-closing-tag	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	2f27b88d457ed7ab - - - - -
+jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/children-attribute-bare-after.tsx	9c8fc77b02e05453 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-attrs-events.tsx	c020e2a3750667ed - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	215f00e476d0b54e - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	337bd88e3fa01bae - - - - -
@@ -15010,6 +15031,7 @@ jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-root-value-root.tsx	9
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	ddd36324a853b3d2 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-select-written-values.tsx	c83d41adb74fb869 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-selects.tsx	c166f36e9e169808 - - - - -
+jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	e68656aa57288ada - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-spreads.tsx	f3b6b4f6f677c6b4 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-static-attributes.tsx	d9ab8814af5b9b3e - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -16104,6 +16126,7 @@ jsx/dom/lower-show-off	conformance/solid/packages/web/test/wait-asset.spec.tsx	8
 jsx/dom/lower-show-off	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	235ee7cd7e30e4fd - - - - -
 jsx/dom/lower-show-off	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	4cbaeb3158f3088f - - - - -
 jsx/dom/lower-show-off	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	9a07d0d18fa4ef96 - - - - -
+jsx/dom/lower-show-off	crates/solid_diff/probes/children-attribute-bare-after.tsx	41c4afa32a3a4aa7 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-attrs-events.tsx	b0d19d0149bd673b - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bac36b02149ae9cd - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	dce2ac1b22d24005 - - - - -
@@ -16354,6 +16377,7 @@ jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-root-value-root.tsx	87098275
 jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-selects.tsx	e78f4c2d89a38341 - - - - -
+jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-spreads.tsx	039248a3cd1b3d51 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -17448,6 +17472,7 @@ jsx/dom/memo-wrapper-named	conformance/solid/packages/web/test/wait-asset.spec.t
 jsx/dom/memo-wrapper-named	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	235ee7cd7e30e4fd - - - - -
 jsx/dom/memo-wrapper-named	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	5edb3c2bfa37e819 - - - - -
 jsx/dom/memo-wrapper-named	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	c3b661b813c23844 - - - - -
+jsx/dom/memo-wrapper-named	crates/solid_diff/probes/children-attribute-bare-after.tsx	41c4afa32a3a4aa7 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-attrs-events.tsx	b0d19d0149bd673b - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bac36b02149ae9cd - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	dce2ac1b22d24005 - - - - -
@@ -17698,6 +17723,7 @@ jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-root-value-root.tsx	8709
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-selects.tsx	2e98ac95a4ef672d - - - - -
+jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-spreads.tsx	bb0a601001478f13 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -18792,6 +18818,7 @@ jsx/dom/memo-wrapper-off	conformance/solid/packages/web/test/wait-asset.spec.tsx
 jsx/dom/memo-wrapper-off	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	235ee7cd7e30e4fd - - - - -
 jsx/dom/memo-wrapper-off	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	455ba726e793cce5 - - - - -
 jsx/dom/memo-wrapper-off	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	c238ea5181560549 - - - - -
+jsx/dom/memo-wrapper-off	crates/solid_diff/probes/children-attribute-bare-after.tsx	41c4afa32a3a4aa7 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-attrs-events.tsx	b0d19d0149bd673b - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bac36b02149ae9cd - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	dce2ac1b22d24005 - - - - -
@@ -19042,6 +19069,7 @@ jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-root-value-root.tsx	870982
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-selects.tsx	df154f4af9d67651 - - - - -
+jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-spreads.tsx	92d4a63bd70ddd03 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -20136,6 +20164,7 @@ jsx/dom/module-name	conformance/solid/packages/web/test/wait-asset.spec.tsx	832c
 jsx/dom/module-name	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	b84a907452ca56c5 - - - - -
 jsx/dom/module-name	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	41a92528e9387807 - - - - -
 jsx/dom/module-name	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	8093910057519ffc - - - - -
+jsx/dom/module-name	crates/solid_diff/probes/children-attribute-bare-after.tsx	503854c9a910be67 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/dom-attrs-events.tsx	07a40fa23ae882a3 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	92290d2da54cee5d - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	972f1e7305d62cc5 - - - - -
@@ -20386,6 +20415,7 @@ jsx/dom/module-name	crates/solid_diff/probes/ssr-root-value-root.tsx	6c5690cc7f7
 jsx/dom/module-name	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	21fb3b711cf85180 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/ssr-select-written-values.tsx	c26581953dcdcf66 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/ssr-selects.tsx	51a6cce4a28abab9 - - - - -
+jsx/dom/module-name	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	5873e26c2a34c951 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/ssr-spreads.tsx	ddf46d867a34f491 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/ssr-static-attributes.tsx	9933d0644f79b0ab - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -21480,6 +21510,7 @@ jsx/dom/no-context-custom-elements	conformance/solid/packages/web/test/wait-asse
 jsx/dom/no-context-custom-elements	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	235ee7cd7e30e4fd - - - - -
 jsx/dom/no-context-custom-elements	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	6c6e621b4951fcff - - - - -
 jsx/dom/no-context-custom-elements	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	606c76ab486983bc - - - - -
+jsx/dom/no-context-custom-elements	crates/solid_diff/probes/children-attribute-bare-after.tsx	41c4afa32a3a4aa7 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-attrs-events.tsx	b0d19d0149bd673b - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bac36b02149ae9cd - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	dce2ac1b22d24005 - - - - -
@@ -21730,6 +21761,7 @@ jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-root-value-root.
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-selects.tsx	e78f4c2d89a38341 - - - - -
+jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-spreads.tsx	039248a3cd1b3d51 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -22824,6 +22856,7 @@ jsx/dom/no-delegate-events	conformance/solid/packages/web/test/wait-asset.spec.t
 jsx/dom/no-delegate-events	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	235ee7cd7e30e4fd - - - - -
 jsx/dom/no-delegate-events	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	6c6e621b4951fcff - - - - -
 jsx/dom/no-delegate-events	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	606c76ab486983bc - - - - -
+jsx/dom/no-delegate-events	crates/solid_diff/probes/children-attribute-bare-after.tsx	41c4afa32a3a4aa7 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-attrs-events.tsx	f952f2fa8772c332 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bac36b02149ae9cd - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	dce2ac1b22d24005 - - - - -
@@ -23074,6 +23107,7 @@ jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-root-value-root.tsx	8709
 jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-selects.tsx	e78f4c2d89a38341 - - - - -
+jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-spreads.tsx	039248a3cd1b3d51 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-static-attributes.tsx	c1bb4e0c32383047 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -24168,6 +24202,7 @@ jsx/dom/no-inline-styles	conformance/solid/packages/web/test/wait-asset.spec.tsx
 jsx/dom/no-inline-styles	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	235ee7cd7e30e4fd - - - - -
 jsx/dom/no-inline-styles	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	6c6e621b4951fcff - - - - -
 jsx/dom/no-inline-styles	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	606c76ab486983bc - - - - -
+jsx/dom/no-inline-styles	crates/solid_diff/probes/children-attribute-bare-after.tsx	41c4afa32a3a4aa7 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-attrs-events.tsx	b0d19d0149bd673b - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bac36b02149ae9cd - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	c70dec856b0a1310 - - - - -
@@ -24418,6 +24453,7 @@ jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-root-value-root.tsx	870982
 jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-selects.tsx	e78f4c2d89a38341 - - - - -
+jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-spreads.tsx	039248a3cd1b3d51 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-static-attributes.tsx	c4b6b60fb4d9994e - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -25512,6 +25548,7 @@ jsx/dom/no-wrap-conditionals	conformance/solid/packages/web/test/wait-asset.spec
 jsx/dom/no-wrap-conditionals	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	235ee7cd7e30e4fd - - - - -
 jsx/dom/no-wrap-conditionals	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	4cbaeb3158f3088f - - - - -
 jsx/dom/no-wrap-conditionals	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	80f18d19c16aca73 - - - - -
+jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/children-attribute-bare-after.tsx	41c4afa32a3a4aa7 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-attrs-events.tsx	b0d19d0149bd673b - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bac36b02149ae9cd - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	dce2ac1b22d24005 - - - - -
@@ -25762,6 +25799,7 @@ jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-root-value-root.tsx	87
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-selects.tsx	df154f4af9d67651 - - - - -
+jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-spreads.tsx	0db78f388a6d66d2 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -26856,6 +26894,7 @@ jsx/dom/omit-attribute-spacing-off	conformance/solid/packages/web/test/wait-asse
 jsx/dom/omit-attribute-spacing-off	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	235ee7cd7e30e4fd - - - - -
 jsx/dom/omit-attribute-spacing-off	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	6c6e621b4951fcff - - - - -
 jsx/dom/omit-attribute-spacing-off	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	606c76ab486983bc - - - - -
+jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/children-attribute-bare-after.tsx	41c4afa32a3a4aa7 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-attrs-events.tsx	b0d19d0149bd673b - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bac36b02149ae9cd - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	dce2ac1b22d24005 - - - - -
@@ -27106,6 +27145,7 @@ jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-root-value-root.
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-selects.tsx	e78f4c2d89a38341 - - - - -
+jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-spreads.tsx	039248a3cd1b3d51 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-static-attributes.tsx	db04ced599111675 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -28200,6 +28240,7 @@ jsx/dom/omit-nested-closing-tags	conformance/solid/packages/web/test/wait-asset.
 jsx/dom/omit-nested-closing-tags	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	235ee7cd7e30e4fd - - - - -
 jsx/dom/omit-nested-closing-tags	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	6c6e621b4951fcff - - - - -
 jsx/dom/omit-nested-closing-tags	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	606c76ab486983bc - - - - -
+jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/children-attribute-bare-after.tsx	41c4afa32a3a4aa7 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-attrs-events.tsx	b0d19d0149bd673b - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bac36b02149ae9cd - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	dce2ac1b22d24005 - - - - -
@@ -28450,6 +28491,7 @@ jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-root-value-root.ts
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-selects.tsx	ad872d9aaba52ebb - - - - -
+jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-spreads.tsx	039248a3cd1b3d51 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -29544,6 +29586,7 @@ jsx/dom/omit-quotes-off	conformance/solid/packages/web/test/wait-asset.spec.tsx	
 jsx/dom/omit-quotes-off	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	90fbdac557ad1cd9 - - - - -
 jsx/dom/omit-quotes-off	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	6c6e621b4951fcff - - - - -
 jsx/dom/omit-quotes-off	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	606c76ab486983bc - - - - -
+jsx/dom/omit-quotes-off	crates/solid_diff/probes/children-attribute-bare-after.tsx	41c4afa32a3a4aa7 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-attrs-events.tsx	64b142ffb319fdc3 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bac36b02149ae9cd - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	713fba6df83fd655 - - - - -
@@ -29794,6 +29837,7 @@ jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-root-value-root.tsx	8709827
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	ff334099fd57aea2 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-select-written-values.tsx	a27d140971dbd074 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-selects.tsx	dbeb7d75a5aeefad - - - - -
+jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-spreads.tsx	250d3242c5ad3011 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-static-attributes.tsx	edea96c2d452ffd5 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -30888,6 +30932,7 @@ jsx/dom/require-import-source	conformance/solid/packages/web/test/wait-asset.spe
 jsx/dom/require-import-source	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	bab56969ed646dbb - - - - -
 jsx/dom/require-import-source	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	3cd9ea3f31b3e14a - - - - -
 jsx/dom/require-import-source	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	ab7190fb5573209b - - - - -
+jsx/dom/require-import-source	crates/solid_diff/probes/children-attribute-bare-after.tsx	ef2fe6950f0011b2 - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/dom-attrs-events.tsx	878e15a7fe193138 - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bfd2f86ca8da4b94 - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	e18c0271d8ce906e - - - - -
@@ -31138,6 +31183,7 @@ jsx/dom/require-import-source	crates/solid_diff/probes/ssr-root-value-root.tsx	7
 jsx/dom/require-import-source	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	f94ffc5ce70fda18 - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/ssr-select-written-values.tsx	47f6f2987c15c93c - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/ssr-selects.tsx	1b256dcd76add584 - - - - -
+jsx/dom/require-import-source	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	90d0cca669c2f6cf - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/ssr-spreads.tsx	d418a80a3d7a05c2 - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/ssr-static-attributes.tsx	fe868bd4debefd75 - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	82316f326696a687 - - - - -
@@ -32232,6 +32278,7 @@ jsx/dom/source-map	conformance/solid/packages/web/test/wait-asset.spec.tsx	832c3
 jsx/dom/source-map	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	235ee7cd7e30e4fd c79903248aef0e70 - - - -
 jsx/dom/source-map	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	6c6e621b4951fcff 4161c7eb220ea693 - - - -
 jsx/dom/source-map	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	606c76ab486983bc 22fcc2e1701858a5 - - - -
+jsx/dom/source-map	crates/solid_diff/probes/children-attribute-bare-after.tsx	41c4afa32a3a4aa7 5aa2580248a134aa - - - -
 jsx/dom/source-map	crates/solid_diff/probes/dom-attrs-events.tsx	b0d19d0149bd673b 3dec92ef433d0659 - - - -
 jsx/dom/source-map	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bac36b02149ae9cd 7748e9d48d2620d1 - - - -
 jsx/dom/source-map	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	dce2ac1b22d24005 22201e96a292e00c - - - -
@@ -32482,6 +32529,7 @@ jsx/dom/source-map	crates/solid_diff/probes/ssr-root-value-root.tsx	870982758ab1
 jsx/dom/source-map	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 0500b71cd2d4c570 - - - -
 jsx/dom/source-map	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 8461d2ec2ec27f21 - - - -
 jsx/dom/source-map	crates/solid_diff/probes/ssr-selects.tsx	e78f4c2d89a38341 5e15e34ee25f55e2 - - - -
+jsx/dom/source-map	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 3e5e24405cb44ca6 - - - -
 jsx/dom/source-map	crates/solid_diff/probes/ssr-spreads.tsx	039248a3cd1b3d51 171542b3985806be - - - -
 jsx/dom/source-map	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 dad10f0b1065bfba - - - -
 jsx/dom/source-map	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -33576,6 +33624,7 @@ jsx/dom/source-names	conformance/solid/packages/web/test/wait-asset.spec.tsx	832
 jsx/dom/source-names	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	fcac3fb173b22769 - - - - -
 jsx/dom/source-names	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	8ab75f7a396ac788 - - - - -
 jsx/dom/source-names	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	7ffa16ea2af2b060 - - - - -
+jsx/dom/source-names	crates/solid_diff/probes/children-attribute-bare-after.tsx	41c4afa32a3a4aa7 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/dom-attrs-events.tsx	2a9709d397e8ad0d - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	20dd84c12b958502 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	dce2ac1b22d24005 - - - - -
@@ -33826,6 +33875,7 @@ jsx/dom/source-names	crates/solid_diff/probes/ssr-root-value-root.tsx	870982758a
 jsx/dom/source-names	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/ssr-select-written-values.tsx	4b73b7935687ef84 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/ssr-selects.tsx	000a4fc81fba4e6e - - - - -
+jsx/dom/source-names	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	22382df54b9e5063 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/ssr-spreads.tsx	39daf7024a846d79 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -34920,6 +34970,7 @@ jsx/dom/static-marker	conformance/solid/packages/web/test/wait-asset.spec.tsx	83
 jsx/dom/static-marker	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	235ee7cd7e30e4fd - - - - -
 jsx/dom/static-marker	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	6c6e621b4951fcff - - - - -
 jsx/dom/static-marker	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	606c76ab486983bc - - - - -
+jsx/dom/static-marker	crates/solid_diff/probes/children-attribute-bare-after.tsx	41c4afa32a3a4aa7 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/dom-attrs-events.tsx	b0d19d0149bd673b - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bac36b02149ae9cd - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	dce2ac1b22d24005 - - - - -
@@ -35170,6 +35221,7 @@ jsx/dom/static-marker	crates/solid_diff/probes/ssr-root-value-root.tsx	870982758
 jsx/dom/static-marker	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/ssr-selects.tsx	e78f4c2d89a38341 - - - - -
+jsx/dom/static-marker	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/ssr-spreads.tsx	ab1ea9609d1f98ca - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -36264,6 +36316,7 @@ jsx/dom/syntax-jsx	conformance/solid/packages/web/test/wait-asset.spec.tsx	832c3
 jsx/dom/syntax-jsx	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	235ee7cd7e30e4fd - - - - -
 jsx/dom/syntax-jsx	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	6c6e621b4951fcff - - - - -
 jsx/dom/syntax-jsx	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	606c76ab486983bc - - - - -
+jsx/dom/syntax-jsx	crates/solid_diff/probes/children-attribute-bare-after.tsx	41c4afa32a3a4aa7 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-attrs-events.tsx	b0d19d0149bd673b - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bac36b02149ae9cd - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	dce2ac1b22d24005 - - - - -
@@ -36514,6 +36567,7 @@ jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-root-value-root.tsx	870982758ab1
 jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-selects.tsx	e78f4c2d89a38341 - - - - -
+jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-spreads.tsx	039248a3cd1b3d51 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -37608,6 +37662,7 @@ jsx/dom/validate-off	conformance/solid/packages/web/test/wait-asset.spec.tsx	832
 jsx/dom/validate-off	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	235ee7cd7e30e4fd - - - - -
 jsx/dom/validate-off	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	6c6e621b4951fcff - - - - -
 jsx/dom/validate-off	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	606c76ab486983bc - - - - -
+jsx/dom/validate-off	crates/solid_diff/probes/children-attribute-bare-after.tsx	41c4afa32a3a4aa7 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/dom-attrs-events.tsx	b0d19d0149bd673b - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bac36b02149ae9cd - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	dce2ac1b22d24005 - - - - -
@@ -37858,6 +37913,7 @@ jsx/dom/validate-off	crates/solid_diff/probes/ssr-root-value-root.tsx	870982758a
 jsx/dom/validate-off	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	2c6f992e6ffe5ec0 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/ssr-select-written-values.tsx	80f4e883ecc171c6 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/ssr-selects.tsx	e78f4c2d89a38341 - - - - -
+jsx/dom/validate-off	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af8dea7eb3bff0d9 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/ssr-spreads.tsx	039248a3cd1b3d51 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	658814795c61d242 - - - - -
@@ -38952,6 +39008,7 @@ jsx/dynamic	conformance/solid/packages/web/test/wait-asset.spec.tsx	832c3fe9941e
 jsx/dynamic	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	61c6001a3c15372b - - - - -
 jsx/dynamic	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	617eb507ba2775c5 - - - - -
 jsx/dynamic	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	392cf2d8f3a5ef61 - - - - -
+jsx/dynamic	crates/solid_diff/probes/children-attribute-bare-after.tsx	41c4afa32a3a4aa7 - - - - -
 jsx/dynamic	crates/solid_diff/probes/dom-attrs-events.tsx	163a2b5951fd739c - - - - -
 jsx/dynamic	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	287bed782359288a - - - - -
 jsx/dynamic	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	cd3674611dae74ec - - - - -
@@ -39202,6 +39259,7 @@ jsx/dynamic	crates/solid_diff/probes/ssr-root-value-root.tsx	870982758ab1f65c - 
 jsx/dynamic	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	5acdbee8dd51158f - - - - -
 jsx/dynamic	crates/solid_diff/probes/ssr-select-written-values.tsx	76b7340c3bd3f337 - - - - -
 jsx/dynamic	crates/solid_diff/probes/ssr-selects.tsx	af64724c8602eb6e - - - - 1a7d068d8ca52d64
+jsx/dynamic	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	1bbbec95e0f7c196 - - - - -
 jsx/dynamic	crates/solid_diff/probes/ssr-spreads.tsx	af64724c8602eb6e - - - - ffa497ef9e512903
 jsx/dynamic	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 - - - - -
 jsx/dynamic	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -40296,6 +40354,7 @@ jsx/dynamic-hydratable	conformance/solid/packages/web/test/wait-asset.spec.tsx	8
 jsx/dynamic-hydratable	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	5f171194b3835e41 - - - - -
 jsx/dynamic-hydratable	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	2b264168d639bd0d - - - - -
 jsx/dynamic-hydratable	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	5f3e7ff7d56ba3e3 - - - - -
+jsx/dynamic-hydratable	crates/solid_diff/probes/children-attribute-bare-after.tsx	7ac97f18f4b3be2f - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-attrs-events.tsx	3b03143df77e2393 - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	b2840dbed07fa386 - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	4294ff7221840fd0 - - - - -
@@ -40546,6 +40605,7 @@ jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-root-value-root.tsx	2c44325e
 jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	325c2bbe0be04533 - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-select-written-values.tsx	f541271b53178f9b - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-selects.tsx	af64724c8602eb6e - - - - 1a7d068d8ca52d64
+jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	c3e05035a32fadca - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-spreads.tsx	af64724c8602eb6e - - - - ffa497ef9e512903
 jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-static-attributes.tsx	3c0f86e1ba83056d - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -41640,6 +41700,7 @@ jsx/dynamic-hydratable-dev	conformance/solid/packages/web/test/wait-asset.spec.t
 jsx/dynamic-hydratable-dev	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	1645c119b0fd1205 - - - - -
 jsx/dynamic-hydratable-dev	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	13d0186e51f4d859 - - - - -
 jsx/dynamic-hydratable-dev	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	1ac976efa446831e - - - - -
+jsx/dynamic-hydratable-dev	crates/solid_diff/probes/children-attribute-bare-after.tsx	7ac97f18f4b3be2f - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-attrs-events.tsx	5b26a26e7d8e4451 - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	444e49798936aadd - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	02e4e03fd8734064 - - - - -
@@ -41890,6 +41951,7 @@ jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-root-value-root.tsx	2c44
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	325c2bbe0be04533 - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-select-written-values.tsx	be39bc52bb0703d6 - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-selects.tsx	af64724c8602eb6e - - - - 1a7d068d8ca52d64
+jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	dfabb51057aece28 - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-spreads.tsx	af64724c8602eb6e - - - - ffa497ef9e512903
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-static-attributes.tsx	3c0f86e1ba83056d - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -42984,6 +43046,7 @@ jsx/dynamic/dev	conformance/solid/packages/web/test/wait-asset.spec.tsx	832c3fe9
 jsx/dynamic/dev	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	98079161b612eb2f - - - - -
 jsx/dynamic/dev	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	84a01923c0b1f671 - - - - -
 jsx/dynamic/dev	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	c1b698f18db31a2a - - - - -
+jsx/dynamic/dev	crates/solid_diff/probes/children-attribute-bare-after.tsx	41c4afa32a3a4aa7 - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/dom-attrs-events.tsx	360936c626c8ae80 - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	c7031e55a4a987f9 - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	d62abc34f1e2df39 - - - - -
@@ -43234,6 +43297,7 @@ jsx/dynamic/dev	crates/solid_diff/probes/ssr-root-value-root.tsx	870982758ab1f65
 jsx/dynamic/dev	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	5acdbee8dd51158f - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/ssr-select-written-values.tsx	60ec18e76607f32d - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/ssr-selects.tsx	af64724c8602eb6e - - - - 1a7d068d8ca52d64
+jsx/dynamic/dev	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	d74c1fbfe89bcbe2 - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/ssr-spreads.tsx	af64724c8602eb6e - - - - ffa497ef9e512903
 jsx/dynamic/dev	crates/solid_diff/probes/ssr-static-attributes.tsx	148a1ace15b69846 - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -44328,6 +44392,7 @@ jsx/dynamic/no-dom-renderer	conformance/solid/packages/web/test/wait-asset.spec.
 jsx/dynamic/no-dom-renderer	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	314ce7632ac0d632 - - - - -
 jsx/dynamic/no-dom-renderer	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	1836a85a06fee65e - - - - -
 jsx/dynamic/no-dom-renderer	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	763a0e5a15190061 - - - - -
+jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/children-attribute-bare-after.tsx	745786b4b2f0035a - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-attrs-events.tsx	f45718fd9202e106 - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	09f794fe838e206e - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	46361b4c11229815 - - - - -
@@ -44578,6 +44643,7 @@ jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-root-value-root.tsx	a38
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	98d607a650a9631a - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-select-written-values.tsx	80b5cf2999c89ce6 - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-selects.tsx	11223b036176fdea - - - - -
+jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	83dc196c66339bda - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-spreads.tsx	fcf0a4bc4a80180e - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-static-attributes.tsx	1f70122312363a3f - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	aaee0ea9c2f328da - - - - -
@@ -45672,6 +45738,7 @@ jsx/dynamic/renderer-module-default	conformance/solid/packages/web/test/wait-ass
 jsx/dynamic/renderer-module-default	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	65e6d67cb55b11a9 - - - - -
 jsx/dynamic/renderer-module-default	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	1aff77c1f7f6e988 - - - - -
 jsx/dynamic/renderer-module-default	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	bb239ba4d730d29f - - - - -
+jsx/dynamic/renderer-module-default	crates/solid_diff/probes/children-attribute-bare-after.tsx	597b6ab2e7f199b9 - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-attrs-events.tsx	eb873a406217e9f6 - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	278049dc123aa291 - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	c391d40f28b68d63 - - - - -
@@ -45922,6 +45989,7 @@ jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-root-value-root
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	36c8214acb6dd20a - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-select-written-values.tsx	d91004170ecc03d1 - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-selects.tsx	af64724c8602eb6e - - - - 1a7d068d8ca52d64
+jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	f98165d6e703c7e6 - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-spreads.tsx	af64724c8602eb6e - - - - ffa497ef9e512903
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-static-attributes.tsx	39095806f78957f4 - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -47016,6 +47084,7 @@ jsx/dynamic/source-map	conformance/solid/packages/web/test/wait-asset.spec.tsx	8
 jsx/dynamic/source-map	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	61c6001a3c15372b 8d64dd3982d33ad2 - - - -
 jsx/dynamic/source-map	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	617eb507ba2775c5 4161c7eb220ea693 - - - -
 jsx/dynamic/source-map	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	392cf2d8f3a5ef61 22fcc2e1701858a5 - - - -
+jsx/dynamic/source-map	crates/solid_diff/probes/children-attribute-bare-after.tsx	41c4afa32a3a4aa7 5aa2580248a134aa - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-attrs-events.tsx	163a2b5951fd739c 3dec92ef433d0659 - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	287bed782359288a 7748e9d48d2620d1 - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	cd3674611dae74ec 22201e96a292e00c - - - -
@@ -47266,6 +47335,7 @@ jsx/dynamic/source-map	crates/solid_diff/probes/ssr-root-value-root.tsx	87098275
 jsx/dynamic/source-map	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	5acdbee8dd51158f 0500b71cd2d4c570 - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/ssr-select-written-values.tsx	76b7340c3bd3f337 8461d2ec2ec27f21 - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/ssr-selects.tsx	af64724c8602eb6e - - - - 1a7d068d8ca52d64
+jsx/dynamic/source-map	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	1bbbec95e0f7c196 3e5e24405cb44ca6 - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/ssr-spreads.tsx	af64724c8602eb6e - - - - ffa497ef9e512903
 jsx/dynamic/source-map	crates/solid_diff/probes/ssr-static-attributes.tsx	d75aed8db170d7f3 dad10f0b1065bfba - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -48360,6 +48430,7 @@ jsx/ssr	conformance/solid/packages/web/test/wait-asset.spec.tsx	832c3fe9941e22dd
 jsx/ssr	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	f2edf7aaec0614a5 - - - - -
 jsx/ssr	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	0fc518d041ea7813 - - - - -
 jsx/ssr	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	cbe34a173464675d - - - - -
+jsx/ssr	crates/solid_diff/probes/children-attribute-bare-after.tsx	dd12a6d23ad3ebc5 - - - - -
 jsx/ssr	crates/solid_diff/probes/dom-attrs-events.tsx	65b2d63613e0ab03 - - - - -
 jsx/ssr	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	18912bb553b5a8b0 - - - - -
 jsx/ssr	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	901e098612c36b61 - - - - -
@@ -48610,6 +48681,7 @@ jsx/ssr	crates/solid_diff/probes/ssr-root-value-root.tsx	d221ee84f0989fbb - - - 
 jsx/ssr	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	532e73dffc9c2faf - - - - -
 jsx/ssr	crates/solid_diff/probes/ssr-select-written-values.tsx	e2002ec12399978d - - - - -
 jsx/ssr	crates/solid_diff/probes/ssr-selects.tsx	ce1b31da964a9105 - - - - -
+jsx/ssr	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	bbeb84449a64295d - - - - -
 jsx/ssr	crates/solid_diff/probes/ssr-spreads.tsx	5303aba2459e2822 - - - - -
 jsx/ssr	crates/solid_diff/probes/ssr-static-attributes.tsx	1db219c17e08cba3 - - - - -
 jsx/ssr	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -49704,6 +49776,7 @@ jsx/ssr-hydratable	conformance/solid/packages/web/test/wait-asset.spec.tsx	832c3
 jsx/ssr-hydratable	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	26e2dbdf30d2d6d9 - - - - -
 jsx/ssr-hydratable	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	fe786088eec5ebf4 - - - - -
 jsx/ssr-hydratable	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	a602f9146ce88aff - - - - -
+jsx/ssr-hydratable	crates/solid_diff/probes/children-attribute-bare-after.tsx	030b5d795ffae6a3 - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/dom-attrs-events.tsx	60e4802ec65ef94f - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	1a16b3b6f9416122 - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	8c8e2026b86ece41 - - - - -
@@ -49954,6 +50027,7 @@ jsx/ssr-hydratable	crates/solid_diff/probes/ssr-root-value-root.tsx	fc0a39193491
 jsx/ssr-hydratable	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	835a99bf40a79912 - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/ssr-select-written-values.tsx	bae7b1099c79221b - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/ssr-selects.tsx	e6f05cb38feef443 - - - - -
+jsx/ssr-hydratable	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	5408212c3590abce - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/ssr-spreads.tsx	4a582a7640db3996 - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/ssr-static-attributes.tsx	b37ff4d53d66efa1 - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -51048,6 +51122,7 @@ jsx/ssr-hydratable/source-map	conformance/solid/packages/web/test/wait-asset.spe
 jsx/ssr-hydratable/source-map	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	26e2dbdf30d2d6d9 7ef7b6633c1a6c12 - - - -
 jsx/ssr-hydratable/source-map	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	fe786088eec5ebf4 3ac40895e9b05ce8 - - - -
 jsx/ssr-hydratable/source-map	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	a602f9146ce88aff 8af2afd16cace693 - - - -
+jsx/ssr-hydratable/source-map	crates/solid_diff/probes/children-attribute-bare-after.tsx	030b5d795ffae6a3 4911485e748a566d - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-attrs-events.tsx	60e4802ec65ef94f d67c80b87f437be8 - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	1a16b3b6f9416122 223f4a8b547b121a - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	8c8e2026b86ece41 41b3569c194378f2 - - - -
@@ -51298,6 +51373,7 @@ jsx/ssr-hydratable/source-map	crates/solid_diff/probes/ssr-root-value-root.tsx	f
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	835a99bf40a79912 4fb0a98967068970 - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/ssr-select-written-values.tsx	bae7b1099c79221b 4900745283ee38fb - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/ssr-selects.tsx	e6f05cb38feef443 499e845cc6250197 - - - -
+jsx/ssr-hydratable/source-map	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	5408212c3590abce 31626ef3874d5573 - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/ssr-spreads.tsx	4a582a7640db3996 7f6a768811a80be6 - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/ssr-static-attributes.tsx	b37ff4d53d66efa1 43b11f165f03e81e - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -52392,6 +52468,7 @@ jsx/ssr/dev	conformance/solid/packages/web/test/wait-asset.spec.tsx	832c3fe9941e
 jsx/ssr/dev	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	28016057bd32119e - - - - -
 jsx/ssr/dev	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	c10aa956f8244581 - - - - -
 jsx/ssr/dev	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	2b2c7e50e9d7f412 - - - - -
+jsx/ssr/dev	crates/solid_diff/probes/children-attribute-bare-after.tsx	dd12a6d23ad3ebc5 - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/dom-attrs-events.tsx	65b2d63613e0ab03 - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	5bf21232c645d76d - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	901e098612c36b61 - - - - -
@@ -52642,6 +52719,7 @@ jsx/ssr/dev	crates/solid_diff/probes/ssr-root-value-root.tsx	d221ee84f0989fbb - 
 jsx/ssr/dev	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	532e73dffc9c2faf - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/ssr-select-written-values.tsx	e2002ec12399978d - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/ssr-selects.tsx	11aa8d48dc338a9c - - - - -
+jsx/ssr/dev	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	bbeb84449a64295d - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/ssr-spreads.tsx	9511233861efba94 - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/ssr-static-attributes.tsx	1db219c17e08cba3 - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -53736,6 +53814,7 @@ jsx/ssr/hoist-props-off	conformance/solid/packages/web/test/wait-asset.spec.tsx	
 jsx/ssr/hoist-props-off	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	f2edf7aaec0614a5 - - - - -
 jsx/ssr/hoist-props-off	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	0fc518d041ea7813 - - - - -
 jsx/ssr/hoist-props-off	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	cbe34a173464675d - - - - -
+jsx/ssr/hoist-props-off	crates/solid_diff/probes/children-attribute-bare-after.tsx	dd12a6d23ad3ebc5 - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-attrs-events.tsx	65b2d63613e0ab03 - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	18912bb553b5a8b0 - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	901e098612c36b61 - - - - -
@@ -53986,6 +54065,7 @@ jsx/ssr/hoist-props-off	crates/solid_diff/probes/ssr-root-value-root.tsx	d221ee8
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	532e73dffc9c2faf - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/ssr-select-written-values.tsx	e2002ec12399978d - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/ssr-selects.tsx	ce1b31da964a9105 - - - - -
+jsx/ssr/hoist-props-off	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	bbeb84449a64295d - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/ssr-spreads.tsx	acc3951aa4720d3b - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/ssr-static-attributes.tsx	1db219c17e08cba3 - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -55080,6 +55160,7 @@ jsx/ssr/hoist-props-off/source-map	conformance/solid/packages/web/test/wait-asse
 jsx/ssr/hoist-props-off/source-map	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	f2edf7aaec0614a5 dd622bb821a64a66 - - - -
 jsx/ssr/hoist-props-off/source-map	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	0fc518d041ea7813 fe082bb4dc018bad - - - -
 jsx/ssr/hoist-props-off/source-map	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	cbe34a173464675d a69e07afc6d539d4 - - - -
+jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/children-attribute-bare-after.tsx	dd12a6d23ad3ebc5 20c8cb7173860d6b - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-attrs-events.tsx	65b2d63613e0ab03 a70132c0bba05524 - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	18912bb553b5a8b0 328d9b58267a0620 - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	901e098612c36b61 93a1a28cbdce12a4 - - - -
@@ -55330,6 +55411,7 @@ jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/ssr-root-value-root.
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	532e73dffc9c2faf 4fea2042d5eef308 - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/ssr-select-written-values.tsx	e2002ec12399978d eea25b4c50bc4cd8 - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/ssr-selects.tsx	ce1b31da964a9105 aa16c88a45449c78 - - - -
+jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	bbeb84449a64295d cf367117420a4b44 - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/ssr-spreads.tsx	acc3951aa4720d3b cd61dba249ce309f - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/ssr-static-attributes.tsx	1db219c17e08cba3 12c3addb9b9ebc84 - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -56424,6 +56506,7 @@ jsx/ssr/hoist-props-off/source-names	conformance/solid/packages/web/test/wait-as
 jsx/ssr/hoist-props-off/source-names	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	28016057bd32119e - - - - -
 jsx/ssr/hoist-props-off/source-names	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	2a8ee5a7776b0fc8 - - - - -
 jsx/ssr/hoist-props-off/source-names	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	cbe34a173464675d - - - - -
+jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/children-attribute-bare-after.tsx	dd12a6d23ad3ebc5 - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-attrs-events.tsx	65b2d63613e0ab03 - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	5bf21232c645d76d - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	901e098612c36b61 - - - - -
@@ -56674,6 +56757,7 @@ jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/ssr-root-value-roo
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	532e73dffc9c2faf - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/ssr-select-written-values.tsx	e2002ec12399978d - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/ssr-selects.tsx	11aa8d48dc338a9c - - - - -
+jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	bbeb84449a64295d - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/ssr-spreads.tsx	5f4123e2a31b7901 - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/ssr-static-attributes.tsx	1db219c17e08cba3 - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -57768,6 +57852,7 @@ jsx/ssr/no-wrap-conditionals	conformance/solid/packages/web/test/wait-asset.spec
 jsx/ssr/no-wrap-conditionals	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	f2edf7aaec0614a5 - - - - -
 jsx/ssr/no-wrap-conditionals	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	3b2ca55fa8254749 - - - - -
 jsx/ssr/no-wrap-conditionals	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	5898d68780065fc4 - - - - -
+jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/children-attribute-bare-after.tsx	dd12a6d23ad3ebc5 - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-attrs-events.tsx	65b2d63613e0ab03 - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	18912bb553b5a8b0 - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	901e098612c36b61 - - - - -
@@ -58018,6 +58103,7 @@ jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/ssr-root-value-root.tsx	d2
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	532e73dffc9c2faf - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/ssr-select-written-values.tsx	e2002ec12399978d - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/ssr-selects.tsx	d940a4896e2b4eb5 - - - - -
+jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	bbeb84449a64295d - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/ssr-spreads.tsx	85a4c6061120bd36 - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/ssr-static-attributes.tsx	1db219c17e08cba3 - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -59112,6 +59198,7 @@ jsx/ssr/source-map	conformance/solid/packages/web/test/wait-asset.spec.tsx	832c3
 jsx/ssr/source-map	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	f2edf7aaec0614a5 dd622bb821a64a66 - - - -
 jsx/ssr/source-map	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	0fc518d041ea7813 fe082bb4dc018bad - - - -
 jsx/ssr/source-map	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	cbe34a173464675d a69e07afc6d539d4 - - - -
+jsx/ssr/source-map	crates/solid_diff/probes/children-attribute-bare-after.tsx	dd12a6d23ad3ebc5 20c8cb7173860d6b - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/dom-attrs-events.tsx	65b2d63613e0ab03 a70132c0bba05524 - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	18912bb553b5a8b0 328d9b58267a0620 - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	901e098612c36b61 93a1a28cbdce12a4 - - - -
@@ -59362,6 +59449,7 @@ jsx/ssr/source-map	crates/solid_diff/probes/ssr-root-value-root.tsx	d221ee84f098
 jsx/ssr/source-map	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	532e73dffc9c2faf 4fea2042d5eef308 - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/ssr-select-written-values.tsx	e2002ec12399978d eea25b4c50bc4cd8 - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/ssr-selects.tsx	ce1b31da964a9105 aa16c88a45449c78 - - - -
+jsx/ssr/source-map	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	bbeb84449a64295d cf367117420a4b44 - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/ssr-spreads.tsx	5303aba2459e2822 e8cab2c4119b2016 - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/ssr-static-attributes.tsx	1db219c17e08cba3 12c3addb9b9ebc84 - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -60456,6 +60544,7 @@ jsx/ssr/source-names	conformance/solid/packages/web/test/wait-asset.spec.tsx	832
 jsx/ssr/source-names	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	28016057bd32119e - - - - -
 jsx/ssr/source-names	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	2a8ee5a7776b0fc8 - - - - -
 jsx/ssr/source-names	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	cbe34a173464675d - - - - -
+jsx/ssr/source-names	crates/solid_diff/probes/children-attribute-bare-after.tsx	dd12a6d23ad3ebc5 - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/dom-attrs-events.tsx	65b2d63613e0ab03 - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	5bf21232c645d76d - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	901e098612c36b61 - - - - -
@@ -60706,6 +60795,7 @@ jsx/ssr/source-names	crates/solid_diff/probes/ssr-root-value-root.tsx	d221ee84f0
 jsx/ssr/source-names	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	532e73dffc9c2faf - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/ssr-select-written-values.tsx	e2002ec12399978d - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/ssr-selects.tsx	11aa8d48dc338a9c - - - - -
+jsx/ssr/source-names	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	bbeb84449a64295d - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/ssr-spreads.tsx	9511233861efba94 - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/ssr-static-attributes.tsx	1db219c17e08cba3 - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 6aaa76c708ab770a
@@ -61800,6 +61890,7 @@ jsx/universal	conformance/solid/packages/web/test/wait-asset.spec.tsx	832c3fe994
 jsx/universal	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	314ce7632ac0d632 - - - - -
 jsx/universal	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	1836a85a06fee65e - - - - -
 jsx/universal	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	763a0e5a15190061 - - - - -
+jsx/universal	crates/solid_diff/probes/children-attribute-bare-after.tsx	745786b4b2f0035a - - - - -
 jsx/universal	crates/solid_diff/probes/dom-attrs-events.tsx	f45718fd9202e106 - - - - -
 jsx/universal	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	09f794fe838e206e - - - - -
 jsx/universal	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	46361b4c11229815 - - - - -
@@ -62050,6 +62141,7 @@ jsx/universal	crates/solid_diff/probes/ssr-root-value-root.tsx	a382169ddda5d4ad 
 jsx/universal	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	98d607a650a9631a - - - - -
 jsx/universal	crates/solid_diff/probes/ssr-select-written-values.tsx	80b5cf2999c89ce6 - - - - -
 jsx/universal	crates/solid_diff/probes/ssr-selects.tsx	11223b036176fdea - - - - -
+jsx/universal	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	83dc196c66339bda - - - - -
 jsx/universal	crates/solid_diff/probes/ssr-spreads.tsx	fcf0a4bc4a80180e - - - - -
 jsx/universal	crates/solid_diff/probes/ssr-static-attributes.tsx	1f70122312363a3f - - - - -
 jsx/universal	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	aaee0ea9c2f328da - - - - -
@@ -63144,6 +63236,7 @@ jsx/universal/built-ins	conformance/solid/packages/web/test/wait-asset.spec.tsx	
 jsx/universal/built-ins	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	314ce7632ac0d632 - - - - -
 jsx/universal/built-ins	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	1836a85a06fee65e - - - - -
 jsx/universal/built-ins	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	763a0e5a15190061 - - - - -
+jsx/universal/built-ins	crates/solid_diff/probes/children-attribute-bare-after.tsx	745786b4b2f0035a - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/dom-attrs-events.tsx	f45718fd9202e106 - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	09f794fe838e206e - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	46361b4c11229815 - - - - -
@@ -63394,6 +63487,7 @@ jsx/universal/built-ins	crates/solid_diff/probes/ssr-root-value-root.tsx	a382169
 jsx/universal/built-ins	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	98d607a650a9631a - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/ssr-select-written-values.tsx	80b5cf2999c89ce6 - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/ssr-selects.tsx	11223b036176fdea - - - - -
+jsx/universal/built-ins	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	83dc196c66339bda - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/ssr-spreads.tsx	fcf0a4bc4a80180e - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/ssr-static-attributes.tsx	1f70122312363a3f - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	aaee0ea9c2f328da - - - - -
@@ -64488,6 +64582,7 @@ jsx/universal/effect-wrapper-named	conformance/solid/packages/web/test/wait-asse
 jsx/universal/effect-wrapper-named	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	314ce7632ac0d632 - - - - -
 jsx/universal/effect-wrapper-named	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	1836a85a06fee65e - - - - -
 jsx/universal/effect-wrapper-named	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	763a0e5a15190061 - - - - -
+jsx/universal/effect-wrapper-named	crates/solid_diff/probes/children-attribute-bare-after.tsx	745786b4b2f0035a - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-attrs-events.tsx	210b4b31297e8c38 - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	09f794fe838e206e - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	46361b4c11229815 - - - - -
@@ -64738,6 +64833,7 @@ jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-root-value-root.
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	98d607a650a9631a - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-select-written-values.tsx	80b5cf2999c89ce6 - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-selects.tsx	95b4d788ca431c6a - - - - -
+jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	83dc196c66339bda - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-spreads.tsx	24f16e1fe650480a - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-static-attributes.tsx	1f70122312363a3f - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	aaee0ea9c2f328da - - - - -
@@ -65832,6 +65928,7 @@ jsx/universal/effect-wrapper-off	conformance/solid/packages/web/test/wait-asset.
 jsx/universal/effect-wrapper-off	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	314ce7632ac0d632 - - - - -
 jsx/universal/effect-wrapper-off	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	1836a85a06fee65e - - - - -
 jsx/universal/effect-wrapper-off	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	763a0e5a15190061 - - - - -
+jsx/universal/effect-wrapper-off	crates/solid_diff/probes/children-attribute-bare-after.tsx	745786b4b2f0035a - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-attrs-events.tsx	b66e7e5260330ba5 - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	09f794fe838e206e - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	46361b4c11229815 - - - - -
@@ -66082,6 +66179,7 @@ jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-root-value-root.ts
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	98d607a650a9631a - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-select-written-values.tsx	80b5cf2999c89ce6 - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-selects.tsx	6da3353f833d8e23 - - - - -
+jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	83dc196c66339bda - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-spreads.tsx	062c25435d0d990f - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-static-attributes.tsx	1f70122312363a3f - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	aaee0ea9c2f328da - - - - -
@@ -67176,6 +67274,7 @@ jsx/universal/lower-show-off	conformance/solid/packages/web/test/wait-asset.spec
 jsx/universal/lower-show-off	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	314ce7632ac0d632 - - - - -
 jsx/universal/lower-show-off	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	172e4292ccdb8692 - - - - -
 jsx/universal/lower-show-off	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	11b333f58aaee19c - - - - -
+jsx/universal/lower-show-off	crates/solid_diff/probes/children-attribute-bare-after.tsx	745786b4b2f0035a - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/dom-attrs-events.tsx	f45718fd9202e106 - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	09f794fe838e206e - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	46361b4c11229815 - - - - -
@@ -67426,6 +67525,7 @@ jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-root-value-root.tsx	a3
 jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	98d607a650a9631a - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-select-written-values.tsx	80b5cf2999c89ce6 - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-selects.tsx	11223b036176fdea - - - - -
+jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	83dc196c66339bda - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-spreads.tsx	fcf0a4bc4a80180e - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-static-attributes.tsx	1f70122312363a3f - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	aaee0ea9c2f328da - - - - -
@@ -68520,6 +68620,7 @@ jsx/universal/memo-wrapper-named	conformance/solid/packages/web/test/wait-asset.
 jsx/universal/memo-wrapper-named	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	314ce7632ac0d632 - - - - -
 jsx/universal/memo-wrapper-named	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	339c7d9b6ef1579c - - - - -
 jsx/universal/memo-wrapper-named	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	77cd2c337b9761d9 - - - - -
+jsx/universal/memo-wrapper-named	crates/solid_diff/probes/children-attribute-bare-after.tsx	745786b4b2f0035a - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-attrs-events.tsx	f45718fd9202e106 - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	09f794fe838e206e - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	46361b4c11229815 - - - - -
@@ -68770,6 +68871,7 @@ jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-root-value-root.ts
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	98d607a650a9631a - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-select-written-values.tsx	80b5cf2999c89ce6 - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-selects.tsx	a36a3b32b62288ce - - - - -
+jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	83dc196c66339bda - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-spreads.tsx	f59be9ab51f68900 - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-static-attributes.tsx	1f70122312363a3f - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	aaee0ea9c2f328da - - - - -
@@ -69864,6 +69966,7 @@ jsx/universal/memo-wrapper-off	conformance/solid/packages/web/test/wait-asset.sp
 jsx/universal/memo-wrapper-off	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	314ce7632ac0d632 - - - - -
 jsx/universal/memo-wrapper-off	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	b1af132435a02ae3 - - - - -
 jsx/universal/memo-wrapper-off	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	de9797cf53b661e8 - - - - -
+jsx/universal/memo-wrapper-off	crates/solid_diff/probes/children-attribute-bare-after.tsx	745786b4b2f0035a - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-attrs-events.tsx	f45718fd9202e106 - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	09f794fe838e206e - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	46361b4c11229815 - - - - -
@@ -70114,6 +70217,7 @@ jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-root-value-root.tsx	
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	98d607a650a9631a - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-select-written-values.tsx	80b5cf2999c89ce6 - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-selects.tsx	a6eb13cd7b3a83a5 - - - - -
+jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	83dc196c66339bda - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-spreads.tsx	9f0976f06e36f591 - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-static-attributes.tsx	1f70122312363a3f - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	aaee0ea9c2f328da - - - - -
@@ -71208,6 +71312,7 @@ jsx/universal/no-wrap-conditionals	conformance/solid/packages/web/test/wait-asse
 jsx/universal/no-wrap-conditionals	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	314ce7632ac0d632 - - - - -
 jsx/universal/no-wrap-conditionals	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	172e4292ccdb8692 - - - - -
 jsx/universal/no-wrap-conditionals	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	f3704df1141aed1c - - - - -
+jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/children-attribute-bare-after.tsx	745786b4b2f0035a - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-attrs-events.tsx	f45718fd9202e106 - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	09f794fe838e206e - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	46361b4c11229815 - - - - -
@@ -71458,6 +71563,7 @@ jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-root-value-root.
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	98d607a650a9631a - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-select-written-values.tsx	80b5cf2999c89ce6 - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-selects.tsx	a6eb13cd7b3a83a5 - - - - -
+jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	83dc196c66339bda - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-spreads.tsx	de07c7f89a67ca6e - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-static-attributes.tsx	1f70122312363a3f - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	aaee0ea9c2f328da - - - - -
@@ -72552,6 +72658,7 @@ jsx/universal/source-map	conformance/solid/packages/web/test/wait-asset.spec.tsx
 jsx/universal/source-map	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	cf48aa3975bebb1b e8cd5adfd935ede5 - - - -
 jsx/universal/source-map	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	2042e9454893a1bf 673c2d294e5805fe - - - -
 jsx/universal/source-map	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	432f78a440381f5a 6698418826a5bcbe - - - -
+jsx/universal/source-map	crates/solid_diff/probes/children-attribute-bare-after.tsx	e8eaf39ad45a3cfa e29734943d0d62f4 - - - -
 jsx/universal/source-map	crates/solid_diff/probes/dom-attrs-events.tsx	36600242c350f847 57724a24f7c1a885 - - - -
 jsx/universal/source-map	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	9d038583c72f021f 3e203c12771dd8dc - - - -
 jsx/universal/source-map	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	40d4bbf7c5462b43 b90de597ff54b3d5 - - - -
@@ -72802,6 +72909,7 @@ jsx/universal/source-map	crates/solid_diff/probes/ssr-root-value-root.tsx	7e85ed
 jsx/universal/source-map	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	45f426783ee19588 72052142eb0d77cc - - - -
 jsx/universal/source-map	crates/solid_diff/probes/ssr-select-written-values.tsx	3ea94646a2f08945 ac284be7e6953e6d - - - -
 jsx/universal/source-map	crates/solid_diff/probes/ssr-selects.tsx	ebf237bbd27a94b1 ce22a14f7d3d1f1e - - - -
+jsx/universal/source-map	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	248a2a4d9a9870b5 975b9f6a1d549052 - - - -
 jsx/universal/source-map	crates/solid_diff/probes/ssr-spreads.tsx	5f4b1b2f9c8d4420 e5d8e90d412cdc64 - - - -
 jsx/universal/source-map	crates/solid_diff/probes/ssr-static-attributes.tsx	870bbd4426a38880 54c21ebf4047557b - - - -
 jsx/universal/source-map	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	684793021bafdd41 b2dffa2447d87044 - - - -
@@ -73896,6 +74004,7 @@ jsx/universal/static-marker	conformance/solid/packages/web/test/wait-asset.spec.
 jsx/universal/static-marker	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	314ce7632ac0d632 - - - - -
 jsx/universal/static-marker	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	1836a85a06fee65e - - - - -
 jsx/universal/static-marker	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	763a0e5a15190061 - - - - -
+jsx/universal/static-marker	crates/solid_diff/probes/children-attribute-bare-after.tsx	745786b4b2f0035a - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/dom-attrs-events.tsx	f45718fd9202e106 - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	09f794fe838e206e - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	46361b4c11229815 - - - - -
@@ -74146,6 +74255,7 @@ jsx/universal/static-marker	crates/solid_diff/probes/ssr-root-value-root.tsx	a38
 jsx/universal/static-marker	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	98d607a650a9631a - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/ssr-select-written-values.tsx	80b5cf2999c89ce6 - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/ssr-selects.tsx	11223b036176fdea - - - - -
+jsx/universal/static-marker	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	83dc196c66339bda - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/ssr-spreads.tsx	fcf0a4bc4a80180e - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/ssr-static-attributes.tsx	1f70122312363a3f - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	aaee0ea9c2f328da - - - - -
@@ -75240,6 +75350,7 @@ jsx/unsupported-generate	conformance/solid/packages/web/test/wait-asset.spec.tsx
 jsx/unsupported-generate	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
+jsx/unsupported-generate	crates/solid_diff/probes/children-attribute-bare-after.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/dom-attrs-events.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
@@ -75490,6 +75601,7 @@ jsx/unsupported-generate	crates/solid_diff/probes/ssr-root-value-root.tsx	af6472
 jsx/unsupported-generate	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/ssr-select-written-values.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/ssr-selects.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
+jsx/unsupported-generate	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/ssr-spreads.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/ssr-static-attributes.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
@@ -76636,6 +76748,7 @@ lazy	conformance/solid/packages/web/test/wait-asset.spec.tsx	2e8a738a60768f58 - 
 lazy	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	bab56969ed646dbb - - - - -
 lazy	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	3cd9ea3f31b3e14a - - - - -
 lazy	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	ab7190fb5573209b - - - - -
+lazy	crates/solid_diff/probes/children-attribute-bare-after.tsx	ef2fe6950f0011b2 - - - - -
 lazy	crates/solid_diff/probes/dom-attrs-events.tsx	878e15a7fe193138 - - - - -
 lazy	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bfd2f86ca8da4b94 - - - - -
 lazy	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	e18c0271d8ce906e - - - - -
@@ -76974,6 +77087,7 @@ lazy	crates/solid_diff/probes/ssr-root-value-root.tsx	7134a9ff75d797f5 - - - - -
 lazy	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	f94ffc5ce70fda18 - - - - -
 lazy	crates/solid_diff/probes/ssr-select-written-values.tsx	47f6f2987c15c93c - - - - -
 lazy	crates/solid_diff/probes/ssr-selects.tsx	1b256dcd76add584 - - - - -
+lazy	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	90d0cca669c2f6cf - - - - -
 lazy	crates/solid_diff/probes/ssr-spreads.tsx	d418a80a3d7a05c2 - - - - -
 lazy	crates/solid_diff/probes/ssr-static-attributes.tsx	fe868bd4debefd75 - - - - -
 lazy	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	82316f326696a687 - - - - -
@@ -78146,6 +78260,7 @@ lazy/source-map	conformance/solid/packages/web/test/wait-asset.spec.tsx	2e8a738a
 lazy/source-map	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	bab56969ed646dbb - - - - -
 lazy/source-map	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	3cd9ea3f31b3e14a - - - - -
 lazy/source-map	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	ab7190fb5573209b - - - - -
+lazy/source-map	crates/solid_diff/probes/children-attribute-bare-after.tsx	ef2fe6950f0011b2 - - - - -
 lazy/source-map	crates/solid_diff/probes/dom-attrs-events.tsx	878e15a7fe193138 - - - - -
 lazy/source-map	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bfd2f86ca8da4b94 - - - - -
 lazy/source-map	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	e18c0271d8ce906e - - - - -
@@ -78484,6 +78599,7 @@ lazy/source-map	crates/solid_diff/probes/ssr-root-value-root.tsx	7134a9ff75d797f
 lazy/source-map	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	f94ffc5ce70fda18 - - - - -
 lazy/source-map	crates/solid_diff/probes/ssr-select-written-values.tsx	47f6f2987c15c93c - - - - -
 lazy/source-map	crates/solid_diff/probes/ssr-selects.tsx	1b256dcd76add584 - - - - -
+lazy/source-map	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	90d0cca669c2f6cf - - - - -
 lazy/source-map	crates/solid_diff/probes/ssr-spreads.tsx	d418a80a3d7a05c2 - - - - -
 lazy/source-map	crates/solid_diff/probes/ssr-static-attributes.tsx	fe868bd4debefd75 - - - - -
 lazy/source-map	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	82316f326696a687 - - - - -
@@ -79566,6 +79682,7 @@ refresh/esm	conformance/solid/packages/web/test/wait-asset.spec.tsx	af64724c8602
 refresh/esm	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
+refresh/esm	crates/solid_diff/probes/children-attribute-bare-after.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/dom-attrs-events.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
@@ -79816,6 +79933,7 @@ refresh/esm	crates/solid_diff/probes/ssr-root-value-root.tsx	af64724c8602eb6e - 
 refresh/esm	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/ssr-select-written-values.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/ssr-selects.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
+refresh/esm	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/ssr-spreads.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/ssr-static-attributes.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
@@ -80829,6 +80947,7 @@ refresh/no-filename	conformance/solid/packages/web/test/wait-asset.spec.tsx	2e8a
 refresh/no-filename	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	a84d84af3af77aef 96de34d6cc22814b - - - -
 refresh/no-filename	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	3cd9ea3f31b3e14a - - - - -
 refresh/no-filename	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	ab7190fb5573209b - - - - -
+refresh/no-filename	crates/solid_diff/probes/children-attribute-bare-after.tsx	ef2fe6950f0011b2 - - - - -
 refresh/no-filename	crates/solid_diff/probes/dom-attrs-events.tsx	878e15a7fe193138 - - - - -
 refresh/no-filename	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bfd2f86ca8da4b94 - - - - -
 refresh/no-filename	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	e18c0271d8ce906e - - - - -
@@ -81079,6 +81198,7 @@ refresh/no-filename	crates/solid_diff/probes/ssr-root-value-root.tsx	7134a9ff75d
 refresh/no-filename	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	f94ffc5ce70fda18 - - - - -
 refresh/no-filename	crates/solid_diff/probes/ssr-select-written-values.tsx	47f6f2987c15c93c - - - - -
 refresh/no-filename	crates/solid_diff/probes/ssr-selects.tsx	1b256dcd76add584 - - - - -
+refresh/no-filename	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	3e6dfb4fa1b7062a c2efa2de35b3c014 - - - -
 refresh/no-filename	crates/solid_diff/probes/ssr-spreads.tsx	d6630e4573fdb0fe feb23d289375ab9d - - - -
 refresh/no-filename	crates/solid_diff/probes/ssr-static-attributes.tsx	fe868bd4debefd75 - - - - -
 refresh/no-filename	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	82316f326696a687 - - - - -
@@ -82092,6 +82212,7 @@ refresh/no-fix-render	conformance/solid/packages/web/test/wait-asset.spec.tsx	2e
 refresh/no-fix-render	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	e590b0df31319b8c - - - - -
 refresh/no-fix-render	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	3cd9ea3f31b3e14a - - - - -
 refresh/no-fix-render	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	ab7190fb5573209b - - - - -
+refresh/no-fix-render	crates/solid_diff/probes/children-attribute-bare-after.tsx	ef2fe6950f0011b2 - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/dom-attrs-events.tsx	878e15a7fe193138 - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bfd2f86ca8da4b94 - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	e18c0271d8ce906e - - - - -
@@ -82342,6 +82463,7 @@ refresh/no-fix-render	crates/solid_diff/probes/ssr-root-value-root.tsx	7134a9ff7
 refresh/no-fix-render	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	f94ffc5ce70fda18 - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/ssr-select-written-values.tsx	47f6f2987c15c93c - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/ssr-selects.tsx	1b256dcd76add584 - - - - -
+refresh/no-fix-render	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	ba658083734c71af - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/ssr-spreads.tsx	57766c37de6d4be0 - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/ssr-static-attributes.tsx	fe868bd4debefd75 - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	82316f326696a687 - - - - -
@@ -83355,6 +83477,7 @@ refresh/not-granular	conformance/solid/packages/web/test/wait-asset.spec.tsx	2e8
 refresh/not-granular	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	54ff959aa95f21f9 - - - - -
 refresh/not-granular	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	3cd9ea3f31b3e14a - - - - -
 refresh/not-granular	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	ab7190fb5573209b - - - - -
+refresh/not-granular	crates/solid_diff/probes/children-attribute-bare-after.tsx	ef2fe6950f0011b2 - - - - -
 refresh/not-granular	crates/solid_diff/probes/dom-attrs-events.tsx	878e15a7fe193138 - - - - -
 refresh/not-granular	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bfd2f86ca8da4b94 - - - - -
 refresh/not-granular	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	e18c0271d8ce906e - - - - -
@@ -83605,6 +83728,7 @@ refresh/not-granular	crates/solid_diff/probes/ssr-root-value-root.tsx	7134a9ff75
 refresh/not-granular	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	f94ffc5ce70fda18 - - - - -
 refresh/not-granular	crates/solid_diff/probes/ssr-select-written-values.tsx	47f6f2987c15c93c - - - - -
 refresh/not-granular	crates/solid_diff/probes/ssr-selects.tsx	1b256dcd76add584 - - - - -
+refresh/not-granular	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	25ee7c8451b96b80 - - - - -
 refresh/not-granular	crates/solid_diff/probes/ssr-spreads.tsx	968be8ace25a7fb4 - - - - -
 refresh/not-granular	crates/solid_diff/probes/ssr-static-attributes.tsx	fe868bd4debefd75 - - - - -
 refresh/not-granular	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	82316f326696a687 - - - - -
@@ -84618,6 +84742,7 @@ refresh/source-map	conformance/solid/packages/web/test/wait-asset.spec.tsx	2e8a7
 refresh/source-map	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	e590b0df31319b8c 2e73791634abc1ce - - - -
 refresh/source-map	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	3cd9ea3f31b3e14a - - - - -
 refresh/source-map	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	ab7190fb5573209b - - - - -
+refresh/source-map	crates/solid_diff/probes/children-attribute-bare-after.tsx	ef2fe6950f0011b2 - - - - -
 refresh/source-map	crates/solid_diff/probes/dom-attrs-events.tsx	878e15a7fe193138 - - - - -
 refresh/source-map	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bfd2f86ca8da4b94 - - - - -
 refresh/source-map	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	e18c0271d8ce906e - - - - -
@@ -84868,6 +84993,7 @@ refresh/source-map	crates/solid_diff/probes/ssr-root-value-root.tsx	7134a9ff75d7
 refresh/source-map	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	f94ffc5ce70fda18 - - - - -
 refresh/source-map	crates/solid_diff/probes/ssr-select-written-values.tsx	47f6f2987c15c93c - - - - -
 refresh/source-map	crates/solid_diff/probes/ssr-selects.tsx	1b256dcd76add584 - - - - -
+refresh/source-map	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	ba658083734c71af 063ab5479eb87e2d - - - -
 refresh/source-map	crates/solid_diff/probes/ssr-spreads.tsx	57766c37de6d4be0 e77a9b89d6265a9d - - - -
 refresh/source-map	crates/solid_diff/probes/ssr-static-attributes.tsx	fe868bd4debefd75 - - - - -
 refresh/source-map	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	82316f326696a687 - - - - -
@@ -85881,6 +86007,7 @@ refresh/standard	conformance/solid/packages/web/test/wait-asset.spec.tsx	2e8a738
 refresh/standard	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	e590b0df31319b8c - - - - -
 refresh/standard	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	3cd9ea3f31b3e14a - - - - -
 refresh/standard	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	ab7190fb5573209b - - - - -
+refresh/standard	crates/solid_diff/probes/children-attribute-bare-after.tsx	ef2fe6950f0011b2 - - - - -
 refresh/standard	crates/solid_diff/probes/dom-attrs-events.tsx	878e15a7fe193138 - - - - -
 refresh/standard	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bfd2f86ca8da4b94 - - - - -
 refresh/standard	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	e18c0271d8ce906e - - - - -
@@ -86131,6 +86258,7 @@ refresh/standard	crates/solid_diff/probes/ssr-root-value-root.tsx	7134a9ff75d797
 refresh/standard	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	f94ffc5ce70fda18 - - - - -
 refresh/standard	crates/solid_diff/probes/ssr-select-written-values.tsx	47f6f2987c15c93c - - - - -
 refresh/standard	crates/solid_diff/probes/ssr-selects.tsx	1b256dcd76add584 - - - - -
+refresh/standard	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	ba658083734c71af - - - - -
 refresh/standard	crates/solid_diff/probes/ssr-spreads.tsx	57766c37de6d4be0 - - - - -
 refresh/standard	crates/solid_diff/probes/ssr-static-attributes.tsx	fe868bd4debefd75 - - - - -
 refresh/standard	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	82316f326696a687 - - - - -
@@ -87144,6 +87272,7 @@ refresh/vite	conformance/solid/packages/web/test/wait-asset.spec.tsx	2e8a738a607
 refresh/vite	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	12ef9760cd2d1f29 - - - - -
 refresh/vite	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	3cd9ea3f31b3e14a - - - - -
 refresh/vite	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	ab7190fb5573209b - - - - -
+refresh/vite	crates/solid_diff/probes/children-attribute-bare-after.tsx	ef2fe6950f0011b2 - - - - -
 refresh/vite	crates/solid_diff/probes/dom-attrs-events.tsx	878e15a7fe193138 - - - - -
 refresh/vite	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bfd2f86ca8da4b94 - - - - -
 refresh/vite	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	e18c0271d8ce906e - - - - -
@@ -87394,6 +87523,7 @@ refresh/vite	crates/solid_diff/probes/ssr-root-value-root.tsx	7134a9ff75d797f5 -
 refresh/vite	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	f94ffc5ce70fda18 - - - - -
 refresh/vite	crates/solid_diff/probes/ssr-select-written-values.tsx	47f6f2987c15c93c - - - - -
 refresh/vite	crates/solid_diff/probes/ssr-selects.tsx	1b256dcd76add584 - - - - -
+refresh/vite	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	58784de57daa17a8 - - - - -
 refresh/vite	crates/solid_diff/probes/ssr-spreads.tsx	144a05f97c5ac815 - - - - -
 refresh/vite	crates/solid_diff/probes/ssr-static-attributes.tsx	fe868bd4debefd75 - - - - -
 refresh/vite	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	82316f326696a687 - - - - -
@@ -88407,6 +88537,7 @@ refresh/webpack5	conformance/solid/packages/web/test/wait-asset.spec.tsx	af64724
 refresh/webpack5	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	af64724c8602eb6e - - - - 150908041c060664
+refresh/webpack5	crates/solid_diff/probes/children-attribute-bare-after.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/dom-attrs-events.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	af64724c8602eb6e - - - - 150908041c060664
@@ -88657,6 +88788,7 @@ refresh/webpack5	crates/solid_diff/probes/ssr-root-value-root.tsx	af64724c8602eb
 refresh/webpack5	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/ssr-select-written-values.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/ssr-selects.tsx	af64724c8602eb6e - - - - 150908041c060664
+refresh/webpack5	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/ssr-spreads.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/ssr-static-attributes.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e - - - - 150908041c060664
@@ -90758,6 +90890,7 @@ source-names	conformance/solid/packages/web/test/wait-asset.spec.tsx	2e8a738a607
 source-names	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	bab56969ed646dbb - - - - -
 source-names	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	167c6cb7e8acc02a - - - - -
 source-names	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	2c4ba00ee999c398 - - - - -
+source-names	crates/solid_diff/probes/children-attribute-bare-after.tsx	ef2fe6950f0011b2 - - - - -
 source-names	crates/solid_diff/probes/dom-attrs-events.tsx	878e15a7fe193138 - - - - -
 source-names	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bfd2f86ca8da4b94 - - - - -
 source-names	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	e18c0271d8ce906e - - - - -
@@ -91096,6 +91229,7 @@ source-names	crates/solid_diff/probes/ssr-root-value-root.tsx	7134a9ff75d797f5 -
 source-names	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	f94ffc5ce70fda18 - - - - -
 source-names	crates/solid_diff/probes/ssr-select-written-values.tsx	47f6f2987c15c93c - - - - -
 source-names	crates/solid_diff/probes/ssr-selects.tsx	1b256dcd76add584 - - - - -
+source-names	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	90d0cca669c2f6cf - - - - -
 source-names	crates/solid_diff/probes/ssr-spreads.tsx	d418a80a3d7a05c2 - - - - -
 source-names	crates/solid_diff/probes/ssr-static-attributes.tsx	fe868bd4debefd75 - - - - -
 source-names	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	82316f326696a687 - - - - -
@@ -92187,6 +92321,7 @@ source-names/cwd-root	conformance/solid/packages/web/test/wait-asset.spec.tsx	2e
 source-names/cwd-root	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	bab56969ed646dbb - - - - -
 source-names/cwd-root	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	167c6cb7e8acc02a - - - - -
 source-names/cwd-root	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	2c4ba00ee999c398 - - - - -
+source-names/cwd-root	crates/solid_diff/probes/children-attribute-bare-after.tsx	ef2fe6950f0011b2 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/dom-attrs-events.tsx	878e15a7fe193138 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bfd2f86ca8da4b94 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	e18c0271d8ce906e - - - - -
@@ -92525,6 +92660,7 @@ source-names/cwd-root	crates/solid_diff/probes/ssr-root-value-root.tsx	7134a9ff7
 source-names/cwd-root	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	f94ffc5ce70fda18 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/ssr-select-written-values.tsx	47f6f2987c15c93c - - - - -
 source-names/cwd-root	crates/solid_diff/probes/ssr-selects.tsx	1b256dcd76add584 - - - - -
+source-names/cwd-root	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	90d0cca669c2f6cf - - - - -
 source-names/cwd-root	crates/solid_diff/probes/ssr-spreads.tsx	d418a80a3d7a05c2 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/ssr-static-attributes.tsx	fe868bd4debefd75 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	82316f326696a687 - - - - -
@@ -93616,6 +93752,7 @@ source-names/no-filename	conformance/solid/packages/web/test/wait-asset.spec.tsx
 source-names/no-filename	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	bab56969ed646dbb - - - - -
 source-names/no-filename	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	3cd9ea3f31b3e14a - - - - -
 source-names/no-filename	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	7bdeaddd425dc95a - - - - -
+source-names/no-filename	crates/solid_diff/probes/children-attribute-bare-after.tsx	ef2fe6950f0011b2 - - - - -
 source-names/no-filename	crates/solid_diff/probes/dom-attrs-events.tsx	878e15a7fe193138 - - - - -
 source-names/no-filename	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bfd2f86ca8da4b94 - - - - -
 source-names/no-filename	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	e18c0271d8ce906e - - - - -
@@ -93954,6 +94091,7 @@ source-names/no-filename	crates/solid_diff/probes/ssr-root-value-root.tsx	7134a9
 source-names/no-filename	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	f94ffc5ce70fda18 - - - - -
 source-names/no-filename	crates/solid_diff/probes/ssr-select-written-values.tsx	47f6f2987c15c93c - - - - -
 source-names/no-filename	crates/solid_diff/probes/ssr-selects.tsx	1b256dcd76add584 - - - - -
+source-names/no-filename	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	90d0cca669c2f6cf - - - - -
 source-names/no-filename	crates/solid_diff/probes/ssr-spreads.tsx	d418a80a3d7a05c2 - - - - -
 source-names/no-filename	crates/solid_diff/probes/ssr-static-attributes.tsx	fe868bd4debefd75 - - - - -
 source-names/no-filename	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	82316f326696a687 - - - - -
@@ -95045,6 +95183,7 @@ source-names/no-locations	conformance/solid/packages/web/test/wait-asset.spec.ts
 source-names/no-locations	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	bab56969ed646dbb - - - - -
 source-names/no-locations	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	3cd9ea3f31b3e14a - - - - -
 source-names/no-locations	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	7bdeaddd425dc95a - - - - -
+source-names/no-locations	crates/solid_diff/probes/children-attribute-bare-after.tsx	ef2fe6950f0011b2 - - - - -
 source-names/no-locations	crates/solid_diff/probes/dom-attrs-events.tsx	878e15a7fe193138 - - - - -
 source-names/no-locations	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bfd2f86ca8da4b94 - - - - -
 source-names/no-locations	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	e18c0271d8ce906e - - - - -
@@ -95383,6 +95522,7 @@ source-names/no-locations	crates/solid_diff/probes/ssr-root-value-root.tsx	7134a
 source-names/no-locations	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	f94ffc5ce70fda18 - - - - -
 source-names/no-locations	crates/solid_diff/probes/ssr-select-written-values.tsx	47f6f2987c15c93c - - - - -
 source-names/no-locations	crates/solid_diff/probes/ssr-selects.tsx	1b256dcd76add584 - - - - -
+source-names/no-locations	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	90d0cca669c2f6cf - - - - -
 source-names/no-locations	crates/solid_diff/probes/ssr-spreads.tsx	d418a80a3d7a05c2 - - - - -
 source-names/no-locations	crates/solid_diff/probes/ssr-static-attributes.tsx	fe868bd4debefd75 - - - - -
 source-names/no-locations	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	82316f326696a687 - - - - -
@@ -96474,6 +96614,7 @@ source-names/source-map	conformance/solid/packages/web/test/wait-asset.spec.tsx	
 source-names/source-map	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	bab56969ed646dbb - - - - -
 source-names/source-map	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	167c6cb7e8acc02a b9ef5fc0ac9cd976 - - - -
 source-names/source-map	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	2c4ba00ee999c398 1ccded1ccd520314 - - - -
+source-names/source-map	crates/solid_diff/probes/children-attribute-bare-after.tsx	ef2fe6950f0011b2 - - - - -
 source-names/source-map	crates/solid_diff/probes/dom-attrs-events.tsx	878e15a7fe193138 - - - - -
 source-names/source-map	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	bfd2f86ca8da4b94 - - - - -
 source-names/source-map	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	e18c0271d8ce906e - - - - -
@@ -96812,6 +96953,7 @@ source-names/source-map	crates/solid_diff/probes/ssr-root-value-root.tsx	7134a9f
 source-names/source-map	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	f94ffc5ce70fda18 - - - - -
 source-names/source-map	crates/solid_diff/probes/ssr-select-written-values.tsx	47f6f2987c15c93c - - - - -
 source-names/source-map	crates/solid_diff/probes/ssr-selects.tsx	1b256dcd76add584 - - - - -
+source-names/source-map	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	90d0cca669c2f6cf - - - - -
 source-names/source-map	crates/solid_diff/probes/ssr-spreads.tsx	d418a80a3d7a05c2 - - - - -
 source-names/source-map	crates/solid_diff/probes/ssr-static-attributes.tsx	fe868bd4debefd75 - - - - -
 source-names/source-map	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	82316f326696a687 - - - - -
@@ -97970,6 +98112,7 @@ vite/client-dev	conformance/solid/packages/web/test/wait-asset.spec.tsx	832c3fe9
 vite/client-dev	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	7e4d24001f955659 80c1553558ecacee - - - -
 vite/client-dev	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	c797ed07244880f3 251acecc992f5148 - - - -
 vite/client-dev	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	5bcf8c86b6cb87f0 a0171e000db3c027 - - - -
+vite/client-dev	crates/solid_diff/probes/children-attribute-bare-after.tsx	7ac97f18f4b3be2f 9cad3197c5d1ecf2 - - - -
 vite/client-dev	crates/solid_diff/probes/dom-attrs-events.tsx	4f3c6ab1dc7ae1da c64c14d18e24ad9e - - - -
 vite/client-dev	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	5ff5dec0b088d00a 24c6d761b692fc7c - - - -
 vite/client-dev	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	bb0b97be5d11c7c5 6e0606cbcc24e63f - - - -
@@ -98220,6 +98363,7 @@ vite/client-dev	crates/solid_diff/probes/ssr-root-value-root.tsx	2c44325e32c781e
 vite/client-dev	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	ccc6d6b2327fa088 47316f57ed774ad5 - - - -
 vite/client-dev	crates/solid_diff/probes/ssr-select-written-values.tsx	109eeeab672da4cb 0b1892480e4f1492 - - - -
 vite/client-dev	crates/solid_diff/probes/ssr-selects.tsx	eb0c926bbb0b1720 2a1abf4e50a68f1c - - - -
+vite/client-dev	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	5665a4a61c8f1afc 65ec38dd447a3fb4 - - - -
 vite/client-dev	crates/solid_diff/probes/ssr-spreads.tsx	fa6d9b6063cb5fea 94979a7f5085e184 - - - -
 vite/client-dev	crates/solid_diff/probes/ssr-static-attributes.tsx	c5360ff0f43eb456 6f537205d9347ef1 - - - -
 vite/client-dev	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e 0853c907b50711c6 - - - 6aaa76c708ab770a
@@ -99314,6 +99458,7 @@ vite/ssr	conformance/solid/packages/web/test/wait-asset.spec.tsx	832c3fe9941e22d
 vite/ssr	conformance/solid/packages/web/test/web-jsx.type-tests.tsx	26e2dbdf30d2d6d9 66cbbe5fd06b139a - - - -
 vite/ssr	conformance/solid/packages/web/test/wide-scope-insert-3739.spec.tsx	fe786088eec5ebf4 6db12d27c5861930 - - - -
 vite/ssr	conformance/solid/packages/web/test/zombie-show-leak-3543.spec.tsx	a602f9146ce88aff 254fbe967a48c10b - - - -
+vite/ssr	crates/solid_diff/probes/children-attribute-bare-after.tsx	030b5d795ffae6a3 671d6bbfec77b275 - - - -
 vite/ssr	crates/solid_diff/probes/dom-attrs-events.tsx	60e4802ec65ef94f b6116c5daf4ce630 - - - -
 vite/ssr	crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	1a16b3b6f9416122 6a431f5cab461492 - - - -
 vite/ssr	crates/solid_diff/probes/dom-attrs-named-runtime.tsx	8c8e2026b86ece41 2884a453512e8e0a - - - -
@@ -99564,6 +99709,7 @@ vite/ssr	crates/solid_diff/probes/ssr-root-value-root.tsx	fc0a391934915dbb e6c1c
 vite/ssr	crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	835a99bf40a79912 ae8b314bb22c7728 - - - -
 vite/ssr	crates/solid_diff/probes/ssr-select-written-values.tsx	bae7b1099c79221b 6c045cb404dccdc3 - - - -
 vite/ssr	crates/solid_diff/probes/ssr-selects.tsx	e6f05cb38feef443 8653403ed98cedbf - - - -
+vite/ssr	crates/solid_diff/probes/ssr-spread-ref-jsx.tsx	5408212c3590abce 13fffcf194cf016b - - - -
 vite/ssr	crates/solid_diff/probes/ssr-spreads.tsx	4a582a7640db3996 f9c82b6b0fa3512e - - - -
 vite/ssr	crates/solid_diff/probes/ssr-static-attributes.tsx	b37ff4d53d66efa1 1a8ad88350cb3076 - - - -
 vite/ssr	crates/solid_diff/probes/ssr-static-invalid-svg.tsx	af64724c8602eb6e af64724c8602eb6e - - - 6aaa76c708ab770a

@@ -674,6 +674,134 @@ pub fn component_child_kept(child: &JSXChild<'_>) -> bool {
     }
 }
 
+/// How many of a native element's JSX children render something (Babel's `filterChildren` and
+/// `checkLength` count, which the render plans read): text but a whitespace-only run that starts with a
+/// line break (a run of spaces alone counts), an expression container with an expression, an
+/// element, a fragment, a spread child. `{}`, `{/* … */}` and a line break are none.
+pub fn significant_children(children: &[JSXChild<'_>]) -> usize {
+    children
+        .iter()
+        .filter(|child| match child {
+            JSXChild::Text(text) => {
+                let raw = text.value.as_str();
+                let filtered = matches!(raw.chars().next(), Some('\r' | '\n'))
+                    && raw.chars().all(char::is_whitespace);
+                !filtered
+                    && (raw.chars().any(|c| !c.is_whitespace()) || raw.chars().all(|c| c == ' '))
+            }
+            JSXChild::ExpressionContainer(container) => {
+                !matches!(container.expression, JSXExpression::EmptyExpression(_))
+            }
+            _ => true,
+        })
+        .count()
+}
+
+/// The `children` attributes of `element` that hold a value in every build of Solid's JSX
+/// transform: named `children` (not namespaced), a string or an expression container with an
+/// expression. A bare one, `children={}` and a JSX value without braces are not: the
+/// transforms disagree on them (official 2.0.3's DOM renders `<i>` for
+/// `<div children={<i/>} children />`, its server nothing; the universal transform takes
+/// `children={}` as no child).
+fn valued_children_attributes<'e, 'a>(
+    element: &'e JSXElement<'a>,
+) -> impl Iterator<Item = &'e JSXAttribute<'a>> {
+    element
+        .opening_element
+        .attributes
+        .iter()
+        .filter_map(|item| match item {
+            JSXAttributeItem::Attribute(attribute)
+                if matches!(&attribute.name, JSXAttributeName::Identifier(name) if name.name == "children")
+                    && match &attribute.value {
+                        Some(JSXAttributeValue::StringLiteral(_)) => true,
+                        Some(JSXAttributeValue::ExpressionContainer(container)) => {
+                            container.expression.as_expression().is_some()
+                        }
+                        _ => false,
+                    } =>
+            {
+                Some(&**attribute)
+            }
+            _ => None,
+        })
+}
+
+/// The `children` attributes of a native element that no build renders (#355): the compiler
+/// drops their JSX unevaluated, as official 2.0.3 does, in the DOM, the server's and the
+/// universal output (#353). On a native element without a spread (a spread takes `children` as
+/// a prop, which the DOM's `spread` keeps), each valued `children` attribute
+/// ([`valued_children_attributes`]) beside JSX children that render something
+/// ([`significant_children`]: both compilers write those), and each one a later valued one
+/// shadows (the last is the child). Not one the element alone holds: a void element's (the
+/// universal transform renders it), one a later `textContent` resets (the universal transform
+/// knows no `textContent`), one beside children that render nothing (official 2.0.3 drops it,
+/// ours renders it).
+pub fn unrendered_children_attributes<'e, 'a>(
+    element: &'e JSXElement<'a>,
+) -> impl Iterator<Item = &'e JSXAttribute<'a>> {
+    let native = !is_component_tag(&element.opening_element.name)
+        && !element
+            .opening_element
+            .attributes
+            .iter()
+            .any(|item| matches!(item, JSXAttributeItem::SpreadAttribute(_)));
+    let beside = native && significant_children(&element.children) > 0;
+    let last = (native && !beside)
+        .then(|| valued_children_attributes(element).last())
+        .flatten()
+        .map(|attribute| attribute.span);
+    valued_children_attributes(element)
+        .filter(move |attribute| native && (beside || Some(attribute.span) != last))
+}
+
+/// The `children` attribute a native element renders as its child in every build of Solid's
+/// JSX transform (#355): on an element whose tag is a plain lowercase name, not void and not
+/// a `textarea` (whose value replaces it), without a spread, without JSX children that render
+/// anything ([`significant_children`]: an empty `{}` or a line break is left out too, which
+/// official 2.0.3 lets drop the attribute) and without a content property (`innerHTML`,
+/// `textContent`, `innerText`, in any namespace) that may replace it or reset it: the last
+/// valued one ([`valued_children_attributes`]), whose value is an expression.
+pub fn rendered_children_attribute<'e, 'a>(
+    element: &'e JSXElement<'a>,
+) -> Option<&'e Expression<'a>> {
+    let JSXElementName::Identifier(tag) = &element.opening_element.name else {
+        return None;
+    };
+    if !tag.name.starts_with(|c: char| c.is_ascii_lowercase())
+        || solid_html::is_void_element(&tag.name)
+        || tag.name == "textarea"
+        || !element.children.is_empty()
+    {
+        return None;
+    }
+    for item in &element.opening_element.attributes {
+        let JSXAttributeItem::Attribute(attribute) = item else {
+            return None;
+        };
+        let name = match &attribute.name {
+            JSXAttributeName::Identifier(name) => name.name.as_str(),
+            JSXAttributeName::NamespacedName(name) => name.name.name.as_str(),
+        };
+        if matches!(name, "innerHTML" | "textContent" | "innerText") {
+            return None;
+        }
+        // A `children` attribute the transforms disagree on (bare, `{}`, a JSX value without
+        // braces, a namespaced one) beside it.
+        if name == "children"
+            && !valued_children_attributes(element).any(|valued| valued.span == attribute.span)
+        {
+            return None;
+        }
+    }
+    match &valued_children_attributes(element).last()?.value {
+        Some(JSXAttributeValue::ExpressionContainer(container)) => {
+            container.expression.as_expression()
+        }
+        _ => None,
+    }
+}
+
 /// Whether the compiler renders a tag as a component (Babel's `isComponent`, which the render
 /// plans follow): a capitalized, `_` or `$` initial, a member expression or `this`.
 #[inline]

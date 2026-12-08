@@ -14,8 +14,9 @@
 //! - **Landing in some build** (#230, [`CheckCx::lands`]): the client's (the DOM output; when
 //!   the host says the project hydrates, also the hydrating client's) or the server's (unless
 //!   the host says no server render exists), where the element is in its function's result
-//!   (#230 review: returned, or a `const` read there; not built and dropped, stored, or at the
-//!   module's top level) and runs whenever an entry runs (a function exported, the importer's
+//!   (#230 review: returned, or a `const` read there, or the `children` attribute a native
+//!   element there renders as its child in every build, #355; not built and dropped, stored, or
+//!   at the module's top level) and runs whenever an entry runs (a function exported, the importer's
 //!   premise), each render site or direct call on the way in its own function's result, with
 //!   no condition the
 //!   build leaves undecided on the way: the mode facts' [`Run::Runs`](solid_semantic::modes::Run)

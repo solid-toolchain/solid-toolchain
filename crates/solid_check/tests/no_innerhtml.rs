@@ -1040,6 +1040,23 @@ fn code_that_never_runs_is_not_reported() {
         // A module that throws at load, where no bundler is attested: webpack under its
         // defaults hands a later import the exports of a module that threw (`throws_at_load`).
         ("export function C(props) { return SINK; }\nnull.x;".into(), [true; 5]),
+        // #355: a native element's `children` attribute it does not render (beside JSX
+        // children, or shadowed by a later one) is dropped unevaluated by every build, with a
+        // component only it renders; the one it renders is built.
+        ("export const App = (props) => <main children={SINK}>real</main>;".into(), [false; 5]),
+        ("export const App = (props) => <main children={SINK} />;".into(), [true; 5]),
+        ("export const App = (props) => <main children={SINK} children={null} />;".into(), [false; 5]),
+        ("export const App = (props) => <main children={null} children={SINK} />;".into(), [true; 5]),
+        ("export const App = (props) => <main children={(void 0, SINK)}>real</main>;".into(), [false; 5]),
+        ("const W = (p) => SINK;\nexport const App = (props) => <main children={<W />}>real</main>;".into(), [false; 5]),
+        ("const W = (p) => SINK;\nexport const App = (props) => <main children={<W />} />;".into(), [true; 5]),
+        // Not dropped by every build: beside children that render nothing (official 2.0.3 drops
+        // it, ours renders it), a bare `children` after it (official's server drops it), a
+        // spread (the DOM's `spread` takes it as a prop), a component's (a prop).
+        ("export const App = (props) => <main children={SINK}>{/* c */}</main>;".into(), [true; 5]),
+        ("export const App = (props) => <main children={SINK} children />;".into(), [true; 5]),
+        ("export const App = (props) => <main {...props} children={SINK}>real</main>;".into(), [true; 5]),
+        ("const W = (p) => <p />;\nexport const App = (props) => <W children={SINK}>real</W>;".into(), [false; 5]),
         // Never built by the client: the conflict and `prop:innerHTML` (the browser's writes)
         // are not reported, the rest is (the server prints it).
         (lets("if (isServer)"), [true, false, false, true, true]),

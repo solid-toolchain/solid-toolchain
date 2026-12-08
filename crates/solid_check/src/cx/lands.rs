@@ -4,7 +4,7 @@
 use std::cell::{OnceCell, RefCell};
 
 use oxc_ast::ast::{
-    ArrowFunctionBody, ArrowFunctionExpression, Expression, JSXChild, JSXElementName,
+    ArrowFunctionBody, ArrowFunctionExpression, Expression, JSXChild, JSXElement, JSXElementName,
     LogicalOperator, ReturnStatement,
 };
 use oxc_ast_visit::{Visit, walk};
@@ -289,6 +289,7 @@ impl Inserted {
                             .is_some_and(|c| c.is_ascii_lowercase()) =>
                     {
                         self.children(&element.children);
+                        self.rendered_children(element);
                     }
                     name => {
                         // A component's render site (its tag) or an element whose kind the
@@ -332,6 +333,14 @@ impl Inserted {
         }
     }
 
+    /// The `children` attribute a native element renders as its child in every build
+    /// (`solid_semantic::jsx::rendered_children_attribute`, #355): its value as a child.
+    fn rendered_children(&mut self, element: &JSXElement<'_>) {
+        if let Some(value) = solid_semantic::jsx::rendered_children_attribute(element) {
+            self.result(value);
+        }
+    }
+
     fn children(&mut self, children: &[JSXChild<'_>]) {
         for child in children {
             match child {
@@ -347,6 +356,7 @@ impl Inserted {
                                 .is_some_and(|c| c.is_ascii_lowercase()) =>
                         {
                             self.children(&element.children);
+                            self.rendered_children(element);
                         }
                         name => {
                             self.mark(oxc_span::GetSpan::span(name).start);

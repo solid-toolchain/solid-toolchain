@@ -1077,3 +1077,41 @@ fn a_void_elements_children_are_the_builds() {
         ],
     );
 }
+
+/// #355: every build drops a native element's `children` attribute it does not render (beside
+/// JSX children that render something, or shadowed by a later valued one) unevaluated: never
+/// `Runs`, the build's (a `Never` inside stays). Where Solid's transform is proven to compile
+/// the module, the dead-code facts read it `Never` (`solid_check`'s `CheckCx::dead`). The one
+/// it renders, and one where the builds disagree (beside children that render nothing, a bare
+/// `children` after it, a spread, a component's), keep their reach.
+#[test]
+fn an_unrendered_children_attribute_is_the_builds() {
+    check(
+        &format!(
+            "{WEB}const a = <div children={{m(\"a\")}}>text</div>;
+            const b = <div children={{m(\"b\")}} children={{m(\"c\")}} />;
+            const c = <div children=\"s\" children={{m(\"d\")}}>{{m(\"e\")}}</div>;
+            const d = <div children={{(m(\"f\"), <i title={{m(\"g\")}} />)}}><b /></div>;
+            const e = <div children={{false && m(\"h\")}}>text</div>;
+            const f = <div children={{m(\"i\")}}>{{/* c */}}</div>;
+            const g = <div children={{m(\"j\")}} children />;
+            const h = <div {{...data}} children={{m(\"k\")}}>text</div>;
+            const i = <p children={{m(\"l\")}} children=\"s\"><svg:g children={{m(\"m\")}}>t</svg:g></p>;"
+        ),
+        &[
+            ("a", "EE"),
+            ("b", "EE"),
+            ("c", "RR"),
+            ("d", "EE"),
+            ("e", "RR"),
+            ("f", "EE"),
+            ("g", "EE"),
+            ("h", "NN"),
+            ("i", "RR"),
+            ("j", "RR"),
+            ("k", "RR"),
+            ("l", "EE"),
+            ("m", "EE"),
+        ],
+    );
+}
