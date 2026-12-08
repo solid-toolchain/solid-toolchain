@@ -25,9 +25,13 @@
 //!   it does not, a value any comment precedes is taken as passed as it is, which holds under
 //!   every marker (and `crate::attested` may skip the module).
 //! - **Certain throws** (D2, `Modes::find_dead`): what follows, straight-line in its own
-//!   function, a member read of the literal `null` or `undefined` (not a TDZ read: Vite's
-//!   default build deletes one; not where the host says the production build may delete an
-//!   unused property read, `RenderConfig::property_reads_kept` known `false`, M13), a call of a
+//!   function, a member read of the literal `null` or `undefined`, or of a binding in its
+//!   temporal dead zone that no optimizer folds into the read (`u.x; let u = {}`: none, `null`
+//!   or an object literal, not under `delete`, declared in no loop; written before the binding
+//!   in the code of its own function; not in a module `eval` makes opaque;
+//!   not a bare read, `u;`, nor a call, which Vite's default build deletes; not where the host
+//!   says the production build may delete an unused property read,
+//!   `RenderConfig::property_reads_kept` known `false`, M13), a call of a
 //!   function the binding always holds (or an IIFE) whose own code never completes normally,
 //!   or a component tag naming one (and the later component elements of its JSX list), unless a
 //!   `catch` that completes stands between. A binding named like a component at the module's
@@ -255,6 +259,9 @@ impl CheckCx<'_, '_> {
                 unread: Some(&unread),
                 arrays: Some(&arrays),
                 nullish_reads,
+                // In a module `eval` makes opaque, a string may run before the read and
+                // initialize a binding a sloppy bundle lowered to `var`.
+                tdz: !opaque,
             },
         ))
     }
@@ -291,6 +298,23 @@ impl CheckCx<'_, '_> {
                 Build::Client => client,
                 Build::Server => server,
             }
+    }
+
+    /// The starts of the `try` statements whose finalizer may end other than normally
+    /// (`Modes::finally_overrides`), on the module's mode facts or the dead-code fact's (which
+    /// add the certain throws), sorted: a `return` of its block or handler may then not be its
+    /// function's result (`try { return <a /> } finally { return null }`).
+    pub(crate) fn finally_overriding(&self) -> Vec<u32> {
+        let mut starts: Vec<u32> = self
+            .modes()
+            .overriding()
+            .iter()
+            .chain(self.dead_modes().overriding())
+            .copied()
+            .collect();
+        starts.sort_unstable();
+        starts.dedup();
+        starts
     }
 
     /// Whether the module's body runs to its end in each build, on the dead-code fact's

@@ -198,6 +198,24 @@
 //!   defaults keep it; Rollup's or Rolldown's `treeshake.propertyReadSideEffects: false` and
 //!   terser's `pure_getters`, both opt-in, do not). Not read where the host says the build may
 //!   ([`Dead::nullish_reads`]: `RenderConfig::property_reads_kept` known `false`);
+//! - a member read, not optional, of a binding in its temporal dead zone (`u.x; let u = {}`,
+//!   under `void` or `typeof` too, not under `delete`): a `let` or `const` with no
+//!   initializer, `null` or an object literal (any other value some minifier folds into the
+//!   read and deletes it: [`Walk::late_variables`]), not `declare`d, merged with nothing
+//!   hoisted, in no namespace (whose exports are lowered to properties), declared in no loop of
+//!   its function (a build lowering `let` to `var`, TypeScript's or Babel's ES5 output, keeps
+//!   one `var` across the iterations, so a read the first iteration skips finds the previous
+//!   value: [`Walk::in_loop`]), and written before the binding's name in the own code of the
+//!   function (or the program) whose scope holds it. Each entry of that scope runs the read
+//!   before the declaration: no jump goes back within one entry, a `switch`'s cases run in the
+//!   order written, and a function in between (where it is called is not followed) or a
+//!   class's code (not read) leaves it out. On the premise of a member read of `null` (read
+//!   only where [`Dead::nullish_reads`] is) and in no module `eval` makes opaque
+//!   ([`Dead::tdz`]): Vite 8's default build (Rolldown and Oxc's minifier), esbuild's, terser's
+//!   and SWC's minifiers keep every such read (held on their output, 2026-12-08), and a
+//!   binding a build lowers to `var` is `undefined` there, whose member read throws as well.
+//!   Read in the second walk only: the first does not record a function whose code such a
+//!   read ends;
 //! - a call, not optional, of a function literal (an IIFE) or of a binding the caller proves
 //!   always holds one function ([`Dead::bound`]), neither `async` nor a generator nor holding a
 //!   directive but `"use strict"` (a pass may leave a stub in its place), whose own
@@ -246,9 +264,26 @@
 //! as usual, and only Solid's render mounts what a function returns (code that appends a
 //! component's returned nodes itself, `document.body.append(App())`, would mount it).
 //!
-//! A read of a `let`, `const` or class binding before its declaration (a TDZ error) is not a
-//! step: Vite's default production build (Rolldown) deletes such a read as an unused
-//! identifier, and a minifier a call of one, so the code after it runs in the built output.
+//! A bare read of a binding in its temporal dead zone (`u;`, `typeof u;`) or a call of one
+//! (`f(); const f = () => 1`) is not a step: Vite's default production build deletes the read
+//! as an unused identifier and the call of a function it sees is pure, so the code after it
+//! runs in the built output; nor is a member read of a primitive `const` (`w.length; const w =
+//! "abc"`), which it inlines before deleting the read, nor one of an array, a function, an
+//! arrow or a class (SWC's minifier and terser's delete some: [`Walk::late_variables`]).
+//!
+//! **Overriding finalizers** ([`Modes::finally_overrides`], every walk). A `try` statement's
+//! finalizer runs however its block and its handler end, and where it ends other than
+//! normally (a `return`, a `throw`, a jump out, a certain throw with [`Modes::find_dead`]),
+//! that ending replaces theirs: `try { return a } finally { return b }` returns `b`. The walk
+//! records each `try` whose finalizer holds, in its own code and where it may run (not
+//! proven never to), a `return`; a `throw` or a certain throw no `try` of the finalizer with a
+//! `catch` around it catches (a `catch` whose pattern destructures the value may throw again,
+//! and catches nothing); a `break` or `continue` whose target is outside it (or not found);
+//! or a loop whose exit is not certain (it may never end). So a caller asking whether a
+//! `return` of the block or the handler gives its function's result can withdraw. A `break`
+//! of its own loop or label, a dead `return` and a caught `throw` end it normally. A call
+//! that may throw counts as ending normally, as everywhere in this module, and so does a
+//! `for…of` (it ends, as [`Walk::each`] reads it).
 //!
 //! # Cost
 //!
@@ -269,7 +304,7 @@ use oxc_span::{GetSpan, Span};
 use oxc_syntax::{
     node::NodeId,
     scope::{ScopeFlags, ScopeId},
-    symbol::SymbolId,
+    symbol::{SymbolFlags, SymbolId},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -323,7 +358,20 @@ pub struct Dead<'a> {
     /// the host says the production build may delete such a read
     /// (`RenderConfig::property_reads_kept` known `false`), the premise otherwise.
     pub nullish_reads: bool,
+    /// Whether a member read of a binding in its temporal dead zone counts as a certain throw
+    /// (see the module documentation, "Certain throws"): `false` in a module `eval` makes
+    /// opaque. Read only with [`Dead::nullish_reads`], whose premise it shares.
+    pub tdz: bool,
 }
+
+/// What else a binding of [`Throws::late`] may be: hoisted (a `var`, a function), merged with
+/// a value a declaration initializes earlier (an enum, a namespace), ambient or imported.
+const LATE_EXCLUDES: SymbolFlags = SymbolFlags::FunctionScopedVariable
+    .union(SymbolFlags::Function)
+    .union(SymbolFlags::Ambient)
+    .union(SymbolFlags::Enum)
+    .union(SymbolFlags::ValueModule)
+    .union(SymbolFlags::Import);
 
 /// [`Dead::bound`].
 type Holds<'a> = &'a dyn Fn(SymbolId) -> Option<u32>;
@@ -341,6 +389,8 @@ struct Extra<'a> {
     arrays: Option<&'a dyn Fn() -> bool>,
     /// [`Dead::nullish_reads`].
     nullish_reads: bool,
+    /// [`Dead::tdz`].
+    tdz: bool,
     /// The functions the host's server-function pass extracts, sorted
     /// ([`Modes::find_extracted`]); empty: none read.
     extracted: &'a [NodeId],
@@ -384,6 +434,14 @@ struct Throws<'s> {
     nested: u32,
     /// [`Dead::nullish_reads`].
     nullish_reads: bool,
+    /// [`Dead::tdz`] (and [`Dead::nullish_reads`]).
+    tdz: bool,
+    /// How many `delete` operands the walk is in: no read there is in a temporal dead zone
+    /// (SWC's minifier deletes `delete u.x; const u = {}`, held 2026-12-08).
+    deleting: u32,
+    /// The `let` and `const` bindings whose value no optimizer folds into a read
+    /// ([`Walk::late_variables`]): recorded by the first walk, read by the second.
+    late: FxHashSet<SymbolId>,
 }
 
 /// Whether a node runs in one build (see the module documentation).
@@ -604,6 +662,9 @@ pub struct Modes {
     /// The native elements of a template one of whose inserts certainly throws, sorted by
     /// start: (start, end, the builds) ([`Modes::unmounted`]).
     unmounted: Vec<(u32, u32, [bool; 2])>,
+    /// The starts of the `try` statements whose finalizer may end other than normally, sorted
+    /// ([`Modes::finally_overrides`]).
+    overriding: Vec<u32>,
 }
 
 impl Modes {
@@ -740,6 +801,7 @@ impl Modes {
                 unread: dead.unread.filter(|_| module),
                 arrays: dead.arrays,
                 nullish_reads: dead.nullish_reads,
+                tdz: dead.tdz,
                 extracted: &[],
                 entangled: None,
             },
@@ -764,6 +826,7 @@ impl Modes {
             unread,
             arrays,
             nullish_reads,
+            tdz,
             extracted,
             entangled,
         } = extra;
@@ -862,22 +925,37 @@ impl Modes {
             cuts: 0,
             depth: 0,
             deeper: false,
+            home: scoping.root_scope_id(),
+            overriding: Vec::new(),
+            finalizers: Vec::new(),
+            catching: 0,
         };
         // Certain throws: a first walk records which functions never return; the second reads
         // them at their calls (one level: a call does not count in the first).
-        let throws = |bound, first, ends| Throws {
+        let throws = |bound, first, ends, late| Throws {
             bound,
             ends,
             first,
             returned: [false; 2],
             nested: 0,
             nullish_reads,
+            tdz: tdz && nullish_reads,
+            deleting: 0,
+            late,
         };
         let mut walk = new(binding.map(|bound| {
-            let mut first = new(Some(throws(bound, true, FxHashMap::default())));
+            let mut first = new(Some(throws(
+                bound,
+                true,
+                FxHashMap::default(),
+                FxHashSet::default(),
+            )));
             first.visit_program(program);
-            let ends = first.throws.map(|throws| throws.ends).unwrap_or_default();
-            throws(bound, false, ends)
+            let (ends, late) = first
+                .throws
+                .map(|throws| (throws.ends, throws.late))
+                .unwrap_or_default();
+            throws(bound, false, ends, late)
         }));
         walk.visit_program(program);
         if walk.deeper {
@@ -895,6 +973,9 @@ impl Modes {
         let mut unmounted = std::mem::take(&mut walk.unmounted);
         unmounted.sort_unstable_by_key(|&(start, end, _)| (start, end));
         modes.unmounted = unmounted;
+        let mut overriding = std::mem::take(&mut walk.overriding);
+        overriding.sort_unstable();
+        modes.overriding = overriding;
         if entangled {
             for answer in &mut modes.answers {
                 answer.client = entangle(answer.client);
@@ -913,6 +994,7 @@ impl Modes {
             load: Reach::TOO_DEEP,
             entangled: false,
             unmounted: Vec::new(),
+            overriding: Vec::new(),
         }
     }
 
@@ -974,6 +1056,23 @@ impl Modes {
         }
     }
 
+    /// Whether the finalizer of the `try` statement starting at `start` may end other than
+    /// normally in some build: it holds, where it may run, a `return`, a `throw` or a certain
+    /// throw (with [`Modes::find_dead`]) it does not catch, a jump out of it, or a loop that
+    /// may not end (see the module documentation, "Overriding finalizers"). Its own completion then overrides the block's or
+    /// the handler's (`try { return a } finally { return b }` returns `b`), so a `return` of
+    /// its block or handler may not be the function's result. `false` for any other start,
+    /// and for a statement the walk did not reach (past [`MAX_DEPTH`]).
+    pub fn finally_overrides(&self, start: u32) -> bool {
+        self.overriding.binary_search(&start).is_ok()
+    }
+
+    /// The starts of the `try` statements [`Modes::finally_overrides`] answers `true` for,
+    /// sorted.
+    pub fn overriding(&self) -> &[u32] {
+        &self.overriding
+    }
+
     /// How many ranges the answers are kept in.
     pub fn ranges(&self) -> usize {
         self.starts.len()
@@ -1003,6 +1102,7 @@ fn flatten(mut intervals: Vec<(u32, u32, u32, Reach)>) -> Modes {
         load: Reach::RUNS,
         entangled: false,
         unmounted: Vec::new(),
+        overriding: Vec::new(),
     };
     let push = |modes: &mut Modes, at: u32, reach: Reach| {
         if *modes.starts.last().expect("one range") == at {
@@ -1716,6 +1816,31 @@ struct Finally {
     jumps: Vec<(usize, bool, Reach)>,
 }
 
+/// A finalizer being walked ([`Walk::finalizers`]): what of its code ends it other than
+/// normally (see the module documentation, "Overriding finalizers").
+struct Finalizer {
+    /// How many targets were open where it starts: a `break` or `continue` to one of them
+    /// leaves it; one to a target opened in it does not.
+    targets: usize,
+    /// [`Walk::catching`] where it starts: a `throw` with more is caught in it.
+    catching: u32,
+    /// It may end other than normally in some build.
+    abrupt: bool,
+}
+
+/// What ends a finalizer other than normally ([`Walk::abrupt`]).
+#[derive(Clone, Copy)]
+enum Abrupt {
+    /// A `break` or `continue` to the target at this index (`None`: one the walk did not find).
+    Jump(Option<usize>),
+    /// A `return`.
+    Return,
+    /// A `throw`, or a certain throw: caught by a `try` with a `catch` opened in the finalizer.
+    Throw,
+    /// A loop that may never end (its exit is not certain).
+    Unending,
+}
+
 /// The parts a JSX element of Solid's control flow, written with a literal condition, never
 /// renders (see the module documentation, "Literal control flow"). The default: none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1837,6 +1962,16 @@ struct Walk<'s> {
     cuts: u32,
     depth: usize,
     deeper: bool,
+    /// The scope of the function (or the program) whose own code the walk is in.
+    home: ScopeId,
+    /// [`Modes::overriding`].
+    overriding: Vec<u32>,
+    /// The finalizers the walk is in, in the current function's own code, innermost last:
+    /// whether each may end other than normally ([`Walk::abrupt`]).
+    finalizers: Vec<Finalizer>,
+    /// How many `try` blocks with a `catch` the walk is in, in the current function's own
+    /// code: a `throw` there is caught ([`Finalizer::catching`]).
+    catching: u32,
 }
 
 fn walk_stop(walk: &mut Walk<'_>) -> bool {
@@ -2064,6 +2199,23 @@ impl Walk<'_> {
     fn cut_by(&mut self, condition: Reach) {
         if condition != Reach::RUNS {
             self.cuts += 1;
+            self.abrupt(Abrupt::Unending);
+        }
+    }
+
+    /// Records, where the walk's reach may run, `what` in each finalizer it ends other than
+    /// normally ([`Walk::finalizers`]). Code proven never to run ends none.
+    fn abrupt(&mut self, what: Abrupt) {
+        if self.reach == Reach::NEVER {
+            return;
+        }
+        let catching = self.catching;
+        for finalizer in &mut self.finalizers {
+            finalizer.abrupt |= match what {
+                Abrupt::Jump(target) => target.is_none_or(|index| index < finalizer.targets),
+                Abrupt::Return | Abrupt::Unending => true,
+                Abrupt::Throw => catching == finalizer.catching,
+            };
         }
     }
 
@@ -2078,6 +2230,7 @@ impl Walk<'_> {
             }
         });
         self.cuts += 1;
+        self.abrupt(Abrupt::Jump(target));
         self.outward = self.outward.min(target.map_or(0, |index| index as u32 + 1));
         if let Some(target) = target {
             self.route(target, is_continue, reach);
@@ -2132,9 +2285,13 @@ impl Walk<'_> {
         &mut self,
         start: Reach,
         span: Span,
-        (head, deferred): (u32, bool),
+        (head, deferred, scope): (u32, bool, Option<ScopeId>),
         walk: impl FnOnce(&mut Self),
     ) {
+        let home = self.home;
+        if let Some(scope) = scope {
+            self.home = scope;
+        }
         let saved = self.throws.as_mut().map(|throws| {
             (
                 std::mem::take(&mut throws.returned),
@@ -2148,6 +2305,8 @@ impl Walk<'_> {
         let optional = self.optional.take();
         let hoist = self.hoist.take();
         let outward = std::mem::replace(&mut self.outward, u32::MAX);
+        let finalizers = std::mem::take(&mut self.finalizers);
+        let catching = std::mem::take(&mut self.catching);
         let cuts = self.cuts;
         let end = self.with_reach(span, start, walk);
         if let (Some(throws), Some((returned, nested))) = (&mut self.throws, saved) {
@@ -2160,6 +2319,8 @@ impl Walk<'_> {
             throws.nested = nested;
         }
         self.cuts = cuts;
+        self.catching = catching;
+        self.finalizers = finalizers;
         self.outward = outward;
         self.hoist = hoist;
         self.optional = optional;
@@ -2167,6 +2328,7 @@ impl Walk<'_> {
         self.finals = finals;
         self.targets = targets;
         self.reach = reach;
+        self.home = home;
     }
 
     /// The reach a function's parameters and body start with, `start` where it is created: for
@@ -2870,11 +3032,13 @@ impl<'a> Visit<'a> for Walk<'_> {
             throws.returned[0] |= self.reach.client != Run::Never;
             throws.returned[1] |= self.reach.server != Run::Never;
         }
+        self.abrupt(Abrupt::Return);
         self.leave();
     }
 
     fn visit_throw_statement(&mut self, statement: &ThrowStatement<'a>) {
         walk::walk_throw_statement(self, statement);
+        self.abrupt(Abrupt::Throw);
         self.leave();
     }
 
@@ -3002,6 +3166,7 @@ impl<'a> Visit<'a> for Walk<'_> {
             }
             None => {
                 self.cuts += 1;
+                self.abrupt(Abrupt::Unending);
                 (start, Reach::NEVER)
             }
         };
@@ -3124,9 +3289,19 @@ impl<'a> Visit<'a> for Walk<'_> {
                 jumps: Vec::new(),
             });
         }
+        // A `throw` in the block is caught, unless binding the thrown value to the handler's
+        // pattern may throw again (`catch ({ a })` of `null`).
+        let catches = statement.handler.as_ref().is_some_and(|handler| {
+            handler
+                .param
+                .as_ref()
+                .is_none_or(|param| matches!(param.pattern, BindingPattern::BindingIdentifier(_)))
+        });
+        self.catching += u32::from(catches);
         let block_end = self.with_reach(statement.block.span, start, |walk| {
             walk.visit_block_statement(&statement.block);
         });
+        self.catching -= u32::from(catches);
         let mut end = block_end;
         if let Some(handler) = &statement.handler {
             // Runs when something in the block throws: runtime data.
@@ -3144,9 +3319,21 @@ impl<'a> Visit<'a> for Walk<'_> {
             // Runs however the block and the handler end: its own jumps, `return`s and
             // `throw`s override theirs.
             let cuts = self.cuts;
+            self.finalizers.push(Finalizer {
+                targets: self.targets.len(),
+                catching: self.catching,
+                abrupt: false,
+            });
             let finally_end = self.with_reach(finalizer.span, start, |walk| {
                 walk.visit_block_statement(finalizer);
             });
+            // Its own `return`s, `throw`s it does not catch, jumps out of it and loops that
+            // may not end: these override how the block and the handler end. (Not every cut:
+            // a `break` of its own loop, a dead `return`, a `throw` it catches end it
+            // normally.)
+            if self.finalizers.pop().expect("its frame").abrupt {
+                self.overriding.push(statement.span.start);
+            }
             // What ends the block or the handler goes on only where the finalizer ends
             // normally: all of it, when the finalizer cuts nothing short.
             if self.cuts != cuts || finally_end != start {
@@ -3332,9 +3519,14 @@ impl<'a> Visit<'a> for Walk<'_> {
         let span = Span::new(function.params.span.start, function.span.end);
         self.heads.push((function.span.start, span.start));
         let deferred = function.r#async || function.generator || crossing(function.body.as_deref());
-        self.function(start, span, (function.span.start, deferred), |walk| {
-            walk::walk_function(walk, function, flags);
-        });
+        self.function(
+            start,
+            span,
+            (function.span.start, deferred, function.scope_id.get()),
+            |walk| {
+                walk::walk_function(walk, function, flags);
+            },
+        );
     }
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
@@ -3353,7 +3545,7 @@ impl<'a> Visit<'a> for Walk<'_> {
             self.function(
                 Reach::NEVER,
                 Span::new(body, arrow.span.end),
-                (arrow.span.start, true),
+                (arrow.span.start, true, arrow.scope_id.get()),
                 |walk| walk::walk_arrow_function_expression(walk, arrow),
             );
             return;
@@ -3364,7 +3556,7 @@ impl<'a> Visit<'a> for Walk<'_> {
             self.function(
                 self.extracted_start(arrow.node_id(), start),
                 Span::new(body, arrow.span.end),
-                (arrow.span.start, true),
+                (arrow.span.start, true, arrow.scope_id.get()),
                 |walk| walk::walk_arrow_function_expression(walk, arrow),
             );
             return;
@@ -3374,9 +3566,14 @@ impl<'a> Visit<'a> for Walk<'_> {
             _ => None,
         };
         let deferred = arrow.r#async || crossing(body);
-        self.function(start, arrow.span, (arrow.span.start, deferred), |walk| {
-            walk::walk_arrow_function_expression(walk, arrow);
-        });
+        self.function(
+            start,
+            arrow.span,
+            (arrow.span.start, deferred, arrow.scope_id.get()),
+            |walk| {
+                walk::walk_arrow_function_expression(walk, arrow);
+            },
+        );
     }
 
     fn visit_class(&mut self, class: &Class<'a>) {
@@ -3388,6 +3585,7 @@ impl<'a> Visit<'a> for Walk<'_> {
     }
 
     fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
+        self.late_variables(declaration);
         // A `var` outlives the block it is written in.
         if declaration.kind == VariableDeclarationKind::Var
             && declaration
@@ -3406,10 +3604,19 @@ impl<'a> Visit<'a> for Walk<'_> {
     }
 
     fn visit_unary_expression(&mut self, it: &UnaryExpression<'a>) {
-        if it.operator == UnaryOperator::Delete {
-            self.effect();
+        if it.operator != UnaryOperator::Delete {
+            walk::walk_unary_expression(self, it);
+            return;
+        }
+        self.effect();
+        // SWC's minifier deletes `delete u.x` of an object `const` (`Throws::deleting`).
+        if let Some(throws) = &mut self.throws {
+            throws.deleting += 1;
         }
         walk::walk_unary_expression(self, it);
+        if let Some(throws) = &mut self.throws {
+            throws.deleting -= 1;
+        }
     }
 }
 
@@ -3435,6 +3642,11 @@ impl Walk<'_> {
         if !(client || server) {
             return;
         }
+        if (client && self.reach.client != Run::Never)
+            || (server && self.reach.server != Run::Never)
+        {
+            self.abrupt(Abrupt::Throw);
+        }
         self.cuts += 1;
         self.outward = 0;
         if client {
@@ -3458,12 +3670,16 @@ impl Walk<'_> {
         };
         let both = |certain: bool| [certain; 2];
         match expression {
-            Expression::StaticMemberExpression(member) if !member.optional => {
-                both(throws.nullish_reads && self.nullish_literal(&member.object))
-            }
-            Expression::ComputedMemberExpression(member) if !member.optional => {
-                both(throws.nullish_reads && self.nullish_literal(&member.object))
-            }
+            Expression::StaticMemberExpression(member) if !member.optional => both(
+                throws.nullish_reads
+                    && (self.nullish_literal(&member.object)
+                        || self.in_dead_zone(throws, &member.object)),
+            ),
+            Expression::ComputedMemberExpression(member) if !member.optional => both(
+                throws.nullish_reads
+                    && (self.nullish_literal(&member.object)
+                        || self.in_dead_zone(throws, &member.object)),
+            ),
             Expression::CallExpression(call) if !call.optional && !throws.first => {
                 let start = match call.callee.get_inner_expression() {
                     Expression::ArrowFunctionExpression(arrow) => Some(arrow.span.start),
@@ -3555,6 +3771,112 @@ impl Walk<'_> {
             .and_then(|symbol| (throws.bound)(symbol))
             .and_then(|start| throws.ends.get(&start).copied())
             .unwrap_or_default()
+    }
+
+    /// Whether `expression` (through parentheses and TypeScript's wrappers) reads, in its
+    /// temporal dead zone wherever it runs, a binding of [`Throws::late`]: written before the
+    /// binding's name, in the own code of the function (or the program) whose scope holds it,
+    /// no function between (a class's code is not read: [`Throws::nested`]), not in a `delete`'s
+    /// operand ([`Throws::deleting`]). Each entry of that scope runs the read before the
+    /// declaration: no jump goes back within one entry (no binding of a loop is recorded:
+    /// [`Walk::in_loop`]), and a `switch`'s cases run in the order written.
+    fn in_dead_zone(&self, throws: &Throws<'_>, expression: &Expression<'_>) -> bool {
+        if throws.first || !throws.tdz || throws.deleting > 0 {
+            return false;
+        }
+        let Expression::Identifier(identifier) = expression.get_inner_expression() else {
+            return false;
+        };
+        // A node a lowering wrote (TSRX: an empty span) has no place in the order written.
+        if identifier.span.is_empty() {
+            return false;
+        }
+        let Some(symbol) = identifier
+            .reference_id
+            .get()
+            .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
+        else {
+            return false;
+        };
+        if !throws.late.contains(&symbol)
+            || identifier.span.start >= self.scoping.symbol_span(symbol).start
+        {
+            return false;
+        }
+        // The function (or static block, or program) scope the binding's own scope is in.
+        let mut scope = self.scoping.symbol_scope_id(symbol);
+        loop {
+            solid_kernel::work::tick();
+            let flags = self.scoping.scope_flags(scope);
+            // A namespace's exported binding is lowered to a property of its object, which an
+            // earlier block of the same namespace may have set.
+            if flags.contains(ScopeFlags::TsModuleBlock) {
+                return false;
+            }
+            if flags
+                .intersects(ScopeFlags::Function | ScopeFlags::ClassStaticBlock | ScopeFlags::Top)
+            {
+                break;
+            }
+            match self.scoping.scope_parent_id(scope) {
+                Some(parent) => scope = parent,
+                None => break,
+            }
+        }
+        scope == self.home
+    }
+
+    /// Whether the walk is in a loop's body (or its test or update) in the current function's
+    /// own code. A binding declared there is left out of [`Throws::late`]: a build that lowers
+    /// `let`, `const` and classes to `var` (TypeScript's or Babel's ES5 output) declares one
+    /// `var` for the whole function, which keeps the previous iteration's value, so a read
+    /// the first iteration skips (`for (…) { if (i) { u.x; … } let u = {}; }`) finds it there.
+    fn in_loop(&self) -> bool {
+        self.targets
+            .iter()
+            .any(|target| target.kind == TargetKind::Loop)
+    }
+
+    /// Records the bindings `declaration` declares in [`Throws::late`] (the first walk only): a
+    /// `let` or `const` name with no initializer, `null` or an object literal, not `declare`d,
+    /// not in a loop ([`Walk::in_loop`]). Every other value some minifier folds into a read
+    /// written before it and deletes the read (held 2026-12-08): Vite's default build a
+    /// primitive (`w.length; const w = "abc"`), SWC's an array, a function or an arrow
+    /// (`g.name; const g = () => 1`), and a class lowered to ES5 a function; terser's (Vite's
+    /// `minify: "terser"`, default options) a class declaration's (`K.name; class K {}`).
+    fn late_variables(&mut self, declaration: &VariableDeclaration<'_>) {
+        if self.in_loop() {
+            return;
+        }
+        let Some(throws) = self.throws.as_mut().filter(|throws| throws.first) else {
+            return;
+        };
+        if declaration.declare
+            || !matches!(
+                declaration.kind,
+                VariableDeclarationKind::Let | VariableDeclarationKind::Const
+            )
+        {
+            return;
+        }
+        for declarator in &declaration.declarations {
+            solid_kernel::work::tick();
+            let BindingPattern::BindingIdentifier(id) = &declarator.id else {
+                continue;
+            };
+            let folds = declarator.init.as_ref().is_some_and(|init| {
+                !matches!(
+                    init.get_inner_expression(),
+                    Expression::NullLiteral(_) | Expression::ObjectExpression(_)
+                )
+            });
+            if let Some(symbol) = id.symbol_id.get()
+                && !folds
+                && !self.scoping.symbol_flags(symbol).intersects(LATE_EXCLUDES)
+            {
+                throws.late.insert(symbol);
+            }
+        }
     }
 
     /// Whether `expression` is the literal `null`, or `undefined` no binding declares

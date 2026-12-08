@@ -89,9 +89,11 @@
 //! Silent where the facts prove the element is never built in a build ([`CheckCx::dead`],
 //! asked per build): Solid's `<Show>`, `<Match>` and `<For>` with a literal condition (the
 //! parts never read), code after a certain throw (`null.x`, an IIFE or a local function that
-//! always throws), a function never called, a slot a local component never reads, a module
+//! always throws, a member read of a binding in its temporal dead zone: `u.x; let u = {}`), a
+//! function never called, a slot a local component never reads, a module
 //! that throws at load where nothing can read its exports. Since #230 also wherever it is not
-//! proven to land ([`CheckCx::lands`], above): an array's callback, a guard over a constant
+//! proven to land ([`CheckCx::lands`], above): a `return` a `finally` may override
+//! (`try { return <a … /> } finally { return null }`), an array's callback, a guard over a constant
 //! string (`U.startsWith("javascript:") ? null : <a href={U} />`, #254), a component's
 //! children, an imported one that ignores them among them. Nor in a template one of whose
 //! inserts certainly throws ([`CheckCx::unmounted`]: `<main><a href="javascript:x" />{boom()}
