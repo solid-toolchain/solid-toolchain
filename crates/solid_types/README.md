@@ -78,6 +78,13 @@ do not.
   ending the span (none: no). Read in the file's default project only (another program that
   resolves the type differently is not consulted: a follow-up). `Ask::Unreported`: `Ask::Reported`
   negated, from the same diagnostics. Read only as fix gates.
+- `Ask::PrimitiveItemsMember` (prefer-for's grant, #232 (b)): the property as declared, read as
+  `Ask::NeverBlankMember` reads it; yes when it (or each member of its union) has exactly the
+  `Object` flag, `isArrayType` says yes (`Array<T>`, `ReadonlyArray<T>`), and each member of its
+  first type argument (`getTypeArguments`) has exactly one of the flags `string`, `number`,
+  `bigint`, `boolean`, `null`, `undefined` or a string, number, bigint or boolean literal; no for
+  anything else (`any`, `unknown`, a tuple, a nullish member, an intersection, an enum literal,
+  `symbol`, a template literal, a type parameter, an object). Read only as a fix gate.
 - `Ask::KeyNames` (R4b, F4's computed keys): yes when every member of the type at the token
   (a union's, `getTypesOfType`) is `undefined`, `null`, `number`, `bigint`, `boolean`, a
   number, bigint or boolean literal, an enum's number or string literal, or a string literal
