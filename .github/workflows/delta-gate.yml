@@ -5,8 +5,11 @@ name: delta gate (report)
 # the rules' test sources, the fuzz fix reproductions, the composition matrix and the fixture
 # projects (crates/solid_diff/projects, installed and checked whole by solid-check), then the
 # hydration passes (hydration unknown, `hydratable: true`) in a section of their own. The tables are
-# in the job's summary and every row, untruncated, in the `delta-gate` artifact (TSV). Manual only,
-# and it never fails on a change: it reports, it does not gate.
+# in the job's summary and every row, untruncated, in the `delta-gate` artifact (TSV). Manual only.
+# It reports, and fails on one kind of change only: a corpus report gained where the verdict
+# ledger (packages/compiler/corpus/verdicts.tsv) marks the site FALSE, or an unaudited one in a
+# rule with FALSE rows (#391); the last section, `### Corpus verdicts`, counts the lost and
+# gained reports per rule by verdict.
 #
 #   gh workflow run delta-gate.yml --ref <branch>                              # the branch against its merge base with main
 #   gh workflow run delta-gate.yml --ref <branch> -f base=<rev> -f only=matrix -f rule=solid/reactivity
@@ -78,7 +81,10 @@ jobs:
           if [ -n "$BASE" ]; then args+=(--base "$BASE"); fi
           if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); fi
           if [ -n "$RULE" ]; then args+=(--rule "$RULE"); fi
-          crates/solid_diff/scripts/delta-gate.sh "${args[@]}" > delta.md
+          # The gate fails on a corpus report its verdict ledger forbids (#391): the summary and
+          # the artifact first, then the step's verdict.
+          status=0
+          crates/solid_diff/scripts/delta-gate.sh "${args[@]}" > delta.md || status=$?
           {
             echo "# Delta gate (${GITHUB_SHA::8})"
             echo
@@ -86,7 +92,8 @@ jobs:
             # in a share of its own (a long section keeps it), every row in the artifact.
             crates/solid_diff/scripts/job-summary.sh delta.md
           } >> "$GITHUB_STEP_SUMMARY"
-          cp "$RUNNER_TEMP"/delta-gate/delta-*.tsv .
+          cp "$RUNNER_TEMP"/delta-gate/delta-*.tsv . || true
+          exit "$status"
       - uses: actions/upload-artifact@v7
         if: always()
         with:

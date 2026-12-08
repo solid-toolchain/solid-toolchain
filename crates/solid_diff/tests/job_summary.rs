@@ -257,3 +257,40 @@ fn multibyte_summaries_fit_their_byte_budget() {
     assert!(summary.contains("### Hydration passes\n"));
     assert!(summary.contains("```text\nsolid/語"));
 }
+
+/// The corpus verdicts (#391), last: a share of their own (150 lines, 16 KiB), after a first
+/// section long enough to be cut, so the verdict gate's failures stay in the summary; with the
+/// multibyte sections above at their budgets, the whole stays under 1 MiB.
+#[test]
+fn the_corpus_verdicts_have_a_share_of_their_own() {
+    let cell = "界".repeat(137);
+    let rows = format!("| fixtures/a.tsx | solid/a | {cell}… | — | lost report | compile |\n")
+        .repeat(1200);
+    let summary_lines = format!("solid/{}  fixtures  compile\n", "語".repeat(340)).repeat(300);
+    let failures = "- solid/reactivity (compile) +1 at app@c/a.tsx:1:1: a report at a site the ledger marks FALSE\n"
+        .repeat(400);
+    let text = format!(
+        "1200 changed row(s) over compile (fixtures).\n\n{rows}\nPer rule (compile):\n{summary_lines}\n\
+         ### Hydration passes\n\n1200 changed row(s) over hydratable (fixtures).\n\n{rows}\n\
+         Per rule (hydratable):\n{summary_lines}\n\
+         ### Corpus verdicts (packages/compiler/corpus/verdicts.tsv)\n\nThe verdict gate FAILS: 400 report(s) gained where the ledger forbids it:\n\n{failures}"
+    );
+    let summary = summary("verdicts", &text);
+    assert!(summary.len() < 1024 * 1024, "{} bytes", summary.len());
+    let verdicts = &summary[summary
+        .find("### Corpus verdicts")
+        .expect("the verdicts' heading")..];
+    assert!(
+        verdicts.contains("The verdict gate FAILS: 400 report(s)"),
+        "{verdicts}"
+    );
+    assert_eq!(
+        verdicts.matches("\n- solid/reactivity").count(),
+        147,
+        "{verdicts}"
+    );
+    assert!(
+        verdicts.ends_with("… 253 more line(s) of this section in the `delta-gate` artifact.\n"),
+        "{verdicts}"
+    );
+}
