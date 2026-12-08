@@ -127,10 +127,21 @@ pub(crate) fn component<'a>(cx: &mut Cx<'_, 'a>, layout: &ComponentLayout<'_>) -
                             *span,
                             callable_test(ast, *span, id),
                             LogicalOperator::And,
-                            apply_ref(ast, *span, helper(ast, *span, "_$applyRef"), id),
+                            apply_ref(
+                                ast,
+                                *span,
+                                helper(ast, *span, "_$applyRef"),
+                                id,
+                                &layout.ref_param,
+                            ),
                             ast,
                         );
-                        ref_method(ast, *span, vec![statement(ast, *span, test)])
+                        ref_method(
+                            ast,
+                            *span,
+                            &layout.ref_param,
+                            vec![statement(ast, *span, test)],
+                        )
                     }
                     ComponentRef::Assignable => {
                         let id = ref_ids.next().expect("a ref id for every assignable ref");
@@ -140,17 +151,32 @@ pub(crate) fn component<'a>(cx: &mut Cx<'_, 'a>, layout: &ComponentLayout<'_>) -
                             // `target = r$` writes the binding too.
                             props.generated_write(target.reference_id.get());
                         }
-                        let fallback =
-                            assignment_fallback(ast, *span, &value, identifier(ast, *span, "r$"));
+                        let fallback = assignment_fallback(
+                            ast,
+                            *span,
+                            &value,
+                            identifier(ast, *span, &layout.ref_param),
+                        );
                         let declaration = var_statement(ast, *span, id, value);
                         let test = Expression::new_conditional_expression(
                             *span,
                             callable_test(ast, *span, id),
-                            apply_ref(ast, *span, helper(ast, *span, "_$applyRef"), id),
+                            apply_ref(
+                                ast,
+                                *span,
+                                helper(ast, *span, "_$applyRef"),
+                                id,
+                                &layout.ref_param,
+                            ),
                             fallback,
                             ast,
                         );
-                        ref_method(ast, *span, vec![declaration, statement(ast, *span, test)])
+                        ref_method(
+                            ast,
+                            *span,
+                            &layout.ref_param,
+                            vec![declaration, statement(ast, *span, test)],
+                        )
                     }
                     // `ref(r$) { var _ro$ = o; var _rk$ = k; var _ref$ = _ro$[_rk$]; … }`.
                     ComponentRef::AssignableOnce { computed } => {
@@ -162,18 +188,28 @@ pub(crate) fn component<'a>(cx: &mut Cx<'_, 'a>, layout: &ComponentLayout<'_>) -
                             .collect();
                         let (mut statements, value) =
                             solid_props::target_temps(ast, *span, value, &temp_ids);
-                        let fallback =
-                            assignment_fallback(ast, *span, &value, identifier(ast, *span, "r$"));
+                        let fallback = assignment_fallback(
+                            ast,
+                            *span,
+                            &value,
+                            identifier(ast, *span, &layout.ref_param),
+                        );
                         statements.push(var_statement(ast, *span, id, value));
                         let test = Expression::new_conditional_expression(
                             *span,
                             callable_test(ast, *span, id),
-                            apply_ref(ast, *span, helper(ast, *span, "_$applyRef"), id),
+                            apply_ref(
+                                ast,
+                                *span,
+                                helper(ast, *span, "_$applyRef"),
+                                id,
+                                &layout.ref_param,
+                            ),
                             fallback,
                             ast,
                         );
                         statements.push(statement(ast, *span, test));
-                        ref_method(ast, *span, statements)
+                        ref_method(ast, *span, &layout.ref_param, statements)
                     }
                 });
             }

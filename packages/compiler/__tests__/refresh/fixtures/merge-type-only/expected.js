@@ -28,7 +28,6 @@ type B = string;
 declare namespace C {
   const c: number;
 }
-export function C(x: number): any;
 export { C };
 console.log(B);
 if (import.meta.hot) {

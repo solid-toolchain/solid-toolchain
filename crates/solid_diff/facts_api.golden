@@ -28,6 +28,7 @@ dom-components-children.tsx	facts-api	a3190984835f88cf
 dom-components-in-elements.tsx	facts-api	c17da7d703853814
 dom-components-pragma.tsx	facts-api	703ea284ccc333f1
 dom-components-props.tsx	facts-api	d83a685c47b30cee
+dom-components-ref-parameter.tsx	facts-api	61cd3db75ed8bb52
 dom-components-refs.tsx	facts-api	40aa52d206b9e62b
 dom-components-show.tsx	facts-api	359b04708fa63264
 dom-components-sites.tsx	facts-api	814254fd45a0d04a
@@ -57,6 +58,7 @@ dom-error-removed-custom.tsx	facts-api	ca8df3dcc99ee8a7
 dom-error-removed-show.tsx	facts-api	5576a96d41e77c75
 dom-error-removed-svg.tsx	facts-api	6a75b6c9d6207982
 dom-error-wrapped-declarator.tsx	facts-api	4c33618a7c50d822
+dom-events-listener-parameter.tsx	facts-api	5880f06c120f4c91
 dom-export-in-block-spans.tsx	facts-api	2bea696902aede22
 dom-fragments-child-error.tsx	facts-api	74357c6294bfa66e
 dom-fragments.tsx	facts-api	f200055b7dcba7c2
@@ -180,6 +182,7 @@ refresh-hoisting.tsx	facts-api	1058c6059d667178
 refresh-jump-label-name.tsx	facts-api	92fadc3cd5e1c795
 refresh-merge.tsx	facts-api	017ecbbf37833e47
 refresh-names.tsx	facts-api	9c463fee70703dd3
+refresh-overload-signature.tsx	facts-api	7e9ac65a642b9f17
 refresh-registered.tsx	facts-api	35b78b46474638f5
 refresh-reload-render-first.tsx	facts-api	af78fad6701fa3f6
 refresh-reload.tsx	facts-api	f662d8106e392442

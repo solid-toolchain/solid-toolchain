@@ -10,15 +10,33 @@ use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use rustc_hash::FxHashSet;
 
-/// Every name a binding or reference in the module spells that starts with `_`, as every name
-/// the JSX transform generates does (`_el$`, `_tmpl$2`, …): the others can never collide.
+/// Every name a binding or reference in the module spells that the JSX transform could
+/// generate: one that starts with `_`, as nearly all of them do (`_el$`, `_tmpl$2`, …), or one
+/// of the [`PLAIN_BASES`] with its number. The others can never collide.
 #[derive(Debug, Default)]
 pub struct TakenNames(FxHashSet<String>);
 
+/// The bases of the names the JSX transform generates without a leading `_`, as Babel's
+/// plugin writes them: a component ref method's parameter (`ref(r$) {…}`) and a bound
+/// listener's event (`e => handler(data, e)`). Each is taken fresh when the module spells it
+/// (`r$2`, `e2`, …; #362).
+pub const PLAIN_BASES: [&str; 2] = ["r$", "e"];
+
+/// Whether `name` may be a generated name: it starts with `_`, or it is one of the
+/// [`PLAIN_BASES`], bare or followed by a number.
+fn generated_shape(name: &str) -> bool {
+    name.starts_with('_')
+        || PLAIN_BASES.iter().any(|base| {
+            name.strip_prefix(base)
+                .is_some_and(|number| number.bytes().all(|byte| byte.is_ascii_digit()))
+        })
+}
+
 impl TakenNames {
-    /// Whether the module spells `name`, a generated name (it starts with `_`).
+    /// Whether the module spells `name`, a generated name (it starts with `_`, or is one of
+    /// the [`PLAIN_BASES`] with its number).
     pub fn contains(&self, name: &str) -> bool {
-        debug_assert!(name.starts_with('_'), "not a generated name: {name}");
+        debug_assert!(generated_shape(name), "not a generated name: {name}");
         self.0.contains(name)
     }
 }
@@ -63,7 +81,7 @@ struct Scan {
 
 impl Scan {
     fn take(&mut self, name: &str) {
-        if name.starts_with('_') && !self.taken.contains(name) {
+        if generated_shape(name) && !self.taken.contains(name) {
             self.taken.insert(name.to_owned());
         }
     }

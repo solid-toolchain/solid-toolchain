@@ -298,8 +298,9 @@ pub enum EventForm {
     Delegated,
     /// `_$addEvent(el, "click", handler, true)`.
     DelegatedHelper { strict: bool },
-    /// `el.addEventListener("click", e => handler(data, e))`, or the handler itself.
-    ListenerBound { data: bool, strict: bool },
+    /// `el.addEventListener("click", e => handler(data, e))`, `event` naming `e` (`e` unless
+    /// the module spells it, #362), or the handler itself when there is no data.
+    ListenerBound { event: Option<String>, strict: bool },
     /// `el.addEventListener("click", handler)`.
     Listener,
     /// `_$addEvent(el, "click", handler)`.
@@ -479,6 +480,9 @@ pub struct ComponentLayout<'p> {
     pub plan: &'p Component,
     /// The `_ref$` of each ref that is not passed as it is, in prop order.
     pub ref_ids: Vec<String>,
+    /// The parameter of the `ref(r$) {…}` methods (empty when there are none): `r$` unless the
+    /// module spells it (#362).
+    pub ref_param: String,
     /// The layout of each element, component or fragment child, in order.
     pub children: Vec<NodeLayout<'p>>,
     /// `sourceNames.components`: the tag and its location.
