@@ -8,7 +8,7 @@ export function Numbered() {
       <ul>
         {Array.from(items()).map((x, i) => {
           const n = i + 1;
-          return <li>{n}:{x}</li>;
+          return <li>{n}:{typeof x === "string" && x}</li>;
         })}
       </ul>
       <button onClick={() => setItems(items().slice(1))}>drop</button>

@@ -90,6 +90,10 @@ enum Expect {
     RefusedFixDiffers(&'static str, &'static str),
     /// No fix: the `[object Object]` attribute in every run.
     Attribute,
+    /// No fix: the fix-offer gate withholds it (#232 part A: F4 does not follow a binding in
+    /// `innerHTML`, so the module may run code from a string). The fix written by hand (`from`
+    /// replaced by `to`), as a pair: no difference (the gate costs a fix, never behaviour).
+    GateWithholds(&'static str, &'static str),
 }
 
 /// A probe: the JSX of `Inner` (`props.html` is the payload, `props.kid` other markup,
@@ -120,7 +124,9 @@ const fn typed(jsx: &'static str, kinds: &'static [&'static str], expect: Expect
     }
 }
 
-use Expect::{Attribute, ClientPayload, Differ, FixHolds, Payload, RefusedFixDiffers};
+use Expect::{
+    Attribute, ClientPayload, Differ, FixHolds, GateWithholds, Payload, RefusedFixDiffers,
+};
 
 const PROBES: &[Probe] = &[
     // ---- Dangerous: a source the module does not write --------------------------------------
@@ -830,7 +836,11 @@ const PROBES: &[Probe] = &[
     probe("<span innerHTML=\"a > b\" />", &["not-html"], FixHolds),
     probe("<svg innerHTML=\"text\" />", &["not-html"], FixHolds),
     probe("<td innerHTML=\"cell\" />", &["not-html"], FixHolds),
-    probe("<p innerHTML={TEXT} />", &["not-html"], FixHolds),
+    probe(
+        "<p innerHTML={TEXT} />",
+        &["not-html"],
+        GateWithholds("innerHTML", "textContent"),
+    ),
     probe(
         "<section><i /><p innerHTML=\"Hello\" /><Box><b /></Box></section>",
         &["not-html"],
@@ -963,9 +973,12 @@ const grab = () => {};
 const Box = (props) => props.children;
 /** @type {"<i>x</i>"} */
 const documented = mutable;
-// A ref that sees which property writes the content: on the element, its first child, its
-// next sibling.
-const observe = (el) => Object.defineProperty(el, "innerHTML", { set() { el.append("ref-observed"); } });
+"#;
+
+/// A ref that sees which property writes the content: on the element, its first child, its
+/// next sibling. Only in the probes that use one: it redefines `innerHTML` (fact F4), so the
+/// fix-offer gate withholds every fix in its module (#232 part A).
+const SPIES: &str = r#"const observe = (el) => Object.defineProperty(el, "innerHTML", { set() { el.append("ref-observed"); } });
 const spy = (el) => observe(el);
 const spyChild = (el) => observe(el.firstChild);
 const spyNext = (el) => observe(el.nextSibling);
@@ -999,8 +1012,9 @@ fn source(probe: &Probe) -> String {
     } else {
         ("", "")
     };
+    let spies = if probe.jsx.contains("spy") { SPIES } else { "" };
     format!(
-        "{pragma}{PRELUDE}{}{prelude}const Inner = (props) => {};\nexport const App = () => <Inner html={{PWN}} kid=\"<i>k</i>\" show={{PWN}} key=\"home\" index={{0}} />;\n",
+        "{pragma}{PRELUDE}{spies}{}{prelude}const Inner = (props) => {};\nexport const App = () => <Inner html={{PWN}} kid=\"<i>k</i>\" show={{PWN}} key=\"home\" index={{0}} />;\n",
         long(),
         probe.jsx
     )
@@ -1179,6 +1193,15 @@ fn the_rule_agrees_with_the_runtime() {
                 assert_ne!(by_hand, source);
                 pairs.push((index, source.clone(), by_hand, true));
             }
+            GateWithholds(from, to) => {
+                if fix.is_some() {
+                    failures.push(format!("{}: a fix the gate withholds", probe.jsx));
+                }
+                let at = source.rfind(probe.jsx).expect("the probe's JSX");
+                let by_hand = format!("{}{}", &source[..at], source[at..].replacen(from, to, 1));
+                assert_ne!(by_hand, source);
+                pairs.push((index, source.clone(), by_hand, false));
+            }
             Payload(_) | ClientPayload | Differ(_) | Attribute => {
                 if fix.is_some() {
                     failures.push(format!("{}: an unexpected fix", probe.jsx));
@@ -1251,7 +1274,7 @@ fn the_rule_agrees_with_the_runtime() {
                     ));
                 }
             }
-            FixHolds | RefusedFixDiffers(..) => {}
+            FixHolds | RefusedFixDiffers(..) | GateWithholds(..) => {}
         }
     }
     let cases: Vec<CaseInput> = pairs

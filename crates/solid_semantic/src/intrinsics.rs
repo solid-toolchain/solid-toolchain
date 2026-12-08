@@ -238,7 +238,10 @@
 //!   `getAttributeNode(NS)`, `setAttributeNode(NS)` or `evaluate` (an XPath result): each
 //!   hands out an `Attr`, whose `value` written is the attribute's (#328:
 //!   `b.toggleAttribute("onclick"); b.getAttributeNode("onclick").value = s`); the same names
-//!   as JSX attributes; `setAttribute`, `setAttributeNS`, `createAttribute(NS)` or
+//!   as JSX attributes (but `innerHTML` or `textContent` on a childless native element other
+//!   than `<script>` and `<style>`, with no spread, `children` or `is` attribute, given a number
+//!   or a string spelled in place with no `<`, `&` (a quoted one's, decoded) or `\`: that text
+//!   alone, #232 part A, #361); `setAttribute`, `setAttributeNS`, `createAttribute(NS)` or
 //!   `toggleAttribute` of a name the module does not spell, of an `on…` name (any case) or
 //!   `srcdoc`; `createElement(NS)` of a tag the module does not spell; one of those seven held
 //!   other than as a direct callee (`el.setAttribute.call(…)`, an alias, a destructuring key);
@@ -509,6 +512,12 @@ impl Builtin {
 
     /// The group's globals: written or shadowed, the group is not intact.
     fn global(self, name: &str) -> bool {
+        // A name in none of the tables below, ending neither `Observer` nor `Element`, is no
+        // group's: one search ([`GLOBAL_NAMES`]) instead of a scan of each table.
+        if !among(&GLOBAL_NAMES, name) && !name.ends_with("Observer") && !name.ends_with("Element")
+        {
+            return false;
+        }
         match self {
             Builtin::Timer => listed(TIMERS, name) || name == "Promise",
             Builtin::Listener => {
@@ -605,6 +614,591 @@ mod answers {
     }
 }
 
+#[cfg(test)]
+mod text_shortcuts {
+    use super::*;
+
+    /// [`plain`] as written before its ASCII shortcut.
+    fn plain_reference(text: &str) -> String {
+        text.chars()
+            .filter(|c| !c.is_whitespace() && !c.is_control())
+            .flat_map(char::to_lowercase)
+            .collect()
+    }
+
+    /// [`found`] as written before [`CAMEL_NAMES`] and [`holds`].
+    fn found_reference(raw: &str, plain: &str) -> u8 {
+        let mut found = 0;
+        if plain.contains("script:") || plain.contains("<script") {
+            found |= CODE;
+        }
+        if TIMERS
+            .split_ascii_whitespace()
+            .any(|name| raw.contains(name))
+        {
+            found |= TIMER_NAME;
+        }
+        if LISTENERS
+            .split_ascii_whitespace()
+            .any(|name| raw.contains(name))
+        {
+            found |= LISTENER_NAME;
+        }
+        if raw.contains("Observer") || mutation_event(raw) {
+            found |= OBSERVER_NAME;
+        }
+        if ["prototype", "Prototype", "__proto__"]
+            .iter()
+            .any(|name| raw.contains(name))
+        {
+            found |= PROTOTYPE_NAME;
+        }
+        found
+    }
+
+    /// Whether `text` holds `name` as a word, as written before [`installable_words`].
+    fn names_word_reference(text: &str, name: &str) -> bool {
+        let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$');
+        text.match_indices(name).any(|(at, _)| {
+            !word(text[..at].chars().next_back()) && !word(text[at + name.len()..].chars().next())
+        })
+    }
+
+    /// [`Ends::of`] as written before its ASCII shortcut.
+    fn ends_reference(text: &str) -> Ends {
+        let count = text.chars().count();
+        Ends {
+            head: text.chars().take(SEAM).collect(),
+            tail: text.chars().skip(count.saturating_sub(SEAM)).collect(),
+            whole: count <= SEAM,
+        }
+    }
+
+    /// [`Ends::join`] as written before its ASCII shortcut.
+    fn join_reference(first: &Ends, next: &Ends) -> (Ends, String) {
+        let seam = format!("{}{}", first.tail, next.head);
+        let head = if first.whole {
+            format!("{}{}", first.head, next.head)
+        } else {
+            first.head.clone()
+        };
+        let tail = if next.whole {
+            format!("{}{}", first.tail, next.tail)
+        } else {
+            next.tail.clone()
+        };
+        let whole = first.whole && next.whole && head.chars().count() <= SEAM;
+        let head: String = head.chars().take(SEAM).collect();
+        let count = tail.chars().count();
+        let tail = tail.chars().skip(count.saturating_sub(SEAM)).collect();
+        (Ends { head, tail, whole }, seam)
+    }
+
+    /// [`Builtin::global`] as written before [`GLOBAL_NAMES`].
+    fn global_reference(group: Builtin, name: &str) -> bool {
+        match group {
+            Builtin::Timer => listed(TIMERS, name) || name == "Promise",
+            Builtin::Listener => {
+                listed("addEventListener removeEventListener dispatchEvent", name)
+                    || listed("CustomEvent Event EventTarget", name)
+            }
+            Builtin::ArrayProto => name == "Array",
+            Builtin::FunctionProto => name == "Function",
+            Builtin::ObjectStatics => name == "Object" || name == "Reflect",
+            Builtin::Dom => {
+                listed(DOM_GLOBALS, name)
+                    || name.ends_with("Observer")
+                    || ((name.starts_with("HTML") || name.starts_with("SVG"))
+                        && name.ends_with("Element"))
+            }
+            Builtin::Conversions => listed(CONVERSIONS, name),
+            Builtin::ObjectProto => false,
+            Builtin::Error => listed(ERRORS, name),
+            Builtin::Symbol => name == "Symbol",
+            Builtin::Proxy => name == "Proxy",
+        }
+    }
+
+    /// [`Builtin::global`] behind [`GLOBAL_NAMES`] answers as before on every global name of
+    /// every group, cased otherwise, and on names that are none.
+    #[test]
+    fn global_shortcuts_answer_as_before() {
+        let tables = [
+            TIMERS,
+            LISTENERS,
+            "addEventListener removeEventListener dispatchEvent CustomEvent Event EventTarget",
+            DOM_GLOBALS,
+            CONVERSIONS,
+            ERRORS,
+            "Promise Array Function Object Reflect Symbol Proxy MutationObserver fooObserver \
+             HTMLDivElement SVGElement HTMLElement id name props $x _y Icon icon",
+        ];
+        let mut names = vec![String::new()];
+        for name in tables
+            .iter()
+            .flat_map(|table| table.split_ascii_whitespace())
+        {
+            let mut flipped = name.to_owned();
+            if let Some(first) = flipped.get_mut(..1) {
+                if first.as_bytes()[0].is_ascii_lowercase() {
+                    first.make_ascii_uppercase();
+                } else {
+                    first.make_ascii_lowercase();
+                }
+            }
+            names.extend([
+                name.to_owned(),
+                name.to_ascii_lowercase(),
+                name.to_ascii_uppercase(),
+                flipped,
+            ]);
+        }
+        for name in &names {
+            for group in Builtin::ALL {
+                assert_eq!(
+                    group.global(name),
+                    global_reference(group, name),
+                    "{group:?} {name:?}"
+                );
+            }
+        }
+    }
+
+    /// The words of `tables`, each once, sorted as [`among`] searches them.
+    fn words(tables: &[&'static str]) -> Vec<&'static str> {
+        let mut words: Vec<&str> = tables
+            .iter()
+            .flat_map(|table| table.split_ascii_whitespace())
+            .collect();
+        words.sort_unstable_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+        words.dedup();
+        words
+    }
+
+    /// [`CAMEL_NAMES`] is every name [`found`] looks for that holds an uppercase letter, each
+    /// with its first one's index and its flag, and the others are the lowercase ones it looks
+    /// for apart.
+    #[test]
+    fn camel_names_are_the_tables() {
+        let mut expected: Vec<(&str, u8)> = Vec::new();
+        expected.extend(
+            TIMERS
+                .split_ascii_whitespace()
+                .map(|name| (name, TIMER_NAME)),
+        );
+        expected.extend(
+            LISTENERS
+                .split_ascii_whitespace()
+                .map(|name| (name, LISTENER_NAME)),
+        );
+        expected.push(("Observer", OBSERVER_NAME));
+        expected.extend(MUTATION_EVENTS.map(|name| (name, OBSERVER_NAME)));
+        expected.extend(["prototype", "Prototype", "__proto__"].map(|name| (name, PROTOTYPE_NAME)));
+        let (camel, lower): (Vec<_>, Vec<_>) = expected
+            .into_iter()
+            .partition(|(name, _)| name.bytes().any(|b| b.is_ascii_uppercase()));
+        let mut lower: Vec<&str> = lower.into_iter().map(|(name, _)| name).collect();
+        lower.sort_unstable();
+        assert_eq!(lower, ["__proto__", "prototype", "scheduler"]);
+        let mut camel: Vec<(&str, usize, u8)> = camel
+            .into_iter()
+            .map(|(name, flag)| {
+                (
+                    name,
+                    name.bytes().position(|b| b.is_ascii_uppercase()).unwrap(),
+                    flag,
+                )
+            })
+            .collect();
+        let mut table = CAMEL_NAMES.to_vec();
+        camel.sort_unstable();
+        table.sort_unstable();
+        assert_eq!(table, camel);
+    }
+
+    /// [`listed`] answers as splitting the table does, for every word of the tables, its
+    /// prefixes, suffixes and inner parts, other cases, and names with white space or none.
+    #[test]
+    fn listed_answers_as_splitting() {
+        let tables = [
+            TIMERS,
+            LISTENERS,
+            DOM_GLOBALS,
+            CONVERSIONS,
+            ERRORS,
+            CODE_ROUTES,
+            CODE_MEMBERS,
+            MEMBER_ROUTES,
+            CANCELLERS,
+            REFLECTED,
+            CODE_WRITES,
+            WINDOW_HANDLERS,
+            EVALUATORS,
+            SPELLED_CALLS,
+            "a",
+            "a b",
+            " a ",
+            "",
+            "  ",
+            "ab abc abcd",
+            "abc ab",
+        ];
+        let mut names: Vec<String> = vec![
+            "".into(),
+            " ".into(),
+            "a b".into(),
+            "a".into(),
+            "ab".into(),
+            "b".into(),
+            "abc".into(),
+            "é".into(),
+            "\u{e9}".into(),
+        ];
+        for table in tables {
+            for word in table.split_ascii_whitespace() {
+                names.push(word.into());
+                names.push(word.to_ascii_uppercase());
+                names.push(format!("{word} "));
+                names.push(format!(" {word}"));
+                for cut in 1..word.len() {
+                    names.push(word[..cut].into());
+                    names.push(word[cut..].into());
+                    names.push(word[1..cut.max(1)].into());
+                }
+            }
+        }
+        for table in tables {
+            for name in &names {
+                assert_eq!(
+                    listed(table, name),
+                    table.split_ascii_whitespace().any(|word| word == name),
+                    "{table:?} {name:?}"
+                );
+            }
+        }
+    }
+
+    /// [`holds`] answers as [`str::contains`] on every needle [`found`] and
+    /// [`mutation_event`] look for, in texts holding them whole, cut, repeated or beside
+    /// characters beyond ASCII.
+    #[test]
+    fn holds_answers_as_contains() {
+        let mut needles: Vec<&str> = vec![
+            "script:",
+            "<script",
+            "Observer",
+            "prototype",
+            "Prototype",
+            "__proto__",
+            "scheduler",
+            "DOM",
+            "DOMAttrModified",
+            "DOMNodeInserted",
+            "",
+            "a",
+        ];
+        needles.extend(TIMERS.split_ascii_whitespace());
+        needles.extend(LISTENERS.split_ascii_whitespace());
+        let mut texts: Vec<String> = vec![
+            "".into(),
+            "é".into(),
+            "éscript:".into(),
+            "sscript:".into(),
+            "scrip".into(),
+            "__proto___proto__".into(),
+            "DODOM".into(),
+            "KObserver".into(),
+        ];
+        for needle in &needles {
+            texts.push((*needle).into());
+            texts.push(format!("é{needle}é"));
+            texts.push(format!("€{needle}"));
+            texts.push(format!("a€{needle}"));
+            texts.push(format!("ab€{needle}€"));
+            texts.push(format!("{needle}{needle}"));
+            for cut in 1..needle.len() {
+                texts.push(format!("{}{}", &needle[..cut], needle));
+                texts.push(needle[..cut].into());
+                texts.push(format!("x{}", &needle[cut..]));
+            }
+        }
+        for text in &texts {
+            for needle in &needles {
+                assert_eq!(
+                    holds(text, needle),
+                    text.contains(needle),
+                    "{text:?} {needle:?}"
+                );
+            }
+        }
+    }
+
+    /// [`among`] answers as a scan of its names, for each of them and other names.
+    #[test]
+    fn among_answers_as_a_scan() {
+        let mut names: Vec<String> =
+            vec!["".into(), "Z".into(), "zzzzzzzzzzzzzzzzzzzzzzzzz".into()];
+        for name in GLOBAL_NAMES.iter().chain(&MENTIONED) {
+            names.push((*name).into());
+            names.push(name[1..].into());
+            names.push(format!("{name}s"));
+            names.push(name.to_ascii_lowercase());
+        }
+        for list in [GLOBAL_NAMES.as_slice(), MENTIONED.as_slice()] {
+            for name in &names {
+                assert_eq!(among(list, name), list.contains(&name.as_str()), "{name:?}");
+            }
+        }
+    }
+
+    /// [`GLOBAL_NAMES`] is exactly the names [`Builtin::global`]'s tables hold, sorted.
+    #[test]
+    fn global_names_are_the_tables() {
+        let tables = [
+            TIMERS,
+            "addEventListener removeEventListener dispatchEvent",
+            "CustomEvent Event EventTarget",
+            DOM_GLOBALS,
+            CONVERSIONS,
+            ERRORS,
+            "Promise Array Function Object Reflect Symbol Proxy",
+        ];
+        assert_eq!(GLOBAL_NAMES.as_slice(), words(&tables));
+    }
+
+    /// [`ATTRIBUTE_WORDS`] is exactly the words of [`AttributeName::of`]'s tables, sorted as
+    /// [`among`] searches them.
+    #[test]
+    fn attribute_words_are_the_tables() {
+        assert_eq!(
+            ATTRIBUTE_WORDS.as_slice(),
+            words(&[REFLECTED, CODE_MEMBERS, CODE_WRITES])
+        );
+    }
+
+    /// [`MENTIONED`] is exactly the names [`Scan::mention`]'s tables hold, sorted.
+    #[test]
+    fn mentioned_names_are_the_tables() {
+        let tables = [CODE_ROUTES, CODE_MEMBERS, MEMBER_ROUTES, CANCELLERS];
+        assert_eq!(MENTIONED.as_slice(), words(&tables));
+    }
+
+    /// The shortcuts answer as the code before them on every name the scans look for, cased
+    /// either way, split by white space or control characters, inside longer text, beyond
+    /// ASCII, and cut at a seam's length.
+    #[test]
+    fn the_shortcuts_answer_as_before() {
+        let mut texts: Vec<String> = [
+            "",
+            "a",
+            "A",
+            " ",
+            "M40 128h176",
+            "currentColor",
+            "round",
+            "sdt_icon_",
+            "#sdt_icon_",
+            "http://www.w3.org/2000/svg",
+            "java\tscript:x",
+            "JaVaScRiPt:alert(1)",
+            "<SCRIPT>",
+            "x:Script",
+            "\u{212A}elvin",
+            "\u{130}",
+            "caf\u{e9} script:",
+            "\u{7f}a\u{0}b",
+            "\u{b}x\u{c}y",
+            "\u{a0}scr ipt:",
+            "ﬁ",
+            "ẞ",
+            "script",
+            " S cript",
+            "a:script",
+            "x:SCRIPT ",
+            "scripts",
+            "script:",
+            "<script",
+            "a\u{0}:script",
+        ]
+        .iter()
+        .map(|text| (*text).to_owned())
+        .collect();
+        // Long strings whose plain form is `script` or ends `:script` past a seam's length.
+        texts.push(format!("{}:script", "x".repeat(40)));
+        texts.push(format!("{}script", " ".repeat(40)));
+        texts.push(format!("{}scr ipt{}", "\u{0}".repeat(20), " ".repeat(20)));
+        texts.push(format!("{}:scrip", "y".repeat(40)));
+        for name in INSTALLABLE {
+            for around in [
+                "", " ", "x", "_", "$", "1", "\u{e9}", ".", "-", "\u{3000}", "\u{660}",
+            ] {
+                texts.push(format!("{around}{name}"));
+                texts.push(format!("{name}{around}"));
+                texts.push(format!("{around}{name}{around}"));
+                texts.push(format!("{name}{around}{name}"));
+            }
+            texts.push(format!("window.{name}"));
+            texts.push(name.to_ascii_uppercase());
+        }
+        let names = [
+            TIMERS,
+            LISTENERS,
+            "Observer prototype Prototype __proto__ DOMNodeInserted",
+        ];
+        for name in names
+            .iter()
+            .flat_map(|table| table.split_ascii_whitespace())
+        {
+            for name in [
+                name.to_owned(),
+                name.to_ascii_lowercase(),
+                name.to_ascii_uppercase(),
+            ] {
+                texts.push(name.clone());
+                texts.push(format!("x{name}y"));
+                texts.push(format!(
+                    "{} {}",
+                    &name[..name.len() / 2],
+                    &name[name.len() / 2..]
+                ));
+                texts.push(format!("\u{e9}{name}"));
+                texts.push(format!("{}{name}{}", "a".repeat(30), "b".repeat(30)));
+            }
+        }
+        for text in &texts {
+            let plain = plain(text);
+            assert_eq!(plain, plain_reference(text), "{text:?}");
+            let installable = INSTALLABLE
+                .iter()
+                .enumerate()
+                .filter(|(_, name)| names_word_reference(text, name))
+                .fold(0u16, |bits, (index, _)| bits | 1 << index);
+            assert_eq!(installable_words(text), installable, "{text:?}");
+            // [`Named::of`] answers as the [`Text`] it no longer builds.
+            let (named, summary) = (Named::of(text), Text::of(text));
+            assert_eq!(
+                (named.found, named.runs_code),
+                (summary.found, summary.runs_code()),
+                "{text:?}"
+            );
+            assert_eq!(
+                found(text, &plain),
+                found_reference(text, &plain),
+                "{text:?}"
+            );
+            assert_eq!(Ends::of(text), ends_reference(text), "{text:?}");
+        }
+        for first in &texts {
+            for next in texts.iter().step_by(7).chain([&String::new()]) {
+                let (a, b) = (Ends::of(first), Ends::of(next));
+                assert_eq!(a.join(&b), join_reference(&a, &b), "{first:?} {next:?}");
+                // [`Text::join`] as written before its shortcut for an empty side.
+                let (a, b) = (Text::of(first), Text::of(next));
+                let (raw, raw_seam) = join_reference(&a.raw, &b.raw);
+                let (plain, plain_seam) = join_reference(&a.plain, &b.plain);
+                let joined = Text {
+                    found: a.found | b.found | found_reference(&raw_seam, &plain_seam),
+                    raw,
+                    plain,
+                };
+                assert_eq!(a.join(&b), joined, "{first:?} {next:?}");
+                assert_eq!(
+                    b.join(&a),
+                    {
+                        let (raw, raw_seam) = join_reference(&b.raw, &a.raw);
+                        let (plain, plain_seam) = join_reference(&b.plain, &a.plain);
+                        Text {
+                            found: a.found | b.found | found_reference(&raw_seam, &plain_seam),
+                            raw,
+                            plain,
+                        }
+                    },
+                    "{next:?} {first:?}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod wordless_strings {
+    use super::*;
+
+    /// What [`Scan::text_but`] finds in `text` with no shortcut: its summary's names, whether
+    /// it runs code, and the [`INSTALLABLE`] names it holds as words.
+    fn named(text: &str) -> bool {
+        let named = Named::of(text);
+        named.found != 0 || named.runs_code || named.installable != 0
+    }
+
+    /// [`wordless`] is a shortcut only: a string it skips is one the full scan finds nothing
+    /// in, and [`REFLECTED`] does not hold. Each name looked for is spelled whole, split by the characters [`plain`] skips,
+    /// cased otherwise, and cut to its first two letters (which is wordless and names
+    /// nothing).
+    #[test]
+    fn wordless_strings_name_nothing() {
+        let names: Vec<&str> = [TIMERS, LISTENERS, "Observer prototype Prototype __proto__"]
+            .iter()
+            .flat_map(|table| table.split_ascii_whitespace())
+            .chain(INSTALLABLE)
+            .chain([
+                "DOMAttrModified",
+                "DOMNodeInserted",
+                "script",
+                "script:",
+                "<script",
+                "javascript:",
+                "x:script",
+            ])
+            .collect();
+        let mut texts: Vec<String> = vec![
+            String::new(),
+            "M40 128h176".to_owned(),
+            "M144 56l72 72-72 72".to_owned(),
+            "0 0 256 256".to_owned(),
+            "-1.5e3".to_owned(),
+            "a1b2c3".to_owned(),
+            "ab cd".to_owned(),
+            "\u{212A}".to_owned(),
+            "\u{0130}".to_owned(),
+            "sc\u{0}ri\u{7f}pt:".to_owned(),
+        ];
+        for name in &names {
+            texts.push((*name).to_owned());
+            texts.push(name.to_ascii_uppercase());
+            texts.push(format!("x {name} y"));
+            let split = |gap: &str| name.chars().map(String::from).collect::<Vec<_>>().join(gap);
+            for gap in [" ", "\t", "\n", "\u{0}", "\u{7f}", "\u{1f}", " \r\n"] {
+                texts.push(split(gap));
+            }
+            texts.push(name.chars().take(2).collect());
+        }
+        for text in &texts {
+            if wordless(text) {
+                assert!(
+                    !named(text),
+                    "{text:?} is taken for wordless, but names something"
+                );
+            }
+        }
+        // The shortcut is taken where it matters, and not on a name.
+        for text in ["M40 128h176", "0 0 256 256", "-1.5e3", "a1 b2", ""] {
+            assert!(wordless(text), "{text:?}");
+        }
+        // Skipped white space joins letters, as in the plain form: `ab cd` is `abcd`.
+        assert!(!wordless("ab cd"));
+        for name in &names {
+            assert!(!wordless(name), "{name:?}");
+            assert!(named(name), "{name:?} names nothing in the full scan");
+        }
+        // Nor is a reflected name wordless ([`Scan::named_in`] answers `reflected` too).
+        for name in REFLECTED.split_ascii_whitespace() {
+            assert!(!wordless(name), "{name:?}");
+            assert!(Named::of(name).reflected, "{name:?}");
+        }
+    }
+}
+
 /// The conversion functions' globals ([`Builtin::Conversions`]).
 const CONVERSIONS: &str = "BigInt Boolean JSON Number String";
 /// The error constructors ([`Builtin::Error`]).
@@ -693,6 +1287,101 @@ const CODE_MEMBERS: &str = "createContextualFragment execCommand innerHTML inser
     outerHTML parseFromString parseHTMLUnsafe setHTMLUnsafe srcdoc write writeln \
     attributes evaluate getAttributeNode getAttributeNodeNS setAttributeNode setAttributeNodeNS \
     _compile";
+/// Every name [`Builtin::global`] holds by its tables (its timers, listeners, DOM globals,
+/// conversions, errors and single names), sorted by length, then bytes ([`among`]): a name not
+/// among them, ending neither `Observer` nor `Element`, is no group's global
+/// (`global_names_are_the_tables`).
+const GLOBAL_NAMES: [&str; 50] = [
+    "JSON",
+    "Node",
+    "Text",
+    "Array",
+    "Error",
+    "Event",
+    "Proxy",
+    "Range",
+    "BigInt",
+    "Number",
+    "Object",
+    "String",
+    "Symbol",
+    "Boolean",
+    "Comment",
+    "Element",
+    "Promise",
+    "Reflect",
+    "Document",
+    "Function",
+    "URIError",
+    "document",
+    "EvalError",
+    "TypeError",
+    "scheduler",
+    "RangeError",
+    "ShadowRoot",
+    "setTimeout",
+    "CustomEvent",
+    "EventTarget",
+    "SyntaxError",
+    "setInterval",
+    "clearTimeout",
+    "setImmediate",
+    "CharacterData",
+    "clearInterval",
+    "dispatchEvent",
+    "AggregateError",
+    "ReferenceError",
+    "clearImmediate",
+    "customElements",
+    "queueMicrotask",
+    "SuppressedError",
+    "DocumentFragment",
+    "addEventListener",
+    "cancelIdleCallback",
+    "removeEventListener",
+    "requestIdleCallback",
+    "cancelAnimationFrame",
+    "requestAnimationFrame",
+];
+/// Every name [`Scan::mention`] looks up in its tables ([`CODE_ROUTES`], [`CODE_MEMBERS`],
+/// [`MEMBER_ROUTES`], [`CANCELLERS`]), sorted by length, then bytes ([`among`]): one search for
+/// a name in none of them (`mentioned_names_are_the_tables`).
+const MENTIONED: [&str; 34] = [
+    "eval",
+    "view",
+    "write",
+    "opener",
+    "srcdoc",
+    "getThis",
+    "writeln",
+    "Function",
+    "_compile",
+    "evaluate",
+    "innerHTML",
+    "outerHTML",
+    "attributes",
+    "constructor",
+    "defaultView",
+    "execCommand",
+    "getFunction",
+    "clearTimeout",
+    "composedPath",
+    "clearInterval",
+    "contentWindow",
+    "setHTMLUnsafe",
+    "clearImmediate",
+    "parseFromString",
+    "parseHTMLUnsafe",
+    "getAttributeNode",
+    "setAttributeNode",
+    "prepareStackTrace",
+    "cancelIdleCallback",
+    "getAttributeNodeNS",
+    "insertAdjacentHTML",
+    "setAttributeNodeNS",
+    "cancelAnimationFrame",
+    "createContextualFragment",
+];
 /// Members whose write sets a script element's text.
 const CODE_WRITES: &str = "innerText nodeValue text textContent";
 /// Members and globals whose write navigates (a `javascript:` URL runs code). `data` is an
@@ -761,8 +1450,73 @@ fn evaluator_module(specifier: &str) -> bool {
 const SPELLED_CALLS: &str = "createAttribute createAttributeNS createElement createElementNS \
     setAttribute setAttributeNS toggleAttribute";
 
+/// Whether `name` is one of the words of `table` (separated by ASCII white space): each
+/// place the table holds `name`'s first byte ([`str::find`], a `memchr`) is checked for the
+/// whole word, instead of splitting the table (`listed_answers_as_splitting`).
 fn listed(table: &str, name: &str) -> bool {
-    table.split_ascii_whitespace().any(|word| word == name)
+    let bytes = table.as_bytes();
+    let Some(&first) = name.as_bytes().first() else {
+        return false;
+    };
+    // A pattern of chars, not a closure: the scan stays in `core`.
+    if name.contains([' ', '\t', '\n', '\x0c', '\r']) {
+        // No word of a table holds white space.
+        return false;
+    }
+    if !first.is_ascii() {
+        return table.split_ascii_whitespace().any(|word| word == name);
+    }
+    let mut from = 0;
+    while let Some(offset) = table[from..].find(char::from(first)) {
+        let start = from + offset;
+        let end = start + name.len();
+        if (start == 0 || bytes[start - 1].is_ascii_whitespace())
+            && bytes.get(start..end) == Some(name.as_bytes())
+            && bytes.get(end).is_none_or(u8::is_ascii_whitespace)
+        {
+            return true;
+        }
+        from = start + 1;
+    }
+    false
+}
+
+/// Whether `name` is one of `names`, sorted by length, then bytes: a probe of another length
+/// is passed by comparing lengths alone.
+fn among(names: &[&str], name: &str) -> bool {
+    // One comparison of `(length, name)` per probe, in `core`: no region of ours that runs only
+    // for a probe of the name's length, so the counted work is the same whatever the name.
+    names
+        .binary_search_by(|probe| (probe.len(), *probe).cmp(&(name.len(), name)))
+        .is_ok()
+}
+
+/// [`str::contains`] for an ASCII `needle`, with no searcher built: each place `haystack`
+/// holds the needle's first byte that is no lowercase letter (rarer in text than a
+/// lowercase one: the `T` of `setTimeout`), or its first byte if all are, found by `memchr`,
+/// is checked for the whole needle around it (`holds_answers_as_contains`).
+fn holds(haystack: &str, needle: &str) -> bool {
+    debug_assert!(needle.is_ascii());
+    let bytes = haystack.as_bytes();
+    let needle = needle.as_bytes();
+    let at = needle
+        .iter()
+        .position(|byte| !byte.is_ascii_lowercase())
+        .unwrap_or(0);
+    let Some(&anchor) = needle.get(at) else {
+        return true;
+    };
+    // From the start, not from `at`: a byte offset of a text beyond ASCII may fall inside a
+    // character. Each anchor found is ASCII, so the next search starts on a boundary.
+    let mut from = 0;
+    while let Some(offset) = haystack[from..].find(char::from(anchor)) {
+        let found = from + offset;
+        if found >= at && bytes[found - at..].starts_with(needle) {
+            return true;
+        }
+        from = found + 1;
+    }
+    false
 }
 
 /// A binding every declaration of which is an ambient `declare` (`declare const window: any`,
@@ -1115,13 +1869,140 @@ fn dom_bit(name: &str) -> Option<u16> {
     Some(1 << index)
 }
 
-/// Whether `text` holds `name` as a word (no identifier character on either side).
-fn names_word(text: &str, name: &str) -> bool {
+/// Which of [`INSTALLABLE`] `text` holds as a word (bit `i` the `i`th): with no identifier
+/// character (a letter or digit of any script, `_`, `$`) on either side. Those names are made
+/// of identifier characters only, so each such one is a whole run of them: the runs are
+/// compared, in one pass over the text.
+fn installable_words(text: &str) -> u16 {
     solid_kernel::work::add(text.len());
-    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$');
-    text.match_indices(name).any(|(at, _)| {
-        !word(text[..at].chars().next_back()) && !word(text[at + name.len()..].chars().next())
-    })
+    let mut found = 0;
+    for word in text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')) {
+        if let Some(index) = INSTALLABLE.iter().position(|name| *name == word) {
+            found |= 1 << index;
+        }
+    }
+    found
+}
+
+/// Whether a string is ASCII and holds no three letters in a row once its white space and
+/// control characters are skipped (as [`plain`] skips them). Every name [`found`] and
+/// [`Text::runs_code`] look for (in the string or its plain form) and every one of
+/// [`INSTALLABLE`] spells at least three letters in a row (`DOM`, `script`, `self`), so
+/// [`Scan::text_but`] finds nothing in such a string and skips its scans (the SVG paths of an
+/// icon module: `d="M40 128h176"`). A shortcut only: `wordless_strings_name_nothing` checks
+/// it against the full scan.
+fn wordless(text: &str) -> bool {
+    let mut run = 0;
+    for &byte in text.as_bytes() {
+        if byte.is_ascii_alphabetic() {
+            run += 1;
+            if run >= 3 {
+                return false;
+            }
+        } else if !byte.is_ascii() {
+            // A character beyond ASCII may lowercase to letters (`K`, the Kelvin sign, to `k`).
+            return false;
+        } else if byte > b' ' && byte != 0x7f {
+            run = 0;
+        }
+    }
+    true
+}
+
+/// What [`Scan::text_but`] finds in a string: its [`Text`]'s names and whether it runs code,
+/// and which of [`INSTALLABLE`] it holds as words (bit `i` the `i`th); and whether
+/// [`Scan::reflected`] takes it.
+#[derive(Clone, Copy)]
+struct Named {
+    found: u8,
+    runs_code: bool,
+    installable: u16,
+    /// The string is one of [`REFLECTED`] ([`Scan::reflected`]).
+    reflected: bool,
+}
+
+impl Named {
+    fn of(text: &str) -> Named {
+        // [`Text::of`]'s names and [`Text::runs_code`], without its ends: the plain form is the
+        // whole of `script` (a whole plain end is the string), or ends `:script` (shorter than
+        // a seam, so its tail does too).
+        let plain = plain(text);
+        let found = found(text, &plain);
+        let runs_code = found & CODE != 0 || plain == "script" || plain.ends_with(":script");
+        Named {
+            found,
+            runs_code,
+            installable: installable_words(text),
+            reflected: listed(REFLECTED, text),
+        }
+    }
+}
+
+/// What a JSX attribute's name alone says to [`Scan::visit_jsx_attribute`].
+#[derive(Clone, Copy)]
+struct AttributeName {
+    /// One of [`REFLECTED`] ([`Scan::reflected`]).
+    reflected: bool,
+    /// One of [`CODE_MEMBERS`].
+    code_member: bool,
+    /// One of [`CODE_WRITES`].
+    code_write: bool,
+    /// `innerHTML`, `outerHTML` or `srcdoc`, in any case.
+    markup: bool,
+}
+
+/// Every word of [`REFLECTED`], [`CODE_MEMBERS`] and [`CODE_WRITES`], sorted by length, then
+/// bytes ([`among`]): an attribute's name among none of them is in none of the three tables
+/// (`attribute_words_are_the_tables`).
+const ATTRIBUTE_WORDS: [&str; 26] = [
+    "text",
+    "write",
+    "Object",
+    "srcdoc",
+    "Reflect",
+    "writeln",
+    "_compile",
+    "evaluate",
+    "__proto__",
+    "innerHTML",
+    "innerText",
+    "nodeValue",
+    "outerHTML",
+    "prototype",
+    "attributes",
+    "execCommand",
+    "textContent",
+    "setHTMLUnsafe",
+    "parseFromString",
+    "parseHTMLUnsafe",
+    "getAttributeNode",
+    "setAttributeNode",
+    "getAttributeNodeNS",
+    "insertAdjacentHTML",
+    "setAttributeNodeNS",
+    "createContextualFragment",
+];
+
+impl AttributeName {
+    fn of(name: &str) -> AttributeName {
+        let markup = "innerhtml outerhtml srcdoc"
+            .split(' ')
+            .any(|code| name.eq_ignore_ascii_case(code));
+        if !among(&ATTRIBUTE_WORDS, name) {
+            return AttributeName {
+                reflected: false,
+                code_member: false,
+                code_write: false,
+                markup,
+            };
+        }
+        AttributeName {
+            reflected: listed(REFLECTED, name),
+            code_member: listed(CODE_MEMBERS, name),
+            code_write: listed(CODE_WRITES, name),
+            markup,
+        }
+    }
 }
 
 /// What [`Scan::text`] looks for in a string, as bits of [`Text::found`].
@@ -1134,6 +2015,13 @@ const PROTOTYPE_NAME: u8 = 16;
 /// A string as code reads it: case, white space and control characters ignored.
 fn plain(text: &str) -> String {
     solid_kernel::work::add(text.len());
+    // ASCII with no white space or control character: its lowercase (the same characters).
+    if text.is_ascii()
+        && !text.as_bytes().contains(&b' ')
+        && !text.as_bytes().iter().any(u8::is_ascii_control)
+    {
+        return text.to_ascii_lowercase();
+    }
     text.chars()
         .filter(|c| !c.is_whitespace() && !c.is_control())
         .flat_map(char::to_lowercase)
@@ -1146,50 +2034,103 @@ fn plain(text: &str) -> String {
 fn found(raw: &str, plain: &str) -> u8 {
     solid_kernel::work::add(raw.len() + plain.len());
     let mut found = 0;
-    if plain.contains("script:") || plain.contains("<script") {
+    if holds(plain, "script:") || holds(plain, "<script") {
         found |= CODE;
     }
-    if TIMERS
-        .split_ascii_whitespace()
-        .any(|name| raw.contains(name))
-    {
+    // The names with no uppercase letter (`camel_names_are_the_tables`).
+    if holds(raw, "scheduler") {
         found |= TIMER_NAME;
     }
-    if LISTENERS
-        .split_ascii_whitespace()
-        .any(|name| raw.contains(name))
-    {
-        found |= LISTENER_NAME;
-    }
-    if raw.contains("Observer") || mutation_event(raw) {
-        found |= OBSERVER_NAME;
-    }
-    if ["prototype", "Prototype", "__proto__"]
-        .iter()
-        .any(|name| raw.contains(name))
-    {
+    if holds(raw, "prototype") || holds(raw, "__proto__") {
         found |= PROTOTYPE_NAME;
+    }
+    // Every other name holds an uppercase letter ([`CAMEL_NAMES`]): where it is in `raw`, its
+    // first one is one of `raw`'s, so each of those is checked for the names around it, in
+    // one pass.
+    let bytes = raw.as_bytes();
+    for (index, &byte) in bytes.iter().enumerate() {
+        if !byte.is_ascii_uppercase() {
+            continue;
+        }
+        for &(name, at, flag) in &CAMEL_NAMES {
+            if found & flag == 0
+                && name.as_bytes()[at] == byte
+                && index >= at
+                && bytes[index - at..].starts_with(name.as_bytes())
+            {
+                found |= flag;
+            }
+        }
     }
     found
 }
+
+/// The index of `name`'s first uppercase ASCII letter (its length if none).
+const fn first_upper(name: &str) -> usize {
+    let bytes = name.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() && !bytes[index].is_ascii_uppercase() {
+        index += 1;
+    }
+    index
+}
+
+/// The names [`found`] looks for that hold an uppercase letter, each with the index of its
+/// first one and the name's flag: [`TIMERS`] but `scheduler`, [`LISTENERS`], `Observer`,
+/// [`mutation_event`]'s, and `Prototype` (`camel_names_are_the_tables`).
+const CAMEL_NAMES: [(&str, usize, u8); 23] = {
+    const NAMES: [(&str, u8); 23] = [
+        ("cancelAnimationFrame", TIMER_NAME),
+        ("cancelIdleCallback", TIMER_NAME),
+        ("clearImmediate", TIMER_NAME),
+        ("clearInterval", TIMER_NAME),
+        ("clearTimeout", TIMER_NAME),
+        ("queueMicrotask", TIMER_NAME),
+        ("requestAnimationFrame", TIMER_NAME),
+        ("requestIdleCallback", TIMER_NAME),
+        ("setImmediate", TIMER_NAME),
+        ("setInterval", TIMER_NAME),
+        ("setTimeout", TIMER_NAME),
+        ("addEventListener", LISTENER_NAME),
+        ("dispatchEvent", LISTENER_NAME),
+        ("removeEventListener", LISTENER_NAME),
+        ("Observer", OBSERVER_NAME),
+        ("DOMAttrModified", OBSERVER_NAME),
+        ("DOMAttributeNameChanged", OBSERVER_NAME),
+        ("DOMCharacterDataModified", OBSERVER_NAME),
+        ("DOMElementNameChanged", OBSERVER_NAME),
+        ("DOMNodeInserted", OBSERVER_NAME),
+        ("DOMNodeRemoved", OBSERVER_NAME),
+        ("DOMSubtreeModified", OBSERVER_NAME),
+        ("Prototype", PROTOTYPE_NAME),
+    ];
+    let mut names = [("", 0, 0); 23];
+    let mut index = 0;
+    while index < NAMES.len() {
+        let (name, flag) = NAMES[index];
+        names[index] = (name, first_upper(name), flag);
+        index += 1;
+    }
+    names
+};
 
 /// Whether `text` holds a legacy mutation event's name (`DOMAttrModified`, `DOMNodeInserted`,
 /// ...): its listener sees the DOM's writes synchronously and in order with no built-in
 /// replaced, an observer as a `MutationObserver` is (route 7; #350 review).
 fn mutation_event(text: &str) -> bool {
-    text.contains("DOM")
-        && [
-            "DOMAttrModified",
-            "DOMAttributeNameChanged",
-            "DOMCharacterDataModified",
-            "DOMElementNameChanged",
-            "DOMNodeInserted",
-            "DOMNodeRemoved",
-            "DOMSubtreeModified",
-        ]
-        .iter()
-        .any(|name| text.contains(name))
+    holds(text, "DOM") && MUTATION_EVENTS.iter().any(|name| holds(text, name))
 }
+
+/// The legacy mutation events' names ([`mutation_event`]).
+const MUTATION_EVENTS: [&str; 7] = [
+    "DOMAttrModified",
+    "DOMAttributeNameChanged",
+    "DOMCharacterDataModified",
+    "DOMElementNameChanged",
+    "DOMNodeInserted",
+    "DOMNodeRemoved",
+    "DOMSubtreeModified",
+];
 
 /// The characters a string's ends keep: more than the longest name [`found`] looks for
 /// (`requestAnimationFrame`), so a name across the seam of a concatenation is in the ends.
@@ -1204,13 +2145,40 @@ struct Ends {
     whole: bool,
 }
 
+/// The first `count` characters of `text` (sliced where it is ASCII).
+fn first_chars(text: &str, count: usize) -> String {
+    if text.is_ascii() {
+        text[..text.len().min(count)].to_owned()
+    } else {
+        text.chars().take(count).collect()
+    }
+}
+
+/// The last `count` characters of `text` (sliced where it is ASCII).
+fn last_chars(text: &str, count: usize) -> String {
+    if text.is_ascii() {
+        text[text.len().saturating_sub(count)..].to_owned()
+    } else {
+        let all = text.chars().count();
+        text.chars().skip(all.saturating_sub(count)).collect()
+    }
+}
+
+/// How many characters `text` has.
+fn chars(text: &str) -> usize {
+    if text.is_ascii() {
+        text.len()
+    } else {
+        text.chars().count()
+    }
+}
+
 impl Ends {
     fn of(text: &str) -> Ends {
-        let count = text.chars().count();
         Ends {
-            head: text.chars().take(SEAM).collect(),
-            tail: text.chars().skip(count.saturating_sub(SEAM)).collect(),
-            whole: count <= SEAM,
+            head: first_chars(text, SEAM),
+            tail: last_chars(text, SEAM),
+            whole: chars(text) <= SEAM,
         }
     }
 
@@ -1227,10 +2195,9 @@ impl Ends {
         } else {
             next.tail.clone()
         };
-        let whole = self.whole && next.whole && head.chars().count() <= SEAM;
-        let head: String = head.chars().take(SEAM).collect();
-        let count = tail.chars().count();
-        let tail = tail.chars().skip(count.saturating_sub(SEAM)).collect();
+        let whole = self.whole && next.whole && chars(&head) <= SEAM;
+        let head = first_chars(&head, SEAM);
+        let tail = last_chars(&tail, SEAM);
         (Ends { head, tail, whole }, seam)
     }
 }
@@ -1255,6 +2222,14 @@ impl Text {
     }
 
     fn join(&self, next: &Text) -> Text {
+        // Joined to an empty string, a text is itself: the seam is a part of it, whose names
+        // it already holds ([`found`] finds in a part only what it finds in the whole).
+        if self.is_empty() {
+            return next.clone();
+        }
+        if next.is_empty() {
+            return self.clone();
+        }
         let (raw, raw_seam) = self.raw.join(&next.raw);
         let (plain, plain_seam) = self.plain.join(&next.plain);
         Text {
@@ -1502,6 +2477,8 @@ impl Intrinsics {
             specifier: None,
             inert: FxHashSet::default(),
             texts: FxHashMap::default(),
+            named: FxHashMap::default(),
+            attribute_names: FxHashMap::default(),
             native: false,
             text_sink: false,
             element: false,
@@ -2582,10 +3559,19 @@ struct Scan<'s, 'a> {
     /// Each concatenation's or template's text, composed after its parts, kept until its own
     /// concatenation takes it ([`Scan::concatenated`]).
     texts: FxHashMap<Span, Text>,
+    /// What [`Scan::text_but`] found in each string it scanned, by the string ([`Named`]): a
+    /// module repeats its strings (`stroke="currentColor"` on every icon), each scanned once.
+    named: FxHashMap<Box<str>, Named>,
+    /// What each JSX attribute's name alone says ([`AttributeName`]), by the name: a module
+    /// repeats its attributes (`stroke-width` on every path).
+    attribute_names: FxHashMap<&'a str, AttributeName>,
     /// The attributes being visited are a native element's ([`inert`]).
     native: bool,
     /// This JSX element has no children. Narrowed while its opening tag is visited to where
-    /// a quoted content property can be checked for markup-free text.
+    /// a content property can be checked for markup-free text: a [native](Scan::native)
+    /// element's whose content is not code (any tag but `script` and `style`, any case), with
+    /// no spread and no `children` or `is` attribute. Its `innerHTML` or `textContent` spelled
+    /// as markup-free text writes that text and nothing else (#232 part A, #361).
     text_sink: bool,
     /// The attributes being visited may be an element's, written as its attributes or members
     /// ([`navigating`]): a lowercase tag (a custom element's too), a namespaced tag, or a tag
@@ -3886,13 +4872,16 @@ impl<'a> Scan<'_, 'a> {
 
     /// A member mentioned, read or written (routes 6, 7 and the opaque members).
     fn mention(&mut self, name: &str) {
-        if listed(CODE_ROUTES, name) || listed(CODE_MEMBERS, name) {
-            self.opaque();
-        } else if listed(MEMBER_ROUTES, name) {
-            self.reach();
-        }
-        if listed(CANCELLERS, name) {
-            self.touch(Builtin::Timer);
+        // A name in none of the tables is looked up in none ([`MENTIONED`]).
+        if among(&MENTIONED, name) {
+            if listed(CODE_ROUTES, name) || listed(CODE_MEMBERS, name) {
+                self.opaque();
+            } else if listed(MEMBER_ROUTES, name) {
+                self.reach();
+            }
+            if listed(CANCELLERS, name) {
+                self.touch(Builtin::Timer);
+            }
         }
         if name.ends_with("Observer") || name == "customElements" {
             self.touch(Builtin::Dom);
@@ -3906,11 +4895,34 @@ impl<'a> Scan<'_, 'a> {
 
     /// [`Scan::text`], the names of `but` ignored.
     fn text_but(&mut self, text: &str, but: u8) {
-        let mut summary = Text::of(text);
-        summary.found &= !but;
-        self.summary(&summary);
-        for name in INSTALLABLE {
-            if names_word(text, name) {
+        // A string with no word in it (an SVG path's `d="M40 128h176"`, a number) names
+        // nothing: no scan ([`wordless`]).
+        if let Some(named) = self.named_in(text) {
+            self.text_named(named, but);
+        }
+    }
+
+    /// What [`Scan::text_but`] finds in `text`, scanned once per string ([`Scan::named`]);
+    /// `None` for a [wordless] string, which names nothing.
+    fn named_in(&mut self, text: &str) -> Option<Named> {
+        if wordless(text) {
+            return None;
+        }
+        Some(match self.named.get(text) {
+            Some(&named) => named,
+            None => {
+                let named = Named::of(text);
+                self.named.insert(text.into(), named);
+                named
+            }
+        })
+    }
+
+    /// [`Scan::text_but`] of a string [`Scan::named_in`] found `named` in.
+    fn text_named(&mut self, named: Named, but: u8) {
+        self.found_in(named.found & !but, named.runs_code);
+        for (index, name) in INSTALLABLE.iter().enumerate() {
+            if named.installable & (1 << index) != 0 {
                 self.install(name);
             }
         }
@@ -3919,19 +4931,25 @@ impl<'a> Scan<'_, 'a> {
     /// What a string [summarized](Text) is: code, or a timer's, listener's, observer's or
     /// prototype's name.
     fn summary(&mut self, text: &Text) {
-        if text.runs_code() {
+        self.found_in(text.found, text.runs_code());
+    }
+
+    /// [`Scan::summary`] of a string whose [`Text::found`] is `found` and which runs code or
+    /// not.
+    fn found_in(&mut self, found: u8, runs_code: bool) {
+        if runs_code {
             self.opaque();
         }
-        if text.found & TIMER_NAME != 0 {
+        if found & TIMER_NAME != 0 {
             self.touch(Builtin::Timer);
         }
-        if text.found & LISTENER_NAME != 0 {
+        if found & LISTENER_NAME != 0 {
             self.touch(Builtin::Listener);
         }
-        if text.found & OBSERVER_NAME != 0 {
+        if found & OBSERVER_NAME != 0 {
             self.touch(Builtin::Dom);
         }
-        if text.found & PROTOTYPE_NAME != 0 {
+        if found & PROTOTYPE_NAME != 0 {
             self.touch(Builtin::ObjectProto);
         }
     }
@@ -6718,13 +7736,15 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         // A string with a lone surrogate is taken for one that names everything.
         match literal.value.as_str() {
             Some(text) if self.specifier == Some(literal.span) => self.summary(&Text::of(text)),
+            // [`Scan::reflected`], then [`Scan::text`], from one lookup of the string.
             Some(text) => {
-                self.reflected(literal.span, text);
-                // A compared string is no code: its prototype name touches nothing.
-                if self.inert.contains(&literal.span) {
-                    self.text_but(text, PROTOTYPE_NAME);
-                } else {
-                    self.text(text);
+                if let Some(named) = self.named_in(text) {
+                    let inert = self.inert.contains(&literal.span);
+                    if named.reflected && !inert {
+                        self.all();
+                    }
+                    // A compared string is no code: its prototype name touches nothing.
+                    self.text_named(named, if inert { PROTOTYPE_NAME } else { 0 });
                 }
             }
             None => {
@@ -7086,9 +8106,18 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
                 (Some(name.namespace.name.as_str()), name.name.name.as_str())
             }
         };
-        // A component's prop is a key of its props object (`<A prototype={…} />`).
-        if namespace.is_none() {
-            self.reflected(attribute.span, name);
+        let facts = match self.attribute_names.get(name) {
+            Some(&facts) => facts,
+            None => {
+                let facts = AttributeName::of(name);
+                self.attribute_names.insert(name, facts);
+                facts
+            }
+        };
+        // A component's prop is a key of its props object (`<A prototype={…} />`)
+        // ([`Scan::reflected`]).
+        if namespace.is_none() && facts.reflected && !self.inert.contains(&attribute.span) {
+            self.all();
         }
         let string = matches!(attribute.value, Some(JSXAttributeValue::StringLiteral(_)));
         let spelled = match &attribute.value {
@@ -7098,7 +8127,13 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         let decoded = spelled
             .filter(|text| text.contains('&'))
             .map(decode_jsx_attribute_entities);
-        // A backslash is no markup-free text: `@solidjs/babel-plugin`'s DOM output (which
+        // `<p innerHTML="Hello" />`, `<p textContent={"Hi"} />`, `<p innerHTML={-5} />` on a
+        // native element whose content is not code (`text_sink`): markup-free text or a number,
+        // spelled in place, parses to that text alone (#232 part A). A binding's value is not
+        // followed (`innerHTML={T}`).
+        //
+        // A quoted text is read decoded ([`decode_jsx_attribute_entities`]), and a backslash in
+        // it is no markup-free text: `@solidjs/babel-plugin`'s DOM output (which
         // `@solidjs/vite-plugin` compiles with) prints a quoted property's source text as its
         // JavaScript string, escapes decoded (`innerHTML="\x3cimg onerror=…\x3e"` writes an
         // `<img>`), while this compiler and `@solidjs/compiler` keep the backslash; no host
@@ -7107,17 +8142,45 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
         let markup_free = self.text_sink
             && namespace.is_none()
             && matches!(name, "innerHTML" | "textContent")
-            && spelled.is_some_and(|text| !text.contains('\\'))
-            && decoded
-                .as_deref()
-                .or(spelled)
-                .is_some_and(|text| !text.contains(['<', '&']));
+            && match &attribute.value {
+                Some(JSXAttributeValue::StringLiteral(_)) => spelled
+                    .filter(|text| !text.contains('\\'))
+                    .map(|text| decoded.as_deref().unwrap_or(text))
+                    .filter(|text| !text.contains(['<', '&'])),
+                Some(JSXAttributeValue::ExpressionContainer(container)) => {
+                    match container.expression.as_expression() {
+                        // A number's text is digits, a sign, `.`, `e`, `Infinity` or `NaN`.
+                        Some(expression)
+                            if match expression.get_inner_expression() {
+                                Expression::NumericLiteral(_) => true,
+                                Expression::UnaryExpression(unary) => {
+                                    matches!(
+                                        unary.operator,
+                                        UnaryOperator::UnaryNegation | UnaryOperator::UnaryPlus
+                                    ) && matches!(
+                                        unary.argument.get_inner_expression(),
+                                        Expression::NumericLiteral(_)
+                                    )
+                                }
+                                _ => false,
+                            } =>
+                        {
+                            Some("")
+                        }
+                        // A `&` may decode to `<` and is not taken, and neither is a `\`
+                        // (review opus-232).
+                        Some(expression) => Self::spelled_text(expression)
+                            .filter(|text| !text.contains(['<', '&', '\\'])),
+                        None => None,
+                    }
+                }
+                _ => None,
+            }
+            .is_some();
         if !markup_free
-            && (listed(CODE_MEMBERS, name)
-                || (self.scripted && listed(CODE_WRITES, name))
-                || "innerhtml outerhtml srcdoc"
-                    .split(' ')
-                    .any(|code| name.eq_ignore_ascii_case(code))
+            && (facts.code_member
+                || (self.scripted && facts.code_write)
+                || facts.markup
                 || (starts_on(name) && (string || namespace == Some("attr"))))
         {
             self.opaque();

@@ -14,7 +14,7 @@ const OTHER: &str =
     "export function Other(props) {\n  const { a } = props;\n  return <p>{a}</p>;\n}\n";
 /// Two `solid/prefer-for` cases over receivers the facts prove arrays (`Array.from`): the rule
 /// reports nothing over an unproven one without a type layer.
-const LIST: &str = "export function List(props) {\n  return (\n    <div>\n      <ul>{Array.from(props.items).map((item) => <li>{item}</li>)}</ul>\n      <ol>{Array.from(props.rows).map((row) => <li>{row}</li>)}</ol>\n    </div>\n  );\n}\n";
+const LIST: &str = "export function List(props) {\n  return (\n    <div>\n      <ul>{Array.from(props.items).map((item) => <li>-</li>)}</ul>\n      <ol>{Array.from(props.rows).map((row) => <li>+</li>)}</ol>\n    </div>\n  );\n}\n";
 
 fn app() -> Project {
     Project::new(
@@ -140,6 +140,13 @@ fn an_export_kind_change_reaches_the_importers() {
 #[test]
 fn a_code_action_applies_and_clears_the_diagnostic() {
     let project = app();
+    // A list read from props may be another on the server, and rows showing an item not
+    // proven a primitive may show another value: the fix is withheld unless the project
+    // attests no hydration, and the rows show no item (#232).
+    project.write(
+        "solid-check.json",
+        "{ \"render\": { \"hydratable\": false } }\n",
+    );
     let mut client = Client::start(&project.root, json!({}), &[]);
     let list = project.path("src/List.tsx");
     client.open(&list, LIST);
@@ -178,7 +185,7 @@ fn a_code_action_applies_and_clears_the_diagnostic() {
     // Apply the quick fix: one diagnostic left.
     let text = apply_edits(LIST, change["edits"].as_array().unwrap());
     assert!(
-        text.contains("<For each={Array.from(props.items)}>{(item) => <li>{item}</li>}</For>"),
+        text.contains("<For each={Array.from(props.items)}>{(item) => <li>-</li>}</For>"),
         "{text}"
     );
     client.change(&list, None, &text);
@@ -207,6 +214,13 @@ fn a_code_action_applies_and_clears_the_diagnostic() {
 #[test]
 fn fix_all_of_a_rule_applies_every_fix_at_once() {
     let project = app();
+    // A list read from props may be another on the server, and rows showing an item not
+    // proven a primitive may show another value: the fix is withheld unless the project
+    // attests no hydration, and the rows show no item (#232).
+    project.write(
+        "solid-check.json",
+        "{ \"render\": { \"hydratable\": false } }\n",
+    );
     let mut client = Client::start(&project.root, json!({}), &[]);
     let list = project.path("src/List.tsx");
     client.open(&list, LIST);

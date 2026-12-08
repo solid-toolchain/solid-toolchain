@@ -277,10 +277,24 @@ fn a_fix_writing_a_built_in_imports_it_on_tsrx() {
 
 export function List(props) @{
   const [on] = createSignal(false);
-  <ul data-on={on()}>{Array.from(props.rows).map((row) => <li>{row}</li>)}</ul>
+  <ul data-on={on()}>{Array.from(props.rows).map((row) => <li>-</li>)}</ul>
 }
 ";
-    let p = checked(&[(path, source)]);
+    // A build attested not to hydrate, and rows that show no item: a list read from props may
+    // be another on the server, and an item not proven a primitive may run code when shown;
+    // either withholds the fix (#232).
+    let not_hydrating = || {
+        let checks = attested();
+        Checks {
+            render: solid_semantic::host::RenderConfig {
+                hydratable: solid_semantic::host::Known::Known(false),
+                ..checks.render.clone()
+            },
+            ..checks
+        }
+    };
+    let mut p = Project::with_checks(RelativeResolver::default(), not_hydrating());
+    p.update_many([(path, source)]);
     let file = id(&p, path);
     let diagnostic = p
         .diagnostics(file)
@@ -293,8 +307,8 @@ export function List(props) @{
         source
             .replace("{ createSignal }", "{ createSignal, For }")
             .replace(
-                "{Array.from(props.rows).map((row) => <li>{row}</li>)}",
-                "<For each={Array.from(props.rows)}>{(row) => <li>{row}</li>}</For>"
+                "{Array.from(props.rows).map((row) => <li>-</li>)}",
+                "<For each={Array.from(props.rows)}>{(row) => <li>-</li>}</For>"
             )
     );
     let checks = Checks::default();

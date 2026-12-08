@@ -479,14 +479,6 @@ fn strings() {
             r#"<div><Dynamic component={s() ? "plaintext" : "b"} /><p style="color: red">x</p></div>"#,
             r#"<div><Dynamic component={s() ? "plaintext" : "b"} /><p style={{"color":"red"}}>x</p></div>"#,
         ),
-        (
-            r#"<div><i innerHTML={"<textarea>"} /><p style="color: red" /></div>"#,
-            r#"<div><i innerHTML={"<textarea>"} /><p style={{"color":"red"}} /></div>"#,
-        ),
-        (
-            r#"<div><script>{"x"}</script><p style="color: red" /><plaintext /></div>"#,
-            r#"<div><script>{"x"}</script><p style={{"color":"red"}} /><plaintext /></div>"#,
-        ),
         // A `<Dynamic>` that renders the same tag with a style of its own, a spread on an
         // ancestor (which may hold content or a `ref`, never this element's `style`).
         (
@@ -502,6 +494,16 @@ fn strings() {
         let found = reports(&JSX, &source);
         assert_eq!(found.len(), 1, "{body}: {found:#?}");
         assert_eq!(found[0].2, format!("{dynamic}{}", module(fixed)), "{body}");
+    }
+    // The raw markup family would not refuse these either, but the fix-offer gate (#232
+    // part A) does: markup in `innerHTML` and a `<script>` may run code (F4).
+    for body in [
+        r#"<div><i innerHTML={"<textarea>"} /><p style="color: red" /></div>"#,
+        r#"<div><script>{"x"}</script><p style="color: red" /><plaintext /></div>"#,
+    ] {
+        let found = reports(&JSX, &module(body));
+        assert_eq!(found.len(), 1, "{body}: {found:#?}");
+        assert_eq!(found[0].2, "", "{body}");
     }
     // Still no fix where the element's own family may not parse as written: JSX in an
     // attribute value of the family (`MARKUP_ATTRIBUTE`, the server writes it raw inside the

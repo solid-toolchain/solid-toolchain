@@ -5,21 +5,50 @@ use support::*;
 
 const RULE: &str = "solid/prefer-for";
 
+/// [`support::check_spa`] for the rule.
+fn check_spa(source: &str) -> Vec<Diagnostic> {
+    support::check_spa(RULE, source)
+}
+
+/// [`support::fixed`] under [`spa_render`].
+fn fixed_spa(source: &str) -> String {
+    let diagnostics = check_spa(source);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    let fixed = diagnostics[0]
+        .suggestions
+        .first()
+        .unwrap_or_else(|| panic!("no fix: {diagnostics:#?}"))
+        .apply(source);
+    let after = check_spa(&fixed);
+    assert!(
+        after.is_empty(),
+        "the fix left diagnostics:\n{fixed}\n{after:#?}"
+    );
+    fixed
+}
+
 /// The rule with a type layer that answers [`Ask::ArrayMap`] yes, every receiver typed an
-/// array, and [`Ask::Checked`] and [`Ask::Declared`] (asked with it, #171) yes.
+/// array, and [`Ask::Checked`] and [`Ask::Declared`] (asked with it, #171) yes; under [`spa_render`]
+/// (most receivers here are props, which #232 (c) leaves unproven under hydration).
 fn arrays(source: &str) -> Vec<Diagnostic> {
-    check_typed(RULE, source, |ask, _| {
-        assert!(
-            matches!(ask, Ask::ArrayMap | Ask::Checked | Ask::Declared),
-            "{ask:?}"
-        );
-        Answer::Yes
-    })
+    check_typed_under(
+        RULE,
+        source,
+        solid_kernel::SourceType::tsx(),
+        spa_render(),
+        |ask, _| {
+            assert!(
+                matches!(ask, Ask::ArrayMap | Ask::Checked | Ask::Declared),
+                "{ask:?}"
+            );
+            Answer::Yes
+        },
+    )
     .0
 }
 
-/// [`support::fixed`] under [`arrays`]: the only diagnostic's first fix applied, which leaves
-/// nothing to report.
+/// [`support::fixed`] under [`arrays`] (so under [`spa_render`]): the only diagnostic's first fix
+/// applied, which leaves nothing to report.
 fn fixed_array(source: &str) -> String {
     let diagnostics = arrays(source);
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
@@ -43,29 +72,32 @@ fn map_child() {
         spans(source, &arrays(source)),
         ["[...props.items].map((item) => <li>{item.name}</li>)"]
     );
-    assert_eq!(
-        fixed_array(source),
-        "import { For } from \"solid-js\";\nfunction List(props) { return <ul><For each={[...props.items]}>{(item) => <li>{item.name}</li>}</For></ul>; }"
-    );
+    // #232 (b): `item.name` is not proven a primitive (a function would be called, an object
+    // with a getter read, on every run of `.map` and once under `<For>`): no fix.
+    assert!(arrays(source)[0].suggestions.is_empty());
+    // Nor a member read in a tracked slot: `item.name` may be a getter, which `.map` runs
+    // again on every run (review opus-232).
+    let source = "function List(props) { return <ul>{[...props.items].map((item) => <li>{typeof item.name === \"string\" ? \"named\" : \"\"}</li>)}</ul>; }";
+    assert!(arrays(source)[0].suggestions.is_empty());
 }
 
 #[test]
 fn optional_chain_and_function_callback() {
-    let source = "export const a = (props) => <ul>{Array.from(props.items())?.map(function (item) { return <li>{item}</li>; })}</ul>;";
+    let source = "export const a = (props) => <ul>{Array.from(props.items())?.map(function (item) { return <li>{typeof item === \"string\" && item}</li>; })}</ul>;";
     assert_eq!(
         fixed_array(source),
-        "import { For } from \"solid-js\";\nexport const a = (props) => <ul><For each={Array.from(props.items())}>{function (item) { return <li>{item}</li>; }}</For></ul>;"
+        "import { For } from \"solid-js\";\nexport const a = (props) => <ul><For each={Array.from(props.items())}>{function (item) { return <li>{typeof item === \"string\" && item}</li>; }}</For></ul>;"
     );
 }
 
 #[test]
 fn with_an_index() {
-    let source = "export const a = (props) => <ol>{[...props.rows].map((row, index) => <li data-i={{ index }.index} onClick={() => go(index)}>{index + 1}: {row}</li>)}</ol>;";
+    let source = "export const a = (props) => <ol>{[...props.rows].map((row, index) => <li data-i={{ index }.index === 0} onClick={() => go(index)}>{index + 1}: {typeof row === \"string\" && row}</li>)}</ol>;";
     let diagnostics = arrays(source);
     assert!(diagnostics[0].message.contains("`i` becomes `i()`"));
     assert_eq!(
         fixed_array(source),
-        "import { For } from \"solid-js\";\nexport const a = (props) => <ol><For each={[...props.rows]}>{(row, index) => <li data-i={{ index: index() }.index} onClick={() => go(index())}>{index() + 1}: {row}</li>}</For></ol>;"
+        "import { For } from \"solid-js\";\nexport const a = (props) => <ol><For each={[...props.rows]}>{(row, index) => <li data-i={{ index: index() }.index === 0} onClick={() => go(index())}>{index() + 1}: {typeof row === \"string\" && row}</li>}</For></ol>;"
     );
 }
 
@@ -98,18 +130,18 @@ fn reported_without_a_fix() {
 #[test]
 fn for_not_the_built_in_no_fix() {
     for source in [
-        "import { For } from './my-for';\nconst a = (props) => <ul>{props.rows.map((row) => <li>{row}</li>)}</ul>;",
-        "function A(props) { const For = props.for; return <ul>{props.rows.map((row) => <li>{row}</li>)}</ul>; }",
+        "import { For } from './my-for';\nconst a = (props) => <ul>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</ul>;",
+        "function A(props) { const For = props.for; return <ul>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</ul>; }",
     ] {
         let diagnostics = arrays(source);
         assert_eq!(diagnostics.len(), 1, "{source}");
         assert!(diagnostics[0].suggestions.is_empty(), "{source}");
     }
     // A type named `For` at the top level: the import the fix would add redeclares it.
-    let source = "import type { For } from './types';\nconst a = (props) => <ul>{props.rows.map((row) => <li>{row}</li>)}</ul>;";
+    let source = "import type { For } from './types';\nconst a = (props) => <ul>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</ul>;";
     assert!(arrays(source)[0].suggestions.is_empty(), "{source}");
     // Solid's own `For` is the built-in.
-    let source = "import { For } from 'solid-js';\nconst a = (props) => <ul>{[...props.rows].map((row) => <li>{row}</li>)}</ul>;";
+    let source = "import { For } from 'solid-js';\nconst a = (props) => <ul>{[...props.rows].map((row) => <li>{typeof row === \"string\" && row}</li>)}</ul>;";
     assert_eq!(arrays(source)[0].suggestions.len(), 1, "{source}");
 }
 
@@ -121,19 +153,19 @@ fn for_not_the_built_in_no_fix() {
 #[test]
 fn inside_a_user_component_no_fix() {
     for source in [
-        "function A(props) { return <Card>{props.rows.map((row) => <li>{row}</li>)}</Card>; }",
-        "function A(props) { return <Card>x<ul>{props.rows.map((row) => <li>{row}</li>)}</ul></Card>; }",
-        "function A(props) { return <Card footer={<ul>{props.rows.map((row) => <li>{row}</li>)}</ul>} />; }",
-        "function A(props) { return <ui.Card>{props.rows.map((row) => <li>{row}</li>)}</ui.Card>; }",
-        "import { Show } from 'solid-js';\nfunction A(props) { return <Show when={props.on}><Card>{props.rows.map((row) => <li>{row}</li>)}</Card></Show>; }",
+        "function A(props) { return <Card>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</Card>; }",
+        "function A(props) { return <Card>x<ul>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</ul></Card>; }",
+        "function A(props) { return <Card footer={<ul>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</ul>} />; }",
+        "function A(props) { return <ui.Card>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</ui.Card>; }",
+        "import { Show } from 'solid-js';\nfunction A(props) { return <Show when={props.on}><Card>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</Card></Show>; }",
     ] {
         let diagnostics = arrays(source);
         assert_eq!(diagnostics.len(), 1, "{source}");
         assert!(diagnostics[0].suggestions.is_empty(), "{source}");
     }
     for source in [
-        "import { Show } from 'solid-js';\nfunction A(props) { return <Show when={props.on}><ul>{[...props.rows].map((row) => <li>{row}</li>)}</ul></Show>; }",
-        "export function A(props) { return <><Card /><ul>{[...props.rows].map((row) => <li>{row}</li>)}</ul></>; }",
+        "import { Show } from 'solid-js';\nfunction A(props) { return <Show when={props.on}><ul>{[...props.rows].map((row) => <li>{typeof row === \"string\" && row}</li>)}</ul></Show>; }",
+        "export function A(props) { return <><Card /><ul>{[...props.rows].map((row) => <li>{typeof row === \"string\" && row}</li>)}</ul></>; }",
     ] {
         assert_eq!(arrays(source)[0].suggestions.len(), 1, "{source}");
     }
@@ -144,14 +176,14 @@ fn not_reported() {
     for source in [
         // Not a child: an attribute, a variable, a nested position.
         "const a = <Select options={rows.map((row) => row.id)} />;",
-        "const items = rows.map((row) => <li>{row}</li>);",
-        "const a = <ul>{show() && rows.map((row) => <li>{row}</li>)}</ul>;",
+        "const items = rows.map((row) => <li>{typeof row === \"string\" && row}</li>);",
+        "const a = <ul>{show() && rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</ul>;",
         // Not a callback, or a `thisArg`.
         "const a = <ul>{rows.map(render)}</ul>;",
-        "const a = <ul>{rows.map((row) => <li>{row}</li>, self)}</ul>;",
+        "const a = <ul>{rows.map((row) => <li>{typeof row === \"string\" && row}</li>, self)}</ul>;",
         // Another method.
         "const a = <ul>{rows.filter(Boolean)}</ul>;",
-        "const a = <ul>{rows.flatMap((row) => [<li>{row}</li>])}</ul>;",
+        "const a = <ul>{rows.flatMap((row) => [<li>{typeof row === \"string\" && row}</li>])}</ul>;",
     ] {
         assert_none(RULE, source);
         assert!(arrays(source).is_empty(), "{source}");
@@ -165,7 +197,7 @@ fn a_binding_that_may_change_stays_reported() {
         "let SIZES = ['sm', 'md'];\nconst a = <ul>{SIZES.map((size) => <li class={size()}>{size}</li>)}</ul>;",
         "const SIZES = ['sm', 'md'];\nconst a = <ul>{[...SIZES, x()].map((size) => <li>{size}</li>)}</ul>;",
         "const ROWS = [{ id: first() }];\nconst a = <ul>{ROWS.map((row) => <li class={sel()}>{row.id}</li>)}</ul>;",
-        "const ROWS = [count()];\nconst a = <ul>{ROWS.map((row) => <li class={sel()}>{row}</li>)}</ul>;",
+        "const ROWS = [count()];\nconst a = <ul>{ROWS.map((row) => <li class={sel()}>{typeof row === \"string\" && row}</li>)}</ul>;",
     ] {
         assert_eq!(check(RULE, source).len(), 1, "{source}");
     }
@@ -184,7 +216,7 @@ fn only_where_the_compiler_re_creates_elements() {
         "const SIZES = ['sm', 'md'] as const;\nfunction A() { return <ul>{SIZES.map((size, i) => <li>{size}{i}</li>)}</ul>; }",
         "function A() { const ROWS = [1, 2]; return <ul>{ROWS.map((n) => <li class={sel()}>{n}</li>)}</ul>; }",
         // Marked static: the compiler inserts it once.
-        "const a = <ul>{/*@static*/ props.rows.map((row) => <li>{row}</li>)}</ul>;",
+        "const a = <ul>{/*@static*/ props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</ul>;",
     ] {
         assert_none(RULE, source);
     }
@@ -223,7 +255,7 @@ fn a_receiver_not_proven_an_array_is_not_reported() {
     for source in [
         "export function List(props) { return <ul>{props.pager.map((r) => <li>{r}</li>)}</ul>; }",
         "export function List(props) { return <ul>{props.items.map((item) => <li>{item.name}</li>)}</ul>; }",
-        "export function List(props) { return <ul>{props.items()?.map((item) => <li>{item}</li>)}</ul>; }",
+        "export function List(props) { return <ul>{props.items()?.map((item) => <li>{typeof item === \"string\" && item}</li>)}</ul>; }",
     ] {
         // No type layer: unknown, nothing.
         assert_none(RULE, source);
@@ -249,8 +281,8 @@ fn a_receiver_not_proven_an_array_is_not_reported() {
 fn a_receiver_the_facts_prove_an_array_is_reported_unasked() {
     for source in [
         "function A() { const ROWS = [{ id: first() }]; return <ul>{ROWS.map((row) => <li class={sel()}>{row.id}</li>)}</ul>; }",
-        "export const a = <ul>{(rows() as string[]).map((row) => <li>{row}</li>)}</ul>;",
-        "export const a = <ul>{Array(count()).map((row) => <li>{row}</li>)}</ul>;",
+        "export const a = <ul>{(rows() as string[]).map((row) => <li>{typeof row === \"string\" && row}</li>)}</ul>;",
+        "export const a = <ul>{Array(count()).map((row) => <li>{typeof row === \"string\" && row}</li>)}</ul>;",
     ] {
         let (diagnostics, pending) = check_typed(RULE, source, |_, _| {
             panic!("asked about a proven array: {source}")
@@ -262,25 +294,25 @@ fn a_receiver_the_facts_prove_an_array_is_reported_unasked() {
     for (source, each) in [
         // An array literal whose items are not constants.
         (
-            "export const a = <ul>{[first(), second()].map((item) => <li>{item}</li>)}</ul>;",
+            "export const a = <ul>{[first(), second()].map((item) => <li>{typeof item === \"string\" && item}</li>)}</ul>;",
             "[first(), second()]",
         ),
         // A spread leaves no hole, whatever it iterates.
         (
-            "export const a = <ul>{[...rows()].map((item) => <li>{item}</li>)}</ul>;",
+            "export const a = <ul>{[...rows()].map((item) => <li>{typeof item === \"string\" && item}</li>)}</ul>;",
             "[...rows()]",
         ),
         (
-            "export const a = <ul>{[...rows()].filter(Boolean).map((item) => <li>{item}</li>)}</ul>;",
+            "export const a = <ul>{[...rows()].filter(Boolean).map((item) => <li>{typeof item === \"string\" && item}</li>)}</ul>;",
             "[...rows()].filter(Boolean)",
         ),
         // `Array.from` and an array method's result.
         (
-            "export const a = <ul>{Array.from(props.rows).map((row) => <li>{row}</li>)}</ul>;",
+            "export const a = <ul>{Array.from(props.rows).map((row) => <li>{typeof row === \"string\" && row}</li>)}</ul>;",
             "Array.from(props.rows)",
         ),
         (
-            "export const a = <ul>{Object.keys(props.rows).map((key) => <li>{key}</li>)}</ul>;",
+            "export const a = <ul>{Object.keys(props.rows).map((key) => <li>{typeof key === \"string\" && key}</li>)}</ul>;",
             "Object.keys(props.rows)",
         ),
     ] {
@@ -289,7 +321,10 @@ fn a_receiver_the_facts_prove_an_array_is_reported_unasked() {
         });
         assert!(pending.is_empty(), "{source}");
         assert_eq!(diagnostics.len(), 1, "{source}");
-        let fixed = fixed(RULE, source);
+        // #232 (c): items no fact proves the same in both builds (a global's call, a prop):
+        // no fix where the output may hydrate.
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+        let fixed = fixed_spa(source);
         assert!(fixed.contains(&format!("<For each={{{each}}}>")), "{fixed}");
     }
 }
@@ -299,7 +334,7 @@ fn a_receiver_the_facts_prove_an_array_is_reported_unasked() {
 /// array (#171).
 #[test]
 fn a_typed_signal_array_is_reported_without_the_fix() {
-    let source = "import { createSignal } from 'solid-js';\nfunction A() { const [rows] = createSignal<string[]>([]); return <ul>{rows().map((row) => <li>{row}</li>)}</ul>; }";
+    let source = "import { createSignal } from 'solid-js';\nfunction A() { const [rows] = createSignal<string[]>([]); return <ul>{rows().map((row) => <li>{typeof row === \"string\" && row}</li>)}</ul>; }";
     assert_none(RULE, source);
     let (diagnostics, pending) = check_typed(RULE, source, |ask, token| {
         match ask {
@@ -312,7 +347,7 @@ fn a_typed_signal_array_is_reported_without_the_fix() {
     assert_eq!(pending.len(), 1);
     assert_eq!(
         spans(source, &diagnostics),
-        ["rows().map((row) => <li>{row}</li>)"]
+        ["rows().map((row) => <li>{typeof row === \"string\" && row}</li>)"]
     );
     assert!(diagnostics[0].suggestions.is_empty());
 }
@@ -324,61 +359,61 @@ fn a_typed_signal_array_is_reported_without_the_fix() {
 fn inside_a_component_that_inserts_in_place_fix() {
     let fixed = |source: &str| arrays(source)[0].suggestions.len();
     for source in [
-        "function Box(props) { return <div class={props.class}>{props.children}</div>; }\nexport function A(props) { return <Box>{[...props.rows].map((row) => <li>{row}</li>)}</Box>; }",
-        "const Box = (props) => <section><h1>{props.title}</h1>{props.children}</section>;\nexport function A(props) { return <Box title=\"t\">x<ul>{[...props.rows].map((row) => <li>{row}</li>)}</ul></Box>; }",
+        "function Box(props) { return <div class={props.class}>{props.children}</div>; }\nexport function A(props) { return <Box>{[...props.rows].map((row) => <li>{typeof row === \"string\" && row}</li>)}</Box>; }",
+        "const Box = (props) => <section><h1>{props.title}</h1>{props.children}</section>;\nexport function A(props) { return <Box title=\"t\">x<ul>{[...props.rows].map((row) => <li>{typeof row === \"string\" && row}</li>)}</ul></Box>; }",
         // An attribute's prop, inserted in place.
-        "function Card(props) { return <div><header>{props.header}</header>{props.children}</div>; }\nexport function A(props) { return <Card header={<ul>{[...props.rows].map((row) => <li>{row}</li>)}</ul>} />; }",
+        "function Card(props) { return <div><header>{props.header}</header>{props.children}</div>; }\nexport function A(props) { return <Card header={<ul>{[...props.rows].map((row) => <li>{typeof row === \"string\" && row}</li>)}</ul>} />; }",
         // Never read: nothing is created either way.
-        "function Empty(props) { return <hr />; }\nexport function A(props) { return <Empty>{[...props.rows].map((row) => <li>{row}</li>)}</Empty>; }",
+        "function Empty(props) { return <hr />; }\nexport function A(props) { return <Empty>{[...props.rows].map((row) => <li>{typeof row === \"string\" && row}</li>)}</Empty>; }",
         // Through another component proven in place, declared later.
-        "function Outer(props) { return <Inner>{props.children}</Inner>; }\nexport function A(props) { return <Outer>{[...props.rows].map((row) => <li>{row}</li>)}</Outer>; }\nfunction Inner(props) { return <main>{props.children}</main>; }",
+        "function Outer(props) { return <Inner>{props.children}</Inner>; }\nexport function A(props) { return <Outer>{[...props.rows].map((row) => <li>{typeof row === \"string\" && row}</li>)}</Outer>; }\nfunction Inner(props) { return <main>{props.children}</main>; }",
         // A fragment or a built-in's children on the way to the native parent.
-        "import { Show } from 'solid-js';\nfunction Box(props) { return <><Show when={props.on}><div>{props.children}</div></Show></>; }\nexport function A(props) { return <Box on>{[...props.rows].map((row) => <li>{row}</li>)}</Box>; }",
+        "import { Show } from 'solid-js';\nfunction Box(props) { return <><Show when={props.on}><div>{props.children}</div></Show></>; }\nexport function A(props) { return <Box on>{[...props.rows].map((row) => <li>{typeof row === \"string\" && row}</li>)}</Box>; }",
         // A nested `function` has `arguments` of its own; a local named `arguments` is no alias.
-        "function Box(props) { function log() { return arguments.length; } return <div onClick={log}>{props.children}</div>; }\nexport function A(props) { return <Box>{[...props.rows].map((row) => <li>{row}</li>)}</Box>; }",
-        "function Box(props: { children: any }) { return <div>{props.children as any}</div>; }\nexport function A(props) { return <Box>{[...props.rows].map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { function log() { return arguments.length; } return <div onClick={log}>{props.children}</div>; }\nexport function A(props) { return <Box>{[...props.rows].map((row) => <li>{typeof row === \"string\" && row}</li>)}</Box>; }",
+        "function Box(props: { children: any }) { return <div>{props.children as any}</div>; }\nexport function A(props) { return <Box>{[...props.rows].map((row) => <li>{typeof row === \"string\" && row}</li>)}</Box>; }",
     ] {
         assert_eq!(fixed(source), 1, "{source}");
     }
     for source in [
         // Read without inserting, or read elsewhere too.
-        "function Peek(props) { const c = props.children; return <div />; }\nexport function A(props) { return <Peek>{props.rows.map((row) => <li>{row}</li>)}</Peek>; }",
-        "function Box(props) { return <div>{props.children}{props.children}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "function Box(props) { createEffect(() => props.children); return <div>{props.children}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "function Box(props) { const c = children(() => props.children); return <div>{c()}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "function Box(props) { return <div>{props.on ? props.children : null}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "function Box(props) { return <div title={props.children} />; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "function Box(props) { return <div onClick={() => props.children}>{props.children}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Peek(props) { const c = props.children; return <div />; }\nexport function A(props) { return <Peek>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</Peek>; }",
+        "function Box(props) { return <div>{props.children}{props.children}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</Box>; }",
+        "function Box(props) { createEffect(() => props.children); return <div>{props.children}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</Box>; }",
+        "function Box(props) { const c = children(() => props.children); return <div>{c()}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</Box>; }",
+        "function Box(props) { return <div>{props.on ? props.children : null}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</Box>; }",
+        "function Box(props) { return <div title={props.children} />; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</Box>; }",
+        "function Box(props) { return <div onClick={() => props.children}>{props.children}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</Box>; }",
         // The component returns its children (read when it runs), or a fragment holds them.
-        "function Box(props) { return props.children; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "function Box(props) { return <>{props.children}</>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { return props.children; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</Box>; }",
+        "function Box(props) { return <>{props.children}</>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</Box>; }",
         // JSX not returned.
-        "function Box(props) { const el = <div>{props.children}</div>; return <span />; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { const el = <div>{props.children}</div>; return <span />; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</Box>; }",
         // The props object escapes, is destructured, spread or written.
-        "function Box(props) { log(props); return <div>{props.children}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "function Box({ children }) { return <div>{children}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "function Box(props) { return <div {...props}>{props.children}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "function Box(props) { props.x = 1; return <div>{props.children}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { log(props); return <div>{props.children}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</Box>; }",
+        "function Box({ children }) { return <div>{children}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</Box>; }",
+        "function Box(props) { return <div {...props}>{props.children}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</Box>; }",
+        "function Box(props) { props.x = 1; return <div>{props.children}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</Box>; }",
         // Through a component not proven, or imported.
-        "function Outer(props) { return <Card>{props.children}</Card>; }\nexport function A(props) { return <Outer>{props.rows.map((row) => <li>{row}</li>)}</Outer>; }",
-        "import { Box } from './box';\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Outer(props) { return <Card>{props.children}</Card>; }\nexport function A(props) { return <Outer>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</Outer>; }",
+        "import { Box } from './box';\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</Box>; }",
         // The tag spreads, or the binding may hold another function.
-        "function Box(props) { return <div>{props.children}</div>; }\nexport function A(p) { return <Box {...p}>{p.rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "let Box = (props) => <div>{props.children}</div>;\nBox = other;\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { return <div>{props.children}</div>; }\nexport function A(p) { return <Box {...p}>{p.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</Box>; }",
+        "let Box = (props) => <div>{props.children}</div>;\nBox = other;\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</Box>; }",
         // Proven for `children`, but the list is in another prop it reads elsewhere.
-        "function Card(props) { return <div title={props.header}>{props.children}</div>; }\nexport function A(props) { return <Card header={<ul>{props.rows.map((row) => <li>{row}</li>)}</ul>} />; }",
+        "function Card(props) { return <div title={props.header}>{props.children}</div>; }\nexport function A(props) { return <Card header={<ul>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</ul>} />; }",
         // Inside a proven component, but also inside one that is not.
-        "function Box(props) { return <div>{props.children}</div>; }\nexport function A(props) { return <Card><Box>{props.rows.map((row) => <li>{row}</li>)}</Box></Card>; }",
+        "function Box(props) { return <div>{props.children}</div>; }\nexport function A(props) { return <Card><Box>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</Box></Card>; }",
         // #135 B1: `arguments[0]` is the props object, read another way (also through an
         // arrow inside, an alias, a destructuring, a `function` expression bound to a `const`).
-        "function Box(props) { return <div title={String(arguments[0].children)} />; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "function Box(props) { return <div><u>{String(arguments[0].children)}</u>{props.children}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "function Box(props) { const p = arguments[0]; return <div title={String(p.children)}>{props.children}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "function Box(props) { const [p] = arguments; return <div title={String(p.children)} />; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "const Box = function (props) { return <div title={String(arguments[0].children)} />; };\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
-        "function Box(props) { const f = () => arguments[0].children; return <div title={String(f())}>{props.children}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{row}</li>)}</Box>; }",
+        "function Box(props) { return <div title={String(arguments[0].children)} />; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</Box>; }",
+        "function Box(props) { return <div><u>{String(arguments[0].children)}</u>{props.children}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</Box>; }",
+        "function Box(props) { const p = arguments[0]; return <div title={String(p.children)}>{props.children}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</Box>; }",
+        "function Box(props) { const [p] = arguments; return <div title={String(p.children)} />; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</Box>; }",
+        "const Box = function (props) { return <div title={String(arguments[0].children)} />; };\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</Box>; }",
+        "function Box(props) { const f = () => arguments[0].children; return <div title={String(f())}>{props.children}</div>; }\nexport function A(props) { return <Box>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</Box>; }",
         // A cycle.
-        "function P(props) { return <Q>{props.children}</Q>; }\nfunction Q(props) { return <P>{props.children}</P>; }\nexport function A(props) { return <P>{props.rows.map((row) => <li>{row}</li>)}</P>; }",
+        "function P(props) { return <Q>{props.children}</Q>; }\nfunction Q(props) { return <P>{props.children}</P>; }\nexport function A(props) { return <P>{props.rows.map((row) => <li>{typeof row === \"string\" && row}</li>)}</P>; }",
     ] {
         let diagnostics = arrays(source);
         assert_eq!(diagnostics.len(), 1, "{source}");
@@ -393,7 +428,7 @@ fn inside_a_component_that_inserts_in_place_fix() {
 /// read, and a binary search per candidate. Linear work.
 #[test]
 fn proofs_cost_linear_work() {
-    let map = "{Array.from(xs).map((v) => <i>{v}</i>)}";
+    let map = "{Array.from(xs).map((v) => <i>{typeof v === \"string\" && v}</i>)}";
     let components = |n: usize| {
         let declared: String = (0..n)
             .map(|i| format!("function B{i}(props) {{ return <div><b>{{props.t}}</b>{{props.children}}</div>; }}\n"))
@@ -430,14 +465,14 @@ fn proofs_cost_linear_work() {
             "</C>".repeat(n)
         )
     };
-    let measure = |source: &String| check(RULE, source).len();
+    let measure = |source: &String| check_spa(source).len();
     support::scaling::assert_linear("children in place: n components", 64, components, measure);
     support::scaling::assert_linear("children in place: a chain of n", 64, chain, measure);
     support::scaling::assert_linear("children in place: n props read", 64, props, measure);
     support::scaling::assert_linear("children in place: n nested", 32, nested, measure);
     // Each `.map` is reported, and fixed inside a proven component.
     let source = components(3);
-    let diagnostics = check(RULE, &source);
+    let diagnostics = check_spa(&source);
     assert_eq!(diagnostics.len(), 3);
     assert!(
         diagnostics.iter().all(|d| d.suggestions.len() == 1),
@@ -457,10 +492,10 @@ fn a_fix_only_where_the_rows_show_the_same_after_an_update() {
     for body in [
         // The index read where the callback runs: read once by `<For>`.
         "export const a = <ul>{Array.from(rows()).map((x, i) => { const n = i + 1; return <li>{n}:{x}</li>; })}</ul>;",
-        "export const a = <ul>{Array.from(rows()).map((x, i) => (i === 0 ? <b>{x}</b> : <i>{x}</i>))}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x, i) => (i === 0 ? <b>{typeof x === \"string\" && x}</b> : <i>{typeof x === \"string\" && x}</i>))}</ul>;",
         // A signal read where the callback runs (shared with the plugin's autofix).
-        "export const a = <ul>{Array.from(rows()).map((x) => (sel() === x ? <b>{x}</b> : <i>{x}</i>))}</ul>;",
-        "export const a = <ul>{Array.from(rows()).map((x) => { const on = sel() === x; return <li class={on ? 'on' : ''}>{x}</li>; })}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x) => (sel() === x ? <b>{typeof x === \"string\" && x}</b> : <i>{typeof x === \"string\" && x}</i>))}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x) => { const on = sel() === x; return <li class={on ? 'on' : ''}>{typeof x === \"string\" && x}</li>; })}</ul>;",
         // A member of the item (a store item's member is tracked by `.map`'s run only).
         "export const a = <ul>{Array.from(rows()).map((x) => (x.done ? <b>{x.name}</b> : <i>{x.name}</i>))}</ul>;",
         "export const a = <ul>{Array.from(rows()).map(({ name }) => <li>{name}</li>)}</ul>;",
@@ -468,40 +503,44 @@ fn a_fix_only_where_the_rows_show_the_same_after_an_update() {
         "function Row(props) { return <li>{props.index}</li>; }\nexport const a = <ul>{Array.from(rows()).map((x, i) => <Row index={i} />)}</ul>;",
         "import { Show } from 'solid-js';\nexport const a = <ul>{Array.from(rows()).map((x, i) => <Show when={x}><li>{i}</li></Show>)}</ul>;",
         // The index in a function a handler makes, a `ref`, or marked static.
-        "export const a = <ul>{Array.from(rows()).map((x, i) => <li onClick={() => setTimeout(() => go(i))}>{x}</li>)}</ul>;",
-        "export const a = <ul>{Array.from(rows()).map((x, i) => <li ref={(el) => keep(el, i)}>{x}</li>)}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x, i) => <li onClick={() => setTimeout(() => go(i))}>{typeof x === \"string\" && x}</li>)}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x, i) => <li ref={(el) => keep(el, i)}>{typeof x === \"string\" && x}</li>)}</ul>;",
         "export const a = <ul>{Array.from(rows()).map((x, i) => <li>{/*@static*/ i}</li>)}</ul>;",
         // A type written on the index: `<For>` passes an accessor (TS2769, FP-PF3).
         "export const a = <ul>{Array.from(rows()).map((x: string, i: number) => <li>{x}{i}</li>)}</ul>;",
-        "export const a = <ul>{Array.from(rows()).map((x, _i: number) => <li>{x}</li>)}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x, _i: number) => <li>{typeof x === \"string\" && x}</li>)}</ul>;",
         // `this` in a `function`, a hole (FP-PF4).
         "export const a = <ul>{Array.from(rows()).map(function (x) { return <li>{String(this)}{x}</li>; })}</ul>;",
-        "export const a = <ul>{[sel(), , sel()].map((x) => <li>{x}</li>)}</ul>;",
+        "export const a = <ul>{[sel(), , sel()].map((x) => <li>{typeof x === \"string\" && x}</li>)}</ul>;",
         // Own code that runs user code (the effects oracle): a call, a write, a conversion.
         // `untrack` reads the count anew on `.map`'s every run, once per row under `<For>`.
         "import { untrack } from 'solid-js';\nexport const a = <ul>{Array.from(rows()).map((x) => { const v = untrack(sel); return <li>{v}{x}</li>; })}</ul>;",
-        "export const a = <ul>{Array.from(rows()).map((x) => { console.log(x); return <li>{x}</li>; })}</ul>;",
-        "const seen = [];\nexport const a = <ul>{Array.from(rows()).map((x) => { seen.push(x); return <li>{x}</li>; })}</ul>;",
-        "let count = 0;\nexport const a = <ul>{Array.from(rows()).map((x) => { count++; return <li>{x}</li>; })}</ul>;",
-        "export const a = <ul>{Array.from(rows()).map((x) => <li title={'#' + x}>{x}</li>)}</ul>;",
-        "export const a = <ul>{Array.from(rows()).map((x) => { const t = `#${x}`; return <li title={t}>{x}</li>; })}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x) => { console.log(x); return <li>{typeof x === \"string\" && x}</li>; })}</ul>;",
+        "const seen = [];\nexport const a = <ul>{Array.from(rows()).map((x) => { seen.push(x); return <li>{typeof x === \"string\" && x}</li>; })}</ul>;",
+        "let count = 0;\nexport const a = <ul>{Array.from(rows()).map((x) => { count++; return <li>{typeof x === \"string\" && x}</li>; })}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x) => <li title={'#' + x}>{typeof x === \"string\" && x}</li>)}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x) => { const t = `#${x}`; return <li title={t}>{typeof x === \"string\" && x}</li>; })}</ul>;",
         // A binding read there that may hold another value on the next run: a `let` a handler
         // writes, a binding a `ref` assigns, an import (its module may write it).
-        "let label = 'x';\nexport const set = () => { label = 'y'; };\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={label}>{x}</li>)}</ul>;",
-        "let last;\nexport const a = <ul>{Array.from(rows()).map((x) => <li ref={last}>{x}</li>)}</ul>;",
-        "import { LABEL } from './labels';\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={LABEL}>{x}</li>)}</ul>;",
-        "export function A(props) { const set = () => { props = {}; }; return <ul onClick={set}>{Array.from(rows()).map((x) => <li title={props}>{x}</li>)}</ul>; }",
+        "let label = 'x';\nexport const set = () => { label = 'y'; };\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={label}>{typeof x === \"string\" && x}</li>)}</ul>;",
+        "let last;\nexport const a = <ul>{Array.from(rows()).map((x) => <li ref={last}>{typeof x === \"string\" && x}</li>)}</ul>;",
+        "import { LABEL } from './labels';\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={LABEL}>{typeof x === \"string\" && x}</li>)}</ul>;",
+        "export function A(props) { const set = () => { props = {}; }; return <ul onClick={set}>{Array.from(rows()).map((x) => <li title={props}>{typeof x === \"string\" && x}</li>)}</ul>; }",
         // A `var` (or a parameter) declared outside the callback: it reads `undefined` until its
         // initializer runs, with no write reference; a row made before keeps it under `<For>`.
-        "const view = <ul>{Array.from(rows()).map((x) => <li title={tag}>{x}</li>)}</ul>;\nvar tag = 'set';\nexport const a = view;",
-        "var tag = 'set';\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={tag}>{x}</li>)}</ul>;",
-        "var tag;\nfunction tag() {}\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={tag}>{x}</li>)}</ul>;",
-        "export const a = (props) => <ul>{Array.from(rows()).map((x) => <li title={props}>{x}</li>)}</ul>;",
-        "export function A() { try { return null; } catch (e) { const view = <ul>{Array.from(rows()).map((x) => <li title={e}>{x}</li>)}</ul>; var e = 'set'; return view; } }",
-        "export function A(list) { const out = []; for (var k in list) out.push(<ul>{Array.from(rows()).map((x) => <li title={k}>{x}</li>)}</ul>); return out; }",
+        "const view = <ul>{Array.from(rows()).map((x) => <li title={tag}>{typeof x === \"string\" && x}</li>)}</ul>;\nvar tag = 'set';\nexport const a = view;",
+        "var tag = 'set';\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={tag}>{typeof x === \"string\" && x}</li>)}</ul>;",
+        "var tag;\nfunction tag() {}\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={tag}>{typeof x === \"string\" && x}</li>)}</ul>;",
+        "export const a = (props) => <ul>{Array.from(rows()).map((x) => <li title={props}>{typeof x === \"string\" && x}</li>)}</ul>;",
+        "export function A() { try { return null; } catch (e) { const view = <ul>{Array.from(rows()).map((x) => <li title={e}>{typeof x === \"string\" && x}</li>)}</ul>; var e = 'set'; return view; } }",
+        "export function A(list) { const out = []; for (var k in list) out.push(<ul>{Array.from(rows()).map((x) => <li title={k}>{typeof x === \"string\" && x}</li>)}</ul>); return out; }",
         // A function made there (called later with what it captured), a branch it returns from.
-        "export const a = <ul>{Array.from(rows()).map((x) => { const f = () => x; return <li title={f}>{x}</li>; })}</ul>;",
-        "const on = true;\nexport const a = <ul>{Array.from(rows()).map((x) => { if (on) return <b>{x}</b>; return <i>{x}</i>; })}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x) => { const f = () => x; return <li title={f}>{typeof x === \"string\" && x}</li>; })}</ul>;",
+        "const on = true;\nexport const a = <ul>{Array.from(rows()).map((x) => { if (on) return <b>{typeof x === \"string\" && x}</b>; return <i>{typeof x === \"string\" && x}</i>; })}</ul>;",
+        // The fix-offer gate (#232 part A): `Object.entries` of a value not written in place
+        // may read `location` off the global object (F4 opaque), and a patch there would see
+        // `<For>` stop calling `Array.prototype.map`.
+        "export const a = <ul>{Object.entries(rows()).map(([key, value]) => <li title={key}>{value}</li>)}</ul>;",
     ] {
         let source = format!("{header}{body}");
         let diagnostics = check(RULE, &source);
@@ -509,7 +548,7 @@ fn a_fix_only_where_the_rows_show_the_same_after_an_update() {
         assert!(diagnostics[0].suggestions.is_empty(), "{source}");
     }
     // A classic script: a `with` may rebind any name, so nothing is proven constant.
-    let script = "const a = <ul>{Array.from(rows()).map((x) => <li>{x}</li>)}</ul>;";
+    let script = "const a = <ul>{Array.from(rows()).map((x) => <li>{typeof x === \"string\" && x}</li>)}</ul>;";
     assert!(check(RULE, script)[0].suggestions.is_empty());
     // The same patterns over data that may hold getters, or with a default: no fix.
     for body in [
@@ -517,7 +556,7 @@ fn a_fix_only_where_the_rows_show_the_same_after_an_update() {
         "export const a = <ul>{[{ __proto__: rows(), n: 1 }].map(({ label }) => <li>{label}</li>)}</ul>;",
         "export const a = <ul>{[['a', sel()]].map(([label = sel()]) => <li>{label}</li>)}</ul>;",
         // Not the global `Object` (reported only where the type layer proves the array).
-        "const Object = { entries: (x) => x };\nexport const a = <ul>{Object.entries(rows()).map(([key]) => <li>{key}</li>)}</ul>;",
+        "const Object = { entries: (x) => x };\nexport const a = <ul>{Object.entries(rows()).map(([key]) => <li>{typeof key === \"string\" && key}</li>)}</ul>;",
     ] {
         let source = format!("{header}{body}");
         for diagnostics in [check(RULE, &source), arrays(&source)] {
@@ -529,78 +568,77 @@ fn a_fix_only_where_the_rows_show_the_same_after_an_update() {
             );
         }
     }
+    // #232 (b): a value not proven a primitive, converted where the row sets the attribute:
+    // `.map` converts it again on every run (an object's `toString`, a function's own), `<For>`
+    // once per row. A pattern of names, a `let`, a function, a class, a catch parameter, a
+    // `var`: reported, no fix (a type grant may prove some, a follow-up).
+    for body in [
+        "export const a = <ul>{[['a', sel()], ['b', 2]].map(([label, n]) => <li title={label}>{n}</li>)}</ul>;",
+        "export const a = <ul>{([{ label: 'a', n: sel() }] as const).map(({ label, n }) => <li title={label}>{n}</li>)}</ul>;",
+        "let label = 'x';\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={label}>{typeof x === \"string\" && x}</li>)}</ul>;",
+        "import { Show } from 'solid-js';\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={Show}>{typeof x === \"string\" && x}</li>)}</ul>;",
+        "function tag() {}\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={tag}>{typeof x === \"string\" && x}</li>)}</ul>;",
+        "class Tag {}\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={Tag}>{typeof x === \"string\" && x}</li>)}</ul>;",
+        "export function A() { try { return null; } catch (e) { return <ul>{Array.from(rows()).map((x) => <li title={e}>{typeof x === \"string\" && x}</li>)}</ul>; } }",
+        "export const a = <ul>{Array.from(rows()).map((x) => { var y = x; return <li title={y}>{typeof x === \"string\" && x}</li>; })}</ul>;",
+    ] {
+        let source = format!("{header}{body}");
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+    }
     for (body, each) in [
         // The index where the compiler tracks `i()`: a native element's child or attribute.
         (
-            "export const a = <ul>{Array.from(rows()).map((x, i) => <li title={`#${i}`}>{i + 1}: {x}</li>)}</ul>;",
-            "<li title={`#${i()}`}>{i() + 1}: {x}</li>",
+            "export const a = <ul>{Array.from(rows()).map((x, i) => <li title={`#${i}`}>{i + 1}: {typeof x === \"string\" && x}</li>)}</ul>;",
+            "<li title={`#${i()}`}>{i() + 1}: {typeof x === \"string\" && x}</li>",
         ),
         // In a native element's event handler's own code: run on the current row.
         (
-            "export const a = <ul>{Array.from(rows()).map((x, i) => <li onClick={() => pick(i)}>{x}</li>)}</ul>;",
-            "<li onClick={() => pick(i())}>{x}</li>",
+            "export const a = <ul>{Array.from(rows()).map((x, i) => <li onClick={() => pick(i)}>{typeof x === \"string\" && x}</li>)}</ul>;",
+            "<li onClick={() => pick(i())}>{typeof x === \"string\" && x}</li>",
         ),
         // Bindings read whole, and a signal read where the row's JSX tracks it.
         (
-            "export const a = <ul>{Array.from(rows()).map((x) => { const label = x; return <li class={sel() === x ? 'on' : ''}>{label}</li>; })}</ul>;",
+            "export const a = <ul>{Array.from(rows()).map((x) => { const label = x; return <li class={sel() === x ? 'on' : ''}>{typeof label === \"string\" && label}</li>; })}</ul>;",
             "const label = x;",
         ),
         // A pattern of names over plain data the list makes: values, which a new list remakes.
-        (
-            "export const a = <ul>{[['a', sel()], ['b', 2]].map(([label, n]) => <li title={label}>{n}</li>)}</ul>;",
-            "{([label, n]) => <li title={label}>{n}</li>}",
-        ),
-        (
-            "export const a = <ul>{([{ label: 'a', n: sel() }] as const).map(({ label, n }) => <li title={label}>{n}</li>)}</ul>;",
-            "{({ label, n }) => <li title={label}>{n}</li>}",
-        ),
-        (
-            "export const a = <ul>{Object.entries(rows()).map(([key, value]) => <li title={key}>{value}</li>)}</ul>;",
-            "{([key, value]) => <li title={key}>{value}</li>}",
-        ),
-        // A component's props are read where the component reads them, under both forms.
-        (
-            "function Row(props) { return <li>{props.x}</li>; }\nexport const a = <ul>{Array.from(rows()).map((x) => <Row x={x} on={sel() === x} />)}</ul>;",
-            "<Row x={x} on={sel() === x} />",
-        ),
         // Bindings that hold one value: a `const`, a `let` nothing writes, a Solid import, a
         // parameter around the child, a `var` of the callback's own (the oracle's statements).
         (
-            "const LABEL = 'x';\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={LABEL}>{x}</li>)}</ul>;",
-            "<li title={LABEL}>{x}</li>",
-        ),
-        (
-            "let label = 'x';\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={label}>{x}</li>)}</ul>;",
-            "<li title={label}>{x}</li>",
-        ),
-        (
-            "import { Show } from 'solid-js';\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={Show}>{x}</li>)}</ul>;",
-            "<li title={Show}>{x}</li>",
+            "const LABEL = 'x';\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={LABEL}>{typeof x === \"string\" && x}</li>)}</ul>;",
+            "<li title={LABEL}>{typeof x === \"string\" && x}</li>",
         ),
         // A function, a class and a catch parameter nothing writes: initialized before any
         // row runs (a class's uninitialized span throws alike under both forms).
         (
-            "function tag() {}\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={tag}>{x}</li>)}</ul>;",
-            "<li title={tag}>{x}</li>",
+            "const on = true;\nexport const a = <ul>{Array.from(rows()).map((x) => (on ? <b>{typeof x === \"string\" && x}</b> : <i>{typeof x === \"string\" && x}</i>))}</ul>;",
+            "(on ? <b>{typeof x === \"string\" && x}</b> : <i>{typeof x === \"string\" && x}</i>)",
+        ),
+        // The same bindings as values a `typeof` test proves primitive (#232 (b)).
+        (
+            "import { Show } from 'solid-js';\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={typeof Show === \"string\" ? Show : \"\"}>{typeof x === \"string\" && x}</li>)}</ul>;",
+            "title={typeof Show === \"string\" ? Show : \"\"}",
         ),
         (
-            "class Tag {}\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={Tag}>{x}</li>)}</ul>;",
-            "<li title={Tag}>{x}</li>",
+            "function tag() {}\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={typeof tag === \"string\" ? tag : \"\"}>{typeof x === \"string\" && x}</li>)}</ul>;",
+            "title={typeof tag === \"string\" ? tag : \"\"}",
         ),
         (
-            "export function A() { try { return null; } catch (e) { return <ul>{Array.from(rows()).map((x) => <li title={e}>{x}</li>)}</ul>; } }",
-            "<li title={e}>{x}</li>",
+            "class Tag {}\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={typeof Tag === \"string\" ? Tag : \"\"}>{typeof x === \"string\" && x}</li>)}</ul>;",
+            "title={typeof Tag === \"string\" ? Tag : \"\"}",
         ),
         (
-            "export const a = <ul>{Array.from(rows()).map((x) => { var y = x; return <li title={y}>{x}</li>; })}</ul>;",
+            "export const a = <ul>{Array.from(rows()).map((x) => { var y = x; return <li title={typeof y === \"string\" ? y : \"\"}>{typeof x === \"string\" && x}</li>; })}</ul>;",
             "var y = x;",
-        ),
-        (
-            "const on = true;\nexport const a = <ul>{Array.from(rows()).map((x) => (on ? <b>{x}</b> : <i>{x}</i>))}</ul>;",
-            "(on ? <b>{x}</b> : <i>{x}</i>)",
         ),
     ] {
         let source = format!("{header}{body}");
+        assert!(
+            !check(RULE, &source)[0].suggestions.is_empty(),
+            "no fix: {source}"
+        );
         let fixed = fixed(RULE, &source);
         assert!(fixed.contains("<For each={"), "{fixed}");
         assert!(fixed.contains(each), "{fixed}");
@@ -645,9 +683,9 @@ fn lists_that_never_change_not_reported() {
         // Own keys only: a getter of the literal's never runs.
         "export const a = <ul>{Object.keys(GET).map((k) => <li class={n()}>{k}</li>)}</ul>;",
         "export const a = <ul>{Object.entries({ a: 1, b: 2 }).map(([k]) => <li class={n()}>{k}</li>)}</ul>;",
-        "export const a = <ul>{Array.of(1, 2).map((v) => <li class={n()}>{v}</li>)}</ul>;",
-        "export const a = <ul>{new Array(2).map((v) => <li class={n()}>{v}</li>)}</ul>;",
-        "export const a = <ul>{(Array.from({ length: 2 }) as number[]).map((v) => <li class={n()}>{v}</li>)}</ul>;",
+        "export const a = <ul>{Array.of(1, 2).map((v) => <li class={n()}>{typeof v === \"string\" && v}</li>)}</ul>;",
+        "export const a = <ul>{new Array(2).map((v) => <li class={n()}>{typeof v === \"string\" && v}</li>)}</ul>;",
+        "export const a = <ul>{(Array.from({ length: 2 }) as number[]).map((v) => <li class={n()}>{typeof v === \"string\" && v}</li>)}</ul>;",
         // A `const` holding an array literal (of objects too), iterated or spread.
         "export const a = <ul>{ROWS.map((row) => <li class={n()}>{row.id}</li>)}</ul>;",
         "export const a = <ul>{Array.from(ROWS).map((row) => <li class={n()}>{row.id}</li>)}</ul>;",
@@ -667,14 +705,14 @@ fn lists_that_may_change_stay_reported() {
     for body in [
         "export const a = <ul>{Array.from({ length: n() }).map((_, i) => <li>{i}</li>)}</ul>;",
         "export const a = <ul>{Array.from({ get length() { return n(); } }).map((_, i) => <li>{i}</li>)}</ul>;",
-        "export const a = <ul>{Array.from({ length: 5 }, () => n()).map((v) => <li>{v}</li>)}</ul>;",
+        "export const a = <ul>{Array.from({ length: 5 }, () => n()).map((v) => <li>{typeof v === \"string\" && v}</li>)}</ul>;",
         "export const a = <ul>{Array(n()).map((_, i) => <li>{i}</li>)}</ul>;",
         "export const a = <ul>{[...Array(n())].map((_, i) => <li>{i}</li>)}</ul>;",
         "export const a = <ul>{Object.keys(state).map((k) => <li>{k}</li>)}</ul>;",
         // Values run a getter: a binding's literal may hold one.
-        "export const a = <ul>{Object.values(GET).map((v) => <li>{v}</li>)}</ul>;",
-        "export const a = <ul>{Object.values(CONFIG).map((v) => <li>{v}</li>)}</ul>;",
-        "export const a = <ul>{Object.values({ get a() { return n(); } }).map((v) => <li>{v}</li>)}</ul>;",
+        "export const a = <ul>{Object.values(GET).map((v) => <li>{typeof v === \"string\" && v}</li>)}</ul>;",
+        "export const a = <ul>{Object.values(CONFIG).map((v) => <li>{typeof v === \"string\" && v}</li>)}</ul>;",
+        "export const a = <ul>{Object.values({ get a() { return n(); } }).map((v) => <li>{typeof v === \"string\" && v}</li>)}</ul>;",
     ] {
         let source = format!("{prelude}{body}");
         assert_eq!(check(RULE, &source).len(), 1, "{source}");
@@ -812,14 +850,14 @@ fn declared_is_asked_at_every_name_the_receiver_is_read_through() {
 fn receivers_and_callbacks_the_rows_differ_for_keep_the_fix_off() {
     let header = "import { createSignal } from 'solid-js';\nconst [rows] = createSignal(['a', 'b']);\nconst log = (v) => v;\n";
     for body in [
-        "const o = { get list() { return [...rows()]; } };\nexport const a = <ul>{o.list.map((x) => <li>{x}</li>)}</ul>;",
-        "const list = { map: (f) => [f(rows()[0])] };\nexport const a = <ul>{list.map((x) => <li>{x}</li>)}</ul>;",
-        "class Rows extends Array {}\nexport const a = <ul>{Rows.from(rows()).map((x) => <li>{x}</li>)}</ul>;",
-        "const row = (x) => <li>{x}</li>;\nexport const a = <ul>{Array.from(rows()).map(row)}</ul>;",
+        "const o = { get list() { return [...rows()]; } };\nexport const a = <ul>{o.list.map((x) => <li>{typeof x === \"string\" && x}</li>)}</ul>;",
+        "const list = { map: (f) => [f(rows()[0])] };\nexport const a = <ul>{list.map((x) => <li>{typeof x === \"string\" && x}</li>)}</ul>;",
+        "class Rows extends Array {}\nexport const a = <ul>{Rows.from(rows()).map((x) => <li>{typeof x === \"string\" && x}</li>)}</ul>;",
+        "const row = (x) => <li>{typeof x === \"string\" && x}</li>;\nexport const a = <ul>{Array.from(rows()).map(row)}</ul>;",
         "export const a = <ul>{Array.from(rows()).map((x, i, all) => <li>{all.length}{x}</li>)}</ul>;",
         "export const a = <ul>{Array.from(rows()).map((x, i) => { log(i); return <li>{i}</li>; })}</ul>;",
         "export const a = <ul>{Array.from(rows()).map((x, i) => { const n = i; return <li>{n}{x}</li>; })}</ul>;",
-        "let picked = '';\nexport const a = <ul>{Array.from(rows()).map((x) => { picked = x; return <li>{x}</li>; })}</ul>;",
+        "let picked = '';\nexport const a = <ul>{Array.from(rows()).map((x) => { picked = x; return <li>{typeof x === \"string\" && x}</li>; })}</ul>;",
     ] {
         let source = format!("{header}{body}");
         assert!(
@@ -844,12 +882,12 @@ fn rows_of_literal_lists_and_array_snapshots_not_reported() {
     for body in [
         "const items = [{ lines: 2 }, { lines: 3 }];\nexport function App() { return <div><b>{t()}</b>{items.map((item) => <ul>{Array.from({ length: item.lines }).map(() => <li />)}</ul>)}</div>; }",
         // `as const`, a string key, a template, the index, a `function`, `Array(n)` and `Array.of`.
-        "const items = [{ \"lines\": 2, label: `a` }] as const;\nexport function App() { return <div>{items.map(function (item, i) { return <ul data-i={i}>{Array.from({ length: item.lines }).map(() => <li>{item.label}</li>)}</ul>; })}{items.map((row) => <ol>{Array(row.lines).map(() => <li />)}{Array.of(row.label, row.lines).map((v) => <li>{v}</li>)}</ol>)}</div>; }",
+        "const items = [{ \"lines\": 2, label: `a` }] as const;\nexport function App() { return <div>{items.map(function (item, i) { return <ul data-i={i}>{Array.from({ length: item.lines }).map(() => <li>{item.label}</li>)}</ul>; })}{items.map((row) => <ol>{Array(row.lines).map(() => <li />)}{Array.of(row.label, row.lines).map((v) => <li>{typeof v === \"string\" && v}</li>)}</ol>)}</div>; }",
         // A literal list of anything, only mapped: iterating it reads what the literal made.
         "const [st] = createStore({ row: { lines: 2 } });\nconst items = [st.row, { lines: 1 }, , ...[3]];\nexport function App() { return <div><b>{t()}</b>{items.map(({ lines }) => <i>{lines}</i>)}</div>; }",
         // A row read again elsewhere, as a plain member read.
         "const items = [{ lines: 2 }];\nexport function App() { return <div>{items.map((item) => <ul title={String(item.lines)}>{[item.lines, 1].map(() => <li />)}</ul>)}</div>; }",
-        "const [l, setL] = createSignal([1, 2]);\nexport const grow = () => setL((p) => [...p, 3]);\nexport function App() { const inv = l(); return <p><b>{t()}</b>{inv.map((x) => <i>{x}</i>)}{inv?.map((x) => <i>{x}</i>)}</p>; }",
+        "const [l, setL] = createSignal([1, 2]);\nexport const grow = () => setL((p) => [...p, 3]);\nexport function App() { const inv = l(); return <p><b>{t()}</b>{inv.map((x) => <i>{typeof x === \"string\" && x}</i>)}{inv?.map((x) => <i>{typeof x === \"string\" && x}</i>)}</p>; }",
     ] {
         let source = format!("{prelude}{body}");
         assert_none(RULE, &source);
@@ -964,4 +1002,245 @@ fn rows_and_snapshots_reachable_elsewhere_stay_reported() {
             "{source}\n{reported:?}"
         );
     }
+}
+
+/// #232: the fix is withheld where the row's code can tell `.map` from `<For>` after an update
+/// (`.map` runs the row's slots again for every row it makes again, `<For>` once per row).
+/// The report stays. Runtime twins: `solid_equiv/tests/prefer_for.rs`
+/// (`rows_that_tell_the_forms_apart`).
+#[test]
+fn rows_that_tell_the_forms_apart_keep_the_report_without_a_fix() {
+    let header = "import { createSignal } from 'solid-js';\nconst [rows] = createSignal(['a', 'b']);\nconst [sel] = createSignal('a');\n";
+    let withheld = [
+        // (a) A call in a tracked slot that is no Solid accessor nor a pure built-in.
+        "export const a = <ul>{Array.from(rows()).map((x) => <li title={(console.log(x), 'row')}>-</li>)}</ul>;",
+        "const format = (v) => `#${v}`;\nexport const a = <ul>{Array.from(rows()).map((x) => <li>{format(x)}</li>)}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x, i) => <li>{Math.random() + i}</li>)}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x, i) => <li>{new Date(i).getTime()}</li>)}</ul>;",
+        "let n = 0;\nexport const a = <ul>{Array.from(rows()).map((x, i) => <li>{(n++, i)}</li>)}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x) => <li>{String(x)}</li>)}</ul>;",
+        // (b) A value not proven a primitive, converted where the row sets or inserts it.
+        "export const a = <ul>{Array.from(rows()).map((x) => <li title={x}>-</li>)}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x) => <li>{x}</li>)}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x) => <li>{`#${x}`}</li>)}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x) => <li>{x + 1}</li>)}</ul>;",
+        "const tag = { toString() { return sel(); } };\nexport const a = <ul>{Array.from(rows()).map((x) => <li data-tag={tag}>-</li>)}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x) => <li style={{ color: x }}>-</li>)}</ul>;",
+        // (c) Under hydration: the module reads its environment, or the row reads an import or
+        // a global that may differ between the server's build and the client's.
+        "import { isServer } from '@solidjs/web';\nexport const a = <ul>{Array.from(rows()).map((x, i) => <li title={isServer ? 's' : 'c'}>{i}</li>)}</ul>;",
+        "import { LABEL } from './labels';\nexport const a = <ul>{Array.from(rows()).map((x, i) => <li>{LABEL === 'a' ? i : 0}</li>)}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x, i) => <li>{navigator.onLine ? i : 0}</li>)}</ul>;",
+        "import { Row } from './row';\nexport const a = <ul>{Array.from(rows()).map((x) => <Row />)}</ul>;",
+        // Review (opus-232): a member read may run a getter, per remake under `.map`, once
+        // per row under `<For>`: tracked or not, the module's own object or an item.
+        "const o = { get v() { console.log('get'); return 'a'; } };\nexport const a = <ul>{Array.from(rows()).map((x) => <li class={sel() === o.v ? 'on' : ''}>-</li>)}</ul>;",
+        "const o = { get v() { console.log('get'); return 'a'; } };\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={o.v === 'a' ? 'y' : 'n'}>-</li>)}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x) => <li class={sel() === x.id ? 'on' : ''}>-</li>)}</ul>;",
+        // Review (opus-232), (c): a binding of this module that holds an import's value.
+        "import { LABEL } from './labels';\nconst L = LABEL;\nexport const a = <ul>{Array.from(rows()).map((x, i) => <li>{L === 'a' ? i : 0}</li>)}</ul>;",
+        "import { LABEL } from './labels';\nconst [m] = createSignal(LABEL);\nexport const a = <ul>{Array.from(rows()).map((x, i) => <li>{m() === 'a' ? i : 0}</li>)}</ul>;",
+        // Review (opus-232): a user component's body runs per remake under `.map`.
+        "function Row() { console.log('row'); return <span>r</span>; }\nexport const a = <ul>{Array.from(rows()).map((x) => <li><Row /></li>)}</ul>;",
+        "import { LABEL } from './labels';\nfunction Row() { return <span>{LABEL}</span>; }\nexport const a = <ul>{Array.from(rows()).map((x) => <li><Row /></li>)}</ul>;",
+        // (c) under hydration: a `let` declared outside the callback the constants do not know
+        // (its initializer may hold an import's value; review opus-232).
+        "let label = 'x';\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={typeof label === \"string\" ? label : \"\"}>{typeof x === \"string\" && x}</li>)}</ul>;",
+        // Nor a catch parameter (a value one build may throw and the other not).
+        "export function A() { try { return null; } catch (e) { return <ul>{Array.from(rows()).map((x) => <li title={typeof e === \"string\" ? e : \"\"}>{typeof x === \"string\" && x}</li>)}</ul>; } }",
+        // Even one that runs nothing of its own: no fact proves a component's body pure yet
+        // (a follow-up).
+        "function Row(props) { return <li>{props.x}</li>; }\nexport const a = <ul>{Array.from(rows()).map((x) => <Row x={x} on={sel() === x} />)}</ul>;",
+        // A patched built-in (the fix-offer gate, #232 part A).
+        "Array.prototype.push = function (...v) { console.log('push'); return v.length; };\nexport const a = <ul>{Array.from(rows()).map((x, i) => <li>{i}</li>)}</ul>;",
+    ];
+    let mut offered = Vec::new();
+    for body in withheld {
+        let source = format!("{header}{body}");
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        if !diagnostics[0].suggestions.is_empty() {
+            offered.push(source);
+        }
+    }
+    assert!(offered.is_empty(), "offered:\n{}", offered.join("\n---\n"));
+    // Kept: Solid accessors and pure built-ins given primitives; the index, a literal, a
+    // `typeof` test's binding, a list of primitives' item; a handler reads what it likes.
+    let kept = [
+        "export const a = <ul>{Array.from(rows()).map((x) => <li class={sel() === x ? 'on' : ''}>-</li>)}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x, i) => <li>{Math.max(i, 1)}: {String(i)}</li>)}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x, i) => <li title={`#${i}`}>{typeof x === 'number' ? x : ''}</li>)}</ul>;",
+        "export const a = <ul>{['a', sel() === 'a' ? 'b' : 'c'].map((x) => <li title={x}>{x}</li>)}</ul>;",
+        "export const a = <ul>{Object.keys(rows()).map((k) => <li title={k}>{k}</li>)}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x, i) => <li onClick={() => track(Date.now(), i)}>{i}</li>)}</ul>;",
+        "export const a = <ul>{Array.from(rows()).map((x, i) => <li style={{ width: `${i}px` }}>-</li>)}</ul>;",
+    ];
+    for body in kept {
+        let source = format!("{header}{body}");
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert_eq!(diagnostics[0].suggestions.len(), 1, "{source}");
+    }
+    // (c) applies only where the output may hydrate: a host attesting `hydratable: false`
+    // keeps the fix beside an `isServer` read.
+    let source = format!(
+        "{header}import {{ isServer }} from '@solidjs/web';\nexport const a = <ul>{{Array.from(rows()).map((x, i) => <li title={{isServer ? 's' : 'c'}}>{{i}}</li>)}}</ul>;"
+    );
+    let render = solid_semantic::host::RenderConfig {
+        hydratable: solid_semantic::host::Known::Known(false),
+        ..dom_render()
+    };
+    let diagnostics = check_under(
+        RULE,
+        &source,
+        false,
+        solid_kernel::SourceType::tsx(),
+        &render,
+    );
+    assert_eq!(diagnostics[0].suggestions.len(), 1, "{source}");
+}
+
+/// #232 (c), the list: under hydration the client's item at an index adopts the row the server
+/// rendered for its own item there; `<For>` keeps that row after an update, `.map` makes it
+/// again with the client's value. So the list itself must be the same in both builds: made of
+/// literals, the constants, Solid's imports, the globals' dense-array makers, and plain
+/// signals seeded with such a value and written only by native elements' event handlers
+/// written in place (run on an event, in the client, once the rows are hydrated). A prop, an
+/// import, a signal seeded with one or written elsewhere (a timer, an effect, an export) is
+/// not. Runtime twins: `solid_equiv/tests/prefer_for_fix.rs` (`list-import`, `list-props`,
+/// `list-timer`, and `fix-kept`'s handler write).
+#[test]
+fn under_hydration_the_list_must_be_the_same_in_both_builds() {
+    let row = "(x) => <li>{typeof x === \"string\" && x}</li>";
+    let header = "import { createSignal } from 'solid-js';\n";
+    let withheld = [
+        // The issue's review (R1): a signal seeded with an import, a prop.
+        "import { LIST } from './l';\nconst [rows] = createSignal(LIST);\nexport const a = <ul>{Array.from(rows()).map(ROW)}</ul>;",
+        "export const A = (props) => <ul>{Array.from(props.rows()).map(ROW)}</ul>;",
+        "export const A = (props) => <ul>{[...props.rows].map(ROW)}</ul>;",
+        // Seeded with a binding the constants do not know, or an import inside a literal.
+        "import { LABEL } from './l';\nconst [rows] = createSignal([LABEL]);\nexport const a = <ul>{Array.from(rows()).map(ROW)}</ul>;",
+        "let seed = ['a'];\nconst [rows] = createSignal(seed);\nexport const a = <ul>{Array.from(rows()).map(ROW)}</ul>;",
+        // Written where the write may commit before the hydration in one build only.
+        "const [rows, setRows] = createSignal(['a']);\nsetTimeout(() => setRows(['b']));\nexport const a = <ul>{Array.from(rows()).map(ROW)}</ul>;",
+        "const [rows, setRows] = createSignal(['a']);\nexport { setRows };\nexport const a = <ul>{Array.from(rows()).map(ROW)}</ul>;",
+        "import { load } from './l';\nconst [rows, setRows] = createSignal(['a']);\nload().then(setRows);\nexport const a = <ul>{Array.from(rows()).map(ROW)}</ul>;",
+        // A handler not written in place, or a component's (it may call it while rendering).
+        "const [rows, setRows] = createSignal(['a']);\nconst add = () => setRows(['b']);\nexport const a = <><button onClick={add} /><ul>{Array.from(rows()).map(ROW)}</ul></>;",
+        "import { Button } from './b';\nconst [rows, setRows] = createSignal(['a']);\nexport const a = <><Button onClick={() => setRows(['b'])} /><ul>{Array.from(rows()).map(ROW)}</ul></>;",
+        "const [rows, setRows] = createSignal(['a']);\nexport const a = <><button onClick={(setRows(['b']), () => {})} /><ul>{Array.from(rows()).map(ROW)}</ul></>;",
+        // A receiver's own callback that reads what the builds may hold apart: an import, a
+        // function of the module (its code runs once per `.map` run).
+        "import { keep } from './k';\nconst [rows] = createSignal(['a']);\nexport const a = <ul>{Array.from(rows()).filter(keep).map(ROW)}</ul>;",
+        "import { LABEL } from './l';\nconst [rows] = createSignal(['a']);\nfunction keep(x) { return x !== LABEL; }\nexport const a = <ul>{Array.from(rows()).filter((x) => keep(x)).map(ROW)}</ul>;",
+        "const [rows] = createSignal(['a']);\nexport const a = <ul>{Array.from(rows(), (x) => x + navigator.language).map(ROW)}</ul>;",
+        // The module reads its environment outside a handler (narrowed to handlers only, #232
+        // item 2): a host global anywhere else, `import.meta`, `isServer`, a handler that is not
+        // written in place or is a component's.
+        "const [rows] = createSignal(['a']);\nconst key = Symbol('k');\nexport const a = <ul>{Array.from(rows()).map(ROW)}</ul>;",
+        "const [rows] = createSignal(['a']);\nconst dev = import.meta.env.DEV;\nexport const a = <ul>{Array.from(rows()).map(ROW)}</ul>;",
+        "import { isServer } from 'solid-js/web';\nconst [rows] = createSignal(['a']);\nconst on = isServer;\nexport const a = <ul>{Array.from(rows()).map(ROW)}</ul>;",
+        "const [rows] = createSignal(['a']);\nconst go = () => fetch('/x');\nexport const a = <><button onClick={go} /><ul>{Array.from(rows()).map(ROW)}</ul></>;",
+        "import { Button } from './b';\nconst [rows] = createSignal(['a']);\nexport const a = <><Button onClick={() => fetch('/x')} /><ul>{Array.from(rows()).map(ROW)}</ul></>;",
+        "import * as S from 'solid-js';\nconst [rows] = createSignal(['a']);\nexport const a = <ul>{Array.from(rows()).map((x) => <li title={S.isServer ? 's' : 'c'}>-</li>)}</ul>;",
+    ];
+    let mut offered = Vec::new();
+    for body in withheld {
+        let source = format!("{header}{}", body.replace("ROW", row));
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        if !diagnostics[0].suggestions.is_empty() {
+            offered.push(source.clone());
+        }
+        // Not vacuous: a host attesting no hydration offers the fix there, but where the
+        // row or the gate refuses it for another reason.
+        if !body.contains("isServer") && !body.contains("keep(x)") {
+            assert_eq!(check_spa(&source)[0].suggestions.len(), 1, "{source}");
+        }
+    }
+    assert!(offered.is_empty(), "offered:\n{}", offered.join("\n---\n"));
+    let kept = [
+        // A literal seed, written by native elements' handlers written in place only (an
+        // updater, a nested function, `on:`).
+        "const [rows, setRows] = createSignal(['a', 'b']);\nexport const a = <><button onClick={() => setRows([...rows(), 'c'])} /><ul>{Array.from(rows()).map(ROW)}</ul></>;",
+        "const [rows, setRows] = createSignal([]);\nexport const a = <><button on:click={() => setTimeout(() => setRows((r) => [...r, 'c']))} /><ul>{[...rows()].filter((x) => x !== 'b').map(ROW)}</ul></>;",
+        "const [rows, setRows] = createSignal([{ id: 1 }]);\nexport const a = <><button onClick={function () { setRows([]); }} /><ul>{Object.keys(rows()).map(ROW)}</ul></>;",
+        // A seed of the constants; no setter.
+        "const SEED = 'a';\nconst [rows] = createSignal([SEED, 'b']);\nexport const a = <ul>{Array.from(rows()).map(ROW)}</ul>;",
+        // The environment read in a native element's handler written in place only (#232
+        // item 2): it runs on an event, in the client.
+        "const [rows, setRows] = createSignal(['a']);\nexport const a = <><button onClick={async () => setRows(await (await fetch('/x')).json())} /><ul>{Array.from(rows()).map(ROW)}</ul></>;",
+        "const [rows] = createSignal(['a']);\nexport const a = <ul>{Array.from(rows()).map((x, i) => <li onClick={() => console.log(window.location.href, i)}>{typeof x === \"string\" && x}</li>)}</ul>;",
+    ];
+    for body in kept {
+        let source = format!("{header}{}", body.replace("ROW", row));
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert_eq!(diagnostics[0].suggestions.len(), 1, "{source}");
+    }
+    // One walk of the module: n lists over n signals, each written by its own handler.
+    let lists = |n: usize| {
+        let mut source = String::from(header);
+        let mut jsx = String::new();
+        for i in 0..n {
+            source.push_str(&format!("const [r{i}, s{i}] = createSignal(['a']);\n"));
+            jsx.push_str(&format!(
+                "<button onClick={{() => s{i}(['b'])}} /><ul>{{Array.from(r{i}()).map({row})}}</ul>"
+            ));
+        }
+        source.push_str(&format!("export const a = <>{jsx}</>;\n"));
+        source
+    };
+    let source = lists(3);
+    assert!(
+        check(RULE, &source)
+            .iter()
+            .all(|d| d.suggestions.len() == 1),
+        "{source}"
+    );
+    support::scaling::assert_linear("hydration: n lists", 64, lists, |source: &String| {
+        check(RULE, source).len()
+    });
+}
+
+/// Review (opus-232-2), #232 (c): the list's proof under hydration against a maker given a
+/// value the builds compute apart, a store, a setter that escapes (a context, an object, the
+/// tuple), and handlers written in place on a spread element or an `<img>` (run once the
+/// element is claimed; a write before the hydration: `review-ref-click` and
+/// `review-module-click` in `solid_equiv/tests/prefer_for_fix.rs`).
+#[test]
+fn under_hydration_the_list_proof_holds_against_review_probes() {
+    let row = "(x) => <li>{typeof x === \"string\" && x}</li>";
+    let header = "import { createSignal, createStore, createContext } from 'solid-js';\n";
+    let withheld = [
+        "const [rows] = createSignal(Array.from({ length: Math.random() * 3 | 0 }, () => 'a'));\nexport const a = <ul>{Array.from(rows()).map(ROW)}</ul>;",
+        "const [rows] = createSignal([String(Math.random())]);\nexport const a = <ul>{Array.from(rows()).map(ROW)}</ul>;",
+        "export const a = <ul>{Array.from(String(Date.now())).map(ROW)}</ul>;",
+        "export const a = <ul>{Object.keys({ [String(Math.random())]: 1 }).map(ROW)}</ul>;",
+        "export const a = <ul>{Array.of(new Date().toISOString()).map(ROW)}</ul>;",
+        "export const a = <ul>{Array.from(String(performance.now())).map(ROW)}</ul>;",
+        "export const a = <ul>{Array.from(crypto.randomUUID()).map(ROW)}</ul>;",
+        "export const a = <ul>{Object.keys(globalThis).map(ROW)}</ul>;",
+        "const [rows, setRows] = createStore(['a']);\nexport const a = <><button onClick={() => setRows(0, 'b')} /><ul>{Array.from(rows).map(ROW)}</ul></>;",
+        "const [rows, setRows] = createSignal(['a']);\nconst Ctx = createContext();\nexport const a = <Ctx value={setRows}><ul>{Array.from(rows()).map(ROW)}</ul></Ctx>;",
+        "const [rows, setRows] = createSignal(['a']);\nconst box = { setRows };\nsetTimeout(() => box.setRows(['b']));\nexport const a = <ul>{Array.from(rows()).map(ROW)}</ul>;",
+        "const s = createSignal(['a']);\nconst [rows, setRows] = s;\nsetTimeout(() => s[1](['b']));\nexport const a = <ul>{Array.from(rows()).map(ROW)}</ul>;",
+        "const [rows, setRows] = createSignal(['a']);\nexport const a = <><my-el onPing={() => setRows(['b'])} /><ul>{Array.from(rows()).map(ROW)}</ul></>;",
+    ];
+    let kept = [
+        "const [rows, setRows] = createSignal(['a']);\nexport const a = (p) => <><button {...p} onClick={() => setRows(['b'])} /><ul>{Array.from(rows()).map(ROW)}</ul></>;",
+        "const [rows, setRows] = createSignal(['a']);\nexport const a = <><img src='x' onLoad={() => setRows(['b'])} /><ul>{Array.from(rows()).map(ROW)}</ul></>;",
+        "const [n] = createSignal(2);\nexport const a = <ul>{Array.from({ length: n() }, () => 'a').map(ROW)}</ul>;",
+    ];
+    let mut wrong = Vec::new();
+    for (bodies, fixes) in [(&withheld[..], 0), (&kept[..], 1)] {
+        for body in bodies {
+            let source = format!("{header}{}", body.replace("ROW", row));
+            let diagnostics = check(RULE, &source);
+            if diagnostics.len() != 1 || diagnostics[0].suggestions.len() != fixes {
+                wrong.push(format!("expected {fixes} fix: {source}\n{diagnostics:#?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
 }

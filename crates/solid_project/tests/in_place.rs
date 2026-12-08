@@ -57,13 +57,27 @@ impl solid_project::Resolver for Hosts {
     }
 }
 
+/// `solid/prefer-for` alone, in a build attested not to hydrate: a list read from props may be
+/// another list on the server, so under hydration not attested off the fix is withheld (#232,
+/// `a_list_from_props_is_withheld_under_unknown_hydration`). The rows show no item: one not
+/// proven a primitive withholds the fix too (`rows_showing_an_item_not_proven_primitive_are_withheld`).
+/// The in-place proofs are what these tests are about.
 fn checks() -> Checks {
+    checks_under(solid_semantic::host::Known::Known(false))
+}
+
+fn checks_under(hydratable: solid_semantic::host::Known<bool>) -> Checks {
+    let checks = Checks::default();
     Checks {
         rules: vec![solid_compile::RuleSetting::new(
             solid_compile::check::rule("solid/prefer-for").unwrap(),
             solid_kernel::Severity::Warning,
         )],
-        ..Checks::default()
+        render: solid_semantic::host::RenderConfig {
+            hydratable,
+            ..checks.render.clone()
+        },
+        ..checks
     }
 }
 
@@ -93,17 +107,41 @@ fn offered<R: solid_project::Resolver>(project: &Project<R>, path: &str) -> Vec<
 /// The importer: one list in `<Box>`'s children (imported from `./ui.jsx`).
 const APP: &str = "import { Box } from './ui.jsx';
 export function App(props) {
-  return <main><Box>{Array.from(props.list).map((item) => <b>{item}</b>)}</Box></main>;
+  return <main><Box>{Array.from(props.list).map((item) => <b>-</b>)}</Box></main>;
 }
 ";
 
-const FIXED: &str = "Array.from(props.list).map((item) => <b>{item}</b>): true";
-const WITHHELD: &str = "Array.from(props.list).map((item) => <b>{item}</b>): false";
+const FIXED: &str = "Array.from(props.list).map((item) => <b>-</b>): true";
+const WITHHELD: &str = "Array.from(props.list).map((item) => <b>-</b>): false";
 
 const IN_PLACE: &str =
     "export function Box(props) { return <div class=\"box\">{props.children}</div>; }\n";
 const PRINTS: &str =
     "export function Box(props) { return <div title={String(props.children)} />; }\n";
+
+/// With hydration not attested, the same proven component's list gets no fix: the server's
+/// `props.list` may be another list than the client's (#232).
+#[test]
+fn a_list_from_props_is_withheld_under_unknown_hydration() {
+    let mut p = Project::with_checks(RELATIVE, checks_under(solid_semantic::host::Known::Unknown));
+    p.update_many([("/src/ui.jsx", IN_PLACE), ("/src/app.jsx", APP)]);
+    assert_eq!(offered(&p, "/src/app.jsx"), [WITHHELD]);
+}
+
+/// Rows that show the item of a list not proven to hold primitives get no fix, hydration off:
+/// converting an object to text may run its code, once per row `.map` makes again (#232 (b)).
+#[test]
+fn rows_showing_an_item_not_proven_primitive_are_withheld() {
+    let app = APP.replace("<b>-</b>", "<b>{item}</b>");
+    let p = project(
+        RELATIVE,
+        &[("/src/ui.jsx", IN_PLACE), ("/src/app.jsx", &app)],
+    );
+    assert_eq!(
+        offered(&p, "/src/app.jsx"),
+        [WITHHELD.replace("<b>-</b>", "<b>{item}</b>")]
+    );
+}
 
 #[test]
 fn an_imported_component_that_inserts_in_place_gets_the_fix() {
@@ -168,13 +206,13 @@ fn an_imported_component_that_inserts_in_place_gets_the_fix() {
             ),
             (
                 "/src/app.jsx",
-                "import { Box } from './ui.jsx';\nexport const App = (props) => <Box header={<ul>{Array.from(props.list).map((item) => <li>{item}</li>)}</ul>} />;\n",
+                "import { Box } from './ui.jsx';\nexport const App = (props) => <Box header={<ul>{Array.from(props.list).map((item) => <li>-</li>)}</ul>} />;\n",
             ),
         ],
     );
     assert_eq!(
         offered(&p, "/src/app.jsx"),
-        ["Array.from(props.list).map((item) => <li>{item}</li>): true"]
+        ["Array.from(props.list).map((item) => <li>-</li>): true"]
     );
     // An importer's own component inserting in place through the imported one.
     let p = project(
@@ -183,7 +221,7 @@ fn an_imported_component_that_inserts_in_place_gets_the_fix() {
             ("/src/ui.jsx", IN_PLACE),
             (
                 "/src/app.jsx",
-                "import { Box } from './ui.jsx';\nfunction Wrap(props) { return <Box>{props.children}</Box>; }\nexport const App = (props) => <Wrap>{Array.from(props.list).map((item) => <b>{item}</b>)}</Wrap>;\n",
+                "import { Box } from './ui.jsx';\nfunction Wrap(props) { return <Box>{props.children}</Box>; }\nexport const App = (props) => <Wrap>{Array.from(props.list).map((item) => <b>-</b>)}</Wrap>;\n",
             ),
         ],
     );
@@ -319,7 +357,7 @@ fn what_the_summaries_do_not_prove_stays_withheld() {
             ("/src/ui.jsx", IN_PLACE),
             (
                 "/src/app.jsx",
-                "import { Box } from './ui.jsx';\nexport const App = (props) => <Box {...props}>{Array.from(props.list).map((item) => <b>{item}</b>)}</Box>;\n",
+                "import { Box } from './ui.jsx';\nexport const App = (props) => <Box {...props}>{Array.from(props.list).map((item) => <b>-</b>)}</Box>;\n",
             ),
         ],
     );
@@ -329,7 +367,7 @@ fn what_the_summaries_do_not_prove_stays_withheld() {
             ("/src/ui.jsx", IN_PLACE),
             (
                 "/src/app.jsx",
-                "import * as ui from './ui.jsx';\nexport const App = (props) => <ui.Box>{Array.from(props.list).map((item) => <b>{item}</b>)}</ui.Box>;\n",
+                "import * as ui from './ui.jsx';\nexport const App = (props) => <ui.Box>{Array.from(props.list).map((item) => <b>-</b>)}</ui.Box>;\n",
             ),
         ],
     );
