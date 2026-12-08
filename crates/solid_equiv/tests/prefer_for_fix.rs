@@ -411,6 +411,14 @@ const TYPED: &[Typed] = &[
         harness: "import { createSignal } from \"solid-js\";\nconst [rows, setRows] = createSignal<(string | null | undefined | boolean)[]>([\"a\", null, undefined, true, false, \"\"]);\nsetTimeout(() => setRows([\"NEW\", ...rows()]));\nexport const App = () => <List items={rows()} />;\n",
         differ: false,
     },
+    // Duplicates, a removal and a reorder with the index read: `<For>` pairs equal items by
+    // their order of occurrence, each row's `i()` updated.
+    Typed {
+        name: "typed-duplicates",
+        component: "export function List(props: { items: string[] }) {\n  return <ul>{Array.from(props.items).map((item, i) => <li title={item}>{`${i}:`}{item}</li>)}</ul>;\n}\n",
+        harness: "import { createSignal } from \"solid-js\";\nconst [rows, setRows] = createSignal([\"a\", \"a\", \"b\", \"c\", \"a\"]);\nsetTimeout(() => setRows([\"b\", \"a\", \"NEW\", \"a\", \"a\", \"b\"]));\nexport const App = () => <List items={rows()} />;\n",
+        differ: false,
+    },
     // `-0` after `0`: `<For>` pairs rows by `===` (`0 === -0`) and keeps the row made for `0`;
     // `.map` makes it again with `-0`. Only `/` and `**` tell the zeros apart (`{i + 1 / n}`
     // is not fixed: the rule test `no_fix_where_a_row_tells_negative_zero_apart`); the
