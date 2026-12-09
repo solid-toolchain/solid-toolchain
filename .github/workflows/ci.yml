@@ -7,8 +7,8 @@ on:
   # on it, so a draft never satisfies the required check; marking it ready starts the full run.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-  # The merge queue: each queued pull request is tested on top of main and the entries ahead
-  # of it; `ci-ok` (below) is the check the ruleset requires.
+  # Harmless if no merge queue is configured (main requires `ci-ok`, below, on the pull
+  # request's own run); nothing here depends on it.
   merge_group:
   workflow_dispatch:
     inputs:
@@ -821,13 +821,11 @@ jobs:
 
   # The .tsrx content mapper end to end on Windows: the native shim (bin/solid-tsrx-mapper.exe),
   # in the installed layout only (the repository has no bin/solid-tsrx-mapper.exe); what `js`
-  # runs on Linux. Not on pull requests (one more runner per push for a platform the Linux run
-  # shares all but the shim with): in the merge queue, which every merge passes, on main and on
-  # manual runs.
+  # runs on Linux.
   tsrx-mapper-windows:
     name: tsrx mapper (e2e, windows-latest)
     needs: changes
-    if: needs.changes.outputs.code == 'true' && github.event_name != 'pull_request'
+    if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
     defaults:
       run:
@@ -922,7 +920,7 @@ jobs:
         working-directory: packages/compiler
         run: node scripts/corpus.mjs run
 
-  # The one check the ruleset on main requires (pull requests and the merge queue): every job
+  # The one check the ruleset on main requires (on the pull request's run): every job
   # above passed or was skipped (a docs-only change, a main commit already tested). Listing
   # each job as a required check would break whenever one is renamed or a matrix row changes.
   ci-ok:
