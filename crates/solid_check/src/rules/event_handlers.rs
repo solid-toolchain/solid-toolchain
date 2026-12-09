@@ -158,8 +158,9 @@ impl Check for EventHandlers {
             attributes: &element.attributes,
             opaque_spread: element.attributes.iter().rposition(is_opaque_spread),
             names: std::cell::OnceCell::new(),
-            set_by_spreads: std::cell::OnceCell::new(),
-            last_writers: std::cell::OnceCell::new(),
+            scoping: &cx.facts.scoping,
+            consts: cx.shared.const_objects(cx.module, &cx.facts.scoping),
+            writers: std::cell::OnceCell::new(),
         };
         let mut found = Vec::new();
         for (index, item) in element.attributes.iter().enumerate() {
@@ -340,114 +341,34 @@ struct Element<'e, 'a> {
     opaque_spread: Option<usize>,
     /// The names already there, built only for a rename.
     names: std::cell::OnceCell<Names<'e>>,
-    /// Per name an object literal spread sets, the index of the last such spread; built only
-    /// for a constant on the spread path.
-    set_by_spreads: std::cell::OnceCell<FxHashMap<&'e str, usize>>,
-    /// Per name (lowercased) the last writer's position (item index, start), and the last
-    /// item that may write any name ([`Element::replaced_later`]); built only for a function
-    /// on an attribute.
-    #[allow(clippy::type_complexity)]
-    last_writers: std::cell::OnceCell<(FxHashMap<String, (usize, u32)>, Option<(usize, u32)>)>,
+    /// The module's scopes and `const` objects, for the last writer ([`crate::writers`]).
+    scoping: &'e oxc_semantic::Scoping,
+    consts: &'e crate::writers::ConstObjects,
+    /// Every sink's last writer, found once per element.
+    writers: std::cell::OnceCell<crate::writers::Writers<'e, 'a>>,
 }
 
-impl<'e> Element<'e, '_> {
+impl<'e, 'a> Element<'e, 'a> {
     fn names(&self) -> &Names<'e> {
         self.names.get_or_init(|| Names::of(self.attributes))
     }
 
-    /// Whether an object literal spread after the item at `index` sets `name`: it replaces the
-    /// item's value. One map per element (merge gate B1: not a scan per finding).
-    fn set_later(&self, index: usize, name: &str) -> bool {
-        self.set_by_spreads
-            .get_or_init(|| {
-                let mut last = FxHashMap::default();
-                for (index, item) in self.attributes.iter().enumerate() {
-                    solid_kernel::work::tick();
-                    let JSXAttributeItem::SpreadAttribute(spread) = item else {
-                        continue;
-                    };
-                    let Expression::ObjectExpression(object) =
-                        crate::rules::unwrap_ts(&spread.argument)
-                    else {
-                        continue;
-                    };
-                    for property in &object.properties {
-                        if let Some(key) = property.key()
-                            && let Some(name) = crate::rules::static_key(key)
-                        {
-                            last.insert(name, index);
-                        }
-                    }
-                }
-                last
-            })
-            .get(name)
-            .is_some_and(|&last| last > index)
-    }
-
-    /// Whether anything after the found item may write its name in any case (an HTML
-    /// element's attribute names are ASCII case-insensitive; a listener, `onClick`, binds an
-    /// event and writes none): a later attribute of that name,
-    /// a later property of an object literal spread (in the same spread too), or a later
-    /// spread the rule cannot see. The last writer is what the element keeps (the plan's
-    /// writer order), so the item's value may never be written (review-a B3:
-    /// `{...{ onfoo: fn }} {...{ onfoo: "x" }}`). One map per element.
-    fn replaced_later(&self, found: &Found<'_>) -> bool {
-        let (last, any) = self.last_writers.get_or_init(|| {
-            let mut last: FxHashMap<String, (usize, u32)> = FxHashMap::default();
-            let mut any = None;
-            for (index, item) in self.attributes.iter().enumerate() {
-                solid_kernel::work::tick();
-                match item {
-                    JSXAttributeItem::Attribute(attribute) => {
-                        // A listener (`onClick`) binds an event, never the attribute.
-                        if let JSXAttributeName::Identifier(name) = &attribute.name
-                            && binding(&name.name) == Binding::Attribute
-                        {
-                            last.insert(
-                                name.name.to_ascii_lowercase(),
-                                (index, attribute.span.start),
-                            );
-                        }
-                        // `prop:onclick` writes the handler the attribute sets (`attr:` is
-                        // removed in Solid 2: the compile refuses it).
-                        if let JSXAttributeName::NamespacedName(name) = &attribute.name
-                            && name.namespace.name == "prop"
-                        {
-                            last.insert(
-                                name.name.name.to_ascii_lowercase(),
-                                (index, attribute.span.start),
-                            );
-                        }
-                    }
-                    JSXAttributeItem::SpreadAttribute(spread) => {
-                        let Expression::ObjectExpression(object) =
-                            crate::rules::unwrap_ts(&spread.argument)
-                        else {
-                            any = Some((index, spread.span.start));
-                            continue;
-                        };
-                        for property in &object.properties {
-                            let start = oxc_span::GetSpan::span(property).start;
-                            match property.key().and_then(crate::rules::static_key) {
-                                Some(key) => {
-                                    if binding(key) == Binding::Attribute {
-                                        last.insert(key.to_ascii_lowercase(), (index, start));
-                                    }
-                                }
-                                None => any = Some((index, start)),
-                            }
-                        }
-                    }
-                }
-            }
-            (last, any)
+    /// The last writer of `sink` in the compiler's order ([`crate::writers`]: the template's
+    /// statics first where no spread merges the props, else source order; duplicate keys,
+    /// nested literal spreads and a `const` object's keys read), and `found`'s place
+    /// (review lane-a B5, F2).
+    fn last(
+        &self,
+        found: &Found<'_>,
+        sink: crate::writers::Sink<'_>,
+    ) -> (crate::writers::Last<'e, 'a>, crate::writers::At) {
+        let writers = self.writers.get_or_init(|| {
+            crate::writers::Writers::of(self.attributes, self.tag, self.scoping, self.consts)
         });
-        let at = (found.index, found.span.start);
-        any.is_some_and(|any| any > at)
-            || last
-                .get(&found.name.to_ascii_lowercase())
-                .is_some_and(|&last| last > at)
+        (
+            writers.last(sink),
+            crate::writers::At::new(found.index, found.span.start),
+        )
     }
 
     /// Whether a rename to the handler for `event` is safe: no spread that may carry the
@@ -613,7 +534,8 @@ fn finding(element: &Element<'_, '_>, found: &Found<'_>) -> Option<Finding> {
                 return None;
             }
             // A later writer of the name replaces the function before Solid writes it.
-            if element.replaced_later(found) {
+            let (last, at) = element.last(found, crate::writers::Sink::Attribute(name));
+            if !last.kept(at) {
                 return None;
             }
             let event = name[2..].to_ascii_lowercase();
@@ -674,8 +596,10 @@ fn finding(element: &Element<'_, '_>, found: &Found<'_>) -> Option<Finding> {
         Binding::Listener { event } => {
             // A truthy constant reaching the runtime as a listener: whatever the name.
             if element.path == AttributePath::Spread && found.value == Value::Truthy {
-                // A later object literal spread setting the name replaces the constant.
-                if element.set_later(found.index, name) {
+                // The constant must be the listener's last writer: a later attribute, key (in
+                // the same literal, a nested one) or `const` object's key replaces it.
+                let (last, at) = element.last(found, crate::writers::Sink::Listener(&event));
+                if !last.kept_unless_unknown(at) {
                     return None;
                 }
                 let lower = name.to_ascii_lowercase();
@@ -704,6 +628,12 @@ fn finding(element: &Element<'_, '_>, found: &Found<'_>) -> Option<Finding> {
             let spelling = react_spelling(&event)?;
             // A custom element may fire such an event itself.
             if element.custom {
+                return None;
+            }
+            // Replaced by a later writer, or a nullish value: no listener is bound under the
+            // name (review lane-a B5).
+            let (last, at) = element.last(found, crate::writers::Sink::Listener(&event));
+            if !last.kept(at) {
                 return None;
             }
             // A constant on the planned path is written as an attribute, not bound.

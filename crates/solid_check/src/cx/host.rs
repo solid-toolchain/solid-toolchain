@@ -100,6 +100,17 @@ impl crate::Shared {
             .get_or_init(|| jsx_elsewhere(module, options.host.jsx_elsewhere))
     }
 
+    /// The module's `const` objects a spread may read keys from
+    /// ([`crate::writers::ConstObjects::of`]), found once per run.
+    pub fn const_objects(
+        &self,
+        module: &solid_syntax::Module<'_>,
+        scoping: &oxc_semantic::Scoping,
+    ) -> &crate::writers::ConstObjects {
+        self.const_objects
+            .get_or_init(|| crate::writers::ConstObjects::of(&module.program, scoping))
+    }
+
     /// [`Self::jsx_elsewhere`] as the run read it, else what the host says.
     pub(crate) fn jsx_elsewhere_read(&self, options: &solid_semantic::AnalysisOptions<'_>) -> bool {
         self.jsx_elsewhere

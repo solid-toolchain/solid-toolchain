@@ -99,10 +99,14 @@ the same release binary with the rule on and off (`--rule solid/event-handlers=o
 21 interleaved pairs: codeimage 190.0 / 190.0 ms (paired median +0.0 ms), the corpus 790.0 /
 810.0 ms (−10.0 ms): inside the noise (`time`'s 10 ms resolution, load average 27–47).
 
-**A later writer of the same attribute** (review-a B3). Solid applies an element's attributes in
-the order written, the last writer of a name (ASCII case-insensitive, `prop:` the same name)
-winning: a report or a fix on an `on…` attribute that a later attribute or an opaque spread
-replaces would describe a value the element never keeps. Such an attribute is not reported
-(`Element::replaced_later`, one map of last writers per element, built on first need); a
-listener spelling (`onClick`) binds a listener and writes no attribute, so it never replaces
-one.
+**The last writer** (review-a B3, review lane-a B5, F2). Only the last writer of an attribute
+or a listener is what the element keeps, in the compiler's order (`solid_check::writers`, one
+table per element, shared with `solid/no-accessor-as-prop`): the compile keeps the last
+attribute of an exact name; with no spread the template's statics come first
+(`<div onfoo={h} ONFOO="x">` keeps the function, reported), with one every attribute and key is
+a merged prop in source order (`{...{ onClick: 1, onClick: h }}` binds `h`; a nested literal
+spread's keys and a `const` object's are read); an HTML element folds case, an SVG element
+does not; `prop:onfoo` writes an expando, no attribute. A constant or React spelling is
+reported only where it is the listener's last writer and not `null`/`undefined` (no listener is
+bound then: `{...{ onDoubleClick: h }} {...{ onDoubleClick: null }}` binds nothing). A listener
+spelling (`onClick`) binds a listener and writes no attribute, so it never replaces one.

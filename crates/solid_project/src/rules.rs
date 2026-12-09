@@ -210,6 +210,10 @@ struct Candidates<'b> {
     /// The analysis's options, for its output mode: a universal renderer's element (the
     /// `universal` option, or the host's `render.generate`) takes the props as written.
     options: solid_semantic::AnalysisOptions<'b>,
+    /// The module's scopes and `const` objects, for an element's last writer
+    /// (`solid_check::writers`).
+    scoping: &'b Scoping,
+    consts: &'b solid_check::writers::ConstObjects,
 }
 
 /// What TypeScript leaves of a candidate's attribute (its [`ImportUse::gate`]).
@@ -240,68 +244,6 @@ impl Gate {
             Gate::Decided(gate) => Some(gate),
             Gate::Host(typing, name) => Gate::of(typing, name, programs()),
         }
-    }
-}
-
-/// The last writer of each name on an element, for [`Writers::replaced_after`]: per name
-/// (ASCII-lowercased, as an HTML element's attribute names are) the index of the last item
-/// writing it (an attribute, its `prop:` property, a key of an object literal spread), and the
-/// last item that may write any name (another spread, a key it cannot name). `attr:` and
-/// `bool:` are removed in Solid 2 (the compile refuses them).
-struct Writers {
-    last: FxHashMap<String, usize>,
-    any: Option<usize>,
-}
-
-impl Writers {
-    fn of(items: &[JSXAttributeItem<'_>]) -> Writers {
-        let mut last = FxHashMap::default();
-        let mut any = None;
-        for (index, item) in items.iter().enumerate() {
-            match item {
-                JSXAttributeItem::Attribute(attribute) => {
-                    let name = match &attribute.name {
-                        JSXAttributeName::Identifier(name) => Some(name.name.as_str()),
-                        JSXAttributeName::NamespacedName(name) if name.namespace.name == "prop" => {
-                            Some(name.name.name.as_str())
-                        }
-                        JSXAttributeName::NamespacedName(_) => None,
-                    };
-                    if let Some(name) = name {
-                        last.insert(name.to_ascii_lowercase(), index);
-                    }
-                }
-                JSXAttributeItem::SpreadAttribute(spread) => {
-                    let Expression::ObjectExpression(object) = unwrap(&spread.argument) else {
-                        any = Some(index);
-                        continue;
-                    };
-                    for property in &object.properties {
-                        match property.key().and_then(|key| key.static_name()) {
-                            Some(key) => match key.as_str() {
-                                Some(key) => {
-                                    last.insert(key.to_ascii_lowercase(), index);
-                                }
-                                None => any = Some(index),
-                            },
-                            None => any = Some(index),
-                        }
-                    }
-                }
-            }
-        }
-        Writers { last, any }
-    }
-
-    /// Whether an item after `index` may write `name`: what the element keeps is the last
-    /// writer (the plan's writer order), so the item's value may never be written (review-a
-    /// B3).
-    fn replaced_after(&self, index: usize, name: &str) -> bool {
-        self.any.is_some_and(|any| any > index)
-            || self
-                .last
-                .get(&name.to_ascii_lowercase())
-                .is_some_and(|&last| last > index)
     }
 }
 
@@ -360,12 +302,21 @@ impl<'a> Visit<'a> for Candidates<'_> {
             let Some(name) = value_attribute(&attribute.name) else {
                 continue;
             };
-            // A later writer of the name (an attribute, a literal spread's key, a spread the
-            // rule cannot see) is what the element keeps: the plan's writer order, the last
-            // wins, so this value may never be written (review-a B3).
-            if writers
-                .get_or_init(|| Writers::of(&element.attributes))
-                .replaced_after(index, &name)
+            // Only the last writer of the name is what the element keeps, in the compiler's
+            // order (`solid_check::writers`: the template's statics first where no spread
+            // merges the props, else source order; a `prop:` that may reflect, a literal or
+            // `const` object's key, a spread the rule cannot see; review-a B3, lane-a B4, F2).
+            if !writers
+                .get_or_init(|| {
+                    solid_check::writers::Writers::of(
+                        &element.attributes,
+                        tag,
+                        self.scoping,
+                        self.consts,
+                    )
+                })
+                .last(solid_check::writers::Sink::Attribute(&name))
+                .kept(solid_check::writers::At::new(index, attribute.span.start))
             {
                 continue;
             }
@@ -547,6 +498,8 @@ pub fn collect_uses(
         locals: Vec::new(),
         scope: shared.file_type_scope(program),
         options,
+        scoping,
+        consts: shared.const_objects(module, scoping),
     };
     candidates.visit_program(program);
     UseCandidates {

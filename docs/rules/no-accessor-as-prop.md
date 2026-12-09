@@ -70,9 +70,21 @@ to one, never written) or a function or arrow written in place. No fix: whether 
 its result or a handler under another name is not known. TypeScript checks `title` and every
 plain name (TS2322): in a checked file the rule leaves them to it, as for a signal.
 
-## A later writer (review-a B3)
+## The last writer (review-a B3, review lane-a B4, F2)
 
-An attribute that a later attribute of the same name (ASCII case-insensitive, `prop:` the same
-name) or an opaque spread replaces is not what the element keeps: Solid applies the attributes
-in the order written, the last writer winning. The rule skips it (`solid_project`'s `Writers`,
-built per element on first need), as `solid/event-handlers` does.
+Only the last writer of a name is what the element keeps, in the order Solid 2.0.4's compiler
+writes them (`solid_check::writers`, one table per element, shared with
+`solid/event-handlers`; each case checked against the official compiler's DOM output):
+
+- the compile keeps only the last attribute of an exact name (`title={go} title="x"` keeps
+  `"x"`, the function never evaluated);
+- with no spread, the template's static attributes (a string, no value) are written when it is
+  parsed, before every dynamic write: `<div TITLE={go} title="configured">` keeps the function
+  (`setAttribute` after the clone), reported;
+- with a spread, every attribute and key is one merged prop, in source order;
+- an HTML element's names fold ASCII case, an SVG element's do not;
+- `prop:X` (an attribute or a spread key: `{...{ "prop:title": "c" }}`) writes the attribute
+  `X` where its property may reflect it (not an `on…` name), after the template;
+- a spread's keys are known for an object literal (duplicate keys, nested literal spreads) and
+  a module `const` object literal nothing but spreads and member reads touch; any other spread
+  may write any name, and the rule is silent under it.

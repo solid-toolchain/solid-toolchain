@@ -74,6 +74,8 @@ pub struct Shared {
     identity_rules: std::cell::RefCell<Vec<&'static str>>,
     /// Whether another JSX runtime compiles the module ([`host::jsx_elsewhere`]).
     jsx_elsewhere: std::cell::OnceCell<bool>,
+    /// The module's `const` objects a spread may read keys from ([`crate::writers`]).
+    const_objects: std::cell::OnceCell<crate::writers::ConstObjects>,
     render: render::Cells,
     retained: retained::Cells,
     rows: rows::Cells,

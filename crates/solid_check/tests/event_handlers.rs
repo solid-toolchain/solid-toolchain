@@ -604,11 +604,15 @@ fn names_that_are_no_event() {
         "const handler = () => \"f\";\nlet el = <div onfoo={handler} {...{ ONFOO: \"configured\" }} />",
         "const handler = () => \"f\";\nlet el = <div onfoo={handler} {...props} />",
         "const handler = () => \"f\";\nlet el = <div onclick={handler} {...{ onclick: \"go()\" }} />",
-        // `prop:` writes the handler the attribute sets.
-        "const handler = () => \"f\";\nlet el = <div onclick={handler} prop:onclick={null} />",
     ] {
         assert_none(RULE, &unchecked(source));
     }
+    // Review lane-a F2: `prop:onclick` sets the handler property, which reflects no
+    // attribute: the attribute keeps the function's text, which never runs.
+    let source = unchecked(
+        "const handler = () => \"f\";\nlet el = <div onclick={handler} prop:onclick={null} />",
+    );
+    assert_eq!(check(RULE, &source).len(), 1, "{source}");
     // An earlier writer is replaced by the function: still reported.
     let source = unchecked(
         "const handler = () => \"f\";\nlet el = <div {...{ onfoo: \"configured\" }} onfoo={handler} />",
@@ -764,12 +768,11 @@ fn many_attributes_on_one_element_stay_linear() {
             &format!("attributes on one element, {what}"),
             2_048,
             |n| (Analyzed::new(make(n), SourceType::tsx(), dom_options()), n),
-            // `renames`: every `onmousedown` but the last is replaced by the next one (the
-            // last writer wins, review-a B3): one report, the later-writer map built once.
-            |(analyzed, n)| {
-                let expected = if what == "renames" { 1 } else { *n };
-                assert_eq!(analyzed.run(RULE).len(), expected, "{what}")
-            },
+            // Every `onmousedown`, every `onClick` but the last is replaced by the next one (the
+            // last writer wins, review-a B3; the compile merges a spread's props into one
+            // object literal, whose last key is kept: review lane-a B5): one report, the
+            // writers found once per element.
+            |(analyzed, _)| assert_eq!(analyzed.run(RULE).len(), 1, "{what}"),
         );
     }
 }
@@ -810,4 +813,53 @@ fn coverage_is_asked_only_for_a_finding() {
         0
     );
     assert_eq!(asked.get(), 1);
+}
+
+/// Review lane-a B5, F2: one last-writer model in the compiler's order (`solid_check::writers`).
+/// Each case run in the official compiler's DOM output (dev and prod, `rt/events.jsx`,
+/// `p/my/order`): a constant replaced by a later writer binds `h` (a click runs it once, no
+/// error); a React spelling replaced by `null` binds nothing; a static attribute is written by
+/// the template before the dynamic one, whatever the source order; SVG keeps the case; a
+/// `prop:` on a name with no reflecting property writes an expando; a `const` object's keys
+/// are known.
+#[test]
+fn the_last_writer_in_the_compiler_s_order() {
+    for source in [
+        // B5.
+        "const h = () => {};\nlet el = <div {...{ onClick: 1, onClick: h }} />",
+        "const h = () => {};\nlet el = <div {...{ onClick: 1 }} onClick={h} />",
+        "const h = () => {};\nlet el = <div onClick={1} {...{ title: \"t\" }} {...{ ...{ onClick: h } }} />",
+        "const h = () => {};\nlet el = <div {...{ onDoubleClick: h }} {...{ onDoubleClick: null }} />",
+        "const h = () => {};\nlet el = <div {...{ onDoubleClick: h }} {...{ onDoubleClick: undefined }} />",
+        "const h = () => {};\nconst later = { onClick: h };\nlet el = <div {...{ onClick: 1 }} {...later} />",
+        // Replaced in any case on an HTML element.
+        "const h = () => \"f\";\nlet el = <div onfoo={h} {...{ ONFOO: \"configured\" }} />",
+    ] {
+        assert_none(RULE, &unchecked(source));
+    }
+    for source in [
+        // F2: the template's static attribute is written first; the dynamic write wins.
+        "const h = () => \"f\";\nlet el = <div onfoo={h} ONFOO=\"configured\" />",
+        "const h = () => \"f\";\nlet el = <div onfoo={h} ONFOO />",
+        // An expando property, no attribute.
+        "const h = () => \"f\";\nlet el = <div onfoo={h} prop:onfoo=\"configured\" />",
+        // SVG keeps the case: `ONFOO` is another attribute.
+        "const h = () => \"f\";\nlet el = <svg onfoo={h} ONFOO=\"configured\" />",
+        "const h = () => \"f\";\nlet el = <svg {...{ onfoo: h }} {...{ ONFOO: \"configured\" }} />",
+        // A `const` object whose keys are known and hold no `onfoo`.
+        "const h = () => \"f\";\nconst text = { onbar: \"c\", title: \"c\" };\nlet el = <div onfoo={h} {...text} />",
+        // The constant is the last writer: reported.
+        "let el = <div {...{ onClick: h, onClick: 1 }} />",
+        "const h = () => {};\nlet el = <div onClick={h} {...{ onClick: 1 }} />",
+    ] {
+        assert_eq!(check(RULE, &unchecked(source)).len(), 1, "{source}");
+    }
+    // A `const` object another statement may change: its keys are not known.
+    for source in [
+        "const h = () => \"f\";\nconst text = { title: \"c\" };\ntext.onfoo = \"x\";\nlet el = <div onfoo={h} {...text} />",
+        "const h = () => \"f\";\nconst text = { title: \"c\" };\nprops.f(text);\nlet el = <div onfoo={h} {...text} />",
+        "const h = () => \"f\";\nconst text = { [props.k]: \"c\" };\nlet el = <div onfoo={h} {...text} />",
+    ] {
+        assert_none(RULE, &unchecked(source));
+    }
 }

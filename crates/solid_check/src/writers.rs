@@ -1,0 +1,564 @@
+//! The last writer of a name on a native element, in the order Solid 2.0.4's compiler writes
+//! them (review lane-a B4, B5, F2): what the element keeps.
+//!
+//! - **No spread on the element**: the attributes the template holds (a string or no value)
+//!   are written when it is parsed, before any other; the dynamic writes follow in source
+//!   order. `<div onfoo={h} ONFOO="x">` keeps the function: the template's `onfoo="x"` is
+//!   replaced by the dynamic write.
+//! - **A spread on the element**: every attribute and key is one prop of the merged props, in
+//!   source order; the last wins (`{...{ onClick: 1, onClick: h }}` keeps `h`; a nested literal
+//!   spread's keys are the outer literal's, at its place).
+//! - **Names**: an HTML element's attribute names are ASCII case-insensitive (the parser and
+//!   `setAttribute` lower-case them); an SVG element's are not (`ONFOO` is another
+//!   attribute). A listener (`onClick`, `onCLICK`: `click`) writes no attribute and an
+//!   attribute no listener. `prop:X` (an attribute or a spread key) writes the property `X`,
+//!   which writes the attribute only where the property reflects it: never for an `on…`
+//!   handler property (`prop:onfoo`: an expando); any other name may. A `prop:` write is
+//!   never the template's: it follows the statics.
+//! - **Keys a spread may write**: an object literal's static keys (a method or an accessor
+//!   too), its nested literal spreads', a module `const` object literal's that nothing but
+//!   spreads and member reads ever reads (`const text = { title: "c" }`). Anything else (a
+//!   computed key, another spread, a call) may write any name: unknown.
+
+use oxc_ast::ast::{
+    Expression, JSXAttributeItem, JSXAttributeName, JSXAttributeValue, ObjectExpression,
+    ObjectPropertyKind, Program, PropertyKey, UnaryOperator,
+};
+use oxc_ast_visit::{Visit, walk};
+use oxc_semantic::Scoping;
+use oxc_syntax::reference::ReferenceId;
+use oxc_syntax::symbol::SymbolId;
+use rustc_hash::{FxHashMap, FxHashSet};
+use solid_semantic::events::{Binding, binding};
+
+/// What a writer writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sink<'s> {
+    /// The attribute of this name.
+    Attribute(&'s str),
+    /// The listener for this event (lowercased).
+    Listener(&'s str),
+}
+
+/// A writer's place: its item on the element, its own start (a key's, in a spread) and, for a
+/// key of a `const` object spread there, its rank in that object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct At {
+    pub index: usize,
+    pub start: u32,
+    pub rank: u32,
+}
+
+impl At {
+    /// An attribute's or a literal key's place.
+    pub fn new(index: usize, start: u32) -> At {
+        At {
+            index,
+            start,
+            rank: 0,
+        }
+    }
+}
+
+/// A writer's value.
+#[derive(Clone, Copy, Debug)]
+pub enum Written<'e, 'a> {
+    /// No value (`<div hidden>`).
+    Bare,
+    /// A string the template holds.
+    Text,
+    /// An expression.
+    Expression(&'e Expression<'a>),
+    /// A method or an accessor of a spread literal.
+    Code,
+    /// A key of a `const` object spread ([`ConstObjects`]): whether its value is nullish.
+    Held { nullish: bool },
+}
+
+impl Written<'_, '_> {
+    /// `null`, `undefined` or `void …`: no listener is bound, no attribute kept.
+    pub fn nullish(&self) -> bool {
+        match self {
+            Written::Expression(expression) => nullish(expression),
+            Written::Held { nullish } => *nullish,
+            _ => false,
+        }
+    }
+}
+
+fn nullish(expression: &Expression<'_>) -> bool {
+    match crate::rules::unwrap_ts(expression) {
+        Expression::NullLiteral(_) => true,
+        Expression::Identifier(identifier) => identifier.name == "undefined",
+        Expression::UnaryExpression(unary) => unary.operator == UnaryOperator::Void,
+        _ => false,
+    }
+}
+
+/// The last writer of a sink: the last the model names, and whether a writer it cannot name
+/// (another spread, a computed key) comes after it.
+#[derive(Clone, Copy, Debug)]
+pub struct Last<'e, 'a> {
+    pub known: Option<(At, Written<'e, 'a>)>,
+    pub unknown_after: bool,
+}
+
+impl Last<'_, '_> {
+    /// Whether the writer at `at` is what the element keeps, its value not nullish.
+    pub fn kept(&self, at: At) -> bool {
+        !self.unknown_after && self.kept_unless_unknown(at)
+    }
+
+    /// Whether the writer at `at` is the last the model names, its value not nullish (a writer
+    /// it cannot name may still follow).
+    pub fn kept_unless_unknown(&self, at: At) -> bool {
+        matches!(self.known, Some((last, written)) if last == at && !written.nullish())
+    }
+}
+
+/// The SVG elements by tag (an element named so is built in the SVG namespace, whose
+/// attribute names keep their case); `a`, `title`, `script`, `style`, `image` aside (either).
+const SVG_TAGS: [&str; 30] = [
+    "svg",
+    "g",
+    "path",
+    "circle",
+    "rect",
+    "line",
+    "polyline",
+    "polygon",
+    "ellipse",
+    "defs",
+    "use",
+    "symbol",
+    "text",
+    "tspan",
+    "textPath",
+    "mask",
+    "pattern",
+    "clipPath",
+    "linearGradient",
+    "radialGradient",
+    "stop",
+    "filter",
+    "foreignObject",
+    "marker",
+    "desc",
+    "switch",
+    "animate",
+    "animateMotion",
+    "animateTransform",
+    "set",
+];
+
+/// Whether `tag` may be an HTML element (its attribute names then fold case).
+fn may_fold(tag: &str) -> bool {
+    !SVG_TAGS.contains(&tag) && !tag.starts_with("fe")
+}
+
+/// Whether `prop:name` may write the attribute `name` (its property may reflect it): not an
+/// `on…` handler property (an event handler's IDL attribute, or an expando, reflects none). A
+/// name with `-` is no property either, but the official compiler writes `el.data-x = v`,
+/// which does not parse: nothing is claimed of it.
+fn prop_may_reflect(name: &str) -> bool {
+    !name.starts_with("on")
+}
+
+/// The module's `const` object literals a spread may read keys from ([`ConstObjects::of`]).
+#[derive(Default)]
+pub struct ConstObjects(FxHashMap<SymbolId, Vec<(String, Written<'static, 'static>)>>);
+
+impl ConstObjects {
+    /// Each module-level `const` declared once with an object literal of static keys (nested
+    /// literal spreads and such `const`s' keys read in place), every read of which is a JSX
+    /// spread's argument, an object spread's or a static member's object read (never
+    /// written, deleted, passed or returned: no code may change its keys): its keys in order,
+    /// a method or accessor as code.
+    pub fn of(program: &Program<'_>, scoping: &Scoping) -> ConstObjects {
+        let mut uses = ConstUses::default();
+        uses.visit_program(program);
+        let mut literals: FxHashMap<SymbolId, &ObjectExpression<'_>> = FxHashMap::default();
+        for statement in &program.body {
+            let declaration = match statement {
+                oxc_ast::ast::Statement::VariableDeclaration(declaration) => declaration,
+                oxc_ast::ast::Statement::ExportNamedDeclaration(_) => continue,
+                _ => continue,
+            };
+            if declaration.kind != oxc_ast::ast::VariableDeclarationKind::Const
+                || declaration.declare
+            {
+                continue;
+            }
+            for declarator in &declaration.declarations {
+                if let oxc_ast::ast::BindingPattern::BindingIdentifier(binding) = &declarator.id
+                    && let Some(symbol) = binding.symbol_id.get()
+                    && let Some(Expression::ObjectExpression(object)) =
+                        declarator.init.as_ref().map(crate::rules::unwrap_ts)
+                    && scoping.symbol_redeclarations(symbol).is_empty()
+                    && scoping
+                        .get_resolved_reference_ids(symbol)
+                        .iter()
+                        .all(|reference| {
+                            uses.allowed.contains(reference) && !uses.changed.contains(reference)
+                        })
+                {
+                    literals.insert(symbol, object);
+                }
+            }
+        }
+        let mut found = FxHashMap::default();
+        for (&symbol, object) in &literals {
+            let mut keys = Vec::new();
+            if flatten(object, scoping, &literals, &mut keys, 0) {
+                found.insert(symbol, keys);
+            }
+        }
+        ConstObjects(found)
+    }
+
+    fn keys(
+        &self,
+        value: &Expression<'_>,
+        scoping: &Scoping,
+    ) -> Option<&[(String, Written<'static, 'static>)]> {
+        let Expression::Identifier(identifier) = crate::rules::unwrap_ts(value) else {
+            return None;
+        };
+        let symbol = scoping
+            .get_reference(identifier.reference_id.get()?)
+            .symbol_id()?;
+        self.0.get(&symbol).map(Vec::as_slice)
+    }
+}
+
+/// An object literal's keys in order, into `keys`; `false` where one is not named.
+fn flatten(
+    object: &ObjectExpression<'_>,
+    scoping: &Scoping,
+    literals: &FxHashMap<SymbolId, &ObjectExpression<'_>>,
+    keys: &mut Vec<(String, Written<'static, 'static>)>,
+    depth: usize,
+) -> bool {
+    if depth > 8 {
+        return false;
+    }
+    for property in &object.properties {
+        match property {
+            ObjectPropertyKind::ObjectProperty(property) => {
+                let Some(name) = static_key(&property.key) else {
+                    return false;
+                };
+                if name == "__proto__" && !property.shorthand {
+                    continue;
+                }
+                keys.push((
+                    name.to_owned(),
+                    Written::Held {
+                        nullish: nullish(&property.value),
+                    },
+                ));
+            }
+            ObjectPropertyKind::MethodProperty(method) => {
+                let Some(name) = static_key(&method.key) else {
+                    return false;
+                };
+                keys.push((name.to_owned(), Written::Code));
+            }
+            ObjectPropertyKind::SpreadProperty(inner) => {
+                let inner = match crate::rules::unwrap_ts(&inner.argument) {
+                    Expression::ObjectExpression(inner) => &**inner,
+                    Expression::Identifier(identifier) => {
+                        let Some(inner) = identifier
+                            .reference_id
+                            .get()
+                            .and_then(|reference| scoping.get_reference(reference).symbol_id())
+                            .and_then(|symbol| literals.get(&symbol))
+                        else {
+                            return false;
+                        };
+                        *inner
+                    }
+                    _ => return false,
+                };
+                if !flatten(inner, scoping, literals, keys, depth + 1) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// [`ConstObjects::of`]'s walk: the references read where no key can change.
+#[derive(Default)]
+struct ConstUses {
+    allowed: FxHashSet<ReferenceId>,
+    changed: FxHashSet<ReferenceId>,
+}
+
+impl ConstUses {
+    fn allow(&mut self, expression: &Expression<'_>) {
+        if let Expression::Identifier(identifier) = crate::rules::unwrap_ts(expression)
+            && let Some(reference) = identifier.reference_id.get()
+        {
+            self.allowed.insert(reference);
+        }
+    }
+}
+
+impl<'a> Visit<'a> for ConstUses {
+    fn visit_jsx_spread_attribute(&mut self, spread: &oxc_ast::ast::JSXSpreadAttribute<'a>) {
+        self.allow(&spread.argument);
+        walk::walk_jsx_spread_attribute(self, spread);
+    }
+
+    fn visit_spread_element(&mut self, spread: &oxc_ast::ast::SpreadElement<'a>) {
+        // `{ ...x }` copies; `f(...x)` and `[...x]` iterate (no key changes either).
+        self.allow(&spread.argument);
+        walk::walk_spread_element(self, spread);
+    }
+
+    fn visit_object_property_kind(&mut self, property: &ObjectPropertyKind<'a>) {
+        if let ObjectPropertyKind::SpreadProperty(spread) = property {
+            self.allow(&spread.argument);
+        }
+        walk::walk_object_property_kind(self, property);
+    }
+
+    fn visit_expression(&mut self, expression: &Expression<'a>) {
+        match expression {
+            Expression::StaticMemberExpression(member) => self.allow(&member.object),
+            Expression::UnaryExpression(unary) if unary.operator == UnaryOperator::Delete => {
+                if let Some(member) =
+                    crate::rules::unwrap_ts(&unary.argument).as_member_expression()
+                    && let Expression::Identifier(identifier) =
+                        crate::rules::unwrap_ts(member.object())
+                    && let Some(reference) = identifier.reference_id.get()
+                {
+                    self.changed.insert(reference);
+                }
+            }
+            _ => {}
+        }
+        walk::walk_expression(self, expression);
+    }
+}
+
+/// Every sink's last writer on one native element, found in one pass ([`Writers::of`]).
+pub struct Writers<'e, 'a> {
+    /// Per attribute name (ASCII-lowercased where the element may be HTML), the last writer.
+    attributes: FxHashMap<String, (Key, Written<'e, 'a>)>,
+    /// Per event (lowercased), the last writer of its listener.
+    listeners: FxHashMap<String, (Key, Written<'e, 'a>)>,
+    /// The last writer the model cannot name (it may write any sink).
+    unknown: Option<Key>,
+    fold: bool,
+}
+
+/// A writer's order: dynamic after the template's statics, then its place.
+type Key = (bool, At);
+
+impl<'e, 'a> Writers<'e, 'a> {
+    /// The writers of a native element `tag` with `items`, in the compiler's order (the
+    /// [module documentation](self)); `consts`: the module's [`ConstObjects`]. An attribute
+    /// whose exact name a later attribute repeats is dropped by the compile, unevaluated (the
+    /// equivalence twin `solid_equiv::writes`, "a read only in a repeated title").
+    pub fn of(
+        items: &'e [JSXAttributeItem<'a>],
+        tag: &str,
+        scoping: &Scoping,
+        consts: &ConstObjects,
+    ) -> Writers<'e, 'a> {
+        let spread = items
+            .iter()
+            .any(|item| matches!(item, JSXAttributeItem::SpreadAttribute(_)));
+        let mut writers = Writers {
+            attributes: FxHashMap::default(),
+            listeners: FxHashMap::default(),
+            unknown: None,
+            fold: may_fold(tag),
+        };
+        // The compile keeps the last attribute of each exact name.
+        let mut last_of: FxHashMap<String, usize> = FxHashMap::default();
+        let name_of = |attribute: &oxc_ast::ast::JSXAttribute<'_>| match &attribute.name {
+            JSXAttributeName::Identifier(name) => Some(name.name.to_string()),
+            JSXAttributeName::NamespacedName(name) if name.namespace.name == "prop" => {
+                Some(format!("prop:{}", name.name.name))
+            }
+            // `attr:`, `bool:`, `on:`, `use:`: removed in Solid 2, refused by the compile.
+            JSXAttributeName::NamespacedName(_) => None,
+        };
+        for (index, item) in items.iter().enumerate() {
+            if let JSXAttributeItem::Attribute(attribute) = item
+                && let Some(name) = name_of(attribute)
+            {
+                last_of.insert(name, index);
+            }
+        }
+        for (index, item) in items.iter().enumerate() {
+            solid_kernel::work::tick();
+            match item {
+                JSXAttributeItem::Attribute(attribute) => {
+                    let Some(name) = name_of(attribute) else {
+                        continue;
+                    };
+                    if last_of.get(&name) != Some(&index) {
+                        continue;
+                    }
+                    let written = match &attribute.value {
+                        None => Written::Bare,
+                        Some(JSXAttributeValue::StringLiteral(_)) => Written::Text,
+                        Some(JSXAttributeValue::ExpressionContainer(container)) => {
+                            match container.expression.as_expression() {
+                                Some(expression) => Written::Expression(expression),
+                                None => continue,
+                            }
+                        }
+                        Some(_) => Written::Code,
+                    };
+                    // A `prop:` write is code after the clone, never the template's.
+                    let dynamic = spread
+                        || name.starts_with("prop:")
+                        || !matches!(written, Written::Bare | Written::Text);
+                    writers.add(
+                        &name,
+                        (dynamic, At::new(index, attribute.span.start)),
+                        written,
+                    );
+                }
+                JSXAttributeItem::SpreadAttribute(item) => {
+                    let mut found = Vec::new();
+                    if keys(&item.argument, scoping, consts, index, &mut found, 0) {
+                        for (name, at, written) in found {
+                            writers.add(&name, (true, at), written);
+                        }
+                    } else {
+                        let key = (true, At::new(index, item.span.start));
+                        if writers.unknown.is_none_or(|unknown| key > unknown) {
+                            writers.unknown = Some(key);
+                        }
+                    }
+                }
+            }
+        }
+        writers
+    }
+
+    fn add(&mut self, name: &str, key: Key, written: Written<'e, 'a>) {
+        let (table, name) = if let Some(property) = name.strip_prefix("prop:") {
+            if !prop_may_reflect(property) {
+                return;
+            }
+            let property = self.folded(property);
+            (&mut self.attributes, property)
+        } else {
+            match binding(name) {
+                Binding::Listener { event } => (&mut self.listeners, event),
+                Binding::Attribute => {
+                    let name = self.folded(name);
+                    (&mut self.attributes, name)
+                }
+            }
+        };
+        let entry = table.entry(name).or_insert((key, written));
+        if key > entry.0 {
+            *entry = (key, written);
+        }
+    }
+
+    fn folded(&self, name: &str) -> String {
+        if self.fold {
+            name.to_ascii_lowercase()
+        } else {
+            name.to_owned()
+        }
+    }
+
+    /// The last writer of `sink`.
+    pub fn last(&self, sink: Sink<'_>) -> Last<'e, 'a> {
+        let best = match sink {
+            Sink::Attribute(name) => self.attributes.get(&self.folded(name)),
+            Sink::Listener(event) => self.listeners.get(event),
+        };
+        Last {
+            unknown_after: self
+                .unknown
+                .is_some_and(|unknown| best.is_none_or(|(best, _)| unknown > *best)),
+            known: best.map(|((_, at), written)| (*at, *written)),
+        }
+    }
+}
+
+/// Each key a spread's `value` writes, in order, into `found`; `false` where it may write a
+/// key not named (the [module documentation](self)).
+fn keys<'e, 'a>(
+    value: &'e Expression<'a>,
+    scoping: &Scoping,
+    consts: &ConstObjects,
+    index: usize,
+    found: &mut Vec<(String, At, Written<'e, 'a>)>,
+    depth: usize,
+) -> bool {
+    if depth > 8 {
+        return false;
+    }
+    if let Some(held) = consts.keys(value, scoping) {
+        let start = oxc_span::GetSpan::span(value).start;
+        for (rank, (name, written)) in held.iter().enumerate() {
+            found.push((
+                name.clone(),
+                At {
+                    index,
+                    start,
+                    rank: rank as u32 + 1,
+                },
+                *written,
+            ));
+        }
+        return true;
+    }
+    let Expression::ObjectExpression(object) = crate::rules::unwrap_ts(value) else {
+        return false;
+    };
+    for property in &object.properties {
+        match property {
+            ObjectPropertyKind::ObjectProperty(property) => {
+                let Some(name) = static_key(&property.key) else {
+                    return false;
+                };
+                if name == "__proto__" && !property.shorthand {
+                    // Sets the prototype: its keys are inherited, never spread.
+                    continue;
+                }
+                found.push((
+                    name.to_owned(),
+                    At::new(index, property.span.start),
+                    Written::Expression(&property.value),
+                ));
+            }
+            ObjectPropertyKind::MethodProperty(method) => {
+                let Some(name) = static_key(&method.key) else {
+                    return false;
+                };
+                found.push((
+                    name.to_owned(),
+                    At::new(index, method.span.start),
+                    Written::Code,
+                ));
+            }
+            ObjectPropertyKind::SpreadProperty(inner) => {
+                if !keys(&inner.argument, scoping, consts, index, found, depth + 1) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+fn static_key<'a>(key: &PropertyKey<'a>) -> Option<&'a str> {
+    match key {
+        PropertyKey::NumericLiteral(_) => None,
+        key => crate::rules::static_key(key),
+    }
+}

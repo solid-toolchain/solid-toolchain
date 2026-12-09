@@ -1132,6 +1132,30 @@ fn functions_written_as_attributes() {
             "const go = () => {};\nlet el = <div {...{ title: \"configured\" }} title={go} />;",
             "go",
         ),
+        // Review lane-a F2 (each run in the official compiler's DOM output): the template's
+        // static attribute is written first, the dynamic write after it wins, in any case.
+        (
+            "const go = () => {};\nlet el = <div TITLE={go} title=\"configured\" />;",
+            "go",
+        ),
+        (
+            "const go = () => {};\nlet el = <div data-y={go} DATA-Y=\"configured\" />;",
+            "go",
+        ),
+        (
+            "const go = () => {};\nlet el = <input value={go} VALUE=\"configured\" />;",
+            "go",
+        ),
+        // A `prop:` write before the attribute's.
+        (
+            "const go = () => {};\nlet el = <div prop:title=\"configured\" title={go} />;",
+            "go",
+        ),
+        // A `const` object's keys, known, none of them `data-x`.
+        (
+            "const go = () => {};\nconst text = { onfoo: \"c\", title: \"c\" };\nlet el = <div data-x={go} {...text} />;",
+            "go",
+        ),
     ] {
         let p = checked(&[("/src/a.jsx", source)]);
         assert_eq!(
@@ -1159,6 +1183,12 @@ fn functions_written_as_attributes() {
         "const go = () => {};\nlet el = <div title={go} {...{ TITLE: \"configured\" }} />;",
         "const go = () => {};\nlet el = <div title={go} {...props} />;",
         "const go = () => {};\nlet el = <div title={go} title=\"x\" />;",
+        // Review lane-a B4: a `prop:` key of a spread, or a `prop:` attribute, whose property
+        // reflects the attribute is a later writer (the attribute ends `title="configured"`).
+        "const go = () => {};\nlet el = <div title={go} {...{ \"prop:title\": \"configured\" }} />;",
+        "const go = () => {};\nlet el = <div title={go} prop:title=\"configured\" />;",
+        // A `const` object another statement may change.
+        "const go = () => {};\nconst text = { title: \"c\" };\ntext[props.k] = \"x\";\nlet el = <div data-x={go} {...text} />;",
     ] {
         let p = checked(&[("/src/a.jsx", source)]);
         assert!(
