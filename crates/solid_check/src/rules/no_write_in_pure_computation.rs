@@ -49,7 +49,8 @@
 //!   option turns it off), or of a proven `createSignal` over a value that is provably not a
 //!   function (a derived signal's setter is another function) with no options or an object
 //!   literal of plain, statically named properties that does not set `ownedWrite` (an
-//!   `ownedWrite: false` literal aside). Called directly by that name: no alias, member,
+//!   `ownedWrite: false` literal aside), in place or held by a `const` (not exported) the
+//!   module reads only there. Called directly by that name: no alias, member,
 //!   parameter or import. Not `createOptimistic`'s or `createOptimisticStore`'s (not verified).
 //! - **The write is reached in the scope** ([`Reach::Yes`]): the call is written in the scope's
 //!   own body, which runs whenever execution reaches the call (`Calls::region`; an `async`
@@ -96,7 +97,14 @@
 //!   a getter, a conversion, a global the browser lacks, a loop, a `return` the facts do not
 //!   decide, a binding read in its temporal dead zone, a component element (its setup may
 //!   throw) or an earlier write (it throws first: the later one is reported once it is fixed)
-//!   hides it.
+//!   hides it. One step more than F1's list, the rule's own (`literal_reads`): in a compute
+//!   function written directly in the module's own code, the write's one argument may read a
+//!   plain signal created over a primitive literal (not a `BigInt`) and convert it with a
+//!   literal or another such read (`setCount(count() + 1)`, eslint-plugin-solid's invalid #1):
+//!   on the module body's chain no setter has run before the scope's first run, so the signal
+//!   holds its literal, and two such primitives convert without running code. The executes
+//!   filter then asks at the callee; the callee and the getters are tuples declared before the
+//!   scope (no temporal dead zone). Not where the module may install a read hook.
 //! - **Not server-only code** (`"use server"`, `CheckCx::report`). No text of the module is
 //!   read: a mention of `isServer` or `import.meta.env.SSR` silences nothing by itself.
 //!
@@ -178,6 +186,11 @@ impl Check for NoWriteInPureComputation {
             frames: Vec::new(),
             tuples: FxHashSet::default(),
             plain_options: FxHashSet::default(),
+            const_options: FxHashSet::default(),
+            constant: false,
+            exporting: 0,
+            literal_firsts: FxHashSet::default(),
+            declared: FxHashMap::default(),
             writes: Vec::new(),
             members: FxHashSet::default(),
             cleanup: false,
@@ -185,9 +198,24 @@ impl Check for NoWriteInPureComputation {
             many: FxHashSet::default(),
         };
         walk.visit_program(&cx.module.program);
+        // Whether the module may install Solid's read hook (`setReadWatch`), whose code runs at
+        // every read ([`literal_reads`]): as the templates' fact (M6 P1) judges it.
+        let hooked = {
+            let text = cx.source();
+            text.contains("setReadWatch")
+                || text.contains("import(")
+                || cx.imports().imports_solid(&["*"])
+                || cx
+                    .facts
+                    .scoping
+                    .root_unresolved_references()
+                    .contains_key("require")
+        };
         let Walk {
             tuples,
             plain_options,
+            literal_firsts,
+            declared,
             mut writes,
             cleanup,
             meta,
@@ -290,24 +318,87 @@ impl Check for NoWriteInPureComputation {
             // The scope is created on a way the client build runs, and nothing before the write
             // may complete abruptly there (#105 review: `Run::Runs` claims nothing of a call).
             let client = client.get_or_insert_with(|| Prefix::new(cx, calls, &contexts));
-            if !client
-                .as_mut()
-                .is_some_and(|client| client.runs_to(function, write.span, &component))
-            {
+            let Some(client) = client.as_mut() else {
                 continue;
-            }
-            reports.push((write.span, message(cx, write.setter, primitive, scope)));
+            };
+            // The write's own arguments proven here where F1's list does not
+            // ([`literal_reads`]): the executes filter then asks at the callee, what runs
+            // before them.
+            let at = if client.runs_to(function, write.span, &component) {
+                None
+            } else if literal_reads(
+                calls,
+                &contexts,
+                &literal_firsts,
+                &declared,
+                hooked,
+                function,
+                &write,
+            ) && client.runs_to(function, write.callee, &component)
+            {
+                Some(Span::new(write.callee.start, write.callee.end))
+            } else {
+                continue;
+            };
+            reports.push((write.span, at, message(cx, write.setter, primitive, scope)));
         }
-        for (span, message) in reports {
+        for (span, at, message) in reports {
             let span = Span::new(span.start, span.end);
             if loads == Loads::Asked {
                 let diagnostic = cx.diagnostic(span, message, Vec::new());
-                cx.report_where_loaded(Build::Client, diagnostic, false);
+                cx.report_where_loaded_at(Build::Client, diagnostic, false, at);
+            } else if let Some(at) = at {
+                cx.report_ran_at(at, span, message, Vec::new());
             } else {
                 cx.report(span, message, Vec::new());
             }
         }
     }
+}
+
+/// Whether the write's argument completes without running code at the scope's first run,
+/// where F1's list does not say (`setCount(count() + 1)`: a read, a conversion): the scope is
+/// a compute function written in place in the module's own code (so its first run is the one
+/// the module body's chain makes, at creation), its one argument a primitive literal, a read
+/// of a plain signal created over a primitive literal but a `BigInt`
+/// ([`Calls::plain_signal`], [`Walk::literal_firsts`]), or an [`arithmetic`] operation of two
+/// of those. The signal still holds that literal there: on the module body's chain, nothing
+/// before the write may complete abruptly ([`Prefix::runs_to`] up to the callee), and a
+/// setter call, a function writing one, a render effect's apply half are never in F1's list;
+/// a memo's or an effect's compute half writing earlier throws first in the development
+/// build (an owned scope; `ownedWrite` is the setter proof's to rule out), and nothing else
+/// runs during the module's synchronous evaluation (an import cycle reads this module's
+/// `const` setter in its temporal dead zone). Solid 2.0.4's read of a plain signal returns its
+/// value; no read hook of the module's (`hooked`, as the templates' fact M6 P1). Two
+/// non-`BigInt` primitives convert without running code or throwing. The executes filter then
+/// asks at the callee, whose own read (and the getters') it does not judge: each is a tuple's
+/// binding declared before the scope in the module's code (`declared`), so initialized there,
+/// never in its temporal dead zone.
+fn literal_reads(
+    calls: &Calls,
+    contexts: &FxHashMap<FnId, Scope>,
+    literal_firsts: &FxHashSet<SymbolId>,
+    declared: &FxHashMap<SymbolId, u32>,
+    hooked: bool,
+    function: FnId,
+    write: &Write,
+) -> bool {
+    let start = calls.get(function).span.start;
+    let initialized = |symbol: SymbolId| declared.get(&symbol).is_some_and(|end| *end <= start);
+    !hooked
+        && matches!(contexts.get(&function), Some(Scope::Compute(_)))
+        && calls.get(function).parent == Some(FnId::MODULE)
+        && initialized(write.setter)
+        && write.operands.as_ref().is_some_and(|operands| {
+            operands.iter().all(|operand| match *operand {
+                Operand::Literal => true,
+                Operand::Read(getter) => {
+                    calls.plain_signal(getter)
+                        && literal_firsts.contains(&getter)
+                        && initialized(getter)
+                }
+            })
+        })
 }
 
 /// The module imports `createSignal` or `createStore` from Solid, or binds a Solid module as a
@@ -492,8 +583,23 @@ struct Walk<'w, 'c, 'a> {
     frames: Vec<Frame>,
     /// The second element of every `[…, set] = call(…)` pattern.
     tuples: FxHashSet<SymbolId>,
-    /// The two-argument calls whose options are a plain literal that leaves `ownedWrite` off.
+    /// The two-argument calls whose options are a plain literal that leaves `ownedWrite` off,
+    /// in place or held by one of [`Walk::const_options`].
     plain_options: FxHashSet<NodeId>,
+    /// The `const` bindings (not exported) initialized with such a literal, read once in the
+    /// module (that read is the only way to the object: nothing sets `ownedWrite` on it), whose
+    /// declarator the walk has passed.
+    const_options: FxHashSet<SymbolId>,
+    /// The walk is in a `const` declaration.
+    constant: bool,
+    /// The walk is in an `export` declaration.
+    exporting: u32,
+    /// The getters of `[getter, …] = …` patterns whose call's first argument is a primitive
+    /// literal but a `BigInt` ([`Operand::Literal`]).
+    literal_firsts: FxHashSet<SymbolId>,
+    /// The end of the declarator binding each `[getter, setter]` pattern's two names: where
+    /// they are initialized ([`literal_reads`]).
+    declared: FxHashMap<SymbolId, u32>,
     /// Calls by an identifier's name directly in a function that may be a scope, outside JSX
     /// it holds (the compiler defers it: a component's prop is a getter the child may read in
     /// a handler).
@@ -524,9 +630,25 @@ struct Frame {
 /// A call by an identifier's name (see [`Walk::writes`]).
 struct Write {
     span: oxc_span::Span,
+    /// The callee identifier's span: what runs before the call's arguments.
+    callee: oxc_span::Span,
     setter: SymbolId,
     /// In the parameter list (a default).
     parameter: bool,
+    /// The operands of its one argument, where that argument is a [`Operand`] or a binary
+    /// operation of two that converts without throwing when both are primitives but a
+    /// `BigInt` ([`arithmetic`]); `None` for any other argument list.
+    operands: Option<Vec<Operand>>,
+}
+
+/// An operand of a write's argument ([`Write::operands`]).
+#[derive(Clone, Copy)]
+enum Operand {
+    /// A primitive literal but a `BigInt` (a template with no substitution included).
+    Literal,
+    /// A call of an identifier with no argument, not optional: a getter's read when the
+    /// binding is one.
+    Read(SymbolId),
 }
 
 /// Solid's disposal registrations: their callbacks run while an owner is disposed.
@@ -588,6 +710,58 @@ impl Walk<'_, '_, '_> {
     fn namespace(&self, symbol: SymbolId) -> bool {
         self.cx.imports().is_solid(symbol, "*")
     }
+
+    /// The [`Operand`] `expression` is, parentheses and TypeScript's assertions aside.
+    fn operand(&self, expression: &Expression<'_>) -> Option<Operand> {
+        let expression = expression.get_inner_expression();
+        if primitive_literal(expression) {
+            return Some(Operand::Literal);
+        }
+        match expression {
+            Expression::CallExpression(call) if !call.optional && call.arguments.is_empty() => {
+                match call.callee.get_inner_expression() {
+                    Expression::Identifier(getter) => self.symbol(getter).map(Operand::Read),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A primitive literal but a `BigInt`: a boolean, `null`, a number, a string, a template with
+/// no substitution (parentheses and TypeScript's assertions aside).
+fn primitive_literal(expression: &Expression<'_>) -> bool {
+    match expression.get_inner_expression() {
+        Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::StringLiteral(_) => true,
+        Expression::TemplateLiteral(template) => template.expressions.is_empty(),
+        _ => false,
+    }
+}
+
+/// The binary operators that run no code and never throw on two primitives neither of which
+/// is a `BigInt` or a `Symbol`: arithmetic and comparisons (`in` and `instanceof` throw on a
+/// primitive right operand; `**`, shifts and bitwise operators too are safe, but unprobed).
+fn arithmetic(operator: BinaryOperator) -> bool {
+    matches!(
+        operator,
+        BinaryOperator::Addition
+            | BinaryOperator::Subtraction
+            | BinaryOperator::Multiplication
+            | BinaryOperator::Division
+            | BinaryOperator::Remainder
+            | BinaryOperator::LessThan
+            | BinaryOperator::LessEqualThan
+            | BinaryOperator::GreaterThan
+            | BinaryOperator::GreaterEqualThan
+            | BinaryOperator::Equality
+            | BinaryOperator::Inequality
+            | BinaryOperator::StrictEquality
+            | BinaryOperator::StrictInequality
+    )
 }
 
 /// A capitalized name, as Solid's compiler renders a tag as a component (an ASCII capital, `_`
@@ -618,10 +792,23 @@ impl<'a> Visit<'a> for Walk<'_, '_, 'a> {
             && let Some(symbol) = self.symbol(callee)
         {
             let parameter = frame.parameters;
+            let operands = match call.arguments.as_slice() {
+                [Argument::BinaryExpression(binary)] if arithmetic(binary.operator) => self
+                    .operand(&binary.left)
+                    .zip(self.operand(&binary.right))
+                    .map(|(left, right)| vec![left, right]),
+                [argument] => argument
+                    .as_expression()
+                    .and_then(|argument| self.operand(argument))
+                    .map(|operand| vec![operand]),
+                _ => None,
+            };
             self.writes.push(Write {
                 span: call.span,
+                callee: callee.span,
                 setter: symbol,
                 parameter,
+                operands,
             });
         }
         if self.computes(&call.callee)
@@ -638,11 +825,30 @@ impl<'a> Visit<'a> for Walk<'_, '_, 'a> {
                 .arguments
                 .get(1)
                 .and_then(Argument::as_expression)
-                .is_some_and(plain_options)
+                .is_some_and(|options| {
+                    plain_options(options)
+                        || matches!(options.get_inner_expression(), Expression::Identifier(options)
+                            if self.symbol(options).is_some_and(|symbol| self.const_options.contains(&symbol)))
+                })
         {
             self.plain_options.insert(call.node_id());
         }
         walk::walk_call_expression(self, call);
+    }
+
+    fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
+        let outer = std::mem::replace(
+            &mut self.constant,
+            declaration.kind == VariableDeclarationKind::Const,
+        );
+        walk::walk_variable_declaration(self, declaration);
+        self.constant = outer;
+    }
+
+    fn visit_export_declaration(&mut self, export: &ExportDeclaration<'a>) {
+        self.exporting += 1;
+        walk::walk_export_declaration(self, export);
+        self.exporting -= 1;
     }
 
     fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
@@ -653,6 +859,48 @@ impl<'a> Visit<'a> for Walk<'_, '_, 'a> {
                     && let Some(symbol) = setter.symbol_id.get()
                 {
                     self.tuples.insert(symbol);
+                }
+                for element in pattern.elements.iter().take(2) {
+                    if let ArrayPatternElement::BindingIdentifier(name) = element
+                        && let Some(symbol) = name.symbol_id.get()
+                    {
+                        self.declared.insert(symbol, declarator.span.end);
+                    }
+                }
+                if let Some(ArrayPatternElement::BindingIdentifier(getter)) =
+                    pattern.elements.first()
+                    && let Some(symbol) = getter.symbol_id.get()
+                    && let Some(Expression::CallExpression(call)) = declarator
+                        .init
+                        .as_ref()
+                        .map(Expression::get_inner_expression)
+                    && call
+                        .arguments
+                        .first()
+                        .and_then(Argument::as_expression)
+                        .is_some_and(primitive_literal)
+                {
+                    self.literal_firsts.insert(symbol);
+                }
+            }
+            BindingPattern::BindingIdentifier(name)
+                if self.constant
+                    && self.exporting == 0
+                    && declarator.init.as_ref().is_some_and(|init| {
+                        matches!(init.get_inner_expression(), Expression::ObjectExpression(_))
+                            && plain_options(init)
+                    })
+                    && name.symbol_id.get().is_some_and(|symbol| {
+                        self.cx
+                            .facts
+                            .scoping
+                            .get_resolved_reference_ids(symbol)
+                            .len()
+                            == 1
+                    }) =>
+            {
+                if let Some(symbol) = name.symbol_id.get() {
+                    self.const_options.insert(symbol);
                 }
             }
             BindingPattern::BindingIdentifier(name) if capitalized(&name.name) => {

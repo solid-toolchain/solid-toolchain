@@ -447,6 +447,17 @@ const CASES: &[(&str, &str, &[&str])] = &[
         "export function App(props) { createSignal(undefined, { get ownedWrite() { return true; } }); void \"@a\"; return <p />; }\nexport function B(props) { createSignal(undefined, { ...props }); void \"@b\"; return <p />; }\nexport function C(props) { createSignal(undefined, props.options); void \"@c\"; return <p />; }\nexport function D() { createSignal(undefined, { ownedWrite: true, equals: false }); void \"@d\"; return <p />; }\nexport function E(props) { createSignal(undefined, { ownedWrite: !!props.w }); void \"@e\"; return <p />; }\nexport function F() { createSignal(undefined, { ['ownedWrite']: true }); void \"@f\"; return <p />; }",
         &["a U U", "b U U", "c U U", "d U U", "e U U", "f U U"],
     ),
+    // A string `name` (twins C2-020, C2-021): stored as is in every build.
+    (
+        "F1-S1 past a string name, in place or in a const read once",
+        "const opts = { name: \"o\" };\nexport function App() { createSignal(0, { name: \"n\" }); void \"@a\"; createSignal(0, { name: `t`, ownedWrite: false }); void \"@b\"; createSignal(0, opts); void \"@c\"; return <p />; }",
+        &["a P P", "b P P", "c P P"],
+    ),
+    (
+        "F1-S1 name twins: not a string, a substitution, a const read twice or exported, a let",
+        "export function A(props) { createSignal(0, { name: props.n }); void \"@a\"; return <p />; }\nexport function B() { createSignal(0, { name: 1 }); void \"@b\"; return <p />; }\nexport function C(props) { createSignal(0, { name: `${props.n}` }); void \"@c\"; return <p />; }\nconst twice = { name: \"t\" };\nvoid twice;\nexport function D() { createSignal(0, twice); void \"@d\"; return <p />; }\nexport const shared = { name: \"s\" };\nexport function E() { createSignal(0, shared); void \"@e\"; return <p />; }\nlet loose = { name: \"l\" };\nexport function F() { createSignal(0, loose); void \"@f\"; return <p />; }",
+        &["a U U", "b U U", "c U U", "d U U", "e U U", "f U U"],
+    ),
     (
         "F1-S1 twins: a shadowed undefined, an undefined parameter, three arguments",
         "export function App() { var undefined = () => 1; createSignal(undefined, { ownedWrite: true }); void \"@a\"; return <p />; }\nexport function B(undefined) { createSignal(undefined, { ownedWrite: true }); void \"@b\"; return <p />; }\nexport function C() { createSignal(0, { ownedWrite: true }, 1); void \"@c\"; return <p />; }",

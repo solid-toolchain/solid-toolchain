@@ -118,7 +118,7 @@ const app = <Counter />;  // rendered here only (an exported `App` rendering it:
 | A write the client build never runs, or that the mode facts do not prove runs there: under `if (isServer)`, after `if (!isServer) return`, `isServer && …`; under runtime data (`if (props.eager)`, an imported flag), an unattested `import.meta.env.*`, `process.env.*`, `isServer` from a module the host does not prove re-exports `@solidjs/web`'s (`solid-js/web`, `./env`), a getter, a fold through a built-in a program may replace (`String(isServer)`) | The server build never throws this error, and only `Run::Runs` proves the client build runs the write (review finding 2, #105). A module that merely mentions `isServer` is no longer skipped: its client-side writes are reported. |
 | A scope created only on the server's side or under a condition the facts do not decide: `{isServer ? <Row /> : null}`, a helper only `if (isServer)` calls, `<Show when={…}><Row /></Show>`, `{on() ? <Row /> : null}` | Its creation is not proven in the client build (#105). Missed reports: a `Show`'s or a `Switch`'s children (runtime data to the mode facts) throw when rendered. |
 | With Vite attested and `dev: false`, a module that reads `import.meta` | The mode facts fold `DEV`/`PROD` for the production build, which never throws; the development build reads them the other way (`if (import.meta.env.PROD) set(…)` never runs there). |
-| A write, or a site creating its scope, after anything not proven to complete normally in the client build: a server-only assertion (`assertServer()`, `invariant(isServer, …)`), a helper that throws, any call but those below, a getter (`o.x`, `props.x`), a conversion (`count() + 1`, `` `${v}` ``), a global the browser lacks (`process.env`), destructuring, a loop, a `return`, `break` or `continue` the facts do not decide, a binding read in its temporal dead zone, a component or custom element, a native element with a `ref`, a directive, a spread or a dynamic attribute or child; a write or site in a loop or a `catch` clause; a scope a callback creates unless a proven Solid primitive is given it | #105 review: each may throw (or never end) in the client build, and the write then runs in no build. An earlier write in the same scope throws first: the later one is reported once that one is fixed. `setCount(count() + 1)` is silent: the signal's value is converted first. |
+| A write, or a site creating its scope, after anything not proven to complete normally in the client build: a server-only assertion (`assertServer()`, `invariant(isServer, …)`), a helper that throws, any call but those below, a getter (`o.x`, `props.x`), a conversion (`count() + 1`, `` `${v}` ``), a global the browser lacks (`process.env`), destructuring, a loop, a `return`, `break` or `continue` the facts do not decide, a binding read in its temporal dead zone, a component or custom element, a native element with a `ref`, a directive, a spread or a dynamic attribute or child; a write or site in a loop or a `catch` clause; a scope a callback creates unless a proven Solid primitive is given it | #105 review: each may throw (or never end) in the client build, and the write then runs in no build. An earlier write in the same scope throws first: the later one is reported once that one is fixed. `setCount(count() + 1)` is silent but in a compute function written in the module's own code (below). |
 | A module the host does not prove the client build loads (an SSR compile, a project on Node, a test runner's module, a universal renderer, conflicting conditions, a host that does not say) | Solid's server entries never throw this error (#105). |
 | Server-only code (`"use server"`) | `CheckCx::report`. |
 | An opaque module (`eval`, `with`, a classic script) | The facts prove nothing there. |
@@ -403,3 +403,33 @@ rotated runs for the corpus, 11 for codeimage, 7 for the gate inputs; CPU time):
 
 The rule's own share on the gate input is +5.9, +11.8 and +23.1 ms, linear (it was +29, +117
 and +369 ms). Real code is within noise of `main`.
+
+## Arguments read from a literal signal (eslint-plugin-solid 0.20.1's invalid #1, #5, #6, #7, `.imports` #0)
+
+```jsx
+import { createSignal as signal, createMemo as memo } from "solid-js";
+const [count, setCount] = signal(0, { name: "count" });
+const bad = memo(() => {
+  setCount(count() + 1);   // reported: throws at the memo's eager first run
+  return count();
+});
+```
+
+The write's one argument may read and convert where F1's list does not say it completes
+(`literal_reads`): a primitive literal (not a `BigInt`), a read of a plain signal created over
+one (its tuple declared before the scope), or `+ - * / %`, a comparison or an equality of two of
+those. Only in a compute function written directly in the module's own code: its first run is
+the one the module body's chain makes at creation, and nothing before it on that chain may
+complete abruptly, so no setter has written the signal another value (a setter call, a function
+writing one and a render effect's apply half are never in F1's list; an earlier owned scope's
+write throws first in development). No read hook the module may install (`setReadWatch`, a
+`require`, an `import()`, a Solid namespace). The executes filter then asks at the callee. Twins:
+`solid_equiv`'s `pure_writes` (m1–m6). A memo in a component, an object or `BigInt` value, an
+unknown operand, `in`, a setter call before the memo, a `lazy` memo stay silent.
+
+The options `{ name: "…" }` (a string) and a `const` holding a plain options literal that nothing
+else reads (not exported) are in F1's list (S1): Solid 2.0.4 stores `name` as is.
+
+Follow-up: `createDeferred(fn)` runs `fn` at creation as an owned computed (twin C2-018), but the
+call graph gives it no role (`SolidPrimitive::role`): the scope, its reach and its chain need that
+fact first, for every consumer.

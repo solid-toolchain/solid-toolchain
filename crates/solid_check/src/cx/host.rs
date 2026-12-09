@@ -121,6 +121,18 @@ impl<'c> CheckCx<'c, '_> {
         diagnostic: Diagnostic,
         unless_checked: bool,
     ) {
+        self.report_where_loaded_at(build, diagnostic, unless_checked, None);
+    }
+
+    /// [`CheckCx::report_where_loaded`] for a diagnostic whose node runs when the node at `at`
+    /// does (`CheckCx::report_ran_at`): the executes filter asks there.
+    pub(crate) fn report_where_loaded_at(
+        &mut self,
+        build: solid_semantic::host::Build,
+        diagnostic: Diagnostic,
+        unless_checked: bool,
+        at: Option<Span>,
+    ) {
         if self.server_code().holds(diagnostic.span) {
             return;
         }
@@ -141,7 +153,7 @@ impl<'c> CheckCx<'c, '_> {
         };
         self.push(crate::Case::Asked {
             questions,
-            at: None,
+            at,
             yes,
             no,
             unknown: Vec::new(),

@@ -48,8 +48,10 @@
 //!     `createMemo`, either effect and a store given a derive function)
 //!   - `createSignal(value)` and `createSignal(value, options)`, the value no function (a
 //!     literal, a template, an object or array literal, an operation, or the global
-//!     `undefined`) and the options a [`signal_options`] object (`{ ownedWrite: true }`: a
-//!     plain object literal holding only `ownedWrite`, a primitive literal) where F4 answers
+//!     `undefined`) and the options a [`signal_options`] object (`{ ownedWrite: true }`, `{
+//!     name: "n" }`: a plain object literal holding only `ownedWrite`, a primitive literal,
+//!     and `name`, a string), written in place or held by a `const` nothing else reads (not
+//!     exported), where F4 answers
 //!     that the module leaves `Object.prototype` intact (an absent option reads it); or
 //!     `createStore` over an array literal or an object literal
 //!     [`plain_object`] accepts (over `null` or a primitive it throws in the browser; it reads
@@ -1151,6 +1153,7 @@ impl Completion {
             walk: template::Walk::default(),
             first: FxHashMap::default(),
             exporting: false,
+            signal_option_consts: FxHashSet::default(),
             sources: FxHashMap::default(),
             closed: FxHashMap::default(),
             views: Vec::new(),
@@ -2697,6 +2700,10 @@ struct Items<'w> {
     first: FxHashMap<FnId, SymbolId>,
     /// The walk is in an exported variable declaration, outside the functions it holds.
     exporting: bool,
+    /// The `const` bindings (not exported) initialized with a [`signal_options`] object literal
+    /// and read once in the module: that read is the only way to its object, so what a
+    /// `createSignal` given it reads is the literal's (nothing writes a key first).
+    signal_option_consts: FxHashSet<SymbolId>,
     /// The `const` bindings initialized with a [`Source`] (one identifier, not exported), and
     /// what they hold ([`Items::view`]).
     sources: FxHashMap<SymbolId, Source>,
@@ -3300,8 +3307,19 @@ impl Items<'_> {
                                 Some(0 | 1) => seeded,
                                 Some(2) => {
                                     seeded
-                                        && matches!(argument(1), Some(Expression::ObjectExpression(options))
-                                            if signal_options(options))
+                                        && match argument(1) {
+                                            Some(Expression::ObjectExpression(options)) => {
+                                                signal_options(options)
+                                            }
+                                            // Its read is a step of its own (a temporal dead
+                                            // zone), judged as any `const`'s.
+                                            Some(Expression::Identifier(options)) => {
+                                                self.symbol(options).is_some_and(|symbol| {
+                                                    self.signal_option_consts.contains(&symbol)
+                                                })
+                                            }
+                                            _ => false,
+                                        }
                                         && self.intact(&[Builtin::ObjectProto])
                                 }
                                 _ => false,
@@ -5686,6 +5704,14 @@ impl<'a> Visit<'a> for Items<'_> {
             if let Some(root) = self.root(init) {
                 self.holders.insert(symbol, root);
             }
+            // A `createSignal`'s options held in a `const` read once, not exported.
+            if !self.exporting
+                && matches!(init.get_inner_expression(),
+                    Expression::ObjectExpression(options) if signal_options(options))
+                && self.scoping.get_resolved_reference_ids(symbol).len() == 1
+            {
+                self.signal_option_consts.insert(symbol);
+            }
             // M14-P2: a `const` holding a `merge`/`omit` source; not exported (an importer
             // holds its object).
             let held = match init.get_inner_expression() {
@@ -6105,25 +6131,32 @@ fn store_options(options: &ObjectExpression<'_>) -> Option<bool> {
 
 /// A signal's options Solid 2.0.4 reads at creation without running code (S1): a
 /// [`plain_object`] whose every property is `ownedWrite` (only tested for truth) holding a
-/// primitive literal. Any other key is refused until probed (`equals` is called on a write,
-/// `name` may be converted in development).
+/// primitive literal, or `name` holding a string (a string literal, a template with no
+/// substitution: every build stores it as is, `_name: options?.name ?? "signal"`, and a
+/// conversion of a string runs nothing; twins C2-020, C2-021). Any other key is refused until
+/// probed (`equals` is called on a write).
 fn signal_options(options: &ObjectExpression<'_>) -> bool {
     plain_object(options)
         && options.properties.iter().all(|property| {
             let ObjectPropertyKind::ObjectProperty(property) = property else {
                 return false;
             };
-            property
-                .key
-                .static_name()
-                .is_some_and(|name| name == "ownedWrite")
-                && matches!(
+            let name = property.key.static_name();
+            match name.as_ref().and_then(oxc_ast::StaticPropertyName::as_str) {
+                Some("ownedWrite") => matches!(
                     property.value.get_inner_expression(),
                     Expression::BooleanLiteral(_)
                         | Expression::NullLiteral(_)
                         | Expression::NumericLiteral(_)
                         | Expression::StringLiteral(_)
-                )
+                ),
+                Some("name") => match property.value.get_inner_expression() {
+                    Expression::StringLiteral(_) => true,
+                    Expression::TemplateLiteral(template) => template.expressions.is_empty(),
+                    _ => false,
+                },
+                _ => false,
+            }
         })
 }
 

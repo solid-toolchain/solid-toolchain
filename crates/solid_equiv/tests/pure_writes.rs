@@ -70,6 +70,49 @@ export const dispose = () => disposeRoot();
 
 /// The write probes (id, the module's body after the header).
 const WRITES: &[(&str, &str)] = &[
+    // A module-level memo's eager first run writing `n() + 1` (eslint-plugin-solid 0.20.1's
+    // invalid #1, #5, #6, #7 and `.imports` #0; twins C2-019..C2-021): the read and the
+    // conversion of a plain signal over a primitive literal complete; the write throws.
+    (
+        "m1 module memo",
+        r#"createMemo(() => { __w("ma"), setN(n() + 1), __ok("ma"); return n(); });
+const App = () => null;"#,
+    ),
+    (
+        "m2 name option",
+        r#"const [c, setC] = createSignal(0, { name: "c" });
+createMemo(() => { __w("mb"), setC(c() + 1), __ok("mb"); return c(); });
+const App = () => null;"#,
+    ),
+    (
+        "m3 const options",
+        r#"const opts = { name: "d" };
+const [d, setD] = createSignal(0, opts);
+createMemo(() => { __w("mc"), setD(d() + 1), __ok("mc"); return d(); });
+const App = () => null;"#,
+    ),
+    (
+        "m4 ownedWrite false",
+        r#"const [e, setE] = createSignal("", { ownedWrite: false });
+createMemo(() => { __w("md"), setE(e() + "x"), __ok("md"); return e(); });
+const App = () => null;"#,
+    ),
+    // Twins, silent: `ownedWrite: true` writes; options a `const` read twice (one read may be a
+    // write of `ownedWrite`).
+    (
+        "m5 ownedWrite twin",
+        r#"const [f, setF] = createSignal(0, { ownedWrite: true });
+createMemo(() => { __w("me"), setF(f() + 1), __ok("me"); return f(); });
+const App = () => null;"#,
+    ),
+    (
+        "m6 const options written",
+        r#"const opts = { name: "g" };
+opts.ownedWrite = true;
+const [g, setG] = createSignal(0, opts);
+createMemo(() => { __w("mf"), setG(g() + 1), __ok("mf"); return g(); });
+const App = () => null;"#,
+    ),
     // Controls: reported, and the development build throws.
     ("c0 div", "const App = () => <div><Bye /></div>;"),
     (
@@ -659,7 +702,7 @@ fn reported_writes_throw_in_the_development_build() {
     // #105: a write the mode facts do not prove runs in the client build (a `Show`'s or a
     // `Switch`'s children, a conditional's branch: runtime data to them) is silent; the
     // controls are left.
-    assert!(reports >= 4, "{reports} reports");
+    assert!(reports >= 8, "{reports} reports");
     assert!(ran_silent >= 8, "{ran_silent} silent writes ran");
 }
 

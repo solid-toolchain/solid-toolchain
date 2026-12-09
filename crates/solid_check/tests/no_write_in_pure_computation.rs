@@ -54,24 +54,26 @@ fn eslint_plugin_solid_valid() {
     }
 }
 
-/// The plugin's invalid cases, narrowed: `createDeferred` has no verified role, `opts` held in
-/// a `const` may be changed before the call, and a component nothing renders in the module is
-/// only a function (another module, or a handler, may call it with no owner). Since the #105
-/// review, a write whose arguments run code first is silent: `setCount(count() + 1)` reads a
-/// signal and converts its value (`valueOf` may throw), `setLog(query())` calls a global the
-/// module does not declare (a `ReferenceError` in the browser).
+/// The plugin's invalid cases, narrowed: `createDeferred` has no verified role, and a
+/// component nothing renders in the module is only a function (another module, or a handler,
+/// may call it with no owner). Since the #105 review, a write whose arguments run code first is
+/// silent: `setLog(query())` calls a global the module does not declare (a `ReferenceError` in
+/// the browser). `setCount(count() + 1)` in a module-level memo is reported: the signal still
+/// holds its primitive literal at the memo's first run, and the conversion runs no code
+/// (`literal_reads`); the options `{ name }` and a `const` read once complete (F1-S1).
 #[test]
 fn eslint_plugin_solid_invalid() {
     let expected = [
-        0, // createDeferred
-        0, 0, 0, // `count() + 1`, `query()`, `width()` run before the write
+        0, // createDeferred (no verified role: a follow-up)
+        1, // `count() + 1` in a module-level memo
+        0, 0, // `query()`, `width()` run before the write
         1, // a store's updater, a function literal
-        0, // `count() + 1`
-        0, // options through a `const`
-        0, // `count() + 1`
+        1, // `count() + 1`, `{ name }`
+        1, // options through a `const` read once
+        1, // `count() + 1`, `{ ownedWrite: false }`
         0, // a store's options: a call with options is not proven to return (#105 round 4)
         0, 0, 0, // components never rendered here
-        0, // `count() + 1`
+        1, // `count() + 1`, aliased imports
     ];
     let found: Vec<usize> = cases::INVALID
         .iter()
@@ -1424,5 +1426,106 @@ fn exported_components_any_order() {
             .join("\n");
         let expected: Vec<&str> = order.iter().map(|&index| pieces[index].1).collect();
         assert_eq!(found(&body), expected, "{body}");
+    }
+}
+
+/// `setCount(count() + 1)` (`literal_reads`): reported in a memo written in the module's own
+/// code, where the signal still holds its primitive literal; near misses stay silent.
+#[test]
+fn module_memo_reads_a_literal_signal() {
+    let header = "import { createSignal, createMemo, createEffect } from \"solid-js\";\n";
+    for (body, expected) in [
+        (
+            "const [count, setCount] = createSignal(0);\nconst bad = createMemo(() => { setCount(count() + 1); return count(); });",
+            &["setCount(count() + 1)"][..],
+        ),
+        (
+            "const [count, setCount] = createSignal(\"a\");\nconst bad = createMemo(() => { setCount(count()); return 1; });",
+            &["setCount(count())"],
+        ),
+        (
+            "const [count, setCount] = createSignal(null);\nconst [other] = createSignal(true);\nconst bad = createMemo(() => { setCount(1 < other()); return 1; });",
+            &["setCount(1 < other())"],
+        ),
+        (
+            "const [count, setCount] = createSignal(0, { name: `count` });\nconst bad = createMemo(() => { setCount(count() * 2); return 1; });",
+            &["setCount(count() * 2)"],
+        ),
+        (
+            "const opts = { name: \"count\" };\nconst [count, setCount] = createSignal(0, opts);\ncreateEffect(() => { setCount(count() - 1); return 1; }, () => {});",
+            &["setCount(count() - 1)"],
+        ),
+        // A memo that only reads.
+        (
+            "const [count, setCount] = createSignal(0);\nconst ok = createMemo(() => count() + 1);",
+            &[],
+        ),
+        // A write in an event handler.
+        (
+            "const [count, setCount] = createSignal(0);\ndocument.addEventListener(\"click\", () => setCount(count() + 1));",
+            &[],
+        ),
+        // A value that may run code: an object, a `BigInt`, a value nothing shows.
+        (
+            "const [count, setCount] = createSignal({ n: 0 });\nconst bad = createMemo(() => { setCount(count() + 1); return 1; });",
+            &[],
+        ),
+        (
+            "const [count, setCount] = createSignal(0n);\nconst bad = createMemo(() => { setCount(count() + 1); return 1; });",
+            &[],
+        ),
+        (
+            "const [count, setCount] = createSignal(0);\nconst bad = createMemo(() => { setCount(count() + other()); return 1; });",
+            &[],
+        ),
+        (
+            "const [count, setCount] = createSignal(0);\nconst bad = createMemo(() => { setCount(count() in {}); return 1; });",
+            &[],
+        ),
+        // A setter call before it: the value may be anything.
+        (
+            "const [count, setCount] = createSignal(0);\nsetCount({ valueOf() { throw 1; } });\nconst bad = createMemo(() => { setCount(count() + 1); return 1; });",
+            &[],
+        ),
+        // A memo of a component's: its first run is not the module body's.
+        (
+            "const [count, setCount] = createSignal(0);\nexport const App = () => { createMemo(() => { setCount(count() + 1); return 1; }); return null; };",
+            &[],
+        ),
+        // A read hook the module may install.
+        (
+            "import { setReadWatch } from \"solid-js\";\nconst [count, setCount] = createSignal(0);\nconst bad = createMemo(() => { setCount(count() + 1); return 1; });",
+            &[],
+        ),
+        // Options `ownedWrite` may reach: a `const` read twice, exported, or a non-string name.
+        (
+            "const opts = { name: \"count\" };\nopts.ownedWrite = true;\nconst [count, setCount] = createSignal(0, opts);\nconst bad = createMemo(() => { setCount(count() + 1); return 1; });",
+            &[],
+        ),
+        (
+            "export const opts = { name: \"count\" };\nconst [count, setCount] = createSignal(0, opts);\nconst bad = createMemo(() => { setCount(count() + 1); return 1; });",
+            &[],
+        ),
+        (
+            "const [count, setCount] = createSignal(0, { ownedWrite: true });\nconst bad = createMemo(() => { setCount(count() + 1); return 1; });",
+            &[],
+        ),
+        // A getter or the setter read in its temporal dead zone: the write never runs.
+        (
+            "const [count, setCount] = createSignal(0);\nconst bad = createMemo(() => { setCount(later() + 1); return 1; });\nconst [later] = createSignal(0);",
+            &[],
+        ),
+        (
+            "let bad;\ntry { bad = createMemo(() => { setLate(1 + 1); return 1; }); } catch {}\nconst [late, setLate] = createSignal(0);",
+            &[],
+        ),
+        // A memo with options: not proven to run its compute at creation.
+        (
+            "const [count, setCount] = createSignal(0);\nconst bad = createMemo(() => { setCount(count() + 1); return 1; }, { lazy: true });",
+            &[],
+        ),
+    ] {
+        let source = format!("{header}{body}");
+        assert_eq!(spans(&source, &check(RULE, &source)), expected, "{body}");
     }
 }
