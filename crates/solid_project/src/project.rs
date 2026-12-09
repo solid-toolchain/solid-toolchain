@@ -2085,6 +2085,7 @@ impl<R: Resolver> Project<R> {
                     // Asked only by a case that asks it: the graph's walk is computed then.
                     let loaded = |question: solid_check::types::Question| match question.ask {
                         solid_check::types::Ask::Loaded(build) => self.builds().answer(file, build),
+                        solid_check::types::Ask::Owned => self.builds().owned(file, question.span),
                         _ => self.builds().rendered(file, question.span),
                     };
                     let (settled, left) = settle_imported(

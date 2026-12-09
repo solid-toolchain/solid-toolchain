@@ -143,9 +143,9 @@ fn premises_under_every_prelude() {
             .unwrap();
         let writes: Vec<serde_json::Value> = PRELUDES
             .iter()
-            .map(|prelude| {
-                serde_json::json!({ "key": prelude, "probe": write, "prelude": prelude })
-            })
+            .map(
+                |prelude| serde_json::json!({ "key": prelude, "probe": write, "prelude": prelude }),
+            )
             .collect();
         let warns: Vec<serde_json::Value> = PRELUDES
             .iter()

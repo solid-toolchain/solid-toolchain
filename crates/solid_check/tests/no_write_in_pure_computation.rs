@@ -1396,9 +1396,16 @@ fn exported_components() {
     ] {
         // Review 3 of lane B, B6: an importer may call the export as a plain function, with
         // no owner (twin `review3/b6-plain-call`: both builds render `route` and write `1`).
-        // Silent until a host proves every importer's invocation chain owned.
-        let _ = write;
+        // Reported only where the host proves every invocation in the program an owned
+        // `createComponent` reached from a render (`Ask::Owned`, asked at the component).
         none(body);
+        let (reported, asked) = owned_asked(body);
+        assert_eq!(reported, Vec::<String>::new(), "{body}");
+        assert_eq!(asked.len(), 1, "{body}: {asked:?}");
+        let (questions, holder, yes) = &asked[0];
+        assert_eq!(questions, &[solid_check::types::Ask::Owned], "{body}");
+        assert!(holder.contains(write), "{body}: {holder}");
+        assert_eq!(yes, &[write.to_owned()], "{body}");
     }
     for (name, body) in [
         // B1: a cleanup of the module's own.
@@ -1488,7 +1495,66 @@ fn exported_components() {
         let source = format!("{IMPORTS}{body}");
         let found = check(RULE, &source);
         assert!(found.is_empty(), "{name}: {source}\n{found:#?}");
+        // Not asked either: the module's own premises fail before the host's.
+        assert_eq!(owned_asked(body).1, Vec::new(), "{name}");
     }
+}
+
+/// The rule's reports on `IMPORTS` + `body` under [`client`], and each case it leaves to the
+/// host: its questions, the text at the [`solid_check::types::Ask::Owned`] question's span (the
+/// exported component), and the texts of the diagnostics a yes reports.
+#[allow(clippy::type_complexity)]
+fn owned_asked(
+    body: &str,
+) -> (
+    Vec<String>,
+    Vec<(Vec<solid_check::types::Ask>, String, Vec<String>)>,
+) {
+    let source = format!("{IMPORTS}{body}");
+    let allocator = oxc_allocator::Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, &source, SourceType::tsx()).unwrap();
+    let render = client();
+    let options = solid_semantic::AnalysisOptions {
+        host: solid_semantic::host::Host {
+            render: &render,
+            ..solid_semantic::host::Host::default()
+        },
+        ..solid_semantic::AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let rule = solid_check::rule(RULE).expect("a rule");
+    let checked = solid_check::run_typed(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[solid_check::RuleSetting::new(
+            rule,
+            solid_kernel::Severity::Warning,
+        )],
+        &solid_check::Shared::default(),
+    );
+    let text = |span: solid_kernel::Span| source[span.start as usize..span.end as usize].to_owned();
+    (
+        checked.diagnostics.iter().map(|d| text(d.span)).collect(),
+        checked
+            .pending
+            .iter()
+            .map(|case| {
+                let holder = case
+                    .questions
+                    .iter()
+                    .find(|question| question.ask == solid_check::types::Ask::Owned)
+                    .map(|question| text(question.span))
+                    .unwrap_or_default();
+                (
+                    case.questions.iter().map(|question| question.ask).collect(),
+                    holder,
+                    case.yes.iter().map(|d| text(d.span)).collect(),
+                )
+            })
+            .collect(),
+    )
 }
 
 /// Review 3 of lane B, B6: ruling RC's exported entry is not taken (see `exported_components`),

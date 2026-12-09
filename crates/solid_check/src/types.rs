@@ -246,6 +246,20 @@ pub enum Ask {
     /// from its module graph (`solid_project`'s build fact, `Builds::rendered`): yes when
     /// proven, unknown otherwise. Asked where [`Ask::Loaded`] would be. A **gate**.
     Rendered,
+    /// Whether every invocation of the component the module exports at the span (the
+    /// function's node, as `solid_semantic::calls::FnInfo::span` spells it) is Solid's
+    /// `createComponent`, under an owner, never while a cleanup or a ref callback runs, and at
+    /// least one is reached from a `render`/`hydrate`/`createRoot` callback (review 3 of lane B,
+    /// B6): every reference of it in the program (its own module's, every importer's, through
+    /// re-exports) is a JSX tag, `createComponent`'s first argument, `<Dynamic component>`'s
+    /// value or a `lazy(() => import(…))`'s default, each evaluated where such a tag runs as the
+    /// enclosing component's or root's own code (not a handler, a cleanup, another component's
+    /// children); nothing imports its module otherwise (a namespace, a load, a re-export not
+    /// followed). Solid 2.0.4's `createComponent` runs the component under a fresh root
+    /// (`createRoot(…, { transparent: true })`), so its setup's writes meet the owned-scope guard.
+    /// The project host answers it from its module graph (`solid_project`'s build fact,
+    /// `Builds::owned`): yes when proven, unknown otherwise. A **gate**.
+    Owned,
 }
 
 impl Ask {
@@ -270,6 +284,7 @@ impl Ask {
             Ask::Loaded(Build::Client) => "loaded:client",
             Ask::Loaded(Build::Server) => "loaded:server",
             Ask::Rendered => "rendered",
+            Ask::Owned => "owned",
             Ask::Reported => "reported",
             Ask::NeverBlank => "never-blank",
             Ask::NeverBlankCalled => "never-blank-called",
@@ -311,6 +326,7 @@ impl Ask {
                 | Ask::MissingModule
                 | Ask::Loaded(_)
                 | Ask::Rendered
+                | Ask::Owned
                 | Ask::KeyNames
                 | Ask::KeyNamesMember
                 | Ask::KeyNamesCalled
@@ -338,9 +354,9 @@ impl Ask {
     }
 
     /// Whether the project's build fact answers the question ([`Ask::Loaded`],
-    /// [`Ask::Rendered`]), never the type layer.
+    /// [`Ask::Rendered`], [`Ask::Owned`]), never the type layer.
     pub fn reads_builds(self) -> bool {
-        matches!(self, Ask::Loaded(_) | Ask::Rendered)
+        matches!(self, Ask::Loaded(_) | Ask::Rendered | Ask::Owned)
     }
 
     pub fn parse(name: &str) -> Option<Ask> {
@@ -363,6 +379,7 @@ impl Ask {
             "loaded:client" => Some(Ask::Loaded(Build::Client)),
             "loaded:server" => Some(Ask::Loaded(Build::Server)),
             "rendered" => Some(Ask::Rendered),
+            "owned" => Some(Ask::Owned),
             "reported" => Some(Ask::Reported),
             "never-blank" => Some(Ask::NeverBlank),
             "never-blank-called" => Some(Ask::NeverBlankCalled),
@@ -511,6 +528,11 @@ impl Question {
     /// [`Ask::Rendered`] for the exported function whose node spans `function`.
     pub fn rendered(function: Span) -> Self {
         Self::new(Ask::Rendered, function)
+    }
+
+    /// [`Ask::Owned`] for the exported component whose node spans `function`.
+    pub fn owned(function: Span) -> Self {
+        Self::new(Ask::Owned, function)
     }
 
     /// [`Ask::Rejected`] for `codes` at `span`; `None` when `codes` is no [`Codes`] set.

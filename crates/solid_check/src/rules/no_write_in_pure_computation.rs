@@ -266,6 +266,7 @@ impl Check for NoWriteInPureComputation {
             first_awaits,
             cleanup,
             meta,
+            many,
             ..
         } = walk;
         // Merge gate B1: a cleanup registered here may create any scope of the module while
@@ -325,7 +326,7 @@ impl Check for NoWriteInPureComputation {
                 .get_or_init(|| ComponentShapes::find_used(&cx.module.program, calls))
                 .contains(node)
         };
-        let contexts = contexts(calls);
+        let contexts = contexts(calls, &component, &many);
         if contexts.is_empty() {
             return;
         }
@@ -494,7 +495,12 @@ impl Check for NoWriteInPureComputation {
             } else {
                 continue;
             };
-            reports.push((write.span, at, message(cx, write.setter, primitive, scope)));
+            reports.push((
+                write.span,
+                at,
+                message(cx, write.setter, primitive, scope),
+                rendered_holder(calls, &contexts, function),
+            ));
         }
         // Review 3 of lane B, F3: a setter called directly in a `runWithOwner(getOwner(), …)`
         // callback written in a synchronous compute function's own code runs under that
@@ -548,12 +554,19 @@ impl Check for NoWriteInPureComputation {
                     write.span,
                     Some(call.span),
                     message(cx, write.setter, primitive, scope),
+                    rendered_holder(calls, &contexts, compute),
                 ));
             }
         }
-        for (span, at, message) in reports {
+        for (span, at, message, holder) in reports {
             let span = Span::new(span.start, span.end);
-            if loads == Loads::Asked {
+            // Ruling RC's entry: only where the host proves every invocation of the exported
+            // component owned (review 3 of lane B, B6).
+            if let Some(holder) = holder {
+                let diagnostic = cx.diagnostic(span, message, Vec::new());
+                let loaded = (loads == Loads::Asked).then_some(Build::Client);
+                cx.report_where_owned(holder, diagnostic, loaded, at);
+            } else if loads == Loads::Asked {
                 let diagnostic = cx.diagnostic(span, message, Vec::new());
                 cx.report_where_loaded_at(Build::Client, diagnostic, false, at);
             } else if let Some(at) = at {
@@ -941,7 +954,11 @@ enum Scope {
 }
 
 /// The proven pure scopes, by function.
-fn contexts(calls: &Calls) -> FxHashMap<FnId, Scope> {
+fn contexts(
+    calls: &Calls,
+    component: &dyn Fn(NodeId) -> bool,
+    many: &FxHashSet<NodeId>,
+) -> FxHashMap<FnId, Scope> {
     let mut contexts = FxHashMap::default();
     for (function, role, call) in calls.callbacks() {
         if role != Role::Compute {
@@ -979,10 +996,45 @@ fn contexts(calls: &Calls) -> FxHashMap<FnId, Scope> {
             contexts.insert(id, Scope::Component(None));
         }
     }
-    // Review 3 of lane B, B6: an exported component is not an owned render entry. An importer
-    // may call it as a plain function, with no owner (twin `review3/b6-plain-call`: both
-    // builds write and render), so ruling RC's entry (`Premise::RenderedContext`) stays
-    // unused until a host proves every importer's invocation chain owned.
+    // The functions a plain binding holds, collected once: `Calls::plainly_bound` is linear in
+    // the module's plain bindings, and a module may export many components.
+    let plain = std::cell::OnceCell::new();
+    let plainly_bound = |id| {
+        plain
+            .get_or_init(|| calls.plain_bindings().collect::<FxHashSet<FnId>>())
+            .contains(&id)
+    };
+    // Ruling RC: an exported component (component-shaped, `crate::components`), rendered by
+    // Solid's `createComponent` wherever an importer renders it. Escaping by its exports alone
+    // (not passed, stored, read as a member, written into JSX here), held by a plain binding,
+    // and no site of this module but its tags: no direct call. At most one parameter, no rest:
+    // `createComponent` passes props alone, so a function declaring more (`Toast(message,
+    // options)`) is called some other way. Review 3 of lane B, B6: an importer may still call it
+    // as a plain function, with no owner (twin `review3/b6-plain-call`), so every report this
+    // entry makes is gated on the host's proof that every invocation in the program is an owned
+    // `createComponent` reached from a render (`Ask::Owned`, [`CheckCx::report_where_owned`]).
+    // Whether it is entered as an exported component (P2's conditions, the module loaded:
+    // ruling L) is the client's chains' to say ([`Prefix::new`]).
+    for id in calls.ids() {
+        let function = calls.get(id);
+        if function.kind == FunctionKind::Function
+            && function
+                .node
+                .is_some_and(|node| component(node) && !many.contains(&node))
+            && calls.exported_only(id)
+            && plainly_bound(id)
+            && !function.deferred
+            && !function.derived
+            && calls
+                .sites(id)
+                .iter()
+                .all(|site| site.kind == SiteKind::Callback(Role::Render))
+        {
+            contexts
+                .entry(id)
+                .or_insert(Scope::Component(Some(Premise::RenderedContext)));
+        }
+    }
     contexts
 }
 
@@ -1001,6 +1053,22 @@ fn async_compute(calls: &Calls, contexts: &FxHashMap<FnId, Scope>, function: FnI
             .sites(function)
             .iter()
             .all(|site| site.kind == SiteKind::Callback(Role::Compute))
+}
+
+/// The span of the exported component (a [`Premise::RenderedContext`] scope) a report in
+/// `function` rests on: the component itself, or the one whose setup creates `function`
+/// ([`rendered_by`]).
+fn rendered_holder(
+    calls: &Calls,
+    contexts: &FxHashMap<FnId, Scope>,
+    function: FnId,
+) -> Option<Span> {
+    let holder = match contexts.get(&function) {
+        Some(Scope::Component(Some(Premise::RenderedContext))) => function,
+        _ => rendered_by(calls, contexts, function)?,
+    };
+    let span = calls.get(holder).span;
+    Some(Span::new(span.start, span.end))
 }
 
 /// Ruling RC: the exported component (a [`Premise::RenderedContext`] scope) whose own setup

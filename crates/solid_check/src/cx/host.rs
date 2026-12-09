@@ -171,6 +171,33 @@ impl<'c> CheckCx<'c, '_> {
         });
     }
 
+    /// Reports `diagnostic` only where the host proves that every invocation of the exported
+    /// component whose node spans `component` is Solid's, owned, and reached from a render
+    /// ([`crate::types::Ask::Owned`], a gate the project host answers from its module graph,
+    /// never the type layer; review 3 of lane B, B6), and, with `loaded`, that the build loads the
+    /// module ([`crate::types::Ask::Loaded`], for a [`Loads::Asked`] build). `at` as
+    /// [`CheckCx::report_ran_at`]'s. Nothing in server-only code.
+    pub(crate) fn report_where_owned(
+        &mut self,
+        component: Span,
+        diagnostic: Diagnostic,
+        loaded: Option<solid_semantic::host::Build>,
+        at: Option<Span>,
+    ) {
+        if self.server_code().holds(diagnostic.span) {
+            return;
+        }
+        let mut questions = vec![crate::types::Question::owned(component)];
+        questions.extend(loaded.map(crate::types::Question::loaded));
+        self.push(crate::Case::Asked {
+            questions,
+            at,
+            yes: vec![diagnostic],
+            no: Vec::new(),
+            unknown: Vec::new(),
+        });
+    }
+
     /// Reports `diagnostic` only where the host proves that a server build renders, per
     /// request, the exported function whose node spans `function`
     /// ([`crate::types::Ask::Rendered`], a gate the project host answers from its module graph,

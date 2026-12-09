@@ -2750,3 +2750,199 @@ fn a_vite_config_attests_its_env_flags_only_when_nothing_moves_them() {
         );
     }
 }
+
+/// Review 3 of lane B, B6 (`Builds::owned`): the components every invocation in the program
+/// runs through `createComponent` where nothing of a cleanup can run, reached from a root. Each
+/// owned component's first words, by module.
+fn owned(files: &[(&'static str, &'static str)]) -> Vec<(String, String)> {
+    let project = load(files, &[]);
+    let builds = project.builds();
+    let mut out = Vec::new();
+    for (path, _) in files {
+        let file = id(&project, path);
+        let text = project.text(file).unwrap();
+        for span in builds.owned_in(file) {
+            let words: String = text[span.start as usize..span.end as usize]
+                .chars()
+                .take_while(|c| *c != '(' && *c != '{')
+                .collect();
+            out.push(((*path).to_owned(), words.trim().to_owned()));
+        }
+    }
+    out
+}
+
+#[test]
+fn owned_components_review3_b6() {
+    let counter = (
+        "/app/src/Counter.jsx",
+        "// @ts-nocheck
+import { createSignal } from 'solid-js';
+export function Counter() { const [n, setN] = createSignal(0); setN(1); return <p>{n()}</p>; }",
+    );
+    let main = (
+        "/app/src/main.jsx",
+        "// @ts-nocheck
+import { render } from '@solidjs/web';
+import App from './App.jsx';
+render(() => <App />, document.body);",
+    );
+    let both = vec![
+        (
+            "/app/src/Counter.jsx".to_owned(),
+            "function Counter".to_owned(),
+        ),
+        ("/app/src/App.jsx".to_owned(), "function App".to_owned()),
+    ];
+    let app_only = vec![("/app/src/App.jsx".to_owned(), "function App".to_owned())];
+    // Rendered by tags from a root: owned, each step.
+    for body in [
+        "// @ts-nocheck
+import { Counter } from './Counter.jsx';
+export default function App() { return <main><Counter /></main>; }",
+        "// @ts-nocheck
+import { Show, For } from 'solid-js';
+import { Counter } from './Counter.jsx';
+export default function App(props) { return <div><Show when={props.on}><Counter /></Show><For each={props.xs}>{() => <Counter />}</For>{props.on && <Counter />}</div>; }",
+        "// @ts-nocheck
+import * as C from './Counter.jsx';
+export default function App() { const view = <C.Counter />; return <section>{view}</section>; }",
+        "// @ts-nocheck
+import { Dynamic } from '@solidjs/web';
+import { Counter } from './Counter.jsx';
+export default function App() { return <Dynamic component={Counter} />; }",
+        "// @ts-nocheck
+import { lazy } from 'solid-js';
+const Lazy = lazy(() => import('./Counter.jsx'), { export: 'Counter' });
+export default function App() { return <main><Lazy /></main>; }",
+    ] {
+        assert_eq!(owned(&[counter, ("/app/src/App.jsx", body), main]), both, "{body}");
+    }
+    // Through a re-export.
+    assert_eq!(
+        owned(&[
+            counter,
+            (
+                "/app/src/index.js",
+                "export { Counter } from './Counter.jsx';"
+            ),
+            (
+                "/app/src/App.jsx",
+                "// @ts-nocheck
+import { Counter } from './index.js';
+export default function App() { return <main><Counter /></main>; }"
+            ),
+            main,
+        ]),
+        both
+    );
+    // Any reference not a render form where it is evaluated, or no root: not owned.
+    for body in [
+        // A plain call (the review's twin).
+        "// @ts-nocheck
+import { Counter } from './Counter.jsx';
+export default function App() { return <main>{Counter()}</main>; }",
+        // Passed, stored, in a handler, another component's children or prop, a cleanup.
+        "// @ts-nocheck
+import { Counter } from './Counter.jsx';
+export default function App() { register(Counter); return <main />; }",
+        "// @ts-nocheck
+import { Counter } from './Counter.jsx';
+export default function App() { return <button onClick={() => <Counter />}>x</button>; }",
+        "// @ts-nocheck
+import { Counter } from './Counter.jsx';
+import Layout from './Layout.jsx';
+export default function App() { return <Layout><Counter /></Layout>; }",
+        "// @ts-nocheck
+import { Counter } from './Counter.jsx';
+import Layout from './Layout.jsx';
+export default function App() { return <Layout header={<Counter />} />; }",
+        "// @ts-nocheck
+import { onCleanup } from 'solid-js';
+import { Counter } from './Counter.jsx';
+export default function App() { onCleanup(() => <Counter />); return <main />; }",
+        "// @ts-nocheck
+import { Counter } from './Counter.jsx';
+export default function App() { const make = () => <Counter />; return <main>{make()}</main>; }",
+        // A namespace used whole.
+        "// @ts-nocheck
+import * as C from './Counter.jsx';
+export default function App() { use(C); return <C.Counter />; }",
+        // A load outside `lazy`.
+        "// @ts-nocheck
+export default function App() { import('./Counter.jsx'); return <main />; }",
+    ] {
+        assert_eq!(
+            owned(&[counter, ("/app/src/App.jsx", body), main]),
+            app_only,
+            "{body}"
+        );
+    }
+    // A plain call in a module that does not render it at all.
+    assert_eq!(
+        owned(&[
+            counter,
+            (
+                "/app/src/App.jsx",
+                "// @ts-nocheck
+import { Counter } from './Counter.jsx';
+export default function App() { return <main><Counter /></main>; }"
+            ),
+            (
+                "/app/src/tool.js",
+                "// @ts-nocheck
+import { Counter } from './Counter.jsx';
+export const view = () => Counter();"
+            ),
+            main,
+        ]),
+        app_only
+    );
+    // A test runner's module is no importer.
+    assert_eq!(
+        owned(&[
+            counter,
+            (
+                "/app/src/App.jsx",
+                "// @ts-nocheck
+import { Counter } from './Counter.jsx';
+export default function App() { return <main><Counter /></main>; }"
+            ),
+            (
+                "/app/src/Counter.test.jsx",
+                "// @ts-nocheck
+import { Counter } from './Counter.jsx';
+it('renders', () => { Counter(); });"
+            ),
+            main,
+        ]),
+        both
+    );
+    // No root: nothing owned.
+    assert_eq!(
+        owned(&[
+            counter,
+            (
+                "/app/src/App.jsx",
+                "// @ts-nocheck
+import { Counter } from './Counter.jsx';
+export default function App() { return <main><Counter /></main>; }"
+            ),
+        ]),
+        Vec::<(String, String)>::new()
+    );
+    // A computed load anywhere: nothing owned.
+    assert_eq!(
+        owned(&[
+            counter,
+            (
+                "/app/src/App.jsx",
+                "// @ts-nocheck
+import { Counter } from './Counter.jsx';
+export default function App(props) { import(props.page); return <main><Counter /></main>; }"
+            ),
+            main,
+        ]),
+        Vec::<(String, String)>::new()
+    );
+}

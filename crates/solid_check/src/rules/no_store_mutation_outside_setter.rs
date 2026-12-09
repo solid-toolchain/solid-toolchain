@@ -264,8 +264,8 @@ impl Check for NoStoreMutationOutsideSetter {
                                 cx,
                                 &closure,
                                 &seeds,
-                                &member_reads,
-                                &called,
+                                member_reads,
+                                called,
                                 write,
                                 operator,
                             )

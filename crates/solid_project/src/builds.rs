@@ -191,6 +191,7 @@ pub(crate) struct FileFacts<'f> {
 }
 
 pub mod compile;
+mod owned;
 pub mod page;
 mod rendered;
 
@@ -203,6 +204,10 @@ pub struct Builds {
     /// The exported functions (by module and the function node's span) a server build's
     /// per-request render renders (see the module documentation, *Per-request render*).
     rendered: FxHashSet<(FileId, solid_kernel::Span)>,
+    /// The components (by module and the function node's span) every invocation in the
+    /// program runs as Solid renders them, reached from a root ([`owned`], review 3 of lane B,
+    /// B6).
+    owned: FxHashSet<(FileId, solid_kernel::Span)>,
     /// The paths outside the project's modules the answers were read from (each app's config
     /// names, `package.json`, `index.html`), and the public directories whose files shadow a
     /// page's scripts: a change there may move an answer ([`Builds::reads`]).
@@ -246,6 +251,30 @@ impl Builds {
             Answer::Unknown
         }
     }
+
+    /// The owned components `file` declares ([`Builds::owned`]): their function nodes' spans,
+    /// in source order.
+    pub fn owned_in(&self, file: FileId) -> Vec<solid_kernel::Span> {
+        let mut spans: Vec<solid_kernel::Span> = self
+            .owned
+            .iter()
+            .filter(|(owner, _)| *owner == file)
+            .map(|(_, span)| *span)
+            .collect();
+        spans.sort_by_key(|span| (span.start, span.end));
+        spans
+    }
+
+    /// [`Answer::Yes`] when every invocation in the program of the component `file` declares
+    /// at `span` (its function node) is Solid's `createComponent`, owned, and one is reached
+    /// from a root ([`owned`]); [`Answer::Unknown`] otherwise (never no).
+    pub fn owned(&self, file: FileId, span: solid_kernel::Span) -> Answer {
+        if self.owned.contains(&(file, span)) {
+            Answer::Yes
+        } else {
+            Answer::Unknown
+        }
+    }
 }
 
 /// One app's entries per build (the server's: those proven to render).
@@ -274,6 +303,24 @@ pub(crate) fn compute<'f, R: Resolver>(
         walk.closure(&app.server, Build::Server, &mut builds.server);
         walk.rendered(&app.server, &mut modules, &mut builds.rendered);
     }
+    builds.owned = owned::compute(
+        graph,
+        &facts,
+        &mut |file, path, text| {
+            let digest = xxhash_rust::xxh3::xxh3_64(text.as_bytes())
+                ^ xxhash_rust::xxh3::xxh3_64(path.as_bytes()).rotate_left(1);
+            let mut cache = cache.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let Some((known, answer)) = cache.1.get(&file)
+                && *known == digest
+            {
+                return answer.clone();
+            }
+            let answer = owned::read_module(path, text).map(std::sync::Arc::new);
+            cache.1.insert(file, (digest, answer.clone()));
+            answer
+        },
+        &mut |importer, specifier, target| walk.names(importer, specifier, target),
+    );
     builds
 }
 
@@ -288,9 +335,22 @@ struct Modules {
 
 /// What [`rendered::rendered`] read of each module, kept across computations of the fact (the
 /// project keeps one, [`crate::Project::builds`]): by file, with a digest of its path and text,
-/// so an edit elsewhere (which drops the fact) does not parse the render chain again.
-#[derive(Debug, Default)]
-pub(crate) struct RenderCache(FxHashMap<FileId, (u64, Option<std::sync::Arc<rendered::Rendered>>)>);
+/// so an edit elsewhere (which drops the fact) does not parse the render chain again. The
+/// second map keeps, the same way, what [`owned::read_module`] read of each module.
+#[derive(Default)]
+pub(crate) struct RenderCache(
+    FxHashMap<FileId, (u64, Option<std::sync::Arc<rendered::Rendered>>)>,
+    FxHashMap<FileId, (u64, Option<std::sync::Arc<owned::Reading>>)>,
+);
+
+impl std::fmt::Debug for RenderCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RenderCache")
+            .field("rendered", &self.0.len())
+            .field("owned", &self.1.len())
+            .finish()
+    }
+}
 
 /// The walk from a build's entries (see the module documentation, *Propagation*).
 struct Walk<'w, R, F> {

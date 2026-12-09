@@ -1,0 +1,984 @@
+//! Which exported components every invocation in the program runs as Solid renders them
+//! (review 3 of lane B, B6: `solid_check`'s `Ask::Owned`, [`super::Builds::owned`]).
+//!
+//! Solid 2.0.4's `createComponent` runs a component under a fresh root
+//! (`createRoot(() => untrack(() => Comp(props)), { transparent: true })`), so a write in its
+//! setup meets the owned-scope guard (`setSignal`, `storeSetter`: `context` set, children
+//! allowed), unless a cleanup (`disposalDepth`) or a ref callback runs. A plain call
+//! (`Counter()`) runs it with whatever owner the caller has, maybe none. So a component is
+//! **owned** when every reference to it in the program is one that hands it to
+//! `createComponent`, evaluated where nothing of a cleanup or a ref callback can be running, and
+//! at least one chain of such tags starts in a root:
+//!
+//! - **A render form**: a JSX tag (`<C />`, `<ns.C />` of a namespace import), the first argument
+//!   of `createComponent` (`solid-js`, `@solidjs/web`), `<Dynamic component={C}>`'s value
+//!   (`@solidjs/web`, which renders it through `createComponent`), and `lazy(() =>
+//!   import("./c"))` (`solid-js`) bound to a `const`, which renders the module's default export
+//!   (or its `export` option's name) wherever its own tag is.
+//! - **Where it is evaluated**: walking up from the tag, only JSX children of a native element,
+//!   a fragment or a Solid control flow (`Show`, `For`, `Repeat`, `Switch`, `Match`, `Errored`,
+//!   `Loading` of `solid-js`, `Portal` of `@solidjs/web`: each reads its children in its own
+//!   computations), functions written as such a child (`{() => <C />}`, `<For>{(x) => <C
+//!   />}</For>`), and any expression or statement, up to: a top-level component of the module
+//!   (a function declaration, or a `const` bound to a function, whose binding nothing assigns:
+//!   the tag runs in that component's setup or its computations, so its chain continues from
+//!   that component's own references), a root (the callback written in place as the first
+//!   argument of `render` or `hydrate` of `@solidjs/web`, or `createRoot` of `solid-js`), or the
+//!   module's own top level (evaluated at load: a render form, no root). Anything else stops it:
+//!   another component's children or an attribute's value (a getter that component may read
+//!   anywhere, a cleanup included), a handler or any other function passed or stored, a class.
+//! - **Every reference**: of the component's binding in its own module and in every importer,
+//!   through re-exports (`export { C } from`, `export *`, `export { C }` of an import), each a
+//!   render form where it is evaluated; an export statement naming it is none. Type references
+//!   are none. A test runner's module (`solid_semantic::host::test_module`) is no importer: it is
+//!   no build of the app's.
+//! - **Nothing unknown imports it**: no module of the project that does not parse, no load of a
+//!   computed specifier (`import(x)`, `require(x)`, `import.meta.glob`), no specifier a host may
+//!   resolve elsewhere (an alias not proven to name one file under every host, a bare specifier
+//!   that resolves nowhere and names no asset). A module a namespace import uses otherwise, a
+//!   literal `import()` outside `lazy`, a `require`, or `export * as` reaches has every export
+//!   unowned, and so has every module it re-exports.
+//!
+//! Owned: reached from a root through tags, each step a component every reference of which is
+//! such a form (none other may be running inside a cleanup when it renders the next).
+
+use oxc_allocator::Allocator;
+use oxc_ast::AstKind;
+use oxc_ast::ast::{
+    Argument, BindingPattern, Declaration, ExportDefaultDeclarationKind, Expression,
+    ImportDeclarationSpecifier, JSXAttributeName, JSXElementName, JSXMemberExpressionObject,
+    ModuleExportName, Statement, VariableDeclarationKind,
+};
+use oxc_semantic::{AstNodes, NodeId, Scoping, SemanticBuilder};
+use oxc_syntax::symbol::SymbolId;
+use rustc_hash::{FxHashMap, FxHashSet};
+use solid_kernel::Span;
+
+use super::{FileFacts, read};
+use crate::graph::{FileId, ModuleGraph, Target as GraphTarget};
+use crate::query::relative_specifier;
+use crate::resolve::Resolver;
+use crate::scan::ImportKind;
+
+/// What a reference names: a component of the module, or an import's name.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Target {
+    Local(usize),
+    Import { specifier: String, name: String },
+}
+
+/// Where a render form is evaluated (see the module documentation).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Position {
+    /// In the setup (or a computation) of the module's component by that index.
+    Node(usize),
+    /// In a root's callback.
+    Root,
+    /// In the module's own top level.
+    Module,
+    /// Anywhere else, or not a render form.
+    Unowned,
+}
+
+/// An export of the module.
+#[derive(Clone, Debug)]
+pub(super) enum Export {
+    Local(usize),
+    From { specifier: String, name: String },
+}
+
+/// What one module says of its components and its references to them.
+#[derive(Debug, Default)]
+pub(super) struct Reading {
+    pub exports: FxHashMap<String, Export>,
+    /// `export * from` specifiers.
+    pub stars: Vec<String>,
+    /// The module's components: each one's function node span (as
+    /// `solid_semantic::calls::FnInfo::span` spells it).
+    pub nodes: Vec<Span>,
+    /// The components that are `lazy` wrappers (no function of the module's).
+    pub lazy: FxHashSet<usize>,
+    pub uses: Vec<(Target, Position)>,
+    /// Specifiers whose module is reached some other way than by its names.
+    pub opaque: Vec<String>,
+    /// The module may load a module no specifier names.
+    pub opaque_all: bool,
+}
+
+const CONTROL_FLOW: &[(&str, &str)] = &[
+    ("solid-js", "Show"),
+    ("solid-js", "For"),
+    ("solid-js", "Repeat"),
+    ("solid-js", "Switch"),
+    ("solid-js", "Match"),
+    ("solid-js", "Errored"),
+    ("solid-js", "Loading"),
+    ("@solidjs/web", "Portal"),
+];
+
+struct Module<'s, 'a> {
+    scoping: &'s Scoping,
+    nodes: &'s AstNodes<'a>,
+    /// Each value import's binding: its specifier and imported name (`default`, `*`).
+    imports: FxHashMap<SymbolId, (String, String)>,
+    /// Each component's binding: its index.
+    locals: FxHashMap<SymbolId, usize>,
+    /// Each component's function node: its index.
+    functions: FxHashMap<NodeId, usize>,
+    /// The roots' callbacks.
+    roots: FxHashSet<NodeId>,
+}
+
+impl Module<'_, '_> {
+    fn import_of(&self, symbol: Option<SymbolId>) -> Option<(&str, &str)> {
+        let (specifier, name) = self.imports.get(&symbol?)?;
+        Some((specifier.as_str(), name.as_str()))
+    }
+
+    fn reference_symbol(
+        &self,
+        identifier: &oxc_ast::ast::IdentifierReference<'_>,
+    ) -> Option<SymbolId> {
+        let reference = identifier.reference_id.get()?;
+        self.scoping.get_reference(reference).symbol_id()
+    }
+
+    /// Whether the element's name is one of Solid's control flows ([`CONTROL_FLOW`]).
+    fn control_flow(&self, name: &JSXElementName<'_>) -> bool {
+        let JSXElementName::IdentifierReference(name) = name else {
+            return false;
+        };
+        self.import_of(self.reference_symbol(name))
+            .is_some_and(|import| CONTROL_FLOW.contains(&import))
+    }
+
+    /// Whether the call's callee is the import `name` of one of `modules`.
+    fn calls(&self, call: &oxc_ast::ast::CallExpression<'_>, modules: &[&str], name: &str) -> bool {
+        let Expression::Identifier(callee) = call.callee.without_parentheses() else {
+            return false;
+        };
+        self.import_of(self.reference_symbol(callee))
+            .is_some_and(|(specifier, imported)| imported == name && modules.contains(&specifier))
+    }
+
+    /// Where the node `start` (a JSX element, a call) is evaluated.
+    fn position(&self, start: NodeId) -> Position {
+        let mut previous = start;
+        for ancestor in self.nodes.ancestor_ids(start) {
+            solid_kernel::work::tick();
+            match self.nodes.kind(ancestor) {
+                AstKind::JSXElement(element) => {
+                    // From its opening element: an attribute's value.
+                    if matches!(self.nodes.kind(previous), AstKind::JSXOpeningElement(_)) {
+                        return Position::Unowned;
+                    }
+                    let native =
+                        matches!(&element.opening_element.name, JSXElementName::Identifier(_));
+                    if !native && !self.control_flow(&element.opening_element.name) {
+                        return Position::Unowned;
+                    }
+                }
+                AstKind::JSXOpeningElement(_)
+                | AstKind::JSXAttribute(_)
+                | AstKind::JSXSpreadAttribute(_)
+                | AstKind::Class(_)
+                | AstKind::MethodDefinition(_)
+                | AstKind::PropertyDefinition(_)
+                | AstKind::StaticBlock(_) => return Position::Unowned,
+                AstKind::ArrowFunctionExpression(_) | AstKind::Function(_) => {
+                    if let Some(&index) = self.functions.get(&ancestor) {
+                        return Position::Node(index);
+                    }
+                    if self.roots.contains(&ancestor) {
+                        return Position::Root;
+                    }
+                    // A function written as a JSX child: the element above decides.
+                    if !matches!(
+                        self.nodes.parent_kind(ancestor),
+                        AstKind::JSXExpressionContainer(_)
+                    ) || !matches!(
+                        self.nodes.parent_kind(self.nodes.parent_id(ancestor)),
+                        AstKind::JSXElement(_) | AstKind::JSXFragment(_)
+                    ) {
+                        return Position::Unowned;
+                    }
+                }
+                AstKind::Program(_) => return Position::Module,
+                _ => {}
+            }
+            previous = ancestor;
+        }
+        Position::Unowned
+    }
+
+    /// What the reference at `node` (an identifier reference of a component or an import)
+    /// does: the node where it is a render form evaluated, or `None`.
+    fn render_form(&self, node: NodeId) -> Option<NodeId> {
+        let parent = self.nodes.parent_id(node);
+        match self.nodes.kind(parent) {
+            AstKind::JSXOpeningElement(_) => Some(self.nodes.parent_id(parent)),
+            AstKind::JSXExpressionContainer(_) => {
+                // `<Dynamic component={C}>`.
+                let attribute = self.nodes.parent_id(parent);
+                let AstKind::JSXAttribute(attribute) = self.nodes.kind(attribute) else {
+                    return None;
+                };
+                let JSXAttributeName::Identifier(name) = &attribute.name else {
+                    return None;
+                };
+                let opening = self.nodes.parent_id(self.nodes.parent_id(parent));
+                let AstKind::JSXOpeningElement(opening_element) = self.nodes.kind(opening) else {
+                    return None;
+                };
+                let JSXElementName::IdentifierReference(element) = &opening_element.name else {
+                    return None;
+                };
+                (name.name == "component"
+                    && self.import_of(self.reference_symbol(element))
+                        == Some(("@solidjs/web", "Dynamic")))
+                .then(|| self.nodes.parent_id(opening))
+            }
+            AstKind::CallExpression(call) => {
+                let first = call.arguments.first()?.as_expression()?;
+                let span = self.nodes.kind(node).span();
+                (first.without_parentheses().span() == span
+                    && self.calls(call, &["solid-js", "@solidjs/web"], "createComponent"))
+                .then_some(parent)
+            }
+            _ => None,
+        }
+    }
+}
+
+use oxc_span::GetSpan;
+
+/// The function node `expression` holds (a function or an arrow), if it is one.
+fn function_node<'a>(nodes: &AstNodes<'a>, expression: &Expression<'a>) -> Option<NodeId> {
+    let span = expression.without_parentheses().span();
+    match expression.without_parentheses() {
+        Expression::ArrowFunctionExpression(arrow) => Some(arrow.node_id.get()),
+        Expression::FunctionExpression(function) => Some(function.node_id.get()),
+        _ => {
+            let _ = (nodes, span);
+            None
+        }
+    }
+}
+
+/// What the module at `path` (`text`) says (see the module documentation); `None` when it
+/// does not parse.
+pub(super) fn read_module(path: &str, text: &str) -> Option<Reading> {
+    solid_kernel::work::add(text.len());
+    let allocator = Allocator::default();
+    let source_type = solid_syntax::source_type(path).ok()?;
+    let module = solid_syntax::parse_source(&allocator, text, source_type).ok()?;
+    let program = &module.program;
+    if !solid_semantic::depth::within(program, solid_check::depth::MAX_PLANNED_DEPTH) {
+        return None;
+    }
+    let semantic = SemanticBuilder::new()
+        .with_build_nodes(true)
+        .build(program)
+        .semantic;
+    let scoping = semantic.scoping();
+    let nodes = semantic.nodes();
+    let mut reading = Reading::default();
+    let mut imports: FxHashMap<SymbolId, (String, String)> = FxHashMap::default();
+    let mut locals: FxHashMap<SymbolId, usize> = FxHashMap::default();
+    let mut functions: FxHashMap<NodeId, usize> = FxHashMap::default();
+    // Each `lazy` component's binding: the specifier and name it renders.
+    let mut lazies: Vec<(SymbolId, Option<(String, String)>)> = Vec::new();
+    let mut lazy_imports: FxHashSet<NodeId> = FxHashSet::default();
+    let mut add_node =
+        |span: Span, function: Option<NodeId>, symbol: Option<SymbolId>, reading: &mut Reading| {
+            let index = reading.nodes.len();
+            reading.nodes.push(span);
+            if let Some(function) = function {
+                functions.insert(function, index);
+            }
+            if let Some(symbol) = symbol {
+                locals.insert(symbol, index);
+            }
+            index
+        };
+    // Imports first: `lazy` is recognized by its import.
+    for statement in &program.body {
+        if let Statement::ImportDeclaration(import) = statement
+            && !import.import_kind.is_type()
+        {
+            let Some(specifier) = import.source.value.as_str() else {
+                reading.opaque_all = true;
+                continue;
+            };
+            for item in import.specifiers.iter().flatten() {
+                let (local, imported) = match item {
+                    ImportDeclarationSpecifier::ImportSpecifier(named) => {
+                        if named.import_kind.is_type() {
+                            continue;
+                        }
+                        (&named.local, named.imported.name().to_string())
+                    }
+                    ImportDeclarationSpecifier::ImportDefaultSpecifier(default) => {
+                        (&default.local, "default".to_owned())
+                    }
+                    ImportDeclarationSpecifier::ImportNamespaceSpecifier(namespace) => {
+                        (&namespace.local, "*".to_owned())
+                    }
+                };
+                if let Some(symbol) = local.symbol_id.get() {
+                    imports.insert(symbol, (specifier.to_owned(), imported));
+                }
+            }
+        }
+    }
+    let is_import = |expression: &Expression<'_>, module: &[&str], name: &str| {
+        let Expression::Identifier(identifier) = expression.without_parentheses() else {
+            return false;
+        };
+        identifier
+            .reference_id
+            .get()
+            .and_then(|reference| scoping.get_reference(reference).symbol_id())
+            .and_then(|symbol| imports.get(&symbol))
+            .is_some_and(|(specifier, imported)| {
+                imported == name && module.contains(&specifier.as_str())
+            })
+    };
+    // The module's components: top-level function declarations and `const` bindings of a
+    // function (or of `lazy(() => import(…))`) nothing assigns.
+    for statement in &program.body {
+        solid_kernel::work::tick();
+        let declaration = match statement {
+            Statement::ExportDeclaration(export) => Some(&export.declaration),
+            Statement::ExportDefaultDeclaration(export) => {
+                match &export.declaration {
+                    ExportDefaultDeclarationKind::FunctionDeclaration(function) => {
+                        let symbol = function.id.as_ref().and_then(|id| id.symbol_id.get());
+                        let index = add_node(
+                            function.span,
+                            Some(function.node_id.get()),
+                            symbol,
+                            &mut reading,
+                        );
+                        reading
+                            .exports
+                            .insert("default".to_owned(), Export::Local(index));
+                    }
+                    ExportDefaultDeclarationKind::ArrowFunctionExpression(arrow) => {
+                        let index =
+                            add_node(arrow.span, Some(arrow.node_id.get()), None, &mut reading);
+                        reading
+                            .exports
+                            .insert("default".to_owned(), Export::Local(index));
+                    }
+                    _ => {}
+                }
+                None
+            }
+            _ => statement.as_declaration(),
+        };
+        match declaration {
+            Some(Declaration::FunctionDeclaration(function)) => {
+                if let Some(symbol) = function.id.as_ref().and_then(|id| id.symbol_id.get())
+                    && !scoping.symbol_is_mutated(symbol)
+                {
+                    add_node(
+                        function.span,
+                        Some(function.node_id.get()),
+                        Some(symbol),
+                        &mut reading,
+                    );
+                }
+            }
+            Some(Declaration::VariableDeclaration(variables))
+                if variables.kind == VariableDeclarationKind::Const =>
+            {
+                for declarator in &variables.declarations {
+                    let (BindingPattern::BindingIdentifier(id), Some(init)) =
+                        (&declarator.id, declarator.init.as_ref())
+                    else {
+                        continue;
+                    };
+                    let Some(symbol) = id.symbol_id.get() else {
+                        continue;
+                    };
+                    if let Some(function) = function_node(nodes, init) {
+                        let span = init.without_parentheses().span();
+                        add_node(span, Some(function), Some(symbol), &mut reading);
+                    } else if let Expression::CallExpression(call) = init.without_parentheses()
+                        && is_import(&call.callee, &["solid-js"], "lazy")
+                    {
+                        // `lazy(() => import("./c"))`, its name the `export` option's or `default`.
+                        let target = lazy_target(call, &mut lazy_imports);
+                        let index = add_node(call.span, None, Some(symbol), &mut reading);
+                        reading.lazy.insert(index);
+                        lazies.push((symbol, target));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    // The exports.
+    for statement in &program.body {
+        solid_kernel::work::tick();
+        match statement {
+            Statement::ExportDeclaration(export) => {
+                let declaration = &export.declaration;
+                let ids: Vec<(String, Option<SymbolId>)> = match declaration {
+                    Declaration::FunctionDeclaration(function) => function
+                        .id
+                        .iter()
+                        .map(|id| (id.name.to_string(), id.symbol_id.get()))
+                        .collect(),
+                    Declaration::VariableDeclaration(variables) => variables
+                        .declarations
+                        .iter()
+                        .filter_map(|declarator| match &declarator.id {
+                            BindingPattern::BindingIdentifier(id) => {
+                                Some((id.name.to_string(), id.symbol_id.get()))
+                            }
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                for (name, symbol) in ids {
+                    if let Some(&index) = symbol.and_then(|symbol| locals.get(&symbol)) {
+                        reading.exports.insert(name, Export::Local(index));
+                    }
+                }
+            }
+            Statement::ExportFromDeclaration(export) => {
+                if export.export_kind.is_type() {
+                    continue;
+                }
+                let Some(from) = export.source.value.as_str() else {
+                    reading.opaque_all = true;
+                    continue;
+                };
+                for specifier in &export.specifiers {
+                    reading.exports.insert(
+                        specifier.exported.name().to_string(),
+                        Export::From {
+                            specifier: from.to_owned(),
+                            name: specifier.local.name().to_string(),
+                        },
+                    );
+                }
+            }
+            Statement::ExportNamedDeclaration(export) => {
+                if export.export_kind.is_type() {
+                    continue;
+                }
+                for specifier in &export.specifiers {
+                    let exported = specifier.exported.name().to_string();
+                    let ModuleExportName::IdentifierReference(local) = &specifier.local else {
+                        continue;
+                    };
+                    let symbol = local
+                        .reference_id
+                        .get()
+                        .and_then(|reference| scoping.get_reference(reference).symbol_id());
+                    if let Some(&index) = symbol.and_then(|symbol| locals.get(&symbol)) {
+                        reading.exports.insert(exported, Export::Local(index));
+                    } else if let Some((specifier, name)) =
+                        symbol.and_then(|symbol| imports.get(&symbol))
+                    {
+                        if name == "*" {
+                            reading.opaque.push(specifier.clone());
+                        } else {
+                            reading.exports.insert(
+                                exported,
+                                Export::From {
+                                    specifier: specifier.clone(),
+                                    name: name.clone(),
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+            Statement::ExportDefaultDeclaration(export) => {
+                if let Some(Expression::Identifier(local)) = export
+                    .declaration
+                    .as_expression()
+                    .map(Expression::without_parentheses)
+                {
+                    let symbol = local
+                        .reference_id
+                        .get()
+                        .and_then(|reference| scoping.get_reference(reference).symbol_id());
+                    if let Some(&index) = symbol.and_then(|symbol| locals.get(&symbol)) {
+                        reading
+                            .exports
+                            .insert("default".to_owned(), Export::Local(index));
+                    } else if let Some((specifier, name)) =
+                        symbol.and_then(|symbol| imports.get(&symbol))
+                    {
+                        reading.exports.insert(
+                            "default".to_owned(),
+                            Export::From {
+                                specifier: specifier.clone(),
+                                name: name.clone(),
+                            },
+                        );
+                    }
+                }
+            }
+            Statement::ExportAllDeclaration(export) => {
+                let Some(from) = export.source.value.as_str() else {
+                    reading.opaque_all = true;
+                    continue;
+                };
+                if export.exported.is_some() {
+                    reading.opaque.push(from.to_owned());
+                } else {
+                    reading.stars.push(from.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    // The roots' callbacks.
+    let mut roots: FxHashSet<NodeId> = FxHashSet::default();
+    for node in nodes.iter() {
+        solid_kernel::work::tick();
+        match node.kind() {
+            AstKind::CallExpression(call) => {
+                let root = is_import(&call.callee, &["@solidjs/web"], "render")
+                    || is_import(&call.callee, &["@solidjs/web"], "hydrate")
+                    || is_import(&call.callee, &["solid-js"], "createRoot");
+                if root
+                    && let Some(Argument::ArrowFunctionExpression(arrow)) = call.arguments.first()
+                {
+                    roots.insert(arrow.node_id.get());
+                } else if root
+                    && let Some(Argument::FunctionExpression(function)) = call.arguments.first()
+                {
+                    roots.insert(function.node_id.get());
+                }
+                // `require(…)`: a literal names its module whole; anything else may be any.
+                if let Expression::Identifier(callee) = call.callee.without_parentheses()
+                    && callee.name == "require"
+                    && callee.reference_id.get().is_some_and(|reference| {
+                        scoping.get_reference(reference).symbol_id().is_none()
+                    })
+                {
+                    match call.arguments.first().and_then(Argument::as_expression) {
+                        Some(Expression::StringLiteral(literal)) if call.arguments.len() == 1 => {
+                            match literal.value.as_str() {
+                                Some(specifier) => reading.opaque.push(specifier.to_owned()),
+                                None => reading.opaque_all = true,
+                            }
+                        }
+                        _ => reading.opaque_all = true,
+                    }
+                }
+            }
+            AstKind::ImportExpression(import) => {
+                if lazy_imports.contains(&node.id()) {
+                    continue;
+                }
+                match &import.source {
+                    Expression::StringLiteral(literal) => match literal.value.as_str() {
+                        Some(specifier) => reading.opaque.push(specifier.to_owned()),
+                        None => reading.opaque_all = true,
+                    },
+                    _ => reading.opaque_all = true,
+                }
+            }
+            // `import.meta.glob(…)` and the like: any module.
+            AstKind::ImportMeta(_) => {
+                if let AstKind::StaticMemberExpression(member) = nodes.parent_kind(node.id())
+                    && member.property.name.starts_with("glob")
+                {
+                    reading.opaque_all = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    let module = Module {
+        scoping,
+        nodes,
+        imports,
+        locals,
+        functions,
+        roots,
+    };
+    // Each `lazy` component renders its target where its own tag is evaluated.
+    for (symbol, target) in &lazies {
+        let index = module.locals[symbol];
+        match target {
+            Some((specifier, name)) => reading.uses.push((
+                Target::Import {
+                    specifier: specifier.clone(),
+                    name: name.clone(),
+                },
+                Position::Node(index),
+            )),
+            None => reading.opaque_all = true,
+        }
+    }
+    // Every value reference of a component or an import.
+    for (&symbol, &index) in &module.locals {
+        uses_of(&module, symbol, &Target::Local(index), &mut reading);
+    }
+    for (&symbol, (specifier, name)) in &module.imports {
+        if name == "*" {
+            namespace_uses(&module, symbol, specifier, &mut reading);
+        } else {
+            let target = Target::Import {
+                specifier: specifier.clone(),
+                name: name.clone(),
+            };
+            uses_of(&module, symbol, &target, &mut reading);
+        }
+    }
+    Some(reading)
+}
+
+/// `lazy(() => import("…"))`'s module and name (its `export` option's, or `default`), the
+/// `import()` recorded among `lazy_imports`; `None` for any other form.
+fn lazy_target(
+    call: &oxc_ast::ast::CallExpression<'_>,
+    lazy_imports: &mut FxHashSet<NodeId>,
+) -> Option<(String, String)> {
+    let Some(Argument::ArrowFunctionExpression(arrow)) = call.arguments.first() else {
+        return None;
+    };
+    let Expression::ImportExpression(import) = arrow.get_expression()?.without_parentheses() else {
+        return None;
+    };
+    let Expression::StringLiteral(literal) = &import.source else {
+        return None;
+    };
+    lazy_imports.insert(import.node_id.get());
+    let name = match call.arguments.get(1).and_then(Argument::as_expression) {
+        None => "default".to_owned(),
+        Some(Expression::ObjectExpression(options)) => {
+            let [oxc_ast::ast::ObjectPropertyKind::ObjectProperty(property)] =
+                options.properties.as_slice()
+            else {
+                return None;
+            };
+            if property
+                .key
+                .static_name()
+                .is_none_or(|name| name.as_str() != Some("export"))
+            {
+                return None;
+            }
+            let Expression::StringLiteral(name) = &property.value else {
+                return None;
+            };
+            name.value.as_str()?.to_owned()
+        }
+        Some(_) => return None,
+    };
+    if call.arguments.len() > 2 {
+        return None;
+    }
+    Some((literal.value.as_str()?.to_owned(), name))
+}
+
+/// Each value reference of `symbol`: a render form where it is evaluated, or unowned (an export
+/// statement naming it is none).
+fn uses_of(module: &Module<'_, '_>, symbol: SymbolId, target: &Target, reading: &mut Reading) {
+    for &reference in module.scoping.get_resolved_reference_ids(symbol) {
+        solid_kernel::work::tick();
+        let reference = module.scoping.get_reference(reference);
+        if !reference.is_value() {
+            continue;
+        }
+        let node = reference.node_id();
+        match module.nodes.parent_kind(node) {
+            AstKind::ExportSpecifier(_) | AstKind::ExportDefaultDeclaration(_) => continue,
+            // The closing tag names the same element.
+            AstKind::JSXClosingElement(_) => continue,
+            _ => {}
+        }
+        let position = module
+            .render_form(node)
+            .map_or(Position::Unowned, |form| module.position(form));
+        reading.uses.push((target.clone(), position));
+    }
+}
+
+/// Each reference of the namespace import `symbol` of `specifier`: `<ns.C />` a render form of
+/// `C`, `ns.C` read otherwise an unowned use of `C`, anything else the whole module opaque.
+fn namespace_uses(
+    module: &Module<'_, '_>,
+    symbol: SymbolId,
+    specifier: &str,
+    reading: &mut Reading,
+) {
+    for &reference in module.scoping.get_resolved_reference_ids(symbol) {
+        solid_kernel::work::tick();
+        let reference = module.scoping.get_reference(reference);
+        if !reference.is_value() {
+            continue;
+        }
+        let node = reference.node_id();
+        let parent = module.nodes.parent_id(node);
+        match module.nodes.kind(parent) {
+            AstKind::JSXMemberExpression(member)
+                if matches!(
+                    member.object,
+                    JSXMemberExpressionObject::IdentifierReference(_)
+                ) =>
+            {
+                let target = Target::Import {
+                    specifier: specifier.to_owned(),
+                    name: member.property.name.to_string(),
+                };
+                match module.nodes.parent_kind(parent) {
+                    AstKind::JSXClosingElement(_) => {}
+                    AstKind::JSXOpeningElement(_) => {
+                        let element = module.nodes.parent_id(module.nodes.parent_id(parent));
+                        reading.uses.push((target, module.position(element)));
+                    }
+                    _ => reading.uses.push((target, Position::Unowned)),
+                }
+            }
+            AstKind::StaticMemberExpression(member) => reading.uses.push((
+                Target::Import {
+                    specifier: specifier.to_owned(),
+                    name: member.property.name.to_string(),
+                },
+                Position::Unowned,
+            )),
+            AstKind::ExportSpecifier(_) => reading.opaque.push(specifier.to_owned()),
+            _ => reading.opaque.push(specifier.to_owned()),
+        }
+    }
+}
+
+/// What [`read_module`] read of a module (by file, path and text), kept across computations.
+pub(super) type ReadingOf<'r> =
+    dyn FnMut(FileId, &str, &str) -> Option<std::sync::Arc<Reading>> + 'r;
+
+/// The project's owned components (see the module documentation): by module and the function
+/// node's span.
+pub(super) fn compute<'f, R: Resolver>(
+    graph: &ModuleGraph<R>,
+    facts: &impl Fn(FileId) -> FileFacts<'f>,
+    reading_of: &mut ReadingOf<'_>,
+    names: &mut dyn FnMut(&str, &str, FileId) -> bool,
+) -> FxHashSet<(FileId, Span)> {
+    let mut readings: FxHashMap<FileId, std::sync::Arc<Reading>> = FxHashMap::default();
+    // Each module's specifiers: the project file each names, `None` for a package's.
+    let mut edges: FxHashMap<FileId, FxHashMap<String, Option<FileId>>> = FxHashMap::default();
+    for file in graph.files() {
+        solid_kernel::work::tick();
+        let Some(path) = graph.path(file) else {
+            continue;
+        };
+        if path.split('/').any(|segment| segment == "node_modules")
+            || solid_semantic::host::test_module(path)
+        {
+            continue;
+        }
+        let Some(reading) = read(graph, facts, path).and_then(|text| reading_of(file, path, &text))
+        else {
+            return FxHashSet::default();
+        };
+        if reading.opaque_all {
+            return FxHashSet::default();
+        }
+        let mut named: FxHashMap<String, Option<FileId>> = FxHashMap::default();
+        for (record, target) in graph.imports(file) {
+            solid_kernel::work::tick();
+            if record.kind == ImportKind::TypeOnly {
+                continue;
+            }
+            let next = match target {
+                GraphTarget::External => None,
+                GraphTarget::Unresolved => {
+                    if relative_specifier(&record.specifier) || asset(&record.specifier) {
+                        None
+                    } else {
+                        return FxHashSet::default();
+                    }
+                }
+                GraphTarget::File(next) => {
+                    let Some(next_path) = graph.path(next) else {
+                        return FxHashSet::default();
+                    };
+                    if next_path
+                        .split('/')
+                        .any(|segment| segment == "node_modules")
+                    {
+                        None
+                    } else if names(path, &record.specifier, next) {
+                        Some(next)
+                    } else {
+                        return FxHashSet::default();
+                    }
+                }
+            };
+            match named.get(&record.specifier) {
+                Some(found) if *found != next => return FxHashSet::default(),
+                _ => {
+                    named.insert(record.specifier.clone(), next);
+                }
+            }
+        }
+        edges.insert(file, named);
+        readings.insert(file, reading);
+    }
+    // The module a specifier of `file` names.
+    let target_file = |file: FileId, specifier: &str| -> Result<Option<FileId>, ()> {
+        match edges.get(&file).and_then(|named| named.get(specifier)) {
+            Some(next) => Ok(*next),
+            None => Err(()),
+        }
+    };
+    // `name` of `file`, through its re-exports: the component, `Ok(None)` for no component of
+    // the project, `Err` for unknown.
+    let resolve = |file: FileId, name: &str| -> Result<Option<(FileId, usize)>, ()> {
+        let mut at = (file, name.to_owned());
+        for _ in 0..32 {
+            solid_kernel::work::tick();
+            let Some(reading) = readings.get(&at.0) else {
+                // A test runner's module, or one the walk does not read.
+                return Err(());
+            };
+            match reading.exports.get(&at.1) {
+                Some(Export::Local(index)) => return Ok(Some((at.0, *index))),
+                Some(Export::From { specifier, name }) => match target_file(at.0, specifier)? {
+                    Some(next) => at = (next, name.clone()),
+                    None => return Ok(None),
+                },
+                None => {
+                    if reading.stars.is_empty() {
+                        return Ok(None);
+                    }
+                    // Through `export *`: one star naming it, or unknown.
+                    let mut found = None;
+                    for star in &reading.stars {
+                        if let Some(next) = target_file(at.0, star)? {
+                            if found.is_some() {
+                                return Err(());
+                            }
+                            found = Some(next);
+                        }
+                    }
+                    match found {
+                        Some(next) => at.0 = next,
+                        None => return Ok(None),
+                    }
+                }
+            }
+        }
+        Err(())
+    };
+    // Unowned: every component an opaque module (or one it re-exports) holds.
+    let mut unowned: FxHashSet<(FileId, usize)> = FxHashSet::default();
+    let mut opaque: Vec<FileId> = Vec::new();
+    for (&file, reading) in &readings {
+        for specifier in &reading.opaque {
+            match target_file(file, specifier) {
+                Ok(Some(next)) => opaque.push(next),
+                Ok(None) => {}
+                Err(()) => return FxHashSet::default(),
+            }
+        }
+    }
+    let mut seen: FxHashSet<FileId> = FxHashSet::default();
+    while let Some(file) = opaque.pop() {
+        if !seen.insert(file) {
+            continue;
+        }
+        let Some(reading) = readings.get(&file) else {
+            continue;
+        };
+        unowned.extend((0..reading.nodes.len()).map(|index| (file, index)));
+        for export in reading.exports.values() {
+            if let Export::From { specifier, .. } = export
+                && let Ok(Some(next)) = target_file(file, specifier)
+            {
+                opaque.push(next);
+            }
+        }
+        for star in &reading.stars {
+            if let Ok(Some(next)) = target_file(file, star) {
+                opaque.push(next);
+            }
+        }
+    }
+    // The tags: by component, the components its setup renders; the roots' components.
+    let mut renders: FxHashMap<(FileId, usize), Vec<(FileId, usize)>> = FxHashMap::default();
+    let mut roots: Vec<(FileId, usize)> = Vec::new();
+    for (&file, reading) in &readings {
+        for (target, position) in &reading.uses {
+            solid_kernel::work::tick();
+            let component = match target {
+                Target::Local(index) => (file, *index),
+                Target::Import { specifier, name } => {
+                    let Ok(next) = target_file(file, specifier) else {
+                        return FxHashSet::default();
+                    };
+                    let Some(next) = next else {
+                        continue;
+                    };
+                    match resolve(next, name) {
+                        Ok(Some(component)) => component,
+                        Ok(None) => continue,
+                        Err(()) => {
+                            // Which component it names is not known: every one of the module.
+                            if let Some(reading) = readings.get(&next) {
+                                unowned.extend((0..reading.nodes.len()).map(|index| (next, index)));
+                            }
+                            continue;
+                        }
+                    }
+                }
+            };
+            match position {
+                Position::Unowned => {
+                    unowned.insert(component);
+                }
+                Position::Node(index) => renders.entry((file, *index)).or_default().push(component),
+                Position::Root => roots.push(component),
+                Position::Module => {}
+            }
+        }
+    }
+    // Reached from a root, each step owned.
+    let mut owned: FxHashSet<(FileId, usize)> = FxHashSet::default();
+    let mut stack: Vec<(FileId, usize)> = roots;
+    while let Some(component) = stack.pop() {
+        solid_kernel::work::tick();
+        if unowned.contains(&component) || !owned.insert(component) {
+            continue;
+        }
+        if let Some(next) = renders.get(&component) {
+            stack.extend(next.iter().copied());
+        }
+    }
+    owned
+        .into_iter()
+        .filter_map(|(file, index)| {
+            let reading = readings.get(&file)?;
+            (!reading.lazy.contains(&index)).then_some((file, *reading.nodes.get(index)?))
+        })
+        .collect()
+}
+
+/// A specifier that names an asset or a virtual module, never a module of the project's
+/// components: a stylesheet, an image, a font, `virtual:`, an icon set's.
+fn asset(specifier: &str) -> bool {
+    let path = specifier.split(['?', '#']).next().unwrap_or(specifier);
+    specifier.starts_with("virtual:")
+        || specifier.starts_with('\0')
+        || specifier.starts_with("~icons/")
+        || [
+            ".css", ".scss", ".sass", ".less", ".styl", ".pcss", ".svg", ".png", ".jpg", ".jpeg",
+            ".gif", ".webp", ".avif", ".ico", ".woff", ".woff2", ".ttf", ".otf", ".json", ".md",
+            ".txt", ".wasm",
+        ]
+        .iter()
+        .any(|extension| path.ends_with(extension))
+}
