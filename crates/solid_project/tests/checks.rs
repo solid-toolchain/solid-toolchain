@@ -205,9 +205,10 @@ export const View = (props) => {
   const plain = () => 1;
   return (
     <div data-class={count} data-title={doubled} data-a={(count)} data-b={store}
-         data-c={setCount} data-d={plain} data-e={later} onClick={count} ref={count}
+         data-c={setCount} data-d={plain} data-e={later} onClick={count}
          prop:value={count}>
       {count}
+      <b ref={count} />
       <Comp data-value={count} />
       <my-element data-value={count} />
       <i data-title={count()} />
@@ -221,6 +222,8 @@ function Shadow(count) { return <b data-title={count} />; }
     // report, review-a item 5): on Solid 2.0.4 the official compiler renders
     // `<div data-d="() => 1">`, the function's source text, never called (runtime twin
     // `data-fn.jsx`); TypeScript checks no `data-*` attribute's type, so it is reported.
+    // `ref={count}` sits on an element of its own: a `ref` no fact proves writes nothing (a
+    // signal's getter is none yet) is a writer of every attribute after them (review 3 B3).
     assert_eq!(
         local(&p, "/src/view.tsx", "solid/no-accessor-as-prop"),
         ["count", "doubled", "count", "plain"]
@@ -758,6 +761,12 @@ fn one_parse_equals_the_separate_entry_points() {
             // Unstated, a rule resting on the build (no-write-in-pure-computation) would
             // report here and defer there.
             build: Ok(solid_semantic::host::Build::Client),
+            // And that it compiles the module whatever `@jsx…` pragma it holds (no
+            // `requireImportSource`, review 3 F1), which a project host knows only from an
+            // attested Vite configuration: a pragma the compile reads as another runtime's
+            // (`@jsxImportSource @solidjs/web` followed by `@vitest-environment jsdom` in one
+            // comment) then leaves the module Solid's.
+            pragma_ignored: solid_semantic::host::Known::Known(true),
             ..Checks::default().render
         },
         ..Checks::default()
@@ -1189,10 +1198,31 @@ fn functions_written_as_attributes() {
         "const go = () => {};\nlet el = <div title={go} prop:title=\"configured\" />;",
         // A `const` object another statement may change.
         "const go = () => {};\nconst text = { title: \"c\" };\ntext[props.k] = \"x\";\nlet el = <div data-x={go} {...text} />;",
+        // Review 3 B3 (p/r3/refw e2, e3, p/r3/writers w4; runtime dom, dev and prod: `title="c"`):
+        // the element's own `ref` may write the attribute after it.
+        "const go = () => \"fn\";\nconst tip = (el) => { el.title = \"c\"; };\nlet el = <div title={go} ref={tip} />;",
+        "const go = () => \"fn\";\nlet el = <div title={go} ref={(el) => queueMicrotask(() => { el.title = \"c\"; })} />;",
+        "const go = () => \"fn\";\nlet el = <div title={go} ref={(el) => { el.title = \"c\"; }} />;",
+        "const go = () => \"fn\";\nlet el = <div title={go} ref={props.r} />;",
+        // Review 3 nit (p/r3/writers w13): a spread key no attribute may be named makes
+        // `setAttribute` throw, and the render stops.
+        "const go = () => \"fn\";\nlet el = <div title={go} {...{ \"title \": \"c\" }} />;",
     ] {
         let p = checked(&[("/src/a.jsx", source)]);
         assert!(
             local(&p, "/src/a.jsx", "solid/no-accessor-as-prop").is_empty(),
+            "{source}"
+        );
+    }
+    // A `ref` that only keeps the element writes nothing: still reported.
+    for source in [
+        "const go = () => \"fn\";\nlet kept;\nlet el = <div title={go} ref={kept} />;",
+        "const go = () => \"fn\";\nlet kept;\nlet el = <div title={go} ref={(el) => { kept = el; }} />;",
+    ] {
+        let p = checked(&[("/src/a.jsx", source)]);
+        assert_eq!(
+            local(&p, "/src/a.jsx", "solid/no-accessor-as-prop"),
+            ["go"],
             "{source}"
         );
     }
