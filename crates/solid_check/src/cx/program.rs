@@ -19,7 +19,8 @@ pub(crate) struct ProgramFacts {
     pub styles_known: bool,
     /// This module's text names `draggable`.
     pub module_draggable: bool,
-    /// No module branches on the build ([`flags::BUILD`]).
+    /// No module branches on the build (`ProgramScan::builds_agree`: [`flags::BUILD`], a module
+    /// the scan does not read, a global one build may lack read where a throw may be caught).
     pub builds_agree: bool,
 }
 
@@ -32,11 +33,11 @@ impl CheckCx<'_, '_> {
         let own = *self
             .shared
             .program
-            .get_or_init(|| program::scan_source(self.source()));
+            .get_or_init(|| program::scan_module(self.source(), self.module.source_type).flags);
         Some(ProgramFacts {
             styles_known: scan.styles_known(path) && own & flags::STYLE == 0,
             module_draggable: own & flags::DRAGGABLE != 0,
-            builds_agree: scan.builds_agree(path) && own & flags::BUILD == 0,
+            builds_agree: scan.builds_agree(path, own),
         })
     }
 }

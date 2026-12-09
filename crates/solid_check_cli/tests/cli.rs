@@ -4018,6 +4018,292 @@ fn a_vite_config_attests_hydration_to_draggable() {
     }
 }
 
+/// A probe of the review: its name, the files it adds, the reports expected.
+type Probe<'p> = (&'p str, Vec<(&'p str, &'p str)>, usize);
+
+/// Review lane-a B1: a hydrating app whose builds may render another tree is silent on a
+/// boolean ARIA state, whatever spells the branch (the server prints `aria-hidden="true"`, the
+/// client adopts it). Each `env.js` is a probe of the review, run in the official compiler's
+/// hydration: the node keeps the server's value. The control (`false`) is reported.
+#[test]
+fn a_build_branch_in_any_spelling_or_unread_keeps_hydration_silent() {
+    const ARIA: &str = "// @ts-nocheck\nimport { server } from './env.js';\nconst Server = () => <div id=\"handle\" aria-hidden=\"true\">Text</div>;\nconst Client = () => <div id=\"handle\" aria-hidden={true}>Text</div>;\nexport const App = server ? Server : Client;\n";
+    let rows = |dir: &Path| {
+        let (_, out, err) = run(dir, &["--no-types", "--no-cache"]);
+        assert!(!err.contains("error"), "{err}");
+        attested_reports(&out)
+            .into_iter()
+            .filter(|(file, _, rule)| {
+                file == "src/Aria.jsx" && rule == "solid/no-boolean-enumerated-attribute"
+            })
+            .count()
+    };
+    let config = |body: &str| {
+        format!(
+            "import {{ defineConfig }} from 'vite';\nimport solid from '@solidjs/vite-plugin';\nexport default defineConfig({body});\n"
+        )
+    };
+    let constant = config("{ plugins: [solid({ ssr: true })], define: { __SERVER__: 'false' } }");
+    let per_build = config(
+        "({ isSsrBuild }) => ({ plugins: [solid({ ssr: true })], define: { __SERVER__: JSON.stringify(!!isSsrBuild) } })",
+    );
+    let pkg = r#"{ "name": "env-pkg", "exports": { ".": { "node": "./server.js", "default": "./client.js" } } }"#;
+    let imports = r##"{ "type": "module", "imports": { "#env": { "node": "./src/server.js", "default": "./src/client.js" } } }"##;
+    let cases: Vec<Probe> = vec![
+        (
+            "b1-control",
+            vec![("src/env.js", "export const server = false;\n")],
+            1,
+        ),
+        (
+            "b1-define-control",
+            vec![
+                ("vite.config.js", &constant),
+                ("src/env.js", "export const server = false;\n"),
+            ],
+            1,
+        ),
+        (
+            "b1-t1",
+            vec![(
+                "src/env.js",
+                "export const server = typeof(window) === 'undefined';\n",
+            )],
+            0,
+        ),
+        (
+            "b1-t2",
+            vec![(
+                "src/env.js",
+                "export const server = typeof  window === 'undefined';\n",
+            )],
+            0,
+        ),
+        (
+            "b1-newline",
+            vec![(
+                "src/env.js",
+                "export const server = typeof\nwindow === 'undefined';\n",
+            )],
+            0,
+        ),
+        (
+            "b1-bracket",
+            vec![(
+                "src/env.js",
+                "export const server = import.meta.env['SSR'];\n",
+            )],
+            0,
+        ),
+        (
+            "b1-t3",
+            vec![(
+                "src/env.js",
+                "export const server = import.meta.env?.SSR;\n",
+            )],
+            0,
+        ),
+        (
+            "b1-destructure",
+            vec![(
+                "src/env.js",
+                "const { SSR } = import.meta.env;\nexport const server = SSR;\n",
+            )],
+            0,
+        ),
+        (
+            "b1-localstorage",
+            vec![(
+                "src/env.js",
+                "export const server = typeof localStorage === 'undefined';\n",
+            )],
+            0,
+        ),
+        (
+            "b1-builddir",
+            vec![
+                ("src/env.js", "export { server } from './build/env.js';\n"),
+                ("src/build/env.js", "export const server = false;\n"),
+            ],
+            0,
+        ),
+        (
+            "b1-package",
+            vec![
+                ("src/env.js", "export { server } from 'env-pkg';\n"),
+                ("node_modules/env-pkg/package.json", pkg),
+            ],
+            0,
+        ),
+        (
+            "b1-imports",
+            vec![
+                ("package.json", imports),
+                ("src/env.js", "export { server } from '#env';\n"),
+            ],
+            0,
+        ),
+        (
+            "b1-define",
+            vec![
+                ("vite.config.js", &per_build),
+                ("src/env.js", "export const server = __SERVER__;\n"),
+            ],
+            0,
+        ),
+        (
+            "b1-caught",
+            vec![(
+                "src/env.js",
+                "let found = false;\ntry { found = !!window; } catch {}\nexport const server = !found;\n",
+            )],
+            0,
+        ),
+    ];
+    for (name, extra, expected) in cases {
+        let mut files = vec![("src/Aria.jsx", ARIA)];
+        files.extend(extra);
+        let dir = attested_project(name, Some("solid({ ssr: true })"), &files);
+        assert_eq!(rows(&dir), expected, "{name}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    // Outside the root, and through a link the walk does not follow.
+    let dir = attested_project(
+        "b1-outside",
+        Some("solid({ ssr: true })"),
+        &[("src/Aria.jsx", ARIA)],
+    );
+    let shared = dir.with_extension("shared");
+    let _ = std::fs::remove_dir_all(&shared);
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::write(shared.join("env.js"), "export const server = false;\n").unwrap();
+    let up = format!(
+        "export {{ server }} from '../../{}/env.js';\n",
+        shared.file_name().unwrap().to_str().unwrap()
+    );
+    std::fs::write(dir.join("src/env.js"), &up).unwrap();
+    assert_eq!(rows(&dir), 0, "b1-outside");
+    std::fs::remove_file(dir.join("src/env.js")).unwrap();
+    std::os::unix::fs::symlink(shared.join("env.js"), dir.join("src/env.js")).unwrap();
+    assert_eq!(rows(&dir), 0, "b1-symlink");
+    std::fs::remove_file(dir.join("src/env.js")).unwrap();
+    std::fs::write(dir.join("src/env.js"), "export const server = false;\n").unwrap();
+    assert_eq!(rows(&dir), 1, "b1-outside-control");
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(shared).unwrap();
+}
+
+/// Review lane-a B2: a client-only app whose stylesheet or page stops the drag (each probe
+/// proven in Chrome: the page's CSS applies, no `dragstart` either way) is silent; the
+/// control (paint only) is reported.
+#[test]
+fn a_style_the_scan_reads_as_the_browser_does_keeps_draggable_silent() {
+    const DRAG: &str =
+        "// @ts-nocheck\nexport function D() { return <div id=\"handle\" draggable>Move</div>; }\n";
+    let rows = |dir: &Path| {
+        let (_, out, err) = run(dir, &["--no-types", "--no-cache"]);
+        assert!(!err.contains("error"), "{err}");
+        attested_reports(&out)
+            .into_iter()
+            .filter(|(file, _, rule)| {
+                file == "src/App.jsx" && rule == "solid/no-boolean-enumerated-attribute"
+            })
+            .count()
+    };
+    let page = |body: &str| {
+        format!(
+            "<!doctype html><html><body>{body}<script type=\"module\" src=\"/src/App.jsx\"></script></body></html>\n"
+        )
+    };
+    let unquoted = page("<div id=root style=display:none></div>");
+    let spaced = page("<div id=root style = display:none></div>");
+    let dist = page("<link rel=stylesheet href=\"/dist/x.css\"><div id=root></div>");
+    let cases: Vec<Probe> = vec![
+        (
+            "b2-control",
+            vec![("src/app.css", "#handle { color: #333 }\n")],
+            1,
+        ),
+        (
+            "b2-css-eof",
+            vec![("src/app.css", "#handle { pointer-events: none")],
+            0,
+        ),
+        (
+            "b2-comment",
+            vec![(
+                "src/app.css",
+                ".a{font-family:\"/*\"} #handle{pointer-events:none} .b{font-family:\"*/\"}\n",
+            )],
+            0,
+        ),
+        ("b2-unquoted", vec![("index.html", &unquoted)], 0),
+        ("b2-spaced", vec![("index.html", &spaced)], 0),
+        (
+            "b2-import-build",
+            vec![
+                ("src/app.css", "@import \"./build/x.css\";\n"),
+                ("src/build/x.css", "#handle { pointer-events: none }\n"),
+            ],
+            0,
+        ),
+        (
+            "b2-link-dist",
+            vec![
+                ("index.html", &dist),
+                ("dist/x.css", "#handle { pointer-events: none }\n"),
+            ],
+            0,
+        ),
+        (
+            "b2-comment-import",
+            vec![
+                ("src/theme-user.js", "import /* init */ 'theme';\n"),
+                (
+                    "node_modules/theme/package.json",
+                    r#"{ "name": "theme", "main": "index.js" }"#,
+                ),
+                (
+                    "node_modules/theme/index.js",
+                    "document.head.append(Object.assign(document.createElement('style'), { textContent: '#handle{pointer-events:none}' }));\n",
+                ),
+            ],
+            0,
+        ),
+    ];
+    for (name, extra, expected) in cases {
+        let mut files = vec![("src/App.jsx", DRAG)];
+        files.extend(extra);
+        let dir = attested_project(name, Some("solid()"), &files);
+        assert_eq!(rows(&dir), expected, "{name}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    // An `@import` out of the root (not normalised before), and a stylesheet that is a link.
+    let dir = attested_project("b2-outside", Some("solid()"), &[("src/App.jsx", DRAG)]);
+    let shared = dir.with_extension("shared");
+    let _ = std::fs::remove_dir_all(&shared);
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::write(
+        shared.join("outside2.css"),
+        "#handle { pointer-events: none }\n",
+    )
+    .unwrap();
+    let import = format!(
+        "@import \"../../{}/outside2.css\";\n",
+        shared.file_name().unwrap().to_str().unwrap()
+    );
+    std::fs::write(dir.join("src/app.css"), &import).unwrap();
+    assert_eq!(rows(&dir), 0, "b2-import-outside");
+    std::fs::remove_file(dir.join("src/app.css")).unwrap();
+    std::os::unix::fs::symlink(shared.join("outside2.css"), dir.join("src/app.css")).unwrap();
+    assert_eq!(rows(&dir), 0, "b2-css-symlink");
+    std::fs::remove_file(dir.join("src/app.css")).unwrap();
+    std::fs::write(dir.join("src/app.css"), "#handle { color: red }\n").unwrap();
+    assert_eq!(rows(&dir), 1, "b2-outside-control");
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(shared).unwrap();
+}
+
 /// H1 in `--watch`, a directory's contents its events may not name (inotify never reports a
 /// file written in a new directory before it watched it; a directory moved in is one event):
 /// the watch reads what a directory created or moved in holds. `mkdir -p` with a second app's

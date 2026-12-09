@@ -22,10 +22,18 @@
 //!   the element the server printed from the same JSX (hydration's premise; a program that
 //!   breaks it otherwise warns at run time).
 //!
-//! The scan is text: a token is looked for in each module's ASCII-lowercased text, so a name
-//! in a comment or a string counts too (only ever toward unknown). Each module's flags are kept
+//! The scan reads text and syntax: a token is looked for in each module's ASCII-lowercased
+//! text, so a name in a comment or a string counts too (only ever toward unknown); each module
+//! is parsed for what text cannot settle (a build branch in any spelling, the modules it
+//! imports: [`scan_module`]); a stylesheet is read as CSS's tokenizer reads it and a page as
+//! HTML's ([`stylesheet_unknown`], [`tags`]). What the scan does not read (a module that does
+//! not parse, a relative import outside the root or in an unscanned directory, a link) is
+//! unknown (review lane-a B1, B2). Each module's flags are kept
 //! by path, so a host checking a module replaces the copy on disk with the text it checks
 //! ([`ProgramScan::flags_without`] and [`scan_source`]).
+
+use oxc_ast::ast::Expression;
+use oxc_span::SourceType;
 
 /// The CSS properties whose value never changes whether a press reaches an element or
 /// whether the element has a box: paint, the font's face, inline text decoration. Anything
@@ -175,8 +183,12 @@ pub const STYLE_TOKENS: [&str; 51] = [
 ];
 
 /// Tokens of a module's lowercased text that may make the server render another tree than
-/// the client at the same place.
-pub const BUILD_TOKENS: [&str; 26] = [
+/// the client at the same place (a Vite configuration that defines per build: `isSsrBuild`,
+/// `ssrBuild`, per-environment `environments`).
+pub const BUILD_TOKENS: [&str; 29] = [
+    "isssrbuild",
+    "ssrbuild",
+    "environments",
     "isserver",
     "env.ssr",
     "typeof window",
@@ -252,6 +264,11 @@ pub mod flags {
     /// the host's scan, never by [`super::scan_source`]; kept so a file event can tell when
     /// that import comes to land inside (review lane-a (c)).
     pub const OUTSIDE: u8 = 8;
+    /// A `try` statement or an error boundary ([`super::CATCH_TOKENS`]): a throw in one build
+    /// may render something else.
+    pub const CATCHES: u8 = 16;
+    /// A read of a global the builds may not hold alike ([`super::SHARED_GLOBALS`]).
+    pub const GLOBAL: u8 = 32;
 }
 
 /// What a project host read of the program under its root.
@@ -322,29 +339,424 @@ impl ProgramScan {
             .is_ok()
     }
 
-    /// Whether, apart from the checked module, no module branches on the build.
-    pub fn builds_agree(&self, path: Option<&str>) -> bool {
-        self.flags_without(path) & flags::BUILD == 0
+    /// Whether no module branches on the build, the checked module (`path`) read as `own`
+    /// (its text's [`scan_module`] flags; its entry here for what only the host's walk knows,
+    /// [`flags::OUTSIDE`]): no module names a branch ([`flags::BUILD`]), none loads a module
+    /// the scan does not read ([`flags::OUTSIDE`]: it may branch), and no global one build
+    /// may lack is read where a throw may be caught ([`flags::GLOBAL`] and
+    /// [`flags::CATCHES`], in any modules).
+    pub fn builds_agree(&self, path: Option<&str>, own: u8) -> bool {
+        let entry = self
+            .modules
+            .iter()
+            .find(|(module, _)| Some(&**module) == path)
+            .map_or(0, |(_, flags)| *flags & flags::OUTSIDE);
+        let all = self.flags_without(path) | own | entry;
+        all & (flags::BUILD | flags::OUTSIDE) == 0
+            && all & (flags::GLOBAL | flags::CATCHES) != flags::GLOBAL | flags::CATCHES
     }
 }
 
-/// A source module's [`flags`].
+/// A source module's [`flags`], its dialect unknown (TSX, then TypeScript: [`scan_module`]).
 pub fn scan_source(text: &str) -> u8 {
+    scan_any(text).flags
+}
+
+/// [`scan_module`] for a text whose dialect is unknown: TSX, then TypeScript where TSX does
+/// not parse it (`<T>x` is a cast there).
+pub fn scan_any(text: &str) -> ModuleScan {
+    let tsx = scan_module(text, SourceType::tsx());
+    if tsx.parsed {
+        return tsx;
+    }
+    let ts = scan_module(text, SourceType::ts());
+    if ts.parsed { ts } else { tsx }
+}
+
+/// What the program scan reads of one source module ([`scan_module`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModuleScan {
+    /// Its [`flags`].
+    pub flags: u8,
+    /// The module specifiers it loads, from its syntax tree (`import`, `export … from`,
+    /// `import("x")`, `require("x")`, `import x = require("x")`; type-only ones aside), or
+    /// from its text where it does not parse.
+    pub specifiers: Vec<String>,
+    /// Whether it parsed.
+    pub parsed: bool,
+}
+
+/// A source module's [`flags`] and the modules it loads, from its text (the tokens) and its
+/// syntax tree (review lane-a B1, B2):
+///
+/// - [`flags::STYLE`]: a [`STYLE_TOKENS`] token, an anchor, an import of a package not
+///   [`quiet`], or an import whose specifier is not a string the module spells.
+/// - [`flags::BUILD`]: a [`BUILD_TOKENS`] token; `typeof` of a global (a name the module does
+///   not bind, `typeof window`, `typeof(window)`, `typeof\nlocalStorage`, `typeof
+///   globalThis.x` in any spelling); `in` on a global (`"window" in globalThis`); any
+///   `import.meta` but a read of `import.meta.env`'s `DEV`, `PROD`, `MODE`, `BASE_URL` or a
+///   `VITE_` key (the same in both builds: `import.meta.env.SSR`, `import.meta.env["SSR"]`,
+///   `import.meta.env?.SSR`, `const { SSR } = import.meta.env` are not) or a call of
+///   `import.meta.glob`; an import of a package not [`quiet`] (its export conditions, or its
+///   own code, may hand each build another value) or not spelled; a module that does not
+///   parse.
+/// - [`flags::BUILD`] too: the global object read (`globalThis` but for a member of
+///   [`SHARED_GLOBALS`], `global`): what it holds differs by build
+///   (`Reflect.has(globalThis, "window")`).
+/// - [`flags::GLOBAL`]: a read of a global neither build is known to hold alike (anything but
+///   [`SHARED_GLOBALS`]: `window`, `document`, `process`, `localStorage`, ...): one build may
+///   throw there.
+/// - [`flags::CATCHES`]: a `try` statement, or a token of an error boundary
+///   ([`CATCH_TOKENS`]): a throw in one build may then be caught and render something else.
+/// - [`flags::DRAGGABLE`]: the text names `draggable`.
+///
+/// Types are not read (an annotation names `HTMLElement` and runs nothing).
+pub fn scan_module(text: &str, source_type: SourceType) -> ModuleScan {
+    // A stack sized for the text: any nesting is walked (#54).
+    solid_kernel::stack::for_source(text, || scan_module_on_stack(text, source_type))
+}
+
+fn scan_module_on_stack(text: &str, source_type: SourceType) -> ModuleScan {
     let lower = text.to_ascii_lowercase();
     let mut found = 0;
-    if STYLE_TOKENS.iter().any(|token| lower.contains(token))
-        || anchors(&lower)
-        || !imports_quiet(text)
-    {
+    if STYLE_TOKENS.iter().any(|token| lower.contains(token)) || anchors(&lower) {
         found |= flags::STYLE;
     }
     if BUILD_TOKENS.iter().any(|token| lower.contains(token)) {
         found |= flags::BUILD;
     }
+    if CATCH_TOKENS.iter().any(|token| lower.contains(token)) {
+        found |= flags::CATCHES;
+    }
     if lower.contains("draggable") {
         found |= flags::DRAGGABLE;
     }
-    found
+    let allocator = oxc_allocator::Allocator::default();
+    let Ok(module) = solid_syntax::parse_source(&allocator, text, source_type) else {
+        // Unread: anything may hold.
+        let (specifiers, _) = specifiers(text);
+        return ModuleScan {
+            flags: found | flags::STYLE | flags::BUILD | flags::GLOBAL | flags::CATCHES,
+            specifiers: specifiers.into_iter().map(str::to_owned).collect(),
+            parsed: false,
+        };
+    };
+    let scoping = oxc_semantic::SemanticBuilder::new()
+        .with_build_nodes(false)
+        .build(&module.program)
+        .semantic
+        .into_scoping();
+    let mut walk = ModuleWalk {
+        scoping: &scoping,
+        flags: 0,
+        specifiers: Vec::new(),
+    };
+    oxc_ast_visit::Visit::visit_program(&mut walk, &module.program);
+    found |= walk.flags;
+    if walk.specifiers.iter().any(|specifier| !quiet(specifier)) {
+        found |= flags::STYLE | flags::BUILD;
+    }
+    ModuleScan {
+        flags: found,
+        specifiers: walk.specifiers,
+        parsed: true,
+    }
+}
+
+/// Tokens of a module's lowercased text that may catch a throw and render something else: an
+/// error boundary, a promise's `catch`.
+pub const CATCH_TOKENS: [&str; 5] = [
+    "errorboundary",
+    "errored",
+    "catcherror",
+    ".catch(",
+    "onerror",
+];
+
+/// The globals both builds hold alike (ECMAScript's, and the few hosts' globals Node and
+/// browsers share): a read of any other may throw in one build ([`flags::GLOBAL`]).
+pub const SHARED_GLOBALS: [&str; 76] = [
+    "AbortController",
+    "AbortSignal",
+    "AggregateError",
+    "Array",
+    "ArrayBuffer",
+    "Atomics",
+    "BigInt",
+    "BigInt64Array",
+    "BigUint64Array",
+    "Blob",
+    "Boolean",
+    "DataView",
+    "Date",
+    "Error",
+    "EvalError",
+    "FinalizationRegistry",
+    "Float32Array",
+    "Float64Array",
+    "FormData",
+    "Function",
+    "Headers",
+    "Infinity",
+    "Int16Array",
+    "Int32Array",
+    "Int8Array",
+    "Intl",
+    "JSON",
+    "Map",
+    "Math",
+    "NaN",
+    "Number",
+    "Object",
+    "Promise",
+    "Proxy",
+    "RangeError",
+    "ReferenceError",
+    "Reflect",
+    "RegExp",
+    "Request",
+    "Response",
+    "Set",
+    "SharedArrayBuffer",
+    "String",
+    "Symbol",
+    "SyntaxError",
+    "TextDecoder",
+    "TextEncoder",
+    "TypeError",
+    "URIError",
+    "URL",
+    "URLSearchParams",
+    "Uint16Array",
+    "Uint32Array",
+    "Uint8Array",
+    "Uint8ClampedArray",
+    "WeakMap",
+    "WeakRef",
+    "WeakSet",
+    "atob",
+    "btoa",
+    "clearInterval",
+    "clearTimeout",
+    "console",
+    "decodeURI",
+    "decodeURIComponent",
+    "encodeURI",
+    "encodeURIComponent",
+    "fetch",
+    "isFinite",
+    "isNaN",
+    "parseFloat",
+    "parseInt",
+    "queueMicrotask",
+    "setInterval",
+    "setTimeout",
+    "structuredClone",
+];
+
+/// The `import.meta.env` keys Vite gives both builds alike.
+fn same_env_key(key: &str) -> bool {
+    matches!(key, "DEV" | "PROD" | "MODE" | "BASE_URL") || key.starts_with("VITE_")
+}
+
+/// [`scan_module`]'s walk of the syntax tree.
+struct ModuleWalk<'s> {
+    scoping: &'s oxc_semantic::Scoping,
+    flags: u8,
+    specifiers: Vec<String>,
+}
+
+impl ModuleWalk<'_> {
+    /// Whether `expression` (under parentheses, TypeScript wrappers and member chains) is
+    /// rooted in a name the module does not bind.
+    fn global_root(&self, expression: &oxc_ast::ast::Expression<'_>) -> bool {
+        use oxc_ast::ast::Expression;
+        let mut current = expression;
+        loop {
+            current = current.without_parentheses().get_inner_expression();
+            match current {
+                Expression::StaticMemberExpression(member) => current = &member.object,
+                Expression::ComputedMemberExpression(member) => current = &member.object,
+                Expression::ChainExpression(chain) => match chain.expression.as_member_expression()
+                {
+                    Some(member) => current = member.object(),
+                    None => return false,
+                },
+                Expression::Identifier(identifier) => return self.unbound(identifier),
+                _ => return false,
+            }
+        }
+    }
+
+    fn unbound(&self, identifier: &oxc_ast::ast::IdentifierReference<'_>) -> bool {
+        identifier
+            .reference_id
+            .get()
+            .is_none_or(|reference| self.scoping.get_reference(reference).symbol_id().is_none())
+    }
+
+    /// A specifier the module loads: a string it spells, or (anything else) unknown.
+    fn load(&mut self, source: &oxc_ast::ast::Expression<'_>) {
+        use oxc_ast::ast::Expression;
+        match source.without_parentheses() {
+            Expression::StringLiteral(literal) => {
+                self.specifiers.push(literal.value.display().to_string())
+            }
+            Expression::TemplateLiteral(template) if template.expressions.is_empty() => {
+                match template
+                    .quasis
+                    .first()
+                    .and_then(|quasi| quasi.value.cooked.as_ref())
+                {
+                    Some(cooked) => self.specifiers.push(cooked.display().to_string()),
+                    None => self.flags |= flags::STYLE | flags::BUILD,
+                }
+            }
+            _ => self.flags |= flags::STYLE | flags::BUILD,
+        }
+    }
+}
+
+impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
+    // Types run nothing.
+    fn visit_ts_type(&mut self, _: &oxc_ast::ast::TSType<'a>) {}
+    fn visit_ts_interface_declaration(&mut self, _: &oxc_ast::ast::TSInterfaceDeclaration<'a>) {}
+    fn visit_ts_type_alias_declaration(&mut self, _: &oxc_ast::ast::TSTypeAliasDeclaration<'a>) {}
+
+    fn visit_import_declaration(&mut self, import: &oxc_ast::ast::ImportDeclaration<'a>) {
+        if !import.import_kind.is_type() {
+            self.specifiers
+                .push(import.source.value.display().to_string());
+        }
+    }
+
+    fn visit_export_from_declaration(&mut self, export: &oxc_ast::ast::ExportFromDeclaration<'a>) {
+        if !export.export_kind.is_type() {
+            self.specifiers
+                .push(export.source.value.display().to_string());
+        }
+    }
+
+    fn visit_export_all_declaration(&mut self, export: &oxc_ast::ast::ExportAllDeclaration<'a>) {
+        if !export.export_kind.is_type() {
+            self.specifiers
+                .push(export.source.value.display().to_string());
+        }
+    }
+
+    fn visit_ts_import_equals_declaration(
+        &mut self,
+        import: &oxc_ast::ast::TSImportEqualsDeclaration<'a>,
+    ) {
+        if let oxc_ast::ast::TSModuleReference::ExternalModuleReference(reference) =
+            &import.module_reference
+            && !import.import_kind.is_type()
+        {
+            self.specifiers
+                .push(reference.expression.value.display().to_string());
+        }
+    }
+
+    fn visit_import_expression(&mut self, import: &oxc_ast::ast::ImportExpression<'a>) {
+        self.load(&import.source);
+        if let Some(options) = &import.options {
+            self.visit_expression(options);
+        }
+    }
+
+    fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+        use oxc_ast::ast::Expression;
+        if let Expression::Identifier(callee) = call.callee.without_parentheses()
+            && callee.name == "require"
+            && self.unbound(callee)
+        {
+            match call
+                .arguments
+                .first()
+                .and_then(|argument| argument.as_expression())
+            {
+                Some(source) => self.load(source),
+                None => self.flags |= flags::STYLE | flags::BUILD,
+            }
+        }
+        oxc_ast_visit::walk::walk_call_expression(self, call);
+    }
+
+    fn visit_expression(&mut self, expression: &Expression<'a>) {
+        // `import.meta.env.DEV` (a key both builds hold alike) and `import.meta.glob`: read.
+        if let Some(member) = expression.as_member_expression()
+            && let Some(key) = member.static_property_name()
+        {
+            let object = member.object().without_parentheses();
+            if matches!(object, Expression::ImportMeta(_))
+                && matches!(key.as_str(), Some("glob" | "globEager"))
+            {
+                return;
+            }
+            // `globalThis.JSON`: a global both builds hold alike.
+            if let Expression::Identifier(global) = object
+                && global.name == "globalThis"
+                && self.unbound(global)
+                && key
+                    .as_str()
+                    .is_some_and(|key| SHARED_GLOBALS.contains(&key))
+            {
+                return;
+            }
+            if let Some(inner) = object.as_member_expression()
+                && matches!(
+                    inner.object().without_parentheses(),
+                    Expression::ImportMeta(_)
+                )
+                && inner
+                    .static_property_name()
+                    .is_some_and(|name| name.as_str() == Some("env"))
+                && key.as_str().is_some_and(same_env_key)
+            {
+                return;
+            }
+        }
+        match expression {
+            Expression::ImportMeta(_) => self.flags |= flags::BUILD,
+            Expression::UnaryExpression(unary)
+                if unary.operator == oxc_syntax::operator::UnaryOperator::Typeof =>
+            {
+                if self.global_root(&unary.argument) {
+                    self.flags |= flags::BUILD;
+                }
+                // `typeof name` never throws: the name is no read that may.
+                if matches!(
+                    unary.argument.without_parentheses().get_inner_expression(),
+                    Expression::Identifier(_)
+                ) {
+                    return;
+                }
+            }
+            Expression::BinaryExpression(binary)
+                if binary.operator == oxc_syntax::operator::BinaryOperator::In
+                    && self.global_root(&binary.right) =>
+            {
+                self.flags |= flags::BUILD;
+            }
+            _ => {}
+        }
+        oxc_ast_visit::walk::walk_expression(self, expression);
+    }
+
+    fn visit_identifier_reference(&mut self, identifier: &oxc_ast::ast::IdentifierReference<'a>) {
+        if self.unbound(identifier) && !SHARED_GLOBALS.contains(&identifier.name.as_str()) {
+            self.flags |= flags::GLOBAL;
+            // The global object read as a value: what it holds differs by build.
+            if matches!(identifier.name.as_str(), "globalThis" | "global") {
+                self.flags |= flags::BUILD;
+            }
+        }
+    }
+
+    fn visit_try_statement(&mut self, statement: &oxc_ast::ast::TryStatement<'a>) {
+        self.flags |= flags::CATCHES;
+        oxc_ast_visit::walk::walk_try_statement(self, statement);
+    }
 }
 
 /// Whether lowercased text writes an `<a` tag (`<a>`, `<a href…>`, `<A …>` of the router,
@@ -419,12 +831,6 @@ pub fn quiet(specifier: &str) -> bool {
         })
 }
 
-/// Whether every specifier `text` names is [`quiet`], none dynamic.
-fn imports_quiet(text: &str) -> bool {
-    let (found, dynamic) = specifiers(text);
-    !dynamic && found.into_iter().all(quiet)
-}
-
 fn is_ident(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$'
 }
@@ -432,15 +838,40 @@ fn is_ident(byte: u8) -> bool {
 /// Why a plain stylesheet's text leaves the style picture unknown, `None` when every
 /// declaration is [`HARMLESS`] and every at-rule wraps rules ([`AT_RULES`]). `import` answers
 /// whether an `@import`'s target is a file the scan reads (a relative path under the root).
+///
+/// Read as CSS's tokenizer does (review lane-a B2): a comment only outside a string (a string
+/// ends at its quote or a newline), an escape keeps the character it escapes, nothing in
+/// parentheses or brackets ends a statement (`url(data:…;base64,…)`), and the end of the text
+/// ends the statement and the blocks still open (`#a { pointer-events: none` applies).
 pub fn stylesheet_unknown(text: &str, import: &dyn Fn(&str) -> bool) -> Option<String> {
-    let text = strip_comments(text);
     let mut buffer = String::new();
-    let mut chars = text.chars();
+    let mut depth = 0usize;
+    let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
         match ch {
+            '/' if chars.peek() == Some(&'*') => {
+                chars.next();
+                let mut last = '\0';
+                for next in chars.by_ref() {
+                    if last == '*' && next == '/' {
+                        break;
+                    }
+                    last = next;
+                }
+                buffer.push(' ');
+            }
+            '\\' => {
+                buffer.push(ch);
+                if let Some(escaped) = chars.next() {
+                    buffer.push(escaped);
+                }
+            }
             '"' | '\'' => {
                 buffer.push(ch);
                 while let Some(next) = chars.next() {
+                    if next == '\n' {
+                        break;
+                    }
                     buffer.push(next);
                     if next == '\\' {
                         if let Some(escaped) = chars.next() {
@@ -451,7 +882,15 @@ pub fn stylesheet_unknown(text: &str, import: &dyn Fn(&str) -> bool) -> Option<S
                     }
                 }
             }
-            '{' => {
+            '(' | '[' => {
+                depth += 1;
+                buffer.push(ch);
+            }
+            ')' | ']' => {
+                depth = depth.saturating_sub(1);
+                buffer.push(ch);
+            }
+            '{' if depth == 0 => {
                 let header = buffer.trim();
                 if let Some(at_rule) = header.strip_prefix('@') {
                     let name = at_rule
@@ -465,25 +904,8 @@ pub fn stylesheet_unknown(text: &str, import: &dyn Fn(&str) -> bool) -> Option<S
                 }
                 buffer.clear();
             }
-            ';' | '}' => {
-                let statement = buffer.trim();
-                if let Some(at_rule) = statement.strip_prefix('@') {
-                    let mut words = at_rule.splitn(2, |c: char| c.is_whitespace());
-                    let name = words.next().unwrap_or("").to_ascii_lowercase();
-                    let rest = words.next().unwrap_or("").trim();
-                    match name.as_str() {
-                        "import" => {
-                            let target = import_target(rest);
-                            if !target.is_some_and(import) {
-                                return Some(format!("`@import {rest}`"));
-                            }
-                        }
-                        "charset" | "layer" | "namespace" => {}
-                        _ => return Some(format!("the at-rule `@{name}`")),
-                    }
-                } else if !statement.is_empty()
-                    && let Some(why) = declaration_unknown(statement)
-                {
+            ';' | '}' if depth == 0 => {
+                if let Some(why) = statement_unknown(buffer.trim(), import) {
                     return Some(why);
                 }
                 buffer.clear();
@@ -491,7 +913,31 @@ pub fn stylesheet_unknown(text: &str, import: &dyn Fn(&str) -> bool) -> Option<S
             _ => buffer.push(ch),
         }
     }
-    None
+    statement_unknown(buffer.trim(), import)
+}
+
+/// [`stylesheet_unknown`]'s statement: an at-rule's or a declaration.
+fn statement_unknown(statement: &str, import: &dyn Fn(&str) -> bool) -> Option<String> {
+    if let Some(at_rule) = statement.strip_prefix('@') {
+        let mut words = at_rule.splitn(2, |c: char| c.is_whitespace());
+        let name = words.next().unwrap_or("").to_ascii_lowercase();
+        let rest = words.next().unwrap_or("").trim();
+        match name.as_str() {
+            "import" => {
+                let target = import_target(rest);
+                if !target.is_some_and(import) {
+                    return Some(format!("`@import {rest}`"));
+                }
+                None
+            }
+            "charset" | "layer" | "namespace" => None,
+            _ => Some(format!("the at-rule `@{name}`")),
+        }
+    } else if statement.is_empty() {
+        None
+    } else {
+        declaration_unknown(statement)
+    }
 }
 
 /// Why one declaration (`property: value`) is not [`HARMLESS`]; a statement with no colon is
@@ -530,11 +976,19 @@ fn import_target(rest: &str) -> Option<&str> {
 }
 
 /// Why an HTML page leaves the style picture unknown: its text names a [`STYLE_TOKENS`]
-/// token (but `style` and `<link`, read apart) or an anchor, a script it loads from
-/// elsewhere, a stylesheet it links that the scan does not read (`stylesheet` answers for a
-/// local `href`), or a `<style>` element's or `style` attribute's declaration that is not
-/// [`HARMLESS`]. Its inline scripts are scanned as text with the rest.
-pub fn page_unknown(text: &str, stylesheet: &dyn Fn(&str) -> bool) -> Option<String> {
+/// token (but `style` and `<link`, read apart), a [`BUILD_TOKENS`] one, an anchor or
+/// `draggable`; a `<base>`; a script it loads that the scan does not read (`script` answers
+/// for a local `src`); an inline script whose [`scan_module`] flags any of those, or an import
+/// map; a stylesheet it links that the scan does not read (`stylesheet` answers for a local
+/// `href`); a `<style>` element's or `style` attribute's declaration that is not
+/// [`HARMLESS`]. Tags and attributes are read as HTML's tokenizer does ([`tags`], review lane-a
+/// B2): an unquoted value, spaces around `=`, any case; a value holding a character reference
+/// (`&colon;`) is not read.
+pub fn page_unknown(
+    text: &str,
+    stylesheet: &dyn Fn(&str) -> bool,
+    script: &dyn Fn(&str) -> bool,
+) -> Option<String> {
     let lower = text.to_ascii_lowercase();
     if let Some(token) = STYLE_TOKENS
         .iter()
@@ -549,84 +1003,217 @@ pub fn page_unknown(text: &str, stylesheet: &dyn Fn(&str) -> bool) -> Option<Str
     if lower.contains("draggable") {
         return Some("`draggable` in a page".to_owned());
     }
-    if BUILD_TOKENS.iter().any(|token| lower.contains(token)) || !imports_quiet(text) {
+    if BUILD_TOKENS.iter().any(|token| lower.contains(token)) {
         return Some("a page's script".to_owned());
     }
-    for (at, _) in lower.match_indices("<script") {
-        let tag = &lower[at..lower[at..].find('>').map_or(lower.len(), |end| at + end)];
-        if tag.contains("src=") && (tag.contains("//") || tag.contains("http")) {
-            return Some("a script a page loads from elsewhere".to_owned());
-        }
-    }
-    for (at, _) in lower.match_indices("<link") {
-        let tag = &text[at..lower[at..].find('>').map_or(lower.len(), |end| at + end)];
-        let tag_lower = tag.to_ascii_lowercase();
-        if !tag_lower.contains("stylesheet") {
-            continue;
-        }
-        let href = attribute(tag, "href");
-        if !href.is_some_and(stylesheet) {
-            return Some("a stylesheet a page links that is not read".to_owned());
-        }
-    }
-    let mut from = 0;
-    while let Some(start) = lower[from..].find("<style") {
-        let open = from + start;
-        let Some(body) = lower[open..].find('>').map(|end| open + end + 1) else {
-            return Some("a page's unclosed `<style>`".to_owned());
-        };
-        let end = lower[body..]
-            .find("</style")
-            .map_or(lower.len(), |end| body + end);
-        if let Some(why) = stylesheet_unknown(&text[body..end], &|_| false) {
-            return Some(why);
-        }
-        from = end;
-    }
-    for (at, _) in lower.match_indices("style=") {
-        if at > 0 && is_ident(lower.as_bytes()[at - 1]) {
-            continue;
-        }
-        let value = quoted_value(&text[at + 6..]).unwrap_or("");
-        for declaration in value.split(';').map(str::trim).filter(|d| !d.is_empty()) {
-            if let Some(why) = declaration_unknown(declaration) {
+    for tag in tags(text) {
+        if let Some(style) = tag.attribute("style") {
+            let Some(style) = readable(style) else {
+                return Some("a `style` attribute the scan does not read".to_owned());
+            };
+            if let Some(why) = stylesheet_unknown(&format!("x{{{style}}}"), &|_| false) {
                 return Some(why);
             }
+        }
+        match tag.name.as_str() {
+            "base" => return Some("a page's `<base>`".to_owned()),
+            "script" => {
+                if let Some(src) = tag.attribute("src") {
+                    if !readable(src).is_some_and(script) {
+                        return Some("a script a page loads that is not read".to_owned());
+                    }
+                    continue;
+                }
+                let kind = tag
+                    .attribute("type")
+                    .flatten()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                let runs = matches!(
+                    kind.as_str(),
+                    "" | "module"
+                        | "text/javascript"
+                        | "application/javascript"
+                        | "text/ecmascript"
+                        | "application/ecmascript"
+                        | "text/jscript"
+                        | "text/livescript"
+                        | "application/x-javascript"
+                        | "text/x-javascript"
+                );
+                if kind == "importmap" {
+                    return Some("a page's import map".to_owned());
+                }
+                if runs {
+                    let scanned = scan_module(tag.content.unwrap_or(""), SourceType::mjs());
+                    if scanned.flags & (flags::STYLE | flags::BUILD | flags::DRAGGABLE) != 0 {
+                        return Some("a page's script".to_owned());
+                    }
+                }
+            }
+            "link" => {
+                let rel = tag
+                    .attribute("rel")
+                    .flatten()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if rel.split_ascii_whitespace().any(|rel| rel == "stylesheet")
+                    && !readable(tag.attribute("href").flatten()).is_some_and(stylesheet)
+                {
+                    return Some("a stylesheet a page links that is not read".to_owned());
+                }
+            }
+            "style" => {
+                if let Some(why) = stylesheet_unknown(tag.content.unwrap_or(""), &|_| false) {
+                    return Some(why);
+                }
+            }
+            _ => {}
         }
     }
     None
 }
 
-fn attribute<'t>(tag: &'t str, name: &str) -> Option<&'t str> {
-    let lower = tag.to_ascii_lowercase();
-    let at = lower.match_indices(name).find_map(|(at, _)| {
-        let before = at.checked_sub(1).map(|at| lower.as_bytes()[at]);
-        let after = lower[at + name.len()..].trim_start();
-        (before.is_some_and(|byte| byte.is_ascii_whitespace()) && after.starts_with('='))
-            .then(|| tag.len() - after.len() + 1)
-    })?;
-    quoted_value(&tag[at..])
+/// An attribute's value the scan reads: written, holding no character reference.
+fn readable(value: Option<&str>) -> Option<&str> {
+    value.filter(|value| !value.contains('&'))
 }
 
-fn quoted_value(text: &str) -> Option<&str> {
-    let text = text.trim_start();
-    let quote = text.chars().next().filter(|c| *c == '"' || *c == '\'')?;
-    let end = text[1..].find(quote)?;
-    Some(&text[1..1 + end])
+/// A start tag of an HTML page ([`tags`]).
+#[derive(Debug)]
+pub struct Tag<'t> {
+    /// Its name, lowercased.
+    pub name: String,
+    /// Its attributes, names lowercased, values as written (`None`: no `=`).
+    pub attributes: Vec<(String, Option<&'t str>)>,
+    /// A raw text element's content (`script`, `style`, ...).
+    pub content: Option<&'t str>,
 }
 
-fn strip_comments(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = rest.find("/*") {
-        out.push_str(&rest[..start]);
-        out.push(' ');
-        rest = rest[start + 2..]
-            .find("*/")
-            .map_or("", |end| &rest[start + 2 + end + 2..]);
+impl<'t> Tag<'t> {
+    /// The first attribute named `name` (HTML drops a repeated one): `Some(None)` bare.
+    pub fn attribute(&self, name: &str) -> Option<Option<&'t str>> {
+        self.attributes
+            .iter()
+            .find(|(attribute, _)| attribute == name)
+            .map(|(_, value)| *value)
     }
-    out.push_str(rest);
-    out
+}
+
+/// The start tags of an HTML page, as HTML's tokenizer reads them: comments, doctypes and
+/// end tags skipped; attribute names up to whitespace, `/`, `>` or `=`; spaces around `=`; a
+/// value quoted with `"` or `'`, or unquoted up to whitespace or `>`; the content of a raw
+/// text element (`script`, `style`, `textarea`, `title`, `xmp`, `noembed`, `noframes`) up
+/// to its end tag, never read as tags.
+pub fn tags(text: &str) -> Vec<Tag<'_>> {
+    let bytes = text.as_bytes();
+    let mut found = Vec::new();
+    let mut at = 0;
+    let skip_to = |from: usize, needle: &str| {
+        text[from..]
+            .find(needle)
+            .map_or(text.len(), |end| from + end + needle.len())
+    };
+    while let Some(open) = text[at..].find('<').map(|open| at + open) {
+        at = open + 1;
+        if text[open..].starts_with("<!--") {
+            at = skip_to(open + 4, "-->");
+            continue;
+        }
+        match bytes.get(open + 1) {
+            Some(b'!' | b'?' | b'/') => {
+                at = skip_to(open + 1, ">");
+                continue;
+            }
+            Some(byte) if byte.is_ascii_alphabetic() => {}
+            _ => continue,
+        }
+        let mut cursor = open + 1;
+        while cursor < bytes.len()
+            && !bytes[cursor].is_ascii_whitespace()
+            && !matches!(bytes[cursor], b'/' | b'>')
+        {
+            cursor += 1;
+        }
+        let name = text[open + 1..cursor].to_ascii_lowercase();
+        let mut attributes = Vec::new();
+        loop {
+            while cursor < bytes.len()
+                && (bytes[cursor].is_ascii_whitespace() || bytes[cursor] == b'/')
+            {
+                cursor += 1;
+            }
+            if cursor >= bytes.len() || bytes[cursor] == b'>' {
+                cursor += 1;
+                break;
+            }
+            let start = cursor;
+            cursor += 1;
+            while cursor < bytes.len()
+                && !bytes[cursor].is_ascii_whitespace()
+                && !matches!(bytes[cursor], b'/' | b'>' | b'=')
+            {
+                cursor += 1;
+            }
+            let attribute = text[start..cursor].to_ascii_lowercase();
+            let mut after = cursor;
+            while after < bytes.len() && bytes[after].is_ascii_whitespace() {
+                after += 1;
+            }
+            if bytes.get(after) != Some(&b'=') {
+                attributes.push((attribute, None));
+                continue;
+            }
+            cursor = after + 1;
+            while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+                cursor += 1;
+            }
+            let value = match bytes.get(cursor) {
+                Some(&quote @ (b'"' | b'\'')) => {
+                    let end = text[cursor + 1..]
+                        .find(quote as char)
+                        .map_or(text.len(), |end| cursor + 1 + end);
+                    let value = &text[cursor + 1..end];
+                    cursor = (end + 1).min(text.len());
+                    value
+                }
+                _ => {
+                    let start = cursor;
+                    while cursor < bytes.len()
+                        && !bytes[cursor].is_ascii_whitespace()
+                        && bytes[cursor] != b'>'
+                    {
+                        cursor += 1;
+                    }
+                    &text[start..cursor]
+                }
+            };
+            attributes.push((attribute, Some(value)));
+        }
+        at = cursor.min(text.len());
+        let content = if matches!(
+            name.as_str(),
+            "script" | "style" | "textarea" | "title" | "xmp" | "noembed" | "noframes"
+        ) {
+            let close = format!("</{name}");
+            let end = text[at..]
+                .to_ascii_lowercase()
+                .find(&close)
+                .map_or(text.len(), |end| at + end);
+            let content = &text[at..end];
+            at = skip_to(end, ">");
+            Some(content)
+        } else {
+            None
+        };
+        found.push(Tag {
+            name,
+            attributes,
+            content,
+        });
+    }
+    found
 }
 
 #[cfg(test)]
@@ -640,17 +1227,29 @@ mod tests {
             0
         );
         assert_eq!(scan_source("import x from 'solid-js/store';"), 0);
-        assert_eq!(scan_source("import x from 'kobalte';"), flags::STYLE);
-        assert_eq!(scan_source("const m = await import(name);"), flags::STYLE);
+        assert_eq!(
+            scan_source("import x from 'kobalte';"),
+            flags::STYLE | flags::BUILD
+        );
+        assert_eq!(
+            scan_source("const m = await import(name);"),
+            flags::STYLE | flags::BUILD
+        );
         assert_eq!(scan_source("import './app.css';"), 0);
         assert_eq!(
             scan_source("<div style={{ color: 'red' }} />"),
             flags::STYLE
         );
         assert_eq!(scan_source("<a href=\"/\">x</a>"), flags::STYLE);
-        assert_eq!(scan_source("<A href=\"/\">x</A>"), flags::STYLE);
+        assert_eq!(
+            scan_source("<A href=\"/\">x</A>"),
+            flags::STYLE | flags::GLOBAL
+        );
         assert_eq!(scan_source("<aside>x</aside>"), 0);
-        assert_eq!(scan_source("if (isServer) {}"), flags::BUILD);
+        assert_eq!(
+            scan_source("if (isServer) {}"),
+            flags::BUILD | flags::GLOBAL
+        );
         assert_eq!(scan_source("<img draggable={false} />"), flags::DRAGGABLE);
         assert_eq!(scan_source("const imported = 1; const fromage = 2;"), 0);
     }
@@ -678,26 +1277,169 @@ mod tests {
     #[test]
     fn pages() {
         let none = |_: &str| false;
+        let all = |_: &str| true;
         assert_eq!(
             page_unknown(
                 "<html><body><div id=\"root\"></div><script type=\"module\" src=\"/src/index.jsx\"></script></body></html>",
-                &none
+                &none,
+                &all
             ),
             None
         );
-        assert!(page_unknown("<body hidden>", &none).is_some());
-        assert!(page_unknown("<style>#root { pointer-events: none }</style>", &none).is_some());
-        assert!(page_unknown("<div style=\"display: none\"></div>", &none).is_some());
+        assert!(page_unknown("<body hidden>", &none, &all).is_some());
+        assert!(
+            page_unknown("<style>#root { pointer-events: none }</style>", &none, &all).is_some()
+        );
+        assert!(page_unknown("<div style=\"display: none\"></div>", &none, &all).is_some());
         assert_eq!(
-            page_unknown("<div style=\"color: red\"></div>", &none),
+            page_unknown("<div style=\"color: red\"></div>", &none, &all),
             None
         );
         assert!(
-            page_unknown("<link rel=\"stylesheet\" href=\"https://x/y.css\">", &none).is_some()
+            page_unknown(
+                "<link rel=\"stylesheet\" href=\"https://x/y.css\">",
+                &none,
+                &all
+            )
+            .is_some()
         );
         assert_eq!(
-            page_unknown("<link rel=\"stylesheet\" href=\"/app.css\">", &|_| true),
+            page_unknown("<link rel=\"stylesheet\" href=\"/app.css\">", &all, &all),
             None
         );
+    }
+
+    /// Review lane-a B2: HTML's tokenizer, not a text search.
+    #[test]
+    fn pages_as_html_reads_them() {
+        let none = |_: &str| false;
+        let all = |_: &str| true;
+        for page in [
+            // s-unquoted, css-html-display.
+            "<div id=root style=display:none></div>",
+            "<div id=root style = display:none></div>",
+            "<div id=root STYLE = 'display: none'></div>",
+            "<div style=\"display&colon;none\"></div>",
+            "<link rel=stylesheet href=/dist/x.css>",
+            "<link REL = \"Stylesheet preload\" href = '/x.css'>",
+            "<script type=module src=/elsewhere.js></script>",
+            "<script>document.body.style.display = 'none'</script>",
+            "<script type=module>import /* x */ 'theme'</script>",
+            "<script type=importmap>{}</script>",
+            "<base href=/app/>",
+        ] {
+            let scripts = |target: &str| target != "/elsewhere.js";
+            let stylesheets = |target: &str| target == "/app.css";
+            assert!(
+                page_unknown(page, &stylesheets, &scripts).is_some(),
+                "{page}"
+            );
+        }
+        for page in [
+            "<!-- <div style=display:none> --><p>x</p>",
+            "<script type=\"application/ld+json\">{\"a\": 1}</script>",
+            "<div data-x=\"style=display:none\"></div>",
+            "<title><div style=display:none></title>",
+        ] {
+            assert_eq!(page_unknown(page, &none, &all), None, "{page}");
+        }
+    }
+
+    /// Review lane-a B2: CSS's tokenizer.
+    #[test]
+    fn stylesheets_as_css_reads_them() {
+        let none = |_: &str| false;
+        for sheet in [
+            // css-eof: the end of the text closes the block.
+            "#handle { pointer-events: none",
+            "#handle { color: red; pointer-events: none",
+            // s-comment: a comment opens only outside a string.
+            ".a{font-family:\"/*\"} #handle{pointer-events:none} .b{font-family:\"*/\"}",
+            "#a { pointer\\-events: none }",
+            ".a { background: url(data:image/png;base64,AAA); display: none }",
+        ] {
+            assert!(stylesheet_unknown(sheet, &none).is_some(), "{sheet}");
+        }
+        for sheet in [
+            ".a { background: url(data:image/png;base64,AAA) }",
+            ".a { font-family: \"x;y}\" }",
+            "/* #a { display: none } */ .a { color: red }",
+            ".a { color: red",
+        ] {
+            assert_eq!(stylesheet_unknown(sheet, &none), None, "{sheet}");
+        }
+    }
+
+    /// Review lane-a B1: a build branch in any spelling, from the syntax tree.
+    #[test]
+    fn build_branches_from_the_tree() {
+        let branch = |source: &str| scan_any(source).flags & flags::BUILD != 0;
+        for source in [
+            "export const server = typeof(window) === 'undefined';",
+            "export const server = typeof  window === 'undefined';",
+            "export const server = typeof\nwindow === 'undefined';",
+            "export const server = typeof localStorage === 'undefined';",
+            "export const server = typeof globalThis.document === 'undefined';",
+            "export const server = import.meta.env['SSR'];",
+            "export const server = import.meta.env?.SSR;",
+            "const { SSR } = import.meta.env; export const server = SSR;",
+            "const env = import.meta.env; export const server = env.SSR;",
+            "export const server = import.meta.url.startsWith('file:');",
+            "export const server = 'document' in globalThis;",
+            "export const server = Reflect.has(globalThis, 'window');",
+            "import { x } from '#env'; export const server = x;",
+            "import { x } from 'some-package'; export const server = x;",
+            "export * from 'some-package';",
+            "const m = await import(name);",
+            "const m = require(name);",
+            "export default defineConfig(({ isSsrBuild }) => ({ define: { __SERVER__: isSsrBuild } }));",
+            "export default { environments: { ssr: { define: { __SERVER__: 'true' } } } };",
+            "this is not a module (",
+        ] {
+            assert!(branch(source), "{source}");
+        }
+        for source in [
+            "export const dev = import.meta.env.DEV;",
+            "export const key = import.meta.env.VITE_KEY;",
+            "export const modules = import.meta.glob('./pages/*.jsx');",
+            "export const kind = (value) => typeof value;",
+            "let local; export const kind = typeof local;",
+            "import { createSignal } from 'solid-js'; export const s = createSignal(0);",
+            "import type { X } from 'some-package'; export const x = 1 as unknown as X;",
+            "export type { X } from 'some-package';",
+            "export const f = (el: HTMLElement) => el;",
+        ] {
+            assert!(!branch(source), "{source}");
+        }
+        // A global one build may lack, and a place a throw may be caught.
+        let global = |source: &str| scan_any(source).flags & flags::GLOBAL != 0;
+        let catches = |source: &str| scan_any(source).flags & flags::CATCHES != 0;
+        assert!(global("export const w = () => window.innerWidth;"));
+        assert!(global("export const p = process.env.X;"));
+        assert!(!global(
+            "export const j = JSON.stringify({}); export const t = typeof window;"
+        ));
+        assert!(!global("export const f = (el: Element) => el;"));
+        assert!(catches("try { f() } catch {}"));
+        assert!(catches("import { ErrorBoundary } from 'solid-js';"));
+        assert!(!catches("export const a = 1;"));
+        let mut scan = ProgramScan::bare("/app");
+        scan.modules = vec![("/app/a.js".into(), flags::GLOBAL), ("/app/b.js".into(), 0)];
+        assert!(scan.builds_agree(Some("/app/b.js"), 0));
+        assert!(!scan.builds_agree(Some("/app/b.js"), flags::CATCHES));
+        scan.modules[1].1 = flags::OUTSIDE;
+        assert!(!scan.builds_agree(Some("/app/b.js"), 0));
+        assert!(!scan.builds_agree(Some("/app/a.js"), 0));
+    }
+
+    /// Review lane-a B2 (css-comment-import): the import list is the tree's.
+    #[test]
+    fn imports_from_the_tree() {
+        assert_eq!(
+            scan_any("import /* init */ 'theme';").specifiers,
+            vec!["theme".to_owned()]
+        );
+        assert_ne!(scan_source("import /* init */ 'theme';") & flags::STYLE, 0);
+        assert_eq!(scan_source("// import 'theme';\nconst a = 1;"), 0);
     }
 }

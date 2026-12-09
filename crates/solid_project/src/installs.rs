@@ -223,19 +223,42 @@ fn resolves_inside(root: &Path, directory: &Path, specifier: &str) -> bool {
         candidates.push(appended.into());
         candidates.push(base.join(format!("index.{extension}")));
     }
-    candidates.into_iter().any(|candidate| {
-        candidate.is_file()
-            && std::path::absolute(&candidate).is_ok_and(|candidate| {
-                let normal = crate::normalize_path(candidate.to_str().unwrap_or_default());
-                let root = std::path::absolute(root)
-                    .ok()
-                    .and_then(|root| root.to_str().map(crate::normalize_path))
-                    .unwrap_or_default();
-                normal.strip_prefix(&root).is_some_and(|rest| {
-                    rest.starts_with('/') && !rest.split('/').any(|part| UNSCANNED.contains(&part))
-                })
-            })
-    })
+    // The first candidate that is a file is the one a bundler loads.
+    candidates
+        .into_iter()
+        .find(|candidate| candidate.is_file())
+        .is_some_and(|candidate| read_under(root, &candidate))
+}
+
+/// Whether `file` is one [`program_scan`]'s walk reads: under `root` once `.` and `..` are
+/// resolved, in no [`UNSCANNED`] directory, and reached through no symbolic link (the walk
+/// follows none: a link's target, inside or outside the root, is not read; review lane-a B1,
+/// B2).
+fn read_under(root: &Path, file: &Path) -> bool {
+    let normal = |path: &Path| {
+        std::path::absolute(path)
+            .ok()
+            .and_then(|path| path.to_str().map(crate::normalize_path))
+    };
+    let (Some(root_normal), Some(file_normal)) = (normal(root), normal(file)) else {
+        return false;
+    };
+    let Some(rest) = file_normal.strip_prefix(&root_normal) else {
+        return false;
+    };
+    if !rest.starts_with('/') || rest.split('/').any(|part| UNSCANNED.contains(&part)) {
+        return false;
+    }
+    // No link on the way: the canonical path is the normal one under the canonical root.
+    let canonical = |path: &Path| {
+        std::fs::canonicalize(path)
+            .ok()
+            .and_then(|path| path.to_str().map(crate::normalize_path))
+    };
+    match (canonical(root), canonical(Path::new(&file_normal))) {
+        (Some(root), Some(file)) => file.strip_prefix(&root) == Some(rest),
+        _ => false,
+    }
 }
 
 /// What the program under `root` says beyond each module ([`ProgramScan`]): every file
@@ -271,6 +294,21 @@ pub fn program_scan(root: &Path) -> solid_semantic::program::ProgramScan {
         .flatten()
     {
         solid_kernel::work::tick();
+        // A link the walk does not follow: what it names is not read (review lane-a B1, B2).
+        if entry.path_is_symlink() {
+            unknown(
+                format!(
+                    "{}: a link the scan does not follow",
+                    entry.path().display()
+                ),
+                &mut scan,
+            );
+            if let Some(path) = frame(entry.path()) {
+                scan.modules
+                    .push((path.into(), program::flags::STYLE | program::flags::BUILD));
+            }
+            continue;
+        }
         if !entry.file_type().is_some_and(|kind| kind.is_file()) {
             continue;
         }
@@ -294,10 +332,12 @@ pub fn program_scan(root: &Path) -> solid_semantic::program::ProgramScan {
                 .then(|| std::fs::read_to_string(path).ok())
                 .flatten()
         };
-        let local = |target: &str, from: &Path| -> bool {
+        // A file a stylesheet or a page loads: local, read by the walk, of one of `kinds`.
+        let local = |target: &str, from: &Path, kinds: &[&str]| -> bool {
             if target.contains("//") || target.contains(':') {
                 return false;
             }
+            let target = target.split(['?', '#']).next().unwrap_or(target);
             let resolved = match target.strip_prefix('/') {
                 Some(absolute) => [root.join("public").join(absolute), root.join(absolute)]
                     .into_iter()
@@ -305,13 +345,13 @@ pub fn program_scan(root: &Path) -> solid_semantic::program::ProgramScan {
                 None => Some(from.join(target)).filter(|candidate| candidate.is_file()),
             };
             resolved.is_some_and(|resolved| {
-                resolved.starts_with(root)
+                read_under(root, &resolved)
                     && resolved
                         .extension()
-                        .is_some_and(|extension| extension == "css")
-                    && !resolved
-                        .components()
-                        .any(|part| part.as_os_str() == "node_modules")
+                        .and_then(|extension| extension.to_str())
+                        .is_some_and(|extension| {
+                            kinds.contains(&extension.to_ascii_lowercase().as_str())
+                        })
             })
         };
         let directory = path.parent().unwrap_or(root);
@@ -322,15 +362,11 @@ pub fn program_scan(root: &Path) -> solid_semantic::program::ProgramScan {
         } else if SOURCES.contains(&extension.as_str()) {
             let flags = match read() {
                 Some(text) => {
-                    // A relative import must land on a file the scan reads: under the root,
-                    // outside the unscanned directories.
-                    match outside_import(root, directory, &text) {
-                        Some(outside) => {
-                            unknown(format!("{display}: `{outside}` is not read"), &mut scan);
-                            program::scan_source(&text) | program::flags::OUTSIDE
-                        }
-                        None => program::scan_source(&text),
+                    let (flags, outside) = scan_file(root, path, &text);
+                    if let Some(outside) = outside {
+                        unknown(format!("{display}: `{outside}` is not read"), &mut scan);
                     }
+                    flags
                 }
                 None => program::flags::STYLE | program::flags::BUILD,
             };
@@ -342,9 +378,9 @@ pub fn program_scan(root: &Path) -> solid_semantic::program::ProgramScan {
         } else if extension == "css" {
             match read() {
                 Some(text) => {
-                    if let Some(why) =
-                        program::stylesheet_unknown(&text, &|target| local(target, directory))
-                    {
+                    if let Some(why) = program::stylesheet_unknown(&text, &|target| {
+                        local(target, directory, &["css"])
+                    }) {
                         unknown(format!("{display}: {why}"), &mut scan);
                     }
                 }
@@ -353,9 +389,11 @@ pub fn program_scan(root: &Path) -> solid_semantic::program::ProgramScan {
         } else if extension == "html" || extension == "htm" {
             match read() {
                 Some(text) => {
-                    if let Some(why) =
-                        program::page_unknown(&text, &|target| local(target, directory))
-                    {
+                    if let Some(why) = program::page_unknown(
+                        &text,
+                        &|target| local(target, directory, &["css"]),
+                        &|target| local(target, directory, &SOURCES),
+                    ) {
                         unknown(format!("{display}: {why}"), &mut scan);
                     }
                 }
@@ -374,16 +412,31 @@ pub fn program_scan(root: &Path) -> solid_semantic::program::ProgramScan {
     scan
 }
 
-/// The first relative import of a module's `text` (in `directory`) that lands on no file
-/// [`program_scan`] reads ([`resolves_inside`]).
-fn outside_import<'t>(root: &Path, directory: &Path, text: &'t str) -> Option<&'t str> {
-    solid_semantic::program::specifiers(text)
-        .0
-        .into_iter()
-        .find(|specifier| {
-            (specifier.starts_with("./") || specifier.starts_with("../"))
-                && !resolves_inside(root, directory, specifier)
-        })
+/// A source module's flags as [`program_scan`] keeps them ([`program::scan_module`] in its
+/// path's dialect), with [`flags::OUTSIDE`] and [`flags::BUILD`] where a relative import lands
+/// on no file the scan reads ([`resolves_inside`]: it may branch on the build, review lane-a
+/// B1), and that import.
+///
+/// [`program::scan_module`]: solid_semantic::program::scan_module
+/// [`flags::OUTSIDE`]: solid_semantic::program::flags::OUTSIDE
+/// [`flags::BUILD`]: solid_semantic::program::flags::BUILD
+fn scan_file(root: &Path, path: &Path, text: &str) -> (u8, Option<String>) {
+    use solid_semantic::program;
+    let directory = path.parent().unwrap_or(root);
+    let source_type =
+        oxc_span::SourceType::from_path(path).unwrap_or_else(|_| oxc_span::SourceType::tsx());
+    let scanned = program::scan_module(text, source_type);
+    let outside = scanned.specifiers.into_iter().find(|specifier| {
+        (specifier.starts_with("./") || specifier.starts_with("../"))
+            && !resolves_inside(root, directory, specifier)
+    });
+    match outside {
+        Some(outside) => (
+            scanned.flags | program::flags::OUTSIDE | program::flags::BUILD,
+            Some(outside),
+        ),
+        None => (scanned.flags, None),
+    }
 }
 
 /// Whether a file event at `path` may move what [`program_scan`] read of the program under
@@ -451,9 +504,8 @@ pub fn program_moved(
             .filter(|(_, flags)| flags & program::flags::OUTSIDE != 0)
             .any(|(module, _)| {
                 let module = Path::new(&**module);
-                std::fs::read_to_string(module).map_or(true, |text| {
-                    outside_import(root, module.parent().unwrap_or(root), &text).is_none()
-                })
+                std::fs::read_to_string(module)
+                    .map_or(true, |text| scan_file(root, module, &text).1.is_none())
             });
     }
     if created_or_removed {
@@ -474,10 +526,10 @@ pub fn program_moved(
     let Ok(text) = std::fs::read_to_string(path) else {
         return true;
     };
-    let directory = path.parent().unwrap_or(root);
     // An import landing outside leaves the picture unknown (the reason names it: read again);
     // one that landed outside (`OUTSIDE` kept) and now lands inside makes it known again.
-    outside_import(root, directory, &text).is_some() || program::scan_source(&text) != before
+    let (flags, outside) = scan_file(root, path, &text);
+    outside.is_some() || flags != before
 }
 
 /// Whether a manifest names React's or Preact's runtime and no package of Solid's
