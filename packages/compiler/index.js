@@ -357,12 +357,7 @@ function validateTypecheckProjectionOptions(options) {
 }
 
 function transformDirectives(code, options) {
-  if (typeof code !== "string") {
-    throw new TypeError("@solidjs/compiler transformDirectives() expects source code as a string");
-  }
-
-  const nativeOptions = hostRoot(validateDirectivesOptions(options));
-  const result = native.transformDirectives(code, nativeOptions);
+  const result = native.transformDirectives(code, directivesOptions(code, options));
   return {
     code: result.code,
     map: result.map ?? null,
@@ -371,59 +366,113 @@ function transformDirectives(code, options) {
   };
 }
 
+function directivesOptions(code, options) {
+  if (typeof code !== "string") {
+    throw new TypeError("@solidjs/compiler transformDirectives() expects source code as a string");
+  }
+  return hostRoot(validateDirectivesOptions(options));
+}
+
+// The passes' async forms run on the libuv thread pool (native async tasks), as
+// `transformAsync` does; a binding without them runs the sync pass after a microtask.
 function transformDirectivesAsync(code, options) {
-  return Promise.resolve().then(() => transformDirectives(code, options));
+  if (typeof native.transformDirectivesAsync !== "function") {
+    return Promise.resolve().then(() => transformDirectives(code, options));
+  }
+  return nativeAsync(() =>
+    native.transformDirectivesAsync(code, directivesOptions(code, options))
+  ).then(([[code, map, valid], ...functions]) => ({
+    code,
+    map: map ?? null,
+    valid: valid != null,
+    functions: functions.map(([id, name, ...exports]) => ({ id, name, exports }))
+  }));
+}
+
+// A native async call: option errors (thrown while building its arguments) reject.
+function nativeAsync(call) {
+  try {
+    return call();
+  } catch (error) {
+    return Promise.reject(error);
+  }
+}
+
+// The `[code, map]` a native pass task resolves to, as the sync pass returns it.
+function codeAndMap([code, map]) {
+  return { code, map: map ?? null };
 }
 
 function transformLazy(code, options) {
+  const result = native.transformLazy(code, lazyOptions(code, options));
+  return {
+    code: result.code,
+    map: result.map ?? null
+  };
+}
+
+function lazyOptions(code, options) {
   if (typeof code !== "string") {
     throw new TypeError("@solidjs/compiler transformLazy() expects source code as a string");
   }
-
-  const nativeOptions = validateLazyOptions(options);
-  const result = native.transformLazy(code, nativeOptions);
-  return {
-    code: result.code,
-    map: result.map ?? null
-  };
+  return validateLazyOptions(options);
 }
 
 function transformLazyAsync(code, options) {
-  return Promise.resolve().then(() => transformLazy(code, options));
+  if (typeof native.transformLazyAsync !== "function") {
+    return Promise.resolve().then(() => transformLazy(code, options));
+  }
+  return nativeAsync(() => native.transformLazyAsync(code, lazyOptions(code, options))).then(
+    codeAndMap
+  );
 }
 
 function transformRefresh(code, options) {
+  const result = native.transformRefresh(code, refreshOptions(code, options));
+  return {
+    code: result.code,
+    map: result.map ?? null
+  };
+}
+
+function refreshOptions(code, options) {
   if (typeof code !== "string") {
     throw new TypeError("@solidjs/compiler transformRefresh() expects source code as a string");
   }
-
-  const nativeOptions = hostRoot(validateRefreshOptions(options));
-  const result = native.transformRefresh(code, nativeOptions);
-  return {
-    code: result.code,
-    map: result.map ?? null
-  };
+  return hostRoot(validateRefreshOptions(options));
 }
 
 function transformRefreshAsync(code, options) {
-  return Promise.resolve().then(() => transformRefresh(code, options));
+  if (typeof native.transformRefreshAsync !== "function") {
+    return Promise.resolve().then(() => transformRefresh(code, options));
+  }
+  return nativeAsync(() => native.transformRefreshAsync(code, refreshOptions(code, options))).then(
+    codeAndMap
+  );
 }
 
 function transformSourceNames(code, options) {
-  if (typeof code !== "string") {
-    throw new TypeError("@solidjs/compiler transformSourceNames() expects source code as a string");
-  }
-
-  const nativeOptions = hostRoot(validateSourceNamesOptions(options));
-  const result = native.transformSourceNames(code, nativeOptions);
+  const result = native.transformSourceNames(code, sourceNamesOptions(code, options));
   return {
     code: result.code,
     map: result.map ?? null
   };
 }
 
+function sourceNamesOptions(code, options) {
+  if (typeof code !== "string") {
+    throw new TypeError("@solidjs/compiler transformSourceNames() expects source code as a string");
+  }
+  return hostRoot(validateSourceNamesOptions(options));
+}
+
 function transformSourceNamesAsync(code, options) {
-  return Promise.resolve().then(() => transformSourceNames(code, options));
+  if (typeof native.transformSourceNamesAsync !== "function") {
+    return Promise.resolve().then(() => transformSourceNames(code, options));
+  }
+  return nativeAsync(() => native.transformSourceNamesAsync(code, sourceNamesOptions(code, options))).then(
+    codeAndMap
+  );
 }
 
 const sourceNamesOptionKeys = new Set(["filename", "locations", "root", "sourceMap"]);

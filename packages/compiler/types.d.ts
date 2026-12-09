@@ -728,6 +728,7 @@ export function transformDirectives(
   code: string,
   options: TransformDirectivesOptions
 ): TransformDirectivesResult;
+/** `transformDirectives` on the libuv thread pool (a native async task): its result, or its error as a rejection. */
 export function transformDirectivesAsync(
   code: string,
   options: TransformDirectivesOptions
@@ -748,6 +749,7 @@ export interface TransformLazyOptions {
 }
 
 export function transformLazy(code: string, options?: TransformLazyOptions | null): TransformResult;
+/** `transformLazy` on the libuv thread pool (a native async task): its result, or its error as a rejection. */
 export function transformLazyAsync(
   code: string,
   options?: TransformLazyOptions | null
@@ -805,6 +807,7 @@ export function transformRefresh(
   code: string,
   options?: TransformRefreshOptions | null
 ): TransformResult;
+/** `transformRefresh` on the libuv thread pool (a native async task): its result, or its error as a rejection. */
 export function transformRefreshAsync(
   code: string,
   options?: TransformRefreshOptions | null
@@ -853,6 +856,7 @@ export function transformSourceNames(
   code: string,
   options?: TransformSourceNamesOptions | null
 ): TransformResult;
+/** `transformSourceNames` on the libuv thread pool (a native async task): its result, or its error as a rejection. */
 export function transformSourceNamesAsync(
   code: string,
   options?: TransformSourceNamesOptions | null
