@@ -4841,8 +4841,13 @@ impl<'a> Scan<'_, 'a> {
 
     /// A member written, updated or deleted (`delete`; routes 3, 5, 6 and code writes).
     fn write(&mut self, member: &MemberExpression<'a>, delete: bool) {
+        // A number key names no built-in (through TypeScript's runtime-free wrappers too:
+        // `o[0 as const] = v`, review 3 of lane B, F2).
         if let MemberExpression::ComputedMemberExpression(computed) = member
-            && matches!(computed.expression, Expression::NumericLiteral(_))
+            && matches!(
+                computed.expression.get_inner_expression(),
+                Expression::NumericLiteral(_)
+            )
         {
             return;
         }

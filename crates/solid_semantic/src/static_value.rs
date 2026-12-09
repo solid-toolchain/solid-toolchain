@@ -214,6 +214,42 @@ fn static_binary(
     }
 }
 
+/// The property key `member` names, where no conversion runs to find it: a static name, or a
+/// computed key that is a string literal, a number literal (the key `Number::toString`
+/// prints: `a[0]` is `a["0"]`) or a template with no substitution, through parentheses and
+/// TypeScript's runtime-free wrappers (`a[0 as const]`, `a["k"!]`). `None` for a private
+/// field or any other key.
+pub fn member_key<'b>(member: &'b MemberExpression<'_>) -> Option<std::borrow::Cow<'b, str>> {
+    match member {
+        MemberExpression::StaticMemberExpression(member) => {
+            Some(std::borrow::Cow::Borrowed(member.property.name.as_str()))
+        }
+        MemberExpression::ComputedMemberExpression(member) => computed_key(&member.expression),
+        MemberExpression::PrivateFieldExpression(_) => None,
+    }
+}
+
+/// The property key a computed key `expression` names where no conversion runs
+/// ([`member_key`]).
+pub fn computed_key<'b>(expression: &'b Expression<'_>) -> Option<std::borrow::Cow<'b, str>> {
+    match expression.get_inner_expression() {
+        Expression::StringLiteral(key) => key.value.as_str().map(std::borrow::Cow::Borrowed),
+        Expression::NumericLiteral(key) => Some(std::borrow::Cow::Owned(format_number(key.value))),
+        Expression::TemplateLiteral(template) if template.expressions.is_empty() => {
+            let [quasi] = &template.quasis[..] else {
+                return None;
+            };
+            quasi
+                .value
+                .cooked
+                .as_ref()
+                .and_then(|cooked| cooked.as_str())
+                .map(std::borrow::Cow::Borrowed)
+        }
+        _ => None,
+    }
+}
+
 /// JavaScript's `Number::toString` (ECMA-262 §6.1.6.1.20): the shortest digits that round-trip,
 /// in plain decimal when the exponent is in `-7 < e < 21` and in exponent form otherwise.
 pub fn format_number(value: f64) -> String {

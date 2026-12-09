@@ -1853,23 +1853,7 @@ fn keys(pattern: &ObjectPattern<'_>) -> Option<Box<[CompactStr]>> {
 /// A member's key, where it is static, a string literal or a number literal (no conversion
 /// runs; a number names the key JavaScript's `Number::toString` prints: `s[0]` is `s["0"]`).
 fn static_key<'b>(member: &'b MemberExpression<'_>) -> Option<std::borrow::Cow<'b, str>> {
-    match member {
-        MemberExpression::StaticMemberExpression(member) => {
-            Some(std::borrow::Cow::Borrowed(member.property.name.as_str()))
-        }
-        MemberExpression::ComputedMemberExpression(member) => {
-            match member.expression.without_parentheses() {
-                Expression::StringLiteral(key) => {
-                    key.value.as_str().map(std::borrow::Cow::Borrowed)
-                }
-                Expression::NumericLiteral(key) => Some(std::borrow::Cow::Owned(
-                    crate::static_value::format_number(key.value),
-                )),
-                _ => None,
-            }
-        }
-        MemberExpression::PrivateFieldExpression(_) => None,
-    }
+    crate::static_value::member_key(member)
 }
 
 /// Whether `expression` is a primitive literal (TypeScript's wrappers aside): `Some(bigint)`.
@@ -1907,6 +1891,36 @@ fn negated_literal(unary: &UnaryExpression<'_>) -> bool {
 /// with a seed's such literal, the operator converts primitives and never throws.
 fn operand_literal(expression: &Expression<'_>) -> bool {
     primitive_literal(expression) == Some(false)
+}
+
+/// Whether the compound `operator` with the right-hand side `expression`, a bigint literal
+/// (or its negation), completes over any bigint left-hand side: `+`, `-`, `*`, `&`, `|`, `^`
+/// always; `/` and `%` by a non-zero literal (zero throws a `RangeError`). Not `**` or a
+/// shift (a large result throws a `RangeError`), nor `>>>` (a `TypeError` for any bigint).
+fn bigint_operand(operator: AssignmentOperator, expression: &Expression<'_>) -> bool {
+    if primitive_literal(expression) != Some(true) {
+        return false;
+    }
+    let literal = match expression.get_inner_expression() {
+        Expression::BigIntLiteral(literal) => literal,
+        Expression::UnaryExpression(unary) => match unary.argument.get_inner_expression() {
+            Expression::BigIntLiteral(literal) => literal,
+            _ => return false,
+        },
+        _ => return false,
+    };
+    match operator {
+        AssignmentOperator::Addition
+        | AssignmentOperator::Subtraction
+        | AssignmentOperator::Multiplication
+        | AssignmentOperator::BitwiseAnd
+        | AssignmentOperator::BitwiseOR
+        | AssignmentOperator::BitwiseXOR => true,
+        AssignmentOperator::Division | AssignmentOperator::Remainder => {
+            literal.value.as_str().bytes().any(|digit| digit != b'0')
+        }
+        _ => false,
+    }
 }
 
 /// The key of a seed's property ([`seed_keys`]): a static one or a string literal; `None` for
@@ -3151,8 +3165,11 @@ enum StoreStep {
     /// The read itself, a logical assignment's write, an update: any primitive literal.
     Read,
     /// A compound assignment's operation and write: a right-hand side that is a primitive
-    /// literal other than a bigint (`rhs`), and a seed's literal other than a bigint.
-    Compound { rhs: bool },
+    /// literal other than a bigint (`rhs` `Some(false)`) over a seed's literal other than a
+    /// bigint (the operator converts primitives and never throws), or a bigint literal the
+    /// operator takes with any bigint (`Some(true)`, [`bigint_operand`]) over a seed's bigint
+    /// literal (review 3 of lane B, F2: `0n + 1n` completes). `None`: anything else.
+    Compound { rhs: Option<bool> },
 }
 
 /// What a `merge` or `omit` source holds (M14-P2, [`Items::view`]).
@@ -3444,7 +3461,7 @@ impl Items<'_> {
             let fits = match (step, self.seed_literals.get(&(store, key))) {
                 (_, None) => false,
                 (StoreStep::Read, Some(_)) => true,
-                (StoreStep::Compound { rhs }, Some(&bigint)) => rhs && !bigint,
+                (StoreStep::Compound { rhs }, Some(&bigint)) => rhs == Some(bigint),
             };
             if closed && fits {
                 self.record.items[FnId::MODULE.index()][index].hazard = Hazard::StoreWrite(proven);
@@ -3463,17 +3480,7 @@ impl Items<'_> {
         if self.stack.last() != Some(&Some(FnId::MODULE)) || member.optional() {
             return None;
         }
-        let key = match member {
-            MemberExpression::StaticMemberExpression(member) => member.property.name.as_str(),
-            MemberExpression::ComputedMemberExpression(member) => {
-                match member.expression.without_parentheses() {
-                    Expression::StringLiteral(key) => key.value.as_str()?,
-                    Expression::NumericLiteral(_) => "0",
-                    _ => return None,
-                }
-            }
-            MemberExpression::PrivateFieldExpression(_) => return None,
-        };
+        let key = static_key(member)?;
         if delete && key == "length" {
             return None;
         }
@@ -5989,7 +5996,13 @@ impl Items<'_> {
                         StoreStep::Read
                     } else {
                         StoreStep::Compound {
-                            rhs: operand_literal(&assignment.right),
+                            rhs: if operand_literal(&assignment.right) {
+                                Some(false)
+                            } else if bigint_operand(assignment.operator, &assignment.right) {
+                                Some(true)
+                            } else {
+                                None
+                            },
                         }
                     };
                     self.store_step(member, step);

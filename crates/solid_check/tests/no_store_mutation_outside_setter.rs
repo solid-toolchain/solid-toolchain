@@ -132,6 +132,17 @@ fn attested(source: &str) -> Vec<String> {
     .go(source)
 }
 
+/// [`attested`] in TypeScript the type layer accepts.
+fn attested_ts(source: &str) -> Vec<String> {
+    Run {
+        render: uninstrumented(),
+        dialect: SourceType::tsx(),
+        accepted: Some(Answer::Yes),
+        ..Run::default()
+    }
+    .go(source)
+}
+
 #[track_caller]
 fn attested_silent(source: &str) {
     assert_eq!(attested(source), Vec::<String>::new(), "{source}");
@@ -2012,7 +2023,6 @@ fn module_body_deep_paths_need_a_literal_seed_nothing_reaches() {
         "const [store] = createStore({ nested: { deep: { value: 0 }, deep: raw } });",
         "const [store] = createStore({ nested: { __proto__: null, deep: { value: 0 } } });",
         "const [store] = createStore({ nested: { [key]: raw, deep: { value: 0 } } });",
-        "const [store] = createStore({ nested: { deep: [{ value: 0 }] } });",
         // A derived store, a projection: their functions may write a raw level.
         "const [store] = createStore((d) => { d.nested = raw; }, { nested: { deep: { value: 0 } } });",
     ] {
@@ -2652,5 +2662,74 @@ fn seeds_of_bigints_templates_negatives_and_number_keys_rereview_b() {
         // stays); a logical write's read is a step before it, which may emit a diagnostic
         // another module's listener throws in; nothing after the first.
         assert_eq!(reported(&code), unattested, "{code}");
+    }
+}
+
+/// Review 3 of lane B, F2 (each in an isolated module; development warns
+/// `STORE_WRITE_OUTSIDE_SETTER` for each write, production ignores each, the readback is
+/// `[0,0,"0",0]` in both builds): a numeric path segment and a dense array literal on the way
+/// are proxies like a plain object's key, a TypeScript-wrapped key is the key it names, and a
+/// bigint compound by a bigint literal completes (`0n + 1n`), so the next write is reached.
+#[test]
+fn numeric_segments_arrays_wrapped_keys_and_bigints_review3_f2() {
+    for (source, expected) in [
+        (
+            "import { createStore } from \"solid-js\";\nconst [numeric] = createStore({ 0: { v: 0 } });\nnumeric[0].v = 1;\n",
+            &["numeric[0].v"][..],
+        ),
+        (
+            "import { createStore } from \"solid-js\";\nconst [array] = createStore({ a: [{ v: 0 }] });\narray.a[0].v = 1;\n",
+            &["array.a[0].v"],
+        ),
+        (
+            "import { createStore } from \"solid-js\";\nconst [array] = createStore({ a: [[0, { v: 0 }]] });\narray.a[0][1].v = 1;\n",
+            &["array.a[0][1].v"],
+        ),
+        (
+            "import { createStore } from \"solid-js\";\nconst [wrapped] = createStore({ 0: 0 });\nwrapped[0 as const] ||= 1;\n",
+            &["wrapped[0 as const]"],
+        ),
+        (
+            "import { createStore } from \"solid-js\";\nconst [big] = createStore({ n: 0n, m: 0 });\nbig.n += 1n;\nbig.m = 1;\n",
+            &["big.n", "big.m"],
+        ),
+        (
+            "import { createStore } from \"solid-js\";\nconst [big] = createStore({ n: 0n, m: 0 });\nbig.n *= -2n;\nbig.n %= 3n;\nbig.m = 1;\n",
+            &["big.n", "big.n", "big.m"],
+        ),
+    ] {
+        assert_eq!(attested_ts(source), expected, "{source}");
+    }
+    // Each stays the first: what follows may not be reached.
+    for (source, first) in [
+        // A hole or a spread: the index may be missing or anything.
+        (
+            "import { createStore } from \"solid-js\";\nconst [array] = createStore({ a: [, { v: 0 }], m: 0 });\narray.a[1].v = 1;\narray.m = 1;\n",
+            None,
+        ),
+        (
+            "import { createStore } from \"solid-js\";\nconst [array] = createStore({ a: [...xs, { v: 0 }], m: 0 });\narray.a[0].v = 1;\n",
+            None,
+        ),
+        // A bigint division by zero, a shift, `>>>`, `**`: may throw.
+        (
+            "import { createStore } from \"solid-js\";\nconst [big] = createStore({ n: 0n, m: 0 });\nbig.n /= 0n;\nbig.m = 1;\n",
+            Some("big.n"),
+        ),
+        (
+            "import { createStore } from \"solid-js\";\nconst [big] = createStore({ n: 1n, m: 0 });\nbig.n <<= 1n;\nbig.m = 1;\n",
+            Some("big.n"),
+        ),
+        (
+            "import { createStore } from \"solid-js\";\nconst [big] = createStore({ n: 1n, m: 0 });\nbig.n >>>= 1n;\nbig.m = 1;\n",
+            Some("big.n"),
+        ),
+        (
+            "import { createStore } from \"solid-js\";\nconst [big] = createStore({ n: 1n, m: 0 });\nbig.n **= 2n;\nbig.m = 1;\n",
+            Some("big.n"),
+        ),
+    ] {
+        let expected: Vec<String> = first.into_iter().map(str::to_owned).collect();
+        assert_eq!(attested_ts(source), expected, "{source}");
     }
 }

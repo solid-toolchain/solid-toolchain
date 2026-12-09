@@ -6391,3 +6391,17 @@ fn markup_free_text_in_innerhtml_is_no_code() {
         find,
     );
 }
+
+/// Review 3 of lane B, F2: a number key through TypeScript's runtime-free wrappers names no
+/// built-in, written as read (`o[0 as const] ||= 1`).
+#[test]
+fn a_wrapped_number_key_names_no_built_in_review3_f2() {
+    for source in [
+        "const [w] = f(); w[0 as const] = 1;",
+        "const [w] = f(); w[0 as const] ||= 1;",
+        "const [w] = f(); w[0 satisfies number]++;",
+        "const [w] = f(); delete w[1!];",
+    ] {
+        assert!(all_intact(source), "intact expected:\n{source}");
+    }
+}

@@ -717,8 +717,8 @@ fn plain_keys<'a>(
     Some(keys)
 }
 
-/// Records in `out` every static key path from `object` that names a plain object literal,
-/// each object on the way plain itself: only static-keyed `key: value` properties (no spread,
+/// Records in `out` every static key path from `object` that names a plain object literal or
+/// a dense array literal ([`literal_value`]), each object on the way plain itself: only static-keyed `key: value` properties (no spread,
 /// accessor, method shorthand, unknown computed key), no `__proto__` key; a key named twice
 /// ends the path there.
 fn literal_paths(
@@ -739,12 +739,45 @@ fn literal_paths(
         if keys.get(&key) != Some(&1) {
             continue;
         }
-        if let Expression::ObjectExpression(inner) = property.value.get_inner_expression() {
-            prefix.push(key.into_owned());
+        literal_value(&property.value, key.into_owned(), prefix, out);
+    }
+}
+
+/// Records the path to `value` under `key` where it is a plain object literal ([`literal_paths`])
+/// or a dense array literal (no hole, no spread: each element an own data property `"0"`,
+/// `"1"`… of a fresh array Solid wraps, review 3 of lane B, F2), and the paths below it.
+fn literal_value(
+    value: &Expression<'_>,
+    key: String,
+    prefix: &mut Vec<String>,
+    out: &mut Vec<Vec<String>>,
+) {
+    match value.get_inner_expression() {
+        Expression::ObjectExpression(inner) => {
+            prefix.push(key);
             out.push(prefix.clone());
             literal_paths(inner, prefix, out);
             prefix.pop();
         }
+        Expression::ArrayExpression(array)
+            if array.elements.iter().all(|element| {
+                !matches!(
+                    element,
+                    ArrayExpressionElement::SpreadElement(_) | ArrayExpressionElement::Elision(_)
+                )
+            }) =>
+        {
+            prefix.push(key);
+            out.push(prefix.clone());
+            for (index, element) in array.elements.iter().enumerate() {
+                solid_kernel::work::tick();
+                if let Some(element) = element.as_expression() {
+                    literal_value(element, index.to_string(), prefix, out);
+                }
+            }
+            prefix.pop();
+        }
+        _ => {}
     }
 }
 
@@ -769,23 +802,8 @@ impl Writes<'_, '_, '_, '_> {
                     && self.symbols.contains(&symbol)
                 {
                     path.reverse();
-                    let key = match member {
-                        MemberExpression::StaticMemberExpression(member) => {
-                            Some(member.property.name.as_str().to_owned())
-                        }
-                        MemberExpression::ComputedMemberExpression(member) => {
-                            match &member.expression {
-                                Expression::StringLiteral(key) => {
-                                    key.value.as_str().map(str::to_owned)
-                                }
-                                Expression::NumericLiteral(key) => {
-                                    Some(solid_semantic::static_value::format_number(key.value))
-                                }
-                                _ => None,
-                            }
-                        }
-                        MemberExpression::PrivateFieldExpression(_) => None,
-                    };
+                    let key = solid_semantic::static_value::member_key(member)
+                        .map(std::borrow::Cow::into_owned);
                     self.found.push(Write {
                         target: member.span(),
                         store: symbol,
@@ -803,11 +821,11 @@ impl Writes<'_, '_, '_, '_> {
             let Some(inner) = object.as_member_expression() else {
                 return;
             };
-            // A static name or a string literal key (`a.b`, `a["b"]`).
-            let Some(key) = inner.static_property_name().and_then(|key| key.as_str()) else {
+            // A key no conversion finds (`a.b`, `a["b"]`, `a[0]`: review 3 of lane B, F2).
+            let Some(key) = solid_semantic::static_value::member_key(inner) else {
                 return;
             };
-            path.push(key.to_owned());
+            path.push(key.into_owned());
             current = inner;
         }
     }
@@ -927,10 +945,7 @@ impl<'a> Visit<'a> for Writes<'_, '_, '_, '_> {
 
     fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
         if let Expression::Identifier(identifier) = &member.object
-            && matches!(
-                member.expression,
-                Expression::StringLiteral(_) | Expression::NumericLiteral(_)
-            )
+            && solid_semantic::static_value::computed_key(&member.expression).is_some()
             && let Some(symbol) = self.symbol(&member.object)
             && self.symbols.contains(&symbol)
             && let Some(reference) = identifier.reference_id.get()
