@@ -9,10 +9,11 @@ pass's own facts decide. Report only, never a fix.
 | --- | --- | --- |
 | An export of a module-level directive file whose value is never a function (a literal, template, array or object literal, unary, binary or update expression, TS wrappers looked through) | the pass's export trace (`ExportedBinding::not_a_function`), which leaves out what TypeScript erases (`export declare const x = 1`, an exported interface or type alias, a type-only specifier `export { type n }`); nothing where the pass rejects the file | `registerServerReference` throws when the server build loads the module |
 | A directive on a method, getter or setter | the pass's capture check (`CaptureError::Method`), its message | the pass rejects the file (`solid/server-function`); reported by the rule only in a check-only host (`solid-check`, the LSP): a compile leaves it to the pass; never on a `.tsrx` module (below) |
-| The directive's exact text as a statement past a module's or function body's prologue | `server::misplaced_directives` (the parser's prologue, the literal text, not parenthesized); not in server-only code | not a directive: the pass ignores it, the function or module stays where it is |
+| The directive's exact text as a statement past a module's or function body's prologue, or as a statement of a nested block (`if`, a bare block, a loop body, `switch` case, a class's static block) | `server::misplaced_directives` (the parser's prologue, the literal text, not parenthesized); not in server-only code | not a directive: the pass ignores it, the function or module stays where it is |
+| A server-function helper (`GET`, `createServerReference`, … : the 31 names of `@solidjs/web/server-functions`) imported from `@solidjs/web` | the runtime link fact (`Ask::MissingExport`: no installed copy exports the name), a use the module keeps (`CheckCx::import_use`), no alias that touches `@solidjs/web`; only where TypeScript does not check the file (TS2305 there); with or without a server pass | the import does not link: both compilers' builds stop ("No matching export"), Node throws a `SyntaxError` (eslint-plugin-solid's invalid #10) |
 
-Nothing where the host runs no server-function pass on the module (`serverDirective: false`, or
-unknown). The configured directive is read throughout.
+Except the import, nothing where the host runs no server-function pass on the module
+(`serverDirective: false`, or unknown). The configured directive is read throughout.
 
 **Silent on `.tsrx` for method directives** (#169). Authored TSRX does not parse as JavaScript,
 so Vite's server-function step runs on a `.tsrx` module after Solid's compile, on each build's
@@ -27,8 +28,8 @@ and misplaced-directive checks are unchanged.
 
 ## What it leaves alone (#89)
 
-Near misses, templates, parenthesized strings, statements in nested blocks (intent is not a
-fact; a way to keep the text inert); client wrappers (`query`, `action`: Solid Core's `action`
+Near misses, templates, parenthesized strings (intent is not a fact; a way to keep the text
+inert); client wrappers (`query`, `action`: Solid Core's `action`
 returns its function on the server, sol-pr13); export values that may be functions (calls,
 `new`, conditionals, imports).
 

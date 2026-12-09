@@ -45,8 +45,7 @@ fn check_host(
 }
 
 /// eslint-plugin-solid's valid cases, and its invalid ones this rule leaves alone (a near miss,
-/// a template, a directive in a nested block, a client wrapper: intent or identity is not a
-/// fact): none is reported.
+/// a template, a client wrapper: intent or identity is not a fact): none is reported.
 #[test]
 fn plugin_valid_and_uncovered() {
     for source in [
@@ -63,7 +62,6 @@ fn plugin_valid_and_uncovered() {
         "\"use server\";\nexport { helper } from \"./helpers\";\nexport const n = 1;",
         "export async function outer() {\n  \"use server\";\n  const helpers = {\n    inner() {\n      \"use server\";\n      return 1;\n    },\n  };\n  return helpers.inner();\n}",
         // Uncovered (the plugin reports them).
-        "async function getUser(id) {\n  if (id) {\n    \"use server\";\n    return db.get(id);\n  }\n}",
         "async function getUser(id) {\n  `use server`;\n  return db.get(id);\n}",
         "async function getUser(id) {\n  \"use-server\";\n  return db.get(id);\n}",
         "\"use server\";\nimport { query } from \"@solidjs/router\";\nexport const getUser = query(async (id) => db.get(id), \"user\");",
@@ -123,8 +121,6 @@ fn not_misplaced() {
         // In server-only code it changes nothing.
         "export async function f() {\n  \"use server\";\n  g();\n  \"use server\";\n}",
         "\"use server\";\nimport { db } from \"./db\";\n\"use server\";\nexport async function f() {}",
-        // Not a statement list's: a class static block, a block.
-        "class A { static { g(); \"use server\"; } }",
     ] {
         assert_none(RULE, source);
     }
@@ -296,4 +292,155 @@ fn alias_chain(n: usize) -> String {
     }
     let names: Vec<String> = (1..=n).map(|i| format!("a{i}")).collect();
     source + &format!("export {{ {} }};\n", names.join(", "))
+}
+
+/// The directive's text in a nested block (eslint-plugin-solid's invalid #1; lane A, proven
+/// with the official `transformDirectives`: nothing is extracted, the block's code stays in the
+/// client bundle): a block has no prologue, so the string is never a directive.
+#[test]
+fn in_a_nested_block() {
+    for source in [
+        "async function getUser(id) {\n  if (id) {\n    \"use server\";\n    return db.get(id);\n  }\n}",
+        "async function f() {\n  {\n    \"use server\";\n  }\n}",
+        "async function f(xs) {\n  for (const x of xs) {\n    'use server';\n  }\n}",
+        "async function f(k) {\n  switch (k) {\n    case 1:\n      \"use server\";\n  }\n}",
+        "class A { static { \"use server\"; } }",
+        "if (x) {\n  \"use server\";\n}",
+        "try {\n  \"use server\";\n} catch {}",
+    ] {
+        let diagnostics = check(RULE, source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert!(
+            diagnostics[0].message.contains("a nested block holds none"),
+            "{}",
+            diagnostics[0].message
+        );
+    }
+    for source in [
+        // The prologue of a function inside the block is one.
+        "if (x) {\n  async function f() {\n    \"use server\";\n  }\n}",
+        "{\n  const f = async () => {\n    \"use server\";\n  };\n}",
+        // Parenthesized, a template, another text.
+        "if (x) {\n  (\"use server\");\n  `use server`;\n  \"use client\";\n}",
+        // In server-only code it changes nothing.
+        "export async function f() {\n  \"use server\";\n  if (x) {\n    \"use server\";\n  }\n}",
+    ] {
+        assert_none(RULE, source);
+    }
+}
+
+/// The rule in unchecked JavaScript (`source_type`), its pending cases resolved by `missing`
+/// (the runtime link fact's answer to `Ask::MissingExport`).
+fn imports_run(
+    source: &str,
+    source_type: SourceType,
+    missing: solid_check::types::Answer,
+    render: &RenderConfig,
+) -> Vec<Diagnostic> {
+    use solid_check::types::{Answer, Ask, TypeScope};
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, source, source_type).unwrap();
+    let options = AnalysisOptions {
+        host: Host {
+            programs: TypeScope::Unchecked,
+            render,
+            ..Host::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let check = solid_check::rule(RULE).expect("a rule");
+    let checked = solid_check::run_typed(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[solid_check::RuleSetting::new(check, Severity::Warning)],
+        &solid_check::Shared::default(),
+    );
+    let mut diagnostics = checked.diagnostics;
+    for case in &checked.pending {
+        diagnostics.extend(
+            case.resolve(|question| match question.ask {
+                Ask::MissingExport => missing,
+                _ => Answer::Unknown,
+            })
+            .iter()
+            .cloned(),
+        );
+    }
+    diagnostics
+}
+
+/// A server-function helper imported from `@solidjs/web` (eslint-plugin-solid's invalid #10;
+/// lane A, proven: both compilers' builds fail with "No matching export", Node with a
+/// `SyntaxError`): reported where the runtime link fact says the import does not link, the
+/// module keeps a use, and TypeScript does not check the file (TS2305 there).
+#[test]
+fn a_server_function_helper_from_web() {
+    use solid_check::types::Answer;
+    let render = RenderConfig {
+        server_directive: Known::Known(Some("use server".to_owned())),
+        ..RenderConfig::UNKNOWN
+    };
+    let source = "\"use server\";\nimport { GET } from \"@solidjs/web\";\nexport const listUsers = GET(async () => db.all());";
+    let reported = imports_run(source, SourceType::jsx(), Answer::Yes, &render);
+    assert_eq!(spans(source, &reported), ["GET"]);
+    assert!(reported[0].message.contains("@solidjs/web/server-functions"));
+    // Without the directive too: the import fails wherever it is written.
+    let source = "import { createServerReference as ref } from \"@solidjs/web\";\nexport const f = ref(\"id\");";
+    assert_eq!(
+        spans(source, &imports_run(source, SourceType::jsx(), Answer::Yes, &RenderConfig::UNKNOWN)),
+        ["createServerReference as ref"]
+    );
+    for (source, source_type, missing) in [
+        // The import links (an installed copy exports it): silent.
+        (
+            "import { GET } from \"@solidjs/web\";\nexport const f = GET(async () => 1);",
+            SourceType::jsx(),
+            Answer::No,
+        ),
+        (
+            "import { GET } from \"@solidjs/web\";\nexport const f = GET(async () => 1);",
+            SourceType::jsx(),
+            Answer::Unknown,
+        ),
+        // The right module, another name, a type-only import, an unused one.
+        (
+            "import { GET } from \"@solidjs/web/server-functions\";\nexport const f = GET(async () => 1);",
+            SourceType::jsx(),
+            Answer::Yes,
+        ),
+        (
+            "import { render } from \"@solidjs/web\";\nrender(() => 1, document.body);",
+            SourceType::jsx(),
+            Answer::Yes,
+        ),
+        (
+            "import { GET } from \"@solidjs/web\";",
+            SourceType::jsx(),
+            Answer::Yes,
+        ),
+        // TypeScript checks the file: TS2305.
+        (
+            "import { GET } from \"@solidjs/web\";\nexport const f = GET(async () => 1);",
+            SourceType::tsx(),
+            Answer::Yes,
+        ),
+    ] {
+        assert!(
+            imports_run(source, source_type, missing, &render).is_empty(),
+            "{source}"
+        );
+    }
+    // An alias of Solid's specifiers: not the build's resolution.
+    let aliased = RenderConfig {
+        aliases: Known::Known(vec![solid_semantic::host::Alias::Text {
+            find: "@solidjs/web".to_owned(),
+            replacement: "./web".to_owned(),
+        }]),
+        ..render.clone()
+    };
+    let source = "import { GET } from \"@solidjs/web\";\nexport const f = GET(async () => 1);";
+    assert!(imports_run(source, SourceType::jsx(), Answer::Yes, &aliased).is_empty());
 }

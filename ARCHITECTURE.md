@@ -1142,9 +1142,11 @@ every one tested reported and not reported, every fix applied and re-checked):
   `registerServerReference` throws on at load; nothing where the pass rejects the file. A
   directive on a method, getter or setter: the pass's own error and message, in a check-only
   host only (`Host::compiles`: a compile leaves it to the pass, one owner). The directive's
-  exact text as a string statement past a module's or function body's prologue
-  (`server::misplaced_directives`), not in server-only code. Only where the host's pass runs
-  (`serverDirective`). No fix (moving a directive moves code between client and server), no
+  exact text as a string statement past a module's or function body's prologue or in a nested
+  block (`server::misplaced_directives`), not in server-only code. Only where the host's pass
+  runs (`serverDirective`). And a server-function helper of `@solidjs/web/server-functions`
+  imported from `@solidjs/web`, which does not link (`Ask::MissingExport`), where the module
+  keeps a use and TypeScript does not check the file. No fix (moving a directive moves code between client and server), no
   near misses or templates (intent is not a fact), no client wrappers.
 - `solid/validate-jsx-nesting`: the compiler's template verdict renamed (FACTS.md V). The
   templates each web mode's `validate` refuses (`CheckCx::invalid_templates`: the emitters'

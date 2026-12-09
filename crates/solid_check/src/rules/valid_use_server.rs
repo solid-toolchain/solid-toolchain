@@ -17,11 +17,24 @@
 //!   nothing about whether it runs (a bare `transform` defaults `serverDirective` without running
 //!   `transformDirectives`, where the directive does nothing; #89 follow-up).
 //! - **The directive's exact text where no directive can be.** A string statement of a module or
-//!   function body past its directive prologue, the configured directive's literal text, not
-//!   parenthesized ([`CheckCx::misplaced_directives`]): the parser does not read it as a
-//!   directive, so the pass ignores it. Nothing in server-only code (it changes nothing there).
+//!   function body past its directive prologue, or of a nested block (an `if`'s, a loop's, a
+//!   bare block's, a static block's, a `switch` case's: no prologue at all), the configured
+//!   directive's literal text, not parenthesized ([`CheckCx::misplaced_directives`]): the
+//!   parser does not read it as a directive, so the pass ignores it (eslint-plugin-solid's
+//!   invalid #1, proven with the official `transformDirectives`: nothing extracted, the body
+//!   stays in the client bundle). Nothing in server-only code (it changes nothing there).
 //!   A template, a parenthesized string, an escape or a near miss is not reported (writing one
 //!   is a way to keep the text inert; intent is not a fact).
+//!
+//! - **A server-function helper imported from `@solidjs/web`** (eslint-plugin-solid's invalid
+//!   #10): `GET`, `createServerReference`, ... live in `@solidjs/web/server-functions`
+//!   ([`SERVER_FUNCTIONS`], the names both its client and server entries export in 2.0.4); an
+//!   import of one from `@solidjs/web` fails to link (Vite: "No matching export", Node: a
+//!   `SyntaxError`). The runtime link fact decides it ([`Ask::MissingExport`], the project
+//!   host's resolver over every installed copy and condition, as `solid/imports` asks), where
+//!   the module keeps a running use of the binding ([`CheckCx::import_use`]), TypeScript does
+//!   not check the file (it reports TS2305 there) and no alias touches Solid's specifiers. Not
+//!   gated on the directive: the import fails wherever it is written.
 //!
 //! **The host's directive** (`serverDirective`): nothing where the host runs no server-function
 //! pass on the module, or does not say, as `solid/no-invalid-server-capture`.
@@ -29,9 +42,114 @@
 //! **Not TypeScript's.** TypeScript accepts every reported form.
 
 use solid_semantic::Needs;
+use solid_semantic::imports::Import;
 use solid_semantic::server::{CaptureError, method_message};
 
+use crate::types::{Ask, Question, TypeScope};
 use crate::{Check, CheckCx};
+
+/// The names `@solidjs/web/server-functions` exports under both its client and server entries
+/// in Solid 2.0.4 (`server-functions/dist/client.js`, `server.js`), sorted.
+const SERVER_FUNCTIONS: [&str; 31] = [
+    "ChunkReader",
+    "ERROR_HEADER",
+    "FLASH_COOKIE",
+    "GET",
+    "REDIRECT_HEADER",
+    "SERVER_FUNCTION_INVOKE",
+    "SINGLE_FLIGHT_HEADER",
+    "UNKNOWN_HEADER",
+    "broadcast",
+    "clearFlashCookie",
+    "createChunk",
+    "createEventChunk",
+    "createServerReference",
+    "decodeErrorHeaderValue",
+    "decodeRedirectHeaderValue",
+    "decodeResponse",
+    "decodeResponsePayload",
+    "encodeErrorHeaderValue",
+    "frameAddress",
+    "getServerFunctionInvocation",
+    "getServerFunctionMetadata",
+    "hasFlashCookie",
+    "invoke",
+    "isServerFunction",
+    "live",
+    "parseServerFunctionActionUrl",
+    "registerServerReference",
+    "serverFunctionActionUrl",
+    "serverFunctionUrl",
+    "subscribeFlightData",
+    "withMeta",
+];
+
+/// A server-function helper imported from `@solidjs/web` (see the module documentation).
+fn helpers_from_web(cx: &mut CheckCx<'_, '_>) {
+    let candidate = cx.imports().iter().any(|(_, import)| {
+        &*import.source == "@solidjs/web" && SERVER_FUNCTIONS.contains(&import.imported.as_str())
+    });
+    if !candidate {
+        return;
+    }
+    if cx
+        .file_type_scope()
+        .is_some_and(|scope| scope != TypeScope::Unchecked)
+    {
+        return;
+    }
+    let declarations = cx.import_declarations();
+    let shared: &CheckCx<'_, '_> = cx;
+    let found: Vec<(solid_kernel::Span, solid_kernel::Span, String, Import)> = declarations
+        .iter()
+        .filter(|declaration| !declaration.type_only && &*declaration.source == "@solidjs/web")
+        .flat_map(|declaration| {
+            declarations
+                .named(declaration)
+                .iter()
+                .filter(|named| {
+                    SERVER_FUNCTIONS.contains(&&*named.imported)
+                        && !named.type_only
+                        && !named.span.is_empty()
+                        && named
+                            .local
+                            .is_some_and(|local| shared.import_use(local).is_ok())
+                })
+                .map(move |named| {
+                    (
+                        named.span,
+                        named.token,
+                        named.imported.to_string(),
+                        Import {
+                            source: declaration.source.clone(),
+                            imported: named.imported.to_string(),
+                            kind: declaration.kind,
+                        },
+                    )
+                })
+        })
+        .collect();
+    if found.is_empty()
+        || cx.type_scope() != TypeScope::Unchecked
+        || cx.solid_host().aliased_away()
+    {
+        return;
+    }
+    for (span, token, name, import) in found {
+        let message = format!(
+            "`{name}` is not exported by \"@solidjs/web\": it is a server-function helper of \"@solidjs/web/server-functions\", so this import fails to link (the build stops, Node throws a `SyntaxError`). Import it from \"@solidjs/web/server-functions\"."
+        );
+        let diagnostic = cx.diagnostic(span, message, Vec::new());
+        cx.imported_token(token, &import);
+        // The link fails in every build, server code's included.
+        cx.ask_in_server_code(
+            vec![Question::new(Ask::MissingExport, token)],
+            Some(diagnostic),
+            None,
+            None,
+        );
+    }
+}
 
 pub struct ValidUseServer;
 
@@ -44,14 +162,17 @@ impl Check for ValidUseServer {
     }
 
     fn description(&self) -> &'static str {
-        "A server directive the server-function pass ignores (placed after another statement) or rejects (on a method), or a module-level directive file exporting a value that is never a function"
+        "A server directive the server-function pass ignores (placed after another statement, or in a nested block) or rejects (on a method), a module-level directive file exporting a value that is never a function, or a server-function helper imported from `@solidjs/web`"
     }
 
     fn needs(&self) -> Needs {
-        Needs::JSX
+        // The project host settles the import's question from its resolver's runtime link
+        // fact (`Ask::MissingExport`); the coverage decides where TypeScript reports it.
+        Needs::JSX | Needs::TYPES | Needs::COVERAGE
     }
 
     fn run(&self, cx: &mut CheckCx<'_, '_>) {
+        helpers_from_web(cx);
         // The host's server-function pass (`RenderConfig::server_directive`): nothing when it
         // runs none on the module, or when the host does not say.
         if !matches!(cx.render_config().server_directive.known(), Some(Some(_))) {
@@ -99,7 +220,7 @@ impl Check for ValidUseServer {
             cx.report(
                 span,
                 format!(
-                    "This \"{directive}\" is not a directive: a directive must come before every other statement of its function or module (only comments and other directives may precede it), so the server-function pass ignores this string."
+                    "This \"{directive}\" is not a directive: a directive must come before every other statement of its function or module body (only comments and other directives may precede it; a nested block holds none), so the server-function pass ignores this string."
                 ),
                 Vec::new(),
             );

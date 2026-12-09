@@ -180,9 +180,12 @@ pub fn module_level(program: &Program<'_>, directive: &str) -> bool {
 /// that is the directive's exact text as a string literal (`"use server";` or
 /// `'use server';`, no escape, not parenthesized), in source order: a directive the parser
 /// does not read as one ([`has_directive`]), since a statement other than a directive comes
-/// before it. A template, a parenthesized string, an escaped spelling or another text is not
-/// listed, nor a statement in a nested block (none is the directive's text placed in a
-/// prologue). One walk of the program.
+/// before it; and every such statement of a nested block (`if (x) { "use server"; }`, a loop's,
+/// a bare block's, a class's static block, a `switch` case's), which has no prologue at all:
+/// an expression statement the parser never reads as a directive (eslint-plugin-solid's
+/// valid-use-server invalid #1; the official pass extracts nothing, so the block's code stays
+/// in the client bundle). A template, a parenthesized string, an escaped spelling or another
+/// text is not listed. One walk of the program.
 pub fn misplaced_directives(module: &Module<'_>, directive: &str) -> Vec<Span> {
     struct Misplaced<'d> {
         directive: &'d str,
@@ -224,6 +227,22 @@ pub fn misplaced_directives(module: &Module<'_>, directive: &str) -> Vec<Span> {
                 self.statements(&body.statements);
             }
             walk::walk_function_body(self, body);
+        }
+
+        fn visit_block_statement(&mut self, block: &BlockStatement<'a>) {
+            // No prologue: every statement is past it.
+            self.statements(&block.body);
+            walk::walk_block_statement(self, block);
+        }
+
+        fn visit_static_block(&mut self, block: &StaticBlock<'a>) {
+            self.statements(&block.body);
+            walk::walk_static_block(self, block);
+        }
+
+        fn visit_switch_case(&mut self, case: &SwitchCase<'a>) {
+            self.statements(&case.consequent);
+            walk::walk_switch_case(self, case);
         }
     }
     let mut misplaced = Misplaced {
