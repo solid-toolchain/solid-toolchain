@@ -33,6 +33,7 @@ pub mod lazy;
 pub mod modes;
 pub mod module_closed;
 pub mod names;
+pub mod operation;
 pub mod origins;
 pub mod pragmas;
 // no-unused-signal: begin

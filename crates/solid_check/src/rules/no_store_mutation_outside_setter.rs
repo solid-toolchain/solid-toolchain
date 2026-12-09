@@ -143,6 +143,7 @@ use solid_semantic::Needs;
 use solid_semantic::calls::{FnId, Scheduled, SolidPrimitive, Tracked, When};
 use solid_semantic::executes::{Entries, Entry};
 use solid_semantic::host::Build;
+use solid_semantic::operation::{Literal, OBJECT_PROTOTYPE, operation_completes};
 
 use crate::{Check, CheckCx};
 
@@ -220,6 +221,7 @@ impl Check for NoStoreMutationOutsideSetter {
             member_calls: FxHashMap::default(),
             positions: FxHashMap::default(),
             kinds: FxHashMap::default(),
+            exports: FxHashSet::default(),
         };
         walk.visit_program(&cx.module.program);
         let Writes {
@@ -233,6 +235,7 @@ impl Check for NoStoreMutationOutsideSetter {
             member_calls,
             positions,
             kinds,
+            exports,
             ..
         } = walk;
         let uses = Uses {
@@ -240,6 +243,7 @@ impl Check for NoStoreMutationOutsideSetter {
             called,
             calls: member_calls,
             positions,
+            exports,
         };
         let (member_reads, called) = (&uses.member_reads, &uses.called);
         if found.is_empty() {
@@ -273,7 +277,7 @@ impl Check for NoStoreMutationOutsideSetter {
                     && match &write.path {
                         None => true,
                         Some(path) => {
-                            write.settled && deep_proxy(cx, &closure, &literal, write.store, path)
+                            write.settled && deep_proxy(cx, &closure, &literal, &uses, write, path)
                         }
                     }
             })
@@ -366,35 +370,28 @@ impl Check for NoStoreMutationOutsideSetter {
 /// literal and no options (no `shallow`), each key of the path names, once, a plain object
 /// literal in that seed (`literal`: no spread, getter, unknown or `__proto__` key in any object
 /// on the way), which Solid wraps when the proxy serves it. Nothing can have made a level raw or
-/// replaced it: the setter is never read (no setter call, no `reconcile`), the store's every
-/// reference is the root of one of the recorded writes (no `unwrap`, `markRaw`, alias or
-/// export), and its declaration is not exported.
+/// replaced it before the write ([`unchanged_before`], `deep`): the setter, a reference of the
+/// store other than a recorded write's root (an `unwrap`, a `markRaw`, an alias, a member read
+/// handed out) and a member call only after the write's statement or in a function only an
+/// importer runs; a write outside every setter changes nothing (twin `store-write-keeps-value`).
 fn deep_proxy(
     cx: &CheckCx<'_, '_>,
     closure: &Closure,
     literal: &FxHashSet<(SymbolId, Vec<String>)>,
-    store: SymbolId,
+    uses: &Uses,
+    write: &Write,
     path: &[String],
 ) -> bool {
-    if !literal.contains(&(store, path.to_vec())) {
-        return false;
-    }
-    let scoping = &cx.facts.scoping;
-    // Each recorded write's root is one reference of the store: as many distinct roots as
-    // references means no other.
-    closure.setter_unread(cx, store)
-        && closure.roots.get(&store).map_or(0, FxHashSet::len)
-            == scoping.get_resolved_reference_ids(store).len()
+    literal.contains(&(write.store, path.to_vec()))
+        && unchanged_before(cx, closure, uses, write, true)
 }
 
 /// What [`deep_proxy`] and [`writes_through`] read of each store, gathered once (review B5:
-/// they gathered it per write): its setter, and the starts and references of the recorded
-/// writes' roots.
+/// they gathered it per write): its setter, and the references of the recorded writes' roots.
 struct Closure {
     /// Each store's setter binding (`None`: no setter is bound), for the stores created by a
     /// proven call the rule reads.
     setters: FxHashMap<SymbolId, Option<SymbolId>>,
-    roots: FxHashMap<SymbolId, FxHashSet<u32>>,
     references: FxHashMap<SymbolId, FxHashSet<ReferenceId>>,
     /// Whether each store's every reference is a write's root or a member read, once asked
     /// ([`writes_through`]).
@@ -413,20 +410,14 @@ impl Closure {
                 setters.entry(*symbol).or_insert(call.setter);
             }
         }
-        let mut roots: FxHashMap<SymbolId, FxHashSet<u32>> = FxHashMap::default();
         let mut references: FxHashMap<SymbolId, FxHashSet<ReferenceId>> = FxHashMap::default();
         for write in found {
-            roots
-                .entry(write.store)
-                .or_default()
-                .insert(write.root.start);
             if let Some(reference) = write.reference {
                 references.entry(write.store).or_default().insert(reference);
             }
         }
         Closure {
             setters,
-            roots,
             references,
             read_only: std::cell::RefCell::default(),
         }
@@ -617,154 +608,6 @@ enum Operation {
     Update,
 }
 
-/// A primitive literal, as an operator converts it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Literal {
-    /// A string (`"a"`, a template with no substitution).
-    Str,
-    /// A number, a boolean or `null`.
-    Other,
-    /// A bigint: its value where it fits in an `i128` (`None`: larger, and so not zero).
-    BigInt(Option<i128>),
-}
-
-/// The keys `Object.prototype` holds: a store key the seed lacks reads one of them.
-const OBJECT_PROTOTYPE: [&str; 12] = [
-    "constructor",
-    "hasOwnProperty",
-    "isPrototypeOf",
-    "propertyIsEnumerable",
-    "toLocaleString",
-    "toString",
-    "valueOf",
-    "__proto__",
-    "__defineGetter__",
-    "__defineSetter__",
-    "__lookupGetter__",
-    "__lookupSetter__",
-];
-
-/// The most bits a bigint result may have before V8 throws a `RangeError` (`kMaxLengthBits`,
-/// 2^30), kept well below it.
-const BIGINT_BITS: i128 = 1 << 24;
-
-impl Literal {
-    fn of(value: &Expression<'_>) -> Option<Literal> {
-        match value.get_inner_expression() {
-            Expression::StringLiteral(_) => Some(Literal::Str),
-            Expression::TemplateLiteral(template) if template.expressions.is_empty() => {
-                Some(Literal::Str)
-            }
-            Expression::NumericLiteral(_)
-            | Expression::BooleanLiteral(_)
-            | Expression::NullLiteral(_) => Some(Literal::Other),
-            // An object or array literal whose conversion runs only built-ins converts to a
-            // string (`"[object Object]"`, the elements joined), through the store's proxy too
-            // (twin `store-object-operand`).
-            Expression::ObjectExpression(_) | Expression::ArrayExpression(_)
-                if converts_to_string(value, 0) =>
-            {
-                Some(Literal::Str)
-            }
-            Expression::BigIntLiteral(literal) => {
-                Some(Literal::BigInt(literal.value.as_str().parse().ok()))
-            }
-            Expression::UnaryExpression(unary)
-                if unary.operator == UnaryOperator::UnaryNegation =>
-            {
-                match unary.argument.get_inner_expression() {
-                    Expression::NumericLiteral(_) => Some(Literal::Other),
-                    Expression::BigIntLiteral(literal) => Some(Literal::BigInt(
-                        literal
-                            .value
-                            .as_str()
-                            .parse::<i128>()
-                            .ok()
-                            .map(|value| -value),
-                    )),
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
-    }
-}
-
-/// Whether `ToPrimitive` of the object or array literal `value` runs only built-ins: an object
-/// of plain static keys, none `Object.prototype`'s (no `toString`, `valueOf`, `__proto__`), no
-/// method, accessor, spread or computed key (no `Symbol.toPrimitive`); an array (holes
-/// allowed, no spread) whose elements are primitive literals or such literals themselves
-/// (`join` converts each).
-fn converts_to_string(value: &Expression<'_>, depth: u32) -> bool {
-    if depth > 8 {
-        return false;
-    }
-    match value.get_inner_expression() {
-        Expression::ObjectExpression(object) => object.properties.iter().all(|property| {
-            let ObjectPropertyKind::ObjectProperty(property) = property else {
-                return false;
-            };
-            seed_property_key(&property.key).is_some_and(|key| !OBJECT_PROTOTYPE.contains(&&*key))
-        }),
-        Expression::ArrayExpression(array) => array.elements.iter().all(|element| match element {
-            ArrayExpressionElement::SpreadElement(_) => false,
-            ArrayExpressionElement::Elision(_) => true,
-            element => element.as_expression().is_some_and(|element| {
-                match element.get_inner_expression() {
-                    Expression::ObjectExpression(_) | Expression::ArrayExpression(_) => {
-                        converts_to_string(element, depth + 1)
-                    }
-                    _ => Literal::of(element).is_some(),
-                }
-            }),
-        }),
-        _ => false,
-    }
-}
-
-/// Whether `left op= right` completes over the primitive literals `left` and `right`
-/// (ECMAScript's `ApplyStringOrNumericBinaryOperator`): `+` with a string on either side
-/// concatenates; a bigint with anything but a bigint throws a `TypeError`; two bigints complete
-/// unless `/` or `%` by zero, `**` by a negative exponent, `>>>` (always a `TypeError`), or a
-/// result too large (a `RangeError`: `**` and `<<` are bounded here); anything else converts to
-/// numbers and completes.
-fn operation_completes(operator: AssignmentOperator, left: Literal, right: Literal) -> bool {
-    use AssignmentOperator as Op;
-    if operator == Op::Addition && (left == Literal::Str || right == Literal::Str) {
-        return true;
-    }
-    let (left, right) = match (left, right) {
-        (Literal::BigInt(left), Literal::BigInt(right)) => (left, right),
-        (Literal::BigInt(_), _) | (_, Literal::BigInt(_)) => return false,
-        _ => return true,
-    };
-    // The bits of `left`'s magnitude (`None`: larger than an `i128`).
-    let bits = left.map(|left| 128 - i128::from(left.unsigned_abs().leading_zeros()));
-    let shifted = |by: i128| match (left, bits) {
-        (Some(0), _) => true,
-        (_, Some(bits)) => by < 0 || bits + by < BIGINT_BITS,
-        _ => by <= 0,
-    };
-    match operator {
-        Op::Addition
-        | Op::Subtraction
-        | Op::Multiplication
-        | Op::BitwiseAnd
-        | Op::BitwiseOR
-        | Op::BitwiseXOR => true,
-        Op::Division | Op::Remainder => right != Some(0),
-        Op::Exponential => match (left, right) {
-            (_, Some(exponent)) if exponent < 0 => false,
-            (Some(-1..=1), Some(_)) => true,
-            (Some(_), Some(exponent)) => bits.is_some_and(|bits| bits * exponent < BIGINT_BITS),
-            _ => false,
-        },
-        Op::ShiftLeft => right.is_some_and(shifted),
-        Op::ShiftRight => right.is_some_and(|by| shifted(-by)),
-        _ => false,
-    }
-}
-
 /// Whether `write`'s own operation completes before the trap (review 4 of lane B, R4-B2): a
 /// plain `=`, a logical assignment or a `delete` reads no value it converts; a compound
 /// assignment or an update reads the key's value and converts it, which may throw (`0n / 0n`,
@@ -806,9 +649,14 @@ fn completes_operation(
     };
     completes
         && if timer {
-            store_closed(cx, closure, &uses.member_reads, &uses.called, write.store)
+            // An importer runs before the timer: an exported store or setter may hold anything.
+            !uses.exports.contains(&write.store)
+                && closure.setters.get(&write.store).is_some_and(|setter| {
+                    setter.is_none_or(|setter| !uses.exports.contains(&setter))
+                })
+                && store_closed(cx, closure, &uses.member_reads, &uses.called, write.store)
         } else {
-            unchanged_before(cx, closure, uses, write)
+            unchanged_before(cx, closure, uses, write, false)
         }
 }
 
@@ -828,6 +676,10 @@ struct Uses {
     calls: FxHashMap<SymbolId, Vec<u32>>,
     /// Where each identifier reference of the module starts.
     positions: FxHashMap<ReferenceId, u32>,
+    /// The bindings an export declares or names (`export const [s, set] = …`, `export { s }`,
+    /// `export default s`): an importer's code may reach them before the write, when this
+    /// module calls into a cycle.
+    exports: FxHashSet<SymbolId>,
 }
 
 /// Whether nothing that may change `write`'s store before the write runs: every reference of
@@ -837,8 +689,16 @@ struct Uses {
 /// evaluation, a loop of that statement included), or in a function of the module's top level
 /// only an importer runs ([`Calls::exported_only`], no site in the module: after the module's
 /// evaluation, a cycle's included, whose importer evaluates first only where it reads none of
-/// this module's bindings before they are initialized).
-fn unchanged_before(cx: &CheckCx<'_, '_>, closure: &Closure, uses: &Uses, write: &Write) -> bool {
+/// this module's bindings before they are initialized). With `deep`, a static member read is
+/// no exception: it hands out a level of the path (`unwrap(store.a).b = 5` before
+/// `store.a.b.v = 1` makes the deeper write throw).
+fn unchanged_before(
+    cx: &CheckCx<'_, '_>,
+    closure: &Closure,
+    uses: &Uses,
+    write: &Write,
+    deep: bool,
+) -> bool {
     let calls = cx.calls();
     let program = &cx.module.program;
     let Some(statement_end) = program
@@ -866,6 +726,11 @@ fn unchanged_before(cx: &CheckCx<'_, '_>, closure: &Closure, uses: &Uses, write:
     let Some(setter) = closure.setters.get(&write.store) else {
         return false;
     };
+    if uses.exports.contains(&write.store)
+        || setter.is_some_and(|setter| uses.exports.contains(&setter))
+    {
+        return false;
+    }
     // A reference the walk did not see is never after.
     let span_of = |reference: ReferenceId| uses.positions.get(&reference).copied().unwrap_or(0);
     setter.is_none_or(|setter| {
@@ -878,7 +743,7 @@ fn unchanged_before(cx: &CheckCx<'_, '_>, closure: &Closure, uses: &Uses, write:
         .iter()
         .all(|&reference| {
             roots.is_some_and(|roots| roots.contains(&reference))
-                || uses.member_reads.contains(&reference)
+                || (!deep && uses.member_reads.contains(&reference))
                 || after(span_of(reference))
         })
         && uses
@@ -934,6 +799,8 @@ struct Writes<'s, 'c, 'x, 'a> {
     statements: FxHashSet<Span>,
     /// Inside an `export` declaration.
     exported: u32,
+    /// The bindings an export declares or names ([`Uses::exports`]).
+    exports: FxHashSet<SymbolId>,
     /// The target being recorded is a logical assignment's: its operator.
     logical: Option<AssignmentOperator>,
     /// The write being recorded ([`Write::span`], [`Write::settled`], [`Write::operation`]).
@@ -1213,6 +1080,19 @@ impl Writes<'_, '_, '_, '_> {
     }
 }
 
+impl Writes<'_, '_, '_, '_> {
+    /// Records the binding `local` names as exported (`export { s }`, `export default s`).
+    fn export(&mut self, local: &IdentifierReference<'_>) {
+        if let Some(symbol) = local
+            .reference_id
+            .get()
+            .and_then(|reference| self.cx.facts.scoping.get_reference(reference).symbol_id())
+        {
+            self.exports.insert(symbol);
+        }
+    }
+}
+
 impl<'a> Visit<'a> for Writes<'_, '_, '_, '_> {
     fn visit_program(&mut self, program: &Program<'a>) {
         self.statements(&program.body);
@@ -1276,13 +1156,37 @@ impl<'a> Visit<'a> for Writes<'_, '_, '_, '_> {
         }
     }
 
+    fn visit_binding_identifier(&mut self, identifier: &BindingIdentifier<'a>) {
+        if self.exported > 0
+            && let Some(symbol) = identifier.symbol_id.get()
+        {
+            self.exports.insert(symbol);
+        }
+    }
+
     fn visit_export_declaration(&mut self, export: &ExportDeclaration<'a>) {
         self.exported += 1;
         walk::walk_export_declaration(self, export);
         self.exported -= 1;
     }
 
+    fn visit_export_named_declaration(&mut self, export: &ExportNamedDeclaration<'a>) {
+        for specifier in &export.specifiers {
+            if let ModuleExportName::IdentifierReference(local) = &specifier.local {
+                self.export(local);
+            }
+        }
+        walk::walk_export_named_declaration(self, export);
+    }
+
     fn visit_export_default_declaration(&mut self, export: &ExportDefaultDeclaration<'a>) {
+        if let Some(Expression::Identifier(local)) = export
+            .declaration
+            .as_expression()
+            .map(Expression::get_inner_expression)
+        {
+            self.export(local);
+        }
         self.exported += 1;
         walk::walk_export_default_declaration(self, export);
         self.exported -= 1;

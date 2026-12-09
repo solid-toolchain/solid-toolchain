@@ -83,8 +83,8 @@ export const result = () => store.count;"#,
         value: "0",
         landed: false,
     },
-    // The deep path is reported only where nothing else reads the store (`result` does here):
-    // the runtime still ignores it.
+    // The deep path is reported where nothing may change the store before the write (review 4
+    // of lane B): `result` reads it only once an importer calls it, and the runtime ignores it.
     Probe {
         name: "module body deep path read elsewhere",
         source: r#"import { createStore } from "solid-js";
@@ -92,7 +92,7 @@ const [store, setStore] = createStore({ nested: { deep: { value: 0 } } });
 store.nested.deep.value = 1;
 export const App = () => <p />;
 export const result = () => store.nested.deep.value;"#,
-        reported: false,
+        reported: true,
         value: "0",
         landed: false,
     },
@@ -768,14 +768,23 @@ struct Ran {
 
 /// Runs every probe in one build (`runner/store_writes.cjs`).
 fn run(dev: bool) -> Vec<Ran> {
-    let backend = Backend::parse(if dev { "ours+dev=true" } else { "ours" }).unwrap();
-    let input: Vec<serde_json::Value> = PROBES
+    let cases: Vec<(&str, &str)> = PROBES
         .iter()
-        .map(|probe| {
+        .map(|probe| (probe.name, probe.source))
+        .collect();
+    run_cases(dev, &cases)
+}
+
+/// Runs `(name, source)` cases in one build (`runner/store_writes.cjs`).
+fn run_cases(dev: bool, cases: &[(&str, &str)]) -> Vec<Ran> {
+    let backend = Backend::parse(if dev { "ours+dev=true" } else { "ours" }).unwrap();
+    let input: Vec<serde_json::Value> = cases
+        .iter()
+        .map(|(name, source)| {
             let compiled = backend
-                .compile(probe.name, "probe.jsx", probe.source, Mode::Dom)
-                .unwrap_or_else(|error| panic!("{}: {error}", probe.name));
-            serde_json::json!({ "key": probe.name, "probe": compiled, "dev": dev })
+                .compile(name, "probe.jsx", source, Mode::Dom)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            serde_json::json!({ "key": name, "probe": compiled, "dev": dev })
         })
         .collect();
     let mut child = std::process::Command::new("node")
@@ -851,6 +860,193 @@ fn reported_writes_are_ignored_in_both_builds() {
             if !probe.reported && !probe.landed {
                 eprintln!("{name}: ignored and silent (a missed report, allowed)");
             }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Review 4 of lane B: a twin per case, with the exact count of development warnings (one per
+/// write the runtime ignored; Solid warns once per target and key, so each case writes a key
+/// once), whether the module's evaluation throws, the value read at the
+/// end when it does not, and the rule's exact reports, one per warning.
+struct Twin {
+    name: &'static str,
+    source: &'static str,
+    reports: &'static [&'static str],
+    warnings: usize,
+    /// The module's evaluation throws (a `TypeError`) before anything after it.
+    throws: bool,
+    /// `result()` in both builds, when it does not throw.
+    value: &'static str,
+}
+
+const REVIEW4: &[Twin] = &[
+    // R4-B2: an operation that throws over the seed's literal before the trap writes nothing.
+    Twin {
+        name: "R4-B2 bigint plus number",
+        source: r#"import { createStore } from "solid-js";
+const [store] = createStore({ b: 1n, f: false });
+store.b += 1;
+store.f = true;
+export const App = () => <p />;
+export const result = () => [String(store.b), store.f];"#,
+        reports: &[],
+        warnings: 0,
+        throws: true,
+        value: "",
+    },
+    Twin {
+        name: "R4-B2 number plus bigint",
+        source: r#"import { createStore } from "solid-js";
+const [store] = createStore({ n: 0, f: false });
+store.n += 1n;
+store.f = true;
+export const App = () => <p />;
+export const result = () => [store.n, store.f];"#,
+        reports: &[],
+        warnings: 0,
+        throws: true,
+        value: "",
+    },
+    Twin {
+        name: "R4-B2 bigint minus boolean",
+        source: r#"import { createStore } from "solid-js";
+const [store] = createStore({ b: 1n, f: false });
+store.b -= true;
+store.f = true;
+export const App = () => <p />;
+export const result = () => [String(store.b), store.f];"#,
+        reports: &[],
+        warnings: 0,
+        throws: true,
+        value: "",
+    },
+    // Over a string `+` concatenates; over an object it converts to a string: both complete.
+    Twin {
+        name: "R4-B2 string plus bigint completes",
+        source: r#"import { createStore } from "solid-js";
+const [store] = createStore({ s: "a", o: { x: 1 }, f: false });
+store.s += 1n;
+store.o += 1;
+store.f = true;
+export const App = () => <p />;
+export const result = () => [store.s, typeof store.o, store.f];"#,
+        reports: &["store.s", "store.o", "store.f"],
+        warnings: 3,
+        throws: false,
+        value: r#"["a","object",false]"#,
+    },
+    // R4-F2: a deep write whose whole path is the seed's completes, and what follows runs.
+    Twin {
+        name: "R4-F2 deep write",
+        source: r#"import { createStore } from "solid-js";
+const [s] = createStore({ a: { b: { v: 0 } }, l: [{ v: 0 }], m: 0 });
+s.a.b.v = 1;
+s.l[0].v = 1;
+s.m = 1;
+export const App = () => <p />;
+export const result = () => [s.a.b.v, s.l[0].v, s.m];"#,
+        reports: &["s.a.b.v", "s.l[0].v", "s.m"],
+        warnings: 3,
+        throws: false,
+        value: "[0,0,0]",
+    },
+    Twin {
+        name: "R4-F2 deep write off the seed throws",
+        source: r#"import { createStore } from "solid-js";
+const [s] = createStore({ l: [{ v: 0 }], m: 0 });
+s.l[1].v = 1;
+s.m = 1;
+export const App = () => <p />;
+export const result = () => [s.m];"#,
+        reports: &[],
+        warnings: 0,
+        throws: true,
+        value: "",
+    },
+    // R4-F3: `-0` and `0n` name the key "0"; "-0" and "00" are keys of their own.
+    Twin {
+        name: "R4-F3 negative zero and bigint keys",
+        source: r#"import { createStore } from "solid-js";
+const [s] = createStore({ 0: { v: 0, w: 0 }, m: 0 });
+s[-0].v = 1;
+s[0n].w = 2;
+s.m = 1;
+export const App = () => <p />;
+export const result = () => [s[0].v, s[0].w, s.m];"#,
+        reports: &["s[-0].v", "s[0n].w", "s.m"],
+        warnings: 3,
+        throws: false,
+        value: "[0,0,0]",
+    },
+    Twin {
+        name: "R4-F3 string negative zero key",
+        source: r#"import { createStore } from "solid-js";
+const [s] = createStore({ 0: { v: 0 }, m: 0 });
+s["-0"].v = 1;
+s.m = 1;
+export const App = () => <p />;
+export const result = () => [s.m];"#,
+        reports: &[],
+        warnings: 0,
+        throws: true,
+        value: "",
+    },
+    Twin {
+        name: "R4-F3 string double zero key",
+        source: r#"import { createStore } from "solid-js";
+const [s] = createStore({ 0: { v: 0 }, m: 0 });
+s["00"].v = 1;
+s.m = 1;
+export const App = () => <p />;
+export const result = () => [s.m];"#,
+        reports: &[],
+        warnings: 0,
+        throws: true,
+        value: "",
+    },
+];
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn review4_twins() {
+    let cases: Vec<(&str, &str)> = REVIEW4
+        .iter()
+        .map(|twin| (twin.name, twin.source))
+        .collect();
+    let mut failures = Vec::new();
+    for dev in [false, true] {
+        let build = if dev { "development" } else { "production" };
+        for (twin, ran) in REVIEW4.iter().zip(run_cases(dev, &cases)) {
+            let name = twin.name;
+            // The module's evaluation throws (`eval: Cannot mix BigInt…`, `Cannot set
+            // properties of undefined`): the runner reads nothing after it.
+            let threw = ran.errors.iter().any(|error| error.starts_with("eval: "));
+            if threw != twin.throws || ran.errors.len() != usize::from(twin.throws) {
+                failures.push(format!("{name} ({build}): errors {:?}", ran.errors));
+            }
+            if !twin.throws && ran.value.as_deref() != Some(twin.value) {
+                failures.push(format!(
+                    "{name} ({build}): result {:?}, declared {}",
+                    ran.value, twin.value
+                ));
+            }
+            if dev && ran.warnings.len() != twin.warnings {
+                failures.push(format!(
+                    "{name}: {} warnings, declared {}",
+                    ran.warnings.len(),
+                    twin.warnings
+                ));
+            }
+        }
+    }
+    for twin in REVIEW4 {
+        let reports = reported(twin.source);
+        if reports != twin.reports {
+            failures.push(format!("{}: reports {reports:?}", twin.name));
+        }
+        if twin.reports.len() != twin.warnings {
+            failures.push(format!("{}: a report per warning", twin.name));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

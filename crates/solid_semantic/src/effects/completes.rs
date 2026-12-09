@@ -191,8 +191,9 @@
 //!   build only where F4 answers that the module leaves [`STORE_READ`] and [`STORE_WRITE`]
 //!   intact; [`Items::close_store_reads`]): `s` the store of a module-level `createStore` over
 //!   one object literal (not exported, no option), `key` a static or string literal key (not
-//!   `constructor`, `prototype` or `__proto__`) holding a primitive literal there (its last
-//!   definition, no spread, no computed key), the setter never referenced, and every reference
+//!   `constructor`, `prototype` or `__proto__`) holding a primitive literal there, or for an
+//!   update or a compound an object or array literal [`crate::operation::Literal::of`] takes
+//!   (its last definition, no spread, no computed key), the setter never referenced, and every reference
 //!   of `s` the object of such a member (no `?.`, never called) in the module's own code,
 //!   outside JSX and classes, or anywhere in a function of the module's top level only an
 //!   importer runs ([`Calls::exported_only`], no site here: nothing of it runs during the
@@ -200,13 +201,16 @@
 //!   on an empty stack, where Solid 2.0.4 has restored `tracking`, `context`, `writeScopes`,
 //!   `strictRead` and its copy's `running` in `finally`s: owner ruling O7's reason), so the
 //!   key has no node and the store no staging: every build's `get` trap serves the seed's own
-//!   data value straight from the literal (no getter, `isWrappable` of a primitive is
-//!   `false`); development first checks a foreign read (`Solid$$copies`, `console.warn`) and,
+//!   data value straight from the literal (no getter; `isWrappable` of a primitive is
+//!   `false`, and an object or array literal is wrapped in a fresh proxy, whose traps
+//!   `ToPrimitive` reaches serve the literal's own keys and `Object.prototype`'s built-ins); development first checks a foreign read (`Solid$$copies`, `console.warn`) and,
 //!   while an async computation's flight is open, the post-await read (`hasOwnProperty.call`,
 //!   `Error.captureStackTrace`'s call sites, `queueMicrotask`, a `RegExp`'s `exec`). The update
-//!   converts that primitive (no user code: a literal is no symbol), a compound only with a
-//!   primitive literal right-hand side and no bigint on either side (no `TypeError`), a logical
-//!   one tests it; the write is the store write above;
+//!   converts that literal, a compound only where its operation completes over the seed's
+//!   literal and a literal right-hand side ([`crate::operation::operation_completes`]: `"a" +
+//!   1n` concatenates, `0 + 1n` throws; an object or array literal of the seed converts through
+//!   built-ins only, [`crate::operation::converts_to_string`]), a logical one tests a primitive
+//!   literal; the write is the store write above;
 //! - **A loop entered at once** (its body runs a first time; later iterations stay
 //!   [`Completion::looped`]): a `for` with no test, a truthy literal test or a [`counted`] one
 //!   (`for (let i = 0; i < 3; i++)`: a single numeric declarator, compared to a number literal
@@ -307,6 +311,7 @@ use crate::imports::Imports;
 use crate::intrinsics::Builtin;
 use crate::jsx::{JsxFacts, component_child_kept};
 use crate::modes::Run;
+use crate::operation::{Literal, operation_completes};
 
 mod survival;
 mod template;
@@ -1890,42 +1895,6 @@ fn negated_literal(unary: &UnaryExpression<'_>) -> bool {
         )
 }
 
-/// Whether a compound assignment's right-hand side is a primitive literal other than a bigint:
-/// with a seed's such literal, the operator converts primitives and never throws.
-fn operand_literal(expression: &Expression<'_>) -> bool {
-    primitive_literal(expression) == Some(false)
-}
-
-/// Whether the compound `operator` with the right-hand side `expression`, a bigint literal
-/// (or its negation), completes over any bigint left-hand side: `+`, `-`, `*`, `&`, `|`, `^`
-/// always; `/` and `%` by a non-zero literal (zero throws a `RangeError`). Not `**` or a
-/// shift (a large result throws a `RangeError`), nor `>>>` (a `TypeError` for any bigint).
-fn bigint_operand(operator: AssignmentOperator, expression: &Expression<'_>) -> bool {
-    if primitive_literal(expression) != Some(true) {
-        return false;
-    }
-    let literal = match expression.get_inner_expression() {
-        Expression::BigIntLiteral(literal) => literal,
-        Expression::UnaryExpression(unary) => match unary.argument.get_inner_expression() {
-            Expression::BigIntLiteral(literal) => literal,
-            _ => return false,
-        },
-        _ => return false,
-    };
-    match operator {
-        AssignmentOperator::Addition
-        | AssignmentOperator::Subtraction
-        | AssignmentOperator::Multiplication
-        | AssignmentOperator::BitwiseAnd
-        | AssignmentOperator::BitwiseOR
-        | AssignmentOperator::BitwiseXOR => true,
-        AssignmentOperator::Division | AssignmentOperator::Remainder => {
-            literal.value.as_str().bytes().any(|digit| digit != b'0')
-        }
-        _ => false,
-    }
-}
-
 /// A deeper write of the module's own code to a store of [`Items::seeds`]
 /// ([`Items::deep_store_write`]).
 struct DeepWrite {
@@ -2015,11 +1984,15 @@ fn seed_path_value(
 /// a spread or a computed key (any key).
 fn seed_key<'p>(
     property: &'p ObjectPropertyKind<'_>,
-) -> Option<(std::borrow::Cow<'p, str>, Option<bool>)> {
+) -> Option<(std::borrow::Cow<'p, str>, Option<Seeded>)> {
     let (key, literal) = match property {
-        ObjectPropertyKind::ObjectProperty(property) => {
-            (&property.key, primitive_literal(&property.value))
-        }
+        ObjectPropertyKind::ObjectProperty(property) => (
+            &property.key,
+            Literal::of(&property.value).map(|literal| Seeded {
+                literal,
+                primitive: primitive_literal(&property.value).is_some(),
+            }),
+        ),
         // A method or accessor: its key holds no literal.
         ObjectPropertyKind::MethodProperty(method) => (&method.key, None),
         ObjectPropertyKind::SpreadProperty(_) => return None,
@@ -2044,7 +2017,7 @@ fn seed_key<'p>(
 /// accessor, method or other value takes its key out. One map for every store: no allocation
 /// per seed.
 fn seed_keys(
-    keys: &mut FxHashMap<(SymbolId, CompactStr), bool>,
+    keys: &mut FxHashMap<(SymbolId, CompactStr), Seeded>,
     store: SymbolId,
     object: &ObjectExpression<'_>,
 ) -> bool {
@@ -2061,8 +2034,8 @@ fn seed_keys(
         };
         let key = (store, CompactStr::from(&*key));
         match literal {
-            Some(bigint) => {
-                keys.insert(key, bigint);
+            Some(seeded) => {
+                keys.insert(key, seeded);
             }
             None => {
                 keys.remove(&key);
@@ -3231,8 +3204,8 @@ struct Items<'w> {
     /// ([`Items::close_store_reads`]).
     seeds: FxHashMap<SymbolId, Option<SymbolId>>,
     /// By store of [`Items::seeds`] and key, the keys whose last definition in the seed is a
-    /// primitive literal, whether that literal is a bigint ([`seed_keys`]).
-    seed_literals: FxHashMap<(SymbolId, CompactStr), bool>,
+    /// literal an operator converts without user code ([`seed_keys`]).
+    seed_literals: FxHashMap<(SymbolId, CompactStr), Seeded>,
     /// By store of [`Items::seeds`], the static key paths that name a plain object literal or
     /// a dense array literal in the seed ([`seed_paths`]).
     seed_paths: FxHashSet<(SymbolId, Box<[CompactStr]>)>,
@@ -3253,17 +3226,32 @@ struct Items<'w> {
     store_reads: Vec<(usize, SymbolId, CompactStr, StoreStep)>,
 }
 
+/// A seed key's literal ([`Items::seed_literals`]).
+#[derive(Clone, Copy)]
+struct Seeded {
+    literal: Literal,
+    /// A primitive literal (not an object or array literal that converts to a string).
+    primitive: bool,
+}
+
 /// What a step reading a seed's key needs of its literal ([`Items::close_store_reads`]).
 #[derive(Clone, Copy)]
 enum StoreStep {
-    /// The read itself, a logical assignment's write, an update: any primitive literal.
+    /// The read itself, a logical assignment's write: a primitive literal.
     Read,
-    /// A compound assignment's operation and write: a right-hand side that is a primitive
-    /// literal other than a bigint (`rhs` `Some(false)`) over a seed's literal other than a
-    /// bigint (the operator converts primitives and never throws), or a bigint literal the
-    /// operator takes with any bigint (`Some(true)`, [`bigint_operand`]) over a seed's bigint
-    /// literal (review 3 of lane B, F2: `0n + 1n` completes). `None`: anything else.
-    Compound { rhs: Option<bool> },
+    /// An update (`++`, `--`) or a compound assignment's read: any literal of [`Literal::of`]
+    /// (the get trap serves an object literal wrapped, and `ToNumeric` or `ToPrimitive` of it
+    /// runs only built-ins: twin `store-object-operand`; an update's `ToNumeric` of a bigint
+    /// stays one, of anything else a number).
+    Converted,
+    /// A compound assignment's operation and write: the operation completes over the seed's
+    /// literal and the right-hand side's ([`operation_completes`], review 4 of lane B, R4-B2:
+    /// `"a" + 1n` concatenates, `{} + 1` converts the object; `0 + 1n` throws). `None`: the
+    /// right-hand side is no literal.
+    Compound {
+        operator: AssignmentOperator,
+        rhs: Option<Literal>,
+    },
 }
 
 /// What a `merge` or `omit` source holds (M14-P2, [`Items::view`]).
@@ -3558,8 +3546,11 @@ impl Items<'_> {
             let closed = self.store_closed(store);
             let fits = match (step, self.seed_literals.get(&(store, key))) {
                 (_, None) => false,
-                (StoreStep::Read, Some(_)) => true,
-                (StoreStep::Compound { rhs }, Some(&bigint)) => rhs == Some(bigint),
+                (StoreStep::Read, Some(seeded)) => seeded.primitive,
+                (StoreStep::Converted, Some(_)) => true,
+                (StoreStep::Compound { operator, rhs }, Some(seeded)) => {
+                    rhs.is_some_and(|rhs| operation_completes(operator, seeded.literal, rhs))
+                }
             };
             if closed && fits {
                 self.record.items[FnId::MODULE.index()][index].hazard = Hazard::StoreWrite(proven);
@@ -6180,7 +6171,13 @@ impl Items<'_> {
                 target => {
                     self.always(target.span(), Kind::Getter);
                     if let Some(member) = target.as_member_expression() {
-                        self.store_step(member, StoreStep::Read);
+                        // A compound's read hands the value to its operator; a logical's tests it.
+                        let step = if assignment.operator.is_logical() {
+                            StoreStep::Read
+                        } else {
+                            StoreStep::Converted
+                        };
+                        self.store_step(member, step);
                     }
                 }
             }
@@ -6216,13 +6213,8 @@ impl Items<'_> {
                         StoreStep::Read
                     } else {
                         StoreStep::Compound {
-                            rhs: if operand_literal(&assignment.right) {
-                                Some(false)
-                            } else if bigint_operand(assignment.operator, &assignment.right) {
-                                Some(true)
-                            } else {
-                                None
-                            },
+                            operator: assignment.operator,
+                            rhs: Literal::of(&assignment.right),
                         }
                     };
                     self.store_step(member, step);
@@ -6402,7 +6394,7 @@ impl Items<'_> {
             Expression::UpdateExpression(update) => {
                 self.always(update.span, Kind::Write);
                 if let Some(member) = update.argument.as_member_expression() {
-                    self.store_step(member, StoreStep::Read);
+                    self.store_step(member, StoreStep::Converted);
                 }
             }
             Expression::ComputedMemberExpression(member) => {

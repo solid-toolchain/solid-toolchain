@@ -2266,11 +2266,14 @@ fn module_body_writes_after_an_update() {
     ] {
         assert_eq!(attested(&format!("{header}{code}")), [first], "{code}");
     }
-    // Not a closed seed: exported, with options, derived, spread, a later accessor.
+    // Exported: an importer in a cycle may `unwrap` it and write anything before the update
+    // (this module calls into it first), so even its first update is not proven to complete.
+    attested_silent(
+        "import { createStore } from \"solid-js\";\nexport const [store] = createStore({ n: 0, f: false });\nstore.n++;\nstore.f = true;\n",
+    );
+    // Not a closed seed: with options, derived.
     for create in [
-        "export const [store] = createStore({ n: 0, f: false });",
         "const [store] = createStore({ n: 0, f: false }, { shallow: true });",
-        "const [store] = createStore({ n: 0, f: false, n: {} });",
         "const [store] = createOptimisticStore({ n: 0, f: false });",
     ] {
         let source = format!(
@@ -2278,6 +2281,12 @@ fn module_body_writes_after_an_update() {
         );
         assert_eq!(attested(&source), ["store.n"], "{create}");
     }
+    // A later object literal converts through built-ins only (`{}++` is `NaN`, twin
+    // `store-object-operand`); one whose `valueOf` is its own may throw: nothing is proven.
+    let source = "import { createStore } from \"solid-js\";\nconst [store] = createStore({ n: 0, f: false, n: {} });\nstore.n++;\nstore.f = true;\n";
+    assert_eq!(attested(source), ["store.n", "store.f"]);
+    let source = "import { createStore } from \"solid-js\";\nconst [store] = createStore({ n: 0, f: false, n: { valueOf: () => { throw 1; } } });\nstore.n++;\nstore.f = true;\n";
+    attested_silent(source);
     // A right-hand side that may throw (an unresolved global): the write's trap is not
     // reached, nothing is reported (review B1).
     attested_silent(&format!("{header}store.n += x;\nstore.f = true;\n"));
@@ -2299,6 +2308,18 @@ fn module_body_writes_after_an_update() {
         assert_eq!(attested(&format!("{header}{code}")), [written], "{code}");
     }
     attested_silent(&format!("{header}store.o -= 1n;\n"));
+    // An exported store or setter: an importer in a cycle may have changed the value before the
+    // write (this module calls into it), so the seed's literal proves nothing.
+    for code in [
+        "store.b += 1n;\nexport { store };\n",
+        "store.b += 1n;\nexport { setStore };\n",
+        "store.b += 1n;\nexport default setStore;\n",
+    ] {
+        attested_silent(&format!("{header}{code}"));
+    }
+    attested_silent(
+        "import { createStore } from \"solid-js\";\nexport const [store, setStore] = createStore({ b: 1n });\nstore.b += 1n;\n",
+    );
     // Before the write, the value is the seed's: the setter, a store handed out or a member
     // called only after the write's statement, or only in a function an importer runs.
     for code in [
@@ -2761,18 +2782,18 @@ fn numeric_segments_arrays_wrapped_keys_and_bigints_review3_f2() {
             "import { createStore } from \"solid-js\";\nconst [big] = createStore({ n: 1n, m: 0 });\nbig.n >>>= 1n;\nbig.m = 1;\n",
             None,
         ),
-        // One that completes over the seed's literal is reported.
-        (
-            "import { createStore } from \"solid-js\";\nconst [big] = createStore({ n: 1n, m: 0 });\nbig.n <<= 1n;\nbig.m = 1;\n",
-            Some("big.n"),
-        ),
-        (
-            "import { createStore } from \"solid-js\";\nconst [big] = createStore({ n: 1n, m: 0 });\nbig.n **= 2n;\nbig.m = 1;\n",
-            Some("big.n"),
-        ),
     ] {
         let expected: Vec<String> = first.into_iter().map(str::to_owned).collect();
         assert_eq!(attested_ts(source), expected, "{source}");
+    }
+    // One that completes over the seed's literal (`1n << 1n`, `1n ** 2n`: bounded) is
+    // reported, and what follows is reached (the shared exact evaluation,
+    // `solid_semantic::operation`).
+    for source in [
+        "import { createStore } from \"solid-js\";\nconst [big] = createStore({ n: 1n, m: 0 });\nbig.n <<= 1n;\nbig.m = 1;\n",
+        "import { createStore } from \"solid-js\";\nconst [big] = createStore({ n: 1n, m: 0 });\nbig.n **= 2n;\nbig.m = 1;\n",
+    ] {
+        assert_eq!(attested_ts(source), ["big.n", "big.m"], "{source}");
     }
 }
 
@@ -2830,12 +2851,22 @@ fn deep_writes_and_folded_keys_review4() {
         ("{ 0: { v: 0 }, m: 0 }", "s[\"00\"].v = 1;\ns.m = 1;\n", &[]),
         ("{ a: [{ v: 0 }], m: 0 }", "s.a[1].v = 1;\ns.m = 1;\n", &[]),
         ("{ a: null, m: 0 }", "s.a.v = 1;\ns.m = 1;\n", &[]),
-        // The store handed out: the deeper write is not reported (`deep_proxy`), nor what follows.
+        // The store handed out after the write: the levels were the seed's proxies when it
+        // ran (`deep_proxy`), but what follows is not proven to complete.
         (
             "{ a: { v: 0 }, m: 0 }",
             "s.a.v = 1;\ns.m = 1;\nfoo(s);\n",
+            &["s.a.v"],
+        ),
+        // Handed out before it, a level read before it (`unwrap(s.a).v = {}` would make the
+        // write throw), or exported: nothing is proven.
+        ("{ a: { v: 0 }, m: 0 }", "foo(s);\ns.a.v = 1;\n", &[]),
+        (
+            "{ a: { b: { v: 0 } }, m: 0 }",
+            "foo(s.a);\ns.a.b.v = 1;\n",
             &[],
         ),
+        ("{ a: { v: 0 }, m: 0 }", "s.a.v = 1;\nexport { s };\n", &[]),
     ] {
         assert_eq!(store(seed, code), expected, "{seed} {code}");
     }
