@@ -580,8 +580,10 @@ export function View(props) {
         ),
     ];
     let p = project(&files);
+    // `data-f={f}` writes the arrow's source text (lane A's no-accessor-as-prop invalid #2/#3,
+    // `a294759ed`): reported, on the value origins alone.
+    assert_eq!(shown(&p, "/p/view.tsx"), ["solid/no-accessor-as-prop: f"]);
     assert!(!p.wants_types());
-    assert!(shown(&p, "/p/view.tsx").is_empty());
     // A parameter is not known: asked.
     let mut p = project(&[(
         "/p/view.tsx",
