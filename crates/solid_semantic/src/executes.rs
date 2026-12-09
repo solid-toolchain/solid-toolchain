@@ -1934,8 +1934,13 @@ impl Executes {
             let to = calls.get(site.to);
             // Fact M6, P4: a site in an insert container of the client build's template is
             // judged where it runs (`Chains::site_runs`).
+            // An `async` compute function (not a generator) runs its own code up to its first
+            // `await` at once, where Solid calls it; `completes` never passes an `await`
+            // (`Kind::Thenable`), so a chain proves that prefix alone (review 3 of lane B, F3).
+            let prefix_only =
+                to.deferred && !to.generator && site.kind == SiteKind::Callback(Role::Compute);
             if to.kind != FunctionKind::Function
-                || to.deferred
+                || (to.deferred && !prefix_only)
                 || to.derived
                 || (completion.deferred_unless(site.span, &admits, &excusal)
                     && !(ask.builds == Builds::Client && completion.insert(site.span).is_some()))

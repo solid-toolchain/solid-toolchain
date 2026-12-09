@@ -55,9 +55,17 @@
 //!   parameter or import. Not `createOptimistic`'s or `createOptimisticStore`'s (not verified).
 //! - **The write is reached in the scope** ([`Reach::Yes`]): the call is written in the scope's
 //!   own body, which runs whenever execution reaches the call (`Calls::region`; an `async`
-//!   function, a generator or a function in a derived class's constructor is never `Yes`). Not
+//!   function, a generator or a function in a derived class's constructor is never `Yes`). An
+//!   `async` compute function (not a generator) Solid alone runs is the exception for its own
+//!   code up to its first `await` (review 3 of lane B, F3: it runs at once where Solid calls
+//!   it, and `completes` never passes an `await`): a write ending before it is reported. Not
 //!   in a function it holds (an IIFE, `untrack`, a helper: never `Yes`; `runWithOwner(null, fn)`
-//!   is `Yes` but runs with no owner, where a write is allowed), not inside JSX the scope
+//!   is `Yes` but runs with no owner, where a write is allowed), but a setter called directly
+//!   in a synchronous `runWithOwner(getOwner(), fn)` callback the compute function writes in
+//!   its own synchronous code is (F3: `getOwner()` returns the compute running, never
+//!   disposed, so `runWithOwner` runs `fn` at once under it and the guard throws; executes is
+//!   asked at the `runWithOwner` call, the chains prove the callback's own code to the write).
+//!   Not inside JSX the scope
 //!   holds (the compiler defers it: a component's prop is a getter the child may read in a
 //!   handler), and not in a component's parameter list (merge gate B3: `createComponent` always
 //!   passes props, so a default never runs; a compute function's does, `prev` starting
@@ -141,7 +149,8 @@ use oxc_syntax::symbol::SymbolId;
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_kernel::Span;
 use solid_semantic::calls::{
-    Calls, FnId, FunctionKind, PrimitiveCall, Reach, Rendered, Role, Site, SiteKind, SolidPrimitive,
+    Calls, Escape, FnId, FunctionKind, PrimitiveCall, Reach, Rendered, Role, Site, SiteKind,
+    SolidPrimitive,
 };
 use solid_semantic::components::ComponentShapes;
 use solid_semantic::effects::Completion;
@@ -211,6 +220,7 @@ impl Check for NoWriteInPureComputation {
             writes: Vec::new(),
             owners: FxHashMap::default(),
             owner_writes: Vec::new(),
+            first_awaits: FxHashMap::default(),
             members: FxHashSet::default(),
             cleanup: false,
             meta: false,
@@ -245,6 +255,7 @@ impl Check for NoWriteInPureComputation {
             mut writes,
             owners: _,
             owner_writes,
+            first_awaits,
             cleanup,
             meta,
             ..
@@ -255,7 +266,13 @@ impl Check for NoWriteInPureComputation {
             return;
         }
         writes.retain(|write| tuples.contains(&write.setter));
-        if writes.is_empty() {
+        // A setter called in a `runWithOwner(getOwner(), …)` callback is reported too (review 3
+        // of lane B, F3).
+        if writes.is_empty()
+            && !owner_writes
+                .iter()
+                .any(|write| write.owner == Owner::Current && tuples.contains(&write.setter))
+        {
             return;
         }
         // Re-review of lane B: a hook the module's own code may install changes what every
@@ -362,6 +379,15 @@ impl Check for NoWriteInPureComputation {
         // The ways the client build runs the module's functions to their writes, built on the
         // first write every other premise holds for.
         let mut client: Option<Option<Prefix<'_>>> = None;
+        // The `runWithOwner(getOwner(), …)` callbacks that run at once under a compute's owner
+        // ([`owner_write`]), which the chains follow (review 3 of lane B, F3).
+        let owned: FxHashSet<FnId> = owner_writes
+            .iter()
+            .filter(|write| {
+                write.owner == Owner::Current && owner_write(cx, calls, &contexts, write, &mut None)
+            })
+            .filter_map(|write| calls.function(write.callback))
+            .collect();
         let mut reports = Vec::new();
         for write in writes {
             solid_kernel::work::tick();
@@ -372,7 +398,17 @@ impl Check for NoWriteInPureComputation {
             let Some(&scope) = contexts.get(&function) else {
                 continue;
             };
-            if region.get(function) != Reach::Yes {
+            // Review 3 of lane B, F3: an `async` compute function's own code up to its first
+            // suspension runs where Solid calls it, at once (twin `createMemo(async () => {
+            // set(1); await 0; return 2; })`: the development build throws before suspending).
+            let prefix = write.asynchronous.is_some_and(|node| {
+                first_awaits
+                    .get(&node)
+                    .is_some_and(|&first| write.span.end <= first)
+            });
+            if region.get(function) != Reach::Yes
+                && !(prefix && async_compute(calls, &contexts, function))
+            {
                 continue;
             }
             // Merge gate B3: `createComponent` always passes props, so a component's
@@ -403,7 +439,8 @@ impl Check for NoWriteInPureComputation {
             }
             // The scope is created on a way the client build runs, and nothing before the write
             // may complete abruptly there (#105 review: `Run::Runs` claims nothing of a call).
-            let client = client.get_or_insert_with(|| Prefix::new(cx, calls, &contexts));
+            let client =
+                client.get_or_insert_with(|| Prefix::new(cx, calls, &contexts, owned.clone()));
             let Some(client) = client.as_mut() else {
                 continue;
             };
@@ -427,6 +464,61 @@ impl Check for NoWriteInPureComputation {
                 continue;
             };
             reports.push((write.span, at, message(cx, write.setter, primitive, scope)));
+        }
+        // Review 3 of lane B, F3: a setter called directly in a `runWithOwner(getOwner(), …)`
+        // callback written in a synchronous compute function's own code runs under that
+        // compute's owner ([`owner_write`]'s [`Owner::Current`]): the development build throws
+        // as for a direct call (twin `createMemo(() => runWithOwner(getOwner(), () =>
+        // set(1)))`). Every premise of a direct write, asked of the callback's own code and of
+        // the compute that creates it.
+        for write in &owner_writes {
+            solid_kernel::work::tick();
+            if write.owner != Owner::Current {
+                continue;
+            }
+            let Some(&primitive) = setters.get(&write.setter) else {
+                continue;
+            };
+            let mut unused = None;
+            if !owner_write(cx, calls, &contexts, write, &mut unused) {
+                continue;
+            }
+            let (Some(callback), Some(call)) =
+                (calls.function(write.callback), calls.primitive(write.call))
+            else {
+                continue;
+            };
+            let compute = call.from;
+            let Some(&scope) = contexts.get(&compute) else {
+                continue;
+            };
+            if region.get(compute) != Reach::Yes {
+                continue;
+            }
+            if !*created.entry(compute).or_insert_with(|| {
+                created_here(calls, compute, rendered_by(calls, &contexts, compute))
+            }) {
+                continue;
+            }
+            if cx.reach(write.span).client != Run::Runs
+                || (meta && cx.meta_env().dev == Some(false))
+            {
+                continue;
+            }
+            let client =
+                client.get_or_insert_with(|| Prefix::new(cx, calls, &contexts, owned.clone()));
+            let Some(client) = client.as_mut() else {
+                continue;
+            };
+            // The executes filter is asked at the `runWithOwner` call in the compute (it does not
+            // follow the callback); the chains above prove the callback's own code to the write.
+            if client.runs_to(callback, write.span, &component) {
+                reports.push((
+                    write.span,
+                    Some(call.span),
+                    message(cx, write.setter, primitive, scope),
+                ));
+            }
         }
         for (span, at, message) in reports {
             let span = Span::new(span.start, span.end);
@@ -824,6 +916,23 @@ fn contexts(calls: &Calls) -> FxHashMap<FnId, Scope> {
     contexts
 }
 
+/// Whether `function` is an `async` compute function (not a generator) Solid alone runs: a
+/// [`Scope::Compute`] whose only sites are its role's, not in a derived constructor, escaping
+/// at most by being `async` and by its role ([`Escape::Deferred`], [`Escape::Exposed`]). Its
+/// own code up to its first suspension then runs where Solid calls it, as a synchronous
+/// compute's whole body does (review 3 of lane B, F3).
+fn async_compute(calls: &Calls, contexts: &FxHashMap<FnId, Scope>, function: FnId) -> bool {
+    let info = calls.get(function);
+    matches!(contexts.get(&function), Some(Scope::Compute(_)))
+        && info.deferred
+        && !info.derived
+        && matches!(info.escape, None | Some(Escape::Deferred | Escape::Exposed))
+        && calls
+            .sites(function)
+            .iter()
+            .all(|site| site.kind == SiteKind::Callback(Role::Compute))
+}
+
 /// Ruling RC: the exported component (a [`Premise::RenderedContext`] scope) whose own setup
 /// creates `scope`, a compute function written in place there: code outside the module runs
 /// that component only as Solid renders it, so its setup creates `scope` as this module's
@@ -942,6 +1051,8 @@ struct Walk<'w, 'c, 'a> {
     owners: FxHashMap<NodeId, (Owner, NodeId)>,
     /// Calls by an identifier's name directly in one of [`Walk::owners`], outside JSX.
     owner_writes: Vec<OwnerWrite>,
+    /// Where each `async` function's own code first suspends ([`Frame::first_await`]).
+    first_awaits: FxHashMap<NodeId, u32>,
     /// The references to a Solid namespace import read as a static member that is not a
     /// cleanup registration (`S.createMemo`).
     members: FxHashSet<ReferenceId>,
@@ -965,6 +1076,11 @@ struct Frame {
     parameters: bool,
     /// Neither `async` nor a generator: its own code runs where it is called.
     synchronous: bool,
+    /// `async` and not a generator: its own code up to its first suspension runs where it is
+    /// called (review 3 of lane B, F3).
+    asynchronous: bool,
+    /// The start of the first `await` (or `for await`) of its own code the walk has met.
+    first_await: u32,
     /// The function's node.
     node: NodeId,
     /// It is one of [`Walk::owners`].
@@ -1004,6 +1120,8 @@ struct OwnerWrite {
     span: oxc_span::Span,
     /// The callee identifier's span.
     callee: oxc_span::Span,
+    /// The binding the callee names.
+    setter: SymbolId,
     /// The callback is neither `async` nor a generator.
     synchronous: bool,
     /// The callback's node.
@@ -1023,6 +1141,9 @@ struct Write {
     parameter: bool,
     /// Its function is neither `async` nor a generator ([`Frame::synchronous`]).
     synchronous: bool,
+    /// Its function is `async` and not a generator, whose node it is: the write is in its
+    /// synchronous prefix where it ends before the first `await` ([`Walk::first_awaits`]).
+    asynchronous: Option<NodeId>,
     /// The operands of its one argument, where that argument is a [`Operand`] or a binary
     /// operation of two that converts without throwing when both are primitives but a
     /// `BigInt` ([`arithmetic`]); `None` for any other argument list.
@@ -1073,7 +1194,7 @@ impl Walk<'_, '_, '_> {
         }
     }
 
-    fn enter(&mut self, node: NodeId, synchronous: bool) {
+    fn enter(&mut self, node: NodeId, synchronous: bool, asynchronous: bool) {
         let scope = self.scopes.contains(&node);
         let owner = self.owners.get(&node).copied();
         self.frames.push(Frame {
@@ -1081,9 +1202,27 @@ impl Walk<'_, '_, '_> {
             jsx: 0,
             parameters: false,
             synchronous,
+            asynchronous,
+            first_await: u32::MAX,
             node,
             owner,
         });
+    }
+
+    /// Leaves the function the walk is in, keeping where its own code first suspends.
+    fn leave(&mut self) {
+        if let Some(frame) = self.frames.pop()
+            && frame.asynchronous
+        {
+            self.first_awaits.insert(frame.node, frame.first_await);
+        }
+    }
+
+    /// An `await` of the function the walk is in, at `start`.
+    fn suspends(&mut self, start: u32) {
+        if let Some(frame) = self.frames.last_mut() {
+            frame.first_await = frame.first_await.min(start);
+        }
     }
 
     /// The [`Owner`] `expression` is, if any.
@@ -1210,6 +1349,7 @@ impl<'a> Visit<'a> for Walk<'_, '_, 'a> {
         {
             let parameter = frame.parameters;
             let synchronous = frame.synchronous;
+            let asynchronous = frame.asynchronous.then_some(frame.node);
             let operands = match call.arguments.as_slice() {
                 [Argument::BinaryExpression(binary)] if arithmetic(binary.operator) => self
                     .operand(&binary.left)
@@ -1227,6 +1367,7 @@ impl<'a> Visit<'a> for Walk<'_, '_, 'a> {
                 setter: symbol,
                 parameter,
                 synchronous,
+                asynchronous,
                 operands,
             });
         } else if let Some(frame) = self.frames.last()
@@ -1234,11 +1375,12 @@ impl<'a> Visit<'a> for Walk<'_, '_, 'a> {
             && frame.jsx == 0
             && !frame.parameters
             && let Expression::Identifier(callee) = call.callee.get_inner_expression()
-            && self.symbol(callee).is_some()
+            && let Some(setter) = self.symbol(callee)
         {
             self.owner_writes.push(OwnerWrite {
                 span: call.span,
                 callee: callee.span,
+                setter,
                 synchronous: frame.synchronous,
                 callback: frame.node,
                 owner,
@@ -1374,16 +1516,32 @@ impl<'a> Visit<'a> for Walk<'_, '_, 'a> {
             self.scopes.insert(function.node_id());
         }
         self.arity(function.node_id(), &function.params);
-        self.enter(function.node_id(), !function.r#async && !function.generator);
+        self.enter(
+            function.node_id(),
+            !function.r#async && !function.generator,
+            function.r#async && !function.generator,
+        );
         walk::walk_function(self, function, flags);
-        self.frames.pop();
+        self.leave();
     }
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
         self.arity(arrow.node_id(), &arrow.params);
-        self.enter(arrow.node_id(), !arrow.r#async);
+        self.enter(arrow.node_id(), !arrow.r#async, arrow.r#async);
         walk::walk_arrow_function_expression(self, arrow);
-        self.frames.pop();
+        self.leave();
+    }
+
+    fn visit_await_expression(&mut self, expression: &AwaitExpression<'a>) {
+        self.suspends(expression.span.start);
+        walk::walk_await_expression(self, expression);
+    }
+
+    fn visit_for_of_statement(&mut self, statement: &ForOfStatement<'a>) {
+        if statement.r#await {
+            self.suspends(statement.span.start);
+        }
+        walk::walk_for_of_statement(self, statement);
     }
 
     fn visit_formal_parameters(&mut self, parameters: &FormalParameters<'a>) {
@@ -1511,6 +1669,9 @@ struct Prefix<'p> {
     chains: Chains,
     /// The function literals a proven Solid primitive runs when it is called.
     proven_callbacks: FxHashSet<FnId>,
+    /// The `runWithOwner(getOwner(), …)` callbacks [`owner_write`] proves run at once (review 3
+    /// of lane B, F3): the owner is the synchronous compute running, never disposed.
+    owned: FxHashSet<FnId>,
     /// Ruling RC's steps not taken yet ([`Exported`]).
     exported: Exported,
 }
@@ -1539,6 +1700,7 @@ impl<'p> Prefix<'p> {
         cx: &'p CheckCx<'p, 'p>,
         calls: &'p Calls,
         contexts: &FxHashMap<FnId, Scope>,
+        owned: FxHashSet<FnId>,
     ) -> Option<Self> {
         let completion = cx.completion()?;
         let proven_callbacks: FxHashSet<FnId> = calls
@@ -1562,7 +1724,7 @@ impl<'p> Prefix<'p> {
             let mut chains = Chains::new(calls);
             chains.enter(FnId::MODULE, None, completion, oracle, ask);
             chains.spread(calls, completion, oracle, ask, &|site| {
-                accept(&proven_callbacks, site)
+                accept(&proven_callbacks, &owned, site)
             });
             chains
         });
@@ -1572,6 +1734,7 @@ impl<'p> Prefix<'p> {
             completion,
             chains,
             proven_callbacks,
+            owned,
             exported: if rendered {
                 Exported::Enter
             } else {
@@ -1595,6 +1758,7 @@ impl<'p> Prefix<'p> {
                 completion,
                 chains,
                 proven_callbacks,
+                owned,
                 exported,
             } = self;
             cx.completes_oracle(Build::Client, |oracle, ask| match exported {
@@ -1604,7 +1768,7 @@ impl<'p> Prefix<'p> {
                 }
                 Exported::Spread => {
                     chains.spread(calls, completion, oracle, ask, &|site| {
-                        accept(proven_callbacks, site)
+                        accept(proven_callbacks, owned, site)
                     });
                     *exported = Exported::Done;
                 }
@@ -1618,11 +1782,12 @@ impl<'p> Prefix<'p> {
 
 /// The sites the chains follow: a callback given to anything but a proven Solid primitive that
 /// runs it when called may never be called; `runWithOwner` runs its function only where the
-/// site is certain.
-fn accept(proven_callbacks: &FxHashSet<FnId>, site: &Site) -> bool {
+/// site is certain, or where [`owner_write`] proves the owner the compute running (`owned`).
+fn accept(proven_callbacks: &FxHashSet<FnId>, owned: &FxHashSet<FnId>, site: &Site) -> bool {
     match site.kind {
         SiteKind::Callback(role) if role != Role::Render => {
-            proven_callbacks.contains(&site.to) && (role != Role::WithOwner || site.certain)
+            proven_callbacks.contains(&site.to)
+                && (role != Role::WithOwner || site.certain || owned.contains(&site.to))
         }
         _ => true,
     }

@@ -3959,6 +3959,7 @@ impl Items<'_> {
             ),
             None if let Some(claim) = context => Callee::Primitive(claim),
             None if let Some((claim, _)) = used => Callee::Primitive(claim),
+            None if self.get_owner(call) => Callee::Primitive(Primitive::Completes(true)),
             Some(primitive) => Callee::Primitive(self.premised(
                 call.node_id(),
                 primitive.primitive,
@@ -4531,6 +4532,28 @@ impl Items<'_> {
             return refused;
         }
         Some((Primitive::Owned(true), Some(context)))
+    }
+
+    /// Whether `call` is `getOwner()` of `solid-js` (the import binding itself, no argument,
+    /// not optional) where the host proves `solid-js` Solid 2.0.4's: every build's returns the
+    /// owner running (`context`) and runs nothing else, so it completes (review 3 of lane B,
+    /// F3: `runWithOwner(getOwner(), fn)` in a compute function).
+    fn get_owner(&self, call: &CallExpression<'_>) -> bool {
+        let Expression::Identifier(callee) = call.callee.get_inner_expression() else {
+            return false;
+        };
+        let Some(import) = self
+            .symbol(callee)
+            .and_then(|symbol| self.imports.get(symbol))
+        else {
+            return false;
+        };
+        !call.optional
+            && call.arguments.is_empty()
+            && !import.is_namespace()
+            && import.imported == "getOwner"
+            && &*import.source == SolidPackage::SolidJs.specifier()
+            && self.calls.solid_js()
     }
 
     /// Whether `init` is `createContext(d[, o])` of `solid-js` (the import binding itself), no

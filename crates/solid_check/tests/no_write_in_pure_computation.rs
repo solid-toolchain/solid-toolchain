@@ -353,10 +353,16 @@ fn later_or_unknown_functions_are_silent() {
     );
 }
 
+/// An `async` compute function's code after its first `await`, a generator's, an `async`
+/// component's: silent. Its synchronous prefix is reported (review 3 of lane B, F3:
+/// [`owner_callbacks_and_async_prefixes_review3_f3`]).
 #[test]
 fn async_and_generator_scopes_are_silent() {
-    none(
-        "const [n, setN] = createSignal(0);\nconst m = createMemo(async () => { setN(1); await 0; setN(2); });\nconst g = createMemo(function* () { setN(3); });\nasync function C() { setN(4); return <div />; }\nconst root = <C />;",
+    assert_eq!(
+        found(
+            "const [n, setN] = createSignal(0);\nconst m = createMemo(async () => { setN(1); await 0; setN(2); });\nconst g = createMemo(function* () { setN(3); });\nasync function C() { setN(4); return <div />; }\nconst root = <C />;",
+        ),
+        ["setN(1)"]
     );
 }
 
@@ -1731,27 +1737,37 @@ fn run_with_owner_callbacks_hold_the_literal() {
             source,
         )
     };
-    // The report B3 lost, back: `null` (Vite) and `getOwner()` (any host).
-    for (before, render) in [
+    // The report B3 lost, back: `null` (Vite) and `getOwner()` (any host). Under `getOwner()`
+    // the callback's own write is reported too (review 3 of lane B, F3).
+    for (before, render, owned) in [
         (
             "createMemo(() => runWithOwner(null, () => setValue(1n)));\n",
             &vite,
+            false,
         ),
         (
             "createMemo(() => runWithOwner(getOwner(), () => setValue(1n)));\n",
             &uninstrumented(),
+            true,
         ),
         (
             "createEffect(() => { runWithOwner(getOwner(), () => { setValue(1n); }); }, () => {});\n",
             &uninstrumented(),
+            true,
         ),
         (
             "createMemo(() => runWithOwner((null), function () { setValue(1n); }));\n",
             &vite,
+            false,
         ),
     ] {
         let (found, source) = run(before, "", render);
-        assert_eq!(found, ["setTarget(value() + 1)"], "{source}");
+        let expected: &[&str] = if owned {
+            &["setValue(1n)", "setTarget(value() + 1)"]
+        } else {
+            &["setTarget(value() + 1)"]
+        };
+        assert_eq!(found, expected, "{source}");
     }
     // The attacks: each may leave `1n` in the signal at the read, or proves nothing.
     for (before, after, render) in [
@@ -1918,4 +1934,56 @@ fn every_report_rests_on_the_program_fact_review3_b1_b3() {
     // `hook.js` too), B1's literal first write is reported.
     let source = "import \"./hook.js\";\nimport { createMemo, createSignal } from \"solid-js\";\nconst [, set] = createSignal(0);\nconst read = createMemo(() => { set(1); return 2; });";
     assert_eq!(spans(source, &check(RULE, source)), ["set(1)"]);
+}
+
+/// Review 3 of lane B, F3 (dev and prod): a setter called directly in a `runWithOwner(getOwner(),
+/// …)` callback a synchronous compute function writes in its own code runs under that
+/// compute's owner (development: `REACTIVE_WRITE_IN_OWNED_SCOPE` on reading the memo;
+/// production: the write lands, `value() == 1` after a flush); and an `async` compute
+/// function's own code up to its first `await` runs at once (development throws before
+/// suspending, production resolves to `2`).
+#[test]
+fn owner_callbacks_and_async_prefixes_review3_f3() {
+    for (body, expected) in [
+        (
+            "const [value, set] = createSignal(0);\nconst result = createMemo(() => runWithOwner(getOwner(), () => set(1)));\n",
+            &["set(1)"][..],
+        ),
+        (
+            "const [value, set] = createSignal(0);\ncreateEffect(() => { runWithOwner(getOwner(), () => { set(1); }); }, () => {});\n",
+            &["set(1)"],
+        ),
+        (
+            "const [value, set] = createSignal(0);\nconst result = createMemo(async () => { set(1); await 0; return 2; });\n",
+            &["set(1)"],
+        ),
+        (
+            "const [value, set] = createSignal(0);\nconst result = createMemo(async function () { set(1); for await (const x of xs) {} set(2); });\n",
+            &["set(1)"],
+        ),
+    ] {
+        assert_eq!(found(body), expected, "{body}");
+    }
+    for body in [
+        // After the first suspension, or in its operand.
+        "const [value, set] = createSignal(0);\nconst result = createMemo(async () => { await 0; set(1); });\n",
+        "const [value, set] = createSignal(0);\nconst result = createMemo(async () => set(await 0));\n",
+        "const [value, set] = createSignal(0);\nconst result = createMemo(async () => { for await (const x of xs) set(1); });\n",
+        // An async generator, an `async` component.
+        "const [value, set] = createSignal(0);\nconst result = createMemo(async function* () { set(1); });\n",
+        "const [value, set] = createSignal(0);\nasync function C() { set(1); return <div />; }\nconst root = <C />;\n",
+        // Another owner, an `async` callback, a module-level `getOwner()`.
+        "const [value, set] = createSignal(0);\nconst result = createMemo(() => runWithOwner(null, () => set(1)));\n",
+        "const [value, set] = createSignal(0);\nconst result = createMemo(() => runWithOwner(getOwner(), async () => set(1)));\n",
+        "const [value, set] = createSignal(0);\nconst owner = getOwner();\nconst result = createMemo(() => runWithOwner(owner, () => set(1)));\n",
+        // `getOwner()` after an `await`: the owner is gone.
+        "const [value, set] = createSignal(0);\nconst result = createMemo(async () => { await 0; runWithOwner(getOwner(), () => set(1)); });\n",
+    ] {
+        none(body);
+    }
+    // Every report rests on the program fact.
+    let source = format!(
+        "{IMPORTS}const [value, set] = createSignal(0);\nconst result = createMemo(() => runWithOwner(getOwner(), () => set(1)));\n"
+    );
+    assert!(check_unattested(RULE, &source).is_empty());
 }

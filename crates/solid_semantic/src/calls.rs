@@ -858,6 +858,9 @@ pub struct FnInfo {
     /// `async`, or a generator: its body runs when its promise or iterator resumes, not (all)
     /// at its call. It escapes ([`Escape::Deferred`]): never [`Reach::Yes`] or [`Reach::No`].
     pub deferred: bool,
+    /// A generator (`async` or not): unlike an `async` function's, none of its body runs at
+    /// its call (an `async` function's runs up to its first `await`).
+    pub generator: bool,
     /// A function declaration: it exists, hoisted, from the start of its scope.
     pub hoisted: bool,
     /// A derived class's constructor (its class has `extends`), or a function written inside
@@ -1771,6 +1774,7 @@ impl Calls {
                 escape: None,
                 rendered: Rendered::Unused,
                 deferred: false,
+                generator: false,
                 hoisted: false,
                 derived: false,
             }],
@@ -1862,6 +1866,7 @@ impl Calls {
                 escape: None,
                 rendered: Rendered::Unused,
                 deferred: false,
+                generator: false,
                 hoisted: false,
                 derived: false,
             }],
@@ -4335,6 +4340,7 @@ impl Walk<'_> {
         span: Span,
         own: Option<Pending>,
         deferred: bool,
+        generator: bool,
         hoisted: bool,
         parameters: &FormalParameters<'_>,
     ) {
@@ -4362,6 +4368,7 @@ impl Walk<'_> {
             escape: None,
             rendered: Rendered::Unused,
             deferred,
+            generator,
             hoisted,
             derived,
         });
@@ -5427,6 +5434,7 @@ impl<'a> Visit<'a> for Walk<'_> {
             function.span,
             own,
             function.r#async || function.generator,
+            function.generator,
             function.is_declaration(),
             &function.params,
         );
@@ -5451,6 +5459,7 @@ impl<'a> Visit<'a> for Walk<'_> {
             arrow.span,
             None,
             arrow.r#async,
+            false,
             false,
             &arrow.params,
         );
@@ -5503,6 +5512,7 @@ impl<'a> Visit<'a> for Walk<'_> {
             escape: Some(Escape::Member),
             rendered: Rendered::Unknown,
             deferred: false,
+            generator: false,
             hoisted: false,
             derived: self.functions[self.from().index()].derived,
         });
