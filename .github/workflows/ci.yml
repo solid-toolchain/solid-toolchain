@@ -7,8 +7,7 @@ on:
   # on it, so a draft never satisfies the required check; marking it ready starts the full run.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-  # Harmless if no merge queue is configured (main requires `ci-ok`, below, on the pull
-  # request's own run); nothing here depends on it.
+  # The merge queue: the full tier (every job, every test) once per group, before any merge.
   merge_group:
   workflow_dispatch:
     inputs:
@@ -37,20 +36,32 @@ env:
   NEXTEST_PROFILE: ci
 
 jobs:
-  # Whether anything but documentation changed. A docs-only change (every file under docs/ or a
-  # *.md outside the test inputs: conformance/, fixtures, examples, __tests__) skips the build
-  # and test jobs below; they report as skipped, never pending. Push to main: the pushed range;
-  # pull request: the PR against its base; a manual run, or a range git cannot diff: everything.
+  # Two tiers (.github/scripts/tier.py):
+  # - pull request: the cheap tier, the jobs and tests the changed files can reach (their
+  #   packages, every package linking changed code, every package whose sources name a changed
+  #   file); the full tier when the change touches how anything builds (a Cargo.toml,
+  #   Cargo.lock, the toolchain, .cargo/, .config/, .github/, the JavaScript toolchain) or a file
+  #   the script cannot place;
+  # - merge group (the merge queue, which every merge passes: one group at a time), manual run:
+  #   the full tier, every job and every test. The queue is the gate for what the cheap tier
+  #   skipped; main requires `ci-ok` on both.
+  # - push to main: only the cache builds (`tested`, below).
   #
-  # `tested`: every push to main. The pull request's own run (or the merge queue's, where one is
-  # configured) tested the change before it merged, so main repeats no test: the jobs that save
+  # The files: push to main, the pushed range; pull request, the PR against its base; merge
+  # group, the group against main; a manual run, or a range git cannot diff: everything (the
+  # full tier). Documentation alone (every file under docs/ or a *.md outside the test inputs:
+  # conformance/, fixtures, examples, __tests__) runs, in any event, only the tests whose
+  # sources name it (the rule lists read docs/rules/ and the READMEs); none: `code` is false and
+  # every job below reports skipped, never pending.
+  #
+  # `tested`: every push to main. The merge queue's full run (and the pull request's own)
+  # tested the change before it merged, so main repeats no test: the jobs that save
   # no cache are skipped, the jobs that save one on main (rust-cache `save-if` main) only build,
   # and only when their cache key missed (an exact hit saves nothing). Every other event runs
   # everything. Known gaps, accepted:
   #   - crash parity's seed rotates by commit SHA: a push to main adds no rotation step;
   #   - the runner image may have changed since the pull request's run;
-  #   - a pull request merged while behind main (no up-to-date requirement) is not retested on
-  #     top of it.
+  #   - a merge without the queue (an administrator's) is not retested on top of main.
   changes:
     name: changes
     # Not on a draft pull request (above).
@@ -59,8 +70,20 @@ jobs:
     permissions:
       contents: read
     outputs:
-      code: ${{ steps.diff.outputs.code }}
+      code: ${{ steps.tier.outputs.code }}
       tested: ${{ steps.tested.outputs.tested || 'false' }}
+      tier: ${{ steps.tier.outputs.tier }}
+      filter: ${{ steps.tier.outputs.filter }}
+      rust: ${{ steps.tier.outputs.rust }}
+      rust_matrix: ${{ steps.tier.outputs.rust_matrix }}
+      lint: ${{ steps.tier.outputs.lint }}
+      types: ${{ steps.tier.outputs.types }}
+      harness: ${{ steps.tier.outputs.harness }}
+      equiv: ${{ steps.tier.outputs.equiv }}
+      scaling: ${{ steps.tier.outputs.scaling }}
+      corpus: ${{ steps.tier.outputs.corpus }}
+      js: ${{ steps.tier.outputs.js }}
+      windows: ${{ steps.tier.outputs.windows }}
     steps:
       - uses: actions/checkout@v7
       - id: diff
@@ -68,25 +91,54 @@ jobs:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
         run: |
           set -euo pipefail
-          code=true
+          : > "$RUNNER_TEMP/changed.txt"
           if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && [ -n "$BASE" ] \
             && [ "$BASE" != 0000000000000000000000000000000000000000 ] \
             && git fetch --no-tags --depth=1 origin "$BASE" \
             && files=$(git diff --name-only "$BASE" HEAD) && [ -n "$files" ]; then
-            code=false
-            while IFS= read -r file; do
-              echo "$file"
-              case "$file" in
-                conformance/* | */__tests__/* | */fixtures/* | */examples/*) code=true ;;
-                docs/* | *.md) ;;
-                *) code=true ;;
-              esac
-            done <<<"$files"
+            printf '%s\n' "$files" | tee "$RUNNER_TEMP/changed.txt"
           fi
-          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
       - id: tested
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: echo "tested=true" | tee -a "$GITHUB_OUTPUT"
+      # tier.py's own check: representative changes must reach the gates that guard them (a gate
+      # the files it guards stop reaching fails here, every run, not silently).
+      - name: The tier script's cases
+        run: python3 .github/scripts/test_tier.py
+      # The tier, the jobs it runs and the `rust` job's rows: the corpus-scale shard, the rest,
+      # the builds without default features (on push to main: only the rows that save a cache).
+      # A pull request whose files git could not list runs the full tier (an empty list is not
+      # a pull request's to the script).
+      - id: tier
+        env:
+          EVENT: ${{ github.event_name }}
+          TESTED: ${{ steps.tested.outputs.tested || 'false' }}
+          ROWS: >-
+            [{"row": "corpus", "variant": "default", "shard": "observe, checks, cache, control, short, analysis",
+              "tests": "observe checks cache control short analysis"},
+             {"row": "rest", "variant": "default", "shard": "rest",
+              "skip_tests": "observe checks cache control short analysis"},
+             {"row": "variants", "variant": "no-default-features, + tsrx",
+              "args": "--workspace --exclude solid_diff --no-default-features",
+              "args_tsrx": "--workspace --exclude solid_diff --no-default-features --features solidjs-compiler?/tsrx"}]
+        run: |
+          set -euo pipefail
+          event=$EVENT
+          [ -s "$RUNNER_TEMP/changed.txt" ] || event="$EVENT (no file list)"
+          python3 .github/scripts/tier.py "$event" "$RUNNER_TEMP/changed.txt" | tee "$RUNNER_TEMP/tier.txt"
+          cat "$RUNNER_TEMP/tier.txt" >> "$GITHUB_OUTPUT"
+          get() { grep -m1 "^$1=" "$RUNNER_TEMP/tier.txt" | cut -d= -f2-; }
+          rows=""
+          if [ "$TESTED" = true ]; then
+            rows="rest variants"
+          else
+            if [ "$(get rust_corpus)" = true ]; then rows="$rows corpus"; fi
+            if [ "$(get rust)" = true ]; then rows="$rows rest"; fi
+            if [ "$(get variants)" = true ]; then rows="$rows variants"; fi
+          fi
+          selected=$(jq -cn --arg rows "$rows" '$rows | split(" ") | map(select(. != ""))')
+          matrix=$(jq -c --argjson sel "$selected" '[.[] | select(.row as $r | $sel | index($r))]' <<<"$ROWS")
+          echo "rust_matrix=$matrix" | tee -a "$GITHUB_OUTPUT"
 
   # Unit, fixture and structure tests of every crate, with the host's feature variants:
   # the default build (napi + TSRX), the embeddable build without the Node-API adapter, and that
@@ -95,46 +147,37 @@ jobs:
   rust:
     name: "cargo test (${{ matrix.shard && format('{0}: {1}', matrix.variant, matrix.shard) || matrix.variant }})"
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     env:
-      # test, or (main, tested: `changes`) build in the shards that save a cache, none in the others.
-      RUN: ${{ needs.changes.outputs.tested != 'true' && 'test' || (matrix.shard == 'rest' || matrix.variant != 'default') && 'build' || 'none' }}
+      # test, or (main, tested: `changes`) only the build, for the cache (the rows that save one).
+      RUN: ${{ needs.changes.outputs.tested != 'true' && 'test' || 'build' }}
+      # The tests this tier runs: `all()`, or the packages the changes reach (`changes`).
+      FILTER: ${{ needs.changes.outputs.filter }}
     strategy:
       fail-fast: false
+      # The rows `changes` selected (their definitions: its `tier` step):
+      # - the default build's tests in two shards, split by test target name across the
+      #   workspace (always `--workspace`, so features unify as in one `cargo test --workspace`):
+      #   the corpus-scale targets, and `rest`: every other test target, the libraries' and
+      #   binaries' unit tests, the doctests, and the examples' build;
+      # - the builds without default features: without TSRX, then the embeddable compiler with
+      #   TSRX (`solidjs-compiler?/tsrx`: its feature only, never solid_equiv's optional
+      #   dependency on it, which would bring napi back), against the first too.
       matrix:
-        include:
-          # The default build's tests run in two shards, split by test target name across the
-          # workspace (always `--workspace`, so features unify as in one `cargo test --workspace`):
-          # the corpus-scale targets, and `rest`: every other test target, the libraries' and
-          # binaries' unit tests, the doctests, and the examples' build.
-          - variant: default
-            shard: observe, checks, cache, control, short, analysis
-            tests: observe checks cache control short analysis
-          - variant: default
-            shard: rest
-            # every other shard's targets
-            skip_tests: observe checks cache control short analysis
-          # The builds without default features: without TSRX, then with it (against the first
-          # too: only what differs from both runs there).
-          - variant: no-default-features, + tsrx
-            args: --workspace --exclude solid_diff --no-default-features
-            args_tsrx: --workspace --exclude solid_diff --no-default-features --features solidjs-compiler/tsrx
+        include: ${{ fromJSON(needs.changes.outputs.rust_matrix || '[]') }}
     steps:
-      - if: env.RUN != 'none'
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
       # Only the pinned toolchain: rust-cache's key hashes every installed one, and the runner
       # images differ in what they preinstall.
-      - if: env.RUN != 'none'
-        name: Install the pinned toolchain (rust-toolchain.toml)
+      - name: Install the pinned toolchain (rust-toolchain.toml)
         run: |
           rustup toolchain install
           pinned=$(rustup show active-toolchain | cut -d' ' -f1)
           rustup toolchain list | cut -d' ' -f1 | grep -vxF "$pinned" | xargs -r -n1 rustup toolchain uninstall
       # The default shards build the same dependencies: one cache, saved by `rest`. The two
       # builds without default features share one too, saved by their job.
-      - if: env.RUN != 'none'
-        id: rust-cache
+      - id: rust-cache
         uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: test-${{ matrix.variant == 'default' && 'default' || 'no-default-features' }}
@@ -153,8 +196,7 @@ jobs:
       - if: env.RUN == 'test' && matrix.variant == 'default'
         name: Fetch the corpus
         run: node packages/compiler/scripts/corpus.mjs fetch
-      - if: env.RUN != 'none'
-        uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
       # Main, tested: only the build, for the cache (an exact hit saves nothing).
@@ -175,6 +217,7 @@ jobs:
       # (the step before). Every other test binary is compiled from the same code with the same
       # cfgs as there, so it passes or fails as it does there (.github/scripts/feature-variant-tests.py).
       # The doctests stay on `cargo test` (nextest does not run them).
+      # (In the cheap tier, only those of them the changes reach (`FILTER`); none: no build.)
       - if: env.RUN == 'test' && matrix.variant != 'default'
         name: cargo test (no-default-features; the packages it can change)
         env:
@@ -182,8 +225,9 @@ jobs:
         run: |
           set -euo pipefail
           read -ra args <<<"$ARGS"
-          filter=$(python3 .github/scripts/feature-variant-tests.py "$ARGS")
+          filter=$(AFFECTED="$FILTER" python3 .github/scripts/feature-variant-tests.py "$ARGS")
           echo "filter: $filter"
+          if [ "$filter" = "none()" ]; then echo "nothing this variant can change is reached"; exit 0; fi
           cargo nextest run --locked "${args[@]}" -E "$filter" --no-tests=warn
           cargo test --locked --doc "${args[@]}"
       - if: ${{ !cancelled() && env.RUN == 'test' && matrix.variant != 'default' }}
@@ -194,8 +238,9 @@ jobs:
         run: |
           set -euo pipefail
           read -ra args <<<"$ARGS"
-          filter=$(python3 .github/scripts/feature-variant-tests.py "$ARGS" "$AGAINST")
+          filter=$(AFFECTED="$FILTER" python3 .github/scripts/feature-variant-tests.py "$ARGS" "$AGAINST")
           echo "filter: $filter"
+          if [ "$filter" = "none()" ]; then echo "nothing this variant can change is reached"; exit 0; fi
           cargo nextest run --locked "${args[@]}" -E "$filter" --no-tests=warn
           cargo test --locked --doc "${args[@]}"
       - if: env.RUN == 'test' && matrix.tests
@@ -205,7 +250,7 @@ jobs:
         run: |
           args=()
           for name in $TESTS; do args+=(--test "$name"); done
-          cargo nextest run --locked --workspace "${args[@]}"
+          cargo nextest run --locked --workspace "${args[@]}" -E "$FILTER" --no-tests=warn
       - if: env.RUN == 'test' && matrix.skip_tests
         name: cargo test --workspace (the other targets)
         env:
@@ -220,7 +265,7 @@ jobs:
           args=()
           while IFS= read -r name; do args+=(--test "$name"); done \
             < <(grep -vxF -f <(tr ' ' '\n' <<<"$EXCLUDE") <<<"$tests")
-          cargo nextest run --locked --workspace --lib --bins "${args[@]}"
+          cargo nextest run --locked --workspace --lib --bins "${args[@]}" -E "$FILTER" --no-tests=warn
           cargo test --locked --workspace --doc
           cargo build --locked --workspace --examples
 
@@ -235,14 +280,16 @@ jobs:
   #   own Cargo.lock. The type layer against the real tsrs (solid_types_tsrs), and solid-check's
   #   and solid-lsp's own suites (crates/*/tests) run against the binaries with tsrs linked, the
   #   type tests included (`cfg(feature = "types")`).
+  # Cheap tier: clippy, rustfmt and the lockfiles when a Rust source changed (`lint`), the
+  # types workspace when the changes reach what it links or the test files it compiles (`types`).
   lint:
     name: clippy, lockfiles, types workspace (tsrs)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && (needs.changes.outputs.lint == 'true' || needs.changes.outputs.types == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - if: needs.changes.outputs.tested != 'true'
+      - if: needs.changes.outputs.tested != 'true' && needs.changes.outputs.lint == 'true'
         name: The main workspace's Cargo.lock holds no tsrs pin
         run: |
           set -euo pipefail
@@ -283,21 +330,21 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # The clippy runs and the types build are this cache's build: main, tested, they run when
       # the key missed.
-      - if: (needs.changes.outputs.tested != 'true' || steps.rust-cache.outputs.cache-hit != 'true')
+      - if: (needs.changes.outputs.tested != 'true' || steps.rust-cache.outputs.cache-hit != 'true') && needs.changes.outputs.lint == 'true'
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - if: needs.changes.outputs.tested != 'true'
+      - if: needs.changes.outputs.tested != 'true' && needs.changes.outputs.lint == 'true'
         run: cargo fmt --all --check
       # The test files the types workspace also compiles, without the type layer.
-      - if: (needs.changes.outputs.tested != 'true' || steps.rust-cache.outputs.cache-hit != 'true')
+      - if: (needs.changes.outputs.tested != 'true' || steps.rust-cache.outputs.cache-hit != 'true') && needs.changes.outputs.lint == 'true'
         run: cargo clippy --locked -p solid_check_cli -p solid_lsp --all-targets --no-default-features -- -D warnings
       # The Solid 2.0.4 types the `tsc` ledger test (solid_types_tsrs tests/ledger.rs) reads.
-      - if: needs.changes.outputs.tested != 'true'
+      - if: needs.changes.outputs.tested != 'true' && needs.changes.outputs.types == 'true'
         run: pnpm install --frozen-lockfile
-      - if: needs.changes.outputs.tested != 'true'
+      - if: needs.changes.outputs.tested != 'true' && needs.changes.outputs.types == 'true'
         run: cargo fmt --all --check --manifest-path tools/types/Cargo.toml
-      - if: (needs.changes.outputs.tested != 'true' || steps.rust-cache.outputs.cache-hit != 'true')
+      - if: (needs.changes.outputs.tested != 'true' || steps.rust-cache.outputs.cache-hit != 'true') && needs.changes.outputs.types == 'true'
         run: cargo clippy --locked --manifest-path tools/types/Cargo.toml --workspace --all-targets -- -D warnings
-      - if: needs.changes.outputs.tested != 'true'
+      - if: needs.changes.outputs.tested != 'true' && needs.changes.outputs.types == 'true'
         name: cargo test (the real tsrs; the binaries' suites with types)
         run: cargo test --locked --manifest-path tools/types/Cargo.toml --workspace
       - if: needs.changes.outputs.tested == 'true' && steps.rust-cache.outputs.cache-hit != 'true'
@@ -310,7 +357,7 @@ jobs:
   harness:
     name: solid-diff + fuzz gate
     needs: changes
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.tested != 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.tested != 'true' && needs.changes.outputs.harness == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -326,6 +373,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: release
+          # v2: the build-only run on main builds the harness job's targets too.
+          key: v2
           save-if: false
       - uses: actions/setup-node@v7
         with:
@@ -379,7 +428,7 @@ jobs:
     # the cover, the catalog, the corpus); the corpus gate.
     name: scaling gate (counters, allocations)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.scaling == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
@@ -473,7 +522,7 @@ jobs:
     # builds both sides itself, with one codegen unit).
     name: "scaling gate (instructions: ${{ matrix.part }})"
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.scaling == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     strategy:
@@ -578,7 +627,7 @@ jobs:
   equiv:
     name: solid-equiv (runtime equivalence, ${{ matrix.shard }}/2)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.equiv == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -609,12 +658,19 @@ jobs:
         uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: release
+          # v2: the build-only run on main builds the harness job's targets too.
+          key: v2
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 1 }}
       - if: needs.changes.outputs.tested == 'true' && matrix.shard == 1 && steps.rust-cache.outputs.cache-hit != 'true'
         name: Build only (main, tested)
         run: |
           cargo test --locked -p solid_equiv --release --no-run
           cargo build --locked -p solid_equiv --release
+          # The harness job's builds too (it restores this cache and saves none): solid-diff's
+          # tests and binary, the fuzz gate and the fix check.
+          cargo test --locked -p solid_diff --release --no-run
+          cargo build --locked -p solid_diff --release
+          cargo test --locked -p solid_fuzz --release --test short --test fixes --no-run
       # jsdom, esbuild and the Solid runtime: packages/compiler's devDependencies.
       - if: needs.changes.outputs.tested != 'true'
         run: pnpm install --frozen-lockfile
@@ -645,15 +701,6 @@ jobs:
           cargo run --locked -p solid_equiv --release -- --threads 4
           --official "$RUNNER_TEMP/official"
           --expected crates/solid_equiv/official-expected.tsv
-      # The dead-path harness over the rules that do not declare `Needs::executes`
-      # (crates/solid_check/tests/dead_paths.rs, ignored in the debug runs: ten minutes there):
-      # report only, its lines in this log; it fails only where a rule panics on a mutant. Here
-      # because this shard is the shorter one and shares the release cache.
-      - if: needs.changes.outputs.tested != 'true' && matrix.shard == 1
-        name: Dead paths of the unflagged rules (report)
-        run: >-
-          cargo nextest run --locked -p solid_check --release --test dead_paths
-          --run-ignored only --no-capture
 
   # The same on the real-world corpus (slower; on demand: `gh workflow run ci.yml`). A/A must be
   # equal; against the official compiler the report lists the differences (none recorded).
@@ -679,6 +726,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: release
+          # v2: the build-only run on main builds the harness job's targets too.
+          key: v2
           save-if: false
       - run: pnpm install --frozen-lockfile
       - uses: actions/cache@v6
@@ -728,7 +777,7 @@ jobs:
   js:
     name: vitest (native), vite plugin (vitest, examples + e2e), tsrx mapper (e2e, ubuntu)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.js == 'true'
     runs-on: ubuntu-latest
     env:
       TESTED: ${{ needs.changes.outputs.tested }}
@@ -822,7 +871,7 @@ jobs:
   tsrx-mapper-windows:
     name: tsrx mapper (e2e, windows-latest)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.windows == 'true'
     runs-on: windows-latest
     defaults:
       run:
@@ -876,7 +925,7 @@ jobs:
   corpus:
     name: corpus ledger
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.corpus == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -917,8 +966,9 @@ jobs:
         working-directory: packages/compiler
         run: node scripts/corpus.mjs run
 
-  # The one check the ruleset on main requires (on the pull request's run): every job
-  # above passed or was skipped (a docs-only change, a main commit already tested). Listing
+  # The one check the ruleset on main requires, on the pull request's run (the cheap tier) and
+  # on the merge queue's (the full tier): every job above passed or was skipped (one the tier
+  # left out, documentation no test reads, a main commit already tested). Listing
   # each job as a required check would break whenever one is renamed or a matrix row changes.
   ci-ok:
     name: ci-ok
