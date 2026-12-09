@@ -88,3 +88,8 @@ writes them (`solid_check::writers`, one table per element, shared with
 - a spread's keys are known for an object literal (duplicate keys, nested literal spreads) and
   a module `const` object literal nothing but spreads and member reads touch; any other spread
   may write any name, and the rule is silent under it.
+- a `ref` that may write is a writer of every name, after every attribute (review 3 B3): only a
+  ref `CheckCx::ref_writes_nothing` proves (a `let` it keeps, a proven signal setter, ...) is no
+  writer, so `<div title={go} ref={(el) => el.setAttribute("title", "x")} />` is silent;
+- a spread key that is no attribute name (`"title "`, `"1x"`: `setAttribute` throws on it)
+  stops the element's writes there, so every name after it is unknown (review 3 nit).

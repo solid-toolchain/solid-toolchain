@@ -344,6 +344,38 @@ impl<'a> Visit<'a> for ConstUses {
     }
 }
 
+/// Whether `setAttribute` takes `name` under any reading of the DOM's name rules: an ASCII
+/// letter or `_`, then ASCII letters, digits, `-`, `_`, `.`, `:`.
+fn plain_attribute_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+}
+
+/// Whether every `ref` on an element is one `answered` holds runs no code that writes it (an
+/// element with none: `true`), for [`Writers::of`].
+pub fn refs_answered(
+    items: &[JSXAttributeItem<'_>],
+    answered: impl Fn(&Expression<'_>) -> bool,
+) -> bool {
+    items.iter().all(|item| match item {
+        JSXAttributeItem::Attribute(attribute)
+            if matches!(&attribute.name, JSXAttributeName::Identifier(name) if name.name == "ref") =>
+        {
+            match &attribute.value {
+                Some(JSXAttributeValue::ExpressionContainer(container)) => container
+                    .expression
+                    .as_expression()
+                    .is_some_and(&answered),
+                _ => false,
+            }
+        }
+        _ => true,
+    })
+}
+
 /// Every sink's last writer on one native element, found in one pass ([`Writers::of`]).
 pub struct Writers<'e, 'a> {
     /// Per attribute name (ASCII-lowercased where the element may be HTML), the last writer.
@@ -363,11 +395,17 @@ impl<'e, 'a> Writers<'e, 'a> {
     /// [module documentation](self)); `consts`: the module's [`ConstObjects`]. An attribute
     /// whose exact name a later attribute repeats is dropped by the compile, unevaluated (the
     /// equivalence twin `solid_equiv::writes`, "a read only in a repeated title").
+    ///
+    /// `refs_write_nothing`: every `ref` on the element is answered by
+    /// `CheckCx::ref_writes_nothing`; otherwise a `ref` is a writer the model cannot name that
+    /// runs after every attribute (it may write any sink: `ref={el => el.title = "c"}`,
+    /// review 3 B3).
     pub fn of(
         items: &'e [JSXAttributeItem<'a>],
         tag: &str,
         scoping: &Scoping,
         consts: &ConstObjects,
+        refs_write_nothing: bool,
     ) -> Writers<'e, 'a> {
         let spread = items
             .iter()
@@ -378,6 +416,7 @@ impl<'e, 'a> Writers<'e, 'a> {
             unknown: None,
             fold: may_fold(tag),
         };
+        let mut halted = false;
         // The compile keeps the last attribute of each exact name.
         let mut last_of: FxHashMap<String, usize> = FxHashMap::default();
         let name_of = |attribute: &oxc_ast::ast::JSXAttribute<'_>| match &attribute.name {
@@ -430,6 +469,14 @@ impl<'e, 'a> Writers<'e, 'a> {
                     let mut found = Vec::new();
                     if keys(&item.argument, scoping, consts, index, &mut found, 0) {
                         for (name, at, written) in found {
+                            // A key no attribute may be named (`"title "`): `setAttribute`
+                            // throws and the render stops there (review 3 nit).
+                            if matches!(binding(&name), Binding::Attribute)
+                                && !name.starts_with("prop:")
+                                && !plain_attribute_name(&name)
+                            {
+                                halted = true;
+                            }
                             writers.add(&name, (true, at), written);
                         }
                     } else {
@@ -440,6 +487,15 @@ impl<'e, 'a> Writers<'e, 'a> {
                     }
                 }
             }
+        }
+        if halted
+            || !refs_write_nothing
+                && items.iter().any(|item| {
+                matches!(item, JSXAttributeItem::Attribute(attribute)
+                    if matches!(&attribute.name, JSXAttributeName::Identifier(name) if name.name == "ref"))
+            })
+        {
+            writers.unknown = Some((true, At::new(items.len(), u32::MAX)));
         }
         writers
     }

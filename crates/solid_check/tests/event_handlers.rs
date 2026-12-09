@@ -854,6 +854,25 @@ fn the_last_writer_in_the_compiler_s_order() {
     ] {
         assert_eq!(check(RULE, &unchecked(source)).len(), 1, "{source}");
     }
+    // Review 3 B3 (p/r3/refw e1; runtime dom, dev and prod: `onfoo="c"`): the element's own
+    // `ref` may write the attribute after every other; review 3 nit (p/r3/writers w13): a
+    // spread key no attribute may be named makes `setAttribute` throw and stops the render.
+    for source in [
+        "const h = () => \"f\";\nlet el = <div onfoo={h} ref={(el) => { el.setAttribute(\"onfoo\", \"c\"); }} />",
+        "const h = () => \"f\";\nconst w = (el) => { el.setAttribute(\"onfoo\", \"c\"); };\nlet el = <div onfoo={h} ref={w} />",
+        "const h = () => \"f\";\nlet el = <div onfoo={h} ref={props.r} />",
+        "const h = () => \"f\";\nlet el = <div onfoo={h} {...{ \"title \": \"c\" }} />",
+        "const h = () => \"f\";\nlet el = <div onfoo={h} {...{ \"1x\": \"c\" }} />",
+    ] {
+        assert_none(RULE, &unchecked(source));
+    }
+    for source in [
+        "const h = () => \"f\";\nlet kept;\nlet el = <div onfoo={h} ref={kept} />",
+        "const h = () => \"f\";\nlet kept;\nlet el = <div onfoo={h} ref={(el) => { kept = el; }} />",
+        "const h = () => \"f\";\nlet el = <div onfoo={h} {...{ \"data-x\": \"c\", \"xlink:title\": \"c\" }} />",
+    ] {
+        assert_eq!(check(RULE, &unchecked(source)).len(), 1, "{source}");
+    }
     // A `const` object another statement may change: its keys are not known.
     for source in [
         "const h = () => \"f\";\nconst text = { title: \"c\" };\ntext.onfoo = \"x\";\nlet el = <div onfoo={h} {...text} />",

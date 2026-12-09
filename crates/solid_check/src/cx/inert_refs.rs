@@ -101,76 +101,107 @@ impl CheckCx<'_, '_> {
 
     fn inert_ref_bindings(&self) -> &Bindings {
         self.shared.inert_refs.get_or_init(|| {
-            let mut walk = Unset {
-                namespaces: 0,
-                found: FxHashSet::default(),
-                objects: FxHashMap::default(),
-                members: FxHashSet::default(),
-            };
-            walk.visit_program(&self.module.program);
-            let mut uses = Uses {
-                safe: FxHashSet::default(),
-                keys_written: FxHashSet::default(),
-                exported: FxHashSet::default(),
-            };
-            uses.visit_program(&self.module.program);
-            let scoping = &self.facts.scoping;
-            let members = walk.members;
-            let kept_safely =
-                |symbol: SymbolId| kept_safely(scoping, &uses.safe, &uses.exported, symbol);
-            let objects = walk
-                .objects
-                .into_iter()
-                .filter(|(symbol, _)| {
-                    !uses.exported.contains(symbol)
-                        && scoping
-                            .get_resolved_reference_ids(*symbol)
-                            .iter()
-                            .all(|reference| {
-                                uses.safe.contains(reference)
-                                    || uses.keys_written.contains(reference)
-                            })
-                        && scoping.symbol_redeclarations(*symbol).is_empty()
-                        && scoping
-                            .get_resolved_reference_ids(*symbol)
-                            .iter()
-                            .all(|reference| {
-                                members.contains(reference)
-                                    && !scoping.get_reference(*reference).is_write()
-                            })
-                })
-                .collect();
-            let calls = self.calls();
-            let setters = if calls.opaque() {
-                FxHashSet::default()
-            } else {
-                calls
-                    .primitive_calls()
-                    .filter(|(_, call)| {
-                        call.proven
-                            && matches!(
-                                call.primitive,
-                                SolidPrimitive::CreateSignal | SolidPrimitive::CreateOptimistic
-                            )
-                            && call.getter.is_some_and(kept_safely)
-                    })
-                    .filter_map(|(_, call)| call.setter)
-                    .filter(|setter| !uses.exported.contains(setter))
-                    .collect()
-            };
-            Bindings {
-                unset: walk
-                    .found
-                    .into_iter()
-                    .filter(|symbol| kept_safely(*symbol))
-                    .collect(),
-                setters,
-                safe: uses.safe,
-                exported: uses.exported,
-                objects,
-                unanswered: OnceCell::new(),
-            }
+            find_bindings(
+                &self.module.program,
+                &self.facts.scoping,
+                |kept_safely, exported| {
+                    let calls = self.calls();
+                    if calls.opaque() {
+                        return FxHashSet::default();
+                    }
+                    calls
+                        .primitive_calls()
+                        .filter(|(_, call)| {
+                            call.proven
+                                && matches!(
+                                    call.primitive,
+                                    SolidPrimitive::CreateSignal | SolidPrimitive::CreateOptimistic
+                                )
+                                && call.getter.is_some_and(kept_safely)
+                        })
+                        .filter_map(|(_, call)| call.setter)
+                        .filter(|setter| !exported.contains(setter))
+                        .collect()
+                },
+            )
         })
+    }
+}
+
+impl crate::Shared {
+    /// [`CheckCx::ref_writes_nothing`] for a host's rule that has no facts of the module
+    /// (`solid_project`'s no-accessor-as-prop): the run's answer where its rules asked, else
+    /// one that knows no signal setter (a setter `ref` is then not answered).
+    pub fn ref_writes_nothing(
+        &self,
+        module: &solid_syntax::Module<'_>,
+        scoping: &Scoping,
+        value: &Expression<'_>,
+    ) -> bool {
+        let bindings = match self.inert_refs.get() {
+            Some(bindings) => bindings,
+            None => self.inert_refs_plain.get_or_init(|| {
+                find_bindings(&module.program, scoping, |_, _| FxHashSet::default())
+            }),
+        };
+        ref_answered(scoping, bindings, value)
+    }
+}
+
+/// The module's [`Bindings`]; `setters` gives the signal setters a `ref` may name, from what
+/// keeps a getter safely and the exported bindings.
+fn find_bindings(
+    program: &oxc_ast::ast::Program<'_>,
+    scoping: &Scoping,
+    setters: impl FnOnce(&dyn Fn(SymbolId) -> bool, &FxHashSet<SymbolId>) -> FxHashSet<SymbolId>,
+) -> Bindings {
+    let mut walk = Unset {
+        namespaces: 0,
+        found: FxHashSet::default(),
+        objects: FxHashMap::default(),
+        members: FxHashSet::default(),
+    };
+    walk.visit_program(program);
+    let mut uses = Uses {
+        safe: FxHashSet::default(),
+        keys_written: FxHashSet::default(),
+        exported: FxHashSet::default(),
+    };
+    uses.visit_program(program);
+    let members = walk.members;
+    let kept_safely = |symbol: SymbolId| kept_safely(scoping, &uses.safe, &uses.exported, symbol);
+    let objects = walk
+        .objects
+        .into_iter()
+        .filter(|(symbol, _)| {
+            !uses.exported.contains(symbol)
+                && scoping
+                    .get_resolved_reference_ids(*symbol)
+                    .iter()
+                    .all(|reference| {
+                        uses.safe.contains(reference) || uses.keys_written.contains(reference)
+                    })
+                && scoping.symbol_redeclarations(*symbol).is_empty()
+                && scoping
+                    .get_resolved_reference_ids(*symbol)
+                    .iter()
+                    .all(|reference| {
+                        members.contains(reference) && !scoping.get_reference(*reference).is_write()
+                    })
+        })
+        .collect();
+    let setters = setters(&kept_safely, &uses.exported);
+    Bindings {
+        unset: walk
+            .found
+            .into_iter()
+            .filter(|symbol| kept_safely(*symbol))
+            .collect(),
+        setters,
+        safe: uses.safe,
+        exported: uses.exported,
+        objects,
+        unanswered: OnceCell::new(),
     }
 }
 

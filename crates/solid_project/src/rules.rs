@@ -214,6 +214,10 @@ struct Candidates<'b> {
     /// (`solid_check::writers`).
     scoping: &'b Scoping,
     consts: &'b solid_check::writers::ConstObjects,
+    /// The module and the rules' slots, for whether a `ref` writes its element
+    /// (`solid_check::Shared::ref_writes_nothing`).
+    module: &'b Module<'b>,
+    shared: &'b Shared,
 }
 
 /// What TypeScript leaves of a candidate's attribute (its [`ImportUse::gate`]).
@@ -313,6 +317,12 @@ impl<'a> Visit<'a> for Candidates<'_> {
                         tag,
                         self.scoping,
                         self.consts,
+                        // A `ref` that may write the element is a later writer of any
+                        // attribute (review 3 B3).
+                        solid_check::writers::refs_answered(&element.attributes, |value| {
+                            self.shared
+                                .ref_writes_nothing(self.module, self.scoping, value)
+                        }),
                     )
                 })
                 .last(solid_check::writers::Sink::Attribute(&name))
@@ -500,6 +510,8 @@ pub fn collect_uses(
         options,
         scoping,
         consts: shared.const_objects(module, scoping),
+        module,
+        shared,
     };
     candidates.visit_program(program);
     UseCandidates {

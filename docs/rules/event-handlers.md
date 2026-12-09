@@ -109,4 +109,7 @@ spread's keys and a `const` object's are read); an HTML element folds case, an S
 does not; `prop:onfoo` writes an expando, no attribute. A constant or React spelling is
 reported only where it is the listener's last writer and not `null`/`undefined` (no listener is
 bound then: `{...{ onDoubleClick: h }} {...{ onDoubleClick: null }}` binds nothing). A listener
-spelling (`onClick`) binds a listener and writes no attribute, so it never replaces one.
+spelling (`onClick`) binds a listener and writes no attribute, so it never replaces one. A `ref` that
+may write is a writer of every name after every attribute (review 3 B3: only one
+`CheckCx::ref_writes_nothing` proves is none), and a spread key that is no attribute name
+(`"title "`: `setAttribute` throws) leaves every later name unknown (review 3 nit).

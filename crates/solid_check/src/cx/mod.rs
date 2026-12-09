@@ -81,6 +81,9 @@ pub struct Shared {
     rows: rows::Cells,
     imports: imports::Cells,
     inert_refs: inert_refs::Cells,
+    /// [`inert_refs`] with no signal setter, for a host's rule with no facts
+    /// ([`Shared::ref_writes_nothing`]).
+    inert_refs_plain: inert_refs::Cells,
     program: program::Cells,
     literal_consts: literal_consts::Cells,
     modes: modes::Cells,

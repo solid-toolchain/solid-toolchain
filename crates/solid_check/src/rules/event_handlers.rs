@@ -160,6 +160,9 @@ impl Check for EventHandlers {
             names: std::cell::OnceCell::new(),
             scoping: &cx.facts.scoping,
             consts: cx.shared.const_objects(cx.module, &cx.facts.scoping),
+            refs_write_nothing: crate::writers::refs_answered(&element.attributes, |value| {
+                cx.ref_writes_nothing(value)
+            }),
             writers: std::cell::OnceCell::new(),
         };
         let mut found = Vec::new();
@@ -344,6 +347,8 @@ struct Element<'e, 'a> {
     /// The module's scopes and `const` objects, for the last writer ([`crate::writers`]).
     scoping: &'e oxc_semantic::Scoping,
     consts: &'e crate::writers::ConstObjects,
+    /// Every `ref` on the element runs no code that writes it ([`crate::writers::Writers::of`]).
+    refs_write_nothing: bool,
     /// Every sink's last writer, found once per element.
     writers: std::cell::OnceCell<crate::writers::Writers<'e, 'a>>,
 }
@@ -363,7 +368,13 @@ impl<'e, 'a> Element<'e, 'a> {
         sink: crate::writers::Sink<'_>,
     ) -> (crate::writers::Last<'e, 'a>, crate::writers::At) {
         let writers = self.writers.get_or_init(|| {
-            crate::writers::Writers::of(self.attributes, self.tag, self.scoping, self.consts)
+            crate::writers::Writers::of(
+                self.attributes,
+                self.tag,
+                self.scoping,
+                self.consts,
+                self.refs_write_nothing,
+            )
         });
         (
             writers.last(sink),
