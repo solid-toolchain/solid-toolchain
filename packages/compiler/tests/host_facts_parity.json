@@ -1,118 +1,83 @@
 {
-  "about": "The project facts every host reads from the project's root (`Config::with_root_facts`: the spell checker, the packages another JSX runtime owns, the program scan: the style picture, whether the builds agree, the images), case by case: `withRoot` is what `solid-check` (crates/solid_check_cli/tests/cli.rs) and the compiler with `projectRoot` (packages/compiler/tests/host_facts_parity.rs, __tests__/host-facts-parity.test.js) report for `module`; `withoutRoot` what the compiler reports with no `projectRoot` (no fact read: silent wherever the fact could silence it, so nothing). Each entry is `line:column` (1-based) of a `solid/no-boolean-enumerated-attribute` report.",
+  "about": "The project facts every host reads from the project's root (`Config::with_root_facts`: the spell checker, the packages another JSX runtime owns, the program scan: the pages and the marks the program may write around a mount point, whether the builds agree), case by case: `withRoot` is what `solid-check` (crates/solid_check_cli/tests/cli.rs) and the compiler with `projectRoot` (packages/compiler/tests/host_facts_parity.rs, __tests__/host-facts-parity.test.js) report for `module`; `withoutRoot` what the compiler reports with no `projectRoot` (no fact read: silent wherever the fact could silence it, so nothing). Each entry is `line:column` (1-based) of a `solid/no-boolean-enumerated-attribute` report.",
   "rule": "solid/no-boolean-enumerated-attribute",
   "cases": [
-    {
-      "name": "draggable, no text: the element may have no box",
-      "files": {
-        "package.json": "{ \"name\": \"app\", \"dependencies\": { \"solid-js\": \"2.0.4\" } }\n",
-        "src/app.jsx": "// @ts-nocheck\nexport const Row = () => <div class=\"handle\" draggable={true} />;\n"
-      },
-      "module": "src/app.jsx",
-      "withRoot": [],
-      "withoutRoot": []
-    },
-    {
-      "name": "draggable, no stylesheet",
-      "files": {
-        "package.json": "{ \"name\": \"app\", \"dependencies\": { \"solid-js\": \"2.0.4\" } }\n",
-        "src/app.jsx": "// @ts-nocheck\nexport const Row = () => <div class=\"handle\" draggable={true}>Move</div>;\n"
-      },
-      "module": "src/app.jsx",
-      "withRoot": [
-        "2:46"
-      ],
-      "withoutRoot": []
-    },
-    {
-      "name": "draggable, a stylesheet with a layout or interaction declaration (the style picture unknown)",
-      "files": {
-        "package.json": "{ \"name\": \"app\", \"dependencies\": { \"solid-js\": \"2.0.4\" } }\n",
-        "src/app.jsx": "// @ts-nocheck\nexport const Row = () => <div class=\"handle\" draggable={true}>Move</div>;\n",
-        "src/app.css": ".handle { pointer-events: none; }\n"
-      },
-      "module": "src/app.jsx",
-      "withRoot": [],
-      "withoutRoot": []
-    },
-    {
-      "name": "draggable, an SCSS file under the root (a preprocessor: the style picture unknown)",
-      "files": {
-        "package.json": "{ \"name\": \"app\", \"dependencies\": { \"solid-js\": \"2.0.4\" } }\n",
-        "src/app.jsx": "// @ts-nocheck\nexport const Row = () => <div class=\"handle\" draggable={true}>Move</div>;\n",
-        "src/styles/rows.scss": "// rows\n.list {\n  .handle { -webkit-user-drag: none; }\n}\n"
-      },
-      "module": "src/app.jsx",
-      "withRoot": [],
-      "withoutRoot": []
-    },
-    {
-      "name": "draggable, a paint-only stylesheet",
-      "files": {
-        "package.json": "{ \"name\": \"app\", \"dependencies\": { \"solid-js\": \"2.0.4\" } }\n",
-        "src/app.jsx": "// @ts-nocheck\nexport const Row = () => <div class=\"handle\" draggable={true}>Move</div>;\n",
-        "src/app.css": ".handle { color: #333; background: #eee; }\n"
-      },
-      "module": "src/app.jsx",
-      "withRoot": [
-        "2:46"
-      ],
-      "withoutRoot": []
-    },
-    {
-      "name": "draggable, an interaction declaration for a class no element carries (review lane-a F3: the rule matches nothing)",
-      "files": {
-        "package.json": "{ \"name\": \"app\", \"dependencies\": { \"solid-js\": \"2.0.4\" } }\n",
-        "src/app.jsx": "// @ts-nocheck\nexport const Row = () => <div class=\"handle\" draggable={true}>Move</div>;\n",
-        "src/app.css": ".other { pointer-events: none; }\n"
-      },
-      "module": "src/app.jsx",
-      "withRoot": [
-        "2:46"
-      ],
-      "withoutRoot": []
-    },
-    {
-      "name": "draggable, an interaction declaration for a class another element carries (no cascade engine: unknown, silent)",
-      "files": {
-        "package.json": "{ \"name\": \"app\", \"dependencies\": { \"solid-js\": \"2.0.4\" } }\n",
-        "src/app.jsx": "// @ts-nocheck\nexport const Row = () => <div class=\"handle\" draggable={true}>Move</div>;\nexport const Other = () => <p class=\"other\">x</p>;\n",
-        "src/app.css": ".other { pointer-events: none; }\n"
-      },
-      "module": "src/app.jsx",
-      "withRoot": [],
-      "withoutRoot": []
-    },
-    {
-      "name": "draggable, a stylesheet in node_modules is not the project's",
-      "files": {
-        "package.json": "{ \"name\": \"app\", \"dependencies\": { \"solid-js\": \"2.0.4\" } }\n",
-        "src/app.jsx": "// @ts-nocheck\nexport const Row = () => <div class=\"handle\" draggable={true}>Move</div>;\n",
-        "node_modules/theme/index.css": ".handle { pointer-events: none; }\n"
-      },
-      "module": "src/app.jsx",
-      "withRoot": [
-        "2:46"
-      ],
-      "withoutRoot": []
-    },
     {
       "name": "spellcheck, a web app",
       "files": {
         "package.json": "{ \"name\": \"app\", \"dependencies\": { \"solid-js\": \"2.0.4\" } }\n",
-        "src/app.jsx": "// @ts-nocheck\nexport const Field = () => <input spellcheck={false} />;\n"
+        "index.html": "<!doctype html>\n<body><div id=\"root\"></div></body>\n",
+        "src/app.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nconst Field = () => <input spellcheck={false} />;\nrender(() => <Field />, document.getElementById(\"root\"));\n"
       },
       "module": "src/app.jsx",
       "withRoot": [
-        "2:35"
+        "3:28"
       ],
+      "withoutRoot": []
+    },
+    {
+      "name": "spellcheck, the page's body checks no spelling",
+      "files": {
+        "package.json": "{ \"name\": \"app\", \"dependencies\": { \"solid-js\": \"2.0.4\" } }\n",
+        "index.html": "<!doctype html>\n<body spellcheck=\"false\"><div id=\"root\"></div></body>\n",
+        "src/app.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nconst Field = () => <input spellcheck={false} />;\nrender(() => <Field />, document.getElementById(\"root\"));\n"
+      },
+      "module": "src/app.jsx",
+      "withRoot": [],
+      "withoutRoot": []
+    },
+    {
+      "name": "spellcheck, a module may write the mark on an ancestor",
+      "files": {
+        "package.json": "{ \"name\": \"app\", \"dependencies\": { \"solid-js\": \"2.0.4\" } }\n",
+        "index.html": "<!doctype html>\n<body><div id=\"root\"></div></body>\n",
+        "src/app.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nconst Field = () => <input spellcheck={false} />;\nrender(() => <Field />, document.getElementById(\"root\"));\n",
+        "src/mark.js": "export const mark = (el) => { el.spellcheck = false; };\n"
+      },
+      "module": "src/app.jsx",
+      "withRoot": [],
+      "withoutRoot": []
+    },
+    {
+      "name": "spellcheck, no page holds the mount point",
+      "files": {
+        "package.json": "{ \"name\": \"app\", \"dependencies\": { \"solid-js\": \"2.0.4\" } }\n",
+        "src/app.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nconst Field = () => <input spellcheck={false} />;\nrender(() => <Field />, document.getElementById(\"root\"));\n"
+      },
+      "module": "src/app.jsx",
+      "withRoot": [],
       "withoutRoot": []
     },
     {
       "name": "spellcheck, a VS Code extension's webview",
       "files": {
         "package.json": "{ \"name\": \"ext\", \"engines\": { \"vscode\": \"^1.90.0\" }, \"dependencies\": { \"solid-js\": \"2.0.4\" } }\n",
-        "src/app.jsx": "// @ts-nocheck\nexport const Field = () => <input spellcheck={false} />;\n"
+        "index.html": "<!doctype html>\n<body><div id=\"root\"></div></body>\n",
+        "src/app.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nconst Field = () => <input spellcheck={false} />;\nrender(() => <Field />, document.getElementById(\"root\"));\n"
+      },
+      "module": "src/app.jsx",
+      "withRoot": [],
+      "withoutRoot": []
+    },
+    {
+      "name": "aria, a web app",
+      "files": {
+        "package.json": "{ \"name\": \"app\", \"dependencies\": { \"solid-js\": \"2.0.4\" } }\n",
+        "index.html": "<!doctype html>\n<body><div id=\"root\"></div></body>\n",
+        "src/app.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nconst Toggle = () => <button aria-pressed={true}>Bold</button>;\nrender(() => <Toggle />, document.getElementById(\"root\"));\n"
+      },
+      "module": "src/app.jsx",
+      "withRoot": [
+        "3:30"
+      ],
+      "withoutRoot": []
+    },
+    {
+      "name": "aria, an ancestor on the page hides the mount point",
+      "files": {
+        "package.json": "{ \"name\": \"app\", \"dependencies\": { \"solid-js\": \"2.0.4\" } }\n",
+        "index.html": "<!doctype html>\n<body><div aria-hidden=\"true\"><div id=\"root\"></div></div></body>\n",
+        "src/app.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nconst Toggle = () => <button aria-pressed={true}>Bold</button>;\nrender(() => <Toggle />, document.getElementById(\"root\"));\n"
       },
       "module": "src/app.jsx",
       "withRoot": [],
@@ -122,8 +87,9 @@
       "name": "a module of a React package under the root",
       "files": {
         "package.json": "{ \"name\": \"app\", \"dependencies\": { \"solid-js\": \"2.0.4\" } }\n",
+        "index.html": "<!doctype html>\n<body><div id=\"root\"></div></body>\n",
         "legacy/package.json": "{ \"name\": \"legacy\", \"dependencies\": { \"react\": \"19.0.0\", \"react-dom\": \"19.0.0\" } }\n",
-        "legacy/src/row.jsx": "// @ts-nocheck\nexport const Row = () => <div draggable={true}>Move</div>;\n"
+        "legacy/src/row.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nconst Field = () => <input spellcheck={false} />;\nrender(() => <Field />, document.getElementById(\"root\"));\n"
       },
       "module": "legacy/src/row.jsx",
       "withRoot": [],
@@ -133,11 +99,12 @@
       "name": "a module of a package naming both React and Solid",
       "files": {
         "package.json": "{ \"name\": \"app\", \"dependencies\": { \"solid-js\": \"2.0.4\", \"react\": \"19.0.0\" } }\n",
-        "src/row.jsx": "// @ts-nocheck\nexport const Row = () => <div draggable={true}>Move</div>;\n"
+        "index.html": "<!doctype html>\n<body><div id=\"root\"></div></body>\n",
+        "src/row.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nconst Field = () => <input spellcheck={false} />;\nrender(() => <Field />, document.getElementById(\"root\"));\n"
       },
       "module": "src/row.jsx",
       "withRoot": [
-        "2:31"
+        "3:28"
       ],
       "withoutRoot": []
     }

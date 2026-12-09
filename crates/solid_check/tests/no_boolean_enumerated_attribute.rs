@@ -300,8 +300,6 @@ fn code_at_mount_elsewhere_is_not_asked() {
         ("<div><i {...props} /><b autocorrect={false}>x</b></div>", "autocorrect={false}"),
         // Raw server HTML elsewhere (`MARKUP_RAW`) may keep the element from being built, never
         // give it another value.
-        // (A `spellcheck` there: a module writing HTML may write a stylesheet, and the
-        // `draggable` report needs the style picture known.)
         (
             "<div><i innerHTML={props.h} /><input spellcheck={false} /></div>",
             "spellcheck={false}",

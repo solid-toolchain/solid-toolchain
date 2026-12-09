@@ -741,16 +741,17 @@ every one tested reported and not reported, every fix applied and re-checked):
   the compiler's folded text, the printed text of a constant, or the constants' known start
   (`Values::prefix`). No fix; nothing TypeScript rejects; a component's prop only as a string
   written at the site, forwarded unchanged; not an imported constant.
-- `solid/no-boolean-enumerated-attribute`: a boolean on `draggable` (`true` bare or `{true}`,
-  `{false}`; the constants' attribute value, `CheckCx::attribute_value`) on an HTML element by
-  the parser's breakout list (`solid_plan::breaks_out`, not a universal tag), where the state
-  it prints (`effective::print`: `""` or no attribute, no keyword) differs from the element's
-  default (`true` on a tag not draggable by default, `false` on `<img>`); the element built
-  (`Render::in_root_tree`), the attribute the sole writer in every web mode (`Render::emitted`,
-  `Writers::of`), rendered by a build (`CheckCx::reach`); where the project may hydrate, only
-  where the element's JSX runs whenever its function does in both builds (`Run::Runs`: the
-  server prints this element, the client adopts it); and TypeScript accepts the value
-  (`report_where_accepted`). No fix (`docs/rules/no-boolean-enumerated-attribute.md`).
+- `solid/no-boolean-enumerated-attribute`: a boolean on `autocorrect` (no form owner),
+  `spellcheck` (a text field or an editing host) or an ARIA state the role supports (the
+  constants' attribute value, `CheckCx::attribute_value`, or an operator that always yields
+  one), where the state it prints (`effective::print`: `""` or no attribute, no keyword) is not
+  the one it names; the element built (`Render::in_root_tree`), the attribute the sole writer
+  in every web mode (`Render::emitted`, `Writers::of`), rendered by a build (`CheckCx::reach`);
+  `spellcheck` and the ARIA states only where the module's own render chain into a page's
+  mount point proves every ancestor (`CheckCx::mounted_marks`, `ProgramScan::marks`); where
+  the project may hydrate, only where the element's JSX runs whenever its function does in both
+  builds (`Run::Runs`); and TypeScript accepts the value (`report_where_accepted`). Never
+  `draggable`. No fix (`docs/rules/no-boolean-enumerated-attribute.md`).
 - `solid/no-browser-globals-in-server-function`: an unbound `document` read in a server function
   the pass extracts (`server::extracted`, the slot `CheckCx::server_functions`) that is the
   body's first evaluation not proven to complete normally (`solid_semantic::effects`), where

@@ -734,8 +734,8 @@ pub struct Host<'h> {
     /// by default.
     pub jsx_elsewhere: bool,
     /// What the host read of the whole program from the project's root
-    /// ([`crate::program::ProgramScan`]: the style picture, whether the builds render the
-    /// same tree). `None` where no root was read: every fact of it is unknown, and a rule
+    /// ([`crate::program::ProgramScan`]: the pages, the marks the program may write around a
+    /// mount point, whether the builds render the same tree). `None` where no root was read: every fact of it is unknown, and a rule
     /// whose report it could silence is silent.
     pub program: Option<&'h crate::program::ProgramScan>,
     /// The checked module's path as the host's [`Host::program`] keys it, so a rule reads the

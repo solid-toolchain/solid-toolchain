@@ -177,6 +177,9 @@ const UNSCANNED: [&str; 10] = [
 /// The source modules the program scan reads ([`solid_semantic::program::scan_source`]).
 const SOURCES: [&str; 9] = ["js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts", "tsrx"];
 
+/// Other frameworks' component files, whose scripts [`program_scan`] does not read.
+const FOREIGN_COMPONENTS: [&str; 4] = ["vue", "svelte", "astro", "mdx"];
+
 /// Whether a relative `specifier` of a module in `directory` names a file under `root` that
 /// [`program_scan`] reads (as written, with a source extension, or a directory's `index`),
 /// outside its [`UNSCANNED`] directories. A query (`?raw`) is read as its file.
@@ -326,6 +329,9 @@ pub fn program_scan(root: &Path) -> solid_semantic::program::ProgramScan {
                 }
                 None => scan.page_marks |= program::flags::UNREAD,
             }
+        } else if FOREIGN_COMPONENTS.contains(&extension.as_str()) {
+            // Another framework's component: its script is not read, and it may write a mark.
+            scan.page_marks |= program::flags::SPELLCHECK | program::flags::HIDES;
         }
     }
     scan.modules.sort_unstable();
@@ -354,7 +360,12 @@ fn scan_file(root: &Path, path: &Path, text: &str) -> (u8, Option<String>) {
     });
     match outside {
         Some(outside) => (
-            scanned.flags | program::flags::OUTSIDE | program::flags::BUILD,
+            // What it loads is not read: it may branch on the build, and may write a mark.
+            scanned.flags
+                | program::flags::OUTSIDE
+                | program::flags::BUILD
+                | program::flags::SPELLCHECK
+                | program::flags::HIDES,
             Some(outside),
         ),
         None => (scanned.flags, None),
@@ -396,7 +407,9 @@ pub fn program_moved(
         .unwrap_or_default()
         .to_ascii_lowercase();
     if !SOURCES.contains(&extension.as_str()) {
-        if matches!(extension.as_str(), "html" | "htm") {
+        if matches!(extension.as_str(), "html" | "htm")
+            || FOREIGN_COMPONENTS.contains(&extension.as_str())
+        {
             return true;
         }
         if !created_or_removed {

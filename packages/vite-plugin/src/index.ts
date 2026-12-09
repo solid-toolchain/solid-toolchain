@@ -2211,7 +2211,7 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
    */
   /**
    * A file event under the root: the facts the lint rules read of the project at `projectRoot`
-   * (its manifests, stylesheets, pages, images, modules: the compiler's `projectFileChanged`) are
+   * (its manifests, pages, modules: the compiler's `projectFileChanged`) are
    * read again on the next compile where the file may move them. With a compiler that predates
    * it, every root's facts are dropped (`invalidateProjectFacts`).
    */
@@ -3059,8 +3059,8 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
     async watchChange(file, change) {
       // A deleted module's asks go with it (one created again at that path asks anew).
       if (change?.event === 'delete') solidIdentity?.drop(file);
-      // The project facts the rules read from the root: a stylesheet, a page, a manifest, a
-      // style tool's file or a module (created, removed, or whose scan moved).
+      // The project facts the rules read from the root: a page, a manifest or a module
+      // (created, removed, or whose scan moved).
       if (checks || crossModuleRules) {
         const moved = await projectFactsChanged(
           file,
@@ -3852,8 +3852,7 @@ export default manifest;`;
                 checks: lint,
                 serverDirective,
                 render,
-                // The project's own files the rules read (its manifests, stylesheets, pages,
-                // modules), as `solid-check` reads its root's: Vite's resolved root.
+                // The project's own files the rules read (its manifests, pages, modules), as `solid-check` reads its root's: Vite's resolved root.
                 projectRoot,
                 ...checkJsOption(compiler, id, lintConfigRoots),
               }

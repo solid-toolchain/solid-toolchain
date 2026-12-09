@@ -1,8 +1,8 @@
 //! What the project's own files at `projectRoot` say beyond the compile, read as the command
 //! line and the language server read them (`solid_project::config::Config::with_root_facts`,
 //! the one reader): whether the pages' browser checks spelling (a VS Code extension's
-//! manifest), the packages another JSX runtime owns, and the program scan (the style picture,
-//! whether the builds render the same tree). Read once per root and kept until
+//! manifest), the packages another JSX runtime owns, and the program scan (the pages, the
+//! marks the program may write around a mount point, whether the builds render the same tree). Read once per root and kept until
 //! [`invalidate_project_facts`].
 //!
 //! Without a `projectRoot` none is read and each fact is unknown, as in a host without a root:
@@ -95,9 +95,8 @@ pub(crate) fn of(root: &str) -> Arc<RootFacts> {
 }
 
 /// Drops every root's facts read for `projectRoot`: the next compile with one reads the
-/// project's manifests, stylesheets, pages and modules again (a dev server calls it when a
-/// `package.json`, a stylesheet, a page, a style tool's configuration or a module is added,
-/// changed or removed).
+/// project's manifests, pages and modules again (a dev server calls it when a `package.json`,
+/// a page or a module is added, changed or removed).
 #[napi(js_name = "invalidateProjectFacts")]
 pub fn invalidate_project_facts() {
     *roots() = None;
@@ -105,9 +104,9 @@ pub fn invalidate_project_facts() {
 
 /// A file event at `file` (`createdOrRemoved`: created, removed or renamed to or from): drops
 /// the facts of each root read whose program scan it may move
-/// (`solid_project::installs::program_moved`: a stylesheet, a page, an image, a style tool's
-/// file or a `package.json` under the root, a module created or removed, or one whose scan
-/// flags or imports' landing moved) or whose manifests it is (a `package.json` above the root).
+/// (`solid_project::installs::program_moved`: a page, a module created or removed, one whose
+/// scan flags or imports' landing moved, or a path created or removed where an import may
+/// now land) or whose manifests it is (a `package.json` above the root).
 /// Whether any was dropped. A dev server calls it on every file event; an edit that moves
 /// nothing keeps the facts read.
 #[napi(js_name = "projectFileChanged")]

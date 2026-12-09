@@ -3039,7 +3039,8 @@ fn a_react_package_keeps_the_rules_outside_its_jsx() {
 /// Solid's rules, `p/r3/pragma2`). Unattested (`solid-check.json` alone), it stays silent.
 #[test]
 fn a_foreign_pragma_under_an_attested_solid_compile() {
-    const PRAGMA: &str = "// @ts-nocheck\n/** @jsxImportSource react */\nexport const App = () => <button aria-expanded={false}>Open</button>;\n";
+    const PRAGMA: &str = "// @ts-nocheck\n/** @jsxImportSource react */\nimport { render } from '@solidjs/web';\nconst App = () => <button aria-expanded={false}>Open</button>;\nrender(() => <App />, document.getElementById('root'));\n";
+    const PAGE: &str = "<!doctype html><body><div id=\"root\"></div></body>\n";
     let rows = |dir: &Path| {
         let (_, out, err) = run(dir, &["--no-types", "--no-cache"]);
         assert!(!err.contains("error"), "{err}");
@@ -3053,14 +3054,14 @@ fn a_foreign_pragma_under_an_attested_solid_compile() {
     let dir = attested_project(
         "r3-pragma-attested",
         Some("solid()"),
-        &[("src/App.jsx", PRAGMA)],
+        &[("src/App.jsx", PRAGMA), ("index.html", PAGE)],
     );
     assert_eq!(rows(&dir), 1);
     std::fs::remove_dir_all(dir).unwrap();
     let dir = attested_project(
         "r3-pragma-include",
         Some("solid({ include: ['src/**'] })"),
-        &[("src/App.jsx", PRAGMA)],
+        &[("src/App.jsx", PRAGMA), ("index.html", PAGE)],
     );
     assert_eq!(rows(&dir), 0);
     std::fs::remove_dir_all(dir).unwrap();
@@ -3401,45 +3402,54 @@ fn watch_follows_a_rule_s_options() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// The root's program scan in `--watch` (review-a, twin `css-watch`): a stylesheet written, a
+/// The root's program scan in `--watch` (review-a, twin `css-watch`): a page written, a
 /// module created or one whose scan moved reads the root again, and every file is checked
 /// under the new facts; an edit that moves nothing reloads nothing.
 #[test]
 fn watch_reads_the_program_scan_again() {
-    const APP: &str = "// @ts-nocheck\nexport function D() { return <div draggable>Move</div>; }\n";
+    const RULE: &str = "solid/no-boolean-enumerated-attribute";
+    const FIELD: &str = "// @ts-nocheck\nimport { render } from '@solidjs/web';\nconst Field = () => <input spellcheck={false} />;\nrender(() => <Field />, document.getElementById('root'));\n";
+    const PAGE: &str = "<!doctype html><body><div id=\"root\"></div></body>\n";
     let dir = attested_project(
         "program-scan-watch",
-        Some("solid({ ssr: true })"),
-        &[("src/App.jsx", APP)],
+        Some("solid()"),
+        &[
+            ("src/Field.jsx", FIELD),
+            ("index.html", PAGE),
+        ],
     );
     let watch = Watch::start(&dir, &[]);
-    watch.started("solid/no-boolean-enumerated-attribute");
-    // A declaration that may keep a press from it: the style picture unknown.
-    std::fs::write(dir.join("src/app.css"), ".x { pointer-events: none; }\n").unwrap();
-    watch.until("App.jsx: no problems");
-    std::fs::write(dir.join("src/app.css"), ".x { color: red; }\n").unwrap();
-    watch.until("solid/no-boolean-enumerated-attribute");
-    // A module created that renders per build, then edited not to.
+    watch.started(RULE);
+    // The page marks the body: what the field's spellcheck would read is the body's.
     std::fs::write(
-        dir.join("src/env.js"),
-        "import { isServer } from '@solidjs/web';\nexport const where = isServer;\n",
+        dir.join("index.html"),
+        "<!doctype html><body spellcheck=\"false\"><div id=\"root\"></div></body>\n",
     )
     .unwrap();
-    watch.until("App.jsx: no problems");
-    std::fs::write(dir.join("src/env.js"), "export const where = 'client';\n").unwrap();
-    watch.until("solid/no-boolean-enumerated-attribute");
+    watch.until("Field.jsx: no problems");
+    std::fs::write(dir.join("index.html"), PAGE).unwrap();
+    watch.until(RULE);
+    // A module created that writes the mark, then edited not to.
+    std::fs::write(
+        dir.join("src/mark.js"),
+        "export const mark = (el) => { el.spellcheck = false; };\n",
+    )
+    .unwrap();
+    watch.until("Field.jsx: no problems");
+    std::fs::write(dir.join("src/mark.js"), "export const mark = (el) => el;\n").unwrap();
+    watch.until(RULE);
     drop(watch);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Review lane-a (c): the root's program scan in `--watch` when a relative import comes to land
 /// inside the root (`installs::program_moved`, `flags::OUTSIDE`). An import landing outside
-/// leaves the style picture unknown (silent); the module edited to import a file under the
+/// leaves the builds unknown (silent under hydration); the module edited to import a file under the
 /// root, or the missing file the import names created (not a source module: a JSON file),
 /// makes it known again (reported); the file removed, unknown again.
 #[test]
 fn watch_reads_the_program_scan_again_when_an_import_lands_inside() {
-    const APP: &str = "// @ts-nocheck\nexport function D() { return <div draggable>Move</div>; }\n";
+    const APP: &str = "// @ts-nocheck\nexport const App = () => <p autocorrect={false} />;\n";
     const RULE: &str = "solid/no-boolean-enumerated-attribute";
     let dir = attested_project(
         "program-scan-import-lands",
@@ -3811,8 +3821,7 @@ fn a_vite_config_attests_what_solid_compiles() {
         row("App.jsx", 2, "removed-api"),
         row("App.jsx", 3, "no-react-specific-props"),
         row("App.jsx", 4, "style-prop"),
-        // `D`'s `draggable` is silent in all of these projects: `C`'s `style` leaves the style
-        // picture unknown (`a_vite_config_attests_hydration_to_draggable` holds it).
+        // `D`'s `draggable` is never reported (the rule leaves `draggable` to a browser).
         row("App.jsx", 6, "removed-api"),
         row("App.jsx", 7, "event-handlers"),
         row("Class.jsx", 4, "prefer-structured-class"),
@@ -3823,8 +3832,7 @@ fn a_vite_config_attests_what_solid_compiles() {
     assert_eq!(rows(&dir, &[]), web);
     std::fs::remove_dir_all(dir).unwrap();
     // `ssr: true`: the client hydrates, so a class the client rewrites must match the server's
-    // markup; `draggable` stays reported where the element's JSX runs whenever its function
-    // does in both builds (`D`'s root: the server prints this element, the client adopts it).
+    // markup.
     let dir = attested_project("h1-ssr", Some("solid({ ssr: true })"), &[]);
     let pick = |indices: &[usize]| {
         indices
@@ -3990,8 +3998,7 @@ fn a_vite_config_attests_what_solid_compiles() {
     );
     assert_eq!(rows(&dir, &[]), web);
     std::fs::remove_dir_all(dir).unwrap();
-    // Where nothing is attested: no row (`D`'s `draggable` needs no attestation, but `C`'s
-    // `style` leaves the style picture unknown).
+    // Where nothing is attested: no row.
     let only_d: Vec<(String, usize, String)> = Vec::new();
     // A monorepo's package (its own Vite config, a workspace above it, another app beside it
     // that compiles its sources): nothing.
@@ -4071,12 +4078,12 @@ fn a_vite_config_attests_what_solid_compiles() {
 }
 
 /// `solid/no-boolean-enumerated-attribute` under a Vite config that hydrates (`ssr: true`):
-/// reported where the element's JSX runs whenever its function does in both builds, no module
-/// of the program branches on the build (`ProgramScan::builds_agree`, review-a B1) and the
-/// program's style picture is known (review-a B2); silent where either is not.
+/// reported where the element's JSX runs whenever its function does in both builds and no
+/// module of the program branches on the build (`ProgramScan::builds_agree`, review-a B1);
+/// silent where one may.
 #[test]
-fn a_vite_config_attests_hydration_to_draggable() {
-    const APP: &str = "// @ts-nocheck\nexport function D() { return <div draggable>Move</div>; }\n";
+fn a_vite_config_attests_hydration_to_autocorrect() {
+    const APP: &str = "// @ts-nocheck\nexport const App = () => <p autocorrect={false}>Text</p>;\n";
     let rows = |dir: &Path| {
         let (_, out, err) = run(dir, &["--no-types", "--no-cache"]);
         assert!(!err.contains("error"), "{err}");
@@ -4091,34 +4098,24 @@ fn a_vite_config_attests_hydration_to_draggable() {
         "solid/no-boolean-enumerated-attribute".to_owned(),
     )];
     for (name, extra, expected) in [
-        ("h1-drag", &[][..], reported.clone()),
-        (
-            "h1-drag-paint",
-            &[("src/app.css", ".x { color: #333; background: #eee; }\n")][..],
-            reported.clone(),
-        ),
+        ("h1-autocorrect", &[][..], reported.clone()),
         // A module that renders per build: the server may print another element there.
         (
-            "h1-drag-is-server",
+            "h1-autocorrect-is-server",
             &[(
                 "src/env.js",
                 "import { isServer } from '@solidjs/web';\nexport const where = isServer ? 'server' : 'client';\n",
             )][..],
             Vec::new(),
         ),
-        // A declaration that may keep a press from the element: no cascade engine, silent.
+        // A style elsewhere moves nothing (the rule reads no style).
         (
-            "h1-drag-pointer",
-            &[("src/app.css", ".x { pointer-events: none; }\n")][..],
-            Vec::new(),
-        ),
-        (
-            "h1-drag-style",
+            "h1-autocorrect-style",
             &[(
                 "src/Other.jsx",
                 "// @ts-nocheck\nexport const O = () => <p style=\"display: none\">x</p>;\n",
             )][..],
-            Vec::new(),
+            reported.clone(),
         ),
     ] {
         let mut files = vec![("src/App.jsx", APP)];
@@ -4138,7 +4135,7 @@ type Probe<'p> = (&'p str, Vec<(&'p str, &'p str)>, usize);
 /// hydration: the node keeps the server's value. The control (`false`) is reported.
 #[test]
 fn a_build_branch_in_any_spelling_or_unread_keeps_hydration_silent() {
-    const ARIA: &str = "// @ts-nocheck\nimport { server } from './env.js';\nconst Server = () => <div id=\"handle\" aria-hidden=\"true\">Text</div>;\nconst Client = () => <div id=\"handle\" aria-hidden={true}>Text</div>;\nexport const App = server ? Server : Client;\n";
+    const ARIA: &str = "// @ts-nocheck\nimport { hydrate } from '@solidjs/web';\nimport { server } from './env.js';\nconst Server = () => <div id=\"handle\" aria-hidden=\"true\">Text</div>;\nconst Client = () => <div id=\"handle\" aria-hidden={true}>Text</div>;\nhydrate(() => (server ? <Server /> : <Client />), document);\n";
     let rows = |dir: &Path| {
         let (_, out, err) = run(dir, &["--no-types", "--no-cache"]);
         assert!(!err.contains("error"), "{err}");
@@ -4304,367 +4301,6 @@ fn a_build_branch_in_any_spelling_or_unread_keeps_hydration_silent() {
     std::fs::remove_dir_all(shared).unwrap();
 }
 
-/// Review lane-a B2: a client-only app whose stylesheet or page stops the drag (each probe
-/// proven in Chrome: the page's CSS applies, no `dragstart` either way) is silent; the
-/// control (paint only) is reported.
-#[test]
-fn a_style_the_scan_reads_as_the_browser_does_keeps_draggable_silent() {
-    const DRAG: &str =
-        "// @ts-nocheck\nexport function D() { return <div id=\"handle\" draggable>Move</div>; }\n";
-    let rows = |dir: &Path| {
-        let (_, out, err) = run(dir, &["--no-types", "--no-cache"]);
-        assert!(!err.contains("error"), "{err}");
-        attested_reports(&out)
-            .into_iter()
-            .filter(|(file, _, rule)| {
-                file == "src/App.jsx" && rule == "solid/no-boolean-enumerated-attribute"
-            })
-            .count()
-    };
-    let page = |body: &str| {
-        format!(
-            "<!doctype html><html><body>{body}<script type=\"module\" src=\"/src/App.jsx\"></script></body></html>\n"
-        )
-    };
-    let unquoted = page("<div id=root style=display:none></div>");
-    let spaced = page("<div id=root style = display:none></div>");
-    let dist = page("<link rel=stylesheet href=\"/dist/x.css\"><div id=root></div>");
-    let cases: Vec<Probe> = vec![
-        (
-            "b2-control",
-            vec![("src/app.css", "#handle { color: #333 }\n")],
-            1,
-        ),
-        (
-            "b2-css-eof",
-            vec![("src/app.css", "#handle { pointer-events: none")],
-            0,
-        ),
-        (
-            "b2-comment",
-            vec![(
-                "src/app.css",
-                ".a{font-family:\"/*\"} #handle{pointer-events:none} .b{font-family:\"*/\"}\n",
-            )],
-            0,
-        ),
-        ("b2-unquoted", vec![("index.html", &unquoted)], 0),
-        ("b2-spaced", vec![("index.html", &spaced)], 0),
-        (
-            "b2-import-build",
-            vec![
-                ("src/app.css", "@import \"./build/x.css\";\n"),
-                ("src/build/x.css", "#handle { pointer-events: none }\n"),
-            ],
-            0,
-        ),
-        (
-            "b2-link-dist",
-            vec![
-                ("index.html", &dist),
-                ("dist/x.css", "#handle { pointer-events: none }\n"),
-            ],
-            0,
-        ),
-        (
-            "b2-comment-import",
-            vec![
-                ("src/theme-user.js", "import /* init */ 'theme';\n"),
-                (
-                    "node_modules/theme/package.json",
-                    r#"{ "name": "theme", "main": "index.js" }"#,
-                ),
-                (
-                    "node_modules/theme/index.js",
-                    "document.head.append(Object.assign(document.createElement('style'), { textContent: '#handle{pointer-events:none}' }));\n",
-                ),
-            ],
-            0,
-        ),
-    ];
-    for (name, extra, expected) in cases {
-        let mut files = vec![("src/App.jsx", DRAG)];
-        files.extend(extra);
-        let dir = attested_project(name, Some("solid()"), &files);
-        assert_eq!(rows(&dir), expected, "{name}");
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-    // An `@import` out of the root (not normalised before), and a stylesheet that is a link.
-    let dir = attested_project("b2-outside", Some("solid()"), &[("src/App.jsx", DRAG)]);
-    let shared = dir.with_extension("shared");
-    let _ = std::fs::remove_dir_all(&shared);
-    std::fs::create_dir_all(&shared).unwrap();
-    std::fs::write(
-        shared.join("outside2.css"),
-        "#handle { pointer-events: none }\n",
-    )
-    .unwrap();
-    let import = format!(
-        "@import \"../../{}/outside2.css\";\n",
-        shared.file_name().unwrap().to_str().unwrap()
-    );
-    std::fs::write(dir.join("src/app.css"), &import).unwrap();
-    assert_eq!(rows(&dir), 0, "b2-import-outside");
-    std::fs::remove_file(dir.join("src/app.css")).unwrap();
-    std::os::unix::fs::symlink(shared.join("outside2.css"), dir.join("src/app.css")).unwrap();
-    assert_eq!(rows(&dir), 0, "b2-css-symlink");
-    std::fs::remove_file(dir.join("src/app.css")).unwrap();
-    std::fs::write(dir.join("src/app.css"), "#handle { color: red }\n").unwrap();
-    assert_eq!(rows(&dir), 1, "b2-outside-control");
-    std::fs::remove_dir_all(dir).unwrap();
-    std::fs::remove_dir_all(shared).unwrap();
-}
-
-/// Review 3 B1, B2, B4: each probe (`p/r3/*`) proven with the 9-point Chrome drag runner
-/// (`rt/drag.mjs`: every point gives 0 dragstarts in both states) or, for B4, in the official
-/// compiler's hydration (`rt/run.mjs`: the server's `aria-hidden="true"` is kept), is silent;
-/// each control the runner shows dragging in one state only is reported.
-#[test]
-fn review_3_style_and_build_rows() {
-    let rows = |dir: &Path, file: &str| {
-        let (_, out, err) = run(dir, &["--no-types", "--no-cache"]);
-        assert!(!err.contains("error"), "{err}");
-        attested_reports(&out)
-            .into_iter()
-            .filter(|(path, _, rule)| {
-                path == file && rule == "solid/no-boolean-enumerated-attribute"
-            })
-            .count()
-    };
-    const SVG: &str = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='100' height='70'%3E%3Crect width='100' height='70' fill='red'/%3E%3C/svg%3E";
-    let img = |after: &str| {
-        format!(
-            "// @ts-nocheck\nexport const App = () => <main><img id=\"handle\" draggable={{false}} src=\"{SVG}\" /><br />{after}</main>;\n"
-        )
-    };
-    let div = |after: &str| {
-        format!(
-            "// @ts-nocheck\nexport const App = () => <main><div id=\"handle\" draggable>Move</div>{after}</main>;\n"
-        )
-    };
-    let pad = img("<span class=\"pad\">x</span>");
-    let pad_div = div("<span class=\"pad\">x x x x x x x x x x x x x x x x x x x x x x x x</span>");
-    let big_img = img("<span class=\"big\">x</span>");
-    let big_div = div("<span class=\"big\">xxxxxxxxxxx</span>");
-    let nested = "// @ts-nocheck\nexport const App = () => <main><div><div><div id=\"handle\" draggable>Move</div></div></div></main>;\n".to_owned();
-    let plain = div("");
-    let entity_class = div("<div class=\"&#98;locker\" />");
-    let entity_id = div("<div id=\"&#98;locker\" />");
-    let nbsp_class = div("<div class=\"blocker\u{a0}x\" />");
-    let assign_id = div("<div ref={el => Object.assign(el, { id: \"blocker\" })} />");
-    let computed_id = format!(
-        "const k = \"i\" + \"d\";\n{}",
-        div("<div ref={el => { el[k] = \"blocker\"; }} />")
-    );
-    let destructure =
-        div("<div ref={el => { const { classList } = el; classList.add(\"blocker\"); }} />");
-    let other_class = div("<div class=\"other\" />");
-    const BLOCK_CLASS: &str = ".blocker { position: fixed; inset: 0 }\n";
-    const BLOCK_ID: &str = "#blocker { position: fixed; inset: 0 }\n";
-    let cases: Vec<(&str, &str, &str, usize)> = vec![
-        // B1: an inline box's vertical padding or border, a large font over `line-height: 1`, a
-        // font under a pixel (Chrome: 0 / 0 at every point, or no box).
-        ("r3-inline-pad-img", &pad, ".pad { padding: 200px }\n", 0),
-        (
-            "r3-inline-pad-div",
-            &pad_div,
-            ".pad { padding: 200px }\n",
-            0,
-        ),
-        (
-            "r3-inline-border-img",
-            &pad,
-            ".pad { border: 200px solid }\n",
-            0,
-        ),
-        (
-            "r3-big-font-img",
-            &big_img,
-            ".big { font-size: 1000px; line-height: 1 }\n",
-            0,
-        ),
-        (
-            "r3-big-font-div",
-            &big_div,
-            ".big { font-size: 1000px; line-height: 1 }\n",
-            0,
-        ),
-        ("r3-tiny-font", &plain, "* { font-size: 0.0001px }\n", 0),
-        ("r3-half-font", &plain, "* { font-size: 0.5px }\n", 0),
-        ("r3-em-font", &nested, "* { font-size: 0.1em }\n", 0),
-        // Controls (Chrome: printed drags at 9 of 9, keyword at none, or the reverse).
-        ("r3-pad-horizontal", &pad, ".pad { padding: 0 200px }\n", 1),
-        (
-            "r3-border-horizontal",
-            &pad,
-            ".pad { border-left: 200px solid; border-right: 200px solid; padding-left: 300px }\n",
-            1,
-        ),
-        ("r3-border-no-style", &pad, ".pad { border: 200px }\n", 1),
-        (
-            "r3-border-zero",
-            &pad,
-            ".pad { border: 0 solid; border-width: 0 200px; padding-block: 0 }\n",
-            1,
-        ),
-        (
-            "r3-big-font-normal",
-            &big_img,
-            ".big { font-size: 1000px; line-height: normal }\n",
-            1,
-        ),
-        ("r3-font-2px", &plain, "* { font-size: 2px }\n", 1),
-        (
-            "r3-font-rem",
-            &plain,
-            "html { font-size: 2px } div { font-size: 0.5rem }\n",
-            1,
-        ),
-        (
-            "r3-outline",
-            &pad,
-            ".pad { outline: 2000px solid red }\n",
-            1,
-        ),
-        // B2: a name the element really carries (Chrome: the blocker covers the viewport).
-        ("r3-entity-class", &entity_class, BLOCK_CLASS, 0),
-        ("r3-entity-id", &entity_id, BLOCK_ID, 0),
-        ("r3-nbsp-class", &nbsp_class, BLOCK_CLASS, 0),
-        ("r3-assign-id", &assign_id, BLOCK_ID, 0),
-        ("r3-computed-id", &computed_id, BLOCK_ID, 0),
-        ("r3-destructure", &destructure, BLOCK_CLASS, 0),
-        // Control: no element carries the class.
-        ("r3-other-class", &other_class, BLOCK_CLASS, 1),
-    ];
-    for (name, app, css, expected) in cases {
-        let dir = attested_project(
-            name,
-            Some("solid()"),
-            &[("src/App.jsx", app), ("src/app.css", css)],
-        );
-        assert_eq!(rows(&dir, "src/App.jsx"), expected, "{name}");
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-    // B4: string code may branch on the build (p/r3/b-function, p/r3/b-fnthis).
-    const ARIA: &str = "// @ts-nocheck\nimport { server } from './env.js';\nconst Server = () => <div id=\"handle\" aria-hidden=\"true\">Text</div>;\nconst Client = () => <div id=\"handle\" aria-hidden={true}>Text</div>;\nexport const App = server ? Server : Client;\n";
-    for (name, env, expected) in [
-        (
-            "r3-b-function",
-            "export const server = Function(\"return typeof w\" + \"indow\")() === \"undefined\";\n",
-            0,
-        ),
-        (
-            "r3-b-fnthis",
-            "export const server = !Function(\"return this\")().document;\n",
-            0,
-        ),
-        (
-            "r3-b-eval",
-            "export const server = (0, eval)(\"typeof window\") === \"undefined\";\n",
-            0,
-        ),
-        (
-            "r3-b-timer",
-            "export const server = false;\nsetTimeout(\"globalThis.x = 1\");\n",
-            0,
-        ),
-        ("r3-b-control", "export const server = false;\n", 1),
-    ] {
-        let dir = attested_project(
-            name,
-            Some("solid({ ssr: true })"),
-            &[("src/Aria.jsx", ARIA), ("src/env.js", env)],
-        );
-        assert_eq!(rows(&dir, "src/Aria.jsx"), expected, "{name}");
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-}
-
-/// Review lane-a B3: an `<img>` loads only where its file decodes to an image with area and
-/// its absolute URL names it (no Vite `base`): a broken file in `public/` or a configuration
-/// that moves the URLs (`base: "/app/"`: `/logo.png` is a 404 in dev and prod) is silent.
-#[test]
-fn an_image_that_may_not_load_keeps_draggable_silent() {
-    const IMG: &str = "// @ts-nocheck\nexport function D() { return <img id=\"handle\" src=\"/logo.svg\" draggable={false} />; }\n";
-    const LOGO: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"40\"><rect width=\"40\" height=\"40\" fill=\"red\"/></svg>\n";
-    let rows = |dir: &Path| {
-        let (_, out, err) = run(dir, &["--no-types", "--no-cache"]);
-        assert!(!err.contains("error"), "{err}");
-        attested_reports(&out)
-            .into_iter()
-            .filter(|(file, _, rule)| {
-                file == "src/App.jsx" && rule == "solid/no-boolean-enumerated-attribute"
-            })
-            .count()
-    };
-    let based = "import { defineConfig } from 'vite';\nimport solid from '@solidjs/vite-plugin';\nexport default defineConfig({ base: '/app/', plugins: [solid()] });\n";
-    let cases: Vec<Probe> = vec![
-        ("b3-control", vec![("public/logo.svg", LOGO)], 1),
-        ("b3-broken", vec![("public/logo.svg", "<svg")], 0),
-        ("b3-empty", vec![("public/logo.svg", "")], 0),
-        (
-            "b3-zero",
-            vec![(
-                "public/logo.svg",
-                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"0\" height=\"0\"/>",
-            )],
-            0,
-        ),
-        (
-            "b3-base",
-            vec![("public/logo.svg", LOGO), ("vite.config.js", based)],
-            0,
-        ),
-    ];
-    for (name, extra, expected) in cases {
-        let mut files = vec![("src/App.jsx", IMG)];
-        files.extend(extra);
-        let dir = attested_project(name, Some("solid()"), &files);
-        assert_eq!(rows(&dir), expected, "{name}");
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-}
-
-/// Review 3 F2: a WebP, a JPEG and an AVIF in `public/` load with the size their header gives
-/// (Chrome, the 9-point drag runner: each drags at 9 of 9 points printed, 0 with the keyword),
-/// so `draggable={false}` on them is reported; one whose header gives no size (a WebP's VP8X
-/// with no image chunk, a JPEG cut after its frame header, an AVIF whose `ispe` is 0: no box
-/// in Chrome) stays silent.
-#[test]
-fn webp_jpeg_and_avif_images_load() {
-    let images = Path::new(env!("CARGO_MANIFEST_DIR")).join("../solid_semantic/tests/images");
-    let rows = |dir: &Path| {
-        let (_, out, err) = run(dir, &["--no-types", "--no-cache"]);
-        assert!(!err.contains("error"), "{err}");
-        attested_reports(&out)
-            .into_iter()
-            .filter(|(file, _, rule)| {
-                file == "src/App.jsx" && rule == "solid/no-boolean-enumerated-attribute"
-            })
-            .count()
-    };
-    for (file, expected) in [
-        ("webp-vp8-ok.webp", 1),
-        ("webp-vp8l-ok.webp", 1),
-        ("webp-vp8x-ok.webp", 1),
-        ("jpeg-ok.jpg", 1),
-        ("avif-ok.avif", 1),
-        ("webp-vp8x-noimage.webp", 0),
-        ("jpeg-header.jpg", 0),
-        ("avif-zero.avif", 0),
-    ] {
-        let app = format!(
-            "// @ts-nocheck\nexport function D() {{ return <img id=\"handle\" src=\"/{file}\" draggable={{false}} />; }}\n"
-        );
-        let name = format!("f2-{}", file.replace('.', "-"));
-        let dir = attested_project(&name, Some("solid()"), &[("src/App.jsx", &app)]);
-        std::fs::create_dir_all(dir.join("public")).unwrap();
-        std::fs::copy(images.join(file), dir.join("public").join(file)).unwrap();
-        assert_eq!(rows(&dir), expected, "{file}");
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-}
-
 /// H1 in `--watch`, a directory's contents its events may not name (inotify never reports a
 /// file written in a new directory before it watched it; a directory moved in is one event):
 /// the watch reads what a directory created or moved in holds. `mkdir -p` with a second app's
@@ -4674,7 +4310,7 @@ fn webp_jpeg_and_avif_images_load() {
 #[test]
 fn watch_reads_a_directory_created_or_moved_in() {
     let dir = attested_project("h1-watch-dirs", Some("solid()"), &[]);
-    // `D`'s `draggable` is reported whatever is attested: off, so "no problems" reads the rest.
+    // The rule off, so "no problems" reads the rest whatever it holds.
     let watch = Watch::start(
         &dir,
         &[
@@ -4735,7 +4371,7 @@ fn watch_reads_a_directory_created_or_moved_in() {
 #[test]
 fn watch_follows_a_second_vite_app() {
     let dir = attested_project("h1-watch", Some("solid()"), &[]);
-    // `D`'s `draggable` is reported whatever is attested: off, so "no problems" reads the rest.
+    // The rule off, so "no problems" reads the rest whatever it holds.
     let watch = Watch::start(
         &dir,
         &["--rule", "solid/no-boolean-enumerated-attribute=off"],
@@ -4882,7 +4518,8 @@ fn the_manifests_say_whose_jsx_and_which_browser() {
     let config = r#"{ "render": { "generate": "dom", "hydratable": false } }"#;
     // A component that destructures its props too (`solid/no-destructure`): every rule is
     // silent on a React package's module (the lane A delta: a React site in a Solid repo).
-    let aria = "export const A = (p) => <button role=\"radio\" aria-checked={p.a === p.b}>x</button>;\nexport const B = ({ label }) => <b>{label}</b>;\n";
+    let aria = "import { render } from \"@solidjs/web\";\nconst A = (p) => <button role=\"radio\" aria-checked={p.a === p.b}>x</button>;\nexport const B = ({ label }) => <b>{label}</b>;\nrender(() => <A a={1} b={2} />, document.getElementById(\"root\"));\n";
+    let page = "<!doctype html><body><div id=\"root\"></div></body>\n";
     let dir = std::env::temp_dir().join(format!("solid-check-cli-{}-jsx", std::process::id()));
     write(
         &dir,
@@ -4891,6 +4528,7 @@ fn the_manifests_say_whose_jsx_and_which_browser() {
             (".git/HEAD", "ref: refs/heads/main\n"),
             ("solid-check.json", config),
             ("package.json", r#"{ "name": "root", "private": true }"#),
+            ("index.html", page),
             (
                 "app/package.json",
                 r#"{ "dependencies": { "solid-js": "2.0.4" } }"#,
@@ -4907,7 +4545,7 @@ fn the_manifests_say_whose_jsx_and_which_browser() {
             // import but no pragma may be React's (solid-js as a state library).
             (
                 "site/src/pragma.jsx",
-                "/** @jsxImportSource @solidjs/web */\nexport const A = (p) => <button role=\"radio\" aria-checked={p.a === p.b}>x</button>;\nexport const B = ({ label }) => <b>{label}</b>;\n",
+                "/** @jsxImportSource @solidjs/web */\nimport { render } from \"@solidjs/web\";\nconst A = (p) => <button role=\"radio\" aria-checked={p.a === p.b}>x</button>;\nexport const B = ({ label }) => <b>{label}</b>;\nrender(() => <A a={1} b={2} />, document.getElementById(\"root\"));\n",
             ),
             (
                 "site/src/context.js",
@@ -4996,7 +4634,7 @@ fn the_manifests_say_whose_jsx_and_which_browser() {
         "{stdout}"
     );
 
-    let spellcheck = "export const A = () => <input spellcheck={false} />;\n";
+    let spellcheck = "import { render } from \"@solidjs/web\";\nconst A = () => <input spellcheck={false} />;\nrender(() => <A />, document.getElementById(\"root\"));\n";
     for (manifest, reported) in [
         (r#"{ "name": "app" }"#, 1),
         (
@@ -5014,6 +4652,7 @@ fn the_manifests_say_whose_jsx_and_which_browser() {
                 (".git/HEAD", "ref: refs/heads/main\n"),
                 ("solid-check.json", config),
                 ("package.json", manifest),
+                ("index.html", page),
                 ("src/a.jsx", spellcheck),
             ],
         );
@@ -5039,7 +4678,7 @@ fn the_manifests_say_whose_jsx_and_which_browser() {
 }
 
 /// The project facts read from the root (`Config::with_root_facts`: the spell checker, the
-/// packages another JSX runtime owns, the stylesheets' drag rules), case by case from the table
+/// packages another JSX runtime owns, the pages and the marks around a mount point), case by case from the table
 /// the compiler's binding is held to with `projectRoot`
 /// (`packages/compiler/tests/host_facts_parity.rs`): the same reports from both hosts.
 #[test]

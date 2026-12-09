@@ -104,14 +104,13 @@ fn the_binding_reads_the_root_as_the_command_line_does() {
         differ += usize::from(with_root != without_root);
         std::fs::remove_dir_all(dir).unwrap();
     }
-    // Without a root nothing is reported: every case the root lets through differs (no
-    // stylesheet, a paint-only one, a rule for a class no element carries, one in
-    // node_modules, a web app's field, a package naming both runtimes).
-    assert_eq!(differ, 6);
+    // Without a root nothing is reported: every case the root lets through differs (a web
+    // app's field, its toggle, a package naming both runtimes).
+    assert_eq!(differ, 3);
 }
 
-/// The root's facts are kept until `invalidateProjectFacts`: a stylesheet written after the
-/// first read changes nothing until then.
+/// The root's facts are kept until `invalidateProjectFacts`: a page written after the first
+/// read changes nothing until then.
 #[test]
 fn the_root_is_read_again_after_invalidation() {
     let table = table();
@@ -120,20 +119,20 @@ fn the_root_is_read_again_after_invalidation() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|case| case["name"] == "draggable, no stylesheet")
+        .find(|case| case["name"] == "spellcheck, a web app")
         .unwrap();
     let dir = layout("invalidation", case["files"].as_object().unwrap());
     let options = || TransformOptions {
         project_root: Some(dir.to_str().unwrap().to_owned()),
         ..TransformOptions::default()
     };
-    assert_eq!(reports(&dir, "src/app.jsx", rule, options()), ["2:46"]);
+    assert_eq!(reports(&dir, "src/app.jsx", rule, options()), ["3:28"]);
     std::fs::write(
-        dir.join("src/app.css"),
-        ".handle { pointer-events: none; }\n",
+        dir.join("index.html"),
+        "<body spellcheck=\"false\"><div id=\"root\"></div></body>\n",
     )
     .unwrap();
-    assert_eq!(reports(&dir, "src/app.jsx", rule, options()), ["2:46"]);
+    assert_eq!(reports(&dir, "src/app.jsx", rule, options()), ["3:28"]);
     invalidate_project_facts();
     assert!(reports(&dir, "src/app.jsx", rule, options()).is_empty());
     std::fs::remove_dir_all(dir).unwrap();
@@ -173,7 +172,7 @@ fn render_spell_checker_and_the_manifests() {
     };
     assert!(checked(&web_dir, false, false).is_empty());
     assert!(checked(&web_dir, true, false).is_empty());
-    assert_eq!(checked(&web_dir, true, true), ["2:35"]);
+    assert_eq!(checked(&web_dir, true, true), ["3:28"]);
     let extension_dir = layout("spell-extension", extension["files"].as_object().unwrap());
     assert!(checked(&extension_dir, true, true).is_empty());
     std::fs::remove_dir_all(web_dir).unwrap();

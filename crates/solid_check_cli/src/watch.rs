@@ -362,8 +362,8 @@ pub fn run(
                         .is_ignore()
             })
             .collect();
-        // The root's program scan (the style picture, whether the builds agree, the images:
-        // `Config::with_root_facts`): read again with the configuration where a file it reads
+        // The root's program scan (the pages, the marks around a mount point, whether the
+        // builds agree: `Config::with_root_facts`): read again with the configuration where a file it reads
         // may have moved it. The reload rechecks nothing unless the checks it gives differ.
         if !settings_changed {
             let scan = loaded

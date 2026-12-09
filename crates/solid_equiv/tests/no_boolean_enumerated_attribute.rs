@@ -16,10 +16,12 @@
 //!   hydrated by the hydratable client, and the fresh client, for the probes whose target is
 //!   the root.
 //!
-//! A probe the rule reports must leave the element in the state the boolean does not name in
+//! A probe marked [`Agree::No`] must leave the element in the state the boolean does not name in
 //! every run that builds it; a probe marked [`Agree::Yes`] in the state it names. The rule
 //! runs on each probe as unchecked JavaScript (`// @ts-nocheck`; TypeScript is the coverage
-//! fact's, `solid_check`'s tests) and must report exactly the probes marked so.
+//! fact's, `solid_check`'s tests) and reports none of them: `draggable` is never reported
+//! (owner, 2026-12-10), since whether a drag starts is the page's styles' and layout's. The
+//! other attributes' probes ([`PRINTED`], `autocorrect`) are reported as marked.
 //!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
@@ -36,7 +38,7 @@ const RULE: &str = "solid/no-boolean-enumerated-attribute";
 /// Whether the states agree with the boolean meant, where the element is built.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Agree {
-    /// The rule reports it: the state is the other one, in every run.
+    /// The state is the other one, in every run (the boolean's printed value is no keyword).
     No,
     /// The state is the one meant, in every run (not reported).
     Yes,
@@ -137,8 +139,7 @@ const PROBES: &[Probe] = &[
         Agree::Unobservable,
         true,
     ),
-    // 2026-12-09 verdict standard: where the styles may keep a press from dragging the element
-    // (any `style` in the module: the style picture unknown), silent.
+    // `draggable` is never reported (owner, 2026-12-10), whatever its style.
     probe(
         "<img id=\"t\" draggable={false} style=\"-webkit-user-drag: none\" />",
         false,
@@ -464,10 +465,9 @@ fn reported(source: &str, hydratable: Known<bool>) -> bool {
         hydratable,
         ..RenderConfig::UNKNOWN
     };
-    // A root read whose program is this module alone (no stylesheet, no other module), with
-    // an image at `/a.png`: the style picture is the module's own.
+    // A root read whose program is this module alone and a page holding `<div id="root">`.
     let mut program = solid_semantic::program::ProgramScan::bare("/app");
-    program.images = vec!["/app/public/a.png".into()];
+    program.page_ids = vec!["root".into()];
     let options = AnalysisOptions {
         host: Host {
             render: &render,
@@ -589,11 +589,13 @@ fn draggable_states_agree_with_the_rule() {
     let mut failures = Vec::new();
     let mut checked = 0usize;
     for (index, probe) in PROBES.iter().enumerate() {
+        // `draggable` is never reported (owner, 2026-12-10): whether a drag starts is the
+        // page's styles' and layout's. The states below are still Solid's.
         let reports = reported(&rule_source(probe.jsx), Known::Known(false));
-        let reported_probe = probe.agree == Agree::No;
-        if reports != reported_probe {
-            failures.push(format!("{}: reported {reports}", probe.jsx));
+        if reports {
+            failures.push(format!("{}: reported", probe.jsx));
         }
+        let reported_probe = probe.agree == Agree::No;
         let lines = readings[2 * index..2 * index + 2].concat();
         for line in &lines {
             match state(line) {
@@ -682,8 +684,7 @@ fn hydration_keeps_the_server_s_state() {
         let alone = reported(&source, Known::Known(false));
         for hydratable in [Known::Known(true), Known::Unknown] {
             let hydrating = reported(&source, hydratable.clone());
-            let held = probe.root && probe.agree == Agree::No;
-            if (hydrating && !alone) || (held && !hydrating) {
+            if hydrating || alone {
                 failures.push(format!(
                     "hydration ({hydratable:?}): reported {hydrating}, {alone} alone: {source}"
                 ));
@@ -892,7 +893,7 @@ const PRINTED: &[Printed] = &[
         "<div id=\"t\" draggable={!count()}>x</div>",
         "draggable",
         Some(""),
-        true,
+        false,
     ),
     printed(
         "<textarea id=\"t\" spellcheck={false} />",
@@ -977,8 +978,10 @@ fn aria_states_and_spellcheck_print_no_keyword() {
     for (index, probe) in PRINTED.iter().enumerate() {
         // The rule's verdict on the probe as written (the builds' module reads the attribute
         // by name, a `draggable` the root's scan cannot settle).
+        // Mounted by the module into the page's `#root`: every element around it is known
+        // (review 4 B2).
         let source = format!(
-            "// @ts-nocheck\nimport {{ createSignal }} from \"solid-js\";\nconst [count] = createSignal(0);\nexport const App = () => {};\n",
+            "// @ts-nocheck\nimport {{ createSignal }} from \"solid-js\";\nimport {{ render }} from \"@solidjs/web\";\nconst [count] = createSignal(0);\nconst App = () => {};\nrender(() => <App />, document.getElementById(\"root\"));\n",
             probe.jsx
         );
         let reports = reported(&source, Known::Known(false));

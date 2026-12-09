@@ -1903,13 +1903,13 @@ fn a_page_or_public_file_change_republishes() {
 
 /// Review lane-a (c): the root's program scan when a relative import comes to land inside the
 /// root (`installs::program_moved`, `flags::OUTSIDE`). An import landing outside leaves the
-/// style picture unknown (`draggable` silent); the module edited to import a file under the
+/// builds unknown under hydration (`autocorrect` silent); the module edited to import a file under the
 /// root, or the missing file the import names created (a JSON file, not a source module),
 /// makes it known again (republished, reported); the file removed, unknown again.
 #[test]
 fn an_import_landing_inside_reads_the_program_scan_again() {
     const DRAG: &str = "solid/no-boolean-enumerated-attribute";
-    let app = "// @ts-nocheck\nexport function D() { return <div draggable>Move</div>; }\n";
+    let app = "// @ts-nocheck\nexport const App = () => <p autocorrect={false}>Text</p>;\n";
     let project = Project::new(
         "program-scan-import-lands",
         &[

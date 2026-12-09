@@ -1,7 +1,7 @@
 // `projectRoot` (fork addition): the lint rules read the project's own files from Vite's
-// resolved root, as `solid-check` reads its root's (its manifests, stylesheets, pages, images,
-// modules: the compiler's root facts), and a file event under it reads them again where the
-// file may move them (`projectFileChanged`, from `watchChange`).
+// resolved root, as `solid-check` reads its root's (its manifests, pages, modules: the
+// compiler's root facts), and a file event under it reads them again where the file may move
+// them (`projectFileChanged`, from `watchChange`).
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -11,11 +11,15 @@ import { createProject } from '../test/fork-harness.js';
 import solidPlugin from './index.js';
 
 const RULE = 'solid/no-boolean-enumerated-attribute';
-// The element carries the class the fixtures' stylesheets select: a rule for a class no element
-// carries matches nothing and decides no drag (review lane-a F3).
+// A field mounted into the page's `#root`: what its `spellcheck` reads is its ancestors', the
+// page's and what any module may write on them.
 const APP = `// @ts-nocheck
-export function D() { return <div class="x" draggable>Move</div>; }
+import { render } from '@solidjs/web';
+const Field = () => <input spellcheck={false} />;
+render(() => <Field />, document.getElementById('root'));
 `;
+const PAGE = '<!doctype html><body><div id="root"></div></body>\n';
+const MARKED = '<!doctype html><body spellcheck="false"><div id="root"></div></body>\n';
 
 let project: ReturnType<typeof createProject> | undefined;
 afterEach(() => project?.dispose());
@@ -68,22 +72,18 @@ async function requested(server: any) {
 describe('projectRoot', () => {
   it("reads the project's files from Vite's root", async () => {
     const warnings = await dev(
-      { 'package.json': '{ "name": "app" }\n', 'src/App.jsx': APP, 'src/app.css': '.x { color: red; }\n' },
+      { 'package.json': '{ "name": "app" }\n', 'index.html': PAGE, 'src/App.jsx': APP },
       async (server) => {
         await server.environments.client.transformRequest('/src/App.jsx');
       },
     );
     expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toContain('App.jsx:2:');
+    expect(warnings[0]).toContain('App.jsx:3:');
   });
 
-  it('is silent where the root says a press may not reach the element', async () => {
+  it('is silent where the page marks an ancestor', async () => {
     const warnings = await dev(
-      {
-        'package.json': '{ "name": "app" }\n',
-        'src/App.jsx': APP,
-        'src/app.css': '.x { pointer-events: none; }\n',
-      },
+      { 'package.json': '{ "name": "app" }\n', 'index.html': MARKED, 'src/App.jsx': APP },
       async (server) => {
         await server.environments.client.transformRequest('/src/App.jsx');
       },
@@ -91,35 +91,32 @@ describe('projectRoot', () => {
     expect(warnings).toEqual([]);
   });
 
-  it('reads the root again when a stylesheet changes', async () => {
+  it('reads the root again when a page changes', async () => {
     const warnings = await dev(
-      {
-        'package.json': '{ "name": "app" }\n',
-        'src/App.jsx': APP,
-        'src/app.css': '.x { pointer-events: none; }\n',
-      },
+      { 'package.json': '{ "name": "app" }\n', 'index.html': MARKED, 'src/App.jsx': APP },
       async (server, root) => {
         await server.environments.client.transformRequest('/src/App.jsx');
-        const css = path.join(root, 'src/app.css');
-        writeFileSync(css, '.x { color: red; }\n');
-        await changed(server, css, 'update');
+        const page = path.join(root, 'index.html');
+        writeFileSync(page, PAGE);
+        await changed(server, page, 'update');
         await requested(server);
       },
     );
     expect(warnings).toHaveLength(1);
   });
 
-  it('reads the root again when a module starts or stops giving a style', async () => {
+  it('reads the root again when a module starts or stops writing the mark', async () => {
     const warnings = await dev(
       {
         'package.json': '{ "name": "app" }\n',
+        'index.html': PAGE,
         'src/App.jsx': APP,
-        'src/util.js': "export const hide = (el) => { el.style.pointerEvents = 'none'; };\n",
+        'src/util.js': 'export const mark = (el) => { el.spellcheck = false; };\n',
       },
       async (server, root) => {
         await server.environments.client.transformRequest('/src/App.jsx');
         const util = path.join(root, 'src/util.js');
-        writeFileSync(util, 'export const hide = () => {};\n');
+        writeFileSync(util, 'export const mark = () => {};\n');
         await changed(server, util, 'update');
         await requested(server);
       },
@@ -134,19 +131,15 @@ describe('projectRoot', () => {
     let before = '';
     let after = '';
     const warnings = await dev(
-      {
-        'package.json': '{ "name": "app" }\n',
-        'src/App.jsx': APP,
-        'src/app.css': '.x { pointer-events: none; }\n',
-      },
+      { 'package.json': '{ "name": "app" }\n', 'index.html': MARKED, 'src/App.jsx': APP },
       async (server, root) => {
         await requested(server);
         const mod = server.environments.client.moduleGraph.getModuleById(path.join(root, 'src/App.jsx'));
         before = mod?.transformResult?.code ?? '';
         expect(before).not.toBe('');
-        const css = path.join(root, 'src/app.css');
-        writeFileSync(css, '.x { color: red; }\n');
-        await changed(server, css, 'update');
+        const page = path.join(root, 'index.html');
+        writeFileSync(page, PAGE);
+        await changed(server, page, 'update');
         // Compiled again, not served from the old transform.
         after = mod?.transformResult?.code ?? '';
         expect(mod?.transformResult).toBeTruthy();
@@ -158,14 +151,14 @@ describe('projectRoot', () => {
 
   it('reports a finding again when the facts move away and back', async () => {
     const warnings = await dev(
-      { 'package.json': '{ "name": "app" }\n', 'src/App.jsx': APP, 'src/app.css': '.x { color: red; }\n' },
+      { 'package.json': '{ "name": "app" }\n', 'index.html': PAGE, 'src/App.jsx': APP },
       async (server, root) => {
         await requested(server);
-        const css = path.join(root, 'src/app.css');
-        writeFileSync(css, '.x { pointer-events: none; }\n');
-        await changed(server, css, 'update');
-        writeFileSync(css, '.x { color: blue; }\n');
-        await changed(server, css, 'update');
+        const page = path.join(root, 'index.html');
+        writeFileSync(page, MARKED);
+        await changed(server, page, 'update');
+        writeFileSync(page, PAGE);
+        await changed(server, page, 'update');
         await requested(server);
       },
     );
@@ -176,6 +169,7 @@ describe('projectRoot', () => {
     const warnings = await dev(
       {
         'package.json': '{ "name": "app" }\n',
+        'index.html': PAGE,
         'src/App.jsx': APP,
         'src/app.css': '.x { color: red; }\n',
         'src/notes.txt': 'a\n',
@@ -184,9 +178,11 @@ describe('projectRoot', () => {
         await requested(server);
         const mod = server.environments.client.moduleGraph.getModuleById(path.join(root, 'src/App.jsx'));
         const kept = mod?.transformResult;
-        const notes = path.join(root, 'src/notes.txt');
-        writeFileSync(notes, 'b\n');
-        await changed(server, notes, 'update');
+        for (const name of ['src/notes.txt', 'src/app.css']) {
+          const file = path.join(root, name);
+          writeFileSync(file, 'b\n');
+          await changed(server, file, 'update');
+        }
         expect(mod?.transformResult).toBe(kept);
       },
     );
