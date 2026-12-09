@@ -887,7 +887,9 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
-          cache: pnpm
+          # Main, tested, installs nothing: the pnpm cache's save would find no store and fail
+          # the job on Windows ("Path Validation Error").
+          cache: ${{ needs.changes.outputs.tested != 'true' && 'pnpm' || '' }}
       # Only the pinned toolchain: rust-cache's key hashes every installed one, and the runner
       # images differ in what they preinstall.
       - name: Install the pinned toolchain (rust-toolchain.toml)

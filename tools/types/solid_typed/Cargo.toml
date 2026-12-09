@@ -42,5 +42,9 @@ solid_check_cli.workspace = true
 solid_lsp.workspace = true
 solid_types_tsrs.workspace = true
 
+# The binaries' global allocator; not on wasm.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+mimalloc.workspace = true
+
 [dev-dependencies]
 serde_json.workspace = true

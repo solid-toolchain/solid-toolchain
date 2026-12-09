@@ -40,6 +40,10 @@ solid_semantic.workspace = true
 solid_syntax.workspace = true
 solid_types.workspace = true
 
+# The binary's global allocator (src/main.rs); not on wasm.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+mimalloc.workspace = true
+
 # The tests' `cfg(feature = "types")`: the type-layer tests, compiled by the types workspace's
 # `solid_typed` package (tools/types), which runs this crate's test files against the binary
 # with tsrs linked (ARCHITECTURE.md D12). This crate never links a type layer itself.
