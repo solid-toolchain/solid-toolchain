@@ -504,6 +504,8 @@ ssr-select-written-values.tsx	dom	9dd383565af7dbd5
 ssr-select-written-values.tsx	dom/static-marker	9dd383565af7dbd5
 ssr-selects.tsx	dom	37d7fe1125f67c7c
 ssr-selects.tsx	dom/static-marker	37d7fe1125f67c7c
+ssr-spread-form-defaults.tsx	dom	ca2591f570567884
+ssr-spread-form-defaults.tsx	dom/static-marker	ca2591f570567884
 ssr-spread-ref-jsx.tsx	dom	de7c5b0434733867
 ssr-spread-ref-jsx.tsx	dom/static-marker	de7c5b0434733867
 ssr-spreads.tsx	dom	cfa4d4dd05038457

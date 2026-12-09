@@ -35,7 +35,9 @@ Harness (dev-only). Above `solid_diff`; nothing depends on it.
   `--normalize-keys`, `--report`, `--tsv`, `--show`, `--dump` (every run's log), `--no-fail`,
   `--expected <file>` (the differences must be exactly the file's) with `--record-expected`.
 - Data: `official-expected.tsv`, this compiler's known behaviour differences from the official
-  2.0.3 on conformance + probes (`key`, `scenario`, `category`), which CI checks exactly.
+  2.0.4 on conformance + probes (`key`, `scenario`, `category`), which CI checks exactly. (The
+  list recorded against 2.0.3 holds unchanged against 2.0.4 once its one compiler fix,
+  c70acfd04, is ported: `docs/upstream-sync.md`.)
 - `run`, `Config`, `CaseResult`, `cases`, `Set`, `FixRun`: `src/lib.rs` (the Node worker pool;
   `Config::fix_check` runs a lint fix's check for `solid_fuzz::fixes`, below);
   `Backend`, `Mode`: `src/backend.rs`; `CaseInput`, `build_case`: `src/graph.rs` (module graphs,
@@ -391,6 +393,13 @@ failed to load (they need a free name at their top level that a stub cannot stan
 unvendored files); the specs ran 4,118 tests (1,675 pass against the published 2.0.4 runtime;
 the rest pin unreleased runtime behaviour, which is the same on both sides) and compared 7,192
 `expect` values.
+
+**Against 2.0.4** (2026-12-09, conformance re-vendored at 2.0.4, c70acfd04 ported): 1,323
+cases, 80 different, exactly the differences `official-expected.tsv` lists. Against 2.0.3 the
+same tree differs in 9 more, all the port's: `spread-function-source.spec.tsx`'s new
+expectations (ssrH) and 8 scenarios of the probe `ssr-spread-form-defaults.tsx` (2.0.3 renders a
+spread element's `defaultChecked` under its own name and evaluates the live `checked` beside
+it).
 
 **This compiler against the official `@solidjs/compiler` 2.0.3**, conformance + probes: 1,221
 behaviour-equal, **69 different**, 2 not comparable; every difference is on an input with an

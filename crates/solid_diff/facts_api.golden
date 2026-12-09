@@ -257,6 +257,7 @@ ssr-root-value-root.tsx	facts-api	9a8e0bc7b90ff99b
 ssr-select-several-values-runtime.tsx	facts-api	78a69ad2c59d205c
 ssr-select-written-values.tsx	facts-api	6258168df4fd179a
 ssr-selects.tsx	facts-api	7fabb18f837aba8a
+ssr-spread-form-defaults.tsx	facts-api	ddcd9b5080badcc6
 ssr-spread-ref-jsx.tsx	facts-api	b5f21b7d018fb359
 ssr-spreads.tsx	facts-api	69698a1ce395aa8a
 ssr-static-attributes.tsx	facts-api	bc2b930955f27e8c
