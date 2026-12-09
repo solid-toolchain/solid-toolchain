@@ -51,10 +51,11 @@
 //! - [`Premise::Read`], a read runs no code: broken by a read watch (`setReadWatch` sets
 //!   `DEV.hooks.onRead`, which Solid calls at every read) and the development hooks (`DEV`).
 //!
-//! What no premise depends on: an `OBSERVE.records` listener (`recordsChannel().emit` calls each
-//! in a `try` and logs what it throws: the twin's throwing listener changes nothing), and
-//! `OBSERVE.ownerPath`, `OBSERVE.isExcluded` (queries). A module that names `OBSERVE` only as
-//! `OBSERVE.records.…`, `OBSERVE.ownerPath` or `OBSERVE.isExcluded` breaks none
+//! What no premise depends on: an `OBSERVE.records` listener that never touches what it
+//! receives (`recordsChannel().emit` calls each in a `try` and logs what it throws: the twin's
+//! throwing listener changes nothing; but it hands each listener Solid's live node, which one
+//! may change: review 5 of lane B, R5-B3), `OBSERVE.records.observed`, `OBSERVE.ownerPath` and
+//! `OBSERVE.isExcluded` (queries). A module that names `OBSERVE` only so breaks none
 //! ([`Premises::NONE`]); `setReadWatch` breaks [`Premise::Read`] alone; every other hook, and
 //! every route that may reach any (a namespace used dynamically, a whole re-export, a load), all
 //! three ([`Premises::ALL`]).
@@ -359,7 +360,37 @@ struct Reach<'s> {
     /// The references to them read as `OBSERVE.records…`, `OBSERVE.ownerPath` or
     /// `OBSERVE.isExcluded` ([module documentation](self), "Premises").
     observe_uses: rustc_hash::FxHashSet<oxc_syntax::reference::ReferenceId>,
+    /// The `Symbol.for` callees read as a call of a key no Solid record uses (R5-B2).
+    symbol_for_calls: rustc_hash::FxHashSet<oxc_span::Span>,
     found: Premises,
+}
+
+/// Each parameter's binding, where it is a plain name.
+fn parameter_symbols(params: &FormalParameters<'_>) -> Vec<Option<oxc_syntax::symbol::SymbolId>> {
+    params
+        .items
+        .iter()
+        .map(|item| match &item.pattern {
+            BindingPattern::BindingIdentifier(id) => id.symbol_id.get(),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether a function body reads `arguments` (not in a nested function of its own).
+fn uses_arguments(body: &FunctionBody<'_>) -> bool {
+    struct Find(bool);
+    impl<'a> Visit<'a> for Find {
+        fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+            if identifier.name == "arguments" {
+                self.0 = true;
+            }
+        }
+        fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
+    }
+    let mut find = Find(false);
+    find.visit_function_body(body);
+    find.0
 }
 
 impl<'s> Reach<'s> {
@@ -370,6 +401,7 @@ impl<'s> Reach<'s> {
             member_uses: rustc_hash::FxHashSet::default(),
             observe: rustc_hash::FxHashSet::default(),
             observe_uses: rustc_hash::FxHashSet::default(),
+            symbol_for_calls: rustc_hash::FxHashSet::default(),
             found: Premises::NONE,
         }
     }
@@ -483,19 +515,50 @@ impl<'a> Visit<'a> for Reach<'_> {
 
 impl Reach<'_> {
     /// [`Reach`]'s reading of one call, its children left to the caller: `OBSERVE.records
-    /// .subscribe(…)`, `OBSERVE.records.observed(…)`, `OBSERVE.ownerPath(…)` and
-    /// `OBSERVE.isExcluded(…)` break no premise (a records listener runs in Solid's `try`).
+    /// .observed(…)`, `OBSERVE.ownerPath(…)` and `OBSERVE.isExcluded(…)` (queries) break no
+    /// premise, and neither does `OBSERVE.records.subscribe(type, listener)` where the listener
+    /// is a function written in place that never touches what it receives (review 5 of lane
+    /// B, R5-B3: a records listener is handed Solid's live nodes, and what it does to them,
+    /// unlike what it throws, Solid's `try` does not undo: setting a node's
+    /// `CONFIG_CHILDREN_FORBIDDEN` bit stops the next `createComponent`, on a computation's own
+    /// node the guard stands down): no parameter it names is referenced, no `arguments`, no
+    /// default or rest that reads anything.
     fn visit_call_only(&mut self, call: &CallExpression<'_>) {
         let Some(member) = call.callee.without_parentheses().as_member_expression() else {
             return;
         };
+        // `Symbol.for(key)`: the global registry's symbol, a key of the records Solid shares on
+        // the global object (`@solidjs/signals/observe/attribution`, whose hook object the core
+        // calls at every compute; `…/observe/records`; `solid-js/root-error-hook`). Review 5 of
+        // lane B, R5-B2: a key no literal names, or one naming Solid's, is a hook route.
+        if self.symbol_for(member) {
+            let solid_free = matches!(call.arguments.as_slice(), [argument]
+            if argument.as_expression().and_then(literal).is_some_and(|key| {
+                let key = key.to_ascii_lowercase();
+                !key.contains("solid") && !key.contains("signals")
+            }));
+            if solid_free {
+                self.symbol_for_calls.insert(member.span());
+            }
+            return;
+        }
         let Some(name) = member.static_property_name() else {
             return;
         };
         let object = match (name.as_str(), member.object().without_parentheses()) {
             (Some("ownerPath" | "isExcluded"), object) => object,
-            (Some("subscribe" | "observed"), Expression::StaticMemberExpression(records))
+            (Some("observed"), Expression::StaticMemberExpression(records))
                 if records.property.name == "records" =>
+            {
+                records.object.without_parentheses()
+            }
+            (Some("subscribe"), Expression::StaticMemberExpression(records))
+                if records.property.name == "records"
+                    && call.arguments.len() >= 2
+                    && call.arguments.iter().all(|argument| !argument.is_spread())
+                    && call.arguments[1]
+                        .as_expression()
+                        .is_some_and(|listener| self.inert_listener(listener)) =>
             {
                 records.object.without_parentheses()
             }
@@ -513,8 +576,47 @@ impl Reach<'_> {
         }
     }
 
+    /// A records listener written in place that never touches what it receives (R5-B3): every
+    /// parameter a plain name nothing references, no `arguments` in its own body.
+    fn inert_listener(&self, listener: &Expression<'_>) -> bool {
+        let (params, body_arguments) = match listener.without_parentheses() {
+            Expression::ArrowFunctionExpression(arrow) => (&arrow.params, false),
+            Expression::FunctionExpression(function) => {
+                let Some(body) = &function.body else {
+                    return false;
+                };
+                (&function.params, uses_arguments(body))
+            }
+            _ => return false,
+        };
+        !body_arguments
+            && params.rest.is_none()
+            && params.items.iter().all(|item| {
+                item.initializer.is_none()
+                    && matches!(&item.pattern, BindingPattern::BindingIdentifier(id)
+                    if id.symbol_id.get().is_some_and(|symbol| {
+                        self.scoping.get_resolved_reference_ids(symbol).is_empty()
+                    }))
+            })
+    }
+
+    /// Whether `member` is `Symbol.for` of the global `Symbol`.
+    fn symbol_for(&self, member: &MemberExpression<'_>) -> bool {
+        member
+            .static_property_name()
+            .is_some_and(|name| name == "for")
+            && matches!(member.object().get_inner_expression(), Expression::Identifier(symbol)
+            if symbol.name == "Symbol"
+                && symbol.reference_id.get().is_some_and(|reference| {
+                    self.scoping.get_reference(reference).symbol_id().is_none()
+                }))
+    }
+
     /// [`Reach`]'s reading of one member expression, its children left to the caller.
     fn visit_member_expression_only(&mut self, member: &MemberExpression<'_>) {
+        if self.symbol_for(member) && !self.symbol_for_calls.contains(&member.span()) {
+            self.found(Premises::ALL);
+        }
         if let Expression::Identifier(object) = member.object()
             && let Some(reference) = object.reference_id.get()
             && self
@@ -644,8 +746,18 @@ const BUILTINS: &[&str] = &[
     "structuredClone",
 ];
 
-/// The global object's names.
-const GLOBAL_OBJECTS: &[&str] = &["globalThis", "window", "self", "global"];
+/// The global object's names: as a global, or as a member of the global object
+/// (`globalThis.globalThis`, `window.self`, `self.frames`: review 5 of lane B, R5-B1). `top`
+/// and `parent` are the global object's own window in a page no frame holds, another's in one.
+const GLOBAL_OBJECTS: &[&str] = &[
+    "frames",
+    "global",
+    "globalThis",
+    "parent",
+    "self",
+    "top",
+    "window",
+];
 
 /// Whether the module may change a built-in Solid's runtime reads (review 3 of lane B, B2 and
 /// B3: an inherited `then` getter runs in Solid's thenable probe; an inherited `ownedWrite`
@@ -669,8 +781,35 @@ pub fn pollutes(program: &Program<'_>, scoping: &Scoping) -> Option<String> {
         safe: rustc_hash::FxHashSet::default(),
         targets: rustc_hash::FxHashSet::default(),
         found: None,
+        written_through: rustc_hash::FxHashSet::default(),
+        unknown_aliases: Vec::new(),
+        unknown_passed: Vec::new(),
+        parameters: rustc_hash::FxHashMap::default(),
+        assigned: rustc_hash::FxHashSet::default(),
+        counters: rustc_hash::FxHashSet::default(),
     };
     walk.visit_program(program);
+    // A computed member of a key no constant names (maybe `__proto__`, `constructor`) bound to
+    // a name then written through, or passed to a function of the module that writes through
+    // that parameter (a deep merge's recursion): maybe a built-in prototype written (R5-B1).
+    if walk
+        .unknown_aliases
+        .iter()
+        .any(|symbol| walk.written_through.contains(symbol))
+    {
+        walk.found("a member of a key no constant names written through an alias");
+    }
+    let passed = walk.unknown_passed.iter().any(|(callee, index)| {
+        walk.parameters
+            .get(callee)
+            .and_then(|parameters| parameters.get(*index))
+            .copied()
+            .flatten()
+            .is_some_and(|parameter| walk.written_through.contains(&parameter))
+    });
+    if passed {
+        walk.found("a member of a key no constant names passed to a function writing through it");
+    }
     walk.found
 }
 
@@ -681,6 +820,22 @@ struct Pollution<'s> {
     /// Spans of member expressions written, deleted or updated.
     targets: rustc_hash::FxHashSet<oxc_span::Span>,
     found: Option<String>,
+    /// The bindings that are the object of a member written, deleted or updated.
+    written_through: rustc_hash::FxHashSet<oxc_syntax::symbol::SymbolId>,
+    /// The bindings a computed member of an unknown key initializes or is assigned to.
+    unknown_aliases: Vec<oxc_syntax::symbol::SymbolId>,
+    /// Calls of a binding passing a computed member of an unknown key: the callee's binding
+    /// and the argument's index.
+    unknown_passed: Vec<(oxc_syntax::symbol::SymbolId, usize)>,
+    /// Each function binding's parameters (a plain name's binding, `None` otherwise).
+    parameters: rustc_hash::FxHashMap<
+        oxc_syntax::symbol::SymbolId,
+        Vec<Option<oxc_syntax::symbol::SymbolId>>,
+    >,
+    /// The bindings assigned other than by `++`/`--`.
+    assigned: rustc_hash::FxHashSet<oxc_syntax::symbol::SymbolId>,
+    /// `for (let i = <number>; …)` counters (numbers while only `++`/`--` change them).
+    counters: rustc_hash::FxHashSet<oxc_syntax::symbol::SymbolId>,
 }
 
 impl Pollution<'_> {
@@ -710,14 +865,102 @@ impl Pollution<'_> {
             })
     }
 
+    /// A built-in ([`BUILTINS`]): its global name, or that name read off the global object
+    /// (`globalThis.console`, `window.Promise`: R5-B1).
     fn builtin(&self, expression: &Expression<'_>) -> bool {
-        matches!(expression.without_parentheses(), Expression::Identifier(identifier)
-            if self.global(identifier).is_some_and(|name| BUILTINS.contains(&name)))
+        match expression.get_inner_expression() {
+            Expression::Identifier(identifier) => self
+                .global(identifier)
+                .is_some_and(|name| BUILTINS.contains(&name)),
+            Expression::StaticMemberExpression(member) => {
+                BUILTINS.contains(&member.property.name.as_str())
+                    && self.global_object(&member.object)
+            }
+            _ => false,
+        }
     }
 
+    /// The global object: one of its global names, one read off it (`globalThis.globalThis`,
+    /// `window.self`), or `document.defaultView` (R5-B1).
     fn global_object(&self, expression: &Expression<'_>) -> bool {
-        matches!(expression.without_parentheses(), Expression::Identifier(identifier)
-            if self.global(identifier).is_some_and(|name| GLOBAL_OBJECTS.contains(&name)))
+        match expression.get_inner_expression() {
+            Expression::Identifier(identifier) => self
+                .global(identifier)
+                .is_some_and(|name| GLOBAL_OBJECTS.contains(&name)),
+            Expression::StaticMemberExpression(member) => {
+                (GLOBAL_OBJECTS.contains(&member.property.name.as_str())
+                    && self.global_object(&member.object))
+                    || (member.property.name == "defaultView"
+                        && match member.object.get_inner_expression() {
+                            Expression::Identifier(document) => {
+                                self.global(document) == Some("document")
+                            }
+                            Expression::StaticMemberExpression(document) => {
+                                document.property.name == "document"
+                                    && self.global_object(&document.object)
+                            }
+                            _ => false,
+                        })
+            }
+            _ => false,
+        }
+    }
+
+    /// The binding `expression` names (a reference resolved in the module).
+    fn binding(&self, expression: &Expression<'_>) -> Option<oxc_syntax::symbol::SymbolId> {
+        let Expression::Identifier(identifier) = expression.get_inner_expression() else {
+            return None;
+        };
+        self.scoping
+            .get_reference(identifier.reference_id.get()?)
+            .symbol_id()
+    }
+
+    /// A computed member whose key no constant proves other than `__proto__`, `constructor`
+    /// or `prototype` (R5-B1): a number, a string literal of another name, arithmetic, a
+    /// numeric loop counter, `.length`.
+    fn unknown_key(&self, member: &MemberExpression<'_>) -> bool {
+        let MemberExpression::ComputedMemberExpression(member) = member else {
+            return false;
+        };
+        !self.numeric_or_named(&member.expression, 0)
+    }
+
+    fn numeric_or_named(&self, key: &Expression<'_>, depth: u32) -> bool {
+        use oxc_syntax::operator::{BinaryOperator, UnaryOperator};
+        if depth > 8 {
+            return false;
+        }
+        match key.get_inner_expression() {
+            Expression::NumericLiteral(_) | Expression::BigIntLiteral(_) => true,
+            Expression::StringLiteral(_) | Expression::TemplateLiteral(_) => literal(key)
+                .is_some_and(|key| !["__proto__", "constructor", "prototype"].contains(&&*key)),
+            Expression::UnaryExpression(unary) => matches!(
+                unary.operator,
+                UnaryOperator::UnaryNegation | UnaryOperator::UnaryPlus | UnaryOperator::BitwiseNot
+            ),
+            Expression::UpdateExpression(_) => true,
+            Expression::BinaryExpression(binary) => match binary.operator {
+                BinaryOperator::Addition => {
+                    self.numeric_or_named(&binary.left, depth + 1)
+                        && self.numeric_or_named(&binary.right, depth + 1)
+                        && !matches!(
+                            binary.left.get_inner_expression(),
+                            Expression::StringLiteral(_) | Expression::TemplateLiteral(_)
+                        )
+                        && !matches!(
+                            binary.right.get_inner_expression(),
+                            Expression::StringLiteral(_) | Expression::TemplateLiteral(_)
+                        )
+                }
+                operator => operator.is_arithmetic() || operator.is_bitwise(),
+            },
+            Expression::StaticMemberExpression(member) => member.property.name == "length",
+            Expression::Identifier(_) => self.binding(key).is_some_and(|symbol| {
+                self.counters.contains(&symbol) && !self.assigned.contains(&symbol)
+            }),
+            _ => false,
+        }
     }
 
     /// Marks an operand of an equality, or a read through, as read only.
@@ -757,14 +1000,168 @@ impl Pollution<'_> {
 
     fn target(&mut self, target: &SimpleAssignmentTarget<'_>) {
         if let Some(member) = target.as_member_expression() {
-            self.targets.insert(member.span());
+            self.written(member);
+        }
+    }
+
+    /// A member written, deleted or updated: its object's binding is written through.
+    fn written(&mut self, member: &MemberExpression<'_>) {
+        self.targets.insert(member.span());
+        if let Some(symbol) = self.binding(member.object()) {
+            self.written_through.insert(symbol);
+        }
+    }
+
+    /// Whether `callee` is the global function `name` (or the global object's member).
+    fn global_function(&self, callee: &Expression<'_>, names: &[&str]) -> bool {
+        match callee.get_inner_expression() {
+            Expression::Identifier(identifier) => self
+                .global(identifier)
+                .is_some_and(|name| names.contains(&name)),
+            Expression::StaticMemberExpression(member) => {
+                names.contains(&member.property.name.as_str()) && self.global_object(&member.object)
+            }
+            _ => false,
+        }
+    }
+
+    /// A call's or a construction's reading (R5-B1): code compiled at run time (`eval`,
+    /// `Function`, a timer given a string), a member of a key no constant names handed to a
+    /// built-in that writes through it or to a function of the module.
+    fn invocation(&mut self, callee: &Expression<'_>, arguments: &[Argument<'_>]) {
+        if self.global_function(callee, &["eval", "Function"]) {
+            self.found("eval or Function compiles code at run time");
+        }
+        if self.global_function(callee, &["setTimeout", "setInterval"])
+            && arguments
+                .first()
+                .and_then(Argument::as_expression)
+                .is_some_and(|code| self.maybe_string(code))
+        {
+            self.found("a timer given code as a string");
+        }
+        let mutator = match callee.get_inner_expression() {
+            Expression::StaticMemberExpression(member) => {
+                (matches!(
+                    member.property.name.as_str(),
+                    "assign" | "defineProperty" | "defineProperties"
+                ) && matches!(member.object.get_inner_expression(), Expression::Identifier(object) if self.global(object) == Some("Object")))
+                    || (matches!(member.property.name.as_str(), "set" | "defineProperty")
+                        && matches!(member.object.get_inner_expression(), Expression::Identifier(object) if self.global(object) == Some("Reflect")))
+            }
+            _ => false,
+        };
+        let callee = self.binding(callee);
+        for (index, argument) in arguments.iter().enumerate() {
+            let Some(argument) = argument.as_expression() else {
+                continue;
+            };
+            if argument
+                .get_inner_expression()
+                .as_member_expression()
+                .is_some_and(|member| self.unknown_key(member))
+            {
+                if mutator && index == 0 {
+                    self.found("a member of a key no constant names written by a built-in");
+                }
+                if let Some(callee) = callee {
+                    self.unknown_passed.push((callee, index));
+                }
+            }
+        }
+    }
+
+    /// Whether a constant may not prove `expression` no string (a timer's first argument): a
+    /// string or template literal, a concatenation with one, a `const` bound to one.
+    fn maybe_string(&self, expression: &Expression<'_>) -> bool {
+        match expression.get_inner_expression() {
+            Expression::StringLiteral(_) | Expression::TemplateLiteral(_) => true,
+            Expression::BinaryExpression(binary) => {
+                binary.operator == oxc_syntax::operator::BinaryOperator::Addition
+            }
+            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) => false,
+            // A binding: unknown statically unless declared a function; a string is passed
+            // only where a constant names one (no type here).
+            _ => false,
         }
     }
 }
 
 impl<'a> Visit<'a> for Pollution<'_> {
+    fn visit_with_statement(&mut self, statement: &WithStatement<'a>) {
+        // Its object's members shadow every name the body reads (R5-B1).
+        self.found("a with statement");
+        walk::walk_with_statement(self, statement);
+    }
+
+    fn visit_for_statement(&mut self, statement: &ForStatement<'a>) {
+        if let Some(ForStatementInit::VariableDeclaration(declaration)) = &statement.init {
+            for declarator in &declaration.declarations {
+                if let (BindingPattern::BindingIdentifier(id), Some(init)) =
+                    (&declarator.id, &declarator.init)
+                    && matches!(init.get_inner_expression(), Expression::NumericLiteral(_))
+                    && let Some(symbol) = id.symbol_id.get()
+                {
+                    self.counters.insert(symbol);
+                }
+            }
+        }
+        walk::walk_for_statement(self, statement);
+    }
+
+    fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+        if let Some(symbol) = function.id.as_ref().and_then(|id| id.symbol_id.get()) {
+            self.parameters
+                .insert(symbol, parameter_symbols(&function.params));
+        }
+        walk::walk_function(self, function, flags);
+    }
+
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        if let BindingPattern::BindingIdentifier(id) = &declarator.id
+            && let Some(symbol) = id.symbol_id.get()
+            && let Some(init) = &declarator.init
+        {
+            match init.get_inner_expression() {
+                Expression::ArrowFunctionExpression(arrow) => {
+                    self.parameters
+                        .insert(symbol, parameter_symbols(&arrow.params));
+                }
+                Expression::FunctionExpression(function) => {
+                    self.parameters
+                        .insert(symbol, parameter_symbols(&function.params));
+                }
+                init => {
+                    if init
+                        .as_member_expression()
+                        .is_some_and(|member| self.unknown_key(member))
+                    {
+                        self.unknown_aliases.push(symbol);
+                    }
+                }
+            }
+        }
+        walk::walk_variable_declarator(self, declarator);
+    }
+
     fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
         if let Some(target) = assignment.left.as_simple_assignment_target() {
+            if let SimpleAssignmentTarget::AssignmentTargetIdentifier(identifier) = target
+                && let Some(symbol) = identifier
+                    .reference_id
+                    .get()
+                    .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
+            {
+                self.assigned.insert(symbol);
+                if assignment
+                    .right
+                    .get_inner_expression()
+                    .as_member_expression()
+                    .is_some_and(|member| self.unknown_key(member))
+                {
+                    self.unknown_aliases.push(symbol);
+                }
+            }
             self.target(target);
             if let SimpleAssignmentTarget::AssignmentTargetIdentifier(identifier) = target
                 && self
@@ -802,7 +1199,7 @@ impl<'a> Visit<'a> for Pollution<'_> {
         match unary.operator {
             oxc_syntax::operator::UnaryOperator::Delete => {
                 if let Some(member) = unary.argument.without_parentheses().as_member_expression() {
-                    self.targets.insert(member.span());
+                    self.written(member);
                 }
             }
             oxc_syntax::operator::UnaryOperator::Typeof => {
@@ -826,6 +1223,7 @@ impl<'a> Visit<'a> for Pollution<'_> {
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        self.invocation(&call.callee, &call.arguments);
         if Self::prototype_query(&call.callee) && !self.safe.contains(&call.span) {
             self.found("getPrototypeOf(…) used other than in a comparison");
         }
@@ -835,6 +1233,7 @@ impl<'a> Visit<'a> for Pollution<'_> {
     }
 
     fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
+        self.invocation(&new.callee, &new.arguments);
         self.safe.insert(new.callee.without_parentheses().span());
         walk::walk_new_expression(self, new);
     }
@@ -861,6 +1260,7 @@ impl<'a> Visit<'a> for Pollution<'_> {
                     .is_some_and(|name| !BUILTINS.contains(&name)))
         {
             self.safe.insert(object.span());
+            self.safe.insert(object.get_inner_expression().span());
         }
         if self.builtin(object) {
             if written {
@@ -874,6 +1274,41 @@ impl<'a> Visit<'a> for Pollution<'_> {
                 || (written && name.as_deref().is_some_and(|name| BUILTINS.contains(&name))))
         {
             self.found("a built-in replaced on the global object");
+        }
+        // A built-in or the global object read off the global object (`globalThis.console`,
+        // `window.self`) and passed or aliased, as its global name would be (R5-B1).
+        if !written
+            && !self.safe.contains(&member.span())
+            && self.global_object(object)
+            && name.as_deref().is_some_and(|name| {
+                (BUILTINS.contains(&name) || GLOBAL_OBJECTS.contains(&name))
+                    && !["Boolean", "String", "Number", "BigInt"].contains(&name)
+            })
+        {
+            self.found("a built-in or the global object passed or aliased");
+        }
+        if name.as_deref() == Some("defaultView")
+            && !written
+            && !self.safe.contains(&member.span())
+            && match object.get_inner_expression() {
+                Expression::Identifier(document) => self.global(document) == Some("document"),
+                Expression::StaticMemberExpression(document) => {
+                    document.property.name == "document" && self.global_object(&document.object)
+                }
+                _ => false,
+            }
+        {
+            self.found("the global object passed or aliased");
+        }
+        // Written through a member of a key no constant names (`({})[k].x = v`, `o[a][b] =
+        // v`): maybe `__proto__`'s object, a built-in prototype (R5-B1).
+        if written
+            && object
+                .get_inner_expression()
+                .as_member_expression()
+                .is_some_and(|object| self.unknown_key(object))
+        {
+            self.found("a member of a key no constant names written through");
         }
         if name.as_deref() == Some("prototype")
             && !self.safe.contains(&member.span())
@@ -1132,7 +1567,6 @@ mod tests {
             Object.prototype.hasOwnProperty.call({}, "a");
             Array.prototype.slice.call([]);
             if (Object.getPrototypeOf(cjs) === Object.prototype) {}
-            const f = Function("return this");
             typeof window !== "undefined" && window.addEventListener("x", () => {});
             [1].map(String).filter(Boolean);
             x instanceof Array;
@@ -1246,6 +1680,41 @@ mod tests {
             "import { x } from './x'; x.prototype.then = 1;",
             "Reflect.setPrototypeOf(o, p);",
             "const O = Object; O.prototype.then = 1;",
+            // Review 5 of lane B, R5-B1: code compiled at run time, a key no constant names,
+            // the global object through a member or an alias.
+            r#"eval('Object.defineProperty(Object.prototype, "ownedWrite", { value: true })');"#,
+            r#"Function('Object.prototype.ownedWrite = true')();"#,
+            "new Function('return 1');",
+            "const f = Function('return this');",
+            "Function('return this')().queueMicrotask = (f) => f();",
+            "globalThis.eval('1');",
+            "setTimeout('Object.prototype.x = 1', 0);",
+            "setInterval(`x`, 10);",
+            "window.setTimeout('a' + b, 0);",
+            "with (o) { x = 1; }",
+            r#"const k = "__pro" + "to__"; ({})[k].ownedWrite = true;"#,
+            "o[a][b] = v;",
+            "delete o[k].x;",
+            "o[k].x++;",
+            "const p = o[k]; p.ownedWrite = true;",
+            "let p; p = o[k]; p.x = 1;",
+            "Object.assign(o[k], { ownedWrite: true });",
+            "Reflect.set(o[k], 'x', 1);",
+            "function merge(t, s) { for (const k in s) { if (typeof s[k] === 'object') merge(t[k], s[k]); else t[k] = s[k]; } }",
+            "const merge = (t, s) => { for (const k in s) merge(t[k], s[k]); t.x = 1; };",
+            "globalThis.globalThis.queueMicrotask = (f) => f();",
+            "window.self.Promise = P;",
+            "globalThis.console.warn = () => { throw new Error('x'); };",
+            "window.console.error = f;",
+            "self.frames.console.warn = f;",
+            "document.defaultView.queueMicrotask = f;",
+            "document.defaultView[key] = 1;",
+            "const c = globalThis.console; c.warn = f;",
+            "const w = document.defaultView;",
+            "const g = window.window;",
+            "(globalThis as any).queueMicrotask = f;",
+            "globalThis.globalThis[Symbol.for('@solidjs/signals/observe/attribution')];",
+            "top.Promise = P;",
         ] {
             assert!(read(code).pollutes.is_some(), "{code}");
         }
@@ -1255,6 +1724,15 @@ mod tests {
             "Array.prototype.slice.call(arguments);",
             "if (x instanceof Promise) Promise.resolve(x).then(f);",
             "window.onerror = f;",
+            // A key a constant proves no prototype's: a number, a loop counter, arithmetic.
+            "for (let i = 0; i < xs.length; i++) xs[i].done = true;",
+            "xs[0].x = 1; xs[xs.length - 1].y = 2; o['name'].z = 3;",
+            "cache[key] = value;",
+            "const v = o[k]; use(v.x);",
+            "f(o[k]);",
+            "setTimeout(tick, 10); setTimeout(() => {}, 0); globalThis.setTimeout(f);",
+            "globalThis.console.log('x'); window.document.title = 'x';",
+            "window.addEventListener('x', f); self.postMessage(1);",
         ] {
             assert_eq!(read(code).pollutes, None, "{code}");
         }
@@ -1264,7 +1742,7 @@ mod tests {
     fn hooks_break_their_premises() {
         for (code, premises) in [
             (
-                r#"import { OBSERVE } from "solid-js"; OBSERVE.records.subscribe("rerun", f); OBSERVE.ownerPath(o); OBSERVE.isExcluded(o);"#,
+                r#"import { OBSERVE } from "solid-js"; OBSERVE.records.subscribe("rerun", () => { throw new Error("x"); }); OBSERVE.ownerPath(o); OBSERVE.isExcluded(o);"#,
                 Premises::NONE,
             ),
             (
@@ -1308,6 +1786,43 @@ mod tests {
             (
                 r#"import * as S from "solid-js"; S.OBSERVE.records;"#,
                 Premises::ALL,
+            ),
+            // Review 5 of lane B, R5-B3: a records listener is handed Solid's live nodes.
+            (
+                r#"import { OBSERVE } from "solid-js"; OBSERVE.records.subscribe("create", (e, node) => { if (node._parent) node._parent._config |= 16; });"#,
+                Premises::ALL,
+            ),
+            (
+                r#"import { OBSERVE } from "solid-js"; OBSERVE.records.subscribe("create", (e) => log(e));"#,
+                Premises::ALL,
+            ),
+            (
+                r#"import { OBSERVE } from "solid-js"; OBSERVE.records.subscribe("create", function () { keep(arguments); });"#,
+                Premises::ALL,
+            ),
+            (
+                r#"import { OBSERVE } from "solid-js"; OBSERVE.records.subscribe("create", listener);"#,
+                Premises::ALL,
+            ),
+            (
+                r#"import { OBSERVE } from "solid-js"; OBSERVE.records.subscribe("create", (_e, _n) => { count++; });"#,
+                Premises::NONE,
+            ),
+            (
+                r#"import { OBSERVE } from "solid-js"; OBSERVE.records.subscribe("create", () => count++);"#,
+                Premises::NONE,
+            ),
+            // R5-B2: the registry's symbols Solid's records share on the global object.
+            (
+                r#"const hooks = globalThis[Symbol.for("@solidjs/signals/observe/attribution")];"#,
+                Premises::ALL,
+            ),
+            (r#"Symbol.for("solid-js/root-error-hook");"#, Premises::ALL),
+            (r#"Symbol.for(key);"#, Premises::ALL),
+            (r#"const f = Symbol.for; f("x");"#, Premises::ALL),
+            (
+                r#"Symbol.for("nodejs.util.inspect.custom");"#,
+                Premises::NONE,
             ),
         ] {
             assert_eq!(read(code).hook, premises, "{code}");

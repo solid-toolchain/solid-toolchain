@@ -862,9 +862,11 @@ const CASES: &[(&str, &str, &[&str])] = &[
         &["a U U"],
     ),
     (
-        "an anonymous default export (no plain binding: not an entry, recall only)",
+        // Review 5 of lane B, R5-F3: its export is its only name (`Calls::anonymous_default`),
+        // as a plain binding is a named one's.
+        "an anonymous default export (its export its only name: an entry)",
         "export default function () { void \"@a\"; return <p />; }",
-        &["a U U"],
+        &["a P P"],
     ),
     (
         "a named default export of a component",
@@ -3051,9 +3053,9 @@ const MOUNTS: &[(&str, &str, &[&str])] = &[
         &["a UU UU -"],
     ),
     (
-        "twin: an anonymous default export",
+        "twin: an anonymous default export (an entry, R5-F3: as the named arrow below)",
         "export default () => [<p />, () => { void \"@a\"; return 1; }];",
-        &["a UU UU -"],
+        &["a UU PP m"],
     ),
     (
         "twin: a return in a nested function is no root",

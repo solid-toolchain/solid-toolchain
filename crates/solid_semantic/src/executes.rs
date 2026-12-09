@@ -545,6 +545,16 @@ pub enum Entry {
     /// outside any setter's write scope or batch (they are synchronous), the context the
     /// module's own code has. What it reaches is followed as from the module.
     Timer,
+    /// A root's callback ([`Entries::roots`]): `createRoot(fn)`'s function, or the callback
+    /// written in place as `render(fn, el)`'s first argument (of `@solidjs/web`,
+    /// [`Completion::roots`]), entered from its call where that call runs, under the owner's
+    /// premise that the app renders (`render`'s element exists: development throws before
+    /// calling `fn` otherwise; a reader resting a claim on it has the project host prove the
+    /// mount, as `Ask::Owned` does). Solid 2.0.4 runs `fn` under a fresh root (`createRoot`),
+    /// synchronously. `hydrate` is none: it reads `globalThis._$HY` first, which only a server
+    /// render's hydration script defines (R5-B5). What it reaches is followed as from the
+    /// module.
+    Root,
 }
 
 /// A premise a reader rests a claim on beyond what this module shows, named so that each
@@ -589,6 +599,11 @@ pub struct Entries {
     /// body and never the write), no dead fact (D0–D4, M2: a returned value is never "never
     /// mounted"), nor no-module-scope-reactive-primitive.
     pub mount: bool,
+    /// [`Entry::Root`]: a root's callback is entered where its call runs, the app rendering
+    /// as the owner's lifetime premise has it. Only for a reader whose claim holds under a
+    /// root's owner (no-write-in-pure-computation's component setup); never fact F2, a dead
+    /// fact or a value fold.
+    pub roots: bool,
 }
 
 impl Chains {
@@ -664,7 +679,7 @@ impl Chains {
         // timer's chain starts at its registration, no Solid site, so no owner hop is met and
         // `owned` refuses it); the others are contextual, where no primitive completes.
         let oracle = match entry {
-            Entry::Module | Entry::ExportedComponent | Entry::Timer => oracle,
+            Entry::Module | Entry::ExportedComponent | Entry::Timer | Entry::Root => oracle,
             Entry::ExportedFunction | Entry::Settled => &contextual,
         };
         let (first, eager) = {
@@ -975,7 +990,7 @@ impl Chains {
                 && info.escape == Some(Escape::Exported)
                 // `Escape` keeps the first reason: a binding written too (`App = …`, here
                 // or in a function of the module) is not what importers render or call.
-                && plainly_bound(id)
+                && (plainly_bound(id) || calls.anonymous_default() == Some(id))
                 && !info.deferred
                 && !info.derived)
             {
@@ -1016,6 +1031,65 @@ impl Chains {
             oracle,
             ask,
         );
+    }
+
+    /// [`Entries::roots`]: enters each root's callback whose call runs where it is written
+    /// (`createRoot(fn)`'s through `accept`'s sites; `render`'s from
+    /// [`Completion::roots`]: the holder reached, nothing before the call may complete
+    /// abruptly (the call's own arguments, the element among them, are the app-renders
+    /// premise's), not in a loop or a `catch`, the
+    /// mode facts proving the call runs) as [`Entry::Root`] chains from the call, then follows
+    /// them as `accept` admits; again until none is left (a root a component holds).
+    pub fn enter_roots(
+        &mut self,
+        calls: &Calls,
+        completion: &Completion,
+        oracle: &Oracle<'_>,
+        ask: Ask,
+        accept: &dyn Fn(&Site) -> bool,
+    ) {
+        let excusal = completion.excusal();
+        let deferral = Woken {
+            woken: &|_| false,
+            excusal: &excusal,
+        };
+        loop {
+            let mut entered = false;
+            for &(callback, call) in completion.roots() {
+                solid_kernel::work::tick();
+                let holder = calls.get(callback).parent.unwrap_or(FnId::MODULE);
+                if self.reached(callback) || !self.reached(holder) {
+                    continue;
+                }
+                // What runs before the call starts; its own arguments (the element: a host
+                // read, `document.getElementById(…)`) are the premise's: the app renders.
+                let start = Span::empty(call.start);
+                let abrupt = self
+                    .first_at(completion, holder, start)
+                    .is_some_and(|first| before(first.span, start));
+                if abrupt
+                    || completion.erased(call)
+                    || completion.looped(calls, call.start)
+                    || completion.reordered(call)
+                    || !runs((oracle.reach)(call), completion, call, &deferral)
+                {
+                    continue;
+                }
+                self.enter_as(
+                    callback,
+                    Some((holder, call.start)),
+                    Entry::Root,
+                    completion,
+                    oracle,
+                    ask,
+                );
+                entered = true;
+            }
+            self.spread_woken(calls, completion, oracle, ask, accept, &deferral, None);
+            if !entered {
+                break;
+            }
+        }
     }
 
     /// Fact F1-Q (module documentation, point 1): enters, in the client build, the callbacks of
@@ -1923,6 +1997,15 @@ impl Executes {
             .filter(|(_, role, _)| *role == Role::Compute)
             .map(|(function, _, call)| (function, call))
             .collect();
+        let root_calls: FxHashMap<FnId, NodeId> = if entries.roots {
+            calls
+                .callbacks()
+                .filter(|(_, role, _)| *role == Role::Root)
+                .map(|(function, _, call)| (function, call))
+                .collect()
+        } else {
+            FxHashMap::default()
+        };
         let woken: RefCell<FxHashSet<u32>> = RefCell::default();
         let excusal = completion.excusal();
         let admits = |tag: u32| woken.borrow().contains(&tag);
@@ -1949,6 +2032,17 @@ impl Executes {
             }
             match site.kind {
                 SiteKind::Callback(Role::Render) => to.escape.is_none() && completion.renders(),
+                // `createRoot(fn)`: run at once under a fresh root (`Entries::roots`).
+                SiteKind::Callback(Role::Root) if entries.roots => {
+                    root_calls.get(&site.to).is_some_and(|&node| {
+                        calls.primitive(node).is_some_and(|call| {
+                            call.proven
+                                && !call.spread
+                                && call.primitive == SolidPrimitive::CreateRoot
+                                && call.arity == Some(1)
+                        })
+                    })
+                }
                 SiteKind::Callback(Role::Compute) => computes.get(&site.to).is_some_and(|&node| {
                     completion.premised(node)
                         && calls.primitive(node).is_some_and(|call| {
@@ -1982,6 +2076,9 @@ impl Executes {
             &deferral,
             parked.as_mut(),
         );
+        if entries.roots {
+            chains.enter_roots(calls, completion, oracle, ask, &accept);
+        }
         // Ruling Mount: read once every other chain is found (what the reads reach is entered
         // only where no other chain reached it, so nothing proven without it moves).
         let mut mount = entries.mount;

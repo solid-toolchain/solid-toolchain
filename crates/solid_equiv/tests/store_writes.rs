@@ -882,6 +882,75 @@ struct Twin {
 }
 
 const REVIEW4: &[Twin] = &[
+    // Review 5 of lane B, R5-B7: a bigint result past the engine's bound throws a `RangeError`
+    // before the trap writes; the evaluator's arithmetic is checked (no overflow wraps it into
+    // a "completes").
+    Twin {
+        name: "R5-B7 exponent overflowing i128",
+        source: r#"import { createStore } from "solid-js";
+const [s] = createStore({ n: 2n, m: 0 });
+s.n **= 85070591730234615865843651857942052864n;
+s.m = 1;
+export const App = () => <p />;
+export const result = () => [String(s.n), s.m];"#,
+        reports: &[],
+        warnings: 0,
+        throws: true,
+        value: "",
+    },
+    Twin {
+        name: "R5-B7 left shift overflowing i128",
+        source: r#"import { createStore } from "solid-js";
+const [s] = createStore({ n: 1n, m: 0 });
+s.n <<= 170141183460469231731687303715884105727n;
+s.m = 1;
+export const App = () => <p />;
+export const result = () => [String(s.n), s.m];"#,
+        reports: &[],
+        warnings: 0,
+        throws: true,
+        value: "",
+    },
+    Twin {
+        name: "R5-B7 right shift by a negative overflowing i128",
+        source: r#"import { createStore } from "solid-js";
+const [s] = createStore({ n: 1n, m: 0 });
+s.n >>= -170141183460469231731687303715884105727n;
+s.m = 1;
+export const App = () => <p />;
+export const result = () => [String(s.n), s.m];"#,
+        reports: &[],
+        warnings: 0,
+        throws: true,
+        value: "",
+    },
+    Twin {
+        name: "R5-B7 right shift by i128::MIN",
+        source: r#"import { createStore } from "solid-js";
+const [s] = createStore({ n: 1n, m: 0 });
+s.n >>= -170141183460469231731687303715884105728n;
+s.m = 1;
+export const App = () => <p />;
+export const result = () => [String(s.n), s.m];"#,
+        reports: &[],
+        warnings: 0,
+        throws: true,
+        value: "",
+    },
+    Twin {
+        name: "R5-B7 zero shifted far completes",
+        source: r#"import { createStore } from "solid-js";
+const [s] = createStore({ n: 0n, m: 0 });
+s.n <<= 170141183460469231731687303715884105727n;
+s.m = 1;
+export const App = () => <p />;
+export const result = () => [String(s.n), s.m];"#,
+        reports: &["s.n", "s.m"],
+        warnings: 2,
+        throws: false,
+        // A write outside the setter warns and is dropped (the store keeps its seed).
+        value: "[\"0\",0]",
+    },
     // R4-B2: an operation that throws over the seed's literal before the trap writes nothing.
     Twin {
         name: "R4-B2 bigint plus number",

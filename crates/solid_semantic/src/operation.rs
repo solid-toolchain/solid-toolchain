@@ -148,10 +148,18 @@ pub fn operation_completes(operator: AssignmentOperator, left: Literal, right: L
     };
     // The bits of `left`'s magnitude (`None`: larger than an `i128`).
     let bits = left.map(|left| 128 - i128::from(left.unsigned_abs().leading_zeros()));
-    let shifted = |by: i128| match (left, bits) {
-        (Some(0), _) => true,
-        (_, Some(bits)) => by < 0 || bits + by < BIGINT_BITS,
-        _ => by <= 0,
+    // Review 5 of lane B, R5-B7: checked arithmetic throughout (an overflow is a result past
+    // any engine's bound: the operation throws a `RangeError`, the write never completes).
+    let shifted = |by: Option<i128>| match (left, bits, by) {
+        (Some(0), _, _) => true,
+        (_, _, None) => false,
+        (_, Some(bits), Some(by)) => {
+            by < 0
+                || bits
+                    .checked_add(by)
+                    .is_some_and(|total| total < BIGINT_BITS)
+        }
+        (_, None, Some(by)) => by <= 0,
     };
     match operator {
         Op::Addition
@@ -164,11 +172,13 @@ pub fn operation_completes(operator: AssignmentOperator, left: Literal, right: L
         Op::Exponential => match (left, right) {
             (_, Some(exponent)) if exponent < 0 => false,
             (Some(-1..=1), Some(_)) => true,
-            (Some(_), Some(exponent)) => bits.is_some_and(|bits| bits * exponent < BIGINT_BITS),
+            (Some(_), Some(exponent)) => bits
+                .and_then(|bits| bits.checked_mul(exponent))
+                .is_some_and(|total| total < BIGINT_BITS),
             _ => false,
         },
-        Op::ShiftLeft => right.is_some_and(shifted),
-        Op::ShiftRight => right.is_some_and(|by| shifted(-by)),
+        Op::ShiftLeft => right.is_some_and(|by| shifted(Some(by))),
+        Op::ShiftRight => right.is_some_and(|by| shifted(by.checked_neg())),
         _ => false,
     }
 }

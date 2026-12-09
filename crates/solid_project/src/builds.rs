@@ -60,7 +60,8 @@
 //! - **The client build**: each `<script type="module" src="…">` of the app's `index.html` as
 //!   Vite reads it (`solid_html::page::module_script_sources`: the HTML parser with scripting
 //!   off, template contents included, raw-text and RCDATA content never markup, `vite-ignore`
-//!   left out) whose `src` names a project file that no file of the public directory
+//!   left out) and a browser runs (`running_module_script_sources`: none in a `<template>`'s
+//!   content or a `<noscript>`, review 5 of lane B, R5-B6) whose `src` names a project file that no file of the public directory
 //!   (`publicDir`, `public` by default) shadows at that URL path (Vite serves the public one,
 //!   unbundled). Not when the config names an `appType` other than `spa`/`mpa`,
 //!   `server.middlewareMode`, an `environments.client`, client build inputs
@@ -282,6 +283,8 @@ impl Builds {
 struct Entries {
     client: Vec<FileId>,
     server: Vec<FileId>,
+    /// The config attests Vite's `import.meta.env` flags (`RenderConfig::vite_env`).
+    vite_env: bool,
 }
 
 /// The fact for the project: each app's entries ([`apps`]), then a walk per build.
@@ -298,30 +301,48 @@ pub(crate) fn compute<'f, R: Resolver>(
         one_files: FxHashMap::default(),
     };
     let mut modules = Modules::default();
+    // The modules whose every app attests Vite's `import.meta.env` flags (the owned walk's
+    // constants, `owned::Module::vite_env`).
+    let mut vite_env: FxHashSet<FileId> = FxHashSet::default();
+    let mut not_vite_env: FxHashSet<FileId> = FxHashSet::default();
     for app in apps(graph, &facts, &mut builds) {
-        walk.closure(&app.client, Build::Client, &mut builds.client);
+        let mut loaded = FxHashSet::default();
+        walk.closure(&app.client, Build::Client, &mut loaded);
+        if app.vite_env {
+            vite_env.extend(loaded.iter().copied());
+        } else {
+            not_vite_env.extend(loaded.iter().copied());
+        }
+        builds.client.extend(loaded);
         walk.closure(&app.server, Build::Server, &mut builds.server);
         walk.rendered(&app.server, &mut modules, &mut builds.rendered);
     }
-    builds.owned = owned::compute(
+    vite_env.retain(|file| !not_vite_env.contains(file));
+    let (owned, lazy_loaded) = owned::compute(
         graph,
         &facts,
-        &mut |file, path, text| {
-            let digest = xxhash_rust::xxh3::xxh3_64(text.as_bytes())
-                ^ xxhash_rust::xxh3::xxh3_64(path.as_bytes()).rotate_left(1);
+        &mut |file, path, text, vite_env| {
+            let digest = (xxhash_rust::xxh3::xxh3_64(text.as_bytes())
+                ^ xxhash_rust::xxh3::xxh3_64(path.as_bytes()).rotate_left(1))
+            .wrapping_add(u64::from(vite_env));
             let mut cache = cache.lock().unwrap_or_else(|poison| poison.into_inner());
             if let Some((known, answer)) = cache.1.get(&file)
                 && *known == digest
             {
                 return answer.clone();
             }
-            let answer = owned::read_module(path, text).map(std::sync::Arc::new);
+            let answer = owned::read_module(path, text, vite_env).map(std::sync::Arc::new);
             cache.1.insert(file, (digest, answer.clone()));
             answer
         },
         &mut |importer, specifier, target| walk.names(importer, specifier, target),
         &builds.client,
+        &vite_env,
     );
+    builds.owned = owned;
+    // Review 5 of lane B, R5-F2: a `lazy` wrapper the owned walk proves rendered from a root
+    // of the client build loads its module there (`lazy`'s `import()` runs as it renders).
+    walk.closure(&lazy_loaded, Build::Client, &mut builds.client);
     builds
 }
 
@@ -706,7 +727,12 @@ fn vite_app<'f, R: Resolver>(
         crate::resolve::normalize_into(&mut path, &[directory, source.trim_start_matches('/')]);
         path
     };
-    let mut entries = Entries::default();
+    let mut entries = Entries {
+        vite_env: compile::compile(config, &text).is_some_and(|compile| {
+            compile.render.vite_env == solid_semantic::host::Known::Known(true)
+        }),
+        ..Entries::default()
+    };
     if let Some(public) = proven.page {
         if let Some(public) = &public {
             public_dirs.push(in_app(public).trim_end_matches('/').to_owned());
@@ -714,7 +740,9 @@ fn vite_app<'f, R: Resolver>(
         let html = read(graph, facts, &format!("{directory}/index.html"));
         let sources = html
             .as_deref()
-            .map(solid_html::page::module_script_sources)
+            // What the browser runs, of what Vite reads (R5-B6: a `<template>`'s or a
+            // `<noscript>`'s script is bundled and never runs).
+            .map(solid_html::page::running_module_script_sources)
             .unwrap_or_default();
         for source in sources {
             // A URL path from the page's directory (Vite's root); no other origin.

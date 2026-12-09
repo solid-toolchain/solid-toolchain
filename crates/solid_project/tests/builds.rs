@@ -804,7 +804,9 @@ fn an_edit_s_update_holds_the_files_whose_answer_moved() {
 
 /// B3 (`p1`): the page as Vite reads it: a project file a public file shadows is not loaded
 /// (Vite serves the public one, unbundled), nor a "script" in a `<textarea>` (RCDATA) or with
-/// `vite-ignore`; a `<template>`'s and a `<noscript>`'s scripts are (Vite hoists them).
+/// `vite-ignore`; nor a `<template>`'s or a `<noscript>`'s script, which Vite hoists and bundles
+/// and a browser never runs (review 5 of lane B, R5-B6: the client build's modules are those
+/// that run there).
 #[test]
 fn the_page_as_vite_reads_it() {
     let probe =
@@ -844,8 +846,8 @@ fn the_page_as_vite_reads_it() {
         .collect();
     let project = load(&borrowed, &disk);
     for (path, client) in [
-        ("/p1/src/tpl.js", true),
-        ("/p1/src/nos.js", true),
+        ("/p1/src/tpl.js", false),
+        ("/p1/src/nos.js", false),
         ("/p1/src/rel.js", true),
         ("/p1/src/ign.js", false),
         ("/p1/src/txt.js", false),
@@ -2991,4 +2993,236 @@ export default function App(props) { import(props.page); return <main><Counter /
         ]),
         Vec::<(String, String)>::new()
     );
+}
+
+/// Item 3 and review 5 of lane B (R5-B4, R5-B5, R5-F1): a render form a constant proves never
+/// evaluated (a dead branch, a control flow's slot it never renders, a root that throws before
+/// its code) is no invocation; an unknown condition renders, maybe (reached); a control
+/// flow's `fallback` and `children` attributes render in its computations. Twins:
+/// `solid_equiv` `pure_writes::owned_slots`.
+#[test]
+fn owned_components_constant_slots_item3() {
+    let counter = (
+        "/app/src/Counter.jsx",
+        "// @ts-nocheck
+import { createSignal } from 'solid-js';
+export function Counter() { const [n, setN] = createSignal(0); setN(1); return <p>{n()}</p>; }",
+    );
+    let with_main = |main: &'static str| {
+        owned(&[
+            counter,
+            (
+                "/app/src/main.jsx",
+                Box::leak(
+                    format!(
+                        "// @ts-nocheck
+import {{ render }} from '@solidjs/web';
+import {{ Show, For, Repeat, Switch, Match, Errored, Loading }} from 'solid-js';
+import {{ Portal }} from '@solidjs/web';
+import {{ Counter }} from './Counter.jsx';
+{main}"
+                    )
+                    .into_boxed_str(),
+                ),
+            ),
+        ])
+    };
+    let owned_counter = vec![(
+        "/app/src/Counter.jsx".to_owned(),
+        "function Counter".to_owned(),
+    )];
+    let none: Vec<(String, String)> = Vec::new();
+    // Reached: unknown conditions, rendered slots, the attributes a control flow renders.
+    for main in [
+        "render(() => <Counter />, document.body);",
+        "render(() => <Show when={globalThis.on}><Counter /></Show>, document.body);",
+        "render(() => <Show when={true}><Counter /></Show>, document.body);",
+        "render(() => <Show when><Counter /></Show>, document.body);",
+        "render(() => <Show when={false} fallback={<Counter />}><p /></Show>, document.body);",
+        "render(() => <Show when={true} children={<Counter />} />, document.body);",
+        "render(() => <Errored fallback={<Counter />}><p /></Errored>, document.body);",
+        "render(() => <Errored fallback={(err, reset) => <Counter />}><p /></Errored>, document.body);",
+        "render(() => <Loading fallback={<Counter />}><p /></Loading>, document.body);",
+        "render(() => <For each={[1]}>{() => <Counter />}</For>, document.body);",
+        "render(() => <For each={[]} fallback={<Counter />}>{() => <p />}</For>, document.body);",
+        "render(() => <For each={globalThis.xs}>{() => <Counter />}</For>, document.body);",
+        "render(() => <Repeat count={2}>{() => <Counter />}</Repeat>, document.body);",
+        "render(() => <Switch><Match when={true}><Counter /></Match></Switch>, document.body);",
+        "render(() => <Switch fallback={<Counter />}><Match when={false}><p /></Match></Switch>, document.body);",
+        "render(() => <div>{globalThis.on && <Counter />}</div>, document.body);",
+        "render(() => <div>{true && <Counter />}</div>, document.body);",
+        "render(() => <div>{false || <Counter />}</div>, document.body);",
+        "render(() => <div>{null ?? <Counter />}</div>, document.body);",
+        "if (true) render(() => <Counter />, document.body);",
+        "if (import.meta.env.DEV) render(() => <Counter />, document.body);",
+        "if (!import.meta.env.PROD) render(() => <Counter />, document.body);",
+        "const ON = true;\nif (ON) render(() => <Counter />, document.body);",
+        "render(() => <Counter />, document.getElementById('missing'));",
+    ] {
+        assert_eq!(with_main(main), owned_counter, "{main}");
+    }
+    // Never evaluated: no invocation (and no root renders it).
+    for main in [
+        "if (false) render(() => <Counter />, document.body);",
+        "if (import.meta.env.PROD) render(() => <Counter />, document.body);",
+        "if (import.meta.env.SSR) render(() => <Counter />, document.body);",
+        "const DEBUG = false;\nif (DEBUG) render(() => <Counter />, document.body);",
+        "if (true) {} else render(() => <Counter />, document.body);",
+        "while (false) render(() => <Counter />, document.body);",
+        "false ? render(() => <Counter />, document.body) : null;",
+        "render(() => <Show when={false}><Counter /></Show>, document.body);",
+        "render(() => <Show><Counter /></Show>, document.body);",
+        "render(() => <Show when={0}>{() => <Counter />}</Show>, document.body);",
+        "render(() => <Show when={true} fallback={<Counter />}><p /></Show>, document.body);",
+        "render(() => <For each={[]}>{() => <Counter />}</For>, document.body);",
+        "render(() => <For each={[1]} fallback={<Counter />}>{() => <p />}</For>, document.body);",
+        "render(() => <Repeat count={0}>{() => <Counter />}</Repeat>, document.body);",
+        "render(() => <Switch><Match when={false}><Counter /></Match></Switch>, document.body);",
+        "render(() => <Switch><Match when={true}><p /></Match><Match when={globalThis.on}><Counter /></Match></Switch>, document.body);",
+        "render(() => <Switch fallback={<Counter />}><Match when={1}><p /></Match></Switch>, document.body);",
+        "render(() => <div>{false && <Counter />}</div>, document.body);",
+        "render(() => <div>{1 || <Counter />}</div>, document.body);",
+        "render(() => <div>{'' ?? <Counter />}</div>, document.body);",
+        "render(() => <Counter />, null);",
+        "render(() => <Counter />, undefined);",
+        "render(() => <Counter />);",
+    ] {
+        assert_eq!(with_main(main), none, "{main}");
+    }
+    // Not proven: a `hydrate` (no hydration script proven), a `Match` outside a `Switch`
+    // (nothing renders its children), a `fallback` nothing reads, a `children` attribute the
+    // element's children replace, a `For` over an empty list whose children are no function
+    // (`For` reads them as it starts), another component's attribute.
+    for main in [
+        "import { hydrate } from '@solidjs/web';\nhydrate(() => <Counter />, document.body);",
+        "render(() => <div><Match when={true}><Counter /></Match></div>, document.body);",
+        "render(() => <Portal fallback={<Counter />}><p /></Portal>, document.body);",
+        "render(() => <Show when={true} children={<Counter />}><p /></Show>, document.body);",
+        "render(() => <div title={<Counter />} />, document.body);",
+        "render(() => <Show when={<Counter />}><p /></Show>, document.body);",
+    ] {
+        assert_eq!(with_main(main), none, "{main}");
+    }
+    assert_eq!(
+        with_main("render(() => <For each={[]}><Counter /></For>, document.body);"),
+        owned_counter,
+        "an empty list's non-function children (read as For starts)"
+    );
+}
+
+/// Review 5 of lane B, R5-F2 and R5-F3: a module only a `lazy` wrapper loads is a client
+/// build's module where the owned walk proves the wrapper rendered from a root (its
+/// `import()` runs as it renders); an anonymous `export default` component is owned as a
+/// named one is.
+#[test]
+fn owned_lazy_loads_and_anonymous_defaults_r5() {
+    let main = |body: &str| {
+        format!(
+            "// @ts-nocheck
+import {{ render }} from '@solidjs/web';
+import {{ lazy, Loading }} from 'solid-js';
+{body}"
+        )
+    };
+    let counter = "// @ts-nocheck
+import { createSignal } from 'solid-js';
+export function C() { const [n, setN] = createSignal(0); setN(1); return <p>{n()}</p>; }
+export default () => { const [n, setN] = createSignal(0); setN(1); return <p>{n()}</p>; };";
+    for (body, loads) in [
+        (
+            "const L = lazy(() => import('./c.jsx'), { export: 'C' });\nrender(() => <Loading fallback={null}><L /></Loading>, document.body);",
+            true,
+        ),
+        (
+            "const L = lazy(() => import('./c.jsx'));\nrender(() => <div><L /></div>, document.body);",
+            true,
+        ),
+        // Never rendered: never loaded.
+        (
+            "const L = lazy(() => import('./c.jsx'));\nrender(() => <div>{false && <L />}</div>, document.body);",
+            false,
+        ),
+        // Not rendered by a tag (a plain call: unowned).
+        (
+            "const L = lazy(() => import('./c.jsx'));\nrender(() => <div>{L()}</div>, document.body);",
+            false,
+        ),
+    ] {
+        let main = main(body);
+        let mut all: Vec<(&str, &str)> = vec![
+            ("/app/src/c.jsx", counter),
+            ("/app/src/main.jsx", &main),
+            (
+                "/app/vite.config.js",
+                "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid()] };",
+            ),
+        ];
+        all.dedup();
+        let project = load(
+            &all,
+            &[
+                ("/app/package.json", SPA_PACKAGE),
+                (
+                    "/app/index.html",
+                    r#"<!doctype html><html><body><script type="module" src="/src/main.jsx"></script></body></html>"#,
+                ),
+            ],
+        );
+        assert_eq!(loaded(&project, "/app/src/c.jsx").0, loads, "{body}");
+    }
+    // The anonymous default, rendered: owned.
+    assert_eq!(
+        owned(&[
+            (
+                "/app/src/c.jsx",
+                "// @ts-nocheck
+import { createSignal } from 'solid-js';
+export default () => { const [n, setN] = createSignal(0); setN(1); return <p>{n()}</p>; };"
+            ),
+            (
+                "/app/src/main.jsx",
+                "// @ts-nocheck
+import { render } from '@solidjs/web';
+import C from './c.jsx';
+render(() => <C />, document.body);"
+            ),
+        ]),
+        vec![("/app/src/c.jsx".to_owned(), "".to_owned())]
+    );
+}
+
+/// Review 5 of lane B, R5-B6: a page's module script inside a `<template>` or a `<noscript>`
+/// is bundled and never runs (`solid_html::page::running_module_script_sources`, Chromium's
+/// answer in `solid_equiv`'s `page_scripts`): no client entry.
+#[test]
+fn inert_page_scripts_are_no_client_entries_r5_b6() {
+    for (html, loads) in [
+        (
+            r#"<!doctype html><html><body><script type="module" src="/src/main.jsx"></script></body></html>"#,
+            true,
+        ),
+        (
+            r#"<!doctype html><html><body><template><script type="module" src="/src/main.jsx"></script></template></body></html>"#,
+            false,
+        ),
+        (
+            r#"<!doctype html><html><body><noscript><script type="module" src="/src/main.jsx"></script></noscript></body></html>"#,
+            false,
+        ),
+    ] {
+        let project = load(
+            &[
+                ("/app/src/main.jsx", "// @ts-nocheck\nexport const x = 1;"),
+                (
+                    "/app/vite.config.js",
+                    "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid()] };",
+                ),
+            ],
+            &[
+                ("/app/package.json", SPA_PACKAGE),
+                ("/app/index.html", html),
+            ],
+        );
+        assert_eq!(loaded(&project, "/app/src/main.jsx").0, loads, "{html}");
+    }
 }

@@ -160,7 +160,7 @@ use solid_semantic::calls::{
 };
 use solid_semantic::components::ComponentShapes;
 use solid_semantic::effects::Completion;
-use solid_semantic::executes::{Chains, Premise, computes_at_creation};
+use solid_semantic::executes::{Chains, Entries, Entry, Premise, computes_at_creation};
 
 use solid_semantic::host::Build;
 use solid_semantic::instrumentation::Premise as InstrumentedPremise;
@@ -448,10 +448,14 @@ impl Check for NoWriteInPureComputation {
             if write.parameter && matches!(scope, Scope::Component(_)) {
                 continue;
             }
-            // Once per scope: a component's tags and writes may both be many.
-            if !*created.entry(function).or_insert_with(|| {
+            // Once per scope: a component's tags and writes may both be many. A local component
+            // a root's callback renders (`render(() => <C />, el)`: the callback escapes to
+            // `render`) is not created here alone; it is reported where the host proves every
+            // invocation of it owned (lane B item 2, below).
+            let normally = *created.entry(function).or_insert_with(|| {
                 created_here(calls, function, rendered_by(calls, &contexts, function))
-            }) {
+            });
+            if !normally && root_holder(calls, &contexts, function).is_none() {
                 continue;
             }
             // The build (#105): the write runs in the client build, whose development build
@@ -474,6 +478,22 @@ impl Check for NoWriteInPureComputation {
                 client.get_or_insert_with(|| Prefix::new(cx, calls, &contexts, owned.clone()));
             let Some(client) = client.as_mut() else {
                 continue;
+            };
+            // Lane B item 2: a local component (or a compute its setup creates in place) whose
+            // chain starts at a root's callback (`Entry::Root`: `render`, `createRoot`), reported only where the host proves every invocation of the
+            // component in the program an owned `createComponent` reached from a root
+            // (`Ask::Owned`, builds/owned.rs): no cleanup, no ref callback, no plain call.
+            let root = if normally {
+                None
+            } else {
+                let Some(holder) = root_holder(calls, &contexts, function) else {
+                    continue;
+                };
+                if !client.root_entered(holder, function, write.span, &component) {
+                    continue;
+                }
+                let span = calls.get(holder).span;
+                Some(Span::new(span.start, span.end))
             };
             // The write's own arguments proven here where F1's list does not
             // ([`literal_reads`]): the executes filter then asks at the callee, what runs
@@ -499,7 +519,7 @@ impl Check for NoWriteInPureComputation {
                 write.span,
                 at,
                 message(cx, write.setter, primitive, scope),
-                rendered_holder(calls, &contexts, function),
+                root.or_else(|| rendered_holder(calls, &contexts, function)),
             ));
         }
         // Review 3 of lane B, F3: a setter called directly in a `runWithOwner(getOwner(), …)`
@@ -557,6 +577,14 @@ impl Check for NoWriteInPureComputation {
                     rendered_holder(calls, &contexts, compute),
                 ));
             }
+        }
+        // Lane B item 2: the shared filter enters the roots' callbacks too (`Entries::roots`),
+        // where the host proves Solid's identity, as the chains above did.
+        if !reports.is_empty() && cx.solid_host().unproven.is_none() {
+            cx.opt_in(Entries {
+                roots: true,
+                ..Entries::default()
+            });
         }
         for (span, at, message, holder) in reports {
             let span = Span::new(span.start, span.end);
@@ -1022,7 +1050,7 @@ fn contexts(
                 .node
                 .is_some_and(|node| component(node) && !many.contains(&node))
             && calls.exported_only(id)
-            && plainly_bound(id)
+            && (plainly_bound(id) || calls.anonymous_default() == Some(id))
             && !function.deferred
             && !function.derived
             && calls
@@ -1085,6 +1113,23 @@ fn rendered_by(calls: &Calls, contexts: &FxHashMap<FnId, Scope>, scope: FnId) ->
         Some(Scope::Component(Some(Premise::RenderedContext)))
     );
     (rendered && calls.sites(scope).iter().all(|site| site.from == parent)).then_some(parent)
+}
+
+/// Lane B item 2: the local component a report in `scope` rests on where its chain may start
+/// at a root's callback: `scope` itself, a local component ([`Scope::Component`] with no
+/// premise: not exported, every site a tag), or the one whose setup creates `scope`, a compute
+/// function written in place there (every site of it in that setup).
+fn root_holder(calls: &Calls, contexts: &FxHashMap<FnId, Scope>, scope: FnId) -> Option<FnId> {
+    match contexts.get(&scope)? {
+        Scope::Component(None) => Some(scope),
+        Scope::Compute(_) => {
+            let parent = calls.get(scope).parent?;
+            (matches!(contexts.get(&parent), Some(Scope::Component(None)))
+                && calls.sites(scope).iter().all(|site| site.from == parent))
+            .then_some(parent)
+        }
+        Scope::Component(Some(_)) => None,
+    }
 }
 
 /// Merge gate B1: the scope is created only by this module's own code, never by code outside it
@@ -1648,6 +1693,26 @@ impl<'a> Visit<'a> for Walk<'_, '_, 'a> {
         walk::walk_variable_declarator(self, declarator);
     }
 
+    fn visit_export_default_declaration(&mut self, export: &ExportDefaultDeclaration<'a>) {
+        // An anonymous component `export default` declares in place (review 5 of lane B,
+        // R5-F3): its export is its only name (`Calls::anonymous_default`).
+        match &export.declaration {
+            ExportDefaultDeclarationKind::FunctionDeclaration(function)
+                if function.id.is_none() =>
+            {
+                self.scopes.insert(function.node_id());
+            }
+            ExportDefaultDeclarationKind::ArrowFunctionExpression(arrow) => {
+                self.scopes.insert(arrow.node_id());
+            }
+            ExportDefaultDeclarationKind::FunctionExpression(function) if function.id.is_none() => {
+                self.scopes.insert(function.node_id());
+            }
+            _ => {}
+        }
+        walk::walk_export_default_declaration(self, export);
+    }
+
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
         if function.is_declaration() && function.id.as_ref().is_some_and(|id| capitalized(&id.name))
         {
@@ -1812,6 +1877,9 @@ struct Prefix<'p> {
     owned: FxHashSet<FnId>,
     /// Ruling RC's steps not taken yet ([`Exported`]).
     exported: Exported,
+    /// Lane B item 2: the roots' callbacks are entered (`Entries::roots`), where the host
+    /// proves Solid's identity (`render` is `@solidjs/web`'s).
+    roots: bool,
 }
 
 /// Ruling RC's steps after the module's own chains: enter the exported components
@@ -1858,12 +1926,19 @@ impl<'p> Prefix<'p> {
         if rendered {
             completion.vouch_renders(&|group| cx.intrinsics().intact(group));
         }
+        let roots = cx.solid_host().unproven.is_none();
         let chains = cx.completes_oracle(Build::Client, |oracle, ask| {
             let mut chains = Chains::new(calls);
             chains.enter(FnId::MODULE, None, completion, oracle, ask);
             chains.spread(calls, completion, oracle, ask, &|site| {
                 accept(&proven_callbacks, &owned, site)
             });
+            // Lane B item 2: the roots' callbacks the module's chains reach.
+            if roots {
+                chains.enter_roots(calls, completion, oracle, ask, &|site| {
+                    accept(&proven_callbacks, &owned, site)
+                });
+            }
             chains
         });
         Some(Prefix {
@@ -1873,6 +1948,7 @@ impl<'p> Prefix<'p> {
             chains,
             proven_callbacks,
             owned,
+            roots,
             exported: if rendered {
                 Exported::Enter
             } else {
@@ -1898,6 +1974,7 @@ impl<'p> Prefix<'p> {
                 proven_callbacks,
                 owned,
                 exported,
+                roots,
             } = self;
             cx.completes_oracle(Build::Client, |oracle, ask| match exported {
                 Exported::Enter => {
@@ -1908,6 +1985,11 @@ impl<'p> Prefix<'p> {
                     chains.spread(calls, completion, oracle, ask, &|site| {
                         accept(proven_callbacks, owned, site)
                     });
+                    if *roots {
+                        chains.enter_roots(calls, completion, oracle, ask, &|site| {
+                            accept(proven_callbacks, owned, site)
+                        });
+                    }
                     *exported = Exported::Done;
                 }
                 Exported::Done => {}
@@ -1915,6 +1997,20 @@ impl<'p> Prefix<'p> {
         }
         self.chains
             .runs_to(self.calls, self.completion, function, span)
+    }
+
+    /// Lane B item 2: the chain that reached `holder` (a local component) starts at a root's
+    /// callback ([`Entry::Root`]), and the client build runs `function` to the write at `span`.
+    fn root_entered(
+        &mut self,
+        holder: FnId,
+        function: FnId,
+        span: oxc_span::Span,
+        component: &dyn Fn(NodeId) -> bool,
+    ) -> bool {
+        // The lazy steps taken until `function` is reached.
+        let _ = self.runs_to(function, span, component);
+        self.roots && self.chains.entry(holder) == Some(Entry::Root)
     }
 }
 

@@ -326,7 +326,9 @@
 //!   returned only when falsy), or a concatenation or template whose leading string has a
 //!   character no scheme has once the URL parser's leading C0 controls and spaces and its tabs
 //!   and newlines are dropped (`` `/user/${id}` ``, `"mailto:" + m`: no scheme or a spelled
-//!   one); `<a href={url()}>` is not; an SVG `<animate>` or `<set>` of `href` (any case,
+//!   one); `<a href={url()}>` is not; never a native HTML `<img>`'s `src` (or `attr:src`,
+//!   no spread, no `is`: an image's source runs no `javascript:` URL, lane B part 14,
+//!   Chromium, `solid_equiv`'s `image_source_url`); an SVG `<animate>` or `<set>` of `href` (any case,
 //!   `xlink:href`, or an `attributeName` the module does not spell) whose `values`, `to`,
 //!   `from` or `by` is not a value it so folds to); a
 //!   string holding `script:` (a `javascript:` URL), `<script`, or the tag name `script`
@@ -2522,6 +2524,7 @@ impl Intrinsics {
             folds: RefCell::default(),
             strict: false,
             animated: false,
+            image: false,
             spelled_targets: FxHashSet::default(),
             specifier: None,
             inert: FxHashSet::default(),
@@ -3634,6 +3637,11 @@ struct Scan<'s, 'a> {
     /// The attributes being visited are an SVG `<animate>`'s or `<set>`'s of `href`
     /// ([`Scan::attribute_value`]).
     animated: bool,
+    /// The attributes being visited are a native HTML `<img>`'s, with no spread and no `is`:
+    /// its `src` loads an image and never runs a `javascript:` URL, in the markup, through
+    /// `setAttribute` or through the member (lane B part 14, `solid_equiv`'s
+    /// `image_source_url`, Chromium), so a URL it is given is not code.
+    image: bool,
     /// The functions (not arrows) being visited, innermost last, by span: whose `this` a
     /// `this` reads.
     owners: Vec<Span>,
@@ -5095,7 +5103,12 @@ impl<'a> Scan<'_, 'a> {
             // `xlink:href`) written at runtime with a value the module does not tell
             // (`<a href={url()}>`, a `let` built by `+=`, an array whose string is its items'):
             // a URL that may run code, as `setAttribute("href", u)` or `a.href = u` (#308).
-            if self.element && navigating(namespace, name) {
+            if self.element
+                && navigating(namespace, name)
+                && !(self.image
+                    && name.eq_ignore_ascii_case("src")
+                    && namespace.is_none_or(|namespace| namespace == "attr"))
+            {
                 let mut budget = FOLD_BUDGET;
                 self.strict = true;
                 let known = self.url_known(expression, &mut budget);
@@ -8126,7 +8139,11 @@ impl<'a> Visit<'a> for Scan<'_, 'a> {
             });
         let outer_text_sink = std::mem::replace(&mut self.text_sink, text_sink);
         let outer_animated = std::mem::replace(&mut self.animated, animated);
+        let image =
+            native && !spread && attribute("is").is_none() && tag.is_some_and(|tag| tag == "img");
+        let outer_image = std::mem::replace(&mut self.image, image);
         walk::walk_jsx_opening_element(self, opening);
+        self.image = outer_image;
         self.native = outer;
         self.element = outer_element;
         self.scripted = outer_scripted;

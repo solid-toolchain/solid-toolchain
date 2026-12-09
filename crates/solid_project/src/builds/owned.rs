@@ -78,6 +78,33 @@ pub(super) enum Position {
     Module,
     /// Anywhere else, or not a render form.
     Unowned,
+    /// Where nothing ever evaluates it: under a condition a constant proves false (`if
+    /// (false)`, `false && …`, `import.meta.env.PROD` where Vite's flags are attested), in a
+    /// control flow's slot a constant proves never rendered (`<Show when={false}>`'s children,
+    /// `<For each={[]}>`'s, `<Match when={false}>`'s), in a root that throws before it runs
+    /// its code (`render(code, null)`): no invocation at all (item 3 and R5-B4 of lane B).
+    Never,
+}
+
+/// What a control flow does with one of its slots ([`Module::flow_slot`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slot {
+    Renders,
+    Never,
+    Unowned,
+}
+
+/// A root's callback: the call that runs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Root {
+    /// `createRoot` of `solid-js`.
+    Created,
+    /// `render` of `@solidjs/web` with a mount element no constant proves missing.
+    Render,
+    /// `render` with a missing or constant-falsy element: Solid 2.0.4's development build
+    /// throws before it runs the code (`The element passed to render(..., element) doesn't
+    /// exist`), production's runs it with no guard.
+    Throws,
 }
 
 /// An export of the module.
@@ -98,6 +125,8 @@ pub(super) struct Reading {
     pub nodes: Vec<Span>,
     /// The components that are `lazy` wrappers (no function of the module's).
     pub lazy: FxHashSet<usize>,
+    /// Each `lazy` wrapper's module specifier (R5-F2: a rendered wrapper loads it).
+    pub lazy_targets: FxHashMap<usize, String>,
     pub uses: Vec<(Target, Position)>,
     /// Specifiers whose module is reached some other way than by its names.
     pub opaque: Vec<String>,
@@ -126,10 +155,14 @@ struct Module<'s, 'a> {
     /// Each component's function node: its index.
     functions: FxHashMap<NodeId, usize>,
     /// The roots' callbacks.
-    roots: FxHashSet<NodeId>,
+    roots: FxHashMap<NodeId, Root>,
+    /// Vite replaces `import.meta.env`'s flags in the module (`RenderConfig::vite_env`): `DEV`
+    /// true, `PROD` and `SSR` false in the client's development build, the one whose guard
+    /// a report stands on.
+    vite_env: bool,
 }
 
-impl Module<'_, '_> {
+impl<'a> Module<'_, 'a> {
     fn import_of(&self, symbol: Option<SymbolId>) -> Option<(&str, &str)> {
         let (specifier, name) = self.imports.get(&symbol?)?;
         Some((specifier.as_str(), name.as_str()))
@@ -141,15 +174,6 @@ impl Module<'_, '_> {
     ) -> Option<SymbolId> {
         let reference = identifier.reference_id.get()?;
         self.scoping.get_reference(reference).symbol_id()
-    }
-
-    /// Whether the element's name is one of Solid's control flows ([`CONTROL_FLOW`]).
-    fn control_flow(&self, name: &JSXElementName<'_>) -> bool {
-        let JSXElementName::IdentifierReference(name) = name else {
-            return false;
-        };
-        self.import_of(self.reference_symbol(name))
-            .is_some_and(|import| CONTROL_FLOW.contains(&import))
     }
 
     /// Whether the call's callee is the import `name` of one of `modules`.
@@ -168,46 +192,129 @@ impl Module<'_, '_> {
             solid_kernel::work::tick();
             match self.nodes.kind(ancestor) {
                 AstKind::JSXElement(element) => {
-                    // From its opening element: an attribute's value.
-                    if matches!(self.nodes.kind(previous), AstKind::JSXOpeningElement(_)) {
-                        return Position::Unowned;
-                    }
                     let native =
                         matches!(&element.opening_element.name, JSXElementName::Identifier(_));
-                    if !native && !self.control_flow(&element.opening_element.name) {
+                    let from_attribute =
+                        matches!(self.nodes.kind(previous), AstKind::JSXOpeningElement(_));
+                    if from_attribute || !native {
+                        // From an attribute's value: a control flow's `fallback` or
+                        // `children`, which it renders in its own computations (R5-F1);
+                        // anything else is a getter the element may read anywhere.
+                        let slot = if from_attribute {
+                            match self.slot_attribute(start, previous) {
+                                Some(name) => name,
+                                None => return Position::Unowned,
+                            }
+                        } else {
+                            "children"
+                        };
+                        match self.flow_slot(ancestor, element, slot, from_attribute) {
+                            Slot::Renders => {}
+                            Slot::Never => return Position::Never,
+                            Slot::Unowned => return Position::Unowned,
+                        }
+                    }
+                }
+                AstKind::JSXAttribute(_)
+                | AstKind::JSXExpressionContainer(_)
+                | AstKind::JSXOpeningElement(_) => {
+                    // Passed through to the element above, which checks the attribute.
+                    if matches!(self.nodes.kind(ancestor), AstKind::JSXOpeningElement(_))
+                        && !matches!(self.nodes.kind(previous), AstKind::JSXAttribute(_))
+                    {
                         return Position::Unowned;
                     }
                 }
-                AstKind::JSXOpeningElement(_)
-                | AstKind::JSXAttribute(_)
-                | AstKind::JSXSpreadAttribute(_)
+                AstKind::JSXSpreadAttribute(_)
                 | AstKind::Class(_)
                 | AstKind::MethodDefinition(_)
                 | AstKind::PropertyDefinition(_)
                 | AstKind::StaticBlock(_) => return Position::Unowned,
+                AstKind::IfStatement(statement) => {
+                    let taken = self.truthy(&statement.test);
+                    if (taken == Some(false) && statement.consequent.span() == self.span(previous))
+                        || (taken == Some(true)
+                            && statement
+                                .alternate
+                                .as_ref()
+                                .is_some_and(|alternate| alternate.span() == self.span(previous)))
+                    {
+                        return Position::Never;
+                    }
+                }
+                AstKind::ConditionalExpression(conditional) => {
+                    let taken = self.truthy(&conditional.test);
+                    if (taken == Some(false)
+                        && conditional.consequent.span() == self.span(previous))
+                        || (taken == Some(true)
+                            && conditional.alternate.span() == self.span(previous))
+                    {
+                        return Position::Never;
+                    }
+                }
+                AstKind::LogicalExpression(logical) => {
+                    if logical.right.span() == self.span(previous) {
+                        let skipped = match logical.operator {
+                            oxc_syntax::operator::LogicalOperator::And => {
+                                self.truthy(&logical.left) == Some(false)
+                            }
+                            oxc_syntax::operator::LogicalOperator::Or => {
+                                self.truthy(&logical.left) == Some(true)
+                            }
+                            oxc_syntax::operator::LogicalOperator::Coalesce => {
+                                self.nullish(&logical.left) == Some(false)
+                            }
+                        };
+                        if skipped {
+                            return Position::Never;
+                        }
+                    }
+                }
+                AstKind::WhileStatement(statement) => {
+                    if statement.body.span() == self.span(previous)
+                        && self.truthy(&statement.test) == Some(false)
+                    {
+                        return Position::Never;
+                    }
+                }
+                AstKind::ForStatement(statement) => {
+                    if statement.body.span() == self.span(previous)
+                        && statement
+                            .test
+                            .as_ref()
+                            .is_some_and(|test| self.truthy(test) == Some(false))
+                    {
+                        return Position::Never;
+                    }
+                }
                 AstKind::ArrowFunctionExpression(_) | AstKind::Function(_) => {
                     if let Some(&index) = self.functions.get(&ancestor) {
                         return Position::Node(index);
                     }
-                    if self.roots.contains(&ancestor) {
+                    if let Some(&root) = self.roots.get(&ancestor) {
                         // A root runs its callback as the `render`/`createRoot` call runs:
                         // owned only where that call itself is (at the module's evaluation, in
                         // another root, in a component's setup). In a cleanup Solid's guard
                         // stands down (`disposalDepth`), in a ref callback too
                         // (`inRefCallback`): twins `rendered in a cleanup`, `rendered in a
                         // ref callback` (`solid_equiv`'s `exported_components`).
+                        if root == Root::Throws {
+                            return Position::Never;
+                        }
                         return match self.position(self.nodes.parent_id(ancestor)) {
                             Position::Module | Position::Root => Position::Root,
                             other => other,
                         };
                     }
-                    // A function written as a JSX child: the element above decides.
+                    // A function written as a JSX child, or as a control flow's `fallback` or
+                    // `children` value: the element above decides.
+                    let container = self.nodes.parent_id(ancestor);
                     if !matches!(
-                        self.nodes.parent_kind(ancestor),
+                        self.nodes.kind(container),
                         AstKind::JSXExpressionContainer(_)
                     ) || !matches!(
-                        self.nodes.parent_kind(self.nodes.parent_id(ancestor)),
-                        AstKind::JSXElement(_) | AstKind::JSXFragment(_)
+                        self.nodes.parent_kind(container),
+                        AstKind::JSXElement(_) | AstKind::JSXFragment(_) | AstKind::JSXAttribute(_)
                     ) {
                         return Position::Unowned;
                     }
@@ -218,6 +325,373 @@ impl Module<'_, '_> {
             previous = ancestor;
         }
         Position::Unowned
+    }
+
+    fn span(&self, node: NodeId) -> oxc_span::Span {
+        self.nodes.kind(node).span()
+    }
+
+    /// The name of the attribute `opening`'s child on the way up from `start` holds, where it
+    /// is `fallback` or `children` (a control flow's rendered slots).
+    fn slot_attribute(&self, start: NodeId, opening: NodeId) -> Option<&'static str> {
+        let attribute = std::iter::once(start)
+            .chain(self.nodes.ancestor_ids(start))
+            .find(|node| self.nodes.parent_id(*node) == opening)?;
+        let AstKind::JSXAttribute(attribute) = self.nodes.kind(attribute) else {
+            return None;
+        };
+        let JSXAttributeName::Identifier(name) = &attribute.name else {
+            return None;
+        };
+        match name.name.as_str() {
+            "fallback" => Some("fallback"),
+            "children" => Some("children"),
+            _ => None,
+        }
+    }
+
+    /// What the control flow `element` (the node `node`) does with its slot `slot`
+    /// (`children`, written as children or as the attribute, or `fallback`), Solid 2.0.4's
+    /// `Show`, `For`, `Repeat`, `Switch`, `Match`, `Errored`, `Loading`, `Portal` read: each
+    /// reads it in its own computations, unless a constant proves it never does (item 3 and
+    /// R5-B4 of lane B):
+    ///
+    /// - `Show`: `children` when `when` is truthy, `fallback` when it is falsy (no `when`:
+    ///   `undefined`).
+    /// - `Match`: only as a child of a `Switch` (alone it returns its props, which nothing
+    ///   renders): `children` when `when` is truthy and no earlier `Match` of its `Switch` has
+    ///   a constant truthy one; `Switch`'s `fallback` when none has.
+    /// - `For`: `children` a function, called per item (none for an empty array literal),
+    ///   `fallback` when the list is empty (never for a non-empty array literal); `Repeat`
+    ///   likewise by `count`.
+    /// - `Errored`, `Loading`: `fallback` on an error or a pending read, maybe.
+    /// - The `children` attribute where the element has children of its own (they replace it),
+    ///   a `fallback` of `Match` or `Portal` (never read): unowned.
+    fn flow_slot(
+        &self,
+        node: NodeId,
+        element: &oxc_ast::ast::JSXElement<'a>,
+        slot: &str,
+        from_attribute: bool,
+    ) -> Slot {
+        let JSXElementName::IdentifierReference(name) = &element.opening_element.name else {
+            return Slot::Unowned;
+        };
+        let Some(import) = self.import_of(self.reference_symbol(name)) else {
+            return Slot::Unowned;
+        };
+        if !CONTROL_FLOW.contains(&import) {
+            return Slot::Unowned;
+        }
+        let flow = import.1;
+        let own_children = element.children.iter().any(|child| {
+            !matches!(child, oxc_ast::ast::JSXChild::Text(text) if text.value.trim().is_empty())
+        });
+        if (from_attribute && slot == "children" && own_children)
+            || matches!((flow, slot), ("Match" | "Portal", "fallback"))
+        {
+            return Slot::Unowned;
+        }
+        if flow == "Match" && self.switch_of(node).is_none() {
+            return Slot::Unowned;
+        }
+        let constant = |flow: &str, slot: &str| -> Option<Slot> {
+            let never = |yes: bool| if yes { Slot::Never } else { Slot::Renders };
+            match flow {
+                "Show" => {
+                    let when = self.when(element)?;
+                    Some(never(if slot == "children" { !when } else { when }))
+                }
+                "Match" => {
+                    if self.earlier_match_taken(node) {
+                        return Some(Slot::Never);
+                    }
+                    Some(never(!self.when(element)?))
+                }
+                "Switch" => Some(never(slot == "fallback" && self.any_match_taken(element))),
+                "For" => {
+                    let each = Self::array_length(element, "each")?;
+                    Some(never(if slot == "children" {
+                        each == 0
+                            && if from_attribute {
+                                matches!(
+                                    attribute_expression(
+                                        Self::attribute(element, "children").ok().flatten()
+                                    )
+                                    .map(Expression::without_parentheses),
+                                    Some(
+                                        Expression::ArrowFunctionExpression(_)
+                                            | Expression::FunctionExpression(_)
+                                    )
+                                )
+                            } else {
+                                self.function_children(element)
+                            }
+                    } else {
+                        each > 0
+                    }))
+                }
+                "Repeat" => {
+                    let count = self.number(element, "count")?;
+                    Some(never(if slot == "children" {
+                        count <= 0.0
+                    } else {
+                        count > 0.0
+                    }))
+                }
+                _ => None,
+            }
+        };
+        constant(flow, slot).unwrap_or(Slot::Renders)
+    }
+
+    /// The `Switch` element whose direct child the `Match` element `node` is.
+    fn switch_of(&self, node: NodeId) -> Option<&'a oxc_ast::ast::JSXElement<'a>> {
+        let AstKind::JSXElement(parent) = self.nodes.parent_kind(node) else {
+            return None;
+        };
+        let JSXElementName::IdentifierReference(name) = &parent.opening_element.name else {
+            return None;
+        };
+        (self.import_of(self.reference_symbol(name)) == Some(("solid-js", "Switch")))
+            .then_some(parent)
+    }
+
+    /// The `Match` elements directly in `switch`, in order.
+    fn matches_of<'b>(
+        &self,
+        switch: &'b oxc_ast::ast::JSXElement<'a>,
+    ) -> impl Iterator<Item = &'b oxc_ast::ast::JSXElement<'a>> + use<'b, 'a, '_> {
+        switch.children.iter().filter_map(move |child| match child {
+            oxc_ast::ast::JSXChild::Element(element) => {
+                let JSXElementName::IdentifierReference(name) = &element.opening_element.name
+                else {
+                    return None;
+                };
+                (self.import_of(self.reference_symbol(name)) == Some(("solid-js", "Match")))
+                    .then_some(&**element)
+            }
+            _ => None,
+        })
+    }
+
+    /// Whether a `Match` before the `Match` element `node` in its `Switch` has a constant
+    /// truthy `when` (the `Switch` selects that one, or one before it).
+    fn earlier_match_taken(&self, node: NodeId) -> bool {
+        let Some(switch) = self.switch_of(node) else {
+            return false;
+        };
+        let span = self.span(node);
+        self.matches_of(switch)
+            .take_while(|element| element.span != span)
+            .any(|element| self.when(element) == Some(true))
+    }
+
+    /// Whether a `Match` of `switch` has a constant truthy `when`.
+    fn any_match_taken(&self, switch: &oxc_ast::ast::JSXElement<'a>) -> bool {
+        self.matches_of(switch)
+            .any(|element| self.when(element) == Some(true))
+    }
+
+    /// The value of `element`'s last attribute `name` (the one Solid reads): `Err` when absent
+    /// or after a spread (which may hold it), `Ok(None)` for a bare attribute.
+    fn attribute<'b>(
+        element: &'b oxc_ast::ast::JSXElement<'a>,
+        name: &str,
+    ) -> Result<Option<&'b oxc_ast::ast::JSXAttributeValue<'a>>, bool> {
+        for attribute in element.opening_element.attributes.iter().rev() {
+            match attribute {
+                oxc_ast::ast::JSXAttributeItem::SpreadAttribute(_) => return Err(false),
+                oxc_ast::ast::JSXAttributeItem::Attribute(attribute) if matches!(&attribute.name, JSXAttributeName::Identifier(id) if id.name == name) =>
+                {
+                    return Ok(attribute.value.as_ref());
+                }
+                oxc_ast::ast::JSXAttributeItem::Attribute(_) => {}
+            }
+        }
+        // Absent: `Err(true)` (no spread could hold it).
+        Err(true)
+    }
+
+    /// The truthiness of `element`'s `when` a constant proves (absent: `undefined`).
+    fn when(&self, element: &oxc_ast::ast::JSXElement<'a>) -> Option<bool> {
+        match Self::attribute(element, "when") {
+            Err(true) => Some(false),
+            Err(false) => None,
+            Ok(None) => Some(true),
+            Ok(Some(oxc_ast::ast::JSXAttributeValue::StringLiteral(text))) => {
+                Some(!text.value.is_empty())
+            }
+            Ok(value) => attribute_expression(value).and_then(|value| self.truthy(value)),
+        }
+    }
+
+    /// The length of the array literal `element`'s attribute `name` holds (no spread, holes
+    /// counted).
+    fn array_length(element: &oxc_ast::ast::JSXElement<'a>, name: &str) -> Option<usize> {
+        // Only a literal in place: an array a binding holds may be pushed to.
+        let value = attribute_expression(Self::attribute(element, name).ok()?)?;
+        let Expression::ArrayExpression(array) = value.without_parentheses() else {
+            return None;
+        };
+        if array.elements.iter().any(|element| {
+            matches!(
+                element,
+                oxc_ast::ast::ArrayExpressionElement::SpreadElement(_)
+            )
+        }) {
+            return None;
+        }
+        Some(array.elements.len())
+    }
+
+    /// The number literal `element`'s attribute `name` holds.
+    fn number(&self, element: &oxc_ast::ast::JSXElement<'a>, name: &str) -> Option<f64> {
+        let value = attribute_expression(Self::attribute(element, name).ok()?)?;
+        let Expression::NumericLiteral(number) = value.without_parentheses() else {
+            return None;
+        };
+        Some(number.value)
+    }
+
+    /// Whether `element`'s children are one function written in place (`{(x) => …}`).
+    fn function_children(&self, element: &oxc_ast::ast::JSXElement<'a>) -> bool {
+        let mut children = element.children.iter().filter(|child| {
+            !matches!(child, oxc_ast::ast::JSXChild::Text(text) if text.value.trim().is_empty())
+        });
+        let (Some(oxc_ast::ast::JSXChild::ExpressionContainer(container)), None) =
+            (children.next(), children.next())
+        else {
+            return false;
+        };
+        matches!(
+            container
+                .expression
+                .as_expression()
+                .map(Expression::without_parentheses),
+            Some(Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_))
+        )
+    }
+
+    /// The truthiness a constant proves `expression` has: a literal, `undefined`, `void`, `!`
+    /// of one, an object, array, function or class literal (truthy), a `const` binding nothing
+    /// writes bound to one, `import.meta.env`'s `DEV`, `PROD` and `SSR` where Vite's flags are
+    /// attested ([`Module::vite_env`]).
+    fn truthy(&self, expression: &Expression<'_>) -> Option<bool> {
+        self.truthy_at(expression, 0)
+    }
+
+    fn truthy_at(&self, expression: &Expression<'_>, depth: usize) -> Option<bool> {
+        if depth > 8 {
+            return None;
+        }
+        match expression.without_parentheses() {
+            Expression::BooleanLiteral(literal) => Some(literal.value),
+            Expression::NullLiteral(_) => Some(false),
+            Expression::NumericLiteral(literal) => {
+                Some(literal.value != 0.0 && !literal.value.is_nan())
+            }
+            Expression::BigIntLiteral(literal) => {
+                Some(!literal.value.as_str().trim_start_matches('0').is_empty())
+            }
+            Expression::StringLiteral(literal) => Some(!literal.value.is_empty()),
+            Expression::TemplateLiteral(template) if template.expressions.is_empty() => {
+                Some(template.quasis.iter().any(|quasi| {
+                    quasi
+                        .value
+                        .cooked
+                        .as_ref()
+                        .is_none_or(|text| !text.is_empty())
+                }))
+            }
+            Expression::ArrayExpression(_)
+            | Expression::ObjectExpression(_)
+            | Expression::ArrowFunctionExpression(_)
+            | Expression::FunctionExpression(_)
+            | Expression::ClassExpression(_) => Some(true),
+            Expression::UnaryExpression(unary) => match unary.operator {
+                oxc_syntax::operator::UnaryOperator::Void => Some(false),
+                oxc_syntax::operator::UnaryOperator::LogicalNot => self
+                    .truthy_at(&unary.argument, depth + 1)
+                    .map(|value| !value),
+                _ => None,
+            },
+            Expression::Identifier(identifier) => {
+                let Some(symbol) = self.reference_symbol(identifier) else {
+                    // The global `undefined` (no binding of the module's shadows it).
+                    return (identifier.name == "undefined").then_some(false);
+                };
+                self.constant(symbol)
+                    .and_then(|init| self.truthy_at(init, depth + 1))
+            }
+            Expression::StaticMemberExpression(member) if self.vite_env => {
+                let Expression::StaticMemberExpression(env) = member.object.without_parentheses()
+                else {
+                    return None;
+                };
+                if env.property.name != "env"
+                    || !matches!(env.object.without_parentheses(), Expression::ImportMeta(_))
+                {
+                    return None;
+                }
+                match member.property.name.as_str() {
+                    "DEV" => Some(true),
+                    "PROD" | "SSR" => Some(false),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a constant proves `expression` nullish (`??`'s left side).
+    fn nullish(&self, expression: &Expression<'_>) -> Option<bool> {
+        match expression.without_parentheses() {
+            Expression::NullLiteral(_) => Some(true),
+            Expression::UnaryExpression(unary)
+                if unary.operator == oxc_syntax::operator::UnaryOperator::Void =>
+            {
+                Some(true)
+            }
+            Expression::Identifier(identifier)
+                if identifier.name == "undefined"
+                    && self.reference_symbol(identifier).is_none() =>
+            {
+                Some(true)
+            }
+            Expression::BooleanLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::StringLiteral(_)
+            | Expression::BigIntLiteral(_)
+            | Expression::TemplateLiteral(_)
+            | Expression::ArrayExpression(_)
+            | Expression::ObjectExpression(_)
+            | Expression::ArrowFunctionExpression(_)
+            | Expression::FunctionExpression(_)
+            | Expression::ClassExpression(_) => Some(false),
+            _ => None,
+        }
+    }
+
+    /// The initializer of `symbol` where it is a `const` binding nothing writes (its value
+    /// wherever it is read after its declaration; before it, the read throws, so never runs).
+    fn constant(&self, symbol: SymbolId) -> Option<&'a Expression<'a>> {
+        if self.scoping.symbol_is_mutated(symbol) {
+            return None;
+        }
+        let declaration = self.scoping.symbol_declaration(symbol);
+        let AstKind::VariableDeclarator(declarator) = self.nodes.kind(declaration) else {
+            return None;
+        };
+        let AstKind::VariableDeclaration(declaration) = self.nodes.parent_kind(declaration) else {
+            return None;
+        };
+        if declaration.kind != VariableDeclarationKind::Const
+            || !matches!(declarator.id, BindingPattern::BindingIdentifier(_))
+        {
+            return None;
+        }
+        declarator.init.as_ref()
     }
 
     /// What the reference at `node` (an identifier reference of a component or an import)
@@ -261,6 +735,18 @@ impl Module<'_, '_> {
 
 use oxc_span::GetSpan;
 
+/// The expression an attribute's value holds (`{…}`), if any.
+fn attribute_expression<'b, 'a>(
+    value: Option<&'b oxc_ast::ast::JSXAttributeValue<'a>>,
+) -> Option<&'b Expression<'a>> {
+    match value? {
+        oxc_ast::ast::JSXAttributeValue::ExpressionContainer(container) => {
+            container.expression.as_expression()
+        }
+        _ => None,
+    }
+}
+
 /// The function node `expression` holds (a function or an arrow), if it is one.
 fn function_node<'a>(nodes: &AstNodes<'a>, expression: &Expression<'a>) -> Option<NodeId> {
     let span = expression.without_parentheses().span();
@@ -276,7 +762,7 @@ fn function_node<'a>(nodes: &AstNodes<'a>, expression: &Expression<'a>) -> Optio
 
 /// What the module at `path` (`text`) says (see the module documentation); `None` when it
 /// does not parse.
-pub(super) fn read_module(path: &str, text: &str) -> Option<Reading> {
+pub(super) fn read_module(path: &str, text: &str, vite_env: bool) -> Option<Reading> {
     solid_kernel::work::add(text.len());
     let allocator = Allocator::default();
     let source_type = solid_syntax::source_type(path).ok()?;
@@ -550,22 +1036,33 @@ pub(super) fn read_module(path: &str, text: &str) -> Option<Reading> {
         }
     }
     // The roots' callbacks.
-    let mut roots: FxHashSet<NodeId> = FxHashSet::default();
+    let mut roots: FxHashMap<NodeId, (Root, Option<NodeId>)> = FxHashMap::default();
     for node in nodes.iter() {
         solid_kernel::work::tick();
         match node.kind() {
             AstKind::CallExpression(call) => {
-                let root = is_import(&call.callee, &["@solidjs/web"], "render")
-                    || is_import(&call.callee, &["@solidjs/web"], "hydrate")
-                    || is_import(&call.callee, &["solid-js"], "createRoot");
-                if root
+                // `hydrate` is none: it reads `globalThis._$HY` before it runs the code, which
+                // only a server render's hydration script defines (R5-B5: in a page with
+                // none it throws, `C` never runs), and no fact here proves that script and
+                // the markup it hydrates.
+                let root = if call.arguments.iter().any(Argument::is_spread) {
+                    // `render(...args)`: no callback in place, no element known.
+                    None
+                } else if is_import(&call.callee, &["@solidjs/web"], "render") {
+                    Some((Root::Render, Some(node.id())))
+                } else if is_import(&call.callee, &["solid-js"], "createRoot") {
+                    Some((Root::Created, None))
+                } else {
+                    None
+                };
+                if let Some(root) = root
                     && let Some(Argument::ArrowFunctionExpression(arrow)) = call.arguments.first()
                 {
-                    roots.insert(arrow.node_id.get());
-                } else if root
+                    roots.insert(arrow.node_id.get(), root);
+                } else if let Some(root) = root
                     && let Some(Argument::FunctionExpression(function)) = call.arguments.first()
                 {
-                    roots.insert(function.node_id.get());
+                    roots.insert(function.node_id.get(), root);
                 }
                 // `require(…)`: a literal names its module whole; anything else may be any.
                 if let Expression::Identifier(callee) = call.callee.without_parentheses()
@@ -608,25 +1105,46 @@ pub(super) fn read_module(path: &str, text: &str) -> Option<Reading> {
             _ => {}
         }
     }
-    let module = Module {
+    let mut module = Module {
         scoping,
         nodes,
         imports,
         locals,
         functions,
-        roots,
+        roots: FxHashMap::default(),
+        vite_env,
     };
+    // `render`'s element: missing or a constant falsy one throws before the code runs.
+    module.roots = roots
+        .into_iter()
+        .map(|(callback, (root, call))| {
+            let throws = call.is_some_and(|call| {
+                let AstKind::CallExpression(call) = module.nodes.kind(call) else {
+                    return false;
+                };
+                call.arguments.get(1).is_none_or(|element| {
+                    element
+                        .as_expression()
+                        .is_some_and(|element| module.truthy(element) == Some(false))
+                })
+            });
+            (callback, if throws { Root::Throws } else { root })
+        })
+        .collect();
     // Each `lazy` component renders its target where its own tag is evaluated.
     for (symbol, target) in &lazies {
         let index = module.locals[symbol];
         match target {
-            Some((specifier, name)) => reading.uses.push((
-                Target::Import {
-                    specifier: specifier.clone(),
-                    name: name.clone(),
-                },
-                Position::Node(index),
-            )),
+            Some((specifier, name)) => {
+                reading.lazy_targets.insert(index, specifier.clone());
+                reading.uses.push((
+                    Target::Import {
+                        specifier: specifier.clone(),
+                        name: name.clone(),
+                    },
+                    Position::Node(index),
+                ));
+            }
             None => reading.opaque_all = true,
         }
     }
@@ -764,19 +1282,22 @@ fn namespace_uses(
     }
 }
 
-/// What [`read_module`] read of a module (by file, path and text), kept across computations.
+/// What [`read_module`] read of a module (by file, path, text and whether Vite's
+/// `import.meta.env` flags are attested for it), kept across computations.
 pub(super) type ReadingOf<'r> =
-    dyn FnMut(FileId, &str, &str) -> Option<std::sync::Arc<Reading>> + 'r;
+    dyn FnMut(FileId, &str, &str, bool) -> Option<std::sync::Arc<Reading>> + 'r;
 
 /// The project's owned components (see the module documentation): by module and the function
-/// node's span.
+/// node's span; and the modules a `lazy` wrapper among them loads as it renders (review 5 of
+/// lane B, R5-F2: the client build loads them).
 pub(super) fn compute<'f, R: Resolver>(
     graph: &ModuleGraph<R>,
     facts: &impl Fn(FileId) -> FileFacts<'f>,
     reading_of: &mut ReadingOf<'_>,
     names: &mut dyn FnMut(&str, &str, FileId) -> bool,
     client: &FxHashSet<FileId>,
-) -> FxHashSet<(FileId, Span)> {
+    vite_env: &FxHashSet<FileId>,
+) -> (FxHashSet<(FileId, Span)>, Vec<FileId>) {
     let mut readings: FxHashMap<FileId, std::sync::Arc<Reading>> = FxHashMap::default();
     // Each module's specifiers: the project file each names, `None` for a package's.
     let mut edges: FxHashMap<FileId, FxHashMap<String, Option<FileId>>> = FxHashMap::default();
@@ -790,12 +1311,13 @@ pub(super) fn compute<'f, R: Resolver>(
         {
             continue;
         }
-        let Some(reading) = read(graph, facts, path).and_then(|text| reading_of(file, path, &text))
+        let Some(reading) = read(graph, facts, path)
+            .and_then(|text| reading_of(file, path, &text, vite_env.contains(&file)))
         else {
-            return FxHashSet::default();
+            return Default::default();
         };
         if reading.opaque_all {
-            return FxHashSet::default();
+            return Default::default();
         }
         let mut named: FxHashMap<String, Option<FileId>> = FxHashMap::default();
         // An import the resolver deferred names a package under `node_modules`
@@ -824,12 +1346,12 @@ pub(super) fn compute<'f, R: Resolver>(
                     {
                         None
                     } else {
-                        return FxHashSet::default();
+                        return Default::default();
                     }
                 }
                 GraphTarget::File(next) => {
                     let Some(next_path) = graph.path(next) else {
-                        return FxHashSet::default();
+                        return Default::default();
                     };
                     if next_path
                         .split('/')
@@ -839,12 +1361,12 @@ pub(super) fn compute<'f, R: Resolver>(
                     } else if names(path, &record.specifier, next) {
                         Some(next)
                     } else {
-                        return FxHashSet::default();
+                        return Default::default();
                     }
                 }
             };
             match named.get(&record.specifier) {
-                Some(found) if *found != next => return FxHashSet::default(),
+                Some(found) if *found != next => return Default::default(),
                 _ => {
                     named.insert(record.specifier.clone(), next);
                 }
@@ -907,7 +1429,7 @@ pub(super) fn compute<'f, R: Resolver>(
             match target_file(file, specifier) {
                 Ok(Some(next)) => opaque.push(next),
                 Ok(None) => {}
-                Err(()) => return FxHashSet::default(),
+                Err(()) => return Default::default(),
             }
         }
     }
@@ -943,7 +1465,7 @@ pub(super) fn compute<'f, R: Resolver>(
                 Target::Local(index) => (file, *index),
                 Target::Import { specifier, name } => {
                     let Ok(next) = target_file(file, specifier) else {
-                        return FxHashSet::default();
+                        return Default::default();
                     };
                     let Some(next) = next else {
                         continue;
@@ -969,7 +1491,7 @@ pub(super) fn compute<'f, R: Resolver>(
                 // A root in a module the client build does not load renders nothing.
                 Position::Root if client.contains(&file) => roots.push(component),
                 Position::Root => {}
-                Position::Module => {}
+                Position::Module | Position::Never => {}
             }
         }
     }
@@ -985,13 +1507,21 @@ pub(super) fn compute<'f, R: Resolver>(
             stack.extend(next.iter().copied());
         }
     }
-    owned
+    let loaded: Vec<FileId> = owned
+        .iter()
+        .filter_map(|(file, index)| {
+            let specifier = readings.get(file)?.lazy_targets.get(index)?;
+            target_file(*file, specifier).ok().flatten()
+        })
+        .collect();
+    let owned = owned
         .into_iter()
         .filter_map(|(file, index)| {
             let reading = readings.get(&file)?;
             (!reading.lazy.contains(&index)).then_some((file, *reading.nodes.get(index)?))
         })
-        .collect()
+        .collect();
+    (owned, loaded)
 }
 
 /// A specifier that names an asset or a virtual module, never a module of the project's

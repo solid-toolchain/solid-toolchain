@@ -1652,6 +1652,8 @@ pub struct Calls {
     functions: Vec<FnInfo>,
     /// By function: it escapes only by an export ([`Calls::exported_only`]).
     exported_only: Vec<bool>,
+    /// [`Calls::anonymous_default`].
+    anonymous_default: Option<FnId>,
     by_node: FxHashMap<NodeId, FnId>,
     /// Sites by target, and the offsets of each target's.
     sites: Vec<Site>,
@@ -1783,6 +1785,7 @@ impl Calls {
             flows: Vec::new(),
             flow: Flow::default(),
             pending: FxHashMap::default(),
+            anonymous_default: None,
             classified: vec![false; scoping.references_len()],
             uses: Vec::new(),
             decorators: Vec::new(),
@@ -1951,6 +1954,14 @@ impl Calls {
         self.bindings
             .iter()
             .map(|(&symbol, &function)| (symbol, function))
+    }
+
+    /// The anonymous function the module's `export default` declares in place (`export
+    /// default function () {}`, `export default () => …`, no parentheses): no binding holds
+    /// it, so nothing of the module's own may reach it but the export (review 5 of lane B,
+    /// R5-F3: what a plain binding is to a named component).
+    pub fn anonymous_default(&self) -> Option<FnId> {
+        self.anonymous_default
     }
 
     /// Every function some plain binding holds: [`Calls::plainly_bound`]'s, all at once.
@@ -3029,6 +3040,9 @@ struct Walk<'s> {
     flow: Flow,
     /// Function nodes not entered yet, with what their parent knows.
     pending: FxHashMap<NodeId, Pending>,
+    /// The anonymous function `export default` declares (`export default function () {}`,
+    /// `export default () => …`): no binding holds it, the export is its only name.
+    anonymous_default: Option<NodeId>,
     /// References already classified by their parent.
     classified: Vec<bool>,
     uses: Vec<RawUse>,
@@ -5324,6 +5338,7 @@ impl<'a> Visit<'a> for Walk<'_> {
                 Some(id) => self.exported_binding(id),
                 None => {
                     self.pending.insert(function.node_id(), Pending::Exported);
+                    self.anonymous_default = Some(function.node_id());
                 }
             },
             ExportDefaultDeclarationKind::ClassDeclaration(class) => {
@@ -5333,6 +5348,15 @@ impl<'a> Visit<'a> for Walk<'_> {
             }
             declaration => {
                 if let Some(expression) = declaration.as_expression() {
+                    match expression {
+                        Expression::ArrowFunctionExpression(arrow) => {
+                            self.anonymous_default = Some(arrow.node_id());
+                        }
+                        Expression::FunctionExpression(function) if function.id.is_none() => {
+                            self.anonymous_default = Some(function.node_id());
+                        }
+                        _ => {}
+                    }
                     self.classify(expression, UseKind::Export, None);
                     self.pend(expression, Pending::Exported);
                 }
@@ -6797,9 +6821,13 @@ impl Walk<'_> {
         }
         close(&mut open, &mut bounds, u32::MAX);
 
+        let anonymous_default = self
+            .anonymous_default
+            .and_then(|node| self.by_node.get(&node).copied());
         Calls {
             functions,
             exported_only,
+            anonymous_default,
             by_node: self.by_node,
             sites,
             sites_at,

@@ -166,6 +166,8 @@ The gate at `8980badd` (`gate2-pr10.md`). Each reproducer is a failing test firs
 
 ## Limits
 
+- **A component whose only root is a callback passed by name** (`const f = () => <C />;
+  render(f, el)`) is not entered: only a callback written in place is (item 2).
 - **An exported component is assumed to be rendered by Solid** (ruling RC). An importer that
   calls it as a plain function with no owner, or renders it while a cleanup runs, gets no
   error from this write. Each needs code outside the module: `C()` with no owner open,
@@ -475,7 +477,13 @@ first store write, a literal signal read or a memo's compute needs the host's fa
 - **Read**: a read runs no code. Broken by a read hook (`setReadWatch`, the only setter of
   `DEV.hooks.onRead`) and a diagnostics listener (`devRead` emits).
 
-A records listener (`OBSERVE.records`, caught by Solid) and the attribution engine break none.
+A records listener that never touches what it receives (`OBSERVE.records`, caught by Solid) and
+the attribution engine's own code break none. A records listener that names its arguments breaks
+all three: Solid hands it live nodes, and setting a node's `CONFIG_CHILDREN_FORBIDDEN` bit stops
+the next `createComponent` before the component's setup (review 5 of lane B, R5-B3: twin
+`pure_writes::records_listeners_mutating_nodes`). Reading the registry's symbols
+(`Symbol.for("@solidjs/signals/observe/attribution")`, whose hook object the core calls at every
+compute, or any key not a literal) is a hook route too (R5-B2: twin `attribution-hook`).
 The project host (`solid_project::instrumentation::program`) computes each premise over the
 program: the project's own modules and the installed packages that import Solid, where no module
 references a hook breaking it, plus what the development server loads into the page. That is read
@@ -508,6 +516,46 @@ hydration wraps both alike (`hydrateSignalLike`), and `solid-js`' `server.js` al
 (`createDeferred(() => { setCount(count() + 1); … })` at module level) is reported, the
 write throwing "(in computed)" (twin C2-018; `solid_equiv`'s `pure_writes` m7; a `lazy` twin,
 m8, never computes and is silent).
+
+## Lane B part 13: roots, control flow, and review 5
+
+- **A local component rendered from a root of its own module** (item 2). The callback written in
+  place as the first argument of `createRoot` (`solid-js`) or `render(fn, el)` (`@solidjs/web`,
+  two arguments, no spread) is entered where its call runs (`Entry::Root`): the components it
+  renders, nested ones included, are reached. Under `createRoot` the write is reported at once;
+  under `render` only where the project host proves the component owned (`Ask::Owned`, which
+  proves the page, the mount and every other invocation). `hydrate` is no root: it reads
+  `globalThis._$HY` before its code, which only a server render's hydration script defines (in a
+  page with none it throws: R5-B5), and no fact here proves that script and the markup it
+  hydrates. Twin: `pure_writes::local_components_in_roots` (render, nested, `createRoot`, the
+  setter's temporal dead zone, a root rendered from a cleanup).
+- **Control flow that provably never renders** (item 3, R5-B4). A render form is not reached
+  where a constant proves its slot never renders: `<Show when={false}>`'s children (no `when`:
+  `undefined`), `<Show when={true}>`'s fallback, `<Match when={false}>`'s children and every
+  `Match` after one whose `when` is a constant truthy (and the `Switch`'s fallback then),
+  `<For each={[]}>`'s function children and a non-empty literal list's fallback, `<Repeat
+  count={0}>`'s children, `false && …`, `1 || …`, a non-nullish `?? …`, a constant ternary,
+  `if (false)` (a `const` bound to a literal counts; `import.meta.env.DEV` is true and `PROD` and
+  `SSR` false where the host attests Vite's flags), `while (false)`, and `render(fn, null)` (or
+  with no element: the development build throws before `fn`). **An unknown condition renders,
+  maybe: it counts as reached** (`<Show when={props.on}>`, `{flag() && <C />}`), the owner's
+  ruling. A `Match` outside a `Switch` renders nothing (it returns its props), and a `For` over
+  an empty list whose children are no function still reads them as it starts (reached). Twins:
+  `pure_writes::owned_slots` (each never-rendered slot runs no write; each rendered slot, an
+  unknown `when` that holds among them, throws), pinned in `solid_project`'s
+  `owned_components_constant_slots_item3`.
+- **A control flow's `fallback` and `children` attributes** (R5-F1) render in its computations:
+  `<Errored fallback={<C />}>`, `fallback={(err, reset) => <C />}`, `<Show when={false}
+  fallback={<C />}>`, `<Loading fallback>`, `<Show children={<C />} />` (where the element has no
+  JSX children, which replace the attribute). `Match`'s and `Portal`'s `fallback` is never read.
+- **`lazy(() => import("./c"))`** (R5-F2): a wrapper the owned walk proves rendered from a root
+  loads its module in the client build, so `c`'s components are judged there.
+- **An anonymous `export default` component** (R5-F3, `export default () => …`, `export default
+  function () {}`) is an exported component as a named one is: its export is its only name
+  (`Calls::anonymous_default`).
+- **The page's scripts that run** (R5-B6): a `<template>`'s or a `<noscript>`'s module script is
+  bundled and never runs; only those a browser runs are the client build's entries (Chromium:
+  `solid_equiv`'s `page_scripts`).
 
 ## eslint-plugin-solid 0.20.1's invalid cases this rule leaves silent, and #8
 

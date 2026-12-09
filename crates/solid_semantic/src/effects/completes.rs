@@ -775,6 +775,8 @@ pub struct Completion {
     /// Each registration F1-T proves returns in the client build ([`Items::timer`]), in source
     /// order: fact F1-Q's candidates ([`Completion::registrations`]).
     registrations: Vec<Registration>,
+    /// The roots `render(fn, el)` of `@solidjs/web` ([`Completion::roots`]).
+    roots: Vec<(FnId, Span)>,
     /// Per registration (in [`Completion::registrations`]' order), whether the caller vouches
     /// that the event loop gets to its callback ([`Completion::vouch_event_loop`]); unset (none
     /// vouched) otherwise.
@@ -1218,6 +1220,7 @@ impl Completion {
                 runs_code: FxHashSet::default(),
                 settled: Vec::new(),
                 registrations: Vec::new(),
+                roots: Vec::new(),
                 event_loop: std::cell::OnceCell::new(),
                 blame: std::cell::Cell::new(Blame::None),
                 blames: RefCell::default(),
@@ -1811,6 +1814,17 @@ impl Completion {
     /// (`crate::executes::Entry::Timer`).
     pub fn registrations(&self) -> &[Registration] {
         &self.registrations
+    }
+
+    /// The module's calls of `render(fn, el, …)` and `hydrate(fn, el, …)`, the import itself
+    /// of `@solidjs/web` (a plain callee, no `?.`, no spread), whose first argument is a
+    /// function or an arrow written in place, neither `async` nor a generator: that callback,
+    /// and the call's span. Solid 2.0.4 calls it under a fresh root (`createRoot`) while the
+    /// call runs (`hydrate` may wait for `DOMContentLoaded`), where the element exists
+    /// (development throws otherwise) and, for `hydrate`, the page carries Solid's bootstrap:
+    /// the owner's app-renders premise (`executes`' `Entry::Root`).
+    pub fn roots(&self) -> &[(FnId, Span)] {
+        &self.roots
     }
 
     /// Whether the caller vouched that the event loop gets to the callback of the registration
@@ -3441,6 +3455,43 @@ impl Items<'_> {
                         .map(|path| (symbol, path.into_boxed_slice())),
                 );
             }
+        }
+    }
+
+    /// Records `call` among [`Completion::roots`] where it is one.
+    fn root_call(&mut self, call: &CallExpression<'_>) {
+        let Expression::Identifier(callee) = call.callee.get_inner_expression() else {
+            return;
+        };
+        if call.optional
+            || call.arguments.len() < 2
+            || call.arguments.iter().any(Argument::is_spread)
+        {
+            return;
+        }
+        let Some(symbol) = self.symbol(callee) else {
+            return;
+        };
+        if !self.imports.get(symbol).is_some_and(|import| {
+            &*import.source == "@solidjs/web"
+                // Not `hydrate`: it reads `globalThis._$HY` before its code, which only a
+                // server render's hydration script defines (R5-B5).
+                && import.imported.as_str() == "render"
+        }) {
+            return;
+        }
+        let node = match call.arguments[0]
+            .as_expression()
+            .map(Expression::get_inner_expression)
+        {
+            Some(Expression::ArrowFunctionExpression(arrow)) => arrow.node_id(),
+            Some(Expression::FunctionExpression(function)) => function.node_id(),
+            _ => return,
+        };
+        if let Some(callback) = self.calls.function(node)
+            && !self.calls.get(callback).deferred
+        {
+            self.record.roots.push((callback, call.span));
         }
     }
 
@@ -6473,6 +6524,7 @@ impl Items<'_> {
             Expression::CallExpression(call) => {
                 self.callee(&call.callee);
                 self.store_created(call);
+                self.root_call(call);
                 self.call(call);
             }
             Expression::StaticMemberExpression(member) => {

@@ -363,6 +363,7 @@ impl Check for NoStoreMutationOutsideSetter {
                 exported_functions: true,
                 // Ruling Mount: opt-in is its own PR (the J delta gate).
                 mount: false,
+                roots: false,
             });
         }
         for (target, at) in module_writes {

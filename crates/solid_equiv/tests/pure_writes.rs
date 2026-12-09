@@ -600,6 +600,11 @@ struct Ran {
     errors: Vec<String>,
 }
 
+/// [`run_dev_hosted`] under a development server's prelude (`runner/dev_server.cjs`).
+fn run_dev_prelude(cases: &[(String, String, Option<String>)], prelude: &str) -> Vec<Ran> {
+    run_dev_with(cases, Some(prelude))
+}
+
 /// Runs the compiled cases in the development build (`runner/dev_writes.cjs`).
 fn run_dev(cases: &[(String, String)]) -> Vec<Ran> {
     let hosted: Vec<(String, String, Option<String>)> = cases
@@ -612,6 +617,10 @@ fn run_dev(cases: &[(String, String)]) -> Vec<Ran> {
 /// [`run_dev`], each case with its importer where it has one: the probe is then served as
 /// `./component.js`, and the importer renders it its own way.
 fn run_dev_hosted(cases: &[(String, String, Option<String>)]) -> Vec<Ran> {
+    run_dev_with(cases, None)
+}
+
+fn run_dev_with(cases: &[(String, String, Option<String>)], prelude: Option<&str>) -> Vec<Ran> {
     let backend = Backend::parse("ours+dev=true").unwrap();
     let input: Vec<serde_json::Value> = cases
         .iter()
@@ -624,7 +633,7 @@ fn run_dev_hosted(cases: &[(String, String, Option<String>)]) -> Vec<Ran> {
                     .compile(key, "host.tsx", host, Mode::Dom)
                     .unwrap_or_else(|error| panic!("{key} (host): {error}"))
             });
-            serde_json::json!({ "key": key, "probe": probe, "host": host })
+            serde_json::json!({ "key": key, "probe": probe, "host": host, "prelude": prelude })
         })
         .collect();
     let mut child = std::process::Command::new("node")
@@ -1453,4 +1462,480 @@ fn owned_by_host(id: &str, component: &str, body: &str) -> bool {
     let owned = !project.builds().owned_in(file).is_empty();
     let _ = std::fs::remove_dir_all(&dir);
     owned
+}
+
+/// Lane B item 2: a local component rendered only through a root's callback in its own module
+/// (`render(() => <C />, el)`, `createRoot(() => <C />)`, a component that one renders), set
+/// up by Solid 2.0.4's `createComponent` under the root: the development build throws on the
+/// write in its setup (`REACTIVE_WRITE_IN_OWNED_SCOPE`), out of the module's evaluation. The
+/// rule reports it where the project host proves the component owned (`Ask::Owned`,
+/// `builds/owned.rs`; a `createRoot` callback is a Solid site of the module's, reported at
+/// once). Twins: the root called before the setter's declaration (its temporal dead zone
+/// throws first), a root rendered from a cleanup (the guard stands down: the write runs).
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn local_components_in_roots() {
+    const HEADER: &str = "import { createSignal, createRoot, onCleanup } from \"solid-js\";\nimport { render } from \"@solidjs/web\";\n";
+    // (id, body, the rule's verdict: "owned" asked of the host, "direct", or silent; the
+    // development build's error, a substring; whether the host proves the component owned)
+    let cases: &[(&str, &str, &str, &str, bool)] = &[
+        (
+            "render",
+            "function Local() { const [a, setA] = createSignal(0); __w(\"c\"), setA(1), __ok(\"c\"); return <p>{a()}</p>; }\nrender(() => <Local />, document.body);",
+            "owned",
+            "REACTIVE_WRITE_IN_OWNED_SCOPE",
+            true,
+        ),
+        (
+            "nested",
+            "function Inner() { const [a, setA] = createSignal(0); __w(\"c\"), setA(1), __ok(\"c\"); return <p>{a()}</p>; }\nfunction Outer() { return <div><Inner /></div>; }\nrender(() => <Outer />, document.body);",
+            "owned",
+            "REACTIVE_WRITE_IN_OWNED_SCOPE",
+            true,
+        ),
+        (
+            "createRoot",
+            "function Local() { const [a, setA] = createSignal(0); __w(\"c\"), setA(1), __ok(\"c\"); return <p>{a()}</p>; }\ncreateRoot(() => <Local />);",
+            "direct",
+            "REACTIVE_WRITE_IN_OWNED_SCOPE",
+            true,
+        ),
+        (
+            "temporal dead zone",
+            "function Local() { __w(\"c\"), setA(1), __ok(\"c\"); return <p />; }\nrender(() => <Local />, document.body);\nconst [a, setA] = createSignal(0);",
+            "",
+            // The compiled module's destructuring declares `setA` before its value: the call
+            // throws before any write (a TDZ `ReferenceError` uncompiled).
+            "setA is not a function",
+            true,
+        ),
+        (
+            "rendered in a cleanup",
+            "function Local() { const [a, setA] = createSignal(0); __w(\"c\"), setA(1), __ok(\"c\"); return <p>{a()}</p>; }\nconst dispose = createRoot((d) => { onCleanup(() => { render(() => <Local />, document.body); }); return d; });\ndispose();",
+            "",
+            "",
+            false,
+        ),
+    ];
+    let mut failures = Vec::new();
+    let sources: Vec<(String, String, Option<String>)> = cases
+        .iter()
+        .map(|(id, body, ..)| {
+            (
+                (*id).to_owned(),
+                flagged(&format!("{HEADER}{body}\n")),
+                None,
+            )
+        })
+        .collect();
+    let ran = run_dev_hosted(&sources);
+    for ((id, _, verdict, error, owned), ((_, source, _), ran)) in
+        cases.iter().zip(sources.iter().zip(&ran))
+    {
+        let reports = reported(source);
+        let asked = owned_questions_text(source);
+        let rule = match (reports.is_empty(), asked.is_empty()) {
+            (false, _) => "direct",
+            (true, false) => "owned",
+            (true, true) => "",
+        };
+        if rule != *verdict {
+            failures.push(format!(
+                "{id}: the rule {rule:?} (reports {reports:?}, asked {asked:?}), declared {verdict:?}"
+            ));
+        }
+        let threw = ran
+            .errors
+            .iter()
+            .find(|e| !error.is_empty() && e.contains(error));
+        if error.is_empty() {
+            if !ran.errors.is_empty() {
+                failures.push(format!("{id}: errors {:?}", ran.errors));
+            }
+        } else if threw.is_none() {
+            failures.push(format!("{id}: errors {:?}, declared {error}", ran.errors));
+        }
+        let host = owned_local_by_host(id, source);
+        if host != *owned {
+            failures.push(format!(
+                "{id}: the host's owned answer {host}, declared {owned}"
+            ));
+        }
+        // A report (direct, or asked and answered yes) is the owned-scope throw.
+        if (rule == "direct" || (rule == "owned" && host))
+            && *error != "REACTIVE_WRITE_IN_OWNED_SCOPE"
+        {
+            failures.push(format!("{id}: reported, and the write does not throw so"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The writes the rule gates on `Ask::Owned` in `source` (their text).
+fn owned_questions_text(source: &str) -> Vec<String> {
+    let allocator = Allocator::default();
+    let document = Document::new(source, "probe.tsx");
+    let module = solid_syntax::parse(&allocator, &document).expect("a probe parses");
+    let render = solid_semantic::host::RenderConfig {
+        build: Ok(solid_semantic::host::Build::Client),
+        uninstrumented: solid_semantic::host::Uninstrumented::PROVEN,
+        ..solid_semantic::host::RenderConfig::UNKNOWN
+    };
+    let options = AnalysisOptions {
+        host: solid_semantic::host::Host {
+            render: &render,
+            ..solid_semantic::host::Host::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let check = solid_check::rule("solid/no-write-in-pure-computation").expect("the rule");
+    let checked = solid_check::run_typed(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[solid_check::RuleSetting::new(check, Severity::Warning)],
+        &solid_check::Shared::default(),
+    );
+    checked
+        .pending
+        .iter()
+        .filter(|case| {
+            case.questions
+                .iter()
+                .any(|question| question.ask == solid_check::types::Ask::Owned)
+        })
+        .flat_map(|case| &case.yes)
+        .map(|diagnostic| {
+            let before = &source[..diagnostic.span.start as usize];
+            let at = before.rfind("__w_").expect("a marked write") + 4;
+            let end = source[at..].find(' ').expect("a key") + at;
+            source[at..end].to_owned()
+        })
+        .collect()
+}
+
+/// Whether the project host proves a component of `source` (the page's only module,
+/// `index.jsx`) owned (`solid_project::builds::owned`), Solid 2.0.4 installed.
+fn owned_local_by_host(id: &str, source: &str) -> bool {
+    let dir = std::env::temp_dir().join(format!(
+        "solid-equiv-owned-local-{}-{}",
+        std::process::id(),
+        id.replace(' ', "-")
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::create_dir_all(dir.join("node_modules/@solidjs")).unwrap();
+    let store = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../node_modules/.pnpm");
+    for (name, prefix) in [
+        ("solid-js", "solid-js@2.0.4"),
+        ("@solidjs/web", "@solidjs+web@2.0.4"),
+    ] {
+        let entry = std::fs::read_dir(&store)
+            .expect("pnpm install")
+            .flatten()
+            .find(|entry| entry.file_name().to_string_lossy().starts_with(prefix))
+            .unwrap_or_else(|| panic!("{prefix} in {}", store.display()));
+        std::os::unix::fs::symlink(
+            entry.path().join("node_modules").join(name),
+            dir.join("node_modules").join(name),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        dir.join("package.json"),
+        r#"{ "type": "module", "scripts": { "dev": "vite" } }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("index.html"),
+        r#"<!doctype html><html><body><script type="module" src="/src/index.jsx"></script></body></html>"#,
+    )
+    .unwrap();
+    let files = [
+        (dir.join("src/index.jsx"), source.to_owned()),
+        (
+            dir.join("vite.config.js"),
+            "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid()] };\n"
+                .to_owned(),
+        ),
+    ];
+    for (path, text) in &files {
+        std::fs::write(path, text).unwrap();
+    }
+    let resolver = solid_resolve::NodeResolver::new(solid_resolve::ResolveOptions {
+        lazy: true,
+        ..solid_resolve::ResolveOptions::default()
+    })
+    .with_workspace(vec![dir.clone()]);
+    let mut project =
+        solid_project::Project::with_checks(resolver, solid_project::Checks::default());
+    let texts: Vec<(String, String)> = files
+        .iter()
+        .map(|(path, text)| (path.display().to_string(), text.clone()))
+        .collect();
+    project.update_many(
+        texts
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str())),
+    );
+    let file = project.graph().file(&texts[0].0).expect("the module");
+    let owned = !project.builds().owned_in(file).is_empty();
+    let _ = std::fs::remove_dir_all(&dir);
+    owned
+}
+
+/// Item 3 and review 5 of lane B (R5-B4, R5-B5, R5-F1): Solid 2.0.4's development build runs a
+/// component under a control flow's slot only where the flow renders it: a constant proving
+/// it never does leaves the write unrun (no error), and the project host proves the component
+/// not owned; a rendered slot (an unknown condition that holds, a control flow's `fallback`
+/// or `children` attribute) throws the owned-scope error, and the host proves it owned.
+/// `hydrate` in a page no server rendered throws before its code (`_$HY`); `render(code,
+/// null)` throws before its code in the development build.
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn owned_slots() {
+    const HEADER: &str = "import { createSignal, Show, For, Repeat, Switch, Match, Errored, Loading } from \"solid-js\";\nimport { render, hydrate } from \"@solidjs/web\";\nglobalThis.on = true;\nfunction C() { const [a, setA] = createSignal(0); __w(\"c\"), setA(1), __ok(\"c\"); return <p>{a()}</p>; }\n";
+    // (id, the module's render, whether C runs (its write throws the owned-scope error))
+    let cases: &[(&str, &str, bool)] = &[
+        ("plain", "render(() => <C />, document.body);", true),
+        (
+            "unknown when holds",
+            "render(() => <Show when={globalThis.on}><C /></Show>, document.body);",
+            true,
+        ),
+        (
+            "unknown and holds",
+            "render(() => <div>{globalThis.on && <C />}</div>, document.body);",
+            true,
+        ),
+        (
+            "Show fallback",
+            "render(() => <Show when={false} fallback={<C />}><p /></Show>, document.body);",
+            true,
+        ),
+        (
+            "Show children attribute",
+            "render(() => <Show when={true} children={<C />} />, document.body);",
+            true,
+        ),
+        (
+            "Errored fallback",
+            "const Boom = () => { throw new Error(\"boom\"); };\nrender(() => <Errored fallback={<C />}><Boom /></Errored>, document.body);",
+            true,
+        ),
+        (
+            "Errored fallback function",
+            "const Boom = () => { throw new Error(\"boom\"); };\nrender(() => <Errored fallback={(err, reset) => <C />}><Boom /></Errored>, document.body);",
+            true,
+        ),
+        (
+            "For fallback",
+            "render(() => <For each={[]} fallback={<C />}>{() => <p />}</For>, document.body);",
+            true,
+        ),
+        (
+            "Switch fallback",
+            "render(() => <Switch fallback={<C />}><Match when={false}><p /></Match></Switch>, document.body);",
+            true,
+        ),
+        (
+            "Match true",
+            "render(() => <Switch><Match when={true}><C /></Match></Switch>, document.body);",
+            true,
+        ),
+        (
+            "For empty, element children",
+            "render(() => <For each={[]}><C /></For>, document.body);",
+            true,
+        ),
+        (
+            "if false",
+            "if (false) render(() => <C />, document.body);",
+            false,
+        ),
+        (
+            "const false",
+            "const DEBUG = false;\nif (DEBUG) render(() => <C />, document.body);",
+            false,
+        ),
+        (
+            "Show false",
+            "render(() => <Show when={false}><C /></Show>, document.body);",
+            false,
+        ),
+        (
+            "Show no when",
+            "render(() => <Show><C /></Show>, document.body);",
+            false,
+        ),
+        (
+            "Show true fallback",
+            "render(() => <Show when={true} fallback={<C />}><p /></Show>, document.body);",
+            false,
+        ),
+        (
+            "For empty",
+            "render(() => <For each={[]}>{() => <C />}</For>, document.body);",
+            false,
+        ),
+        (
+            "For nonempty fallback",
+            "render(() => <For each={[1]} fallback={<C />}>{() => <p />}</For>, document.body);",
+            false,
+        ),
+        (
+            "Repeat zero",
+            "render(() => <Repeat count={0}>{() => <C />}</Repeat>, document.body);",
+            false,
+        ),
+        (
+            "Match false",
+            "render(() => <Switch><Match when={false}><C /></Match></Switch>, document.body);",
+            false,
+        ),
+        (
+            "Match after a true one",
+            "render(() => <Switch><Match when={true}><p /></Match><Match when={globalThis.on}><C /></Match></Switch>, document.body);",
+            false,
+        ),
+        (
+            "Switch taken fallback",
+            "render(() => <Switch fallback={<C />}><Match when={1}><p /></Match></Switch>, document.body);",
+            false,
+        ),
+        (
+            "false and",
+            "render(() => <div>{false && <C />}</div>, document.body);",
+            false,
+        ),
+        (
+            "Match outside Switch",
+            "render(() => <div><Match when={true}><C /></Match></div>, document.body);",
+            false,
+        ),
+        (
+            "children attribute replaced",
+            "render(() => <Show when={true} children={<C />}><p /></Show>, document.body);",
+            false,
+        ),
+        ("render null", "render(() => <C />, null);", false),
+        (
+            "hydrate without a server render",
+            "hydrate(() => <C />, document.body);",
+            false,
+        ),
+    ];
+    let sources: Vec<(String, String, Option<String>)> = cases
+        .iter()
+        .map(|(id, body, _)| {
+            (
+                (*id).to_owned(),
+                flagged(&format!("{HEADER}{body}\n")),
+                None,
+            )
+        })
+        .collect();
+    let ran = run_dev_hosted(&sources);
+    let mut failures = Vec::new();
+    for ((id, _, runs), ((_, source, _), ran)) in cases.iter().zip(sources.iter().zip(&ran)) {
+        let threw = ran
+            .errors
+            .iter()
+            .any(|error| error.contains("REACTIVE_WRITE_IN_OWNED_SCOPE"));
+        // The module's evaluation stops at the error: its marks are read only where it ends.
+        let hit = ran.hits.iter().any(|hit| hit == "c");
+        if threw != *runs || (hit && !*runs) {
+            failures.push(format!(
+                "{id}: hits {:?}, errors {:?}, declared runs {runs}",
+                ran.hits, ran.errors
+            ));
+        }
+        let host = owned_local_by_host(&format!("slots-{id}"), source);
+        if host != *runs {
+            failures.push(format!(
+                "{id}: the host's owned answer {host}, declared {runs}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Review 5 of lane B, R5-B3: an `OBSERVE.records` listener is handed Solid 2.0.4's live
+/// nodes; one that sets `CONFIG_CHILDREN_FORBIDDEN` (bit 16) on a node's owner makes the next
+/// `createComponent` under it throw before the component's setup, so its write never meets
+/// the guard: the premise is broken, and the routes fact refuses the listener. One that never
+/// touches what it receives changes nothing, and the fact accepts it.
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn records_listeners_mutating_nodes() {
+    const BODY: &str = "const [v, set] = createSignal(0);\nfunction C() { __w(\"c\"), set(1), __ok(\"c\"); return <p>{v()}</p>; }\nfunction App() { const m = createMemo(() => 1); return <div>{m()}<C /></div>; }\nrender(() => <App />, document.body);\n";
+    const HEADER: &str = "import { OBSERVE, createSignal, createMemo } from \"solid-js\";\nimport { render } from \"@solidjs/web\";\n";
+    // (id, the listener, the guard's error at C's write, the fact refuses the module)
+    let cases: &[(&str, &str, bool, bool)] = &[
+        ("no listener", "", true, false),
+        (
+            "an inert listener",
+            "OBSERVE.records.subscribe(\"create\", () => { globalThis.__records = (globalThis.__records || 0) + 1; });\n",
+            true,
+            false,
+        ),
+        (
+            "a listener changing the owner",
+            "OBSERVE.records.subscribe(\"create\", (e, node) => { if (node && node._parent) node._parent._config |= 16; });\n",
+            false,
+            true,
+        ),
+    ];
+    let sources: Vec<(String, String, Option<String>)> = cases
+        .iter()
+        .map(|(id, listener, ..)| {
+            (
+                (*id).to_owned(),
+                flagged(&format!("{HEADER}{listener}{BODY}")),
+                None,
+            )
+        })
+        .collect();
+    // Under what the development server injects (`vite-dev`: the performance tracks, which
+    // emit the records).
+    let ran = run_dev_prelude(&sources, "vite-dev");
+    let mut failures = Vec::new();
+    for ((id, _, guard, refused), ((_, source, _), ran)) in
+        cases.iter().zip(sources.iter().zip(&ran))
+    {
+        let threw = ran
+            .errors
+            .iter()
+            .any(|error| error.contains("REACTIVE_WRITE_IN_OWNED_SCOPE"));
+        if threw != *guard {
+            failures.push(format!(
+                "{id}: errors {:?}, declared the guard {guard}",
+                ran.errors
+            ));
+        }
+        if !*guard && !ran.errors.iter().any(|e| e.contains("FORBIDDEN")) {
+            failures.push(format!("{id}: errors {:?}, no forbidden scope", ran.errors));
+        }
+        let allocator = Allocator::default();
+        let module = solid_syntax::parse_source(
+            &allocator,
+            allocator.alloc_str(source),
+            oxc_span::SourceType::tsx(),
+        )
+        .expect("parses");
+        let scoping = oxc_semantic::SemanticBuilder::new()
+            .build(&module.program)
+            .semantic
+            .into_scoping();
+        let routes = solid_semantic::instrumentation::routes(&module.program, &scoping, source);
+        if routes.hook.is_empty() == *refused {
+            failures.push(format!(
+                "{id}: hook {:?}, declared refused {refused}",
+                routes.hook
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

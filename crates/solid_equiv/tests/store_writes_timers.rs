@@ -708,6 +708,9 @@ const REPORTED: &[&str] = &[
     "E exported function, called in a setter",
     "E exported function, parameter read after",
     "E exported function, called in an effect callback",
+    // An anonymous default export is entered as an exported function (R5-F3): the runtime
+    // ignores its write as it does a named one's.
+    "E twin anonymous default",
     "S5 same value by-name",
     "S5 same value literal",
     "SR literal control",

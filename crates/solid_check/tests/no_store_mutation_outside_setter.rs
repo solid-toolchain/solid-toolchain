@@ -451,6 +451,10 @@ fn exported_functions_ruling_e() {
         "export const start = () => { setTimeout(() => { state.count = 2; }); };",
         "export const start = function () { setInterval(() => { state.count = 2; }, 10); };",
         "export default function start() { setTimeout(() => { state.count = 2; }); }",
+        // Review 5 of lane B, R5-F3: an anonymous default's export is its only name.
+        "export default function () { setTimeout(() => { state.count = 2; }); }",
+        "export default () => { setTimeout(() => { state.count = 2; }); };",
+        "export default (function () { setTimeout(() => { state.count = 2; }); });",
         "function start() { setTimeout(() => { state.count = 2; }); }\nexport { start };",
         "function start() { setTimeout(() => { state.count = 2; }); }\nexport { start as begin };",
         // A Solid primitive after the registration does not stop it.
@@ -462,13 +466,11 @@ fn exported_functions_ruling_e() {
         assert_eq!(found, ["state.count"], "{code}");
     }
     for code in [
-        // Not entries: deferred, written, anonymous, a member, another module's.
+        // Not entries: deferred, written, a member, another module's.
         "export async function start() { setTimeout(() => { state.count = 2; }); }",
         "export function* start() { setTimeout(() => { state.count = 2; }); }",
         "export let start = () => { setTimeout(() => { state.count = 2; }); };\nstart = () => {};",
         "export function start() { setTimeout(() => { state.count = 2; }); }\nstart = () => {};",
-        "export default function () { setTimeout(() => { state.count = 2; }); }",
-        "export default () => { setTimeout(() => { state.count = 2; }); };",
         "export const api = { start() { setTimeout(() => { state.count = 2; }); } };",
         "export const api = { start: () => { setTimeout(() => { state.count = 2; }); } };",
         "export class Api { start() { setTimeout(() => { state.count = 2; }); } }",

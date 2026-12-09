@@ -1204,9 +1204,9 @@ fn what_may_complete_abruptly_before_the_write_hides_it() {
         found(&format!(
             "{web}const Early = () => {{ setD(1); return <i />; }};\nconst Box = () => <div><Early /></div>;\ncreateRoot(() => <Box />);"
         )),
-        // Silent: a recall loss from `executes`' entry list (fact F1), a `createRoot` callback
-        // (one of F2's, not an entry yet).
-        Vec::<String>::new()
+        // Lane B item 2: a `createRoot` callback is entered (`Entry::Root`), its components
+        // rendered under the root (twin `pure_writes::local_components_in_roots`).
+        ["setD(1)"]
     );
     // What comes after the site in the source runs after it (`pure_writes_reach`: the compiled
     // order is the source's).
@@ -2100,5 +2100,113 @@ fn setter_uses_after_the_first_read_review3_f4() {
             !found.iter().any(|span| span == "setTarget(value() + 1)"),
             "{tail}\n{found:?}"
         );
+    }
+}
+
+/// Lane B item 2: a local component rendered only through a root's callback in its own module
+/// (`render` from `@solidjs/web` with the callback in place, `createRoot`) is
+/// entered under the app-renders premise (`Entry::Root`): a `createRoot` callback is a Solid
+/// site, reported at once; a `render`/`hydrate` one is gated on the project's owned answer
+/// (`Ask::Owned`, which proves the mount, the page and the build). Twin:
+/// `solid_equiv` `pure_writes::local_components_in_roots`.
+#[test]
+fn local_components_in_roots_item2() {
+    let local = "function Local() { const [a, setA] = createSignal(0); setA(1); return <p />; }\n";
+    let owned = |body: &str| {
+        let (reports, asked) = owned_asked(body);
+        let asked: Vec<String> = asked
+            .into_iter()
+            .filter(|(asks, ..)| asks.contains(&solid_check::types::Ask::Owned))
+            .flat_map(|(_, _, writes)| writes)
+            .collect();
+        (reports, asked)
+    };
+    let set = || vec!["setA(1)".to_owned()];
+    assert_eq!(
+        owned(&format!(
+            "import {{ render }} from '@solidjs/web';\n{local}render(() => <Local />, document.body);"
+        )),
+        (vec![], set()),
+        "render"
+    );
+    assert_eq!(
+        owned(
+            "import { render } from '@solidjs/web';\nfunction Inner() { const [a, setA] = createSignal(0); setA(1); return <p />; }\nfunction Outer() { return <div><Inner /></div>; }\nrender(() => <Outer />, document.body);"
+        ),
+        (vec![], set()),
+        "nested"
+    );
+    assert_eq!(
+        owned(&format!("{local}createRoot(() => <Local />);")),
+        (set(), vec![]),
+        "createRoot"
+    );
+    for (name, body) in [
+        (
+            "the setter's temporal dead zone",
+            "import { render } from '@solidjs/web';\nrender(() => <Local />, document.body);\nconst [a, setA] = createSignal(0);\nfunction Local() { setA(1); return <p />; }"
+                .to_owned(),
+        ),
+        (
+            "a root under an unknown condition",
+            format!("import {{ render }} from '@solidjs/web';\n{local}if (globalThis.x) render(() => <Local />, document.body);"),
+        ),
+        (
+            "a root under a constant false",
+            format!("import {{ render }} from '@solidjs/web';\n{local}if (false) render(() => <Local />, document.body);"),
+        ),
+        ("a plain call (no owner)", format!("{local}Local();")),
+        (
+            "a root rendered from a cleanup",
+            format!("import {{ render }} from '@solidjs/web';\n{local}createRoot(() => {{ onCleanup(() => render(() => <Local />, document.body)); }});"),
+        ),
+        (
+            "a hydrate (no hydration script proven, R5-B5)",
+            format!("import {{ hydrate }} from '@solidjs/web';\n{local}hydrate(() => <Local />, document.body);"),
+        ),
+        (
+            "a render not Solid 2's",
+            format!("import {{ render }} from 'solid-js/web';\n{local}render(() => <Local />, document.body);"),
+        ),
+        (
+            "a render with one argument (throws before its code)",
+            format!("import {{ render }} from '@solidjs/web';\n{local}render(() => <Local />);"),
+        ),
+    ] {
+        assert_eq!(owned(&body), (vec![], vec![]), "{name}");
+    }
+}
+
+/// Review 5 of lane B, R5-F3: an anonymous component `export default` declares in place is
+/// asked of the host as a named one is (`Ask::Owned`): its export is its only name
+/// (`Calls::anonymous_default`). Twin: `solid_equiv` `pure_writes::exported_components` (the
+/// same setup, an importer rendering it).
+#[test]
+fn anonymous_default_components_r5_f3() {
+    let asked = |body: &str| {
+        let (reports, asked) = owned_asked(body);
+        assert!(reports.is_empty(), "{body}: {reports:?}");
+        asked
+            .into_iter()
+            .filter(|(asks, ..)| asks.contains(&solid_check::types::Ask::Owned))
+            .flat_map(|(_, _, writes)| writes)
+            .collect::<Vec<_>>()
+    };
+    let set = vec!["setA(1)".to_owned()];
+    for body in [
+        "export default () => { const [a, setA] = createSignal(0); setA(1); return <p>{a()}</p>; };",
+        "export default function () { const [a, setA] = createSignal(0); setA(1); return <p>{a()}</p>; }",
+        "export default function C() { const [a, setA] = createSignal(0); setA(1); return <p>{a()}</p>; }",
+        "const [a, setA] = createSignal(0);\nexport default () => { setA(1); return <p>{a()}</p>; };",
+    ] {
+        assert_eq!(asked(body), set, "{body}");
+    }
+    // Not a component's shape (two parameters, no JSX), or wrapped: not asked.
+    for body in [
+        "export default (props, more) => { const [a, setA] = createSignal(0); setA(1); return <p>{a()}</p>; };",
+        "export default () => { const [a, setA] = createSignal(0); setA(1); return a(); };",
+        "export default wrap(() => { const [a, setA] = createSignal(0); setA(1); return <p>{a()}</p>; });",
+    ] {
+        assert_eq!(asked(body), Vec::<String>::new(), "{body}");
     }
 }
