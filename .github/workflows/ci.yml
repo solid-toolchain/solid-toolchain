@@ -602,7 +602,8 @@ jobs:
   # `harness`: that job builds solid_fuzz's release tests already.) Two shards: the harness
   # tests split by a filterset and its complement (every test in exactly one; a new test target
   # lands in the second), the run against the official compiler in the first, the A/A run in
-  # the second. The first's targets are the slowest (about half the test time).
+  # the second. The first's targets are about half the test time (2,534 test-seconds in run
+  # 48195965253: 1,285 in the first's targets, 1,249 in the rest).
   equiv:
     name: solid-equiv (runtime equivalence, ${{ matrix.shard }}/2)
     needs: changes
@@ -613,7 +614,8 @@ jobs:
       FIRST: >-
         binary_id(solid_equiv::modes) | binary_id(solid_equiv::dead) |
         binary_id(solid_equiv::writes) | binary_id(solid_equiv::stale_captures) |
-        binary_id(solid_equiv::executes) | binary_id(solid_equiv::review_bank)
+        binary_id(solid_equiv::executes) | binary_id(solid_equiv::review_bank) |
+        binary_id(solid_equiv::structured_class) | binary_id(solid_equiv::imports_initialized)
     strategy:
       fail-fast: false
       matrix:
