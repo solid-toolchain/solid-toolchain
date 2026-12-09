@@ -566,7 +566,10 @@ fn pragmas_typescript_ignores() {
 #[test]
 fn names_that_are_no_event() {
     for (source, count) in [
-        ("const go = () => {};\nconst a = <div once={go} online={go} />;", 2),
+        (
+            "const go = () => {};\nconst a = <div once={go} online={go} />;",
+            2,
+        ),
         ("const a = <div onfoobar={() => {}} />;", 1),
         ("let el = <div only={() => {}} />", 1),
         ("function go() {}\nlet el = <span onfoo={go} />", 1),

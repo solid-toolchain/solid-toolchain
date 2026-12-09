@@ -1109,9 +1109,18 @@ fn eslint_plugin_solid_no_accessor_as_prop() {
 #[test]
 fn functions_written_as_attributes() {
     for (source, expected) in [
-        ("function label() { return \"a\"; }\nlet el = <div title={label} />;", "label"),
-        ("const make = function () { return 1; };\nlet el = <input value={make} />;", "make"),
-        ("let el = <img alt={function () { return \"a\"; }} />;", "function () { return \"a\"; }"),
+        (
+            "function label() { return \"a\"; }\nlet el = <div title={label} />;",
+            "label",
+        ),
+        (
+            "const make = function () { return 1; };\nlet el = <input value={make} />;",
+            "make",
+        ),
+        (
+            "let el = <img alt={function () { return \"a\"; }} />;",
+            "function () { return \"a\"; }",
+        ),
         ("let el = <div data-x={() => 1} />;", "() => 1"),
         ("class Box {}\nlet el = <div title={Box} />;", "Box"),
     ] {

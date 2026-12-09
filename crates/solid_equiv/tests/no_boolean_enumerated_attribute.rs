@@ -768,19 +768,54 @@ const fn printed(
 }
 
 const PRINTED: &[Printed] = &[
-    printed("<button id=\"t\" aria-expanded={false} />", "aria-expanded", None, true),
-    printed("<div id=\"t\" aria-hidden={true} />", "aria-hidden", Some(""), true),
-    printed("<button id=\"t\" aria-pressed={count() > 0} />", "aria-pressed", None, true),
-    printed("<button id=\"t\" aria-pressed={count() < 1} />", "aria-pressed", Some(""), true),
+    printed(
+        "<button id=\"t\" aria-expanded={false} />",
+        "aria-expanded",
+        None,
+        true,
+    ),
+    printed(
+        "<div id=\"t\" aria-hidden={true} />",
+        "aria-hidden",
+        Some(""),
+        true,
+    ),
+    printed(
+        "<button id=\"t\" aria-pressed={count() > 0} />",
+        "aria-pressed",
+        None,
+        true,
+    ),
+    printed(
+        "<button id=\"t\" aria-pressed={count() < 1} />",
+        "aria-pressed",
+        Some(""),
+        true,
+    ),
     printed(
         "<li id=\"t\" role=\"option\" aria-selected={count() === 1}>x</li>",
         "aria-selected",
         None,
         true,
     ),
-    printed("<div id=\"t\" draggable={!count()} />", "draggable", Some(""), true),
-    printed("<textarea id=\"t\" spellcheck={false} />", "spellcheck", None, true),
-    printed("<input id=\"t\" spellcheck={false} />", "spellcheck", None, true),
+    printed(
+        "<div id=\"t\" draggable={!count()} />",
+        "draggable",
+        Some(""),
+        true,
+    ),
+    printed(
+        "<textarea id=\"t\" spellcheck={false} />",
+        "spellcheck",
+        None,
+        true,
+    ),
+    printed(
+        "<input id=\"t\" spellcheck={false} />",
+        "spellcheck",
+        None,
+        true,
+    ),
     printed(
         "<input id=\"t\" type=\"search\" spellcheck={false} />",
         "spellcheck",
@@ -788,15 +823,30 @@ const PRINTED: &[Printed] = &[
         true,
     ),
     // Silent: a role that does not support the state, a keyword, an ancestor's `spellcheck`.
-    printed("<span id=\"t\" aria-expanded={false} />", "aria-expanded", None, false),
-    printed("<input id=\"t\" spellcheck=\"false\" />", "spellcheck", Some("false"), false),
+    printed(
+        "<span id=\"t\" aria-expanded={false} />",
+        "aria-expanded",
+        None,
+        false,
+    ),
+    printed(
+        "<input id=\"t\" spellcheck=\"false\" />",
+        "spellcheck",
+        Some("false"),
+        false,
+    ),
     printed(
         "<div spellcheck=\"false\"><input id=\"t\" spellcheck={false} /></div>",
         "spellcheck",
         None,
         false,
     ),
-    printed("<div id=\"t\" aria-hidden={false} />", "aria-hidden", None, false),
+    printed(
+        "<div id=\"t\" aria-hidden={false} />",
+        "aria-hidden",
+        None,
+        false,
+    ),
 ];
 
 const PRINTED_HEADER: &str = "// @ts-nocheck\nimport { isServer, renderToString } from \"@solidjs/web\";\nimport { createSignal } from \"solid-js\";\nconst [count] = createSignal(0);\n";

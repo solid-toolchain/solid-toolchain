@@ -460,7 +460,11 @@ pub fn collect_uses(
         })
         .collect();
     // A function written as a value needs no import: a module with neither has no candidate.
-    if bindings.is_empty() && !["=>", "function", "class"].iter().any(|word| module.source().contains(word)) {
+    if bindings.is_empty()
+        && !["=>", "function", "class"]
+            .iter()
+            .any(|word| module.source().contains(word))
+    {
         return UseCandidates::none();
     }
     let server = || shared.server_code(module, scoping, directive);
@@ -526,21 +530,22 @@ impl UseCandidates {
         let origins = shared.origins(module, scoping);
         let mut found = Vec::new();
         let mut asked = Vec::new();
-        let function = |local: &LocalCandidate, found: &mut Vec<Diagnostic>, asked: &mut Vec<Pending>| {
-            let Some(gate) = local.gate.decide(programs) else {
-                return;
+        let function =
+            |local: &LocalCandidate, found: &mut Vec<Diagnostic>, asked: &mut Vec<Pending>| {
+                let Some(gate) = local.gate.decide(programs) else {
+                    return;
+                };
+                let diagnostic = self.function_diagnostic(local);
+                match gate.map(|name| Question::new(Ask::AcceptsFunction, name)) {
+                    None => found.push(diagnostic),
+                    Some(gate) => asked.push(Pending::new(
+                        vec![gate],
+                        vec![diagnostic],
+                        Vec::new(),
+                        Vec::new(),
+                    )),
+                }
             };
-            let diagnostic = self.function_diagnostic(local);
-            match gate.map(|name| Question::new(Ask::AcceptsFunction, name)) {
-                None => found.push(diagnostic),
-                Some(gate) => asked.push(Pending::new(
-                    vec![gate],
-                    vec![diagnostic],
-                    Vec::new(),
-                    Vec::new(),
-                )),
-            }
-        };
         for local in &self.locals {
             if local.inline {
                 function(local, &mut found, &mut asked);

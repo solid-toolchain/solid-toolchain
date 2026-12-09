@@ -496,7 +496,10 @@ fn eslint_plugin_cases() {
     // evaluation's twins/C2/).
     reported("<textarea spellcheck={false} />", &["spellcheck={false}"]);
     reported("<input spellcheck={false} />", &["spellcheck={false}"]);
-    reported("<button aria-expanded={false} />", &["aria-expanded={false}"]);
+    reported(
+        "<button aria-expanded={false} />",
+        &["aria-expanded={false}"],
+    );
     reported("<div aria-hidden={true} />", &["aria-hidden={true}"]);
     reported(
         "<button aria-pressed={c() > 0} />",
@@ -762,16 +765,37 @@ fn aria_states_where_the_role_supports_them() {
         ("<button aria-expanded />", "aria-expanded"),
         ("<button aria-pressed={NO} />", "aria-pressed={NO}"),
         ("<button aria-pressed={true} />", "aria-pressed={true}"),
-        ("<div role=\"button\" aria-pressed={false} />", "aria-pressed={false}"),
-        ("<div role=\"BUTTON\" aria-pressed={false} />", "aria-pressed={false}"),
-        ("<li role=\"option\" aria-selected={c() === 1}>x</li>", "aria-selected={c() === 1}"),
-        ("<div role=\"checkbox\" aria-checked={true} />", "aria-checked={true}"),
-        ("<div role=\"switch\" aria-checked={!c()} />", "aria-checked={!c()}"),
+        (
+            "<div role=\"button\" aria-pressed={false} />",
+            "aria-pressed={false}",
+        ),
+        (
+            "<div role=\"BUTTON\" aria-pressed={false} />",
+            "aria-pressed={false}",
+        ),
+        (
+            "<li role=\"option\" aria-selected={c() === 1}>x</li>",
+            "aria-selected={c() === 1}",
+        ),
+        (
+            "<div role=\"checkbox\" aria-checked={true} />",
+            "aria-checked={true}",
+        ),
+        (
+            "<div role=\"switch\" aria-checked={!c()} />",
+            "aria-checked={!c()}",
+        ),
         ("<div aria-hidden={true} />", "aria-hidden={true}"),
         ("<div aria-hidden />", "aria-hidden"),
-        ("<span aria-hidden={c() === 1 && c() !== 2} />", "aria-hidden={c() === 1 && c() !== 2}"),
+        (
+            "<span aria-hidden={c() === 1 && c() !== 2} />",
+            "aria-hidden={c() === 1 && c() !== 2}",
+        ),
         ("<svg aria-hidden={true} />", "aria-hidden={true}"),
-        ("<div role=\"combobox\" aria-expanded={\"a\" in props} />", "aria-expanded={\"a\" in props}"),
+        (
+            "<div role=\"combobox\" aria-expanded={\"a\" in props} />",
+            "aria-expanded={\"a\" in props}",
+        ),
     ] {
         reported(jsx, &[span]);
     }
@@ -823,7 +847,10 @@ fn draggable_booleans_of_unknown_value() {
     for (jsx, span) in [
         ("<div draggable={!c()} />", "draggable={!c()}"),
         ("<img draggable={c() > 1} />", "draggable={c() > 1}"),
-        ("<span draggable={c() === 1 || !c()}>x</span>", "draggable={c() === 1 || !c()}"),
+        (
+            "<span draggable={c() === 1 || !c()}>x</span>",
+            "draggable={c() === 1 || !c()}",
+        ),
     ] {
         reported(jsx, &[span]);
     }
@@ -845,8 +872,14 @@ fn spellcheck_false_on_a_text_field() {
         ("<textarea spellcheck={false} />", "spellcheck={false}"),
         ("<input spellcheck={false} />", "spellcheck={false}"),
         ("<input type=\"text\" spellcheck={NO} />", "spellcheck={NO}"),
-        ("<input type=\"SEARCH\" spellcheck={false} />", "spellcheck={false}"),
-        ("<div><label><input spellcheck={false} /></label></div>", "spellcheck={false}"),
+        (
+            "<input type=\"SEARCH\" spellcheck={false} />",
+            "spellcheck={false}",
+        ),
+        (
+            "<div><label><input spellcheck={false} /></label></div>",
+            "spellcheck={false}",
+        ),
     ] {
         reported(jsx, &[span]);
     }
@@ -889,7 +922,11 @@ fn spellcheck_where_the_browser_checks_no_spelling() {
     let allocator = Allocator::default();
     let module = solid_syntax::parse_source(&allocator, &source, SourceType::jsx()).unwrap();
     let built_ins: Vec<String> = BUILT_INS.iter().map(|name| (*name).to_owned()).collect();
-    for (spell_checker, count) in [(Known::Unknown, 1), (Known::Known(true), 1), (Known::Known(false), 0)] {
+    for (spell_checker, count) in [
+        (Known::Unknown, 1),
+        (Known::Known(true), 1),
+        (Known::Known(false), 0),
+    ] {
         let render = RenderConfig {
             generate: Known::Known(OutputMode::Dom),
             hydratable: Known::Known(false),
@@ -915,7 +952,12 @@ fn spellcheck_where_the_browser_checks_no_spelling() {
             &[solid_check::RuleSetting::new(check, Severity::Error)],
             &solid_check::Shared::default(),
         );
-        assert_eq!(checked.diagnostics.len(), count, "{:?}", render.spell_checker);
+        assert_eq!(
+            checked.diagnostics.len(),
+            count,
+            "{:?}",
+            render.spell_checker
+        );
     }
 }
 
@@ -937,7 +979,10 @@ fn typescript_gates_the_new_attributes() {
         ("<button aria-expanded={false} />", "aria-expanded={false}"),
         ("<input spellcheck={false} />", "spellcheck={false}"),
         ("<div aria-hidden={true} />", "aria-hidden={true}"),
-        ("<button aria-pressed={c() > 0} />", "aria-pressed={c() > 0}"),
+        (
+            "<button aria-pressed={c() > 0} />",
+            "aria-pressed={c() > 0}",
+        ),
     ] {
         assert_eq!(reported_in(&accepted, jsx), [span], "{jsx}");
         assert!(reported_in(&rejected, jsx).is_empty(), "{jsx}");

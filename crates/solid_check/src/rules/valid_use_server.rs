@@ -129,9 +129,7 @@ fn helpers_from_web(cx: &mut CheckCx<'_, '_>) {
                 })
         })
         .collect();
-    if found.is_empty()
-        || cx.type_scope() != TypeScope::Unchecked
-        || cx.solid_host().aliased_away()
+    if found.is_empty() || cx.type_scope() != TypeScope::Unchecked || cx.solid_host().aliased_away()
     {
         return;
     }

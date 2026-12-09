@@ -386,11 +386,23 @@ fn a_server_function_helper_from_web() {
     let source = "\"use server\";\nimport { GET } from \"@solidjs/web\";\nexport const listUsers = GET(async () => db.all());";
     let reported = imports_run(source, SourceType::jsx(), Answer::Yes, &render);
     assert_eq!(spans(source, &reported), ["GET"]);
-    assert!(reported[0].message.contains("@solidjs/web/server-functions"));
+    assert!(
+        reported[0]
+            .message
+            .contains("@solidjs/web/server-functions")
+    );
     // Without the directive too: the import fails wherever it is written.
     let source = "import { createServerReference as ref } from \"@solidjs/web\";\nexport const f = ref(\"id\");";
     assert_eq!(
-        spans(source, &imports_run(source, SourceType::jsx(), Answer::Yes, &RenderConfig::UNKNOWN)),
+        spans(
+            source,
+            &imports_run(
+                source,
+                SourceType::jsx(),
+                Answer::Yes,
+                &RenderConfig::UNKNOWN
+            )
+        ),
         ["createServerReference as ref"]
     );
     for (source, source_type, missing) in [

@@ -265,10 +265,7 @@ impl Check for NoBooleanEnumeratedAttribute {
         if !cx.source().contains("spellcheck") {
             return;
         }
-        let mut walk = Spellcheck {
-            cx,
-            around: 0,
-        };
+        let mut walk = Spellcheck { cx, around: 0 };
         let program = &walk.cx.module.program;
         walk.visit_program(program);
     }
@@ -488,9 +485,7 @@ fn role_attribute<'e, 'a>(element: &'e JSXElement<'a>) -> Option<&'e JSXAttribut
         .iter()
         .find_map(|item| match item {
             JSXAttributeItem::Attribute(attribute) => match &attribute.name {
-                JSXAttributeName::Identifier(name)
-                    if name.name.eq_ignore_ascii_case("role") =>
-                {
+                JSXAttributeName::Identifier(name) if name.name.eq_ignore_ascii_case("role") => {
                     Some(&**attribute)
                 }
                 _ => None,
@@ -667,13 +662,19 @@ struct Spellcheck<'x, 'c, 'a> {
 impl<'a> Visit<'a> for Spellcheck<'_, '_, 'a> {
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
         solid_kernel::work::tick();
-        let writes = element.opening_element.attributes.iter().any(|item| match item {
-            JSXAttributeItem::SpreadAttribute(_) => true,
-            JSXAttributeItem::Attribute(attribute) => match &attribute.name {
-                JSXAttributeName::Identifier(name) => name.name.eq_ignore_ascii_case("spellcheck"),
-                JSXAttributeName::NamespacedName(_) => false,
-            },
-        });
+        let writes = element
+            .opening_element
+            .attributes
+            .iter()
+            .any(|item| match item {
+                JSXAttributeItem::SpreadAttribute(_) => true,
+                JSXAttributeItem::Attribute(attribute) => match &attribute.name {
+                    JSXAttributeName::Identifier(name) => {
+                        name.name.eq_ignore_ascii_case("spellcheck")
+                    }
+                    JSXAttributeName::NamespacedName(_) => false,
+                },
+            });
         if self.around == 0 {
             spellcheck(self.cx, element);
         }
