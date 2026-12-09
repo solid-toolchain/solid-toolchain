@@ -36,6 +36,7 @@
 
 use oxc_ast::ast::Expression;
 use oxc_span::SourceType;
+use rustc_hash::FxHashMap;
 
 /// The CSS properties whose value never changes whether a press reaches an element or
 /// whether the element has a box: paint, the font's face, inline text decoration. Anything
@@ -572,6 +573,11 @@ fn scan_module_on_stack(text: &str, source_type: SourceType) -> ModuleScan {
         draggable_attributes: 0,
         components: components.symbols,
         resolved: Vec::new(),
+        consts: consts(&module.program, &scoping),
+        exempt: Vec::new(),
+        callbacks: Vec::new(),
+        operands: rustc_hash::FxHashSet::default(),
+        spelled_keys: rustc_hash::FxHashSet::default(),
     };
     oxc_ast_visit::Visit::visit_program(&mut walk, &module.program);
     found |= walk.flags;
@@ -707,7 +713,23 @@ struct ModuleWalk<'s> {
     components: Vec<oxc_semantic::SymbolId>,
     /// The element names of the `<Dynamic>`s whose component is known ([`ModuleWalk::dynamic`]).
     resolved: Vec<oxc_span::Span>,
+    /// The module's folded `const` strings ([`Folder`]).
+    consts: FxHashMap<oxc_semantic::SymbolId, String>,
+    /// The spans of the reads of `Function`, `setTimeout`, `setInterval` that run no string
+    /// as code: `x instanceof Function`, a timer called with a function (review 3 B4).
+    exempt: Vec<oxc_span::Span>,
+    /// Parameters known to hold a function: a `new Promise` executor's `resolve`, `reject`.
+    callbacks: Vec<oxc_semantic::SymbolId>,
+    /// The `+` expressions that are an operand of another, folded with it.
+    operands: rustc_hash::FxHashSet<oxc_span::Span>,
+    /// The properties of a class value's object (`class={{ a: c }}`) or of a JSX spread's
+    /// literal, whose keys the scan reads in place.
+    spelled_keys: rustc_hash::FxHashSet<oxc_span::Span>,
 }
+
+/// The globals that run a string as code (review 3 B4): `eval` read in any way, `Function`
+/// (called, constructed or passed), a timer handed a string.
+const CODE_GLOBALS: [&str; 4] = ["eval", "Function", "setTimeout", "setInterval"];
 
 /// The names Solid's dynamic component goes by: what it renders is chosen at run time.
 const DYNAMIC: [&str; 3] = ["Dynamic", "createDynamic", "dynamic"];
@@ -756,12 +778,147 @@ impl<'a> oxc_ast_visit::Visit<'a> for Components {
     }
 }
 
-/// The words of a class or id value written as text.
+/// The words of a class or id value written as text: split at ASCII whitespace (the
+/// browser's `classList`), and at any Unicode whitespace or U+FEFF (both compilers turn a
+/// JSX class string's NBSP and the rest into a space, review 3 B2): every word either reading
+/// gives.
 fn words(text: &str, into: &mut Vec<Box<str>>) {
+    let unicode = |c: char| c.is_whitespace() || c == '\u{feff}';
     into.extend(
         text.split_ascii_whitespace()
             .map(|word| word.to_ascii_lowercase().into_boxed_str()),
     );
+    if text.contains(|c: char| unicode(c) && !c.is_ascii_whitespace()) {
+        into.extend(
+            text.split(unicode)
+                .filter(|word| !word.is_empty())
+                .map(|word| word.to_ascii_lowercase().into_boxed_str()),
+        );
+    }
+}
+
+/// A JSX attribute string's words: as written and as the compilers decode its HTML entities
+/// (`class="&#98;locker"` gives `blocker`, review 3 B2).
+fn attribute_words(text: &str, into: &mut Vec<Box<str>>) {
+    words(text, into);
+    if text.contains('&') {
+        words(&htmlize::unescape(text), into);
+    }
+}
+
+/// The names of an element's own key a write may set: `class`, `className`, `classList`
+/// give classes (`.`), `id` ids (`#`), lowercased.
+fn key_kind(key: &str) -> Option<char> {
+    let key = key.to_ascii_lowercase();
+    if CLASS_KEYS.contains(&key.as_str()) {
+        Some('.')
+    } else if key == "id" {
+        Some('#')
+    } else {
+        None
+    }
+}
+
+/// The strings the scan folds (review 3 B2: `el[k]` with `const k = "i" + "d"`): a string,
+/// a number, a template whose holes fold, `+` of folded sides, a `const` bound to one. The
+/// `const`s are read in two passes of the module in source order (a function's `const` may
+/// read a later one); one that folds only after more passes is not folded, which only ever
+/// opens more (an unfolded key of a write opens the names).
+struct Folder<'s> {
+    scoping: &'s oxc_semantic::Scoping,
+    folded: FxHashMap<oxc_semantic::SymbolId, String>,
+}
+
+impl<'a> oxc_ast_visit::Visit<'a> for Folder<'_> {
+    fn visit_variable_declaration(&mut self, declaration: &oxc_ast::ast::VariableDeclaration<'a>) {
+        if declaration.kind == oxc_ast::ast::VariableDeclarationKind::Const {
+            for declarator in &declaration.declarations {
+                if let oxc_ast::ast::BindingPattern::BindingIdentifier(id) = &declarator.id
+                    && let Some(init) = &declarator.init
+                    && let Some(symbol) = id.symbol_id.get()
+                    && !self.folded.contains_key(&symbol)
+                    && let Some(value) = fold(init, self.scoping, &self.folded)
+                {
+                    self.folded.insert(symbol, value);
+                }
+            }
+        }
+        oxc_ast_visit::walk::walk_variable_declaration(self, declaration);
+    }
+}
+
+/// The module's folded `const`s ([`Folder`]).
+fn consts(
+    program: &oxc_ast::ast::Program<'_>,
+    scoping: &oxc_semantic::Scoping,
+) -> FxHashMap<oxc_semantic::SymbolId, String> {
+    let mut folder = Folder {
+        scoping,
+        folded: FxHashMap::default(),
+    };
+    for _ in 0..2 {
+        oxc_ast_visit::Visit::visit_program(&mut folder, program);
+    }
+    folder.folded
+}
+
+/// The longest string [`fold`] gives: the keys it is read for are shorter, and the cap keeps
+/// a doubling chain of `const`s linear.
+const FOLD_CAP: usize = 64;
+
+/// The string `expression` always gives, where the scan folds it ([`Folder`]).
+fn fold(
+    expression: &Expression<'_>,
+    scoping: &oxc_semantic::Scoping,
+    consts: &FxHashMap<oxc_semantic::SymbolId, String>,
+) -> Option<String> {
+    let mut text = String::new();
+    fold_into(expression, scoping, consts, &mut text).then_some(text)
+}
+
+fn fold_into(
+    expression: &Expression<'_>,
+    scoping: &oxc_semantic::Scoping,
+    consts: &FxHashMap<oxc_semantic::SymbolId, String>,
+    text: &mut String,
+) -> bool {
+    let push = |part: &str, text: &mut String| {
+        text.push_str(part);
+        text.len() <= FOLD_CAP
+    };
+    match expression.without_parentheses().get_inner_expression() {
+        Expression::StringLiteral(literal) => push(&literal.value.display().to_string(), text),
+        Expression::NumericLiteral(number) => push(&number.value.to_string(), text),
+        Expression::TemplateLiteral(template) => {
+            for (index, quasi) in template.quasis.iter().enumerate() {
+                let Some(cooked) = quasi.value.cooked.as_ref() else {
+                    return false;
+                };
+                if !push(&cooked.display().to_string(), text) {
+                    return false;
+                }
+                if let Some(hole) = template.expressions.get(index)
+                    && !fold_into(hole, scoping, consts, text)
+                {
+                    return false;
+                }
+            }
+            true
+        }
+        Expression::BinaryExpression(binary)
+            if binary.operator == oxc_syntax::operator::BinaryOperator::Addition =>
+        {
+            fold_into(&binary.left, scoping, consts, text)
+                && fold_into(&binary.right, scoping, consts, text)
+        }
+        Expression::Identifier(identifier) => identifier
+            .reference_id
+            .get()
+            .and_then(|reference| scoping.get_reference(reference).symbol_id())
+            .and_then(|symbol| consts.get(&symbol))
+            .is_some_and(|value| push(value, text)),
+        _ => false,
+    }
 }
 
 impl ModuleWalk<'_> {
@@ -769,7 +926,7 @@ impl ModuleWalk<'_> {
     /// the scan cannot spell. A string, a template whose holes sit between whitespace, a
     /// conditional's branches, `&&`'s right side (its left falsy: `0`, `false`, ...), `||`'s
     /// and `??`'s sides, an array's items and an object's keys (Solid 2's `class`), a literal.
-    fn spelled(&self, value: &Expression<'_>, into: &mut Vec<Box<str>>) -> bool {
+    fn spelled(&mut self, value: &Expression<'_>, into: &mut Vec<Box<str>>) -> bool {
         use oxc_ast::ast::{
             ArrayExpressionElement, LogicalOperator, ObjectPropertyKind, PropertyKey,
         };
@@ -841,8 +998,15 @@ impl ModuleWalk<'_> {
                     _ => false,
                 };
                 object.properties.iter().all(|property| match property {
-                    ObjectPropertyKind::MethodProperty(property) => key(&property.key, into),
-                    ObjectPropertyKind::ObjectProperty(property) => key(&property.key, into),
+                    ObjectPropertyKind::ObjectProperty(property) => {
+                        // Its key is a class name, read here: no write of a key.
+                        self.spelled_keys.insert(property.span);
+                        key(&property.key, into)
+                    }
+                    ObjectPropertyKind::MethodProperty(property) => {
+                        self.spelled_keys.insert(property.span);
+                        key(&property.key, into)
+                    }
                     ObjectPropertyKind::SpreadProperty(_) => false,
                 })
             }
@@ -854,6 +1018,100 @@ impl ModuleWalk<'_> {
             Expression::Identifier(identifier) => {
                 identifier.name == "undefined" && self.unbound(identifier)
             }
+            _ => false,
+        }
+    }
+
+    /// String code (review 3 B4): it may branch on the build and write any style.
+    fn runs_code(&mut self) {
+        self.flags |= flags::STYLE | flags::BUILD;
+    }
+
+    /// A key the module reads or writes as a whole string (`el[k]`, `{ [k]: v }`, `"i" + "d"`):
+    /// a class or id key opens those names, a code global's name runs code.
+    fn folded_key(&mut self, key: &str) {
+        if let Some(kind) = key_kind(key) {
+            self.open(kind);
+        }
+        if CODE_GLOBALS.contains(&key) || key == "constructor" {
+            self.runs_code();
+        }
+    }
+
+    /// A computed key (`el[k] = v`, `{ [k]: v }`, `{ [k]: x } = el`): folded, the names it
+    /// gives; a number, none; anything else, any (review 3 B2).
+    fn computed_key(&mut self, key: &Expression<'_>) {
+        if matches!(
+            key.without_parentheses().get_inner_expression(),
+            Expression::NumericLiteral(_)
+        ) {
+            return;
+        }
+        match fold(key, self.scoping, &self.consts) {
+            Some(key) => self.folded_key(&key),
+            None => self.names = Names::OPEN,
+        }
+    }
+
+    /// An object literal's or a destructuring's key: a class or id key (`className`, `id`;
+    /// a destructured `classList`, which writes through), or a computed one ([`Self::computed_key`]).
+    fn property_key(&mut self, key: &oxc_ast::ast::PropertyKey<'_>) {
+        use oxc_ast::ast::PropertyKey;
+        match key {
+            PropertyKey::StaticIdentifier(key) => self.folded_key(&key.name),
+            PropertyKey::StaticStringLiteral(key) => {
+                self.folded_key(&key.value.display().to_string());
+            }
+            PropertyKey::StaticNumericLiteral(_)
+            | PropertyKey::StaticBigIntLiteral(_)
+            | PropertyKey::PrivateIdentifier(_) => {}
+            key => {
+                if let Some(expression) = key.as_expression() {
+                    self.computed_key(expression);
+                }
+            }
+        }
+    }
+
+    /// Whether `expression` reads a `constructor` (`(() => {}).constructor`: `Function`).
+    fn constructor(&self, expression: &Expression<'_>) -> bool {
+        expression
+            .without_parentheses()
+            .get_inner_expression()
+            .as_member_expression()
+            .and_then(|member| match member {
+                oxc_ast::ast::MemberExpression::ComputedMemberExpression(member) => {
+                    fold(&member.expression, self.scoping, &self.consts)
+                }
+                member => member
+                    .static_property_name()
+                    .map(|name| name.as_str().unwrap_or("").to_owned()),
+            })
+            .is_some_and(|name| name == "constructor")
+    }
+
+    /// Whether `expression` is a function where it is read: an arrow, a function expression,
+    /// a function the module declares (never reassigned), a known callback, a `.bind(...)`
+    /// call (a string has no `bind`).
+    fn is_function(&self, expression: &Expression<'_>) -> bool {
+        match expression.without_parentheses().get_inner_expression() {
+            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) => true,
+            Expression::CallExpression(call) => call
+                .callee
+                .as_member_expression()
+                .and_then(|member| member.static_property_name())
+                .is_some_and(|name| name == "bind"),
+            Expression::Identifier(identifier) => identifier
+                .reference_id
+                .get()
+                .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
+                .is_some_and(|symbol| {
+                    (self.components.contains(&symbol) || self.callbacks.contains(&symbol))
+                        && !self
+                            .scoping
+                            .get_resolved_references(symbol)
+                            .any(|reference| reference.is_write())
+                }),
             _ => false,
         }
     }
@@ -1059,6 +1317,8 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
                     self.names = Names::OPEN;
                     continue;
                 };
+                // Its key is read here (an attribute the spread gives).
+                self.spelled_keys.insert(property.span);
                 let key = match &property.key {
                     PropertyKey::StaticIdentifier(key) => key.name.to_ascii_lowercase(),
                     PropertyKey::StaticStringLiteral(key) | PropertyKey::StringLiteral(key) => {
@@ -1091,6 +1351,18 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
         if name == "draggable" && !namespaced {
             self.draggable_attributes += 1;
         }
+        // `<img onload="code">`: the compilers print a string handler into the markup, where
+        // the browser runs it (review 3 B4).
+        let handler = match &attribute.name {
+            JSXAttributeName::Identifier(name) => name.name.to_ascii_lowercase().starts_with("on"),
+            JSXAttributeName::NamespacedName(name) => {
+                name.namespace.name.eq_ignore_ascii_case("on")
+                    || name.name.name.to_ascii_lowercase().starts_with("on")
+            }
+        };
+        if handler && matches!(attribute.value, Some(JSXAttributeValue::StringLiteral(_))) {
+            self.runs_code();
+        }
         let kind = if CLASS_KEYS.contains(&name.as_str()) {
             Some('.')
         } else if name == "id" {
@@ -1109,7 +1381,7 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
                         &mut self.names.classes
                     };
                     if let Some(names) = names {
-                        words(&literal.value.display().to_string(), names);
+                        attribute_words(&literal.value.display().to_string(), names);
                     }
                 }
                 (Some(JSXAttributeValue::ExpressionContainer(container)), false) => {
@@ -1134,14 +1406,181 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
     }
 
     fn visit_object_property(&mut self, property: &oxc_ast::ast::ObjectProperty<'a>) {
-        // `Object.assign(el, { className })`: a key that writes an element's classes.
-        if let oxc_ast::ast::PropertyKey::StaticIdentifier(key) = &property.key {
-            match key.name.as_str() {
-                "className" | "classList" => self.names.classes = None,
-                _ => {}
-            }
+        // `Object.assign(el, { className })`, `{ id: "x" }`: a key that writes an element's
+        // classes or id; a computed key the scan does not fold may be either (review 3 B2).
+        // A class value's or a JSX spread's own keys are read where they stand.
+        if !self.spelled_keys.contains(&property.span) {
+            self.property_key(&property.key);
         }
         oxc_ast_visit::walk::walk_object_property(self, property);
+    }
+
+    fn visit_object_method_property(&mut self, property: &oxc_ast::ast::ObjectMethodProperty<'a>) {
+        // `Object.assign(el, { get id() { … } })`.
+        if !self.spelled_keys.contains(&property.span) {
+            self.property_key(&property.key);
+        }
+        oxc_ast_visit::walk::walk_object_method_property(self, property);
+    }
+
+    fn visit_binding_property(&mut self, property: &oxc_ast::ast::BindingProperty<'a>) {
+        // `const { classList } = el; classList.add("x")` (review 3 B2).
+        self.property_key(&property.key);
+        oxc_ast_visit::walk::walk_binding_property(self, property);
+    }
+
+    fn visit_assignment_target_property_identifier(
+        &mut self,
+        property: &oxc_ast::ast::AssignmentTargetPropertyIdentifier<'a>,
+    ) {
+        if property.binding.name == "classList" {
+            self.open('.');
+        }
+        oxc_ast_visit::walk::walk_assignment_target_property_identifier(self, property);
+    }
+
+    fn visit_assignment_target_property_property(
+        &mut self,
+        property: &oxc_ast::ast::AssignmentTargetPropertyProperty<'a>,
+    ) {
+        self.property_key(&property.name);
+        oxc_ast_visit::walk::walk_assignment_target_property_property(self, property);
+    }
+
+    fn visit_simple_assignment_target(
+        &mut self,
+        target: &oxc_ast::ast::SimpleAssignmentTarget<'a>,
+    ) {
+        // A write to a member, in any form (`=`, `+=`, `++`, a destructuring or `for (… of)`
+        // target): `el.id`, `el.className`; `el[k]` with a key the scan does not fold, any
+        // (review 3 B2).
+        if let Some(member) = target.as_member_expression() {
+            match member {
+                oxc_ast::ast::MemberExpression::ComputedMemberExpression(member) => {
+                    self.computed_key(&member.expression);
+                }
+                member => {
+                    if let Some(name) = member.static_property_name() {
+                        self.folded_key(name.as_str().unwrap_or(""));
+                    }
+                }
+            }
+        }
+        oxc_ast_visit::walk::walk_simple_assignment_target(self, target);
+    }
+
+    fn visit_computed_member_expression(
+        &mut self,
+        member: &oxc_ast::ast::ComputedMemberExpression<'a>,
+    ) {
+        // `el[k].add("x")` with `const k = "class" + "List"`.
+        if let Some(key) = fold(&member.expression, self.scoping, &self.consts) {
+            self.folded_key(&key);
+        }
+        oxc_ast_visit::walk::walk_computed_member_expression(self, member);
+    }
+
+    fn visit_binary_expression(&mut self, binary: &oxc_ast::ast::BinaryExpression<'a>) {
+        use oxc_syntax::operator::BinaryOperator;
+        if binary.operator == BinaryOperator::Instanceof
+            && let Expression::Identifier(right) = binary.right.without_parentheses()
+            && right.name == "Function"
+        {
+            self.exempt.push(right.span);
+        }
+        if binary.operator == BinaryOperator::Addition {
+            // A string built of parts, folded once at the top of its chain: `"i" + "d"`,
+            // `"ev" + "al"`.
+            if !self.operands.remove(&binary.span) {
+                let mut text = String::new();
+                if fold_into(&binary.left, self.scoping, &self.consts, &mut text)
+                    && fold_into(&binary.right, self.scoping, &self.consts, &mut text)
+                {
+                    self.folded_key(&text);
+                }
+            }
+            for side in [&binary.left, &binary.right] {
+                if let Expression::BinaryExpression(inner) = side.without_parentheses()
+                    && inner.operator == BinaryOperator::Addition
+                {
+                    self.operands.insert(inner.span);
+                }
+            }
+        }
+        oxc_ast_visit::walk::walk_binary_expression(self, binary);
+    }
+
+    fn visit_template_literal(&mut self, template: &oxc_ast::ast::TemplateLiteral<'a>) {
+        let mut text = String::new();
+        let whole = template.quasis.iter().enumerate().all(|(index, quasi)| {
+            quasi.value.cooked.as_ref().is_some_and(|cooked| {
+                text.push_str(&cooked.display().to_string());
+                text.len() <= FOLD_CAP
+            }) && template
+                .expressions
+                .get(index)
+                .is_none_or(|hole| fold_into(hole, self.scoping, &self.consts, &mut text))
+        });
+        if whole {
+            self.folded_key(&text);
+        }
+        oxc_ast_visit::walk::walk_template_literal(self, template);
+    }
+
+    fn visit_with_statement(&mut self, statement: &oxc_ast::ast::WithStatement<'a>) {
+        // Its names resolve at run time (review 3 B4).
+        self.runs_code();
+        oxc_ast_visit::walk::walk_with_statement(self, statement);
+    }
+
+    fn visit_new_expression(&mut self, new: &oxc_ast::ast::NewExpression<'a>) {
+        // `new Promise((resolve, reject) => …)`: both are functions.
+        if let Expression::Identifier(callee) = new.callee.without_parentheses()
+            && callee.name == "Promise"
+            && self.unbound(callee)
+            && let Some(executor) = new
+                .arguments
+                .first()
+                .and_then(|argument| argument.as_expression())
+        {
+            let params = match executor.without_parentheses() {
+                Expression::ArrowFunctionExpression(arrow) => Some(&arrow.params),
+                Expression::FunctionExpression(function) => Some(&function.params),
+                _ => None,
+            };
+            for param in params.into_iter().flat_map(|params| params.items.iter()) {
+                if let oxc_ast::ast::BindingPattern::BindingIdentifier(id) = &param.pattern
+                    && let Some(symbol) = id.symbol_id.get()
+                {
+                    self.callbacks.push(symbol);
+                }
+            }
+        }
+        if self.constructor(&new.callee) {
+            self.runs_code();
+        }
+        oxc_ast_visit::walk::walk_new_expression(self, new);
+    }
+
+    fn visit_argument(&mut self, argument: &oxc_ast::ast::Argument<'a>) {
+        // `Reflect.construct(f.constructor, ["code"])`.
+        if let Some(expression) = argument.as_expression()
+            && self.constructor(expression)
+        {
+            self.runs_code();
+        }
+        oxc_ast_visit::walk::walk_argument(self, argument);
+    }
+
+    fn visit_variable_declarator(&mut self, declarator: &oxc_ast::ast::VariableDeclarator<'a>) {
+        if declarator
+            .init
+            .as_ref()
+            .is_some_and(|init| self.constructor(init))
+        {
+            self.runs_code();
+        }
+        oxc_ast_visit::walk::walk_variable_declarator(self, declarator);
     }
 
     fn visit_static_member_expression(
@@ -1155,17 +1594,6 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
             _ => {}
         }
         oxc_ast_visit::walk::walk_static_member_expression(self, member);
-    }
-
-    fn visit_assignment_expression(&mut self, assignment: &oxc_ast::ast::AssignmentExpression<'a>) {
-        if let Some(member) = assignment.left.as_member_expression()
-            && member
-                .static_property_name()
-                .is_some_and(|name| name.as_str() == Some("id"))
-        {
-            self.names.ids = None;
-        }
-        oxc_ast_visit::walk::walk_assignment_expression(self, assignment);
     }
 
     fn visit_export_all_declaration(&mut self, export: &oxc_ast::ast::ExportAllDeclaration<'a>) {
@@ -1210,10 +1638,48 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
                 None => self.flags |= flags::STYLE | flags::BUILD,
             }
         }
+        // A timer handed a function runs no string (review 3 B4): `setTimeout(() => …)`,
+        // `window.setInterval(tick, 1000)`, `setTimeout(resolve)` in a promise's executor.
+        let timer = match call.callee.without_parentheses() {
+            Expression::Identifier(callee)
+                if matches!(callee.name.as_str(), "setTimeout" | "setInterval")
+                    && self.unbound(callee) =>
+            {
+                Some(callee.span)
+            }
+            Expression::StaticMemberExpression(member)
+                if matches!(member.property.name.as_str(), "setTimeout" | "setInterval")
+                    && self.global_root(&member.object) =>
+            {
+                Some(member.span)
+            }
+            _ => None,
+        };
+        if let Some(span) = timer
+            && call.arguments.first().is_none_or(|first| {
+                first
+                    .as_expression()
+                    .is_some_and(|first| self.is_function(first))
+            })
+        {
+            self.exempt.push(span);
+        }
+        if self.constructor(&call.callee) {
+            self.runs_code();
+        }
         oxc_ast_visit::walk::walk_call_expression(self, call);
     }
 
     fn visit_expression(&mut self, expression: &Expression<'a>) {
+        // `window.eval`, `globalThis.Function`, `self.setTimeout` not handed a function (review
+        // 3 B4).
+        if let Expression::StaticMemberExpression(member) = expression
+            && CODE_GLOBALS.contains(&member.property.name.as_str())
+            && self.global_root(&member.object)
+            && !self.exempt.contains(&member.span)
+        {
+            self.runs_code();
+        }
         // `import.meta.env.DEV` (a key both builds hold alike) and `import.meta.glob`: read.
         if let Some(member) = expression.as_member_expression()
             && let Some(key) = member.static_property_name()
@@ -1285,6 +1751,12 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
                 .is_none_or(|symbol| self.scoping.symbol_flags(symbol).is_import())
         {
             self.flags |= flags::STYLE;
+        }
+        if CODE_GLOBALS.contains(&identifier.name.as_str())
+            && self.unbound(identifier)
+            && !self.exempt.contains(&identifier.span)
+        {
+            self.runs_code();
         }
         if self.unbound(identifier) && !SHARED_GLOBALS.contains(&identifier.name.as_str()) {
             self.flags |= flags::GLOBAL;
@@ -1601,14 +2073,25 @@ pub fn declaration_unknown(declaration: &str) -> Option<String> {
 }
 
 /// Whether a declaration keeps every element in normal flow where it was, with a box no
-/// smaller than its content's, and lets no box overlap another (review lane-a F3): a margin or
-/// a padding of non-negative lengths (`auto`), `box-sizing`, a positive `font-size`, a
-/// `line-height` of at least one line (`normal`, a number ≥ 1, a percentage ≥ 100%),
-/// `text-align`, a list marker that is no image, a border's or an outline's width and style
-/// (`border: 1px solid`, `outline: none`: a border is part of the element's own box, an outline
-/// takes no press), `text-size-adjust`. A value through `var()`, `calc()`, `env()`, `attr()` is
-/// not read (but for the border, the outline, `box-sizing`, `text-align`, which no value turns
-/// into an overlap).
+/// smaller than its content's, and lets no box overlap another (review lane-a F3, review 3
+/// B1; each proven in Chrome with the 9-point drag runner):
+/// - a margin of non-negative lengths (`auto`);
+/// - a padding whose vertical sides are `0` (an inline box's vertical padding overlaps the
+///   line above and takes its presses); the horizontal sides any non-negative length;
+/// - a border whose vertical sides draw nothing (`none`, `hidden`, a `0` width, a shorthand
+///   with no style): an inline box's vertical border overlaps like its padding; the horizontal
+///   sides and the colours any value;
+/// - an outline (it takes no press), `box-sizing`, `text-align`;
+/// - a `font-size` no smaller than one pixel: an absolute keyword, `larger`, a length of at
+///   least 2px (`rem` at least 0.5: the root's own size has the same floor), an `em` or a
+///   percentage of at least 1 (a smaller one compounds down nested elements to no box);
+/// - a `line-height` of `normal` (the font's own ascent and descent: a number gives a line box
+///   a large or tall font's content area overflows onto the line above);
+/// - a list marker that is no image, `text-size-adjust`.
+///
+/// A value through `var()`, `calc()`, `env()`, `attr()` is not read (but for the outline,
+/// `box-sizing`, `text-align`, which no value turns into an overlap, and a border's horizontal
+/// sides).
 pub fn box_preserving(property: &str, value: &str) -> bool {
     let value = value.trim().to_ascii_lowercase();
     let value = value
@@ -1636,64 +2119,122 @@ pub fn box_preserving(property: &str, value: &str) -> bool {
             .ok()
             .map(|n| (n, unit.to_owned()))
     };
+    let zero = |token: &str| number(token).is_some_and(|(n, _)| n == 0.0);
+    let tokens: Vec<&str> = value.split_ascii_whitespace().collect();
     let lengths = |auto: bool| {
-        !value.is_empty()
-            && value
-                .split_ascii_whitespace()
-                .all(|token| wide(token) || (auto && token == "auto") || number(token).is_some())
+        !tokens.is_empty()
+            && tokens
+                .iter()
+                .all(|token| wide(token) || (auto && *token == "auto") || number(token).is_some())
     };
-    let sides = |prefix: &str| {
-        property == prefix
-            || property.strip_prefix(prefix).is_some_and(|side| {
-                matches!(
-                    side,
-                    "-top"
-                        | "-right"
-                        | "-bottom"
-                        | "-left"
-                        | "-block"
-                        | "-block-start"
-                        | "-block-end"
-                        | "-inline"
-                        | "-inline-start"
-                        | "-inline-end"
-                )
-            })
+    // The physical sides (`top`, `bottom`) and the logical ones (`block`) a property sets of
+    // a box written horizontally (`writing-mode` is unknown): `Some(true)` vertical sides
+    // among them, `Some(false)` horizontal ones only, `None` not a side of `prefix`.
+    let side = |prefix: &str| -> Option<bool> {
+        let rest = property.strip_prefix(prefix)?;
+        match rest {
+            "" | "-top" | "-bottom" | "-block" | "-block-start" | "-block-end" => Some(true),
+            "-right" | "-left" | "-inline" | "-inline-start" | "-inline-end" => Some(false),
+            _ => None,
+        }
     };
-    let border = property == "border"
-        || property == "outline"
+    // The vertical values of a shorthand's 1 to 4 positional values (`padding`, `border-width`,
+    // `border-style`) or of a logical pair (`padding-block`): the first and the third (or the
+    // first again).
+    let vertical = |tokens: &[&'_ str], shorthand: bool| -> Vec<String> {
+        let pick: &[usize] = match (shorthand, tokens.len()) {
+            (true, 1 | 2) => &[0],
+            (true, _) => &[0, 2],
+            (false, _) => &[0, 1],
+        };
+        pick.iter()
+            .filter_map(|at| tokens.get(*at).map(|token| (*token).to_owned()))
+            .collect()
+    };
+    const STYLES: [&str; 8] = [
+        "solid", "dashed", "dotted", "double", "groove", "ridge", "inset", "outset",
+    ];
+    if property == "outline"
         || property
-            .strip_prefix("border")
-            .or_else(|| property.strip_prefix("outline"))
-            .is_some_and(|rest| {
-                let rest = rest
-                    .strip_suffix("-width")
-                    .or_else(|| rest.strip_suffix("-style"))
-                    .unwrap_or(rest);
-                matches!(
-                    rest,
-                    "" | "-top"
-                        | "-right"
-                        | "-bottom"
-                        | "-left"
-                        | "-block"
-                        | "-block-start"
-                        | "-block-end"
-                        | "-inline"
-                        | "-inline-start"
-                        | "-inline-end"
-                        | "-offset"
-                )
-            });
-    if border || matches!(property, "box-sizing" | "text-align" | "text-align-last") {
+            .strip_prefix("outline")
+            .is_some_and(|rest| matches!(rest, "-width" | "-style" | "-offset"))
+        || matches!(property, "box-sizing" | "text-align" | "text-align-last")
+    {
         return true;
+    }
+    // A border's sides: a horizontal one any value; a vertical one only where it draws
+    // nothing.
+    if let Some(rest) = property.strip_prefix("border") {
+        let (sides, part) = if let Some(sides) = rest.strip_suffix("-width") {
+            (sides, "width")
+        } else if let Some(sides) = rest.strip_suffix("-style") {
+            (sides, "style")
+        } else {
+            (rest, "")
+        };
+        let vertical_side = match sides {
+            "" | "-top" | "-bottom" | "-block" | "-block-start" | "-block-end" => true,
+            "-right" | "-left" | "-inline" | "-inline-start" | "-inline-end" => false,
+            _ => return false,
+        };
+        if !vertical_side || tokens.iter().all(|token| wide(token)) && !tokens.is_empty() {
+            return true;
+        }
+        if value.contains('(') {
+            return false;
+        }
+        let positional = matches!(sides, "" | "-block");
+        let shorthand = sides.is_empty();
+        return match part {
+            "width" => {
+                let picked = if positional {
+                    vertical(&tokens, shorthand)
+                } else {
+                    tokens.iter().map(|token| (*token).to_owned()).collect()
+                };
+                !picked.is_empty() && picked.iter().all(|token| zero(token))
+            }
+            "style" => {
+                let picked = if positional {
+                    vertical(&tokens, shorthand)
+                } else {
+                    tokens.iter().map(|token| (*token).to_owned()).collect()
+                };
+                !picked.is_empty()
+                    && picked
+                        .iter()
+                        .all(|token| matches!(token.as_str(), "none" | "hidden"))
+            }
+            // `border: 1px solid red`: one width, one style, one colour for its sides.
+            _ => {
+                tokens
+                    .iter()
+                    .any(|token| matches!(*token, "none" | "hidden") || zero(token))
+                    || !tokens.iter().any(|token| STYLES.contains(token))
+            }
+        };
     }
     if value.contains('(') {
         return false;
     }
+    if side("margin").is_some() {
+        return lengths(true);
+    }
+    if let Some(vertical_side) = side("padding") {
+        if !lengths(false) {
+            return false;
+        }
+        if !vertical_side {
+            return true;
+        }
+        let picked = match property {
+            "padding" => vertical(&tokens, true),
+            "padding-block" => vertical(&tokens, false),
+            _ => tokens.iter().map(|token| (*token).to_owned()).collect(),
+        };
+        return picked.iter().all(|token| wide(token) || zero(token));
+    }
     match property {
-        _ if sides("margin") => lengths(true),
-        _ if sides("padding") => lengths(false),
         "font-size" => {
             wide(&value)
                 || matches!(
@@ -1706,18 +2247,26 @@ pub fn box_preserving(property: &str, value: &str) -> bool {
                         | "x-large"
                         | "xx-large"
                         | "xxx-large"
-                        | "smaller"
                         | "larger"
                 )
-                || number(&value).is_some_and(|(size, _)| size > 0.0)
-        }
-        "line-height" => {
-            wide(&value)
-                || value == "normal"
-                || number(&value).is_some_and(|(height, unit)| {
-                    (unit.is_empty() && height >= 1.0) || (unit == "%" && height >= 100.0)
+                || number(&value).is_some_and(|(size, unit)| {
+                    let pixels = match unit.as_str() {
+                        "px" => size,
+                        "pt" => size * 4.0 / 3.0,
+                        "pc" => size * 16.0,
+                        "in" => size * 96.0,
+                        "cm" => size * 96.0 / 2.54,
+                        "mm" => size * 96.0 / 25.4,
+                        "q" => size * 96.0 / 101.6,
+                        "rem" => size * 4.0,
+                        "em" => size * 2.0,
+                        "%" => size / 50.0,
+                        _ => 0.0,
+                    };
+                    pixels >= 2.0
                 })
         }
+        "line-height" => wide(&value) || value == "normal",
         "list-style" | "list-style-type" | "list-style-position" => true,
         "list-style-image" => value == "none" || wide(&value),
         "text-size-adjust" => true,
@@ -2146,6 +2695,63 @@ mod tests {
         for text in ["<div id={useId()} />", "el.id = k;", "<div {...rest} />"] {
             assert_eq!(names(text).ids, None, "{text}");
         }
+        let sorted = |mut names: Names| {
+            names.sort();
+            names
+        };
+        // Review 3 B2: JSX strings decoded as the compilers decode them, class whitespace
+        // split as they split it (NBSP, U+FEFF) and as the browser does.
+        assert_eq!(
+            names("<div class=\"&#98;locker x&nbsp;y\" id=\"&#98;ox\" />"),
+            sorted(spelled(
+                &["&#98;locker", "blocker", "x&nbsp;y", "x\u{a0}y", "x", "y"],
+                &["&#98;ox", "box"]
+            ))
+        );
+        assert_eq!(
+            names("<div class=\"blocker\u{a0}x a\u{feff}b\" />"),
+            sorted(spelled(
+                &["blocker\u{a0}x", "blocker", "x", "a\u{feff}b", "a", "b"],
+                &[]
+            ))
+        );
+        // Writes the scan cannot spell: an `id` key, a computed key or write it does not fold
+        // (or folds to a class or id key), a destructured `className`, `classList` or `id`.
+        for text in [
+            "<div ref={el => Object.assign(el, { id: \"blocker\" })} />",
+            "Object.assign(el, { get id() { return \"blocker\"; } });",
+            "Object.assign(el, { \"id\": \"blocker\" });",
+            "const k = \"i\" + \"d\"; export const f = (el) => { el[k] = \"blocker\"; };",
+            "const a = \"i\"; const k = `${a}d`; export const f = (el) => { el[k] = \"blocker\"; };",
+            "export const f = (el, k) => { el[k] = \"blocker\"; };",
+            "export const f = (el, k) => { [el[k]] = [\"blocker\"]; };",
+            "export const f = (el, k) => Object.assign(el, { [k]: \"blocker\" });",
+            "export const f = (el) => { ({ id: el.id } = { id: \"blocker\" }); };",
+            "export const f = (el) => { for (el.id of [\"blocker\"]); };",
+            "export const f = ({ id }) => id;",
+        ] {
+            assert_eq!(names(text).ids, None, "{text}");
+        }
+        for text in [
+            "export const f = (el) => { const { classList } = el; classList.add(\"blocker\"); };",
+            "export const f = (el) => { let c; ({ classList: c } = el); c.add(\"blocker\"); };",
+            "export const f = (el) => { let classList; ({ classList } = el); classList.add(\"x\"); };",
+            "const k = \"class\" + \"List\"; export const f = (el) => el[k].add(\"blocker\");",
+            "export const f = (el) => el[\"class\" + \"Name\"] = \"blocker\";",
+            "export const f = (el, k) => { el[k] = \"blocker\"; };",
+        ] {
+            assert_eq!(names(text).classes, None, "{text}");
+        }
+        // Keys that write no class or id stay spelled.
+        for text in [
+            "export const f = (list) => { list[0] = 1; };",
+            "export const o = { name: \"x\", [1]: 2 };",
+            "const k = \"title\"; export const f = (el) => { el[k] = \"x\"; };",
+            "<div class={{ id: true }} {...{ title: \"x\" }} />",
+        ] {
+            let scanned = names(text);
+            assert!(scanned.classes.is_some() && scanned.ids.is_some(), "{text}");
+        }
         assert_eq!(names("<div class=").classes, None);
     }
 
@@ -2211,16 +2817,38 @@ mod tests {
             "margin: 0 auto",
             "margin-inline-start: 1.5rem !important",
             "padding: 0",
+            // Review 3 B1: the horizontal sides of a padding or a border, a vertical one that
+            // draws nothing; a font no smaller than a pixel; `line-height: normal`.
+            "padding: 0 200px",
+            "padding: 0 1em 0 2em",
+            "padding-left: 1.5rem",
+            "padding-inline: 4px 8px",
+            "padding-block: 0",
+            "border-left: 200px solid",
+            "border-inline: 3px dashed var(--line)",
+            "border: 200px",
+            "border: 0 solid",
+            "border: none",
+            "border-top: 2px hidden red",
+            "border-width: 0 200px",
+            "border-width: 0 4px 0",
+            "border-style: none solid",
+            "border-bottom-width: 0",
+            "border: inherit",
             "box-sizing: border-box",
             "font-size: 16px",
-            "font-size: smaller",
-            "line-height: 1.5",
-            "line-height: 120%",
+            "font-size: 2px",
+            "font-size: 1.5pt",
+            "font-size: 0.5rem",
+            "font-size: 1em",
+            "font-size: 100%",
+            "font-size: larger",
+            "font-size: xx-small",
             "line-height: normal",
+            "line-height: inherit",
             "text-align: center",
             "list-style: none",
-            "border: 1px solid var(--line)",
-            "border-bottom-width: thick",
+            "outline: 2000px solid red",
             "outline: none",
             "-webkit-text-size-adjust: 100%",
         ] {
@@ -2229,6 +2857,36 @@ mod tests {
         for declaration in [
             "margin: -4px",
             "margin: var(--gap)",
+            // Review 3 B1 (Chrome, 9 points: an inline box's vertical padding or border takes
+            // the presses of the line above; a large font's content area overflows a line
+            // box of `line-height: 1`; a font under a pixel leaves no box).
+            "padding: 200px",
+            "padding: 0 0 1px",
+            "padding-top: 4px",
+            "padding-block: 0 4px",
+            "padding-block-end: 1px",
+            "border: 1px solid var(--line)",
+            "border: 200px solid",
+            "border-bottom: 1px solid #ccc",
+            "border-block: thin dotted",
+            "border-top-width: 1px",
+            "border-bottom-width: thick",
+            "border-width: 200px",
+            "border-width: 0 0 1px",
+            "border-style: solid",
+            "border-style: none none solid",
+            "border-block-start-style: dashed",
+            "border: solid",
+            "font-size: 0.0001px",
+            "font-size: 1px",
+            "font-size: 0.4rem",
+            "font-size: 0.9em",
+            "font-size: 62.5%",
+            "font-size: smaller",
+            "font-size: 2vw",
+            "line-height: 1",
+            "line-height: 1.5",
+            "line-height: 120%",
             "margin-top: calc(1px - 2em)",
             "font-size: 0",
             "line-height: 0.9",
@@ -2433,6 +3091,58 @@ mod tests {
         scan.modules[1].1 = flags::OUTSIDE;
         assert!(!scan.builds_agree(Some("/app/b.js"), 0));
         assert!(!scan.builds_agree(Some("/app/a.js"), 0));
+    }
+
+    /// Review 3 B4: string code may branch on the build and write any style.
+    #[test]
+    fn string_code_from_the_tree() {
+        let code = |source: &str| scan_any(source).flags & (flags::BUILD | flags::STYLE);
+        let both = flags::BUILD | flags::STYLE;
+        for source in [
+            // p/r3/b-function, p/r3/b-fnthis.
+            "export const server = Function(\"return typeof w\" + \"indow\")() === \"undefined\";",
+            "export const server = !Function(\"return this\")().document;",
+            "export const server = new Function(\"return 1\")();",
+            "const F = Function; export const x = F(\"return 1\")();",
+            "export const x = globalThis.Function(\"return 1\")();",
+            "export const x = window.Function(\"return 1\")();",
+            "export const x = Reflect.construct(Function, [\"return 1\"])();",
+            "export const x = (() => {}).constructor(\"return 1\")();",
+            "export const x = new (async () => {}).constructor(\"return 1\");",
+            "const k = \"constructor\"; export const x = (() => {})[k](\"return 1\")();",
+            "const C = (() => {}).constructor; export const x = C(\"return 1\")();",
+            "export const x = eval(\"1\");",
+            "export const x = (0, eval)(\"1\");",
+            "const e = eval; export const x = e(\"1\");",
+            "export const x = window.eval(\"1\");",
+            "export const x = window[\"ev\" + \"al\"](\"1\");",
+            "setTimeout(\"window.x = 1\");",
+            "setInterval(code, 10);",
+            "window.setTimeout(\"x()\", 0);",
+            "setTimeout(props.run);",
+            "setTimeout(...args);",
+            "const later = setTimeout; later(\"x()\");",
+            "let f = () => {}; f = \"x()\"; setTimeout(f);",
+            "with (scope) { x = 1 }",
+            "export const App = () => <img src=\"a.png\" onload=\"window.x = 1\" />;",
+            "export const App = () => <div onClick=\"f()\" />;",
+            "export const App = () => <div on:click=\"f()\" />;",
+        ] {
+            assert_eq!(code(source), both, "{source}");
+        }
+        for source in [
+            "export const f = (x) => x instanceof Function;",
+            "setTimeout(() => {}, 10);",
+            "setTimeout(function () {});",
+            "function tick() {} setInterval(tick, 1000);",
+            "const tick = () => {}; window.setTimeout(tick);",
+            "export const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));",
+            "setTimeout(this.tick.bind(this), 1);",
+            "export const n = obj.constructor.name;",
+            "export const App = () => <div onClick={() => f()} />;",
+        ] {
+            assert_eq!(code(source), 0, "{source}");
+        }
     }
 
     /// Review lane-a B2 (css-comment-import): the import list is the tree's.

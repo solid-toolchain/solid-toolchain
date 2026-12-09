@@ -1478,14 +1478,22 @@ fn the_style_picture_must_be_known() {
         "@tailwind utilities;",
         "@import \"https://cdn.example/x.css\";",
         "* { width: 10px }",
+        // Review 3 B1 (Chrome, the 9-point drag runner): a line box taller than its font may
+        // cover the next line's element, a vertical padding or border on an inline box covers
+        // its neighbours, a font under 2px has no box to press.
+        "body { font-size: 16px; line-height: 1.5 }",
+        "h1 { border-bottom: 1px solid #ccc }",
+        "span { padding: 4px 0 }",
+        "body { font-size: 1px }",
+        "body { font-size: 0.5em }",
     ] {
         assert_eq!(with(Some(css), &app(carried)), 0, "{css}");
     }
     // Review lane-a F3 (Chrome: printed 1 drag, keyword 0). A reset of box-preserving
     // declarations, and a rule whose selectors need a class or id no element carries.
     for css in [
-        "* { box-sizing: border-box; margin: 0; padding: 0 } body { font-size: 16px; line-height: 1.5 }",
-        "ul { list-style: none; margin: 0 auto; padding-left: 1.5rem } h1 { font-size: 2em; text-align: center; border-bottom: 1px solid #ccc; outline: none }",
+        "* { box-sizing: border-box; margin: 0; padding: 0 } body { font-size: 16px; line-height: normal }",
+        "ul { list-style: none; margin: 0 auto; padding-left: 1.5rem } h1 { font-size: 2em; text-align: center; border-left: 1px solid #ccc; border-bottom: 0; outline: none }",
         ".other { pointer-events: none }",
         "@media (min-width: 1px) { #media { pointer-events: none } }",
         ".hover-trigger:hover + img { pointer-events: none }",
