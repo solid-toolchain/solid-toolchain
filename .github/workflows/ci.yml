@@ -573,7 +573,7 @@ jobs:
   # set and the probes compiled by two sides and executed in Node + jsdom against the pinned
   # Solid runtime (client render and updates, SSR, hydration across sides, runtime specs).
   # The same compiler on both sides must be equal; this compiler against the official
-  # @solidjs/compiler 2.0.3 must differ exactly as crates/solid_equiv/official-expected.tsv
+  # @solidjs/compiler 2.0.4 must differ exactly as crates/solid_equiv/official-expected.tsv
   # lists. Budget: each run takes about 25 s on 4 workers (one input that never finishes holds a
   # worker for the 20 s case limit), the harness tests a few seconds; the job about 5 minutes
   # with the release build. (The fix check, which runs fixed modules the same way, is in
@@ -624,12 +624,12 @@ jobs:
       - if: needs.changes.outputs.tested != 'true'
         run: pnpm install --frozen-lockfile
       - if: needs.changes.outputs.tested != 'true' && matrix.shard == 1
-        name: Install the official compiler (2.0.3, the release official-expected.tsv records)
+        name: Install the official compiler (2.0.4, the release official-expected.tsv records)
         run: |
           mkdir -p "$RUNNER_TEMP/official"
           cd "$RUNNER_TEMP/official"
           npm init -y > /dev/null
-          npm install --no-audit --no-fund @solidjs/compiler@2.0.3
+          npm install --no-audit --no-fund @solidjs/compiler@2.0.4
       - if: needs.changes.outputs.tested != 'true'
         uses: taiki-e/install-action@v2
         with:
@@ -683,12 +683,12 @@ jobs:
           key: corpus-${{ hashFiles('packages/compiler/corpus/sources.json') }}
       - name: Fetch the corpus
         run: node packages/compiler/scripts/corpus.mjs fetch
-      - name: Install the official compiler (2.0.3)
+      - name: Install the official compiler (2.0.4)
         run: |
           mkdir -p "$RUNNER_TEMP/official"
           cd "$RUNNER_TEMP/official"
           npm init -y > /dev/null
-          npm install --no-audit --no-fund @solidjs/compiler@2.0.3
+          npm install --no-audit --no-fund @solidjs/compiler@2.0.4
       - name: A/A on the corpus
         run: cargo run --locked -p solid_equiv --release -- --set corpus --threads 4 --report equiv-corpus-aa.md
       - name: This compiler against the official one, on the corpus

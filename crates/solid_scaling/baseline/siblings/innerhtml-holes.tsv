@@ -1,0 +1,8 @@
+# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per
+# workload (dom, dom-hydratable, dom-lower-show, ssr, ssr-hydratable, universal, check) `Q W(4n)` by counters, then by allocations.
+# Written by `solid-scaling work --record`; review its diff.
+siblings/innerhtml-holes@element	-118 1700862 -9 7626	-109 2491689 -9 11485	-118 1758198 -9 7631	-122 1519401 -9 4274	-126 1647762 -9 4548	-48 1711434 -3 5011	-122 1821290 -11 1284
+siblings/innerhtml-holes@component-children	-136 1865924 -7 7675	-152 2651136 -9 11535	-136 1924409 -7 7680	-157 1688909 -7 4325	-143 1817274 -7 4599	-51 1876492 -1 5060	-135 2014281 -14 1333
+siblings/innerhtml-holes@show	-57 1973118 1 7360	-118 2087650 -2 7624	-121 1919319 -2 7365	366 1784754 67 6232	415 2102642 68 9327	-105 1724486 -1 4531	-119 1927442 -10 1846
+siblings/innerhtml-holes@for	-138 1904899 -7 7689	-152 2691665 -9 11549	-138 1963639 -7 7694	-161 1770647 -7 4340	-150 1899180 -7 4615	-65 1916511 -1 5074	-127 1996473 -12 1385
+siblings/innerhtml-holes@fragment	-84 1819213 -3 7554	-18 1945001 -1 7817	-84 1873923 -3 7559	401 1533038 66 6176	388 1886516 64 9270	-88 1486338 -3 4469	-114 1808883 -9 1780

@@ -890,6 +890,55 @@ fn spread_refs_and_keys_per_mode() {
 }
 
 #[test]
+fn a_server_spread_writes_a_default_as_its_attribute() {
+    // Upstream c70acfd (solidjs/solid#5347): the default writes the attribute's name in the
+    // sources and the tail alike; the live property beside it is the client's (before or after
+    // a source), never evaluated on the server. The client's spread keeps every name.
+    let targets = |source: &str, tag: &str, mode: Mode| -> Vec<Vec<String>> {
+        let planned = plan_of(source);
+        fact(&planned, tag, mode)
+            .attributes
+            .iter()
+            .map(|attribute| attribute.writes.iter().map(|w| w.target.clone()).collect())
+            .collect()
+    };
+    let strings = |names: &[&[&str]]| -> Vec<Vec<String>> {
+        names
+            .iter()
+            .map(|n| n.iter().map(|s| (*s).to_owned()).collect())
+            .collect()
+    };
+    let live = r#"const v = <input checked={live()} {...p} defaultChecked={d()} />;"#;
+    for mode in [Mode::Ssr, Mode::SsrHydratable] {
+        assert_eq!(
+            targets(live, "input", mode),
+            strings(&[&[], &["..."], &["checked"]])
+        );
+    }
+    assert_eq!(
+        targets(live, "input", Mode::Dom),
+        strings(&[&["checked"], &["..."], &["defaultChecked"]])
+    );
+    let before = r#"const v = <textarea defaultValue="a" {...p} value={live()} />;"#;
+    assert_eq!(
+        targets(before, "textarea", Mode::Ssr),
+        strings(&[&["value"], &["..."], &[]])
+    );
+    // Where the default is no DOM property, both names stand.
+    let select = r#"const v = <select {...p} value={v()} defaultValue="x" />;"#;
+    assert_eq!(
+        targets(select, "select", Mode::Ssr),
+        strings(&[&["..."], &["value"], &["defaultValue"]])
+    );
+    // A live property alone stands.
+    let alone = r#"const v = <video {...p} muted={m()} />;"#;
+    assert_eq!(
+        targets(alone, "video", Mode::Ssr),
+        strings(&[&["..."], &["muted"]])
+    );
+}
+
+#[test]
 fn nullish_values_are_known() {
     let planned = plan_of(r#"const v = <button title={undefined} textContent={null} />;"#);
     let ssr = fact(&planned, "button", Mode::Ssr);
