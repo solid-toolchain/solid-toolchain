@@ -39,8 +39,8 @@ at its own version, and carries the Windows shim as `bin/solid-tsrx-mapper.exe`.
 main tarball and your platform's with npm:
 
 ```sh
-gh run download -R yumemi-thomas/solid-toolchain \
-  $(gh run list -R yumemi-thomas/solid-toolchain -w binaries.yml -b main -s success -L 1 --json databaseId --jq '.[0].databaseId') \
+gh run download -R solid-toolchain/solid-toolchain \
+  $(gh run list -R solid-toolchain/solid-toolchain -w binaries.yml -b main -s success -L 1 --json databaseId --jq '.[0].databaseId') \
   -n packages -D solid-toolchain-packages
 npm install -D tsrs@7.1.0-rc.2 solid-js @solidjs/web \
   ./solid-toolchain-packages/yumemi-thomas-solid-toolchain-tsrx-mapper-0.0.5.tgz \
