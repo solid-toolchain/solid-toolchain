@@ -33,6 +33,9 @@ CASES = [
     ("pull_request", ["crates/solid_kernel/Cargo.toml"], {"tier": "full"}),
     ("pull_request", [".github/workflows/ci.yml"], {"tier": "full"}),
     ("pull_request", ["pnpm-lock.yaml"], {"tier": "full"}),
+    ("pull_request", ["packages/compiler/corpus/sources.json"], {"tier": "full"}),
+    ("pull_request", ["packages/compiler/corpus/lib.js"], {"tier": "full"}),
+    ("pull_request", ["packages/compiler/scripts/corpus.mjs"], {"tier": "full"}),
     # A file nothing places: the full tier.
     ("pull_request", ["scripts/worktree.sh"], {"tier": "full"}),
     # The gates' own inputs.

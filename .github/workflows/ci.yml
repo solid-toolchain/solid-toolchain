@@ -7,7 +7,8 @@ on:
   # on it, so a draft never satisfies the required check; marking it ready starts the full run.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-  # The merge queue: the full tier (every job, every test) once per group, before any merge.
+  # The merge queue: the full tier (every job, every test) once per group, before any merge
+  # (a documentation-only group: only the tests that read it, as on a pull request).
   merge_group:
   workflow_dispatch:
     inputs:
@@ -43,8 +44,8 @@ jobs:
   #   Cargo.lock, the toolchain, .cargo/, .config/, .github/, the JavaScript toolchain) or a file
   #   the script cannot place;
   # - merge group (the merge queue, which every merge passes: one group at a time), manual run:
-  #   the full tier, every job and every test. The queue is the gate for what the cheap tier
-  #   skipped; main requires `ci-ok` on both.
+  #   the full tier, every job and every test (except documentation alone, below). The queue is
+  #   the gate for what the cheap tier skipped; main requires `ci-ok` on both.
   # - push to main: only the cache builds (`tested`, below).
   #
   # The files: push to main, the pushed range; pull request, the PR against its base; merge

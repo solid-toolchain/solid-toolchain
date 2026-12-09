@@ -6,10 +6,12 @@
 Two tiers:
 
 - full: every job, every test (`filter=all()`). A merge group (the merge queue: every merge
-  passes it), a push to main (which only builds the caches: `tested`), a manual run, and a pull
+  passes it) unless it is documentation alone (below), a push to main (which only builds the caches: `tested`), a manual run, and a pull
   request that changes how anything builds or runs: a Cargo.toml, Cargo.lock, the toolchain,
   .cargo/, .config/, .github/, the JavaScript toolchain (package.json at the root,
-  pnpm-lock.yaml, pnpm-workspace.yaml, .nvmrc), or a file this script cannot place (below).
+  pnpm-lock.yaml, pnpm-workspace.yaml, .nvmrc), the corpus definition (sources.json, lib.js,
+  scripts/corpus.mjs: read through fetched paths no literal spells), or a file this script
+  cannot place (below).
 - cheap (a pull request otherwise): the tests and gates the changed files can reach.
 
 A changed file reaches:
@@ -23,11 +25,12 @@ A changed file reaches:
   tests/support/scaling.rs"]`): the tests that read it as data or include it;
 - the JavaScript packages (packages/vite-plugin, packages/tsrx-mapper): their jobs.
 A file outside every package that no Rust source names (scripts/, a root file) is placed
-nowhere: the full tier runs. Documentation (docs/, *.md outside test inputs) never reaches
-here (`code=false` skips everything, as before).
+nowhere: the full tier runs. Documentation alone (docs/, *.md outside test inputs), in any
+event (merge group included), runs only the tests whose sources name it; none: `code=false`.
 
 The cheap tier can miss a test that reads a file by a path it builds at run time from pieces
-no literal spells; the merge queue's full run catches it before the merge.
+no literal spells; the merge queue's full run catches it before the merge (not for a
+documentation-only group: a doc read by such a path is missed by both, as before this tier).
 """
 
 import fnmatch
@@ -43,6 +46,10 @@ FULL = [
     "Cargo.toml", "*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rust-toolchain",
     ".cargo/*", ".config/*", ".github/*",
     "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".nvmrc",
+    # The corpus definition: solid_project, solid_fuzz and solid_compile read the fetched corpus
+    # through paths no literal names (`.cache`, `package_dir().join("corpus")`).
+    "packages/compiler/corpus/sources.json", "packages/compiler/corpus/lib.js",
+    "packages/compiler/scripts/corpus.mjs",
 ]
 
 # The jobs' roots: a job runs when one of these packages is reached (its tests could change).
