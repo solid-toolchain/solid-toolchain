@@ -7,6 +7,10 @@ pub(crate) struct Parts {
     /// Static `innerHTML` markup spliced into a part, as (part, byte range): opaque to
     /// `validate`, as the DOM's property write is.
     opaque: Vec<(usize, std::ops::Range<usize>)>,
+    /// The parts after a hole that writes an attribute no parse depends on (not `type`,
+    /// `encoding`, `color`, `face` or `size`: `solid_html::validate::decided_attributes`),
+    /// ascending: [`Parts::decided_markup`] reads past them.
+    harmless: Vec<usize>,
 }
 
 impl Parts {
@@ -18,6 +22,7 @@ impl Parts {
         Self {
             parts: vec![part],
             opaque: Vec::new(),
+            harmless: Vec::new(),
         }
     }
 
@@ -33,6 +38,18 @@ impl Parts {
     #[allow(dead_code)]
     pub(crate) fn hole(&mut self) {
         self.parts.push(String::new());
+    }
+
+    /// The holes pushed since there were `from` parts write the attribute `name`: harmless to
+    /// [`Parts::decided_markup`] unless it is one a parse may depend on.
+    pub(crate) fn attribute_holes(&mut self, from: usize, name: &str) {
+        if ["type", "encoding", "color", "face", "size"]
+            .iter()
+            .any(|decides| decides.eq_ignore_ascii_case(name))
+        {
+            return;
+        }
+        self.harmless.extend(from..self.parts.len());
     }
 
     /// Markup `validate` does not read (static `innerHTML`).
@@ -61,6 +78,7 @@ impl Parts {
     pub(crate) fn decided_markup(&self) -> Option<(String, bool)> {
         let scan = self.scan(Scan {
             decide: Some(Decide::default()),
+            harmless: self.harmless.clone(),
             ..Scan::default()
         });
         let decide = scan.decide.expect("deciding");
@@ -149,6 +167,8 @@ struct Scan {
     state: State,
     /// Reading the attributes that decide a parse ([`Parts::decided_markup`]).
     decide: Option<Decide>,
+    /// [`Parts::harmless`].
+    harmless: Vec<usize>,
 }
 
 /// The attributes that decide a parse, as [`Scan`] reads them.
@@ -170,6 +190,7 @@ impl Default for Scan {
             content_holes: false,
             state: State::Content,
             decide: None,
+            harmless: Vec::new(),
         }
     }
 }
@@ -182,15 +203,19 @@ impl Scan {
             content_holes,
             state: scan_state,
             decide,
+            harmless,
         } = self;
         let mut state = std::mem::replace(scan_state, State::Content);
         if index > 0 && matches!(state, State::Content) {
             *content_holes = true;
         }
-        // A hole inside a tag whose attributes decide its parse: what it renders is not known.
+        // A hole inside a tag whose attributes decide its parse: what it renders is not known,
+        // unless it writes an attribute no parse depends on (review-a: `<table><input
+        // type="text" title={p.title} /></table>` is foster-parented whatever the title).
         if let Some(decide) = decide.as_mut()
             && index > 0
             && decide.tag.is_some()
+            && harmless.binary_search(&index).is_err()
         {
             decide.unknown = true;
         }

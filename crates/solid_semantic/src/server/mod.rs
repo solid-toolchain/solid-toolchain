@@ -184,7 +184,8 @@ pub fn module_level(program: &Program<'_>, directive: &str) -> bool {
 /// a bare block's, a class's static block, a `switch` case's), which has no prologue at all:
 /// an expression statement the parser never reads as a directive (eslint-plugin-solid's
 /// valid-use-server invalid #1; the official pass extracts nothing, so the block's code stays
-/// in the client bundle). A template, a parenthesized string, an escaped spelling or another
+/// in the client bundle), and every such statement that is the whole body of an `if`, a loop,
+/// a label or a `with` (`if (x) "use server";`). A template, a parenthesized string, an escaped spelling or another
 /// text is not listed. One walk of the program.
 pub fn misplaced_directives(module: &Module<'_>, directive: &str) -> Vec<Span> {
     struct Misplaced<'d> {
@@ -243,6 +244,51 @@ pub fn misplaced_directives(module: &Module<'_>, directive: &str) -> Vec<Span> {
         fn visit_switch_case(&mut self, case: &SwitchCase<'a>) {
             self.statements(&case.consequent);
             walk::walk_switch_case(self, case);
+        }
+
+        // A statement that is the whole body of an `if`, a loop, a label or a `with`
+        // (`if (x) "use server";`): no block, so no prologue either.
+        fn visit_if_statement(&mut self, it: &IfStatement<'a>) {
+            self.statements(std::slice::from_ref(&it.consequent));
+            if let Some(alternate) = &it.alternate {
+                self.statements(std::slice::from_ref(alternate));
+            }
+            walk::walk_if_statement(self, it);
+        }
+
+        fn visit_while_statement(&mut self, it: &WhileStatement<'a>) {
+            self.statements(std::slice::from_ref(&it.body));
+            walk::walk_while_statement(self, it);
+        }
+
+        fn visit_do_while_statement(&mut self, it: &DoWhileStatement<'a>) {
+            self.statements(std::slice::from_ref(&it.body));
+            walk::walk_do_while_statement(self, it);
+        }
+
+        fn visit_for_statement(&mut self, it: &ForStatement<'a>) {
+            self.statements(std::slice::from_ref(&it.body));
+            walk::walk_for_statement(self, it);
+        }
+
+        fn visit_for_in_statement(&mut self, it: &ForInStatement<'a>) {
+            self.statements(std::slice::from_ref(&it.body));
+            walk::walk_for_in_statement(self, it);
+        }
+
+        fn visit_for_of_statement(&mut self, it: &ForOfStatement<'a>) {
+            self.statements(std::slice::from_ref(&it.body));
+            walk::walk_for_of_statement(self, it);
+        }
+
+        fn visit_labeled_statement(&mut self, it: &LabeledStatement<'a>) {
+            self.statements(std::slice::from_ref(&it.body));
+            walk::walk_labeled_statement(self, it);
+        }
+
+        fn visit_with_statement(&mut self, it: &WithStatement<'a>) {
+            self.statements(std::slice::from_ref(&it.body));
+            walk::walk_with_statement(self, it);
         }
     }
     let mut misplaced = Misplaced {

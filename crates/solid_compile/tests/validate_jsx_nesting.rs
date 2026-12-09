@@ -279,6 +279,11 @@ fn the_attributes_that_decide_a_parse() {
         // An `input` of another type is foster-parented.
         "export const A = () => <table><input type=\"text\" /></table>;",
         "export const A = () => <table><input /></table>;",
+        // Review-a: a value written at runtime that no parse depends on (the server renders
+        // `title` into the tag, the client sets it after the clone): foster-parented whatever
+        // its value.
+        "export const A = (p: { title: string }) => <table><input type=\"text\" title={p.title} /></table>;",
+        "export const A = (p: { v: string }) => <table><input value={p.v} /></table>;",
     ];
     for source in reported_everywhere {
         for (name, generate) in WEB {
@@ -305,13 +310,19 @@ fn the_attributes_that_decide_a_parse() {
     // server's compile refuses as it does today.)
     let dynamic = "export const A = (p: { e: string }) => <math><annotation-xml encoding={p.e}><a href=\"/one\"><a href=\"/two\" /></a></annotation-xml></math>;";
     let spread = "export const A = (p: any) => <svg><font {...p}><a href=\"/one\"><a href=\"/two\" /></a></font></svg>;";
+    // A `type` written at runtime may be `hidden`, which keeps the `input` in the table on the
+    // server (the DOM's template, parsed without it, fosters it: refused there).
+    let kind = "export const A = (p: { t: string }) => <table><input type={p.t} /></table>;";
+    for (name, generate) in &WEB[2..] {
+        assert!(reported(kind, generate()).is_empty(), "{name}: {kind}");
+    }
     for source in [dynamic, spread] {
         for (name, generate) in WEB {
             let found = reported(source, generate());
             assert!(
-                found
-                    .iter()
-                    .all(|at| !at.starts_with("<math") && !at.starts_with("<svg")),
+                found.iter().all(|at| !at.starts_with("<math")
+                    && !at.starts_with("<svg")
+                    && !at.starts_with("<table")),
                 "{name}: {source}: {found:?}"
             );
         }

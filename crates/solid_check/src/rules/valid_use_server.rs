@@ -18,7 +18,8 @@
 //!   `transformDirectives`, where the directive does nothing; #89 follow-up).
 //! - **The directive's exact text where no directive can be.** A string statement of a module or
 //!   function body past its directive prologue, or of a nested block (an `if`'s, a loop's, a
-//!   bare block's, a static block's, a `switch` case's: no prologue at all), the configured
+//!   bare block's, a static block's, a `switch` case's: no prologue at all; or the whole body of
+//!   an `if`, a loop, a label or a `with`: `if (x) "use server";`), the configured
 //!   directive's literal text, not parenthesized ([`CheckCx::misplaced_directives`]): the
 //!   parser does not read it as a directive, so the pass ignores it (eslint-plugin-solid's
 //!   invalid #1, proven with the official `transformDirectives`: nothing extracted, the body
@@ -33,8 +34,10 @@
 //!   `SyntaxError`). The runtime link fact decides it ([`Ask::MissingExport`], the project
 //!   host's resolver over every installed copy and condition, as `solid/imports` asks), where
 //!   the module keeps a running use of the binding ([`CheckCx::import_use`]), TypeScript does
-//!   not check the file (it reports TS2305 there) and no alias touches Solid's specifiers. Not
-//!   gated on the directive: the import fails wherever it is written.
+//!   not check the file (it reports TS2305 there) and no alias touches Solid's specifiers. A
+//!   value re-export (`export { GET } from "@solidjs/web"`) is the same link, used or not (a
+//!   re-export is never elided). Not gated on the directive: the import fails wherever it is
+//!   written.
 //!
 //! **The host's directive** (`serverDirective`): nothing where the host runs no server-function
 //! pass on the module, or does not say, as `solid/no-invalid-server-capture`.
@@ -86,9 +89,12 @@ const SERVER_FUNCTIONS: [&str; 31] = [
 
 /// A server-function helper imported from `@solidjs/web` (see the module documentation).
 fn helpers_from_web(cx: &mut CheckCx<'_, '_>) {
-    let candidate = cx.imports().iter().any(|(_, import)| {
-        &*import.source == "@solidjs/web" && SERVER_FUNCTIONS.contains(&import.imported.as_str())
-    });
+    let reexported = reexports_from_web(cx);
+    let candidate = !reexported.is_empty()
+        || cx.imports().iter().any(|(_, import)| {
+            &*import.source == "@solidjs/web"
+                && SERVER_FUNCTIONS.contains(&import.imported.as_str())
+        });
     if !candidate {
         return;
     }
@@ -128,6 +134,7 @@ fn helpers_from_web(cx: &mut CheckCx<'_, '_>) {
                     )
                 })
         })
+        .chain(reexported)
         .collect();
     if found.is_empty() || cx.type_scope() != TypeScope::Unchecked || cx.solid_host().aliased_away()
     {
@@ -147,6 +154,56 @@ fn helpers_from_web(cx: &mut CheckCx<'_, '_>) {
             None,
         );
     }
+}
+
+/// Every `export { name } from "@solidjs/web"` (a value re-export, not `export type` nor
+/// `{ type name }`) naming a [`SERVER_FUNCTIONS`] helper: the link needs the export as an
+/// import does, used or not (a re-export is never elided).
+fn reexports_from_web(
+    cx: &CheckCx<'_, '_>,
+) -> Vec<(solid_kernel::Span, solid_kernel::Span, String, Import)> {
+    use oxc_ast::ast::{ModuleExportName, Statement};
+    use oxc_span::GetSpan;
+    if !cx.source().contains("@solidjs/web") {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    for statement in &cx.module.program.body {
+        let Statement::ExportFromDeclaration(export) = statement else {
+            continue;
+        };
+        let source = &export.source;
+        if export.export_kind.is_type() || source.value.as_str() != Some("@solidjs/web") {
+            continue;
+        }
+        for specifier in &export.specifiers {
+            let token = specifier.local.span();
+            let name: &str = match &specifier.local {
+                ModuleExportName::IdentifierName(name) => &name.name,
+                ModuleExportName::IdentifierReference(name) => &name.name,
+                ModuleExportName::StringLiteral(name) => {
+                    let Some(name) = name.value.as_str() else {
+                        continue;
+                    };
+                    name
+                }
+            };
+            if specifier.export_kind.is_type() || !SERVER_FUNCTIONS.contains(&name) {
+                continue;
+            }
+            found.push((
+                specifier.span,
+                token,
+                name.to_string(),
+                Import {
+                    source: "@solidjs/web".into(),
+                    imported: name.to_string(),
+                    kind: solid_semantic::imports::ImportKind::Value,
+                },
+            ));
+        }
+    }
+    found
 }
 
 pub struct ValidUseServer;

@@ -1184,6 +1184,16 @@ fn a_context_s_provider() {
             "import { createContext, useContext } from \"solid-js\";\nconst Theme = createContext();\nfunction A() { return <Theme value=\"a\"><Theme.Provider value=\"b\" /></Theme>; }\nfunction B() { return useContext(Theme); }",
             vec!["Theme.Provider"],
         ),
+        // Review-a (twin `context-twin.jsx`: both throw): a `const` alias names the same
+        // object, which has no `Provider` either.
+        (
+            "import { createContext as make } from \"solid-js\";\nconst Theme = make(\"fallback\");\nconst Alias = Theme;\nconst Indirect = () => <Alias.Provider value=\"app\" />;",
+            vec!["Alias.Provider"],
+        ),
+        (
+            "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nconst T = Theme;\nconst U = T;\nlet el = <><Theme.Provider value=\"dark\" /><U.Provider value=\"x\" /></>;",
+            vec!["Theme.Provider", "U.Provider"],
+        ),
     ] {
         assert_eq!(contexts(source), expected, "{source}");
     }
@@ -1216,7 +1226,10 @@ fn a_context_something_may_give_a_provider_is_silent() {
         "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nexport { Theme };\nlet el = <Theme.Provider value=\"dark\" />;",
         "import { createContext } from \"solid-js\";\nconst Theme = createContext();\npatch(Theme);\nlet el = <Theme.Provider value=\"dark\" />;",
         "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nObject.assign(Theme, { Provider: X });\nlet el = <Theme.Provider value=\"dark\" />;",
-        "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nconst T = Theme;\nlet el = <Theme.Provider value=\"dark\" />;",
+        // An alias something may give a `Provider` (review-a): the same object.
+        "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nconst T = Theme;\nexport { T };\nlet el = <Theme.Provider value=\"dark\" />;",
+        "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nconst T = Theme;\nT.Provider = X;\nlet el = <Theme.Provider value=\"dark\" />;",
+        "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nlet T = Theme;\nlet el = <T.Provider value=\"dark\" />;",
         // `useContext` that is not Solid's.
         "import { createContext } from \"solid-js\";\nimport { useContext } from \"./mine\";\nconst Theme = createContext();\nuseContext(Theme);\nlet el = <Theme.Provider value=\"dark\" />;",
         // Not Solid's `createContext`: another module's, React's, a local one, a `let`.

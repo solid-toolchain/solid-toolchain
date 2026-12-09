@@ -307,6 +307,12 @@ fn in_a_nested_block() {
         "class A { static { \"use server\"; } }",
         "if (x) {\n  \"use server\";\n}",
         "try {\n  \"use server\";\n} catch {}",
+        // The whole body of an `if`, a loop, a label (twin use-server-twin.mjs `single`).
+        "export const Single = async () => {\n  if (true) \"use server\";\n};",
+        "async function f(x) {\n  if (x) g(); else \"use server\";\n}",
+        "async function f(xs) {\n  for (const x of xs) \"use server\";\n}",
+        "async function f() {\n  while (0) 'use server';\n}",
+        "async function f() {\n  l: \"use server\";\n}",
     ] {
         let diagnostics = check(RULE, source);
         assert_eq!(diagnostics.len(), 1, "{source}");
@@ -321,6 +327,7 @@ fn in_a_nested_block() {
         "if (x) {\n  async function f() {\n    \"use server\";\n  }\n}",
         "{\n  const f = async () => {\n    \"use server\";\n  };\n}",
         // Parenthesized, a template, another text.
+        "async function f() {\n  if (x) (\"use server\");\n}",
         "if (x) {\n  (\"use server\");\n  `use server`;\n  \"use client\";\n}",
         // In server-only code it changes nothing.
         "export async function f() {\n  \"use server\";\n  if (x) {\n    \"use server\";\n  }\n}",
@@ -442,6 +449,53 @@ fn a_server_function_helper_from_web() {
     ] {
         assert!(
             imports_run(source, source_type, missing, &render).is_empty(),
+            "{source}"
+        );
+    }
+    // A value re-export is the same link, used or not (twin lint/reexport.jsx).
+    for (source, expected) in [
+        (
+            "export { createServerReference } from \"@solidjs/web\";",
+            "createServerReference",
+        ),
+        (
+            "export { GET as get, render } from \"@solidjs/web\";",
+            "GET as get",
+        ),
+    ] {
+        let reported = imports_run(source, SourceType::jsx(), Answer::Yes, &render);
+        assert_eq!(spans(source, &reported), [expected], "{source}");
+    }
+    for (source, missing) in [
+        (
+            "export { GET } from \"@solidjs/web\";",
+            Answer::Unknown,
+        ),
+        (
+            "export { GET } from \"@solidjs/web/server-functions\";",
+            Answer::Yes,
+        ),
+        ("export { render } from \"@solidjs/web\";", Answer::Yes),
+        ("export * from \"@solidjs/web\";", Answer::Yes),
+    ] {
+        assert!(
+            imports_run(source, SourceType::jsx(), missing, &render).is_empty(),
+            "{source}"
+        );
+    }
+    // A type re-export is erased; TypeScript checks a .tsx file.
+    for (source, source_type) in [
+        (
+            "export type { GET } from \"@solidjs/web\";",
+            SourceType::tsx(),
+        ),
+        (
+            "export { GET } from \"@solidjs/web\";",
+            SourceType::tsx(),
+        ),
+    ] {
+        assert!(
+            imports_run(source, source_type, Answer::Yes, &render).is_empty(),
             "{source}"
         );
     }

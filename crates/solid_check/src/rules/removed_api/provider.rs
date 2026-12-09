@@ -13,7 +13,8 @@
 //! The facts:
 //!
 //! - **The context** (syntax and the imports): a module-level `const` (not exported, never
-//!   written) whose initializer is a call of a value import of `createContext` from `solid-js`,
+//!   written) whose initializer is a call of a value import of `createContext` from `solid-js`
+//!   (or another such `const`: `const Alias = Theme` names the same object),
 //!   under any local name (`import { createContext as cc }`), where the host attests the
 //!   specifier Solid 2.0.4's (`CheckCx::solid_host`, `Host::resolves`: no bundler alias or
 //!   resolver redirect).
@@ -68,8 +69,11 @@ pub(super) fn run(cx: &mut CheckCx<'_, '_>) {
     }
     let use_context = solid("useContext");
     let scoping = &cx.facts.scoping;
-    // Module-level `const`s bound to a `createContext(…)` call (not exported).
+    // Module-level `const`s bound to a `createContext(…)` call (not exported), or to another
+    // such `const` (`const Alias = Theme`: the same object, review-a), each with its group's
+    // first context.
     let mut contexts: FxHashMap<SymbolId, usize> = FxHashMap::default();
+    let mut groups: FxHashMap<SymbolId, SymbolId> = FxHashMap::default();
     for statement in &cx.module.program.body {
         let Statement::VariableDeclaration(declaration) = statement else {
             continue;
@@ -81,6 +85,22 @@ pub(super) fn run(cx: &mut CheckCx<'_, '_>) {
             let BindingPattern::BindingIdentifier(id) = &declarator.id else {
                 continue;
             };
+            let Some(symbol) = id.symbol_id.get() else {
+                continue;
+            };
+            // An alias of a context declared above: its reference here gives it nothing.
+            if let Some(Expression::Identifier(aliased)) = declarator.init.as_ref()
+                && let Some(aliased) = aliased
+                    .reference_id
+                    .get()
+                    .and_then(|reference| scoping.get_reference(reference).symbol_id())
+                && let Some(&group) = groups.get(&aliased)
+            {
+                *contexts.entry(aliased).or_default() += 1;
+                contexts.insert(symbol, 0);
+                groups.insert(symbol, group);
+                continue;
+            }
             let Some(Expression::CallExpression(call)) = declarator.init.as_ref() else {
                 continue;
             };
@@ -94,9 +114,8 @@ pub(super) fn run(cx: &mut CheckCx<'_, '_>) {
             if !called.is_some_and(|symbol| create.contains(&symbol)) {
                 continue;
             }
-            if let Some(symbol) = id.symbol_id.get() {
-                contexts.insert(symbol, 0);
-            }
+            contexts.insert(symbol, 0);
+            groups.insert(symbol, symbol);
         }
     }
     if contexts.is_empty() {
@@ -111,13 +130,22 @@ pub(super) fn run(cx: &mut CheckCx<'_, '_>) {
     };
     walk.visit_program(&cx.module.program);
     let providers = std::mem::take(&mut walk.providers);
-    for (symbol, span, name) in providers {
-        // Every value reference is one counted: nothing else may give it a `Provider`.
+    // Every value reference of every name of the object is one counted: nothing else may give
+    // it a `Provider`.
+    let counted = |symbol: SymbolId| {
         let values = scoping
             .get_resolved_references(symbol)
             .filter(|reference| reference.is_value())
             .count();
-        if contexts.get(&symbol) != Some(&values) {
+        contexts.get(&symbol) == Some(&values)
+    };
+    for (symbol, span, name) in providers {
+        let group = groups[&symbol];
+        if !groups
+            .iter()
+            .filter(|(_, other)| **other == group)
+            .all(|(member, _)| counted(*member))
+        {
             continue;
         }
         let message = format!(

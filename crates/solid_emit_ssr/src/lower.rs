@@ -433,7 +433,9 @@ impl<'e, 'o, 'n, 't, 'p> Lowering<'e, 'o, 'n, 't, 'p> {
         let mut links = link_claim.then(Vec::new);
         let mut content = attrs::Content::default();
         for attribute in &attributes {
+            let from = parts.parts.len();
             attrs::append(self, tag, attribute, parts, links.as_mut(), &mut content)?;
+            parts.attribute_holes(from, attribute.key.as_str());
         }
         if let Some(entries) = links {
             attrs::link_claim(self, element.span, entries, parts);
