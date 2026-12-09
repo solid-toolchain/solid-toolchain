@@ -204,7 +204,9 @@ pub enum Omission {
     Xmlns,
     /// `$ServerOnly` (a marker), or its element on a hydrating client.
     ServerOnly,
-    /// `prop:` on the server: a client property.
+    /// `prop:` on the server: a client property; in a server spread, also a stateful property
+    /// written beside its default (`checked` beside `defaultChecked`), which the default's
+    /// attribute stands for.
     ClientProperty,
     /// An event handler on the server, or `ref` in a server spread.
     ServerEvent,
@@ -2067,6 +2069,7 @@ fn spread_fact(
         .entries
         .iter()
         .rposition(|entry| matches!(entry, SpreadEntry::Source { .. }));
+    let defaults = ssr::SpreadFormDefaults::of(&spread.entries);
     let tail = if server {
         ssr::spread_tail(element, spread)
     } else {
@@ -2101,8 +2104,12 @@ fn spread_fact(
             SpreadEntry::Prop {
                 name, span, value, ..
             } => {
+                // The server writes a stateful property's default under the attribute's name,
+                // and leaves the live property beside it to the client (upstream c70acfd).
+                let server_key = server.then(|| defaults.key(tag, name));
+                let client_only = server_key == Some(None);
                 let omitted = if server {
-                    ssr::spread_omits(name, element.flags.has_jsx_children)
+                    ssr::spread_omits(name, element.flags.has_jsx_children) || client_only
                 } else {
                     renderer == Renderer::Dom
                         && name == "children"
@@ -2110,6 +2117,8 @@ fn spread_fact(
                 };
                 let target = if renderer == Renderer::Dom {
                     dom::spread_key(tag, name).to_owned()
+                } else if let Some(Some(key)) = server_key {
+                    key.to_owned()
                 } else {
                     name.clone()
                 };
@@ -2139,7 +2148,7 @@ fn spread_fact(
                 Omission::BesideJsxChildren
             } else if name == "$key" {
                 Omission::Key
-            } else if name.starts_with("prop:") {
+            } else if name.starts_with("prop:") || (server && defaults.key(tag, &name).is_none()) {
                 Omission::ClientProperty
             } else {
                 Omission::ServerEvent

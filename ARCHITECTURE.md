@@ -3407,8 +3407,8 @@ differences and the benchmark: [`packages/vite-plugin/README.md`](packages/vite-
   their reason) are intended; the rest is new divergence, and the workflow opens or updates the
   "Upstream sync report" issue with it and with the inputs the latest release changed. Each
   reported file/task is either an upstream fix to port, an intended difference to list, or a
-  regression here. Recorded against 2.0.3: 0 new of 361,969 outcomes (40,477 intended: 28,314
-  of them oxc 0.160 source-map changes).
+  regression here. Recorded against 2.0.4: 0 new of 365,188 outcomes (47,612 intended: 32,922
+  of them oxc source-map changes).
 - **Porting fixes.** An upstream fix is ported as its own commit with its fixture; the
   snapshot/ledger change rides in that commit, nothing else.
 
@@ -3437,10 +3437,10 @@ differences and the benchmark: [`packages/vite-plugin/README.md`](packages/vite-
   on the conformance set, the probes and the corpus; hand-written pairs port the solid-optimizer
   experiment's repros (`this` receiver, effect order, SSR cleanup order, a client/server fold
   divergence that breaks hydration) and must differ exactly where `expect.tsv` says; and against
-  the official 2.0.3 compiler every behaviour difference falls on an input with an allowlisted
+  the official 2.0.3 and 2.0.4 compilers every behaviour difference falls on an input with an allowlisted
   code difference, each matching its reason (the per-reason table, and what came of the first
   run's findings, are in the README: one compiler fix, one harness fix, the allowlist's reasons
-  made precise). CI's `solid-equiv` job runs the pairs, A/A, and ours against official 2.0.3 with an
+  made precise). CI's `solid-equiv` job runs the pairs, A/A, and ours against official 2.0.4 with an
   exact list of the known differences (`crates/solid_equiv/official-expected.tsv`); the corpus is
   a manual job.
 
