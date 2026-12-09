@@ -95,7 +95,7 @@ fn diagnostics_are_listed_by_position_and_kept_apart() {
             "getDefaultProjectForFile",
             &json!({ "snapshot": base, "file": path }),
         )
-        .unwrap()["id"]
+        .unwrap()["handle"]
         .clone();
     let listed =
         |client: &mut solid_types_tsrs::InProcess, snapshot: u64| -> Vec<(u64, u64, String)> {

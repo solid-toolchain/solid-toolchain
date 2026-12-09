@@ -2816,7 +2816,7 @@ answered by tsrs linked into the binary.
   none of them is duplicated here.
 
 *tsrs in process.* tsrs's `tsrs_api` and `tsrs_vfs` come from git, pinned to
-`v7.1.0-beta.tsrs9` (`982472047384ee68363d543cdfdb4a3b9c407f95`), the release the npm pin
+`v7.1.0-rc.2` (`82ccd80c7dc224293c76f9b15a257af7fcc1c500`), the release the npm pin
 (`packages/tsrx-mapper`) uses; a test holds `solid_types_tsrs::TSRS_VERSION` to the lock. The
 client is `ApiClient` (a method name and JSON parameters in, JSON out): `InProcess` calls
 `tsrs_api::Session::handle_request`, the handler `tsrs --api` serves, over the bundled
@@ -3533,7 +3533,7 @@ prove caches change nothing (D3).
 - **Measured.** On 1000 generated components, tsrs + mapper checks in about 105 ms against about
   1800 ms for tsc 6 on the pre-projected TSX (`packages/tsrx-mapper/README.md`). The mapper costs
   about 15 ms over tsrs reading the same TSX directly.
-- **Editors.** TypeScript 7.1's own language server (`typescript@7.1.0-beta`, the release tsrs
+- **Editors.** TypeScript 7.1's own language server (`typescript@7.1.1-rc`, the release tsrs
   ports) runs the same mapper unchanged: diagnostics equal the CLI's, and hover, definition,
   completion, references and rename work in `.tsrx` (design §8). In VS Code the TSRX team's
   extension (`TSRX.tsrx-vscode-plugin`) hands `.tsrx` to it; setup in
@@ -3541,7 +3541,7 @@ prove caches change nothing (D3).
   tsrs goldens.
 - **Next.** Platform packages and a release workflow (including the Windows shim), and `.rx` on
   the shared crate. tsrs's own language server runs the mapper since `tsrs@7.1.0-beta.tsrs6`
-  (pinned: `7.1.0-beta.tsrs9`; `LSP_SERVER=tsrs node test/lsp.mjs`, in CI).
+  (pinned: `7.1.0-rc.2`; `LSP_SERVER=tsrs node test/lsp.mjs`, in CI).
 - **Rename.** Through the mapper, TypeScript renames and finds every `.tsrx` occurrence, a
   dynamic tag's closing expression included (projected a second time), except a binding a
   shorthand attribute reads, whose rename the mapper declines and `solid-lsp` answers in TSRX's

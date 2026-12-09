@@ -24,8 +24,8 @@ solid_types = { path = "../../crates/solid_types" }
 solid_types_tsrs = { path = "solid_types_tsrs" }
 solid_tsrx_mapper = { path = "../../crates/solid_tsrx_mapper" }
 ts_content_mapper = { path = "../../crates/ts_content_mapper" }
-# tsrs `v7.1.0-beta.tsrs9` (the npm release packages/tsrx-mapper pins): its API crates, in process.
-tsrs_api = { git = "https://github.com/oxc-project/tsrs", rev = "982472047384ee68363d543cdfdb4a3b9c407f95" }
-tsrs_contentmapper = { git = "https://github.com/oxc-project/tsrs", rev = "982472047384ee68363d543cdfdb4a3b9c407f95" }
-tsrs_ipc = { git = "https://github.com/oxc-project/tsrs", rev = "982472047384ee68363d543cdfdb4a3b9c407f95" }
-tsrs_vfs = { git = "https://github.com/oxc-project/tsrs", rev = "982472047384ee68363d543cdfdb4a3b9c407f95" }
+# tsrs `v7.1.0-rc.2` (the npm release packages/tsrx-mapper pins): its API crates, in process.
+tsrs_api = { git = "https://github.com/oxc-project/tsrs", rev = "82ccd80c7dc224293c76f9b15a257af7fcc1c500" }
+tsrs_contentmapper = { git = "https://github.com/oxc-project/tsrs", rev = "82ccd80c7dc224293c76f9b15a257af7fcc1c500" }
+tsrs_ipc = { git = "https://github.com/oxc-project/tsrs", rev = "82ccd80c7dc224293c76f9b15a257af7fcc1c500" }
+tsrs_vfs = { git = "https://github.com/oxc-project/tsrs", rev = "82ccd80c7dc224293c76f9b15a257af7fcc1c500" }
