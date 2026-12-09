@@ -719,6 +719,15 @@ pub struct Host<'h> {
     /// its verdict). `false` by default: a host with no type layer resolves every question
     /// unknown, and that run would change nothing.
     pub answers_types: bool,
+    /// Another JSX runtime than Solid's compiles the module: its package names React's or
+    /// Preact's and none of Solid's (a project host reads the manifests). The check host's
+    /// premise, Solid's JSX ([`crate::calls::Host::solid_jsx`]), does not hold there. `false`
+    /// by default.
+    pub jsx_elsewhere: bool,
+    /// The project's stylesheets' rules that keep a press from starting a drag
+    /// ([`crate::styles::DragStyles`]): a project host reads them. `None` where no stylesheet
+    /// was read: then none is the premise.
+    pub drag_styles: Option<&'h crate::styles::DragStyles>,
 }
 
 impl Host<'_> {
@@ -903,6 +912,8 @@ impl Default for Host<'_> {
             compiles: false,
             answers_loaded: false,
             answers_types: false,
+            jsx_elsewhere: false,
+            drag_styles: None,
         }
     }
 }

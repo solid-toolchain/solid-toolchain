@@ -78,6 +78,14 @@ pub struct Checks {
     /// under that app's ([`WorkspaceApps`]); every other module under `render`. `None`: no
     /// workspace's reading.
     pub workspace: Option<WorkspaceApps>,
+    /// The packages of the project, sorted by directory, each with whether React's or
+    /// Preact's runtime owns it (`crate::installs::jsx_packages`): a module whose nearest
+    /// package is such a one is checked with `Host::jsx_elsewhere` (its JSX is not Solid's).
+    /// Empty: every module's JSX is Solid's, the check host's premise.
+    pub jsx_packages: Vec<(String, bool)>,
+    /// The project's stylesheets' rules that keep a press from starting a drag
+    /// (`crate::installs::drag_styles`), for `Host::drag_styles`; `None` where none was read.
+    pub drag_styles: Option<solid_semantic::styles::DragStyles>,
     /// The single-file rules (D6): they read the file alone, so a dependency's edit never
     /// reruns them.
     pub rules: Vec<RuleSetting>,
@@ -122,6 +130,8 @@ impl Default for Checks {
             server_functions: None,
             outside: None,
             workspace: None,
+            jsx_packages: Vec::new(),
+            drag_styles: None,
             rules: solid_compile::check::recommended(),
             project_rules: crate::rules::ProjectRule::ALL
                 .into_iter()
@@ -251,6 +261,24 @@ impl Checks {
         }
     }
 
+    /// Whether another JSX runtime than Solid's owns the module at `path`: its nearest package
+    /// ([`Checks::jsx_packages`]) names React's or Preact's and none of Solid's.
+    pub fn jsx_elsewhere(&self, path: &str) -> bool {
+        if self.jsx_packages.is_empty() || path.split('/').any(|part| part == "node_modules") {
+            return false;
+        }
+        path.rmatch_indices('/')
+            .map(|(at, _)| &path[..at])
+            .find_map(|directory| {
+                solid_kernel::work::tick();
+                self.jsx_packages
+                    .binary_search_by(|(package, _)| package.as_str().cmp(directory))
+                    .ok()
+                    .map(|at| self.jsx_packages[at].1)
+            })
+            .unwrap_or(false)
+    }
+
     /// The directive the server-function pass extracts, `None` when none runs; the default
     /// one where the configuration does not say (the facts need one; the rule reading it is
     /// silent then).
@@ -272,6 +300,8 @@ impl Checks {
                 // A test runner's module: its build is the runner's, not the project's.
                 test_module: solid_semantic::host::test_module(path),
                 answers_types: self.answers_types,
+                jsx_elsewhere: self.jsx_elsewhere(path),
+                drag_styles: self.drag_styles.as_ref(),
                 ..Host::default()
             },
             ..analysis_options(path, &self.built_ins)

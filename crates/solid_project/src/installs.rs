@@ -108,6 +108,109 @@ pub fn vscode_extension(root: &Path) -> bool {
     })
 }
 
+/// The packages another JSX runtime owns, for [`crate::store::Checks::jsx_packages`]: every
+/// directory holding a `package.json` under `root` (walked as the command line walks it:
+/// `.gitignore` respected, hidden directories read, `node_modules` and `.git` skipped) or at
+/// and above it, sorted, each with whether its manifest names React's or Preact's runtime
+/// (`react`, `react-dom`, `preact`, in any dependency field) and no package of Solid's
+/// (any name holding `solid`): a module it
+/// owns is compiled by that runtime's transform (`@vitejs/plugin-react`, Preact's preset),
+/// which prints `aria-checked={true}` as `"true"`, not by Solid's. A manifest that cannot be
+/// read is no such package.
+pub fn jsx_packages(root: &Path) -> Vec<(String, bool)> {
+    let mut directories: Vec<std::path::PathBuf> = root
+        .ancestors()
+        .filter(|directory| directory.join("package.json").is_file())
+        .map(Path::to_path_buf)
+        .collect();
+    for entry in ignore::WalkBuilder::new(root)
+        .require_git(false)
+        .hidden(false)
+        .filter_entry(|entry| entry.file_name() != "node_modules" && entry.file_name() != ".git")
+        .build()
+        .flatten()
+    {
+        solid_kernel::work::tick();
+        if entry.file_name() == "package.json"
+            && entry.file_type().is_some_and(|kind| kind.is_file())
+            && let Some(directory) = entry.path().parent()
+            && directory != root
+        {
+            directories.push(directory.to_path_buf());
+        }
+    }
+    let mut packages: Vec<(String, bool)> = directories
+        .into_iter()
+        .filter_map(|directory| {
+            let elsewhere = std::fs::read_to_string(directory.join("package.json"))
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .is_some_and(|package| other_jsx_runtime(&package));
+            Some((
+                directory.to_str()?.trim_end_matches('/').to_owned(),
+                elsewhere,
+            ))
+        })
+        .collect();
+    packages.sort_unstable();
+    packages.dedup_by(|a, b| a.0 == b.0);
+    packages
+}
+
+/// The rules of the stylesheets under `root` (walked as [`jsx_packages`] walks it) that keep a
+/// press from starting a drag ([`solid_semantic::styles::DragStyles`]): `.css`, `.pcss`,
+/// `.postcss`, `.scss` and `.less` files of at most 2 MiB. A file that cannot be read adds
+/// nothing.
+pub fn drag_styles(root: &Path) -> solid_semantic::styles::DragStyles {
+    let mut styles = solid_semantic::styles::DragStyles::default();
+    for entry in ignore::WalkBuilder::new(root)
+        .require_git(false)
+        .hidden(false)
+        .filter_entry(|entry| entry.file_name() != "node_modules" && entry.file_name() != ".git")
+        .build()
+        .flatten()
+    {
+        solid_kernel::work::tick();
+        let path = entry.path();
+        let Some(extension) = path.extension().and_then(|extension| extension.to_str()) else {
+            continue;
+        };
+        let line_comments = match extension {
+            "css" | "pcss" | "postcss" => false,
+            "scss" | "less" => true,
+            _ => continue,
+        };
+        if !entry.file_type().is_some_and(|kind| kind.is_file())
+            || entry.metadata().map_or(true, |meta| meta.len() > 2 << 20)
+        {
+            continue;
+        }
+        if let Ok(text) = std::fs::read_to_string(path) {
+            styles.add_stylesheet(&text, line_comments);
+        }
+    }
+    styles.finish();
+    styles
+}
+
+/// Whether a manifest names React's or Preact's runtime and no package of Solid's
+/// ([`jsx_packages`]).
+fn other_jsx_runtime(package: &Value) -> bool {
+    let names = || {
+        DEPENDENCY_FIELDS.iter().flat_map(|field| {
+            package
+                .get(field)
+                .and_then(Value::as_object)
+                .into_iter()
+                .flat_map(|dependencies| dependencies.keys())
+        })
+    };
+    // Any name holding `solid` (`solid-js`, `@solidjs/web`, `vite-plugin-solid`, a
+    // `@solid-primitives/` package) may bring Solid's transform: not such a package.
+    names().any(|name| matches!(name.as_str(), "react" | "react-dom" | "preact"))
+        && !names().any(|name| name.contains("solid"))
+}
+
 /// Whether a `package.json` lists a DOM installer or has a script that may preload a module.
 fn package_installs(package: &Value) -> bool {
     let installer = DEPENDENCY_FIELDS.iter().any(|field| {

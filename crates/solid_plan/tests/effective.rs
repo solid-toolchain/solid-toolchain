@@ -1808,13 +1808,25 @@ fn a_templates_content_claims_neither_rendering_nor_evaluation() {
             assert_eq!(fact(&planned, "b", mode).attributes[0].fate, Fate::Final);
         }
     }
-    // Beside an inserted expression: not claimed.
+    // Beside an inserted expression, on a fresh client too: the insert is made at a marker and
+    // removes only what it inserted.
     let planned = plan_of(r#"const v = <div>{get("x")}<b title="t">b</b></div>;"#);
     let b = nodes(&planned.plans, "b")[0];
     for mode in WEB {
         assert_eq!(
             facts_for(&planned).in_root_tree(&planned.plans, b, mode),
-            None
+            (mode == Mode::Dom).then_some(true),
+            "{mode:?}"
+        );
+    }
+    // Not beside a content attribute, which may replace it.
+    let planned = plan_of(r#"const v = <div innerHTML={h}>{get("x")}<b title="t">b</b></div>;"#);
+    let b = nodes(&planned.plans, "b")[0];
+    for mode in WEB {
+        assert_eq!(
+            facts_for(&planned).in_root_tree(&planned.plans, b, mode),
+            None,
+            "{mode:?}"
         );
     }
 }
@@ -2355,6 +2367,50 @@ fn tree_changes_unclaim_the_roots_tree() {
                 assert_eq!(claimed, Some(true), "{source} {mode:?}");
             }
         }
+    }
+}
+
+/// A form control's state (`tree_inert_property`): its setter changes no node, so the tree
+/// stays claimed on a fresh client; the same name on another element, or a property whose
+/// setter writes children (`textarea`'s `defaultValue`, `output`'s `value`), unclaims it.
+#[test]
+fn form_control_state_leaves_the_tree() {
+    for (source, claimed) in [
+        (
+            r#"const v = <div><input value={t()} /><b>x</b></div>;"#,
+            Some(true),
+        ),
+        (
+            r#"const v = <div><input prop:value={t()} /><b>x</b></div>;"#,
+            Some(true),
+        ),
+        (
+            r#"const v = <div><input checked={t()} indeterminate={t()} /><b>x</b></div>;"#,
+            Some(true),
+        ),
+        (
+            r#"const v = <div><textarea value={t()} /><b>x</b></div>;"#,
+            Some(true),
+        ),
+        (
+            r#"const v = <div><select value={t()}><option selected={t()}>a</option></select><b>x</b></div>;"#,
+            Some(true),
+        ),
+        (
+            r#"const v = <div><textarea prop:defaultValue={t()} /><b>x</b></div>;"#,
+            None,
+        ),
+        (
+            r#"const v = <div><output prop:value={t()} /><b>x</b></div>;"#,
+            None,
+        ),
+        (
+            r#"const v = <div><input prop:Value={t()} /><b>x</b></div>;"#,
+            None,
+        ),
+    ] {
+        let planned = plan_of(source);
+        assert_eq!(in_tree(&planned, "b", Mode::Dom), claimed, "{source}");
     }
 }
 
@@ -3003,5 +3059,144 @@ fn built_where_placed_reads_a_component_s_children_from_their_own_root() {
             placed.iter().all(|placed| *placed != Some(true)),
             "{source}: {placed:?}"
         );
+    }
+}
+
+/// Recall round: an insert or a component beside element children is inserted at a marker on a
+/// fresh client (`insert(parent, value, marker)`), which removes only what it inserted: the
+/// siblings stay built. Not where an attribute or a spread may write the content, nor in the
+/// server's markup.
+#[test]
+fn an_insert_beside_elements_keeps_them_on_a_fresh_client() {
+    let answers = |source: &str| {
+        let planned = plan_of(source);
+        let b = nodes(&planned.plans, "b")[0];
+        let facts = facts_for(&planned);
+        WEB.map(|mode| {
+            (
+                facts.built_as_written(&planned.plans, b, mode),
+                facts.built_where_placed(&planned.plans, b, mode),
+            )
+        })
+    };
+    let fresh = WEB.map(|mode| {
+        if mode == Mode::Dom {
+            (Some(true), Some(true))
+        } else {
+            (None, None)
+        }
+    });
+    for source in [
+        r#"const v = <section><Show when={x()}><p /></Show><b /></section>;"#,
+        r#"const v = <section><Card /><b /></section>;"#,
+        r#"const v = <label>{s()} u<b /></label>;"#,
+        r#"const v = <label><b />{s()}</label>;"#,
+        r#"const v = <label>{s()}<i>{t()}</i><b /></label>;"#,
+        r#"const v = <form><label>{s()}<b /></label><Button /></form>;"#,
+    ] {
+        assert_eq!(answers(source), fresh, "{source}");
+    }
+    for source in [
+        r#"const v = <div innerHTML={h}>{s()}<b /></div>;"#,
+        r#"const v = <div textContent={t}>{s()}<b /></div>;"#,
+        r#"const v = <div children={c}>{s()}<b /></div>;"#,
+        r#"const v = <div {...p}>{s()}<b /></div>;"#,
+        r#"const v = <selectedcontent>{s()}<b /></selectedcontent>;"#,
+        r#"const v = <div>{s()}<b prop:innerHTML={h} /></div>;"#,
+        r#"const v = <div ref={r}>{s()}<b /></div>;"#,
+        r#"const v = <my-el>{s()}<b /></my-el>;"#,
+    ] {
+        let answers = answers(source);
+        assert!(
+            answers
+                .iter()
+                .all(|(built, placed)| *built != Some(true) && *placed != Some(true)),
+            "{source}: {answers:?}"
+        );
+    }
+}
+
+/// Recall round: `placed_unless_refs` is `built_where_placed` where an ancestor's `ref` writes
+/// nothing: below it, in its children and in what is inserted there. Everything else still
+/// decides it, and it holds wherever `built_where_placed` does.
+#[test]
+fn placed_where_an_ancestor_s_ref_writes_nothing() {
+    let answers = |source: &str| {
+        let planned = plan_of(source);
+        let b = nodes(&planned.plans, "b")[0];
+        let facts = facts_for(&planned);
+        WEB.map(|mode| {
+            (
+                facts.built_where_placed(&planned.plans, b, mode),
+                facts.placed_unless_refs(&planned.plans, b, mode),
+            )
+        })
+    };
+    let fresh = |placed: Option<bool>, refs: Option<bool>| {
+        WEB.map(|mode| {
+            if mode == Mode::Dom {
+                (placed, refs)
+            } else {
+                (None, None)
+            }
+        })
+    };
+    for source in [
+        r#"const v = <div ref={r}><b /></div>;"#,
+        r#"const v = <div ref={r}>{c() ? null : <p><b /></p>}</div>;"#,
+        r#"const v = <div ref={r}><p ref={s}>{x()}<Show when={c()}><b /></Show></p></div>;"#,
+        r#"const v = <div ref={r}>{x()}<b /></div>;"#,
+        // The spread is the asker's to prove, as the `ref` is.
+        r#"const v = <div ref={r} {...p}><b /></div>;"#,
+        r#"const v = <div {...p}><b /></div>;"#,
+    ] {
+        assert_eq!(answers(source), fresh(None, Some(true)), "{source}");
+    }
+    assert_eq!(
+        answers(r#"const v = <div><b ref={r} /></div>;"#),
+        fresh(Some(true), Some(true))
+    );
+    for source in [
+        r#"const v = <div ref={r} innerHTML={h}><b /></div>;"#,
+        r#"const v = <div {...p} innerHTML={h}><b /></div>;"#,
+        r#"const v = <my-el ref={r}><b /></my-el>;"#,
+        r#"const v = <my-el {...p}><b /></my-el>;"#,
+        r#"const v = <div ref={r}><template><b /></template></div>;"#,
+        r#"const v = <select ref={r}>{c() && <b />}</select>;"#,
+        r#"const v = <div ref={r} prop:textContent={t}><b /></div>;"#,
+    ] {
+        let answers = answers(source);
+        assert!(
+            answers.iter().all(|(_, refs)| *refs != Some(true)),
+            "{source}: {answers:?}"
+        );
+    }
+}
+
+/// A `ref`'d element's own `innerHTML` replaces its children alone: what is placed beside or
+/// around it stays placed where the `ref` writes nothing (the `ref` leaves the element no
+/// content writer, which would otherwise read as a property write that may change the tree).
+#[test]
+fn a_ref_d_element_s_own_content_leaves_the_rest_placed() {
+    let answer = |source: &str, tag: &str| {
+        let planned = plan_of(source);
+        let node = nodes(&planned.plans, tag)[0];
+        let facts = facts_for(&planned);
+        facts.placed_unless_refs(&planned.plans, node, Mode::Dom)
+    };
+    for source in [
+        r#"const v = <div><p ref={r} innerHTML={h} /><b /></div>;"#,
+        r#"const v = <div><p ref={r} contentEditable innerHTML="a <i>i</i>" /><b /></div>;"#,
+        r#"const v = <div><p ref={r} textContent={t} /><b /></div>;"#,
+    ] {
+        assert_eq!(answer(source, "b"), Some(true), "{source}");
+        assert_eq!(answer(source, "p"), Some(true), "{source}");
+    }
+    // Near-misses: another property may change the tree.
+    for source in [
+        r#"const v = <div><p ref={r} prop:title={t} /><b /></div>;"#,
+        r#"const v = <div><p ref={r} innerHTML={h} prop:title={t} /><b /></div>;"#,
+    ] {
+        assert_ne!(answer(source, "b"), Some(true), "{source}");
     }
 }

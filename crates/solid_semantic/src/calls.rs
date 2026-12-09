@@ -616,6 +616,15 @@ impl Host {
         unproven: None,
     };
 
+    /// This host, its JSX another runtime's where `elsewhere` (the project host's
+    /// [`crate::host::Host::jsx_elsewhere`]): not Solid's transform ([`Host::solid_jsx`]).
+    pub fn jsx_elsewhere(mut self, elsewhere: bool) -> Host {
+        if elsewhere {
+            self.solid_jsx = false;
+        }
+        self
+    }
+
     /// This host with its bundler known ([`Host::bundled`]).
     pub fn bundled(mut self, bundled: bool) -> Host {
         self.bundled = bundled;

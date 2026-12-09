@@ -123,6 +123,17 @@ impl<'c> Render<'c> {
         self.facts.built_where_placed(self.plans, node, mode)
     }
 
+    /// [`Render::built_where_placed`] where no ancestor's `ref` writes the tree
+    /// (`RenderFacts::placed_unless_refs`): a caller proves each such `ref` writes nothing
+    /// (`CheckCx::refs_around_write_nothing`).
+    pub fn placed_unless_refs(
+        self,
+        node: oxc_syntax::node::NodeId,
+        mode: solid_plan::effective::Mode,
+    ) -> Option<bool> {
+        self.facts.placed_unless_refs(self.plans, node, mode)
+    }
+
     /// The backend's verdicts on the native element at `node` in `mode`.
     pub fn verdicts(
         self,

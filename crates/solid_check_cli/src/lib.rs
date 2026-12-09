@@ -423,6 +423,9 @@ fn load_config(args: &Args, root: &Path) -> Result<Config, String> {
     config.with_server_installs(root);
     // Whether the pages' browser checks spelling: the root's manifests (a VS Code extension).
     config.with_spell_checker(root);
+    config.with_jsx_packages(root);
+    // What the root's stylesheets say of the elements a press drags nothing from.
+    config.with_drag_styles(root);
     Ok(config)
 }
 

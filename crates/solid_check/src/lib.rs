@@ -734,7 +734,8 @@ pub fn identity_rules(options: &AnalysisOptions<'_>, shared: &Shared) -> Vec<&'s
     };
     let unasked =
         solid_semantic::calls::Host::of_bundler(unasked.aliases.known().map(Vec::as_slice))
-            .resolved(options.host.redirects());
+            .resolved(options.host.redirects())
+            .jsx_elsewhere(options.host.jsx_elsewhere);
     if unasked == asked {
         return Vec::new();
     }

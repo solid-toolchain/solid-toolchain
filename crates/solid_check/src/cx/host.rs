@@ -70,6 +70,7 @@ impl<'c> CheckCx<'c, '_> {
                 self.render_config().aliases.known().map(Vec::as_slice),
             )
             .resolved(self.options.host.redirects())
+            .jsx_elsewhere(self.options.host.jsx_elsewhere)
         })
     }
 

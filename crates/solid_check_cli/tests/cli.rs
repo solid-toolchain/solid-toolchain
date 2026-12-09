@@ -3629,8 +3629,9 @@ fn a_vite_config_attests_what_solid_compiles() {
     let dir = attested_project("h1-web", Some("solid({ serverFunctions: true })"), &[]);
     assert_eq!(rows(&dir, &[]), web);
     std::fs::remove_dir_all(dir).unwrap();
-    // `ssr: true`: the client hydrates, so `draggable` may be the server's markup and a class
-    // the client rewrites must match it.
+    // `ssr: true`: the client hydrates, so a class the client rewrites must match the server's
+    // markup; `draggable` stays reported where the element's JSX runs whenever its function
+    // does in both builds (`D`'s root: the server prints this element, the client adopts it).
     let dir = attested_project("h1-ssr", Some("solid({ ssr: true })"), &[]);
     let pick = |indices: &[usize]| {
         indices
@@ -3638,7 +3639,7 @@ fn a_vite_config_attests_what_solid_compiles() {
             .map(|&index| web[index].clone())
             .collect::<Vec<_>>()
     };
-    assert_eq!(rows(&dir, &[]), pick(&[0, 1, 2, 4, 5]));
+    assert_eq!(rows(&dir, &[]), pick(&[0, 1, 2, 3, 4, 5]));
     std::fs::remove_dir_all(dir).unwrap();
     // `effectWrapper` (B1): absent, the compiler's default binds the class in an effect (the
     // `web` row above); `false` writes it once. Any other value (`null`, which Vite compiles
@@ -3750,7 +3751,13 @@ fn a_vite_config_attests_what_solid_compiles() {
         ),
     ] {
         let dir = attested_project(name, plugin, extra);
-        assert_eq!(rows(&dir, &[]), Vec::new(), "{name}");
+        // `draggable` on `D`'s root needs no option: the element runs whenever its function
+        // does in both builds, so whatever the host compiles, every build prints it.
+        assert_eq!(
+            rows(&dir, &[]),
+            vec![row("App.jsx", 5, "no-boolean-enumerated-attribute")],
+            "{name}"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
     // A test runner's module: Vitest compiles `hydratable: false` whatever `ssr` says, and no
@@ -3775,6 +3782,8 @@ fn a_vite_config_attests_what_solid_compiles() {
             (2, "solid/removed-api"),
             (3, "solid/no-react-specific-props"),
             (4, "solid/style-prop"),
+            // `D`'s root runs whenever its function does in every build.
+            (5, "solid/no-boolean-enumerated-attribute"),
             (6, "solid/removed-api"),
             (7, "solid/event-handlers"),
         ]
@@ -3794,8 +3803,15 @@ fn a_vite_config_attests_what_solid_compiles() {
             ("vitest.config.js", "export default {};\n"),
         ],
     );
-    assert_eq!(rows(&dir, &[]), web);
+    // The test module's `draggable` on `D`'s root: reported whatever compiles it (it runs
+    // whenever its function does in every build).
+    let mut vitest = web.clone();
+    vitest.insert(6, row("App.test.jsx", 5, "no-boolean-enumerated-attribute"));
+    assert_eq!(rows(&dir, &[]), vitest);
     std::fs::remove_dir_all(dir).unwrap();
+    // `draggable` on `D`'s root needs no attestation (it runs whenever its function does in
+    // every build): the one row where nothing is attested.
+    let only_d = vec![row("App.jsx", 5, "no-boolean-enumerated-attribute")];
     // A monorepo's package (its own Vite config, a workspace above it, another app beside it
     // that compiles its sources): nothing.
     let mono = attested_project(
@@ -3818,16 +3834,16 @@ fn a_vite_config_attests_what_solid_compiles() {
             ("packages/ui/src/fns.js", ATTESTED_FNS),
         ],
     );
-    assert_eq!(rows(&mono.join("packages/ui"), &[]), Vec::new());
+    assert_eq!(rows(&mono.join("packages/ui"), &[]), only_d);
     std::fs::remove_dir_all(mono).unwrap();
     // No one repository (N4): no `.git`, a `.git` file (a submodule's, a worktree's), or a
     // repository nested in another. Where the project's walk stops is not where what may
     // compile its modules does: nothing.
     let dir = attested_project("h1-no-git", Some("solid({ serverFunctions: true })"), &[]);
     std::fs::remove_dir_all(dir.join(".git")).unwrap();
-    assert_eq!(rows(&dir, &[]), Vec::new());
+    assert_eq!(rows(&dir, &[]), only_d);
     std::fs::write(dir.join(".git"), "gitdir: ../.git/modules/app\n").unwrap();
-    assert_eq!(rows(&dir, &[]), Vec::new());
+    assert_eq!(rows(&dir, &[]), only_d);
     std::fs::remove_dir_all(dir).unwrap();
     let outer = attested_project("h1-nested-repository", None, &[]);
     let inner = attested_project(
@@ -3836,7 +3852,7 @@ fn a_vite_config_attests_what_solid_compiles() {
         &[],
     );
     std::fs::rename(&inner, outer.join("app")).unwrap();
-    assert_eq!(rows(&outer.join("app"), &[]), Vec::new());
+    assert_eq!(rows(&outer.join("app"), &[]), only_d);
     std::fs::remove_dir_all(outer).unwrap();
     // The flags say it with no Vite config, and win over it field by field.
     let dir = attested_project("h1-flags", None, &[]);
@@ -3869,7 +3885,7 @@ fn a_vite_config_attests_what_solid_compiles() {
             r#"{ "render": { "hydratable": true }, "serverDirective": false }"#,
         )],
     );
-    assert_eq!(rows(&dir, &[]), pick(&[0, 1, 2, 4, 5]));
+    assert_eq!(rows(&dir, &[]), pick(&[0, 1, 2, 3, 4, 5]));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -3882,7 +3898,15 @@ fn a_vite_config_attests_what_solid_compiles() {
 #[test]
 fn watch_reads_a_directory_created_or_moved_in() {
     let dir = attested_project("h1-watch-dirs", Some("solid()"), &[]);
-    let watch = Watch::start(&dir, &["--timings"]);
+    // `D`'s `draggable` is reported whatever is attested: off, so "no problems" reads the rest.
+    let watch = Watch::start(
+        &dir,
+        &[
+            "--timings",
+            "--rule",
+            "solid/no-boolean-enumerated-attribute=off",
+        ],
+    );
     watch.started("solid/style-prop");
     std::fs::create_dir_all(dir.join("web/app")).unwrap();
     std::fs::write(dir.join("web/app/vite.config.ts"), "export default {};\n").unwrap();
@@ -3935,7 +3959,11 @@ fn watch_reads_a_directory_created_or_moved_in() {
 #[test]
 fn watch_follows_a_second_vite_app() {
     let dir = attested_project("h1-watch", Some("solid()"), &[]);
-    let watch = Watch::start(&dir, &[]);
+    // `D`'s `draggable` is reported whatever is attested: off, so "no problems" reads the rest.
+    let watch = Watch::start(
+        &dir,
+        &["--rule", "solid/no-boolean-enumerated-attribute=off"],
+    );
     let seen = watch.started("solid/style-prop");
     assert!(
         seen.iter().any(|line| line.contains("solid/style-prop")),
@@ -4057,4 +4085,121 @@ fn watch_follows_the_dom_attestation() {
     );
     drop(watch);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// What the project's manifests say of its packages (lane A): a package whose manifest names
+/// React's runtime and none of Solid's compiles its JSX with React's transform (a React site
+/// beside a Solid app: synkopa's `site/redesign-react`), where `aria-checked={a === b}` prints
+/// `"true"`/`"false"`: silent there, reported in the Solid package; and a VS Code extension's
+/// manifest (`engines.vscode`): its webviews check no spelling, so `spellcheck={false}` changes
+/// nothing.
+#[test]
+fn the_manifests_say_whose_jsx_and_which_browser() {
+    let write = |dir: &Path, files: &[(&str, &str)]| {
+        let _ = std::fs::remove_dir_all(dir);
+        for (path, text) in files {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+    };
+    let config = r#"{ "render": { "generate": "dom", "hydratable": false } }"#;
+    let aria =
+        "export const A = (p) => <button role=\"radio\" aria-checked={p.a === p.b}>x</button>;\n";
+    let dir = std::env::temp_dir().join(format!("solid-check-cli-{}-jsx", std::process::id()));
+    write(
+        &dir,
+        &[
+            // A repository: where TypeScript's programs end is known (the coverage gate).
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            ("solid-check.json", config),
+            ("package.json", r#"{ "name": "root", "private": true }"#),
+            (
+                "app/package.json",
+                r#"{ "dependencies": { "solid-js": "2.0.4" } }"#,
+            ),
+            ("app/src/a.jsx", aria),
+            (
+                "site/package.json",
+                r#"{ "dependencies": { "react": "19.0.0", "react-dom": "19.0.0" } }"#,
+            ),
+            ("site/src/a.jsx", aria),
+            // React beside Solid: Solid's transform may compile it.
+            (
+                "mixed/package.json",
+                r#"{ "dependencies": { "react": "19.0.0", "solid-js": "2.0.4" } }"#,
+            ),
+            ("mixed/src/a.jsx", aria),
+        ],
+    );
+    let (_, stdout, stderr) = run(
+        &dir,
+        &[
+            "--no-cache",
+            "--no-packages",
+            "--rule",
+            "solid/no-boolean-enumerated-attribute=error",
+            "--format",
+            "json",
+        ],
+    );
+    let reported: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|_| {
+        panic!("{stdout}\n{stderr}");
+    });
+    let mut paths: Vec<&str> = reported["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|file| {
+            file["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|diagnostic| diagnostic["rule"] == "solid/no-boolean-enumerated-attribute")
+        })
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    paths.sort_unstable();
+    assert_eq!(paths, ["app/src/a.jsx", "mixed/src/a.jsx"], "{stdout}");
+
+    let spellcheck = "export const A = () => <input spellcheck={false} />;\n";
+    for (manifest, reported) in [
+        (r#"{ "name": "app" }"#, 1),
+        (
+            r#"{ "name": "ext", "engines": { "vscode": "^1.90.0" } }"#,
+            0,
+        ),
+    ] {
+        let dir = std::env::temp_dir().join(format!(
+            "solid-check-cli-{}-vscode-{reported}",
+            std::process::id()
+        ));
+        write(
+            &dir,
+            &[
+                (".git/HEAD", "ref: refs/heads/main\n"),
+                ("solid-check.json", config),
+                ("package.json", manifest),
+                ("src/a.jsx", spellcheck),
+            ],
+        );
+        let (_, stdout, _) = run(
+            &dir,
+            &[
+                "--no-cache",
+                "--no-packages",
+                "--rule",
+                "solid/no-boolean-enumerated-attribute=error",
+                "--format",
+                "json",
+            ],
+        );
+        assert_eq!(
+            stdout
+                .matches("solid/no-boolean-enumerated-attribute")
+                .count(),
+            reported,
+            "{manifest}: {stdout}"
+        );
+    }
 }

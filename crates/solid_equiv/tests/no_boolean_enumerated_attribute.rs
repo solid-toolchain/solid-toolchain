@@ -98,10 +98,12 @@ const PROBES: &[Probe] = &[
         Agree::No,
         true,
     ),
+    // 2026-12-09 verdict standard: where the styles keep any press from dragging the element
+    // (`user-drag: none` on it), its state changes nothing: silent (`styles_drag_nothing`).
     probe(
         "<img id=\"t\" draggable={false} style=\"-webkit-user-drag: none\" />",
         false,
-        Agree::No,
+        Agree::Unasserted,
         true,
     ),
     // #85 item 4: a `ref`, a spread or a custom element elsewhere in the module runs code at
@@ -151,12 +153,13 @@ const PROBES: &[Probe] = &[
         Agree::No,
         false,
     ),
-    // A `<Dynamic>` that renders the same tag with the keyword, beside the element: silent (a
-    // component's markup among the children is not proven to leave the element as written).
+    // A `<Dynamic>` that renders the same tag with the keyword, beside the element: reported
+    // (Solid inserts a component's markup at its marker and reconciles only what it inserted,
+    // `Render::inserts_keep_siblings`: the element stays as written).
     probe(
         "<div><Dynamic component=\"b\" draggable=\"true\" /><b id=\"t\" draggable>x</b></div>",
         true,
-        Agree::Unasserted,
+        Agree::No,
         false,
     ),
     probe(
@@ -166,7 +169,7 @@ const PROBES: &[Probe] = &[
         false,
     ),
     // Still silent: the element's own `ref` or spread may write the attribute; an ancestor's
-    // `ref` or spread may write its content.
+    // `ref` that runs code, or spread that is not closed, may write its content.
     probe(
         "<div ref={(el) => { el.dataset.seen = \"1\"; }}><b id=\"t\" draggable>x</b></div>",
         true,
@@ -179,8 +182,16 @@ const PROBES: &[Probe] = &[
         Agree::Unasserted,
         false,
     ),
+    // A closed spread (keys the module spells, plain attributes: `spreads_closed`) writes
+    // neither the attribute nor the content: reported.
     probe(
         "<div {...(YES ? { title: \"s\" } : {})}><b id=\"t\" draggable>x</b></div>",
+        true,
+        Agree::No,
+        false,
+    ),
+    probe(
+        "<div {...(YES ? { innerHTML: \"<b>\" } : {})}><b id=\"t\" draggable>x</b></div>",
         true,
         Agree::Unasserted,
         false,
@@ -582,17 +593,34 @@ fn hydration_keeps_the_server_s_state() {
     let mut failures = Vec::new();
     let mut checked = 0usize;
     // sol-pr22-r2 B1: a hydrating client adopts the element the server printed, which another
-    // branch may have printed with the keyword: the rule is silent where the project may
-    // hydrate (the probes, and the review's reproducers).
+    // branch may have printed with the keyword: where the project may hydrate the rule is
+    // silent on the review's reproducers (a condition between the function and the element).
+    // Where the element's JSX runs whenever its function does in both builds (`Run::Runs`: a
+    // root probe, the component's own JSX), the server prints this element, so the rule
+    // reports what it reports with no hydration, and the hydrated readings below hold it; a
+    // component between them (`Dynamic`, `Show`) keeps it silent. Hydration adds no report.
     let reproducers = [
         "// @ts-nocheck\nexport const App = props => props.hydrating\n  ? <div id=\"t\" draggable>Drag target</div>\n  : <div id=\"t\" draggable=\"true\">Drag target</div>;\n".to_owned(),
         "// @ts-nocheck\nexport const App = props => props.hydrating\n  ? <img draggable={false} />\n  : <img draggable=\"false\" />;\n".to_owned(),
     ];
-    for source in PROBES.iter().map(component).chain(reproducers) {
+    for source in &reproducers {
         for hydratable in [Known::Known(true), Known::Unknown] {
-            if reported(&source, hydratable.clone()) {
+            if reported(source, hydratable.clone()) {
                 failures.push(format!(
                     "reported where it may hydrate ({hydratable:?}): {source}"
+                ));
+            }
+        }
+    }
+    for probe in PROBES {
+        let source = component(probe);
+        let alone = reported(&source, Known::Known(false));
+        for hydratable in [Known::Known(true), Known::Unknown] {
+            let hydrating = reported(&source, hydratable.clone());
+            let held = probe.root && matches!(probe.agree, Agree::No | Agree::WrittenAtMount);
+            if (hydrating && !alone) || (held && !hydrating) {
+                failures.push(format!(
+                    "hydration ({hydratable:?}): reported {hydrating}, {alone} alone: {source}"
                 ));
             }
         }

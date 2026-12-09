@@ -227,6 +227,8 @@ pub fn configure(roots: &[String], settings: &Settings) -> (Checks, ResolveOptio
         config.with_vite(Path::new(root));
         config.with_server_installs(Path::new(root));
         config.with_spell_checker(Path::new(root));
+        config.with_jsx_packages(Path::new(root));
+        config.with_drag_styles(Path::new(root));
     }
     problems.append(&mut config.warnings);
     let resolve = match &settings.resolve {

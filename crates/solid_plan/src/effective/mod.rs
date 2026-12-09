@@ -321,6 +321,8 @@ struct ElementFacts {
     /// `built` within the element's own template, wherever that template is placed
     /// ([`RenderFacts::built_where_placed`]).
     placed: Option<bool>,
+    /// `placed` where an ancestor's `ref` writes nothing ([`RenderFacts::placed_unless_refs`]).
+    placed_refs: Option<bool>,
     /// The namespace the parser creates it in ([`RenderFacts::namespace`]).
     namespace: Option<Namespace>,
 }
@@ -349,6 +351,9 @@ struct Context {
     /// a `ref` or an attribute that writes or replaces its content (user code or a write that
     /// may replace what is inserted).
     insertable: bool,
+    /// `placed` and `insertable` where an ancestor's `ref` writes nothing.
+    placed_refs: Option<bool>,
+    insertable_refs: bool,
     template_root: bool,
     adopted: bool,
     /// Inside a `<template>`: its children are inert, and a client's walk to them is not
@@ -392,6 +397,11 @@ struct Scan<'p> {
     /// The tree may change (a client property write, raw server HTML, markup a server writes
     /// at runtime inside an HTML element): its membership and content are not known.
     tree: bool,
+    /// [`Scan::tree`] for a reason other than a client `ref`'s own content attribute
+    /// (`innerHTML`, `textContent` on the ref'd element, which `fact::confine` leaves no
+    /// content writer): what [`ElementFacts::placed_refs`] reads, since such an attribute
+    /// replaces only that element's children, which `children_unless_ref` never places.
+    tree_refs: bool,
     /// Raw server HTML or code that runs at parse (an `innerHTML`, any `<script>`, a
     /// `<style>`'s text, a `<plaintext>`, a `textContent` or `innerText` the server writes of a
     /// value not known at compile time, a custom element): in the server modes and on a
@@ -409,6 +419,8 @@ struct Scan<'p> {
     /// The walked root's components and inserts where what they insert may not render as
     /// built (`inserts_placed`).
     unplaced: Vec<Span>,
+    /// `unplaced` where an ancestor's `ref` writes nothing.
+    unplaced_refs: Vec<Span>,
 }
 
 /// The spans a root's elements drop, sorted by start, with the largest end so far: whether a
@@ -592,6 +604,20 @@ impl RenderFacts {
             .and_then(|element| element.placed)
     }
 
+    /// [`RenderFacts::built_where_placed`] where no ancestor's `ref` writes the tree: a caller
+    /// that proves every `ref` on the element's JSX ancestors runs no code that writes an
+    /// element (one that only keeps the element) reads this. The spreads of the element and of
+    /// its ancestors are the caller's to prove too: one whose source holds no `ref`, no content
+    /// (`children`, `innerHTML`, `textContent`, which a void element cannot take: its mount
+    /// throws) and no `outerHTML` leaves the element where it is and its children in it. Everything else decides it as there; `Some(true)` wherever
+    /// `built_where_placed` is.
+    pub fn placed_unless_refs(&self, plans: &Plans, node: NodeId, mode: Mode) -> Option<bool> {
+        self.mode(plans, mode)
+            .elements
+            .get(&node)
+            .and_then(|element| element.placed_refs)
+    }
+
     /// The namespace the HTML parser creates the planned native element at `node` in, in
     /// `mode` (`solid_html::namespace`): on a fresh client (`Mode::Dom`, a universal renderer's)
     /// its template's, from the root's wrapper (`solid_html::xml_wrapper`, its static `xmlns`)
@@ -683,6 +709,7 @@ impl RenderFacts {
         // insert may not render as built (`inserts_placed`). A root nested in one of them is
         // not placed.
         let mut unplaced: FxHashMap<RootKey, Dropped> = FxHashMap::default();
+        let mut unplaced_refs: FxHashMap<RootKey, Dropped> = FxHashMap::default();
         // Per root: its outermost ancestor root, whose tree it may be mounted in; per such
         // family, what its elements may do to the tree.
         let mut families: FxHashMap<RootKey, usize> = FxHashMap::default();
@@ -740,11 +767,18 @@ impl RenderFacts {
                     .get(&parent)
                     .is_some_and(|unplaced: &Dropped| unplaced.contains(root.span))
             });
+            let clean_refs = root.parent.is_none_or(|parent| {
+                !unplaced_refs
+                    .get(&parent)
+                    .is_some_and(|unplaced: &Dropped| unplaced.contains(root.span))
+            });
             let context = Context {
                 emitted,
                 rendered,
                 placed: own_template(emitted, clean),
                 insertable: clean,
+                placed_refs: own_template(emitted, clean_refs),
+                insertable_refs: clean_refs,
                 template_root: true,
                 adopted: false,
                 inert: false,
@@ -766,6 +800,7 @@ impl RenderFacts {
             self.walk(&root.node, mode, context, &mut facts, &mut spans, scan);
             dropped.insert(key, Dropped::new(spans));
             unplaced.insert(key, Dropped::new(std::mem::take(&mut scan.unplaced)));
+            unplaced_refs.insert(key, Dropped::new(std::mem::take(&mut scan.unplaced_refs)));
             scan.pending = None;
             scan.nested.clear();
             in_attribute.extend(scan.in_attribute.drain(..));
@@ -796,6 +831,9 @@ impl RenderFacts {
                 if scan.broken || scan.tree {
                     element.built = element.built.filter(|built| !built);
                     element.placed = element.placed.filter(|placed| !placed);
+                }
+                if scan.broken || scan.tree_refs {
+                    element.placed_refs = element.placed_refs.filter(|placed| !placed);
                 }
                 if scan.mounted || scan.broken || scan.tree {
                     element.rendered = element.rendered.filter(|rendered| !rendered);
@@ -901,9 +939,8 @@ impl RenderFacts {
                 // client walks into a template's inert content and fails), a void element
                 // given content, or an element an attribute may replace (`outerHTML`,
                 // `outerText`, in any spelling).
-                let unclaimed =
+                let unclaimed_unless_spread =
                     fact::one_of(tag, &["html", "head", "body", "template", "noscript"])
-                        || element.spread.is_some()
                         || effective
                             .attributes
                             .iter()
@@ -913,28 +950,45 @@ impl RenderFacts {
                                 .attributes
                                 .iter()
                                 .any(|attribute| fact::content_name(&attribute.name)));
-                let (emitted, rendered, placed) = if incompatible {
-                    (None, None, None)
+                let unclaimed = unclaimed_unless_spread || element.spread.is_some();
+                let (emitted, rendered, placed, placed_refs) = if incompatible {
+                    (None, None, None, None)
                 } else if unclaimed {
                     (
                         context.emitted,
                         context.rendered.filter(|rendered| !rendered),
                         context.placed.filter(|placed| !placed),
+                        // `placed_refs` leaves the element's own spread to its asker
+                        // (`RenderFacts::placed_unless_refs`).
+                        if unclaimed_unless_spread {
+                            context.placed_refs.filter(|placed| !placed)
+                        } else {
+                            context.placed_refs
+                        },
                     )
                 } else {
-                    (context.emitted, context.rendered, context.placed)
+                    (
+                        context.emitted,
+                        context.rendered,
+                        context.placed,
+                        context.placed_refs,
+                    )
                 };
                 // What a hydrating client adopts is the server's: whether the client output
                 // holds its code (a static server-only root holds none) is not claimed.
-                let (public, public_placed) = if placement.adopted && mode == Mode::DomHydratable {
-                    ((None, None), None)
+                let (public, public_placed, public_placed_refs) =
+                    if placement.adopted && mode == Mode::DomHydratable {
+                        ((None, None), None, None)
+                    } else {
+                        ((emitted, rendered), placed, placed_refs)
+                    };
+                let (public_placed, public_placed_refs) = if markup {
+                    (
+                        public_placed.filter(|placed| !placed),
+                        public_placed_refs.filter(|placed| !placed),
+                    )
                 } else {
-                    ((emitted, rendered), placed)
-                };
-                let public_placed = if markup {
-                    public_placed.filter(|placed| !placed)
-                } else {
-                    public_placed
+                    (public_placed, public_placed_refs)
                 };
                 // The server's markup is parsed where it is written: a root's markup into
                 // whatever element a caller inserts it in (a block closes a `p` around it, an
@@ -1011,7 +1065,12 @@ impl RenderFacts {
                             key: ContentKey::Children,
                             ..
                         }
-                );
+                ) || (mode == Mode::Dom
+                    && inserts_keep_siblings(element, &effective));
+                // Where the element's own `ref` writes nothing: on a fresh client, a `ref` alone
+                // makes its content unknown (`confine`), its JSX children otherwise.
+                let retained_refs =
+                    retained || (mode == Mode::Dom && children_unless_ref(element, &effective));
                 let select = if element.spread.is_some() {
                     // The server lowers a spread element's children as templates of their own.
                     Select::None
@@ -1027,16 +1086,16 @@ impl RenderFacts {
                 } else {
                     context.select
                 };
-                // What this element's children insert renders as built (`Context::insertable`).
-                let insertable = context.insertable
-                    && !unclaimed
+                // What this element's children insert renders as built (`Context::insertable`),
+                // and the same where its `ref` writes nothing.
+                // An element's own spread is left to the asker of `placed_unless_refs` too.
+                let insertable_refs = !unclaimed_unless_spread
                     && !matches!(
                         tag,
                         "select" | "template" | "noscript" | "html" | "head" | "body"
                     )
                     && !element.flags.custom_element
                     && !element.attrs.iter().any(|slot| match slot {
-                        crate::AttrSlot::Ref(_) => true,
                         crate::AttrSlot::Write { name, .. }
                         | crate::AttrSlot::Inline { name, .. } => name.eq_ignore_ascii_case("is"),
                         _ => false,
@@ -1045,6 +1104,14 @@ impl RenderFacts {
                         .attributes
                         .iter()
                         .any(|attribute| fact::content_name(&attribute.name));
+                let insertable = context.insertable
+                    && insertable_refs
+                    && element.spread.is_none()
+                    && !element
+                        .attrs
+                        .iter()
+                        .any(|slot| matches!(slot, crate::AttrSlot::Ref(_)));
+                let insertable_refs = context.insertable_refs && insertable_refs;
                 let mut emits = effective.content.children.iter().peekable();
                 for (index, child) in element.children.iter().enumerate() {
                     solid_kernel::work::tick();
@@ -1079,6 +1146,13 @@ impl RenderFacts {
                         _ if placed == Some(true) && retained && !boundary && kept => Some(true),
                         _ => None,
                     };
+                    let child_placed_refs = match child_emitted {
+                        Some(false) => Some(false),
+                        _ if placed_refs == Some(true) && retained_refs && !boundary && kept => {
+                            Some(true)
+                        }
+                        _ => None,
+                    };
                     let child_foreign = foreign && !fact::integration_point(tag);
                     let child_namespace = match child {
                         PlanNode::Element(child) => {
@@ -1096,12 +1170,15 @@ impl RenderFacts {
                         && !matches!(child, PlanNode::Element(_) | PlanNode::Text { .. })
                     {
                         scan.tree = true;
+                        scan.tree_refs = true;
                     }
                     let context = Context {
                         emitted: child_emitted,
                         rendered: child_rendered,
                         placed: child_placed,
                         insertable: insertable && !child_foreign,
+                        placed_refs: child_placed_refs,
+                        insertable_refs: insertable_refs && !child_foreign,
                         template_root: false,
                         adopted: placement.adopted,
                         inert: context.inert || tag.eq_ignore_ascii_case("template"),
@@ -1135,6 +1212,7 @@ impl RenderFacts {
                         rendered: public_rendered,
                         built: public_rendered,
                         placed: public_placed,
+                        placed_refs: public_placed_refs,
                         namespace,
                     },
                 );
@@ -1147,12 +1225,17 @@ impl RenderFacts {
                 if !clean {
                     scan.unplaced.push(component.span);
                 }
+                let clean_refs = inserts_placed_refs(&context);
+                if !clean_refs {
+                    scan.unplaced_refs.push(component.span);
+                }
                 // A component decides what it does with its children.
                 let context = Context {
                     rendered: context.emitted.filter(|emitted| !emitted),
                     // Each JSX child or prop of a component is a template of its own, placed
                     // where the component is.
                     placed: own_template(context.emitted, clean),
+                    placed_refs: own_template(context.emitted, clean_refs),
                     template_root: true,
                     adopted: false,
                     select: Select::None,
@@ -1184,6 +1267,9 @@ impl RenderFacts {
             PlanNode::Insert(insert) => {
                 if !inserts_placed(&context) {
                     scan.unplaced.push(insert.span);
+                }
+                if !inserts_placed_refs(&context) {
+                    scan.unplaced_refs.push(insert.span);
                 }
             }
             PlanNode::Text { .. } | PlanNode::Foreign(_) => {}
@@ -1219,34 +1305,45 @@ impl RenderFacts {
             scan.mounted = true;
         }
         // A client property other than the element's own content writer's: a setter may
-        // replace or remove children (`text`, `tHead`, `caption`, `length`…).
+        // replace or remove children (`text`, `tHead`, `caption`, `length`…). Not a form
+        // control's state, whose setter touches no node (`tree_inert_property`).
         if matches!(mode, Mode::Dom | Mode::DomHydratable) {
             let writer = match effective.content.writer {
                 ContentWriter::Attribute { index, .. } => Some(index),
                 _ => None,
             };
-            if effective
-                .attributes
-                .iter()
-                .enumerate()
-                .any(|(index, attribute)| {
-                    Some(index) != writer
-                        && (attribute.name.starts_with("prop:")
-                            || attribute.writes.iter().any(|write| {
-                                matches!(
-                                    write.path,
-                                    WritePath::Unknown { .. }
-                                        | WritePath::Dom {
-                                            shape: dom::WriteShape::Member { .. }
-                                                | dom::WriteShape::Stateful { .. }
-                                                | dom::WriteShape::SetProperty(_),
-                                            ..
-                                        }
-                                )
-                            }))
-                })
-            {
-                scan.tree = true;
+            // Only the element's own `ref` left it no content writer: its content attributes
+            // replace its children alone.
+            let ref_confined = matches!(effective.content.writer, ContentWriter::Unknown)
+                && element.spread.is_none()
+                && !effective.spread
+                && !custom
+                && element
+                    .attrs
+                    .iter()
+                    .any(|slot| matches!(slot, crate::AttrSlot::Ref(_)));
+            for (index, attribute) in effective.attributes.iter().enumerate() {
+                let changing = Some(index) != writer
+                    && !tree_inert_property(tag, &attribute.name)
+                    && (attribute.name.starts_with("prop:")
+                        || attribute.writes.iter().any(|write| {
+                            matches!(
+                                write.path,
+                                WritePath::Unknown { .. }
+                                    | WritePath::Dom {
+                                        shape: dom::WriteShape::Member { .. }
+                                            | dom::WriteShape::Stateful { .. }
+                                            | dom::WriteShape::SetProperty(_),
+                                        ..
+                                    }
+                            )
+                        }));
+                if changing {
+                    scan.tree = true;
+                    if !(ref_confined && fact::name_sink(&attribute.name, tag) == fact::CONTENT) {
+                        scan.tree_refs = true;
+                    }
+                }
             }
         }
         // Raw server HTML (`innerHTML`, a `<script>`'s or `<style>`'s text) may close its
@@ -1266,6 +1363,7 @@ impl RenderFacts {
                     .any(|attribute| fact::inner_html(&attribute.name)))
         {
             scan.tree = true;
+            scan.tree_refs = true;
         }
         // Raw server HTML anywhere in the module: an `innerHTML`, a `<script>`'s or `<style>`'s
         // text (written raw; the server escapes other raw-text elements' text), a `<plaintext>`
@@ -1330,6 +1428,7 @@ impl RenderFacts {
             })
         {
             scan.tree = true;
+            scan.tree_refs = true;
         }
         // In foreign content, the tree builder makes a foreign element of every start tag but
         // a breakout tag, which leaves the content for HTML (a `font` with `color`, `face` or
@@ -1356,6 +1455,7 @@ impl RenderFacts {
                     scan.broken = true;
                 } else {
                     scan.tree = true;
+                    scan.tree_refs = true;
                 }
             }
         }
@@ -1474,6 +1574,87 @@ fn inserts_placed(context: &Context) -> bool {
     context.insertable && !context.inert && !context.foreign && context.select == Select::None
 }
 
+/// [`inserts_placed`] where an ancestor's `ref` writes nothing.
+fn inserts_placed_refs(context: &Context) -> bool {
+    context.insertable_refs && !context.inert && !context.foreign && context.select == Select::None
+}
+
+/// Whether a fresh client keeps `element`'s JSX element children beside what its inserts and
+/// components insert, its content being its JSX children alone (no attribute writes content,
+/// no spread may): the compilers insert a value beside other children at a marker (Solid's
+/// `insert(parent, value, marker)`, the next child or `null` at the end), and the runtime
+/// adds and removes only the nodes it inserted there (`cleanChildren` with a marker removes
+/// the nodes it owns); only a lone insert, with no sibling to keep, clears the element's
+/// content. Not a void element, nor a `<selectedcontent>`, whose content the platform
+/// replaces, nor one with a `ref` or a custom element, whose code may. What an inserted value
+/// is (a node of the family's tree, which code at mount may reach through a `ref` or a spread)
+/// is the family's premise ([`Scan::mounted`]).
+fn inserts_keep_siblings(element: &Element, effective: &Effective) -> bool {
+    effective.content.writer == ContentWriter::Unknown
+        && element.spread.is_none()
+        && !effective.spread
+        // A `ref` or a custom element's callbacks may write the content (`fact::confine`).
+        && !element.flags.custom_element
+        && !element
+            .attrs
+            .iter()
+            .any(|slot| matches!(slot, crate::AttrSlot::Ref(_)))
+        && !solid_html::is_void_element(&element.tag)
+        && !element.tag.eq_ignore_ascii_case("selectedcontent")
+        && !effective
+            .attributes
+            .iter()
+            .any(|attribute| fact::name_sink(&attribute.name, &element.tag) == fact::CONTENT)
+        && element.children.iter().any(|child| {
+            matches!(
+                child,
+                PlanNode::Insert(_) | PlanNode::Component(_) | PlanNode::Fragment(_)
+            )
+        })
+}
+
+/// Whether a fresh client's content of `element`, whose `ref` or spread makes it unknown to the
+/// facts (`fact::confine`), is its JSX children where the `ref` writes nothing and the spread
+/// holds no content (both the asker's to prove: `RenderFacts::placed_unless_refs`): they are
+/// the only other writers (no custom element, no attribute that writes content), the element
+/// takes children (not void, not a `<selectedcontent>`), and its children are elements, text
+/// and inserts ([`inserts_keep_siblings`]).
+fn children_unless_ref(element: &Element, effective: &Effective) -> bool {
+    effective.renderer == fact::Renderer::Dom
+        && !element.flags.custom_element
+        && !solid_html::is_void_element(&element.tag)
+        && !element.tag.eq_ignore_ascii_case("selectedcontent")
+        && (element.spread.is_some()
+            || element
+                .attrs
+                .iter()
+                .any(|slot| matches!(slot, crate::AttrSlot::Ref(_))))
+        && element.attrs.iter().all(|slot| match slot {
+            crate::AttrSlot::Write { name, .. } | crate::AttrSlot::Inline { name, .. } => {
+                fact::name_sink(name, &element.tag) != fact::CONTENT
+                    && !name.eq_ignore_ascii_case("is")
+            }
+            crate::AttrSlot::Children(_) => false,
+            _ => true,
+        })
+        // A spread's static entries (`effective.attributes` with a spread).
+        && !effective.attributes.iter().any(|attribute| {
+            fact::name_sink(&attribute.name, &element.tag) == fact::CONTENT
+                || attribute.name.eq_ignore_ascii_case("is")
+        })
+        && !element.children.is_empty()
+        && element.children.iter().all(|child| {
+            matches!(
+                child,
+                PlanNode::Element(_)
+                    | PlanNode::Text { .. }
+                    | PlanNode::Insert(_)
+                    | PlanNode::Component(_)
+                    | PlanNode::Fragment(_)
+            )
+        })
+}
+
 /// Records raw server HTML a component the mode may emit may write: `Dynamic` writes its props
 /// on the element it creates, and a component may forward an `innerHTML` or an `is` to one (see
 /// `RenderFacts::scan_element`).
@@ -1541,5 +1722,22 @@ fn span_of(node: &PlanNode) -> Span {
         PlanNode::Fragment(fragment) => fragment.span,
         // Another renderer's element is a root of its own, checked there.
         PlanNode::Foreign(_) => Span::default(),
+    }
+}
+
+/// Whether the client property `name` (as written: `value`, `prop:value`) of a `tag` element is
+/// a form control's state, whose setter (HTML's IDL attributes) changes no node of the tree:
+/// an `<input>`'s `value`, `checked` and `indeterminate` (the value and the checkedness, not
+/// the `value` or `checked` content attributes), a `<textarea>`'s `value` (its raw value, not
+/// its child text, which `defaultValue` writes), a `<select>`'s `value` and `selectedIndex` and
+/// an `<option>`'s `selected` (selectedness). Case-sensitive, as the property is.
+pub(crate) fn tree_inert_property(tag: &str, name: &str) -> bool {
+    let name = name.strip_prefix("prop:").unwrap_or(name);
+    match tag {
+        "input" => matches!(name, "value" | "checked" | "indeterminate"),
+        "textarea" => name == "value",
+        "select" => matches!(name, "value" | "selectedIndex"),
+        "option" => name == "selected",
+        _ => false,
     }
 }

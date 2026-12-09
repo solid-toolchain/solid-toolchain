@@ -171,6 +171,12 @@ pub struct Config {
     /// What the Vite configs of the workspace the root lies in prove, package by package, where
     /// no root config was read ([`Config::with_vite`]).
     pub workspace: Option<crate::builds::compile::Workspace>,
+    /// The packages under and above the root, with whether another JSX runtime owns each
+    /// ([`Config::with_jsx_packages`], [`crate::store::Checks::jsx_packages`]).
+    pub jsx_packages: Vec<(String, bool)>,
+    /// The project's stylesheets' rules that keep a press from starting a drag
+    /// ([`Config::with_drag_styles`], [`crate::store::Checks::drag_styles`]).
+    pub drag_styles: Option<solid_semantic::styles::DragStyles>,
 }
 
 /// The `render` section of `solid-check.json`: what the project builds, as a bundler plugin
@@ -756,6 +762,20 @@ impl Config {
         }
     }
 
+    /// The packages under and above `root` and whether React's or Preact's runtime owns each
+    /// ([`crate::installs::jsx_packages`]): their modules' JSX is not Solid's. The command line
+    /// and the language server call it with the project's root.
+    pub fn with_jsx_packages(&mut self, root: &Path) {
+        self.jsx_packages = crate::installs::jsx_packages(root);
+    }
+
+    /// The rules of the stylesheets under `root` that keep a press from starting a drag
+    /// ([`crate::installs::drag_styles`]). The command line and the language server call it
+    /// with the project's root.
+    pub fn with_drag_styles(&mut self, root: &Path) {
+        self.drag_styles = Some(crate::installs::drag_styles(root));
+    }
+
     /// The project's checks: `render` (and `serverDirective`), then what the Vite config
     /// proves ([`Config::with_vite`]), then the defaults.
     pub fn checks(&self) -> Checks {
@@ -901,6 +921,8 @@ impl Config {
             runner_render,
             server_functions,
             outside,
+            jsx_packages: self.jsx_packages.clone(),
+            drag_styles: self.drag_styles.clone(),
             workspace: workspace.map(|mut workspace| {
                 for app in &mut workspace.apps {
                     app.render = stated(true)(app.render.clone());

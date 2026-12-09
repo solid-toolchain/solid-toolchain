@@ -12,6 +12,7 @@ mod components;
 mod dead;
 mod delivery;
 mod depth;
+mod drag_styles;
 mod effects;
 mod escapes;
 mod evaluation;
@@ -21,6 +22,7 @@ mod guards;
 mod host;
 mod hydration;
 mod imports;
+mod inert_refs;
 mod intrinsics;
 mod listeners;
 mod literal_consts;
@@ -37,6 +39,7 @@ mod server;
 mod server_dom;
 mod show;
 mod snapshots;
+mod spread_keys;
 mod starvation;
 mod styles;
 mod templates;
@@ -73,6 +76,7 @@ pub struct Shared {
     retained: retained::Cells,
     rows: rows::Cells,
     imports: imports::Cells,
+    inert_refs: inert_refs::Cells,
     literal_consts: literal_consts::Cells,
     modes: modes::Cells,
     listeners: listeners::Cells,

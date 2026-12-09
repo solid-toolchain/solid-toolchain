@@ -1,0 +1,185 @@
+//! The keys a JSX spread may hold, where the module spells every one
+//! ([`CheckCx::spread_keys`]).
+
+use oxc_ast::ast::{
+    ArrowFunctionBody, BindingPattern, Expression, JSXAttributeItem, JSXElement, LogicalOperator,
+    ObjectPropertyKind, PropertyKey, Statement, VariableDeclarator,
+};
+use oxc_ast_visit::{Visit, walk};
+use oxc_syntax::symbol::SymbolId;
+
+use crate::CheckCx;
+
+/// How deep [`CheckCx::spread_keys`] follows calls of local arrows.
+const MAX_DEPTH: usize = 4;
+
+impl CheckCx<'_, '_> {
+    /// Whether every spread of `element` holds only keys the module spells ([`CheckCx::spread_keys`])
+    /// that write none of `sinks` nor anything that runs code or changes what the element is: each
+    /// a lowercase attribute name (letters, digits, `-`: no property, no `prop:` or `on:`
+    /// prefix), not an event handler's (`on…`), not `ref`, `children`, `is`, nor `spellcheck`,
+    /// `contenteditable`, `draggable`, `role`, `type`, `readonly` or `disabled`, which the checks
+    /// read. Then the spread writes attributes the check does not read, the same at every update.
+    /// `true` with no spread.
+    pub(crate) fn spreads_closed(&self, element: &JSXElement<'_>, sinks: &[&str]) -> bool {
+        element
+            .opening_element
+            .attributes
+            .iter()
+            .all(|item| match item {
+                JSXAttributeItem::SpreadAttribute(spread) => {
+                    self.spread_keys(&spread.argument).is_some_and(|keys| {
+                        keys.iter().all(|key| {
+                            !key.is_empty()
+                                && key.bytes().all(|byte| {
+                                    byte.is_ascii_lowercase()
+                                        || byte.is_ascii_digit()
+                                        || byte == b'-'
+                                })
+                                && !key.starts_with("on")
+                                && !sinks.iter().any(|sink| sink.eq_ignore_ascii_case(key))
+                                && !matches!(
+                                    key.as_str(),
+                                    "ref"
+                                        | "children"
+                                        | "is"
+                                        | "spellcheck"
+                                        | "contenteditable"
+                                        | "draggable"
+                                        | "role"
+                                        | "type"
+                                        | "readonly"
+                                        | "disabled"
+                                )
+                        })
+                    })
+                }
+                JSXAttributeItem::Attribute(_) => true,
+            })
+    }
+
+    /// Every key `value`, a JSX spread's argument, may hold, where the module spells them all:
+    ///
+    /// - an object literal of plain properties (no spread, getter, setter, computed key or
+    ///   `__proto__`), whatever their values;
+    /// - `c ? a : b` (either's), `c && a` (`a`'s: `c` falsy is a falsy primitive, which spreads
+    ///   no key, the empty string included), `a || b` and `a ?? b` (both's);
+    /// - a call with no arguments of a `const` the module declares once, initialized with a
+    ///   non-async arrow whose body (an expression, or a block of one `return`) is one of these.
+    ///
+    /// `None` where any part is something else (a parameter, an import, a call of anything
+    /// else, `undefined` or a string, which a spread keys by its characters).
+    pub(crate) fn spread_keys(&self, value: &Expression<'_>) -> Option<Vec<String>> {
+        let mut keys = Vec::new();
+        self.keys_of(value, &mut keys, 0)?;
+        keys.sort_unstable();
+        keys.dedup();
+        Some(keys)
+    }
+
+    fn keys_of(&self, value: &Expression<'_>, keys: &mut Vec<String>, depth: usize) -> Option<()> {
+        match crate::rules::unwrap_ts(value).without_parentheses() {
+            Expression::ObjectExpression(object) => {
+                for property in &object.properties {
+                    let ObjectPropertyKind::ObjectProperty(property) = property else {
+                        return None;
+                    };
+                    let key = match &property.key {
+                        PropertyKey::StaticIdentifier(identifier) => identifier.name.as_str(),
+                        PropertyKey::StringLiteral(literal)
+                        | PropertyKey::StaticStringLiteral(literal) => literal.value.as_str()?,
+                        _ => return None,
+                    };
+                    if key == "__proto__" {
+                        return None;
+                    }
+                    keys.push(key.to_owned());
+                }
+                Some(())
+            }
+            Expression::ConditionalExpression(conditional) => {
+                self.keys_of(&conditional.consequent, keys, depth)?;
+                self.keys_of(&conditional.alternate, keys, depth)
+            }
+            Expression::LogicalExpression(logical) => {
+                // `c && a`: `c` falsy spreads as itself; only a falsy boolean, `null`,
+                // `undefined`, `0`, `NaN` or `""` (none with a key) is: so `a`'s keys.
+                if logical.operator != LogicalOperator::And {
+                    self.keys_of(&logical.left, keys, depth)?;
+                }
+                self.keys_of(&logical.right, keys, depth)
+            }
+            Expression::CallExpression(call) => {
+                if depth >= MAX_DEPTH || call.optional || !call.arguments.is_empty() {
+                    return None;
+                }
+                let Expression::Identifier(callee) = call.callee.without_parentheses() else {
+                    return None;
+                };
+                let scoping = &self.facts.scoping;
+                let symbol = scoping
+                    .get_reference(callee.reference_id.get()?)
+                    .symbol_id()?;
+                if !scoping.symbol_flags(symbol).is_const_variable()
+                    || !scoping.symbol_redeclarations(symbol).is_empty()
+                {
+                    return None;
+                }
+                let mut find = Find {
+                    cx: self,
+                    symbol,
+                    depth,
+                    keys: Vec::new(),
+                    found: None,
+                };
+                find.visit_program(&self.module.program);
+                keys.extend(find.keys);
+                find.found?
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Reads the keys of the `const` declarator that binds `symbol`: its initializer, a non-async
+/// arrow whose body is an expression or a block of one `return`.
+struct Find<'c, 'x, 'y> {
+    cx: &'c CheckCx<'x, 'y>,
+    symbol: SymbolId,
+    depth: usize,
+    keys: Vec<String>,
+    found: Option<Option<()>>,
+}
+
+impl<'a> Visit<'a> for Find<'_, '_, '_> {
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        if let BindingPattern::BindingIdentifier(binding) = &declarator.id
+            && binding.symbol_id.get() == Some(self.symbol)
+        {
+            self.found = Some(self.read(declarator.init.as_ref()));
+            return;
+        }
+        walk::walk_variable_declarator(self, declarator);
+    }
+}
+
+impl Find<'_, '_, '_> {
+    fn read(&mut self, init: Option<&Expression<'_>>) -> Option<()> {
+        let Expression::ArrowFunctionExpression(arrow) = init?.without_parentheses() else {
+            return None;
+        };
+        if arrow.r#async {
+            return None;
+        }
+        let body = match &arrow.body {
+            ArrowFunctionBody::FunctionBody(body) => match body.statements.as_slice() {
+                [Statement::ReturnStatement(statement)] if body.directives.is_empty() => {
+                    statement.argument.as_ref()?
+                }
+                _ => return None,
+            },
+            body => body.as_expression()?,
+        };
+        self.cx.keys_of(body, &mut self.keys, self.depth + 1)
+    }
+}

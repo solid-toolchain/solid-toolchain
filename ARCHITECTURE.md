@@ -747,8 +747,9 @@ every one tested reported and not reported, every fix applied and re-checked):
   it prints (`effective::print`: `""` or no attribute, no keyword) differs from the element's
   default (`true` on a tag not draggable by default, `false` on `<img>`); the element built
   (`Render::in_root_tree`), the attribute the sole writer in every web mode (`Render::emitted`,
-  `Writers::of`), rendered by a build (`CheckCx::reach`), only where nothing hydrates
-  (`hydratable` or `server_render` known `false`) and TypeScript accepts the value
+  `Writers::of`), rendered by a build (`CheckCx::reach`); where the project may hydrate, only
+  where the element's JSX runs whenever its function does in both builds (`Run::Runs`: the
+  server prints this element, the client adopts it); and TypeScript accepts the value
   (`report_where_accepted`). No fix (`docs/rules/no-boolean-enumerated-attribute.md`).
 - `solid/no-browser-globals-in-server-function`: an unbound `document` read in a server function
   the pass extracts (`server::extracted`, the slot `CheckCx::server_functions`) that is the

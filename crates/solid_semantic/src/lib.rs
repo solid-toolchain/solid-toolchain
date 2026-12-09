@@ -53,6 +53,7 @@ pub mod shadowing;
 pub mod show;
 pub mod starvation;
 pub mod static_value;
+pub mod styles;
 pub mod values;
 pub mod writes;
 pub mod written;

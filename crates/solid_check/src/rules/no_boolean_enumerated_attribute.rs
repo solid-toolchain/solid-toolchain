@@ -9,8 +9,10 @@
 //! attribute). Neither is a keyword of `draggable`: the attribute is then in its `auto` state,
 //! where the element's own default decides (HTML, "The `draggable` attribute"). The report
 //! states only that (the printed value is no keyword), nothing of the drag behaviour, which
-//! CSS (`-webkit-user-drag`) may decide either way (sol-pr22-r2 B2). Two cases are reported,
-//! the ones where the element's default is the other state than the boolean names:
+//! CSS (`-webkit-user-drag`) may decide either way (sol-pr22-r2 B2); where the styles keep any
+//! press from starting a drag on the element, whether it is draggable changes nothing, and it
+//! is silent (below, "Styles"). Two cases are reported, the ones where the element's default
+//! is the other state than the boolean names:
 //!
 //! - **`true`** (bare, or a value the constants fold to `true`) on an HTML element whose
 //!   `auto` state is not draggable: every element checked but `img` and `embed` (an `a`/`area`
@@ -33,13 +35,23 @@
 //!   conditional's branch, read from that template's root down, as the client clones it and
 //!   the component inserts the clone through the DOM; whether the component renders it is the
 //!   reach question, as for any root. Not where the parser drops or replaces it, `<select>`,
-//!   an `<option>` a `select` may be open around, an ancestor's `innerHTML` or spread,
-//!   `<template>`, `<noscript>`, a family with an HTML element in foreign content, a client
-//!   property that may replace children). Code a `ref`, a spread or a custom element
+//!   an `<option>` a `select` may be open around, an ancestor's `innerHTML`, `<template>`,
+//!   `<noscript>`, a family with an HTML element in foreign content, a client property that
+//!   may replace children). An inserted expression beside the element leaves it in place
+//!   (Solid inserts at a marker and reconciles only what it inserted). An ancestor's `ref`
+//!   or spread is read as the render facts' `placed_unless_refs`, where the rule proves it
+//!   writes nothing: a `ref` that only keeps the element (`CheckCx::ref_writes_nothing`) and
+//!   a spread whose keys the module spells, each a plain attribute's
+//!   (`CheckCx::spreads_closed`); an element's own `ref` and `innerHTML` replace its children
+//!   alone. Code a `ref`, a spread or a custom element
 //!   elsewhere in the module runs at mount is not asked
 //!   (#85 item 4): it may move the element or write the attribute afterwards, as any later
 //!   code may, and the report states what Solid prints for the boolean, not what later code
-//!   does. The element's own `ref` or spread is a writer of the attribute (below).
+//!   does. The element's own `ref` or spread is a writer of the attribute (below), unless the
+//!   `ref` only keeps the element (a `let`/`var` it assigns, a proven signal setter, a key of
+//!   a `const` object read only as `r.key`, a literal kept in a `let`, the platform's
+//!   `focus`/`blur`/`select` now or from the global timers, the module replacing none:
+//!   `CheckCx::ref_writes_nothing`) and the spread is closed.
 //! - **The attribute is what the element keeps**, in each web mode (DOM, hydratable DOM, SSR,
 //!   hydratable SSR): the mode emits the element (`Render::emitted`), and the `draggable`
 //!   sink's writers (`Render::writers`) decide this attribute with no reason that anything else
@@ -53,10 +65,19 @@
 //!   with another `draggable`: an element built from the start tag holds the attributes the
 //!   tag writes (a clone the adoption agency makes too), so in every run that builds it the
 //!   state is the one reported.
-//! - **Nothing hydrates**: the host says `hydratable: false` or `serverRender: false`. A
-//!   hydrating client adopts whatever element the server printed at that place, which another
-//!   JSX branch (`isServer`, a prop) may have printed with the keyword: the writers of this
-//!   node do not decide it (sol-pr22-r2 B1). Silent where the project may hydrate.
+//! - **What a hydrating client adopts**: where the project may hydrate (neither
+//!   `hydratable: false` nor `serverRender: false`), the client adopts whatever element the
+//!   server printed at that place, which another JSX branch (`isServer`, a prop) may have
+//!   printed with the keyword: the writers of this node alone do not decide it (sol-pr22-r2
+//!   B1). There the element's JSX must run whenever its function runs, in the client's build
+//!   and the server's (`CheckCx::reach`: `Run::Runs` in both, no undecided condition and no
+//!   component between them): the server, rendering that function, prints this element, as
+//!   every mode does above, and the client adopts it. That both render the same functions at
+//!   the same places is hydration's premise (a tree that differs above is a mismatch of its
+//!   own). Where the host attests one build, the client's (`serverRender: false`), only that
+//!   build runs it: a condition the build may decide through state (`Why::Entangled`, an
+//!   environment read kept in a `let`) is then that build's runtime data, as any data
+//!   condition is.
 //! - **What it prints**: `effective::print`'s attribute row, in that mode: `""` for `true`,
 //!   absent for `false`.
 //! - **A build may render it**: the mode facts (`CheckCx::reach`, `Run::possible`) do not rule
@@ -67,6 +88,15 @@
 //!   checked one only where the type layer says TypeScript reports none of [`REJECTED`] in the
 //!   attribute (TS2322, and the value diagnostics a folding expression may raise there, as
 //!   TS2367 or TS2352: sol-pr22-r2 B3).
+//!
+//! - **Styles** (`draggable` only): silent where a press can never start a drag on the
+//!   element (`CheckCx::styles_drag_nothing`): `pointer-events: none` on it or on a JSX
+//!   ancestor (inherited), or `user-drag: none` on it, from its own `style` or utility class
+//!   (`pointer-events-none`), or from a rule of the project's stylesheets the host read
+//!   (`Host::drag_styles`: `solid_project` reads every `.css`, `.pcss`, `.scss` and `.less`
+//!   file under the root) whose selector the element matches with the classes, `id` and
+//!   attributes it is always written with (a class only some renders write proves nothing).
+//!   The answer only ever silences; with no stylesheet read, the markup alone.
 //!
 //! No fix: the keyword is not what Solid prints for the boolean, so not an equivalent
 //! rewrite.
@@ -109,11 +139,14 @@
 //!
 //! # `spellcheck`
 //!
-//! `false` on a text field, an `<input>` with no `type` or a constant `text`/`search` one, or a
-//! `<textarea>`, neither `readonly` nor `disabled` nor `contenteditable`: removed, the field's
-//! spelling is checked as its ancestors' `spellcheck` or, with none, the browser's default for a
-//! text field (on) says, not off. `true` prints `""`, the true state. Silent where a JSX element
-//! around it (across nested roots) writes `spellcheck` in any case or spreads: inherited. An
+//! `false` on a text field, an `<input>` with no `type` or a constant `text`/`search`/`url`
+//! one, or a `<textarea>`, neither always `readonly` nor always `disabled`; or on an editing
+//! host, an HTML element whose constant `contenteditable` is bare, `""`, `"true"` or
+//! `"plaintext-only"`: removed, the field's spelling is checked as its ancestors' `spellcheck`
+//! or, with none, the browser's default for a text field (on) says, not off. `true` prints
+//! `""`, the true state. A spread on the field that is closed (`CheckCx::spreads_closed`)
+//! writes neither. Silent where a JSX element around it (across nested roots) writes
+//! `spellcheck` in any case or spreads other than a closed spread: inherited. An
 //! ancestor a component renders around it is not known; the message says the ancestors decide.
 //! Silent where the host's browser checks no spelling (`RenderConfig::spell_checker` known
 //! `false`: the project says so, or its manifests make it a VS Code extension, whose webviews
@@ -146,7 +179,8 @@ use solid_kernel::Span;
 use solid_plan::effective::print::{Printed, print};
 use solid_plan::effective::{Mode, Reasons, Sink};
 use solid_semantic::Needs;
-use solid_semantic::host::Known;
+use solid_semantic::host::{Build, Known};
+use solid_semantic::modes::{Run, Why};
 use solid_semantic::values::{Const, Value};
 
 use crate::{Check, CheckCx, Visits};
@@ -235,8 +269,10 @@ const ARIA: [(&str, &[&str]); 5] = [
 const ARIA_FALSE_DIFFERS: [&str; 3] = ["aria-expanded", "aria-pressed", "aria-selected"];
 
 /// The `<input>` types whose field is a text field the spell checker reads (HTML's
-/// "Text, Search" state), with no `type` the Text state.
-const SPELLCHECKED_INPUTS: [&str; 2] = ["text", "search"];
+/// "Text, Search" and URL states, which its spelling checking lists; Chromium reports a URL
+/// field's spelling state on), with no `type` the Text state. Not the Email state, which HTML
+/// lists too, whose checking no browser was seen to do.
+const SPELLCHECKED_INPUTS: [&str; 3] = ["text", "search", "url"];
 
 impl Check for NoBooleanEnumeratedAttribute {
     fn rule(&self) -> &'static str {
@@ -352,6 +388,22 @@ fn written(cx: &CheckCx<'_, '_>, attribute: &JSXAttribute<'_>, either: bool) -> 
     }
 }
 
+/// Whether Solid 2.0.4 always renders `attribute` (a boolean attribute such as `disabled`):
+/// written without a value, or every value the facts know of it is one it prints (anything but
+/// `false`, `null` and `undefined`, which remove it). A value they do not know may be absent.
+fn always_present(cx: &CheckCx<'_, '_>, attribute: &JSXAttribute<'_>) -> bool {
+    let Some(value) = attribute.value.as_ref() else {
+        return true;
+    };
+    let printed =
+        |value: &Const| !matches!(value, Const::Bool(false) | Const::Null | Const::Undefined);
+    match cx.attribute_value(value) {
+        Value::Known(known) => printed(&known),
+        Value::OneOf(values) => values.iter().all(printed),
+        _ => false,
+    }
+}
+
 /// Whether `expression` always yields a boolean, by its operator alone: `!`, the equality and
 /// relational operators, `in`, `instanceof` (each converts its result: a `Symbol.hasInstance`
 /// or a proxy's `has` trap returning another value is converted too), and `&&`/`||` of such.
@@ -400,6 +452,12 @@ fn check(
         _ => false,
     };
     if !reported || !host_decides(cx, tag, attribute.span) {
+        return;
+    }
+    // A press never starts a drag on the element (`pointer-events: none` on it or an ancestor,
+    // `user-drag: none` on it, from the project's stylesheets or its own markup): whether it
+    // is draggable changes nothing.
+    if name == "draggable" && cx.styles_drag_nothing(element) {
         return;
     }
     if !kept_everywhere(cx, element, name, attribute.span, value, false, None) {
@@ -458,7 +516,7 @@ fn check_aria(
     let role_span = role_attribute(element).map(|attribute| attribute.span);
     // The implicit role (`<button>`) is an HTML element's.
     let html = !roles.is_empty() && role_span.is_none();
-    let role = (!roles.is_empty()).then_some(role_span);
+    let role = (!roles.is_empty()).then_some(("role", role_span));
     if !kept_everywhere(cx, element, name, attribute.span, value, html, role) {
         return;
     }
@@ -536,26 +594,72 @@ fn role_of<'r>(
         .or(Some(None))
 }
 
-/// The host facts every report rests on: a DOM tag of the renderer, and a host where nothing
-/// hydrates (a hydrating client adopts the server's element, which another branch may have
-/// printed with the keyword), and a build that may render it.
+/// The host facts every report rests on: a DOM tag of the renderer, Solid's JSX, and a build
+/// that may render it. Where the client may hydrate (neither `hydratable` nor `server_render` known
+/// `false`), it adopts the element the server printed at the same place, which may be another
+/// branch's (`props.hydrating ? <div draggable /> : <div draggable="true" />`, sol-pr22-r2
+/// B1): there only where the element's JSX runs whenever its function does, in the client's
+/// build and the server's (`Run::Runs`: no condition, no component between them), so the
+/// server, rendering that function, prints this element, as the client would (every mode is
+/// `kept_everywhere`'s). That the server renders the same functions at the same places as the
+/// client is hydration's own premise: a tree that differs above is a mismatch of its own.
 fn host_decides(cx: &mut CheckCx<'_, '_>, tag: &str, span: Span) -> bool {
     if cx.options.universal_tag(tag) || cx.render_config().dom_tag(tag) == Some(false) {
         return false;
     }
-    let config = cx.render_config();
-    if config.hydratable.known() != Some(&false) && config.server_render.known() != Some(&false) {
+    // Solid's transform compiles the JSX (`Calls::solid_jsx`): no `@jsx…` pragma naming
+    // another runtime, no package of React's or Preact's (`Host::jsx_elsewhere`), whose
+    // transform prints a boolean as `"true"`/`"false"`.
+    if !cx.calls().solid_jsx() {
         return false;
     }
+    let config = cx.render_config();
+    let hydrates =
+        config.hydratable.known() != Some(&false) && config.server_render.known() != Some(&false);
     let reach = cx.reach(span);
+    if hydrates {
+        return reach.client == Run::Runs && reach.server == Run::Runs;
+    }
+    // One build, the client's (`RenderConfig::module_build`: no server render): a condition
+    // that may depend on the build through state the facts do not follow (`Why::Entangled`, a
+    // component's in such a module) is runtime data of that build, as `Why::Data` is (no
+    // bundler folds a condition read through state; a state the environment leaves constant
+    // there is a constant the facts do not fold, as any signal never written is).
+    if config.module_build() == Ok(Build::Client) {
+        return matches!(
+            reach.client,
+            Run::Runs | Run::Unknown(Why::Data(_) | Why::Entangled(_) | Why::Component { .. })
+        );
+    }
     reach.client.possible() == Some(true) || reach.server.possible() == Some(true)
+}
+
+/// Whether each `ref` written on `element` runs no code that writes it
+/// ([`CheckCx::ref_writes_nothing`]); `true` with none.
+fn refs_write_nothing(cx: &CheckCx<'_, '_>, element: &JSXElement<'_>) -> bool {
+    element.opening_element.attributes.iter().all(|item| {
+        let JSXAttributeItem::Attribute(attribute) = item else {
+            return true;
+        };
+        if !matches!(&attribute.name, JSXAttributeName::Identifier(name) if name.name == "ref") {
+            return true;
+        }
+        match &attribute.value {
+            Some(JSXAttributeValue::ExpressionContainer(container)) => container
+                .expression
+                .as_expression()
+                .is_some_and(|value| cx.ref_writes_nothing(value)),
+            _ => false,
+        }
+    })
 }
 
 /// Whether, in every web mode, the mode emits the element, the attribute at `span` is what the
 /// element leaves in its `name` sink with nothing else on it that may write there, and it
 /// prints each boolean `value` may be as that boolean's text (`""` for `true`, nothing for
-/// `false`). With `html`, the element is an HTML one in each mode; with `role`, the element's
-/// `role` sink is the one `role` attribute's (or, `Some(None)`, no attribute's) too.
+/// `false`). With `html`, the element is an HTML one in each mode; with `other`, that sink of
+/// the element (`role`, `contenteditable`) is the one attribute's at its span (or, `None`, no
+/// attribute's) too.
 fn kept_everywhere(
     cx: &CheckCx<'_, '_>,
     element: &JSXElement<'_>,
@@ -563,7 +667,7 @@ fn kept_everywhere(
     span: Span,
     value: Written,
     html: bool,
-    role: Option<Option<Span>>,
+    other: Option<(&str, Option<Span>)>,
 ) -> bool {
     let Some(render) = cx.render() else {
         return false;
@@ -578,11 +682,36 @@ fn kept_everywhere(
     // In a component's JSX child or prop (imported or not), read from the template's own root:
     // whether the component renders it is not asked, as for any root, and the report is of
     // the attribute wherever the element renders.
-    if render.built_where_placed(node, Mode::Dom) != Some(true) {
+    // An ancestor's `ref` that only keeps its element (`CheckCx::refs_around_write_nothing`)
+    // changes nothing of what is inserted below it.
+    // So does the element's own spread whose keys the module spells, each an attribute's
+    // (`CheckCx::spreads_closed`: no content, no `outerHTML`).
+    if render.built_where_placed(node, Mode::Dom) != Some(true)
+        && !(render.placed_unless_refs(node, Mode::Dom) == Some(true)
+            && cx.refs_around_write_nothing(element.span)
+            && cx.spreads_closed(element, &[]))
+    {
         return false;
     }
     let sink = Sink::Attribute(name.to_owned());
-    let role_sink = Sink::Attribute("role".to_owned());
+    // Only a static `contenteditable` (an editing host's, `editing_host`) is read in any case.
+    let cased = other.is_some_and(|(name, _)| name == "contenteditable");
+    let other = other.map(|(name, span)| (Sink::Attribute(name.to_owned()), span));
+    // A client `ref` runs user code with the element after its attributes are written
+    // (`REF_MAY_WRITE`): not one that only assigns the element or hands it to a signal's setter
+    // (`CheckCx::ref_writes_nothing`).
+    let refs_inert = refs_write_nothing(cx, element);
+    // Closed spreads (`CheckCx::spreads_closed`) write no sink read here and hold no `ref`.
+    let spreads_closed = cx.spreads_closed(
+        element,
+        &[
+            name,
+            other.as_ref().map_or("", |(other, _)| match other {
+                Sink::Attribute(other) => other.as_str(),
+                _ => "",
+            }),
+        ],
+    );
     MODES.into_iter().all(|mode| {
         // A hydrating client adopts the server's markup, whose emission the hydratable
         // server's answer decides.
@@ -598,9 +727,35 @@ fn kept_everywhere(
         // or a custom element anywhere, an `innerHTML`, a `<script>`) may keep the parser from
         // building the element, never give it other attributes: an element built from its
         // start tag holds the attributes the tag writes.
-        let settled = |sink: &Sink, span: Option<Span>| {
+        // `cased`: a spelling of the sink in another case alone (`ALIAS`) writes the same
+        // attribute: static markup on an HTML element, whose name the parser lowercases.
+        let settled = |sink: &Sink, span: Option<Span>, cased: bool| {
             let writers = writers.of(sink);
             let reasons = writers.reasons.without(Reasons::MARKUP_RAW);
+            let reasons = match (&sink, writers.winner) {
+                (Sink::Attribute(name), Some(index))
+                    if cased
+                        && effective
+                            .attributes
+                            .get(index)
+                            .is_some_and(|written| written.name.eq_ignore_ascii_case(name)) =>
+                {
+                    reasons.without(Reasons::ALIAS)
+                }
+                _ => reasons,
+            };
+            let reasons = if refs_inert {
+                reasons.without(Reasons::REF_MAY_WRITE)
+            } else {
+                reasons
+            };
+            let reasons = if spreads_closed {
+                reasons
+                    .without(Reasons::SPREAD_BEFORE)
+                    .without(Reasons::SPREAD_AFTER)
+            } else {
+                reasons
+            };
             let reasons = if mode == Mode::DomHydratable {
                 reasons.without(Reasons::ADOPTED)
             } else {
@@ -616,10 +771,13 @@ fn kept_everywhere(
                     _ => false,
                 }
         };
-        if !settled(&sink, Some(span)) {
+        if !settled(&sink, Some(span), false) {
             return false;
         }
-        if role.is_some_and(|role| !settled(&role_sink, role)) {
+        if other
+            .as_ref()
+            .is_some_and(|(other, span)| !settled(other, *span, cased && html))
+        {
             return false;
         }
         // An HTML element: in the client's template, known one. The server's markup is parsed
@@ -651,7 +809,8 @@ fn kept_everywhere(
 /// `spellcheck={false}` on a text field: removed, the field's spell checking is its
 /// ancestors' or, with none, the browser's default for a text field, on (Chromium, Firefox and
 /// WebKit check an `<input>`'s and a `<textarea>`'s spelling by default), not off. The walk
-/// counts the JSX elements around each one that write `spellcheck` or spread (inherited by the
+/// counts the JSX elements around each one that write `spellcheck` or spread other than a closed
+/// spread (`CheckCx::spreads_closed`; `spellcheck` is inherited by the
 /// field): silent within any.
 struct Spellcheck<'x, 'c, 'a> {
     cx: &'x mut CheckCx<'c, 'a>,
@@ -662,12 +821,15 @@ struct Spellcheck<'x, 'c, 'a> {
 impl<'a> Visit<'a> for Spellcheck<'_, '_, 'a> {
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
         solid_kernel::work::tick();
+        // A spread whose keys the module spells, none `spellcheck` (`CheckCx::spreads_closed`), writes
+        // no `spellcheck`.
+        let spreads_closed = self.cx.spreads_closed(element, &["spellcheck"]);
         let writes = element
             .opening_element
             .attributes
             .iter()
             .any(|item| match item {
-                JSXAttributeItem::SpreadAttribute(_) => true,
+                JSXAttributeItem::SpreadAttribute(_) => !spreads_closed,
                 JSXAttributeItem::Attribute(attribute) => match &attribute.name {
                     JSXAttributeName::Identifier(name) => {
                         name.name.eq_ignore_ascii_case("spellcheck")
@@ -688,20 +850,52 @@ impl<'a> Visit<'a> for Spellcheck<'_, '_, 'a> {
     }
 }
 
+/// Whether a `contenteditable` attribute, in any case, makes its element an editing host as
+/// static markup: bare (`""`), or a string literal `""`, `"true"` or `"plaintext-only"` (ASCII
+/// case-insensitive, as HTML reads the keyword). Not an expression, which Solid may write as
+/// the `contentEditable` property.
+fn editing_host(attribute: &JSXAttribute<'_>) -> bool {
+    match &attribute.value {
+        None => true,
+        // No character reference: the text is the value.
+        Some(JSXAttributeValue::StringLiteral(text)) => text.value.as_str().is_some_and(|text| {
+            !text.contains('&')
+                && (text.is_empty()
+                    || text.eq_ignore_ascii_case("true")
+                    || text.eq_ignore_ascii_case("plaintext-only"))
+        }),
+        _ => false,
+    }
+}
+
 fn spellcheck(cx: &mut CheckCx<'_, '_>, element: &JSXElement<'_>) {
     let opening = &element.opening_element;
     let JSXElementName::Identifier(tag) = &opening.name else {
         return;
     };
     let tag = tag.name.as_str();
-    if tag != "input" && tag != "textarea" {
+    // A text field, or an editing host: an HTML element (no custom one, no void one) whose
+    // constant `contenteditable` makes it editable.
+    let field = tag == "input" || tag == "textarea";
+    if !field
+        && (!tag
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+            || solid_html::is_void_element(tag))
+    {
         return;
     }
     let mut candidate = None;
     let mut kind = None;
+    let mut editable = None;
+    // A spread whose keys the module spells, none of which this reads
+    // (`CheckCx::spreads_closed`), adds nothing read here.
+    if !cx.spreads_closed(element, &["spellcheck", "contenteditable"]) {
+        return;
+    }
     for item in &opening.attributes {
         let JSXAttributeItem::Attribute(attribute) = item else {
-            return;
+            continue;
         };
         let JSXAttributeName::Identifier(name) = &attribute.name else {
             continue;
@@ -714,17 +908,26 @@ fn spellcheck(cx: &mut CheckCx<'_, '_>, element: &JSXElement<'_>) {
                 return;
             }
             kind = Some(&**attribute);
-        } else if name.eq_ignore_ascii_case("readonly")
-            || name.eq_ignore_ascii_case("disabled")
-            || name.eq_ignore_ascii_case("contenteditable")
-        {
-            // A field the user cannot edit: its spelling is not checked either way.
-            return;
+        } else if name.eq_ignore_ascii_case("readonly") || name.eq_ignore_ascii_case("disabled") {
+            // A field the user can never edit: its spelling is not checked either way. One
+            // whose value may be absent (a value the facts do not know, `false`, `null`,
+            // `undefined`) is edited in that state.
+            if always_present(cx, attribute) {
+                return;
+            }
+        } else if name.eq_ignore_ascii_case("contenteditable") {
+            if field || editable.is_some() || !editing_host(attribute) {
+                return;
+            }
+            editable = Some(&**attribute);
         }
     }
     let Some(attribute) = candidate else {
         return;
     };
+    if !field && editable.is_none() {
+        return;
+    }
     // An `<input>` with no `type`, or one constant text type (compared ASCII
     // case-insensitively, as HTML does): a `<textarea>` takes none.
     if tag == "input"
@@ -760,7 +963,7 @@ fn spellcheck(cx: &mut CheckCx<'_, '_>, element: &JSXElement<'_>) {
         attribute.span,
         Written::Const(false),
         true,
-        None,
+        editable.map(|editable| ("contenteditable", Some(editable.span))),
     ) {
         return;
     }
