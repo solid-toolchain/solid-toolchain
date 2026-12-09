@@ -6,13 +6,18 @@
 Two tiers:
 
 - full: every job, every test (`filter=all()`). A merge group (the merge queue: every merge
-  passes it) unless it is documentation alone (below), a push to main (which only builds the caches: `tested`), a manual run, and a pull
-  request that changes how anything builds or runs: a Cargo.toml, Cargo.lock, the toolchain,
-  .cargo/, .config/, .github/, the JavaScript toolchain (package.json at the root,
-  pnpm-lock.yaml, pnpm-workspace.yaml, .nvmrc), the corpus definition (sources.json, lib.js,
-  scripts/corpus.mjs: read through fetched paths no literal spells), or a file this script
-  cannot place (below).
-- cheap (a pull request otherwise): the tests and gates the changed files can reach.
+  passes it, and it is the only full gate), unless it is documentation alone (below); a push to
+  main (which only builds the caches: `tested`); a manual run.
+- light: every pull request, always. Never a gate: no solid-diff + fuzz, no solid-equiv, no
+  scaling gate, no corpus ledger, no js or Windows job, no types workspace, no build without
+  default features, no corpus-scale test shard. Only clippy + rustfmt + the lockfile checks
+  (`lint`) and the debug tests (the `rest` row: every test target but the corpus-scale ones) of
+  the packages the changed files reach (below). A change to how things build (BUILD: a
+  Cargo.toml, Cargo.lock, the toolchain, .cargo/, .config/, .github/, the JavaScript toolchain,
+  the corpus definition), a file this script cannot place, or a file list git could not give:
+  `lint` and the `rest` row on every package (`filter=all()`): clippy compiles every target with
+  the new manifests, the debug tests run what every package's own tests say; the gates wait for
+  the queue.
 
 A changed file reaches:
 - its package (the workspace crate whose directory holds it: crates/<x>, packages/compiler),
@@ -22,15 +27,14 @@ A changed file reaches:
   theirs (optional dependencies counted, so a superset);
 - every package with a Rust source that names the file or a directory above it (a path
   literal: `"../../solid_diff/probes"`, `"conformance/solid"`, `#[path = "../../solid_check/
-  tests/support/scaling.rs"]`): the tests that read it as data or include it;
-- the JavaScript packages (packages/vite-plugin, packages/tsrx-mapper): their jobs.
-A file outside every package that no Rust source names (scripts/, a root file) is placed
-nowhere: the full tier runs. Documentation alone (docs/, *.md outside test inputs), in any
-event (merge group included), runs only the tests whose sources name it; none: `code=false`.
+  tests/support/scaling.rs"]`): the tests that read it as data or include it.
+Documentation alone (docs/, *.md outside test inputs), in any event, runs only the tests whose
+sources name it (in a merge group, the jobs that read it too: the types workspace's, the js
+job's); none: `code=false`.
 
-The cheap tier can miss a test that reads a file by a path it builds at run time from pieces
+The light tier can miss a test that reads a file by a path it builds at run time from pieces
 no literal spells; the merge queue's full run catches it before the merge (not for a
-documentation-only group: a doc read by such a path is missed by both, as before this tier).
+documentation-only group: a doc read by such a path is missed by both).
 """
 
 import fnmatch
@@ -42,7 +46,8 @@ import tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
-FULL = [
+# How things build: on a pull request, `lint` and the `rest` row on every package.
+BUILD = [
     "Cargo.toml", "*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rust-toolchain",
     ".cargo/*", ".config/*", ".github/*",
     "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".nvmrc",
@@ -52,7 +57,8 @@ FULL = [
     "packages/compiler/scripts/corpus.mjs",
 ]
 
-# The jobs' roots: a job runs when one of these packages is reached (its tests could change).
+# The jobs only the full tier runs (a pull request never does). For a documentation-only merge
+# group: a job runs when one of these packages is reached (its tests could change).
 JOBS = {
     # solid-diff (tests, the snapshot runs) and the fuzz gate with the fix check.
     "harness": {"solid_diff", "solid_fuzz"},
@@ -67,7 +73,8 @@ JOBS = {
     # The .tsrx mapper e2e on Windows.
     "windows": {"solid_tsrx_mapper", "solid_tsrx_mapper_shim"},
 }
-# Non-Rust paths and the jobs they reach.
+# Non-Rust paths outside every package, and the jobs they reach (in the light tier: only
+# `lint`; an empty set places the file without a job).
 PATH_JOBS = {
     "packages/vite-plugin/*": {"js"},
     "packages/tsrx-mapper/*": {"js", "windows"},
@@ -75,6 +82,8 @@ PATH_JOBS = {
     # The VS Code extension: no CI job runs it (only the Rust tests that read its files).
     "packages/vscode-solid/*": set(),
 }
+# What a pull request may run: the light tier's keys.
+LIGHT = {"rust", "lint"}
 # The types workspace, as a reader of files.
 TYPES = "<tools/types>"
 # The JavaScript sources the `js` job runs (the binding's vitest suites, the corpus scripts,
@@ -82,7 +91,7 @@ TYPES = "<tools/types>"
 JS = "<packages js>"
 JS_PACKAGES = ["packages/compiler", "packages/vite-plugin", "packages/tsrx-mapper"]
 JS_SUFFIXES = {".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".tsx", ".jsx"}
-# The `rust` job's first default shard: these test targets.
+# The `rust` job's first default shard (full tier only): these test targets.
 CORPUS_TARGETS = {"observe", "checks", "cache", "control", "short", "analysis"}
 
 
@@ -318,15 +327,27 @@ def full(reason: str, log: list[str]) -> dict[str, str]:
     return out
 
 
+def light_all(reason: str, log: list[str]) -> dict[str, str]:
+    log.append(f"tier: light, every package ({reason}); jobs lint, rust")
+    out = {"tier": "light", "filter": "all()", "rust": "true", "rust_corpus": "false",
+           "variants": "false", "lint": "true", "types": "false"}
+    out.update({job: "false" for job in JOBS})
+    out["code"] = "true"
+    return out
+
+
 def decide(event: str, changed: list[str], ctx, log: list[str]) -> dict[str, str]:
     """The outputs for `changed` under `event`; `ctx` is a Context or a function making one
-    (not needed for the full tier)."""
+    (not needed for the full tier, nor for a pull request's build change)."""
+    pull = event.startswith("pull_request")
     docs_only = bool(changed) and all(is_doc(path) for path in changed)
-    if event != "pull_request" and not docs_only:
+    if not pull and not docs_only:
         return full(f"event {event}", log)
-    builds = [path for path in changed if matches(path, FULL)]
-    if builds:
-        return full("changes how things build: " + ", ".join(builds[:5]), log)
+    if pull and not changed:
+        return light_all("no file list", log)
+    builds = [path for path in changed if matches(path, BUILD)]
+    if pull and builds:
+        return light_all("changes how things build: " + ", ".join(builds[:5]), log)
     if callable(ctx):
         ctx = ctx()
     packages, closure, texts = ctx.packages, ctx.closure, ctx.texts
@@ -373,7 +394,9 @@ def decide(event: str, changed: list[str], ctx, log: list[str]) -> dict[str, str
         if doc and not why:
             why.append("documentation no test reads")
         if not why:
-            return full(f"{path} is in no package and no Rust source names it", log)
+            # Only a pull request gets here with a file nothing places (a merge group's
+            # documentation is placed by definition).
+            return light_all(f"{path} is in no package and no Rust source names it", log)
         log.append(f"{path}: {'; '.join(why)}")
 
     for job, roots in JOBS.items():
@@ -382,7 +405,7 @@ def decide(event: str, changed: list[str], ctx, log: list[str]) -> dict[str, str
     tested = sorted(reached)
     types = "types" in jobs or bool(linked & ctx.types_code) or bool(readers_all & ctx.suites)
     out = {
-        "tier": "docs" if docs_only else "cheap",
+        "tier": "light" if pull else "docs",
         "filter": " | ".join(f"package(={name})" for name in tested) or "none()",
         "rust": str(bool(tested)).lower(),
         "rust_corpus": str(bool(reached & ctx.corpus_owners)).lower(),
@@ -392,6 +415,9 @@ def decide(event: str, changed: list[str], ctx, log: list[str]) -> dict[str, str
     }
     for job in JOBS:
         out[job] = str(job in jobs).lower()
+    if pull:
+        # The light tier: never a gate (they wait for the merge queue).
+        out.update({key: "false" for key in out if key not in LIGHT | {"tier", "filter"}})
     out["code"] = str(any(v == "true" for k, v in out.items()
                           if k not in {"tier", "filter"})).lower()
     log.append(f"tier: {out['tier']}; tests of {', '.join(tested) or 'no package'}; jobs "

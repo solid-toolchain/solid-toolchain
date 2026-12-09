@@ -11,50 +11,48 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 
-# (event, changed files, {key: expected value}); unlisted keys are not checked.
+# The keys a pull request must never set: every gate, the types workspace, the feature variants,
+# the corpus-scale shard.
+GATES = ("rust_corpus", "variants", "types", "harness", "equiv", "scaling", "corpus", "js",
+         "windows")
+NO_GATES = {key: "false" for key in GATES}
+
+# (event, changed files, {key: expected value}); unlisted keys are not checked. Every
+# pull_request case is also checked against NO_GATES (main, below).
 CASES = [
-    # A leaf crate's code: its own tests (and the variants: its features), nothing else.
+    # A leaf crate's code: its own tests, clippy.
     ("pull_request", ["crates/solid_lsp/src/syntax.rs"],
-     {"tier": "cheap", "filter": "package(=solid_lsp)", "rust": "true", "rust_corpus": "false",
-      "harness": "false", "equiv": "false", "scaling": "false", "corpus": "false", "js": "false",
-      "types": "true"}),
-    # Core code: every gate it can move.
+     {"tier": "light", "filter": "package(=solid_lsp)", "rust": "true", "lint": "true"}),
+    # Core code: the tests of every package linking it, still no gate.
     ("pull_request", ["crates/solid_semantic/src/lib.rs"],
-     {"tier": "cheap", "rust_corpus": "true", "harness": "true", "equiv": "true",
-      "scaling": "true", "corpus": "true", "js": "true", "types": "true", "windows": "false"}),
-    ("pull_request", ["crates/solid_tsrx/src/lib.rs"],
-     {"harness": "true", "equiv": "true", "js": "true", "windows": "true"}),
-    # The JavaScript side alone: the js job, and the Rust tests that read its files.
-    ("pull_request", ["packages/vite-plugin/src/index.ts"],
-     {"tier": "cheap", "js": "true", "harness": "false", "equiv": "false", "scaling": "false",
-      "corpus": "false", "lint": "false", "rust_corpus": "false"}),
-    # What builds: the full tier.
-    ("pull_request", ["Cargo.lock"], {"tier": "full", "filter": "all()"}),
-    ("pull_request", ["crates/solid_kernel/Cargo.toml"], {"tier": "full"}),
-    ("pull_request", [".github/workflows/ci.yml"], {"tier": "full"}),
-    ("pull_request", ["pnpm-lock.yaml"], {"tier": "full"}),
-    ("pull_request", ["packages/compiler/corpus/sources.json"], {"tier": "full"}),
-    ("pull_request", ["packages/compiler/corpus/lib.js"], {"tier": "full"}),
-    ("pull_request", ["packages/compiler/scripts/corpus.mjs"], {"tier": "full"}),
-    # A file nothing places: the full tier.
-    ("pull_request", ["scripts/worktree.sh"], {"tier": "full"}),
-    # The gates' own inputs.
-    ("pull_request", ["crates/solid_diff/snapshot.tsv"], {"harness": "true"}),
-    ("pull_request", ["crates/solid_diff/probes/tsrx-comments.tsrx"],
-     {"harness": "true", "equiv": "true", "rust_corpus": "true"}),
-    ("pull_request", ["crates/solid_equiv/official-expected.tsv"], {"equiv": "true"}),
-    ("pull_request", ["crates/solid_scaling/pins/counters.tsv"], {"scaling": "true"}),
-    ("pull_request", ["packages/compiler/corpus/verdicts.tsv"], {"corpus": "true"}),
-    ("pull_request", ["packages/tsrx-mapper/test/fixtures/x/expected.txt"],
-     {"js": "true", "windows": "true"}),
-    ("pull_request", ["tools/types/solid_types_tsrs/tests/ledger.rs"],
-     {"types": "true", "harness": "false"}),
+     {"tier": "light", "rust": "true", "lint": "true"}),
+    ("pull_request", ["crates/solid_project/src/lib.rs"], {"tier": "light", "rust": "true"}),
+    ("pull_request", ["crates/solid_tsrx/src/lib.rs"], {"tier": "light", "rust": "true"}),
+    # The JavaScript side alone: no js job on a pull request; no clippy.
+    ("pull_request", ["packages/vite-plugin/src/index.ts"], {"tier": "light", "lint": "false"}),
+    # What builds, a file nothing places, no file list: clippy and every package's debug tests.
+    ("pull_request", ["Cargo.lock"],
+     {"tier": "light", "filter": "all()", "rust": "true", "lint": "true"}),
+    ("pull_request", ["crates/solid_kernel/Cargo.toml"], {"tier": "light", "filter": "all()"}),
+    ("pull_request", [".github/workflows/ci.yml"], {"tier": "light", "filter": "all()"}),
+    ("pull_request", ["pnpm-lock.yaml"], {"tier": "light", "filter": "all()"}),
+    ("pull_request", ["packages/compiler/corpus/sources.json"], {"filter": "all()"}),
+    ("pull_request", ["scripts/worktree.sh"], {"tier": "light", "filter": "all()"}),
+    ("pull_request (no file list)", [], {"tier": "light", "filter": "all()", "code": "true"}),
+    # The gates' own inputs: on a pull request, only the Rust tests that read them.
+    ("pull_request", ["crates/solid_diff/snapshot.tsv"], {"tier": "light"}),
+    ("pull_request", ["crates/solid_scaling/pins/counters.tsv"], {"tier": "light"}),
+    ("pull_request", ["tools/types/solid_types_tsrs/tests/ledger.rs"], {"lint": "true"}),
     # Documentation: only what reads it, in any event.
-    ("pull_request", ["docs/nothing-reads-this.md"], {"tier": "docs", "code": "false"}),
-    ("merge_group", ["docs/nothing-reads-this.md"], {"code": "false"}),
+    ("pull_request", ["docs/nothing-reads-this.md"], {"code": "false"}),
+    ("merge_group", ["docs/nothing-reads-this.md"], {"tier": "docs", "code": "false"}),
     ("pull_request", ["docs/rules/listing/x.md"], {"code": "true", "rust": "true"}),
-    # Every other event: the full tier.
-    ("merge_group", ["crates/solid_lsp/src/syntax.rs"], {"tier": "full", "equiv": "true"}),
+    ("merge_group", ["docs/rules/listing/x.md"], {"tier": "docs", "rust": "true"}),
+    # Every other event: the full tier, every gate.
+    ("merge_group", ["crates/solid_lsp/src/syntax.rs"],
+     {"tier": "full", "filter": "all()", **{key: "true" for key in GATES}}),
+    ("merge_group", ["Cargo.lock"], {"tier": "full", "equiv": "true", "scaling": "true"}),
+    ("merge_group", ["scripts/worktree.sh"], {"tier": "full"}),
     ("push", ["crates/solid_lsp/src/syntax.rs"], {"tier": "full"}),
     ("workflow_dispatch", [], {"tier": "full"}),
 ]
@@ -69,6 +67,8 @@ def main() -> int:
     for event, files, want in CASES:
         log: list[str] = []
         got = tier.decide(event, files, ctx, log)
+        if event.startswith("pull_request"):
+            want = {**NO_GATES, **want}
         for key, value in want.items():
             if got.get(key) != value:
                 failures.append(f"{event} {files}: {key}={got.get(key)!r}, want {value!r}\n  "
