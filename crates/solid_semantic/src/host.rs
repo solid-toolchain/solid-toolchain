@@ -313,6 +313,16 @@ pub struct RenderConfig {
     /// (`solid_project::builds::compile`). Never a test runner's module (whose runner picks
     /// the environment). Only `Known(true)` attests anything.
     pub vite_env: Known<bool>,
+    /// No module of the program may install one of Solid 2.0.4's runtime hooks
+    /// ([`crate::instrumentation`]: a diagnostics listener through `OBSERVE` or
+    /// `setConsoleFooter`, a read or write hook, an external source, a ref or snapshot flag):
+    /// a project host's proof over every module the program may load, its own and every
+    /// installed package's, each referencing only Solid exports known inert
+    /// ([`crate::instrumentation::INERT`]), none by a dynamic access. What a module's own code
+    /// may install it sees itself; this says that no other module installs one before or while
+    /// it runs, so Solid's warnings and reads run no user code and every compute function is
+    /// called as written. Only `Known(true)` attests anything; no host infers it.
+    pub uninstrumented: Known<bool>,
     /// Whether the compiler binds reactive values in an effect (`effectWrapper`, on by
     /// default): with it off, every value is written once and nothing is run again.
     pub effect_wrapper: Known<bool>,
@@ -539,6 +549,7 @@ impl RenderConfig {
         aliases: Known::Unknown,
         dev: Known::Unknown,
         vite_env: Known::Unknown,
+        uninstrumented: Known::Unknown,
         effect_wrapper: Known::Unknown,
         static_marker: Known::Unknown,
         built_ins: Known::Unknown,
@@ -579,6 +590,7 @@ impl RenderConfig {
             aliases: self.aliases.or(under.aliases),
             dev: self.dev.or(under.dev),
             vite_env: self.vite_env.or(under.vite_env),
+            uninstrumented: self.uninstrumented.or(under.uninstrumented),
             effect_wrapper: self.effect_wrapper.or(under.effect_wrapper),
             static_marker: self.static_marker.or(under.static_marker),
             built_ins: self.built_ins.or(under.built_ins),

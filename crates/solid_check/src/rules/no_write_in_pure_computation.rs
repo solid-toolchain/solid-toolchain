@@ -194,6 +194,8 @@ impl Check for NoWriteInPureComputation {
             signal_setters: FxHashMap::default(),
             declared: FxHashMap::default(),
             writes: Vec::new(),
+            owners: FxHashMap::default(),
+            owner_writes: Vec::new(),
             members: FxHashSet::default(),
             cleanup: false,
             meta: false,
@@ -215,6 +217,9 @@ impl Check for NoWriteInPureComputation {
                     .contains_key("require")
                 // Review B3: under another name (a facade's re-export, an escaped import name).
                 || cx.reaches_solid(&["setReadWatch"])
+                // Re-review of lane B: a read hook another module installs first (a
+                // dependency, a module of an import cycle) runs at every read too.
+                || !cx.uninstrumented()
         };
         let Walk {
             tuples,
@@ -223,6 +228,8 @@ impl Check for NoWriteInPureComputation {
             signal_setters,
             declared,
             mut writes,
+            owners: _,
+            owner_writes,
             cleanup,
             meta,
             many,
@@ -235,6 +242,12 @@ impl Check for NoWriteInPureComputation {
         }
         writes.retain(|write| tuples.contains(&write.setter));
         if writes.is_empty() {
+            return;
+        }
+        // Re-review of lane B: a hook the module's own code may install changes what every
+        // premise here reads (an external source's `track` may never call a compute function,
+        // `runRefCallback` lifts the guard, a write hook runs before it).
+        if cx.reaches_instrumentation() {
             return;
         }
         let calls = cx.calls();
@@ -283,7 +296,8 @@ impl Check for NoWriteInPureComputation {
         // `setters` rules out), never an effect's apply half `flush()` may run, a
         // `runWithOwner(null, …)` callback, a handler.
         {
-            let mut guarded: FxHashMap<SymbolId, usize> = FxHashMap::default();
+            // Each guarded call's callee: a reference of its setter that writes nothing first.
+            let mut guarded: FxHashSet<oxc_span::Span> = FxHashSet::default();
             for write in &writes {
                 if write.synchronous
                     && matches!(
@@ -291,16 +305,40 @@ impl Check for NoWriteInPureComputation {
                         Some(Scope::Compute(_))
                     )
                 {
-                    *guarded.entry(write.setter).or_default() += 1;
+                    guarded.insert(write.callee);
                 }
             }
+            // A setter called directly in a `runWithOwner` callback ([`owner_write`]).
+            let mut closed = None;
+            for write in &owner_writes {
+                if owner_write(cx, calls, &contexts, write, &mut closed) {
+                    guarded.insert(write.callee);
+                }
+            }
+            // Every other reference of the setter must be code that never runs in any build
+            // (`CheckCx::dead_in_every_build`: a component no code renders, a function never
+            // called and never escaping): its write never happens (`solid_equiv`'s
+            // `pure_writes` m1, whose header's `Bye` writes the signal but is never rendered).
+            let mut references = SetterReferences {
+                setters: &setters,
+                scoping: &cx.facts.scoping,
+                spans: FxHashMap::default(),
+            };
+            references.visit_program(&cx.module.program);
+            let spans = references.spans;
             let scoping = &cx.facts.scoping;
             literal_firsts.retain(|getter| {
                 signal_setters.get(getter).is_some_and(|setter| {
                     setter.is_none_or(|setter| {
+                        let found = spans.get(&setter).map_or(&[][..], Vec::as_slice);
                         setters.contains_key(&setter)
-                            && guarded.get(&setter).copied().unwrap_or(0)
-                                == scoping.get_resolved_reference_ids(setter).len()
+                            // Every reference is one the walk saw (none in a TypeScript type or
+                            // an export specifier left uncounted).
+                            && found.len() == scoping.get_resolved_reference_ids(setter).len()
+                            && found.iter().all(|span| {
+                                guarded.contains(span)
+                                    || cx.dead_in_every_build(*span, Build::Client)
+                            })
                     })
                 })
             });
@@ -433,6 +471,282 @@ fn literal_reads(
                 }
             })
         })
+}
+
+/// Whether a setter call directly in a `runWithOwner` callback ([`OwnerWrite`]) leaves the
+/// signal holding its literal wherever [`literal_reads`] reads it, as a direct call in a
+/// synchronous compute function does: the call facts prove the callee Solid's `runWithOwner`
+/// (`proven`, two arguments, no spread, the callback the second, written in place and
+/// synchronous) and the call is written directly in the callback's own code. Solid 2.0.4 runs
+/// the callback at once with the owner given as `context` (`runWithOwner`), the guard reading
+/// that `context` (`setSignal`):
+/// - [`Owner::Current`]: `getOwner()` (Solid's, the host proving Solid's identity) returns
+///   `context`, so in a compute function's own synchronous code the callback runs under that
+///   compute's own owner and the development build throws before writing, as for a direct
+///   call (twins `getowner`, `getowner_effect`; after an `await`, `getowner_async_compute`, it
+///   writes: the compute must be synchronous);
+/// - [`Owner::Null`]: no owner, so the write lands (twin `null_base`), but staged: with
+///   `context` `null` it is not promoted (`notePromotedWrite`), and outside a flush every read
+///   serves the committed value (`unflushedValue`, F-10) until a flush carries it. So the
+///   literal holds at each compute function's first run during the module's evaluation where
+///   no flush runs before it: [`closed_module`] proves the module's evaluation calls nothing
+///   that may flush (`flush` itself, twins `null_flush`, `null_flush_later`; a thenable a
+///   compute returns; foreign code) and never yields to the event loop (a top-level `await`:
+///   Solid's scheduled flush is a microtask, twin `null_microtask`), and the host attests
+///   Vite, which never evaluates a module inside a caller's call stack (a bundler's lazy
+///   `require` from an effect would evaluate it inside a running flush, where a read serves
+///   the staged value). `undefined` is not `null` (`context !== null` promotes it: twin
+///   `undef_owner`); an `async` callback writes after its `await` (twin `async_cb`).
+fn owner_write(
+    cx: &CheckCx<'_, '_>,
+    calls: &Calls,
+    contexts: &FxHashMap<FnId, Scope>,
+    write: &OwnerWrite,
+    closed: &mut Option<bool>,
+) -> bool {
+    if !write.synchronous {
+        return false;
+    }
+    let Some(callback) = calls.function(write.callback) else {
+        return false;
+    };
+    if calls.enclosing(write.span.start) != callback {
+        return false;
+    }
+    let Some(call) = calls.primitive(write.call) else {
+        return false;
+    };
+    if !(call.proven
+        && call.primitive == SolidPrimitive::RunWithOwner
+        && !call.spread
+        && call.arity == Some(2)
+        && call.callbacks.contains(&(1, callback)))
+    {
+        return false;
+    }
+    match write.owner {
+        Owner::Current => {
+            cx.solid_host().unproven.is_none()
+                && matches!(contexts.get(&call.from), Some(Scope::Compute(_)))
+                && !calls.get(call.from).deferred
+        }
+        Owner::Null => {
+            cx.render_config().vite_env == solid_semantic::host::Known::Known(true)
+                && !cx.options.host.test_module
+                && *closed.get_or_insert_with(|| closed_module(cx, calls))
+        }
+    }
+}
+
+/// The Solid primitives a [`closed_module`] may call: none flushes or runs foreign code
+/// (Solid 2.0.4 calls `flush` itself only from `flush`, an async result landing
+/// (`handleAsync`), hydration, an action's transaction and `onFlush`).
+const CLOSED_PRIMITIVES: [SolidPrimitive; 6] = [
+    SolidPrimitive::CreateSignal,
+    SolidPrimitive::CreateMemo,
+    SolidPrimitive::CreateEffect,
+    SolidPrimitive::CreateRenderEffect,
+    SolidPrimitive::RunWithOwner,
+    SolidPrimitive::Untrack,
+];
+
+/// Whether nothing the module's evaluation may run flushes Solid's queue or yields to the
+/// event loop ([`owner_write`]'s [`Owner::Null`]): every value the module handles is its own
+/// (a literal, a function it writes) or what one of [`CLOSED_PRIMITIVES`] returns, and it
+/// calls nothing else. So: every import binding read only as the callee of a call the call
+/// facts prove one of [`CLOSED_PRIMITIVES`]; no global but `undefined`, `NaN` and `Infinity`;
+/// no member access at all (no method, getter or built-in reached through one), no `new`,
+/// tagged template, `this`, `super`, class, JSX (the compiler's calls), `import()`,
+/// `import.meta`, `with`, enum or namespace; every call's callee a binding or a function
+/// literal; no object key `then` or computed key (a thenable a compute returns lands through
+/// Solid's `handleAsync`, which may flush); no `await` in the module's own code. Linear.
+fn closed_module(cx: &CheckCx<'_, '_>, calls: &Calls) -> bool {
+    let mut walk = Closed {
+        cx,
+        calls,
+        open: false,
+        depth: 0,
+        allowed: FxHashSet::default(),
+    };
+    walk.visit_program(&cx.module.program);
+    !walk.open
+}
+
+struct Closed<'w, 'c, 'a> {
+    cx: &'w CheckCx<'c, 'a>,
+    calls: &'w Calls,
+    open: bool,
+    /// The depth of functions the walk is in.
+    depth: u32,
+    /// The import references read as the callee of a proven closed primitive's call.
+    allowed: FxHashSet<ReferenceId>,
+}
+
+impl<'a> Visit<'a> for Closed<'_, '_, 'a> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        match call.callee.get_inner_expression() {
+            Expression::Identifier(callee) => {
+                let reference = callee.reference_id();
+                if let Some(symbol) = self.cx.facts.scoping.get_reference(reference).symbol_id()
+                    && self.cx.imports().get(symbol).is_some()
+                {
+                    if self
+                        .calls
+                        .primitive(call.node_id())
+                        .is_some_and(|primitive| {
+                            primitive.proven
+                                && !primitive.spread
+                                && CLOSED_PRIMITIVES.contains(&primitive.primitive)
+                        })
+                    {
+                        self.allowed.insert(reference);
+                    } else {
+                        self.open = true;
+                    }
+                }
+            }
+            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) => {}
+            _ => self.open = true,
+        }
+        walk::walk_call_expression(self, call);
+    }
+
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        let reference = identifier.reference_id();
+        match self.cx.facts.scoping.get_reference(reference).symbol_id() {
+            None => {
+                if !matches!(identifier.name.as_str(), "undefined" | "NaN" | "Infinity") {
+                    self.open = true;
+                }
+            }
+            Some(symbol) => {
+                if self.cx.imports().get(symbol).is_some() && !self.allowed.contains(&reference) {
+                    self.open = true;
+                }
+            }
+        }
+    }
+
+    fn visit_static_member_expression(&mut self, _: &StaticMemberExpression<'a>) {
+        self.open = true;
+    }
+
+    fn visit_computed_member_expression(&mut self, _: &ComputedMemberExpression<'a>) {
+        self.open = true;
+    }
+
+    fn visit_private_field_expression(&mut self, _: &PrivateFieldExpression<'a>) {
+        self.open = true;
+    }
+
+    fn visit_new_expression(&mut self, _: &NewExpression<'a>) {
+        self.open = true;
+    }
+
+    fn visit_tagged_template_expression(&mut self, _: &TaggedTemplateExpression<'a>) {
+        self.open = true;
+    }
+
+    fn visit_this_expression(&mut self, _: &ThisExpression) {
+        self.open = true;
+    }
+
+    fn visit_super(&mut self, _: &Super) {
+        self.open = true;
+    }
+
+    fn visit_class(&mut self, _: &Class<'a>) {
+        self.open = true;
+    }
+
+    fn visit_jsx_element(&mut self, _: &JSXElement<'a>) {
+        self.open = true;
+    }
+
+    fn visit_jsx_fragment(&mut self, _: &JSXFragment<'a>) {
+        self.open = true;
+    }
+
+    fn visit_import_expression(&mut self, _: &ImportExpression<'a>) {
+        self.open = true;
+    }
+
+    fn visit_import_meta(&mut self, _: &ImportMeta) {
+        self.open = true;
+    }
+
+    fn visit_with_statement(&mut self, _: &WithStatement<'a>) {
+        self.open = true;
+    }
+
+    fn visit_ts_enum_declaration(&mut self, _: &TSEnumDeclaration<'a>) {
+        self.open = true;
+    }
+
+    fn visit_ts_namespace_declaration(&mut self, _: &TSNamespaceDeclaration<'a>) {
+        self.open = true;
+    }
+
+    fn visit_ts_external_module_declaration(&mut self, _: &TSExternalModuleDeclaration<'a>) {
+        self.open = true;
+    }
+
+    fn visit_await_expression(&mut self, expression: &AwaitExpression<'a>) {
+        if self.depth == 0 {
+            self.open = true;
+        }
+        walk::walk_await_expression(self, expression);
+    }
+
+    fn visit_for_of_statement(&mut self, statement: &ForOfStatement<'a>) {
+        if statement.r#await && self.depth == 0 {
+            self.open = true;
+        }
+        walk::walk_for_of_statement(self, statement);
+    }
+
+    fn visit_object_property_kind(&mut self, property: &ObjectPropertyKind<'a>) {
+        let key = match property {
+            ObjectPropertyKind::ObjectProperty(property) => Some(&property.key),
+            ObjectPropertyKind::MethodProperty(method) => Some(&method.key),
+            ObjectPropertyKind::SpreadProperty(_) => None,
+        };
+        if let Some(key) = key
+            && super::static_key(key).is_none_or(|name| name == "then")
+        {
+            self.open = true;
+        }
+        walk::walk_object_property_kind(self, property);
+    }
+
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        self.depth += 1;
+        walk::walk_function(self, function, flags);
+        self.depth -= 1;
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        self.depth += 1;
+        walk::walk_arrow_function_expression(self, arrow);
+        self.depth -= 1;
+    }
+
+    // TypeScript's types are erased: nothing in them runs.
+    fn visit_ts_type(&mut self, _: &TSType<'a>) {}
+
+    fn visit_ts_type_annotation(&mut self, _: &TSTypeAnnotation<'a>) {}
+
+    fn visit_ts_type_parameter_declaration(&mut self, _: &TSTypeParameterDeclaration<'a>) {}
+
+    fn visit_ts_type_parameter_instantiation(&mut self, _: &TSTypeParameterInstantiation<'a>) {}
+
+    fn visit_ts_interface_declaration(&mut self, _: &TSInterfaceDeclaration<'a>) {}
+
+    fn visit_ts_type_alias_declaration(&mut self, _: &TSTypeAliasDeclaration<'a>) {}
 }
 
 /// The module imports `createSignal` or `createStore` from Solid, or binds a Solid module as a
@@ -644,6 +958,12 @@ struct Walk<'w, 'c, 'a> {
     /// it holds (the compiler defers it: a component's prop is a getter the child may read in
     /// a handler).
     writes: Vec<Write>,
+    /// The function literals given in place as the second of two arguments of a call whose
+    /// first is `null` or `getOwner()` ([`Owner`]): `runWithOwner`'s callback where the call
+    /// facts prove the callee ([`owner_write`]), with that call.
+    owners: FxHashMap<NodeId, (Owner, NodeId)>,
+    /// Calls by an identifier's name directly in one of [`Walk::owners`], outside JSX.
+    owner_writes: Vec<OwnerWrite>,
     /// The references to a Solid namespace import read as a static member that is not a
     /// cleanup registration (`S.createMemo`).
     members: FxHashSet<ReferenceId>,
@@ -667,6 +987,52 @@ struct Frame {
     parameters: bool,
     /// Neither `async` nor a generator: its own code runs where it is called.
     synchronous: bool,
+    /// The function's node.
+    node: NodeId,
+    /// It is one of [`Walk::owners`].
+    owner: Option<(Owner, NodeId)>,
+}
+
+/// The owner a `runWithOwner(owner, fn)` call passes, as written ([`Walk::owners`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Owner {
+    /// The `null` literal (parentheses and TypeScript's wrappers aside): no owner.
+    Null,
+    /// `getOwner()`, a call of an import of Solid's `getOwner` with no argument, not optional:
+    /// the owner running where the call is written.
+    Current,
+}
+
+/// The spans of every identifier reference of a proven setter, by setter.
+struct SetterReferences<'s> {
+    setters: &'s FxHashMap<SymbolId, SolidPrimitive>,
+    scoping: &'s oxc_semantic::Scoping,
+    spans: FxHashMap<SymbolId, Vec<oxc_span::Span>>,
+}
+
+impl<'a> Visit<'a> for SetterReferences<'_> {
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        if let Some(reference) = identifier.reference_id.get()
+            && let Some(symbol) = self.scoping.get_reference(reference).symbol_id()
+            && self.setters.contains_key(&symbol)
+        {
+            self.spans.entry(symbol).or_default().push(identifier.span);
+        }
+    }
+}
+
+/// A call by an identifier's name directly in a `runWithOwner` callback ([`Walk::owner_writes`]).
+struct OwnerWrite {
+    span: oxc_span::Span,
+    /// The callee identifier's span.
+    callee: oxc_span::Span,
+    /// The callback is neither `async` nor a generator.
+    synchronous: bool,
+    /// The callback's node.
+    callback: NodeId,
+    owner: Owner,
+    /// The `runWithOwner` call's node.
+    call: NodeId,
 }
 
 /// A call by an identifier's name (see [`Walk::writes`]).
@@ -731,12 +1097,35 @@ impl Walk<'_, '_, '_> {
 
     fn enter(&mut self, node: NodeId, synchronous: bool) {
         let scope = self.scopes.contains(&node);
+        let owner = self.owners.get(&node).copied();
         self.frames.push(Frame {
             scope,
             jsx: 0,
             parameters: false,
             synchronous,
+            node,
+            owner,
         });
+    }
+
+    /// The [`Owner`] `expression` is, if any.
+    fn owner(&self, expression: &Expression<'_>) -> Option<Owner> {
+        match expression.get_inner_expression() {
+            Expression::NullLiteral(_) => Some(Owner::Null),
+            Expression::CallExpression(call) if !call.optional && call.arguments.is_empty() => {
+                match call.callee.get_inner_expression() {
+                    Expression::Identifier(callee)
+                        if self.symbol(callee).is_some_and(|symbol| {
+                            self.cx.imports().is_solid(symbol, "getOwner")
+                        }) =>
+                    {
+                        Some(Owner::Current)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     fn jsx(&mut self, open: bool) {
@@ -862,6 +1251,30 @@ impl<'a> Visit<'a> for Walk<'_, '_, 'a> {
                 synchronous,
                 operands,
             });
+        } else if let Some(frame) = self.frames.last()
+            && let Some((owner, owned)) = frame.owner
+            && frame.jsx == 0
+            && !frame.parameters
+            && let Expression::Identifier(callee) = call.callee.get_inner_expression()
+            && self.symbol(callee).is_some()
+        {
+            self.owner_writes.push(OwnerWrite {
+                span: call.span,
+                callee: callee.span,
+                synchronous: frame.synchronous,
+                callback: frame.node,
+                owner,
+                call: owned,
+            });
+        }
+        if let [
+            owner,
+            Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_),
+        ] = call.arguments.as_slice()
+            && let Some(owner) = owner.as_expression().and_then(|owner| self.owner(owner))
+            && let Some(callback) = call.arguments[1].as_expression().and_then(literal)
+        {
+            self.owners.insert(callback, (owner, call.node_id()));
         }
         if self.computes(&call.callee)
             && let Some(node) = call

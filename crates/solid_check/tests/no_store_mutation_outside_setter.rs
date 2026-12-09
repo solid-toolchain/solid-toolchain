@@ -113,6 +113,30 @@ fn client() -> RenderConfig {
     }
 }
 
+/// [`client`] where the host attests that no other module installs one of Solid's runtime
+/// hooks (`RenderConfig::uninstrumented`, re-review of lane B): only then does anything past
+/// a module-body store write complete (a diagnostics listener another module subscribed may
+/// throw inside the first one's warning).
+fn uninstrumented() -> RenderConfig {
+    RenderConfig {
+        uninstrumented: Known::Known(true),
+        ..client()
+    }
+}
+
+fn attested(source: &str) -> Vec<String> {
+    Run {
+        render: uninstrumented(),
+        ..Run::default()
+    }
+    .go(source)
+}
+
+#[track_caller]
+fn attested_silent(source: &str) {
+    assert_eq!(attested(source), Vec::<String>::new(), "{source}");
+}
+
 /// Each write shape in a timer's callback, each in a module of its own: a holder's first
 /// registration is the only one executes proves runs (a global timer's read is not in
 /// `completes`' list, so a second registration may not be reached).
@@ -2105,12 +2129,12 @@ fn module_body_writes_after_a_write() {
             &["store.count", "store.flag"],
         ),
     ] {
-        assert_eq!(reported(&format!("{header}{code}")), expected, "{code}");
+        assert_eq!(attested(&format!("{header}{code}")), expected, "{code}");
     }
     // An array store's shell owns a non-configurable `length`: deleting it throws (the proxy's
     // invariant, twin `attack-length`), so nothing after it is reached.
     assert_eq!(
-        reported(
+        attested(
             "import { createStore } from \"solid-js\";\nconst [list] = createStore([1]);\nconst [store] = createStore({ a: 0 });\ndelete list.length;\nstore.a = 1;\n"
         ),
         ["list.length"]
@@ -2134,7 +2158,7 @@ fn module_body_writes_after_a_write() {
         let source = format!(
             "import {{ createStore }} from \"solid-js\";\nconst [store] = createStore({{ a: 0, b: 0 }});\nexport function f(x) {{ {patch} }}\nstore.a = 1;\nstore.b = 2;\n"
         );
-        assert_eq!(reported(&source), ["store.a"], "{patch}");
+        assert_eq!(attested(&source), ["store.a"], "{patch}");
     }
 }
 
@@ -2180,7 +2204,7 @@ fn module_body_writes_after_an_update() {
             &["store.n", "store.f"],
         ),
     ] {
-        assert_eq!(reported(&format!("{header}{code}")), expected, "{code}");
+        assert_eq!(attested(&format!("{header}{code}")), expected, "{code}");
     }
     // Each stays the first: what follows may not be reached.
     for (code, first) in [
@@ -2233,7 +2257,7 @@ fn module_body_writes_after_an_update() {
         ),
         ("store.n++;\nstore.f = true;\nstore?.n;\n", "store.n"),
     ] {
-        assert_eq!(reported(&format!("{header}{code}")), [first], "{code}");
+        assert_eq!(attested(&format!("{header}{code}")), [first], "{code}");
     }
     // Not a closed seed: exported, with options, derived, spread, a later accessor.
     for create in [
@@ -2245,22 +2269,22 @@ fn module_body_writes_after_an_update() {
         let source = format!(
             "import {{ createStore, createOptimisticStore }} from \"solid-js\";\n{create}\nstore.n++;\nstore.f = true;\n"
         );
-        assert_eq!(reported(&source), ["store.n"], "{create}");
+        assert_eq!(attested(&source), ["store.n"], "{create}");
     }
     // A right-hand side that may throw (an unresolved global): the write's trap is not
     // reached, nothing is reported (review B1).
-    silent(&format!("{header}store.n += x;\nstore.f = true;\n"));
+    attested_silent(&format!("{header}store.n += x;\nstore.f = true;\n"));
     // A deeper path's update reads its last key through the trap first (an accessor there may
     // throw, twin `review-b/store-deep`): only a plain `=` of a literal or a `delete` is a
     // deeper write.
-    silent(&format!("{header}store.o.x++;\nstore.f = true;\n"));
+    attested_silent(&format!("{header}store.o.x++;\nstore.f = true;\n"));
     // A spread or an accessor in the seed: its creation is not proven to complete, nothing is
     // reached.
     for create in [
         "createStore({ ...base, n: 0, f: false })",
         "createStore({ n: 0, f: false, get n() { return {}; } })",
     ] {
-        silent(&format!(
+        attested_silent(&format!(
             "import {{ createStore }} from \"solid-js\";\nconst [store] = {create};\nstore.n++;\nstore.f = true;\n"
         ));
     }
@@ -2268,7 +2292,7 @@ fn module_body_writes_after_an_update() {
     // `attack-copies`, `attack-warn`, `attack-call`, `attack-capture`): the update may throw.
     // The control: with no patch, the write after it is reported.
     assert_eq!(
-        reported(
+        attested(
             "import { createStore } from \"solid-js\";\nconst [store] = createStore({ a: 0, b: 0 });\nexport function f(x) { x.other = 1; }\nstore.a++;\nstore.b = 2;\n"
         ),
         ["store.a", "store.b"]
@@ -2294,7 +2318,7 @@ fn module_body_writes_after_an_update() {
             "import {{ createStore }} from \"solid-js\";\nconst [store] = createStore({{ a: 0, b: 0 }});\nexport function f(x) {{ {patch} }}\nstore.a++;\nstore.b = 2;\n"
         );
         // `store.a` itself where nothing else declines it (a prototype written declines more).
-        let found = reported(&source);
+        let found = attested(&source);
         assert!(
             !found.iter().any(|write| write == "store.b"),
             "{patch}: {found:?}"
@@ -2357,7 +2381,7 @@ fn module_body_logical_assignments() {
         "store[\"flag\"] ||= true;\n",
         "store.flag ||= true;\nconsole.log(store.on, store[\"n\"]);\n",
     ] {
-        let found = reported(&format!("{header}{code}"));
+        let found = attested(&format!("{header}{code}"));
         assert_eq!(found.len(), 1, "{code}: {found:?}");
     }
     for code in [
@@ -2374,7 +2398,7 @@ fn module_body_logical_assignments() {
         "store.flag ||= true;\nstore.toString();\n",
         "store.flag ||= true;\nconst alias = store;\n",
     ] {
-        silent(&format!("{header}{code}"));
+        attested_silent(&format!("{header}{code}"));
     }
     for create in [
         "createStore({ flag: false }, { shallow: true })",
@@ -2385,11 +2409,11 @@ fn module_body_logical_assignments() {
         "createStore({ flag: x })",
         "createStore((d) => {}, { flag: false })",
     ] {
-        silent(&format!(
+        attested_silent(&format!(
             "import {{ createStore }} from \"solid-js\";\nconst [store] = {create};\nstore.flag ||= true;\n"
         ));
     }
-    silent(
+    attested_silent(
         "import { createStore } from \"solid-js\";\nexport const [store] = createStore({ flag: false });\nstore.flag ||= true;\n",
     );
 }
@@ -2411,7 +2435,7 @@ fn writes_reach_the_trap_review_b1() {
         "const [b] = createStore({ value: 0 });\ntry { b[stop()] = 1; } catch (e) {}\n",
         "const [b] = createStore({ value: 0 });\nsetTimeout(() => { b.value = stop(); });\n",
     ] {
-        silent(&format!("{stop}{code}"));
+        attested_silent(&format!("{stop}{code}"));
     }
     // The controls: a literal value, a deeper path's literal, reach the trap.
     for (code, expected) in [
@@ -2432,7 +2456,7 @@ fn writes_reach_the_trap_review_b1() {
             "b.value",
         ),
     ] {
-        assert_eq!(reported(&format!("{stop}{code}")), [expected], "{code}");
+        assert_eq!(attested(&format!("{stop}{code}")), [expected], "{code}");
     }
 }
 
@@ -2463,7 +2487,7 @@ fn linear_in_a_flat_seed() {
             source
         },
         |source| {
-            let found = reported(source);
+            let found = attested(source);
             assert!(found.len() > 4, "{found:?}");
         },
     );
@@ -2497,7 +2521,7 @@ fn writes_after_a_write_where_a_listener_may_throw_review_b2() {
         ),
     ] {
         let code = format!("{imports}{extra}{listener}{body}");
-        assert_eq!(reported(&code), ["state.a"], "{code}");
+        assert_eq!(attested(&code), ["state.a"], "{code}");
     }
     // A namespace read by a computed key, `require`, `import()`: nothing is proven (silent).
     for reach in [
@@ -2508,19 +2532,19 @@ fn writes_after_a_write_where_a_listener_may_throw_review_b2() {
         let code = format!(
             "import {{ createMemo, createStore }} from \"solid-js\";\n{reach}{listener}{body}"
         );
-        assert!(!reported(&code).contains(&"state.b".to_owned()), "{code}");
+        assert!(!attested(&code).contains(&"state.b".to_owned()), "{code}");
     }
     // The control: no way to `OBSERVE`, both writes reported.
     let code = format!(
         "import {{ createMemo, createStore }} from \"solid-js\";\nconst OBSERVE = undefined;\n{listener}{body}"
     );
-    assert_eq!(reported(&code), ["state.a", "state.b"], "{code}");
+    assert_eq!(attested(&code), ["state.a", "state.b"], "{code}");
     // An update, followed by a write: the update alone. A plain read, followed by writes: the
     // read's trap (its post-await check may emit too) proves nothing after it either.
     let code = "import { createStore, OBSERVE } from \"solid-js\";\nOBSERVE;\nconst [state] = createStore({ a: 0, b: 0 });\nstate.a++;\nstate.b = 2;\n";
-    assert_eq!(reported(code), ["state.a"], "{code}");
+    assert_eq!(attested(code), ["state.a"], "{code}");
     let code = "import { createStore, OBSERVE } from \"solid-js\";\nOBSERVE;\nconst [state] = createStore({ a: 0, b: 0 });\nconst v = state.a;\nstate.a = 1;\nstate.b = 2;\n";
-    assert!(reported(code).is_empty(), "{code}");
+    assert!(attested(code).is_empty(), "{code}");
 }
 
 /// The `solid_equiv` probe "module body writes after an update and a compound write": each
@@ -2528,5 +2552,105 @@ fn writes_after_a_write_where_a_listener_may_throw_review_b2() {
 #[test]
 fn the_runtime_probe_of_updates_reports_every_write() {
     let code = "import { createStore } from \"solid-js\";\nconst [store] = createStore({ a: 0, b: 0, c: 1, d: \"\" });\nstore.a++;\nstore.b = 2;\nstore.c += 2;\nstore.d ||= \"x\";\nexport const App = () => <p>{store.a}</p>;\nexport const result = () => [store.a, store.b, store.c, store.d];";
-    assert_eq!(reported(code), ["store.a", "store.b", "store.c", "store.d"]);
+    assert_eq!(attested(code), ["store.a", "store.b", "store.c", "store.d"]);
+}
+
+/// Re-review of lane B, blocker 1 (twins `rereview-b/observe-*.jsx`): a diagnostics listener
+/// another module subscribes before this one runs (a side-effect import, a sibling, a facade's
+/// member) throws inside the first write's warning as the module's own would, so nothing past
+/// the first store write is proven unless the host attests that no module installs a hook
+/// (`RenderConfig::uninstrumented`). A hook the module's own code may install (a console
+/// footer, any export not known inert, a Solid subpath, a whole re-export) stops it whatever
+/// the host attests.
+#[test]
+fn writes_past_the_first_need_no_instrumentation_anywhere_rereview_b() {
+    let body = "const [state] = createStore({ first: 0, second: 0 });\nstate.first = 1;\nstate.second = 2;\n";
+    for imports in [
+        "import \"./support/subscribe.js\";\nimport { createStore } from \"solid-js\";\n",
+        "import { bag } from \"./support/facade-bag.js\";\nimport { createMemo, createStore } from \"solid-js\";\ncreateMemo(() => { bag.observer.diagnostics.subscribe(() => { throw new Error(\"facade\"); }); });\n",
+        "import { subscribe } from \"./support/facade-subscribe.js\";\nimport { createMemo, createStore } from \"solid-js\";\ncreateMemo(() => { subscribe(() => { throw new Error(\"forwarded\"); }); });\n",
+    ] {
+        let code = format!("{imports}{body}");
+        assert_eq!(reported(&code), ["state.first"], "{code}");
+        // What the attestation grants (the project host's proof that no module subscribes).
+        assert_eq!(attested(&code), ["state.first", "state.second"], "{code}");
+    }
+    for own in [
+        "import { setConsoleFooter } from \"@solidjs/signals\";\ncreateMemo(() => { setConsoleFooter(() => { throw new Error(\"footer\"); }); });\n",
+        "import { DEV } from \"solid-js\";\nDEV;\n",
+        "import { enableExternalSource } from \"solid-js\";\nenableExternalSource;\n",
+        "import { setWriteHook as hook } from \"solid-js\";\nhook;\n",
+        "import \"solid-js/attribution\";\n",
+        "export * from \"solid-js\";\n",
+        "import * as S from \"solid-js\";\nS.configureClientErrors;\n",
+    ] {
+        let code = format!("import {{ createMemo, createStore }} from \"solid-js\";\n{own}{body}");
+        assert_eq!(attested(&code), ["state.first"], "{code}");
+    }
+}
+
+/// Re-review of lane B, recall (twins `rereview-b/store-proven-misses.jsx`,
+/// `store-numeric-key.jsx`, `recall/*.jsx`): a logical write over a bigint seed (`0n ||= 1n`
+/// writes), a truthy template with no substitution or a negated literal under `&&=`, and the
+/// writes after an update of a number key (`state[0]++`: the key `"0"` the seed's `0:` defines).
+/// Only where the host attests no module installs a hook.
+#[test]
+fn seeds_of_bigints_templates_negatives_and_number_keys_rereview_b() {
+    let head = "import { createStore } from \"solid-js\";\n";
+    for (body, expected, unattested) in [
+        (
+            "const [state] = createStore({ flag: 0n });\nstate.flag ||= 1n;\n",
+            &["state.flag"][..],
+            &[][..],
+        ),
+        (
+            "const [state] = createStore({ negative: -1 });\nstate.negative &&= 2;\n",
+            &["state.negative"],
+            &[],
+        ),
+        (
+            "const [state] = createStore({ on: `on` });\nstate.on &&= \"changed\";\n",
+            &["state.on"],
+            &[],
+        ),
+        (
+            "const [state] = createStore({ 0: 1, tail: 0 });\nstate[0]++;\nstate.tail = 1;\n",
+            &["state[0]", "state.tail"],
+            &["state[0]"],
+        ),
+        (
+            "const [state] = createStore({ count: 0n, flag: 0n, on: `on`, negative: -1, tail: 0 });\nstate.count++;\nstate.flag ||= 1n;\nstate.on &&= \"changed\";\nstate.negative &&= 2;\nstate.tail = 1;\n",
+            &[
+                "state.count",
+                "state.flag",
+                "state.on",
+                "state.negative",
+                "state.tail",
+            ],
+            &["state.count"],
+        ),
+        // Writes nothing: a truthy bigint under `||=`, an empty template or `-0` under `&&=`.
+        (
+            "const [state] = createStore({ flag: 1n });\nstate.flag ||= 2n;\n",
+            &[],
+            &[],
+        ),
+        (
+            "const [state] = createStore({ on: `` });\nstate.on &&= \"x\";\n",
+            &[],
+            &[],
+        ),
+        (
+            "const [state] = createStore({ zero: -0 });\nstate.zero &&= 1;\n",
+            &[],
+            &[],
+        ),
+    ] {
+        let code = format!("{head}{body}");
+        assert_eq!(attested(&code), expected, "{code}");
+        // Without the attestation: an update's own read is its write's step (the first write
+        // stays); a logical write's read is a step before it, which may emit a diagnostic
+        // another module's listener throws in; nothing after the first.
+        assert_eq!(reported(&code), unattested, "{code}");
+    }
 }

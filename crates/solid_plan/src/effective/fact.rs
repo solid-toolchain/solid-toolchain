@@ -521,8 +521,8 @@ impl Effective {
 ///   server, `$key` and a namespace root's `xmlns`.
 /// - The content writer is known only with exactly one content source (a content attribute
 ///   in any spelling, a textarea's value, JSX children): an unprefixed `innerHTML` or
-///   `textContent` on an element that is not void, a `template`, a `noscript` or a
-///   `textarea`, written by a content operation of content ([`writes_content`]), not in a
+///   `textContent` on an element that is not void, a `template` or a `noscript` (nor a
+///   `textarea` on the server), written by a content operation of content ([`writes_content`]), not in a
 ///   raw-text element on the server nor falsy on a hydratable server; or JSX
 ///   children that are all text and elements the parser keeps ([`parser_keeps`]). No source:
 ///   none. On a fresh client, static JSX children its template holds are no source beside a
@@ -674,9 +674,12 @@ fn confine(element: &Element, effective: &mut Effective, placement: Placement) {
                 "innerHTML" | "textContent"
             ) && writes_content(&effective.attributes[index])
                 && !solid_html::is_void_element(tag)
-                && !one_of(tag, &["template", "noscript", "textarea"])
-                // The server escapes text in a raw-text element (`xmp`, `iframe`…), which the
-                // parser does not decode; `script` and `style` it writes raw.
+                && !one_of(tag, &["template", "noscript"])
+                // The server escapes text in a raw-text element (`xmp`, `iframe`…, a
+                // `textarea`), which the parser does not decode; `script` and `style` it writes
+                // raw. In the DOM a `textarea`'s `innerHTML` parses its value as the element's
+                // RCDATA: its children, as for any element (its live value, a separate state,
+                // follows them while not dirty; twin `jsx-leading-newlines`).
                 && !(effective.mode.server() && raw_text(tag))
                 // A hydratable server writes a space for falsy content.
                 && !(effective.mode == Mode::SsrHydratable
@@ -1267,7 +1270,7 @@ fn dom_content_sources(element: &Element, effective: &mut Effective) {
 /// cloned before the element's code runs, and that code then writes the property
 /// (`_el$.innerHTML = "…"`, a runtime write: not the markup), which replaces them, as the DOM
 /// compiler emits (`solid_compile/tests/inner_html_over_children.rs` pins the output). An ordinary element
-/// (`print::ordinary_content`) that is not an `option`, `optgroup` or a ruby part, whose
+/// (`print::ordinary_content`), or a `textarea` holding only text, that is not an `option`, `optgroup` or a ruby part, whose
 /// children no parser rule moves out (`static_children`); not on a hydrating client (it adopts
 /// the server's markup), a server or a universal renderer, nor beside a spread. (`textContent`
 /// beside JSX children is not written by the compiler at all.)
@@ -1284,7 +1287,14 @@ fn over_static_children(element: &Element, effective: &Effective, index: usize) 
             .iter()
             .all(|write| matches!(write.path, WritePath::Dom { .. }))
         && !effective.content.children.is_empty()
-        && super::print::ordinary_content(tag)
+        && (super::print::ordinary_content(tag)
+            // A `textarea`'s template text is RCDATA: text children only (an element child
+            // would print as its text), as the compiler emits (`solid_compile`'s pin).
+            || (tag.eq_ignore_ascii_case("textarea")
+                && !element
+                    .children
+                    .iter()
+                    .any(|child| matches!(child, crate::PlanNode::Element(_)))))
         && !one_of(
             tag,
             &["option", "optgroup", "ruby", "rb", "rp", "rt", "rtc"],

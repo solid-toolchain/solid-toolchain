@@ -1757,7 +1757,8 @@ fn static_children_overwritten_in_a_client_only_build() {
         "<div {...props} innerHTML=\"<b>x</b>\"><p>kid</p></div>",
         // A context whose parsing is not ordinary.
         "<table innerHTML=\"<tr></tr>\"><tbody></tbody></table>",
-        "<textarea innerHTML=\"x\">y</textarea>",
+        "<textarea innerHTML=\"x\"><b>y</b></textarea>",
+        "<textarea innerHTML=\"a&amp;b\">y</textarea>",
         "<option innerHTML=\"<b>x</b>\">kid</option>",
         // A child the parser may move out of the element (a block in a `p`, a list item, a
         // link), or that is not written into the template (an expression rendering nothing:
@@ -1792,6 +1793,9 @@ fn a_leading_newline_in_the_children_of_pre_review_b4() {
         "<listing innerHTML=\"<b>x</b>\">{\"\\n\"}<b>x</b></listing>",
         "<PRE innerHTML=\"<b>x</b>\">{\"\\n\"}<b>x</b></PRE>",
         "<textarea innerHTML=\"x\">{\"\\n\"}x</textarea>",
+        "<textarea innerHTML=\"x\">{\"\\nx\"}</textarea>",
+        "<pre innerHTML={\"\\n<b>x</b>\"}>{\"\\n\\n\"}<b>x</b></pre>",
+        "<listing innerHTML=\"<b>x</b>\">{\"\\n\"}<b>x</b></listing>",
         "<div innerHTML={\"\\n<b>x</b>\"}>{\"\\n\"}<b>x</b></div>",
         // A carriage return, which the parser normalizes: not judged.
         "<div innerHTML={\"\\r<b>x</b>\"}><b>x</b></div>",
@@ -1808,6 +1812,13 @@ fn a_leading_newline_in_the_children_of_pre_review_b4() {
         "<pre innerHTML={\"\\n<b>x</b>\"}><b>x</b></pre>",
         "<div innerHTML={\"\\n<b>x</b>\"}><b>x</b></div>",
         "<pre innerHTML=\"<b>y</b>\">{\"\\n\"}<b>x</b></pre>",
+        // Second re-review of B (twin `jsx-leading-newlines`, jsdom, dev and prod): the value's
+        // newline stays, the children's goes, in a `<textarea>` and a `<listing>` too.
+        "<textarea innerHTML={\"\\nx\"}>{\"\\nx\"}</textarea>",
+        // Its RCDATA text replaced by other text (twin `textarea-overwrite`: `textContent` and
+        // `value` are `x`, both compilers, dev and prod).
+        "<textarea innerHTML=\"x\">y</textarea>",
+        "<listing innerHTML={\"\\n<b>x</b>\"}>{\"\\n\"}<b>x</b></listing>",
     ] {
         let found = kinds(&CLIENT, jsx);
         assert!(

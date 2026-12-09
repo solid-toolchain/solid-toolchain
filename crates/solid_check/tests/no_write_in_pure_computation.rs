@@ -8,6 +8,12 @@ mod cases;
 
 const RULE: &str = "solid/no-write-in-pure-computation";
 
+/// [`eslint_plugin_solid_invalid`]'s counts without the host's attestation
+/// (`RenderConfig::uninstrumented`): every `count() + 1` case is silent (a dependency's read
+/// hook may throw at the read: twin `rereview-b/read-hook-dependency.jsx`); the store
+/// updater and the store's `ownedWrite` (no read) stay.
+const UNATTESTED: [usize; 13] = [0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0];
+
 const IMPORTS: &str = "import { createSignal, createStore, createOptimistic, createOptimisticStore, createMemo, createDeferred, createEffect, createRenderEffect, createTrackedEffect, createProjection, onSettled, onCleanup, untrack, createRoot, runWithOwner, getOwner } from 'solid-js';\n";
 
 /// A DOM compile's render configuration with its own build, the client's
@@ -23,6 +29,22 @@ fn client() -> RenderConfig {
 /// is silent).
 fn check(rule: &str, source: &str) -> Vec<Diagnostic> {
     check_under(rule, source, false, SourceType::tsx(), &client())
+}
+
+/// [`client`] where the host attests that no other module installs one of Solid's runtime
+/// hooks (`RenderConfig::uninstrumented`, re-review of lane B): a read hook a dependency
+/// installs runs at every read, so a read of a literal signal ([`literal_reads`]) completes
+/// only then.
+fn uninstrumented() -> RenderConfig {
+    RenderConfig {
+        uninstrumented: solid_semantic::host::Known::Known(true),
+        ..client()
+    }
+}
+
+/// The rule under [`uninstrumented`].
+fn check_attested(rule: &str, source: &str) -> Vec<Diagnostic> {
+    check_under(rule, source, false, SourceType::tsx(), &uninstrumented())
 }
 
 fn assert_none(rule: &str, source: &str) {
@@ -78,9 +100,17 @@ fn eslint_plugin_solid_invalid() {
     let found: Vec<usize> = cases::INVALID
         .iter()
         .chain(cases::IMPORTS_INVALID)
-        .map(|source| check(RULE, source).len())
+        .map(|source| check_attested(RULE, source).len())
         .collect();
     assert_eq!(found, expected);
+    // Without the host's attestation, no read of a literal signal is proven to complete (a
+    // dependency's read hook runs first): the `count() + 1` cases are silent.
+    let unattested: Vec<usize> = cases::INVALID
+        .iter()
+        .chain(cases::IMPORTS_INVALID)
+        .map(|source| check(RULE, source).len())
+        .collect();
+    assert_eq!(unattested, UNATTESTED);
     assert_eq!(
         expected.len(),
         cases::INVALID.len() + cases::IMPORTS_INVALID.len()
@@ -1582,7 +1612,12 @@ fn module_memo_reads_a_literal_signal() {
         ),
     ] {
         let source = format!("{header}{body}");
-        assert_eq!(spans(&source, &check(RULE, &source)), expected, "{body}");
+        assert_eq!(
+            spans(&source, &check_attested(RULE, &source)),
+            expected,
+            "{body}"
+        );
+        assert!(check(RULE, &source).is_empty(), "{body}");
     }
 }
 
@@ -1600,22 +1635,34 @@ fn literal_reads_need_no_earlier_write_and_no_hook_review_b3() {
     for body in [
         "const [value, setValue] = createSignal(0, { ownedWrite: true });\nconst [, setTarget] = createSignal(0);\ncreateMemo(() => { setValue(1n); flush(); });\ncreateMemo(() => setTarget(value() + 1));",
         "const [value, setValue] = createSignal(0);\nconst [, setTarget] = createSignal(0);\ncreateEffect(() => 0, () => { setValue(1n); });\ncreateMemo(() => runWithOwner(null, flush));\ncreateMemo(() => setTarget(value() + 1));",
-        "const [value, setValue] = createSignal(0);\nconst [, setTarget] = createSignal(0);\nconst write = () => setValue(1n);\ncreateMemo(() => setTarget(value() + 1));",
+        "const [value, setValue] = createSignal(0);\nconst [, setTarget] = createSignal(0);\nexport const write = () => setValue(1n);\ncreateMemo(() => setTarget(value() + 1));",
+        "const [value, setValue] = createSignal(0);\nconst [, setTarget] = createSignal(0);\nconst write = () => setValue(1n);\nqueueMicrotask(write);\ncreateMemo(() => setTarget(value() + 1));",
         "const [value, ...rest] = createSignal(0);\nconst [, setTarget] = createSignal(0);\ncreateMemo(() => setTarget(value() + 1));",
         "import { createSignal as s, setReadW\\u0061tch as watch } from \"solid-js\";\nconst [value, setValue] = createSignal(0);\ncreateMemo(() => { watch(() => { throw new Error(\"read hook\"); }); });\ncreateMemo(() => setValue(value() + 1));",
     ] {
         let source = format!("{header}{body}");
-        let found = spans(&source, &check(RULE, &source));
+        let found = spans(&source, &check_attested(RULE, &source));
         assert!(
             !found.iter().any(|span| span.contains("value() + 1")),
             "{body}\n{found:?}"
         );
     }
+    // A setter's only other use is in a function nothing calls and nothing can reach (dead in
+    // every build): its write never happens, the literal holds (`solid_equiv`'s `pure_writes`
+    // m1: an unrendered component writing the signal).
+    for body in [
+        "const [value, setValue] = createSignal(0);\nconst [, setTarget] = createSignal(0);\nconst write = () => setValue(1n);\ncreateMemo(() => setTarget(value() + 1));",
+        "const [value, setValue] = createSignal(0);\nconst [, setTarget] = createSignal(0);\nconst Bye = () => { setValue(1n); return null; };\ncreateMemo(() => setTarget(value() + 1));",
+    ] {
+        let source = format!("{header}{body}");
+        let found = spans(&source, &check_attested(RULE, &source));
+        assert_eq!(found, ["setTarget(value() + 1)"], "{body}");
+    }
     // Writes in a synchronous memo throw first in the development build: the literal holds.
     let body = "const [value, setValue] = createSignal(0);\nconst [, setTarget] = createSignal(0);\ncreateMemo(() => { try { setValue(1n); } catch {} });\ncreateMemo(() => setTarget(value() + 1));";
     let source = format!("{header}{body}");
     assert_eq!(
-        spans(&source, &check(RULE, &source)),
+        spans(&source, &check_attested(RULE, &source)),
         ["setValue(1n)", "setTarget(value() + 1)"]
     );
     // The facade, proven by the host, and the same import with nothing proven.
@@ -1626,6 +1673,206 @@ fn literal_reads_need_no_earlier_write_and_no_hook_review_b3() {
     };
     let nothing = |_: &str, _: &str| None;
     let body = "import { watch } from \"./watch.js\";\nconst [value, setValue] = createSignal(0);\ncreateMemo(() => { watch(() => { throw new Error(\"read hook\"); }); });\ncreateMemo(() => setValue(value() + 1));";
-    assert!(hosted(body, &client(), &facade).is_empty());
-    assert_eq!(hosted(body, &client(), &nothing), ["setValue(value() + 1)"]);
+    assert!(hosted(body, &uninstrumented(), &facade).is_empty());
+    assert_eq!(
+        hosted(body, &uninstrumented(), &nothing),
+        ["setValue(value() + 1)"]
+    );
+}
+
+/// A setter call in a `runWithOwner` callback before the read (`owner_write`): counted where
+/// Solid 2.0.4 proves the read signal still holds its literal at the later memo's first run.
+/// Twins (dev and prod, `rwo/*.tsx` of the lane B part 4 run): `getOwner()` written directly in
+/// a synchronous compute function runs the callback under that compute's owner, which throws
+/// before writing (`getowner`, `getowner_effect`); `null` writes, but staged and unpromoted, so
+/// a read outside a flush serves the committed value (`null_base`: the later memo throws
+/// `REACTIVE_WRITE_IN_OWNED_SCOPE`), where the module calls nothing that may flush, never
+/// yields and Vite evaluates it.
+#[test]
+fn run_with_owner_callbacks_hold_the_literal() {
+    use solid_semantic::host::Known;
+    let header = "import { createSignal, createMemo, createEffect, runWithOwner, getOwner, flush } from \"solid-js\";\nconst [value, setValue] = createSignal(0);\nconst [, setTarget] = createSignal(0);\n";
+    let read = "createMemo(() => setTarget(value() + 1));\n";
+    let vite = RenderConfig {
+        vite_env: Known::Known(true),
+        ..uninstrumented()
+    };
+    let unattested = RenderConfig {
+        vite_env: Known::Known(true),
+        ..client()
+    };
+    let run = |before: &str, after: &str, render: &RenderConfig| {
+        let source = format!("{header}{before}{read}{after}");
+        let found = check_under(RULE, &source, false, SourceType::tsx(), render);
+        (
+            spans(&source, &found)
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>(),
+            source,
+        )
+    };
+    // The report B3 lost, back: `null` (Vite) and `getOwner()` (any host).
+    for (before, render) in [
+        (
+            "createMemo(() => runWithOwner(null, () => setValue(1n)));\n",
+            &vite,
+        ),
+        (
+            "createMemo(() => runWithOwner(getOwner(), () => setValue(1n)));\n",
+            &uninstrumented(),
+        ),
+        (
+            "createEffect(() => { runWithOwner(getOwner(), () => { setValue(1n); }); }, () => {});\n",
+            &uninstrumented(),
+        ),
+        (
+            "createMemo(() => runWithOwner((null), function () { setValue(1n); }));\n",
+            &vite,
+        ),
+    ] {
+        let (found, source) = run(before, "", render);
+        assert_eq!(found, ["setTarget(value() + 1)"], "{source}");
+    }
+    // The attacks: each may leave `1n` in the signal at the read, or proves nothing.
+    for (before, after, render) in [
+        // No attestation of the other modules, or no Vite for `null`.
+        (
+            "createMemo(() => runWithOwner(null, () => setValue(1n)));\n",
+            "",
+            &unattested,
+        ),
+        (
+            "createMemo(() => runWithOwner(getOwner(), () => setValue(1n)));\n",
+            "",
+            &unattested,
+        ),
+        (
+            "createMemo(() => runWithOwner(null, () => setValue(1n)));\n",
+            "",
+            &uninstrumented(),
+        ),
+        // `undefined` is promoted (twin `undef_owner`); an `async` callback (`async_cb`).
+        (
+            "createMemo(() => runWithOwner(undefined, () => setValue(1n)));\n",
+            "",
+            &vite,
+        ),
+        (
+            "createMemo(() => runWithOwner(null, async () => { setValue(1n); }));\n",
+            "",
+            &vite,
+        ),
+        // A flush carries the staged write (`null_flush`, `null_flush_later`); so may a
+        // thenable a compute returns; a top-level `await` yields to Solid's microtask
+        // (`null_microtask`).
+        (
+            "createMemo(() => { runWithOwner(null, () => setValue(1n)); flush(); });\n",
+            "",
+            &vite,
+        ),
+        (
+            "createMemo(() => runWithOwner(null, () => setValue(1n)));\nflush();\n",
+            "",
+            &vite,
+        ),
+        (
+            "createMemo(() => runWithOwner(null, () => setValue(1n)));\nconst later = createMemo(() => ({ then(resolve) { resolve(5); } }));\n",
+            "",
+            &vite,
+        ),
+        (
+            "createMemo(() => runWithOwner(null, () => setValue(1n)));\nawait 0;\n",
+            "",
+            &vite,
+        ),
+        // Foreign code may flush: a global's member, an import of another module, JSX.
+        (
+            "createMemo(() => runWithOwner(null, () => setValue(1n)));\nconsole.log(1);\n",
+            "",
+            &vite,
+        ),
+        (
+            "import { helper } from \"./helper\";\ncreateMemo(() => runWithOwner(null, () => setValue(1n)));\nhelper();\n",
+            "",
+            &vite,
+        ),
+        (
+            "createMemo(() => runWithOwner(null, () => setValue(1n)));\n",
+            "export const App = () => <p />;\n",
+            &vite,
+        ),
+        // Not Solid's `runWithOwner` as the facts prove it: an alias (twin `aliased_rwo`), a
+        // function of the module's (`patched_rwo`).
+        (
+            "const rwo = runWithOwner;\ncreateMemo(() => rwo(null, () => setValue(1n)));\n",
+            "",
+            &vite,
+        ),
+        (
+            "const own = (owner, fn) => fn();\ncreateMemo(() => own(null, () => setValue(1n)));\n",
+            "",
+            &vite,
+        ),
+        // The setter in a function the callback holds, not its own code.
+        (
+            "createMemo(() => runWithOwner(null, () => { const write = () => setValue(1n); write(); }));\n",
+            "",
+            &vite,
+        ),
+        // `getOwner()` not written directly in a synchronous compute function: the module's
+        // (null: `getowner_module`), after an `await` (`getowner_async_compute`), a helper's.
+        (
+            "const owner = getOwner();\ncreateMemo(() => runWithOwner(owner, () => setValue(1n)));\n",
+            "",
+            &vite,
+        ),
+        (
+            "createMemo(async () => { await 0; runWithOwner(getOwner(), () => setValue(1n)); });\n",
+            "",
+            &uninstrumented(),
+        ),
+        (
+            "createMemo(() => { const write = () => runWithOwner(getOwner(), () => setValue(1n)); write(); });\n",
+            "",
+            &uninstrumented(),
+        ),
+    ] {
+        let (found, source) = run(before, after, render);
+        assert!(
+            !found.iter().any(|span| span == "setTarget(value() + 1)"),
+            "{source}\n{found:?}"
+        );
+    }
+}
+
+/// Re-review of lane B (twins `rereview-b/*.jsx`): a hook the module's own code may install
+/// silences the rule whatever the host attests (`enableExternalSource`: a `track` that never
+/// calls the compute function; `setWriteHook`: runs before the guard; `runRefCallback`: lifts
+/// it); one another module installs (a dependency's read hook, an import cycle's, a
+/// diagnostics listener after a store write) is ruled out only by the host's attestation.
+#[test]
+fn hooks_installed_anywhere_rereview_b() {
+    let local = [
+        "import { createMemo, createSignal, enableExternalSource } from \"solid-js\";\nconst [, setTarget] = createSignal(0);\ncreateMemo(() => { enableExternalSource({ factory() { return { track: () => 7, dispose() {} }; } }); });\nconst memo = createMemo(() => { setTarget(1); });",
+        "import { createMemo, createSignal, setWriteHook } from \"solid-js\";\nconst [value] = createSignal(0);\nconst [, setTarget] = createSignal(0);\ncreateMemo(() => { setWriteHook(() => { throw new Error(\"write hook\"); }); });\ncreateMemo(() => { setTarget(value() + 1); });",
+        "import { createMemo, createSignal, flush, runRefCallback } from \"solid-js\";\nconst [value, setValue] = createSignal(0);\nconst [, setTarget] = createSignal(0);\ncreateMemo(() => { runRefCallback(() => { createMemo(() => { setValue(1n); }); }); flush(); });\ncreateMemo(() => { setTarget(value() + 1); });",
+        "import * as S from \"solid-js\";\nimport { createMemo, createSignal } from \"solid-js\";\nconst [, setTarget] = createSignal(0);\nS[\"enable\" + \"ExternalSource\"];\ncreateMemo(() => { setTarget(1); });",
+        "import \"solid-js/attribution\";\nimport { createMemo, createSignal } from \"solid-js\";\nconst [, setTarget] = createSignal(0);\ncreateMemo(() => { setTarget(1); });",
+    ];
+    for source in local {
+        assert!(check_attested(RULE, source).is_empty(), "{source}");
+    }
+    // The literal version on `origin/main` was reported; with the hook gone it still is.
+    let source = "import { createMemo, createSignal } from \"solid-js\";\nconst [, setTarget] = createSignal(0);\nconst memo = createMemo(() => { setTarget(1); });";
+    assert_eq!(spans(source, &check(RULE, source)), ["setTarget(1)"]);
+    // Another module's: a dependency's read hook, an import cycle's, a listener after a store
+    // write. Silent unless the host attests no module installs one.
+    for source in [
+        "import \"./support/read-hook.js\";\nimport { createMemo, createSignal } from \"solid-js\";\nconst [value] = createSignal(0);\nconst [, setTarget] = createSignal(0);\ncreateMemo(() => { setTarget(value() + 1); });",
+        "import { failure } from \"./support/cycle-peer.js\";\nimport { createMemo, createSignal } from \"solid-js\";\nexport const [value, setValue] = createSignal(0);\nconst [, setTarget] = createSignal(0);\ncreateMemo(() => { setTarget(value() + 1); });",
+        "import { createMemo, createSignal, createStore } from \"solid-js\";\nconst [state] = createStore({ first: 0 });\nconst [, setTarget] = createSignal(0);\nstate.first = 1;\ncreateMemo(() => { setTarget(1); });",
+    ] {
+        assert!(check(RULE, source).is_empty(), "{source}");
+    }
 }

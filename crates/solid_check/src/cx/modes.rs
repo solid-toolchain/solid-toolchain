@@ -364,8 +364,15 @@ impl CheckCx<'_, '_> {
                             ),
                             effect_wrapper: self.render_config().effect_wrapper.known()
                                 == Some(&true),
-                            observed: self.reaches_solid(&["OBSERVE"]),
-                            watched: self.reaches_solid(&["setReadWatch"]),
+                            // Re-review of lane B: a listener another module subscribes, or one
+                            // installed under any hook's name, throws as the module's own may:
+                            // nothing past a store write is proven unless the host attests
+                            // that no module installs one.
+                            observed: !self.uninstrumented()
+                                || self.reaches_solid(&["OBSERVE"])
+                                || self.reaches_instrumentation(),
+                            watched: self.reaches_solid(&["setReadWatch"])
+                                || self.reaches_instrumentation(),
                         },
                         &|group| self.intrinsics().intact(group),
                     )

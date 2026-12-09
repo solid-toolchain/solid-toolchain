@@ -1850,13 +1850,21 @@ fn keys(pattern: &ObjectPattern<'_>) -> Option<Box<[CompactStr]>> {
 /// or no seed (a fresh `{}`). The root is the first argument, or the second where the first is
 /// a function literal (a derived store) and always for `createProjection`. A value from
 /// elsewhere may be `markRaw`'d, ingested by a shallow store or of an unwrappable class.
-/// A member's key, where it is static or a string literal (no conversion runs).
-fn static_key<'b>(member: &'b MemberExpression<'_>) -> Option<&'b str> {
+/// A member's key, where it is static, a string literal or a number literal (no conversion
+/// runs; a number names the key JavaScript's `Number::toString` prints: `s[0]` is `s["0"]`).
+fn static_key<'b>(member: &'b MemberExpression<'_>) -> Option<std::borrow::Cow<'b, str>> {
     match member {
-        MemberExpression::StaticMemberExpression(member) => Some(member.property.name.as_str()),
+        MemberExpression::StaticMemberExpression(member) => {
+            Some(std::borrow::Cow::Borrowed(member.property.name.as_str()))
+        }
         MemberExpression::ComputedMemberExpression(member) => {
             match member.expression.without_parentheses() {
-                Expression::StringLiteral(key) => key.value.as_str(),
+                Expression::StringLiteral(key) => {
+                    key.value.as_str().map(std::borrow::Cow::Borrowed)
+                }
+                Expression::NumericLiteral(key) => Some(std::borrow::Cow::Owned(
+                    crate::static_value::format_number(key.value),
+                )),
                 _ => None,
             }
         }
@@ -1873,8 +1881,26 @@ fn primitive_literal(expression: &Expression<'_>) -> Option<bool> {
         | Expression::NullLiteral(_) => Some(false),
         Expression::TemplateLiteral(template) if template.expressions.is_empty() => Some(false),
         Expression::BigIntLiteral(_) => Some(true),
+        // A negated number or bigint literal: `-` on a primitive runs no code.
+        Expression::UnaryExpression(unary) if unary.operator == UnaryOperator::UnaryNegation => {
+            match unary.argument.get_inner_expression() {
+                Expression::NumericLiteral(_) => Some(false),
+                Expression::BigIntLiteral(_) => Some(true),
+                _ => None,
+            }
+        }
         _ => None,
     }
+}
+
+/// `-` over a number or bigint literal (`-1`, `-1n`): a primitive's negation runs no code
+/// and never throws.
+fn negated_literal(unary: &UnaryExpression<'_>) -> bool {
+    unary.operator == UnaryOperator::UnaryNegation
+        && matches!(
+            unary.argument.get_inner_expression(),
+            Expression::NumericLiteral(_) | Expression::BigIntLiteral(_)
+        )
 }
 
 /// Whether a compound assignment's right-hand side is a primitive literal other than a bigint:
@@ -1885,7 +1911,9 @@ fn operand_literal(expression: &Expression<'_>) -> bool {
 
 /// The key of a seed's property ([`seed_keys`]): a static one or a string literal; `None` for
 /// a spread or a computed key (any key).
-fn seed_key<'p>(property: &'p ObjectPropertyKind<'_>) -> Option<(&'p str, Option<bool>)> {
+fn seed_key<'p>(
+    property: &'p ObjectPropertyKind<'_>,
+) -> Option<(std::borrow::Cow<'p, str>, Option<bool>)> {
     let (key, literal) = match property {
         ObjectPropertyKind::ObjectProperty(property) => {
             (&property.key, primitive_literal(&property.value))
@@ -1895,9 +1923,13 @@ fn seed_key<'p>(property: &'p ObjectPropertyKind<'_>) -> Option<(&'p str, Option
         ObjectPropertyKind::SpreadProperty(_) => return None,
     };
     let key = match key {
-        PropertyKey::StaticIdentifier(key) => key.name.as_str(),
+        PropertyKey::StaticIdentifier(key) => std::borrow::Cow::Borrowed(key.name.as_str()),
         PropertyKey::StaticStringLiteral(key) | PropertyKey::StringLiteral(key) => {
-            key.value.as_str()?
+            std::borrow::Cow::Borrowed(key.value.as_str()?)
+        }
+        // `{ 0: v }` defines the key `Number::toString` prints.
+        PropertyKey::StaticNumericLiteral(key) | PropertyKey::NumericLiteral(key) => {
+            std::borrow::Cow::Owned(crate::static_value::format_number(key.value))
         }
         _ => return None,
     };
@@ -1925,7 +1957,7 @@ fn seed_keys(
         let Some((key, literal)) = seed_key(property) else {
             continue;
         };
-        let key = (store, CompactStr::from(key));
+        let key = (store, CompactStr::from(&*key));
         match literal {
             Some(bigint) => {
                 keys.insert(key, bigint);
@@ -3300,14 +3332,14 @@ impl Items<'_> {
             return None;
         }
         let key = static_key(member)?;
-        if matches!(key, "constructor" | "prototype" | "__proto__") {
+        if matches!(&*key, "constructor" | "prototype" | "__proto__") {
             return None;
         }
         let Expression::Identifier(object) = member.object() else {
             return None;
         };
         let symbol = self.symbol(object)?;
-        let key = (symbol, CompactStr::from(key));
+        let key = (symbol, CompactStr::from(&*key));
         self.seed_literals.contains_key(&key).then_some(key)
     }
 
@@ -6087,7 +6119,8 @@ impl Items<'_> {
                 } else if !matches!(
                     unary.operator,
                     UnaryOperator::LogicalNot | UnaryOperator::Typeof | UnaryOperator::Void
-                ) {
+                ) && !negated_literal(unary)
+                {
                     self.always(unary.span, Kind::Conversion);
                 }
             }

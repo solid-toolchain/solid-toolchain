@@ -26,6 +26,7 @@ pub mod executes;
 pub mod host;
 pub mod imports;
 pub mod in_place;
+pub mod instrumentation;
 pub mod intrinsics;
 pub mod jsx;
 pub mod lazy;

@@ -1500,3 +1500,18 @@ fn does_not_take_ruling_mount_yet() {
         ),
     );
 }
+
+/// Re-review of lane B, blocker 1 (twin `rereview-b/observe-cross-effect.jsx`): a store write
+/// in the module body warns, and a diagnostics listener another module subscribed may throw
+/// there, so the one-argument `createEffect` after it is reached only where the host attests
+/// that no module installs a hook (`RenderConfig::uninstrumented`).
+#[test]
+fn an_effect_after_a_store_write_needs_no_instrumentation_rereview_b() {
+    let code = "import \"./support/subscribe.js\";\nimport { createEffect, createStore } from \"solid-js\";\nconst [state] = createStore({ first: 0 });\nstate.first = 1;\ncreateEffect(() => 1);\n";
+    assert_eq!(reported(code), Vec::<String>::new(), "{code}");
+    let attested = Run::render(RenderConfig {
+        uninstrumented: Known::Known(true),
+        ..client()
+    });
+    assert_eq!(attested.reported(code), ["createEffect(() => 1)"], "{code}");
+}

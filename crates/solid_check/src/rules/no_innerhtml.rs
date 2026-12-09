@@ -136,7 +136,8 @@
 //! never show. Reported, asked where the conflict did not report, on the `innerHTML` that is
 //! the DOM's content writer and final ([`Fate::Final`](solid_plan::effective::Fate): a value
 //! known at compile time, no `ref`, directive, spread or custom element anywhere in the
-//! module), never in the markup, on an element of ordinary content built as an HTML element,
+//! module), never in the markup, on an element of ordinary content (or a `<textarea>` holding
+//! only text, compared as RCDATA text: [`rcdata_differs`]) built as an HTML element,
 //! whose JSX children are all static (`Writers::static_children`: text, strings the compiler
 //! folds, and attribute-free elements of a phrasing tag, or a `div` or `p` where no `p` is open,
 //! the parser keeping each where written), where every value the attribute can hold builds
@@ -622,7 +623,9 @@ fn overwritten(
     {
         return;
     }
-    if !ordinary_content(tag) {
+    // A `<textarea>` is raw text (RCDATA) to both parsers: see `rcdata_differs` below.
+    let textarea = tag.eq_ignore_ascii_case("textarea");
+    if !ordinary_content(tag) && !textarea {
         return;
     }
     let Some(render) = cx.render() else {
@@ -705,6 +708,9 @@ fn overwritten(
             Const::String(text) => &**text,
             Const::Number(_) | Const::Bool(_) | Const::Array(_) => return false,
         };
+        if textarea {
+            return rcdata_differs(text, children);
+        }
         matches!(
             solid_html::content::same_tree(solid_html::content::Context::html(tag), text, children),
             solid_html::content::Tree::Differs
@@ -723,6 +729,18 @@ fn overwritten(
     );
     let diagnostic = cx.diagnostic(attribute.span, message, Vec::new());
     report_accepted(cx, attribute, diagnostic);
+}
+
+/// Second re-review of B (twin `jsx-leading-newlines`, jsdom, dev and prod): in a `<textarea>`
+/// (RCDATA, to the template's parser after the start tag and to `innerHTML`'s fragment parse in
+/// the element alike) each side leaves at most one text node, its text as written but for
+/// character references, a `\r` (normalized) and a `\0` (replaced), and a `</textarea` that
+/// would end it: neither side holding `&`, `<`, `\r` or `\0`, the trees differ exactly where
+/// the texts do (the empty text leaves no node). `children` has had its leading newline dropped
+/// already (the start tag's; the fragment parse keeps the value's).
+fn rcdata_differs(value: &str, children: &str) -> bool {
+    let plain = |text: &str| !text.contains(['&', '<', '\r', '\0']);
+    plain(value) && plain(children) && value != children
 }
 
 /// The formatting elements the tree builder keeps in its list of active formatting elements,

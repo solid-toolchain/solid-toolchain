@@ -117,3 +117,32 @@ fn what_the_fact_leaves_unknown() {
     let code = dom(r#"let el = <div textContent={"a"}>{"kid"}</div>;"#);
     assert!(!code.contains("textContent"), "{code}");
 }
+
+/// A `<textarea>`: the template holds its static text (RCDATA to the template's parser, which
+/// drops one leading newline after the start tag), the property is written after the clone
+/// (second re-review of B, twin `jsx-leading-newlines`).
+#[test]
+fn a_textarea_holds_its_text_and_the_property_is_written_after_the_clone() {
+    for (source, template, write) in [
+        (
+            r#"let el = <textarea innerHTML={"\nx"}>{"\nx"}</textarea>;"#,
+            "`<textarea>\nx`",
+            r#"_el$.innerHTML = "\nx";"#,
+        ),
+        (
+            r#"let el = <textarea innerHTML="x">y</textarea>;"#,
+            "`<textarea>y`",
+            r#"_el$.innerHTML = "x";"#,
+        ),
+    ] {
+        let code = dom(source);
+        let lines = body(&code).join("\n");
+        assert_eq!(
+            lines,
+            format!(
+                "var _tmpl$ = /* @__PURE__ */ _$template({template});\nvar _el$ = _tmpl$();\n{write}\nlet el = _el$;"
+            ),
+            "{code}"
+        );
+    }
+}

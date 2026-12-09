@@ -625,10 +625,10 @@ fn seeded(object: &ObjectExpression<'_>, out: &mut Vec<(String, Seeded)>) {
         let ObjectPropertyKind::ObjectProperty(property) = property else {
             continue;
         };
-        let Some(key) = super::static_key(&property.key) else {
+        let Some(key) = seed_property_key(&property.key) else {
             continue;
         };
-        if keys.get(key) != Some(&1) {
+        if keys.get(&key) != Some(&1) {
             continue;
         }
         let seeded = match property.value.get_inner_expression() {
@@ -648,22 +648,67 @@ fn seeded(object: &ObjectExpression<'_>, out: &mut Vec<(String, Seeded)>) {
                 truthy: !value.value.is_empty(),
                 nullish: false,
             },
+            // A template with no substitution is its one string (re-review of lane B: twin
+            // `store-proven-misses`); a bigint is falsy at zero alone (`0n ||= 1n`).
+            Expression::TemplateLiteral(template) if template.expressions.is_empty() => {
+                let Some(cooked) = template.quasis.first().and_then(|quasi| quasi.value.cooked)
+                else {
+                    continue;
+                };
+                Seeded {
+                    truthy: !cooked.is_empty(),
+                    nullish: false,
+                }
+            }
+            Expression::BigIntLiteral(value) => Seeded {
+                truthy: value.value.as_str() != "0",
+                nullish: false,
+            },
+            // A negated number or bigint literal (`-1`): `-` on a primitive runs no code.
+            Expression::UnaryExpression(unary)
+                if unary.operator == UnaryOperator::UnaryNegation =>
+            {
+                match unary.argument.get_inner_expression() {
+                    Expression::NumericLiteral(value) => Seeded {
+                        truthy: value.value != 0.0 && !value.value.is_nan(),
+                        nullish: false,
+                    },
+                    Expression::BigIntLiteral(value) => Seeded {
+                        truthy: value.value.as_str() != "0",
+                        nullish: false,
+                    },
+                    _ => continue,
+                }
+            }
             _ => continue,
         };
-        out.push((key.to_owned(), seeded));
+        out.push((key.into_owned(), seeded));
+    }
+}
+
+/// A seed property's key: [`super::static_key`]'s, or a number literal's, the key
+/// JavaScript's `Number::toString` prints (`{ 0: v }` defines `"0"`; no conversion runs).
+fn seed_property_key<'a>(key: &PropertyKey<'a>) -> Option<std::borrow::Cow<'a, str>> {
+    match key {
+        PropertyKey::StaticNumericLiteral(key) | PropertyKey::NumericLiteral(key) => Some(
+            std::borrow::Cow::Owned(solid_semantic::static_value::format_number(key.value)),
+        ),
+        _ => super::static_key(key).map(std::borrow::Cow::Borrowed),
     }
 }
 
 /// How many times `object` names each key, where it is plain: only static-keyed `key: value`
 /// properties (no spread, accessor, method shorthand, unknown computed key), no `__proto__`
 /// key. One pass, one index (review B5: a key's count was a scan of the list per property).
-fn plain_keys<'a>(object: &ObjectExpression<'a>) -> Option<FxHashMap<&'a str, u32>> {
-    let mut keys: FxHashMap<&str, u32> = FxHashMap::default();
+fn plain_keys<'a>(
+    object: &ObjectExpression<'a>,
+) -> Option<FxHashMap<std::borrow::Cow<'a, str>, u32>> {
+    let mut keys: FxHashMap<std::borrow::Cow<'a, str>, u32> = FxHashMap::default();
     for property in &object.properties {
         let ObjectPropertyKind::ObjectProperty(property) = property else {
             return None;
         };
-        let key = super::static_key(&property.key)?;
+        let key = seed_property_key(&property.key)?;
         if key == "__proto__" {
             return None;
         }
@@ -688,14 +733,14 @@ fn literal_paths(
         let ObjectPropertyKind::ObjectProperty(property) = property else {
             continue;
         };
-        let Some(key) = super::static_key(&property.key) else {
+        let Some(key) = seed_property_key(&property.key) else {
             continue;
         };
-        if keys.get(key) != Some(&1) {
+        if keys.get(&key) != Some(&1) {
             continue;
         }
         if let Expression::ObjectExpression(inner) = property.value.get_inner_expression() {
-            prefix.push(key.to_owned());
+            prefix.push(key.into_owned());
             out.push(prefix.clone());
             literal_paths(inner, prefix, out);
             prefix.pop();
@@ -732,6 +777,9 @@ impl Writes<'_, '_, '_, '_> {
                             match &member.expression {
                                 Expression::StringLiteral(key) => {
                                     key.value.as_str().map(str::to_owned)
+                                }
+                                Expression::NumericLiteral(key) => {
+                                    Some(solid_semantic::static_value::format_number(key.value))
                                 }
                                 _ => None,
                             }
@@ -879,7 +927,10 @@ impl<'a> Visit<'a> for Writes<'_, '_, '_, '_> {
 
     fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
         if let Expression::Identifier(identifier) = &member.object
-            && matches!(member.expression, Expression::StringLiteral(_))
+            && matches!(
+                member.expression,
+                Expression::StringLiteral(_) | Expression::NumericLiteral(_)
+            )
             && let Some(symbol) = self.symbol(&member.object)
             && self.symbols.contains(&symbol)
             && let Some(reference) = identifier.reference_id.get()

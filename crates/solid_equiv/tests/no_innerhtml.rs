@@ -2195,7 +2195,7 @@ fn children_overwritten_in_the_fresh_dom() {
         progress: false,
     };
     // (JSX, reported, what the fresh DOM holds, as the harness serializes it.)
-    let probes: [(&str, bool, &str); 5] = [
+    let probes: [(&str, bool, &str); 8] = [
         (
             r#"<div prop1 prop2={2} innerHTML="<p>Hello</p><p>world!</p>"><p>Child element content</p></div>"#,
             true,
@@ -2220,6 +2220,23 @@ fn children_overwritten_in_the_fresh_dom() {
             r#"<div innerHTML="<p>kid</p>"><p>kid</p></div>"#,
             false,
             r#"<p>"kid"</p>"#,
+        ),
+        // A `<textarea>`'s RCDATA text: the template's parser drops one leading newline, the
+        // property's fragment parse keeps the value's (second re-review of B).
+        (
+            r#"<textarea innerHTML="x">y</textarea>"#,
+            true,
+            r#"<textarea .value="x">"x"</textarea>"#,
+        ),
+        (
+            r#"<textarea innerHTML={"\nx"}>{"\nx"}</textarea>"#,
+            true,
+            r#"<textarea .value="\nx">"\nx"</textarea>"#,
+        ),
+        (
+            r#"<textarea innerHTML="x">{"\nx"}</textarea>"#,
+            false,
+            r#"<textarea .value="x">"x"</textarea>"#,
         ),
     ];
     let mut failures = Vec::new();

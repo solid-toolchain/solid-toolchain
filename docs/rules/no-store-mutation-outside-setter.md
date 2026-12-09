@@ -112,7 +112,24 @@ global timer is not in executes' list of steps that complete, so what follows it
   write (and a read), nothing is proven in a module that may reach `OBSERVE` by its own code:
   imported under any name (decoded, `OBSERVE as O`, a facade's re-export the host's summaries
   prove), through a namespace, `require` or `import()`. Another module's own listener is the
-  premise.
+  premise no longer (second re-review of B): another module may install a subscriber first (a
+  side-effect import, a sibling, a facade, a same-module `setConsoleFooter`, a dependency, a
+  native ESM cycle), and no per-module proof excludes it. Past the first write (or a first read
+  of a logical write, whose read precedes it), something is proven only where the host attests
+  `RenderConfig::uninstrumented`: no module of the program (the project's own and every
+  installed package's sources that import `solid-js` or `@solidjs/*`) references any of Solid
+  2.0.4's instrumentation hooks (`solid_semantic::instrumentation::HOOKS`) by any spelling, and
+  this module reaches none itself (`reaches_instrumentation`). No host computes the fact yet, so
+  today only the first write of each chain is reported (an update's own read is its write's
+  step: `state[0]++` alone stays reported); the attested results are pinned
+  (`writes_past_the_first_need_no_instrumentation_anywhere_rereview_b`, the attested host in the
+  B1/B2 tests). A known limit of the host only: the fact is provable from installed sources.
+- **Seeds** (second re-review of B): a `BigInt` (`0n` falsy, any other truthy), a template
+  literal without substitutions (truthy where its cooked text is not empty), a negated number or
+  `BigInt` literal (`-0` falsy), and a numeric key (`{ 0: 1 }` read as `state[0]`, the key
+  formatted as JavaScript does) decide a logical write and a key's read as a literal does
+  (`seeds_of_bigints_templates_negatives_and_number_keys_rereview_b`; twins
+  `store-proven-misses`, `store-numeric-key`).
 - **No setter can be open**: the write is in the own code of a global timer's callback, of a
   registration the rule reads, in a module that may neither replace nor cancel a timer.
   - **The registration**: `setTimeout(cb)`, `setTimeout(cb, 10)`, `setInterval(cb, 10)`, a whole

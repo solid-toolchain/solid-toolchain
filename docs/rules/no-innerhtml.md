@@ -288,14 +288,18 @@ static children; `solid_compile/tests/inner_html_over_children.rs` pins the outp
 and the rule reports the children overwritten, where the conflict above did not report, when:
 the write is final (`Fate::Final`: a value known at compile time, no `ref`, directive, spread or
 custom element anywhere in the module) and not in the markup; the element is of ordinary
-content and built as an HTML element; every JSX child is static (`Writers::static_children`:
-text, strings the compiler folds, attribute-free `span`, `b`, `em`, `code`, `br`, `img` and the
-like, and `div` or `p` where no `p` is open, which the parser keeps where written); and every
+content, or a `<textarea>` holding only text, and built as an HTML element; every JSX child is
+static (`Writers::static_children`: text, strings the compiler folds, attribute-free `span`,
+`b`, `em`, `code`, `br`, `img` and the like, and `div` or `p` where no `p` is open, which the parser keeps where written); and every
 value builds another tree than the children (`solid_html::content::same_tree`). The children
 are compared as the template's parser reads them, after the element's start tag: a `<pre>`, a
 `<listing>` or a `<textarea>` drops one leading newline there, which `innerHTML`'s fragment parse
 keeps (review B4); a line feed in the value is the property's text as it is (any other control
-character is not judged). Eslint-plugin-solid's invalid #5, #6 and #7 are these reports.
+character is not judged). A `<textarea>` is raw text (RCDATA) to both parsers: each side leaves
+one text node or none, so where neither holds `&`, `<`, a carriage return or a NUL the trees
+differ exactly where the texts do (second re-review of B: twins `jsx-leading-newlines` and
+`textarea-overwrite`, both compilers, dev and prod; its `value` follows the text).
+Eslint-plugin-solid's invalid #5, #6 and #7 are these reports.
 
 ```jsx
 // solid-check.json: a client-only build
@@ -304,6 +308,9 @@ character is not judged). Eslint-plugin-solid's invalid #5, #6 and #7 are these 
 <div innerHTML="<p>kid</p>"><p>kid</p></div>       // silent: the same tree
 <pre innerHTML="<b>x</b>">{"\n"}<b>x</b></pre>    // silent: the template drops the newline
 <pre innerHTML={"\n<b>x</b>"}><b>x</b></pre>      // overwritten: innerHTML keeps it
+<textarea innerHTML="x">y</textarea>               // overwritten: its text is now x
+<textarea innerHTML={"\nx"}>{"\nx"}</textarea>     // overwritten: "\nx" against "x"
+<textarea innerHTML="x">{"\nx"}</textarea>         // silent: both leave "x"
 <div innerHTML="<b>x</b>">{props.kid}</div>        // silent: an expression, inserted after
 <div innerHTML="<b>x</b>">kid{null}</div>          // silent here: `{null}` is still inserted
 <p innerHTML="<b>x</b>"><div>kid</div></p>         // silent: the parser moves the div out

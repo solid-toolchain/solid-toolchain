@@ -123,17 +123,22 @@ fn answers_under(body: &str, output: Option<OutputMode>) -> Vec<String> {
 
 /// [`answers`] under a host attesting `hydratable`, and `generate` as `output`.
 fn answers_in(body: &str, hydratable: Known<bool>, output: Option<OutputMode>) -> Vec<String> {
-    let source = format!("{IMPORTS}{body}");
-    let allocator = Allocator::default();
-    let module = solid_syntax::parse_source(&allocator, &source, SourceType::tsx()).unwrap();
-    let render = support::attesting(
+    answers_config(
+        body,
         RenderConfig {
             hydratable,
             generate: output.map_or(Known::Unknown, Known::Known),
             ..Default::default()
         },
-        &AnalysisOptions::default(),
-    );
+    )
+}
+
+/// [`answers`] under a host attesting `config`.
+fn answers_config(body: &str, config: RenderConfig) -> Vec<String> {
+    let source = format!("{IMPORTS}{body}");
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, &source, SourceType::tsx()).unwrap();
+    let render = support::attesting(config, &AnalysisOptions::default());
     let options = AnalysisOptions {
         host: solid_semantic::host::Host {
             render: &render,
@@ -771,7 +776,9 @@ const CASES: &[(&str, &str, &[&str])] = &[
          an update, a logical assignment, an array store's `length` deleted, or in the server \
          build (the plain seed's own setter may run)",
         "const [s] = createStore({ a: 0, b: 1 });\nconst [l] = createStore([1]);\ns.a = 1;\ndelete s.b;\ns[\"a\"] = 2;\ns[0] = 3;\nvoid \"@a\";\n",
-        &["a P U"],
+        // Past the first write only where the host attests no instrumentation hook anywhere
+        // (second re-review of B): `past_store_writes_where_uninstrumented` below.
+        &["a U U"],
     ),
     (
         "store writes twin: a computed key the module does not spell (it may write any \
@@ -2018,6 +2025,18 @@ fn prop_reading_component_tags_complete() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The section S row above, under a host attesting `uninstrumented` (no Solid instrumentation
+/// hook reachable in the program, second re-review of B): the writes complete in the client.
+#[test]
+fn past_store_writes_where_uninstrumented() {
+    let body = "const [s] = createStore({ a: 0, b: 1 });\nconst [l] = createStore([1]);\ns.a = 1;\ndelete s.b;\ns[\"a\"] = 2;\ns[0] = 3;\nvoid \"@a\";\n";
+    let config = RenderConfig {
+        uninstrumented: Known::Known(true),
+        ..Default::default()
+    };
+    assert_eq!(answers_config(body, config), ["a P U"]);
 }
 
 #[test]

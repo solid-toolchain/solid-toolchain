@@ -1281,6 +1281,7 @@ fn meet(a: RenderConfig, b: &RenderConfig) -> RenderConfig {
         aliases: same(a.aliases, &b.aliases),
         dev: same(a.dev, &b.dev),
         vite_env: same(a.vite_env, &b.vite_env),
+        uninstrumented: same(a.uninstrumented, &b.uninstrumented),
         effect_wrapper: same(a.effect_wrapper, &b.effect_wrapper),
         static_marker: same(a.static_marker, &b.static_marker),
         built_ins: same(a.built_ins, &b.built_ins),

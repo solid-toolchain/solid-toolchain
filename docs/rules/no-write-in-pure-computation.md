@@ -427,12 +427,60 @@ signal's setter is a direct call in a synchronous compute function of the module
 none (review B3: an `ownedWrite` signal written `1n` in an earlier memo, or an effect's apply half
 that `runWithOwner(null, flush)` in an earlier memo runs, holds `1n` and `value() + 1` throws a
 `TypeError` before the write; a setter in a nested callback, a handler, a function the module
-holds stays silent). No read hook the module may install (`setReadWatch` under any name: an
+holds stays silent). A reference in code that runs in no build (`CheckCx::dead_in_every_build`: a
+function nothing calls and nothing can reach, a component never rendered) writes nothing and
+counts as none (`pure_writes` m1). No read hook the module may install (`setReadWatch` under any name: an
 escaped import name, `as`, a facade's re-export the host's summaries prove; a `require`, an
 `import()`, a namespace). The executes filter then asks at the callee. Twins: `solid_equiv`'s
 `pure_writes` (m1–m8), review B3's `signal-after-flush`, `signal-facade-hook`,
 `signal-escaped-hook`. A memo in a component, an object or `BigInt` value, an unknown operand,
 `in`, a setter call before the memo, a `lazy` memo stay silent.
+
+### `runWithOwner` callbacks, and the instrumentation attestation (second re-review of B)
+
+A setter called in a synchronous callback that `runWithOwner` runs in an earlier memo counts as
+"no setter has written another value" exactly where Solid 2.0.4 proves the same outcome as the
+direct case (twins under `rwo/`, dev and prod, synchronous callbacks only):
+
+- `runWithOwner(getOwner(), () => set(v))` written in place in a synchronous compute function of
+  the module (`getOwner` and `runWithOwner` proven Solid's, arity 2, no spread, the callback the
+  write's own function, the call not deferred, no host summary unproven): `context` is the
+  memo's owner, so the guard throws before the write, as a direct call (`getowner`,
+  `getowner_effect`; the module-evaluated-in-an-effect case throws `PRIMITIVE_IN_EFFECT_CALLBACK`
+  first).
+- `runWithOwner(null, () => set(v))`: no owner, no guard; the write is staged and, outside a
+  flush, a read serves the committed value (`unflushedValue`) until a flush promotes it
+  (`null_base`, `thenable`, `aliased_rwo`, `getowner_module`: the later memo still throws). Proven
+  only in a closed module (every import reference the callee of a proven `createSignal`,
+  `createMemo`, `createEffect`, `createRenderEffect`, `runWithOwner` or `untrack` call; no member
+  expression, `new`, tagged template, class, JSX, `import()`/`import.meta`, top-level `await`, a
+  `then` or computed key, a call of anything but a name or a function literal; nothing that may
+  run Solid's `flush()` or yield), under a host that attests Vite (the module is not evaluated
+  inside a caller's stack or a running flush) and the uninstrumented fact below.
+- Silent: an `async` callback, a flush or microtask before the later memo (`null_flush`,
+  `null_flush_later`, `null_microtask`), an `undefined` or unknown owner, an async compute
+  (`getowner_async_compute`), a patched or re-bound `runWithOwner` (`patched_rwo`), a callback not
+  written in place.
+
+**The uninstrumented attestation.** Every proof that goes past a first store write, a literal
+signal read or a memo's compute (the completion oracle's `observed` and `watched`) now needs
+`RenderConfig::uninstrumented` known `true`: a project-wide fact that no module of the program
+(the project's own and every installed package's sources that import `solid-js` or
+`@solidjs/*`) references any of Solid 2.0.4's instrumentation hooks
+(`solid_semantic::instrumentation::HOOKS`: `OBSERVE`, `DEV`, `setReadWatch`, `setWriteHook`,
+`setConsoleFooter`, `enableExternalSource`, `setSnapshotCapture`, … every export outside the
+inert list `INERT`) by any spelling. Another module may install a diagnostics subscriber or a
+read hook first (a side-effect import, a sibling, a facade, a dependency, a native ESM cycle),
+or bridge an external source whose reads run arbitrary code, so no per-module proof suffices.
+A module that itself reaches a hook (a non-inert Solid import, a subpath, `export *`, a
+namespace used other than as `S.inert`, `require`, `import()`, `Solid$$`) stops the rule at
+once (`reaches_instrumentation`), which also fixes the false positive a same-module
+`enableExternalSource` bridge gave on `main` (`setTarget(1)`). No host computes the
+project-wide fact yet: until one does, every module is unattested and these reports stay
+silent (a known limit of the host, not of the fact: it is provable from the installed sources).
+Tests: `run_with_owner_callbacks_hold_the_literal` (4 reports, 18 attacks),
+`hooks_installed_anywhere_rereview_b`, and the attested host in `eslint_plugin_solid_invalid`
+(the unattested counts are pinned beside it).
 
 The options `{ name: "…" }` (a string) and a `const` holding a plain options literal that nothing
 else reads (not exported) are in F1's list (S1): Solid 2.0.4 stores `name` as is.

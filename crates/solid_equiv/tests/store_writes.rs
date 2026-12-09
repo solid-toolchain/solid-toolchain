@@ -726,8 +726,11 @@ fn reported(source: &str) -> Vec<String> {
     let allocator = Allocator::default();
     let module = solid_syntax::parse_source(&allocator, source, SourceType::jsx())
         .unwrap_or_else(|error| panic!("{}: {source}", error.message));
+    // The twin's program is the module and Solid 2.0.4: no instrumentation hook anywhere, as
+    // the host attests (`uninstrumented`, second re-review of B), so proofs go past a write.
     let render = RenderConfig {
         build: Ok(Build::Client),
+        uninstrumented: solid_semantic::host::Known::Known(true),
         ..RenderConfig::UNKNOWN
     };
     let redirects = || Redirected::NONE;

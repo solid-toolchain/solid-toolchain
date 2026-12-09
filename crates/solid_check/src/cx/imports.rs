@@ -49,6 +49,27 @@ impl<'c> CheckCx<'c, '_> {
 }
 
 impl CheckCx<'_, '_> {
+    /// Whether the module's own code may reach one of Solid 2.0.4's runtime hooks
+    /// (`solid_semantic::instrumentation`): a Solid export not known inert, a subpath, a
+    /// whole re-export, a namespace used dynamically, `import()`, `require`, Solid's global
+    /// record; or one of the hooks by name from any module (a facade:
+    /// [`CheckCx::reaches_solid`]).
+    pub(crate) fn reaches_instrumentation(&self) -> bool {
+        solid_semantic::instrumentation::reaches(
+            &self.module.program,
+            &self.facts.scoping,
+            self.source(),
+        ) || self.reaches_solid(solid_semantic::instrumentation::HOOKS)
+    }
+
+    /// Whether the host attests that no other module installs one of Solid's runtime hooks
+    /// (`RenderConfig::uninstrumented`; never a test runner's module, whose runner may load
+    /// anything first).
+    pub(crate) fn uninstrumented(&self) -> bool {
+        self.render_config().uninstrumented == solid_semantic::host::Known::Known(true)
+            && !self.options.host.test_module
+    }
+
     /// Whether the module may reach one of Solid's exports `names` (a hook its code may install:
     /// `setReadWatch`, `OBSERVE`'s diagnostics channel), by its own code (review B2, B3):
     /// - an import of one of `names` by that name, from any module (Solid's own, or a facade
