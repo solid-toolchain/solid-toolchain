@@ -1317,15 +1317,15 @@ impl<'a> Visit<'a> for Builder<'_> {
             && !declarator.definite
             && let BindingPattern::ArrayPattern(pattern) = &declarator.id
             && let Some(Expression::CallExpression(call)) = &declarator.init
-            && let Some(Some(BindingPattern::BindingIdentifier(getter))) = pattern.elements.first()
+            && let Some(ArrayPatternElement::BindingIdentifier(getter)) = pattern.elements.first()
             && let Some(getter) = getter.symbol_id.get()
         {
             let setter = match pattern.elements.get(1) {
-                None | Some(None) => Some(None),
-                Some(Some(BindingPattern::BindingIdentifier(setter))) => {
+                None | Some(ArrayPatternElement::Elision(_)) => Some(None),
+                Some(ArrayPatternElement::BindingIdentifier(setter)) => {
                     setter.symbol_id.get().map(Some)
                 }
-                Some(Some(_)) => None,
+                Some(_) => None,
             };
             let first = match call.arguments.first() {
                 None => true,

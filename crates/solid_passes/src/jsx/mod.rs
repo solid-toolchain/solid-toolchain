@@ -102,3 +102,26 @@ fn unrenamed_helper(
             )
         })
 }
+
+/// Puts each `(index, before)` of `inserts` (ascending, one per index) before the statement at
+/// `index`, rebuilding `statements` once; with nothing to insert, the list is left as it is.
+fn insert_before<'a>(
+    ast: &oxc_ast::builder::AstBuilder<'a>,
+    statements: &mut oxc_allocator::Vec<'a, oxc_ast::ast::Statement<'a>>,
+    inserts: Vec<(usize, Vec<oxc_ast::ast::Statement<'a>>)>,
+) {
+    if inserts.is_empty() {
+        return;
+    }
+    let added: usize = inserts.iter().map(|(_, before)| before.len()).sum();
+    let mut body = oxc_allocator::Vec::with_capacity_in(statements.len() + added, ast);
+    let mut inserts = inserts.into_iter().peekable();
+    for (index, statement) in statements.drain(..).enumerate() {
+        if let Some((_, before)) = inserts.next_if(|(at, _)| *at == index) {
+            body.extend(before);
+        }
+        body.push(statement);
+    }
+    debug_assert!(inserts.next().is_none(), "every insert has its statement");
+    *statements = body;
+}

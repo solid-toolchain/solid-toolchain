@@ -24,7 +24,7 @@ use crate::{
     FrontendError,
     build::Builder,
     built_ins::BuiltinTags,
-    leaf::{LeafMap, LeafProgram},
+    leaf::{LeafIndex, LeafMap, LeafProgram},
     semantic::{
         AuthoredSpan, CodeBlock, ControlFlow, ForLoop, IfChain, SolidTsrxModule, TemplateBlock,
         TemplateSite, Try as SemanticTry,
@@ -173,6 +173,7 @@ fn replace_controls<'a>(
             ast: Builder::new(allocator),
             semantic,
             leaves,
+            index: std::cell::OnceCell::new(),
             source,
             tags,
         };
@@ -386,6 +387,8 @@ struct Lowerer<'a, 's, 't> {
     ast: Builder<'a>,
     semantic: &'s SolidTsrxModule<'t>,
     leaves: &'s LeafProgram<'a>,
+    /// The leaves by authored span, built at the first lookup (none for a module without one).
+    index: std::cell::OnceCell<LeafIndex<'s, 'a>>,
     /// The module's source, for the names the lowering generates ([`crate::unused_name`]).
     source: &'s str,
     /// The names the generated built-in tags are written under.
@@ -393,6 +396,10 @@ struct Lowerer<'a, 's, 't> {
 }
 
 impl<'a> Lowerer<'a, '_, '_> {
+    fn index(&self) -> &LeafIndex<'_, 'a> {
+        self.index.get_or_init(|| self.leaves.index())
+    }
+
     fn control(&mut self, control: &ControlFlow<'_>) -> Result<Expression<'a>, FrontendError> {
         match control {
             ControlFlow::CodeBlock(block) => self.code_block(block),
@@ -738,7 +745,7 @@ impl<'a> Lowerer<'a, '_, '_> {
             .span()
             .map(|(start, end)| AuthoredSpan { start, end })
             .ok_or_else(|| FrontendError::transform("TSRX leaf is missing its authored span"))?;
-        self.leaves
+        self.index()
             .expression(self.allocator, authored)
             .ok_or_else(|| {
                 FrontendError::transform(format!(
@@ -761,7 +768,7 @@ impl<'a> Lowerer<'a, '_, '_> {
                 .ast
                 .binding_pattern_binding_identifier(ast_span(authored), self.ast.ident(name)));
         }
-        self.leaves
+        self.index()
             .binding_pattern(self.allocator, authored)
             .ok_or_else(|| {
                 FrontendError::transform(format!(
@@ -778,7 +785,7 @@ impl<'a> Lowerer<'a, '_, '_> {
             .ok_or_else(|| {
                 FrontendError::transform("TSRX statement is missing its authored span")
             })?;
-        self.leaves
+        self.index()
             .statement(self.allocator, authored)
             .ok_or_else(|| {
                 FrontendError::transform(format!(
@@ -1559,10 +1566,14 @@ fn build_style_owner_setups<'a>(
     styles: &StyleProjection<'_>,
 ) -> Option<HashMap<u32, Vec<Statement<'a>>>> {
     let mut owners = HashMap::new();
+    if styles.owner_setups.is_empty() {
+        return Some(owners);
+    }
+    let index = leaves.index();
     for (owner, setups) in &styles.owner_setups {
         let mut statements = Vec::new();
         for setup in setups {
-            statements.extend(build_ref_setup(allocator, ast, leaves, setup)?);
+            statements.extend(build_ref_setup(allocator, ast, &index, setup)?);
         }
         owners.insert(*owner, statements);
     }
@@ -1572,7 +1583,7 @@ fn build_style_owner_setups<'a>(
 fn build_ref_setup<'a>(
     allocator: &'a Allocator,
     ast: Builder<'a>,
-    leaves: &LeafProgram<'a>,
+    leaves: &LeafIndex<'_, 'a>,
     setup: &RefSetup<'_>,
 ) -> Option<Vec<Statement<'a>>> {
     let (start, end) = setup.target.span()?;

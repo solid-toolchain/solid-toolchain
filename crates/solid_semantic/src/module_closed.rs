@@ -58,9 +58,9 @@
 //! candidate signal's setter uses and each candidate store's uses; then hash lookups.
 
 use oxc_ast::ast::{
-    Argument, ArrowFunctionBody, ArrowFunctionExpression, BindingPattern, Expression, Function,
-    ObjectPropertyKind, Program, PropertyKey, ReturnStatement, VariableDeclarationKind,
-    VariableDeclarator,
+    Argument, ArrayPatternElement, ArrowFunctionBody, ArrowFunctionExpression, BindingPattern,
+    Expression, Function, ObjectPropertyKind, Program, PropertyKey, ReturnStatement,
+    VariableDeclarationKind, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
@@ -521,7 +521,7 @@ impl Walk<'_> {
                 let Some(primitive) = self.calls.primitive(call.node_id()) else {
                     return;
                 };
-                let [Some(BindingPattern::BindingIdentifier(id))] = pattern.elements.as_slice()
+                let [ArrayPatternElement::BindingIdentifier(id)] = pattern.elements.as_slice()
                 else {
                     return;
                 };

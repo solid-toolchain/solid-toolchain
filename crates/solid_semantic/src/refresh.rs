@@ -714,7 +714,11 @@ fn binding_names<'p>(pattern: &'p BindingPattern<'_>, bindings: &mut Vec<(&'p st
             }
         }
         BindingPattern::ArrayPattern(array) => {
-            for element in array.elements.iter().flatten() {
+            for element in array
+                .elements
+                .iter()
+                .filter_map(ArrayPatternElement::as_binding_pattern)
+            {
                 binding_names(element, bindings);
             }
             if let Some(rest) = &array.rest {

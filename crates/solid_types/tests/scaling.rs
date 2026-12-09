@@ -166,6 +166,8 @@ fn project(at: usize) -> Value {
     let config = format!("/w/p{at}/tsconfig.json");
     json!({
         "id": config,
+        // tsrs names a project in requests by its handle (7.1.0-rc.2): one per project.
+        "handle": at + 1,
         "configFileName": config,
         "dirty": false,
         "parsedCommandLine": {
@@ -206,7 +208,7 @@ impl ApiClient for Fake {
                 project_of(params["file"].as_str().unwrap()).map_or(Value::Null, project)
             }
             "getSourceFileNames" => {
-                let at = project_of(params["project"].as_str().unwrap()).unwrap();
+                let at = usize::try_from(params["project"].as_u64().unwrap()).unwrap() - 1;
                 let prefix = format!("/w/p{at}/");
                 json!(
                     self.files
@@ -231,7 +233,7 @@ impl ApiClient for Fake {
             "getAliasedSymbol" => json!({
                 "name": "x",
                 "flags": 2,
-                "declarations": [format!("1.260.{}", params["symbol"]["target"].as_str().unwrap())],
+                "declarations": [format!("1.260.#1.{}", params["symbol"]["target"].as_str().unwrap())],
             }),
             "getSemanticDiagnostics" => json!(
                 (0..self.diagnostics)

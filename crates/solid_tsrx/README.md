@@ -90,6 +90,7 @@ Unit tests in `src/{lib,leaf,lower,module,semantic,style_projection,tokens}.rs`:
 spans inside the source, every node the origin table calls authored reads as itself at its
 span and sits on token boundaries, every generated one is a shape the lowering builds, and
 recording changes nothing. `tests/tokens.rs`: `check_lossless` on every `.tsrx` input, and edge
-cases. End to end: `packages/compiler/tests/tsrx_frontend.rs` (run with
+cases. `tests/leaf_scaling.rs`: the leaf lookups' counted work stays linear in the number of
+`@if`/`@for` leaves (`solid_kernel`'s `count-work` feature, a dev-dependency). End to end: `packages/compiler/tests/tsrx_frontend.rs` (run with
 `cargo test -p solidjs-compiler --no-default-features --features tsrx`), the `solid_diff`
 snapshot and `packages/compiler/__tests__/tsrx-*.test.js`.

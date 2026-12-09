@@ -176,7 +176,7 @@ pub type Connect = Box<dyn FnMut(&str) -> Result<Box<dyn ApiClient>, String> + S
 /// reach the compiler's lockfile.
 #[derive(Clone, Copy, Debug)]
 pub struct Backend {
-    /// What answered (`tsrs 7.1.0-beta.tsrs9`): part of every cached answer's key.
+    /// What answered (`tsrs 7.1.0-rc.2`): part of every cached answer's key.
     pub identity: &'static str,
     /// Opens the client for a project directory.
     pub connect: fn(&str) -> Result<Box<dyn ApiClient>, String>,
@@ -277,6 +277,10 @@ pub struct TsrsOracle {
     /// The intrinsic `number`, `string` and `bigint` type ids by snapshot and project
     /// ([`Ask::NeverBlank`]: asked once, not per question).
     intrinsics: FxHashMap<(u64, String), [u64; 3]>,
+    /// Each project's handle (tsrs 7.1.0-rc.2, TypeScript 7.1's API): requests name a project
+    /// by it, while this oracle keys projects by their `id` (a path, stable across sessions).
+    /// [`ProjectHandles`] reads them from every response that lists projects.
+    handles: ProjectHandles,
     pub stats: Stats,
 }
 
@@ -322,6 +326,7 @@ impl TsrsOracle {
             since: None,
             texts: FxHashMap::default(),
             intrinsics: FxHashMap::default(),
+            handles: ProjectHandles::default(),
             stats: Stats::default(),
         }
     }
@@ -354,8 +359,22 @@ impl TsrsOracle {
         Ok(self.client.as_mut().expect("just opened"))
     }
 
-    fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
-        self.client()?.request(method, &params)
+    fn call(&mut self, method: &str, mut params: Value) -> Result<Value, String> {
+        let snapshot = params.get("snapshot").and_then(Value::as_u64);
+        if let Some(id) = params.get("project").and_then(Value::as_str) {
+            let Some(handle) = self.handles.of(snapshot, id) else {
+                return Err(format!("{method}: no handle for the project {id}"));
+            };
+            params["project"] = json!(handle);
+        }
+        let response = self.client()?.request(method, &params)?;
+        match method {
+            "createSnapshot" | "updateSnapshot" => self.handles.listed(&response),
+            "getDefaultProjectForFile" => self.handles.read(snapshot, &response),
+            "release" => self.handles.release(snapshot),
+            _ => {}
+        }
+        Ok(response)
     }
 
     /// The default project of `path` in the current snapshot (`None`: no program types it).
@@ -2102,13 +2121,10 @@ impl TsrsOracle {
         else {
             return Answer::Unknown;
         };
-        let Some((index, kind_path)) = declaration.as_str().and_then(|h| h.split_once('.')) else {
+        let Some((index, file, _)) = declaration.as_str().and_then(node_handle) else {
             return Answer::Unknown;
         };
-        let (Ok(index), Some((_, path))) = (index.parse::<u32>(), kind_path.split_once('.')) else {
-            return Answer::Unknown;
-        };
-        let handle = |offset: u32| format!("{}.0.{path}", index + offset);
+        let handle = |offset: u32| format!("{}.#{file}", index + offset);
         // The pre-order numbering: the attribute's name is the next node.
         let at_name = self.call(
             "getSymbolAtLocation",
@@ -2253,11 +2269,7 @@ impl TsrsOracle {
         let mut answer = Answer::Yes;
         for declaration in declarations {
             solid_kernel::work::tick();
-            // A node handle: `{index}.{kind}.{path}`.
-            let Some(path) = declaration
-                .as_str()
-                .and_then(|handle| handle.splitn(3, '.').nth(2))
-            else {
+            let Some((_, _, path)) = declaration.as_str().and_then(node_handle) else {
                 return Answer::Unknown;
             };
             match self.declaring(snapshot, path, programs, index) {
@@ -3192,6 +3204,73 @@ impl Pragma {
 }
 
 /// What [`Ask::Checked`] reads of a configured project, from its snapshot response.
+/// A node handle as tsrs answers it (7.1.0-rc.2, TypeScript 7.1's API):
+/// `{index}.{kind}.#{sourceFileId}.{path}`, as its index in the file's pre-order numbering, its
+/// source file's node id (one exact AST) and its path (which may hold dots). A request names
+/// a node as `{index}.#{sourceFileId}`.
+fn node_handle(handle: &str) -> Option<(u32, u64, &str)> {
+    let mut parts = handle.splitn(4, '.');
+    let index = parts.next()?.parse().ok()?;
+    let _kind = parts.next()?;
+    let file = parts.next()?.strip_prefix('#')?.parse().ok()?;
+    Some((index, file, parts.next()?))
+}
+
+/// The handles of the projects a session reported, by `id`: requests name a project by its
+/// handle (tsrs 7.1.0-rc.2, TypeScript 7.1's API), this oracle by its `id`. A handle names one
+/// project's lifetime across snapshot clones and is never reused, so the handle a snapshot
+/// reported is the one asked with it; a project a snapshot did not list (an unchanged one) has
+/// the latest handle reported for its `id`. A stale handle names no project in the snapshot:
+/// the request fails and its answer is unknown, never another project's.
+#[derive(Default)]
+struct ProjectHandles {
+    latest: FxHashMap<String, u64>,
+    by_snapshot: FxHashMap<(u64, String), u64>,
+}
+
+impl ProjectHandles {
+    fn of(&self, snapshot: Option<u64>, id: &str) -> Option<u64> {
+        snapshot
+            .and_then(|snapshot| self.by_snapshot.get(&(snapshot, id.to_owned())))
+            .or_else(|| self.latest.get(id))
+            .copied()
+    }
+
+    fn record(&mut self, snapshot: Option<u64>, project: &Value) {
+        let (Some(id), Some(handle)) = (
+            project.get("id").and_then(Value::as_str),
+            project.get("handle").and_then(Value::as_u64),
+        ) else {
+            return;
+        };
+        self.latest.insert(id.to_owned(), handle);
+        if let Some(snapshot) = snapshot {
+            self.by_snapshot.insert((snapshot, id.to_owned()), handle);
+        }
+    }
+
+    /// A `createSnapshot` or `updateSnapshot` response: the projects it lists, in its snapshot.
+    fn listed(&mut self, response: &Value) {
+        let snapshot = response.get("snapshot").and_then(Value::as_u64);
+        if let Some(Value::Array(projects)) = response.get("projects") {
+            for project in projects {
+                self.record(snapshot, project);
+            }
+        }
+    }
+
+    /// A `getDefaultProjectForFile` response, in the snapshot it was asked in.
+    fn read(&mut self, snapshot: Option<u64>, project: &Value) {
+        self.record(snapshot, project);
+    }
+
+    fn release(&mut self, snapshot: Option<u64>) {
+        if let Some(snapshot) = snapshot {
+            self.by_snapshot.retain(|(at, _), _| *at != snapshot);
+        }
+    }
+}
+
 struct ProjectInfo {
     id: String,
     /// Its config ([`config_key`]).
@@ -3672,6 +3751,47 @@ mod tests {
         assert!(!lossy_emit(
             "export declare class A {\n    protected x: number;\n}\n"
         ));
+    }
+
+    #[test]
+    fn node_handles_as_tsrs_answers_them() {
+        assert_eq!(
+            super::node_handle("75.261.#14653./src/a.b/view.tsx"),
+            Some((75, 14653, "/src/a.b/view.tsx"))
+        );
+        assert_eq!(
+            super::node_handle("5652.174.#7416.bundled:///libs/lib.es5.d.ts"),
+            Some((5652, 7416, "bundled:///libs/lib.es5.d.ts"))
+        );
+        // The handle tsrs 7.1.0-beta answered (no source file id) is not read as one.
+        assert_eq!(super::node_handle("75.262./src/view.tsx"), None);
+        assert_eq!(super::node_handle("x.1.#2./a.ts"), None);
+    }
+
+    #[test]
+    fn project_handles_by_snapshot_then_latest() {
+        let mut handles = super::ProjectHandles::default();
+        handles.listed(&serde_json::json!({
+            "snapshot": 1,
+            "projects": [{ "id": "/a/tsconfig.json", "handle": 1 }],
+        }));
+        // Recreated in a derived snapshot: a new handle there, the old one in the first.
+        handles.listed(&serde_json::json!({
+            "snapshot": 2,
+            "projects": [{ "id": "/a/tsconfig.json", "handle": 3 }],
+        }));
+        assert_eq!(handles.of(Some(1), "/a/tsconfig.json"), Some(1));
+        assert_eq!(handles.of(Some(2), "/a/tsconfig.json"), Some(3));
+        // A snapshot that did not list it (unchanged): the latest.
+        assert_eq!(handles.of(Some(4), "/a/tsconfig.json"), Some(3));
+        handles.read(
+            Some(4),
+            &serde_json::json!({ "id": "/dev/null/inferred", "handle": 5 }),
+        );
+        assert_eq!(handles.of(Some(4), "/dev/null/inferred"), Some(5));
+        handles.release(Some(1));
+        assert_eq!(handles.of(Some(1), "/a/tsconfig.json"), Some(3));
+        assert_eq!(handles.of(None, "/b/tsconfig.json"), None);
     }
 
     #[test]

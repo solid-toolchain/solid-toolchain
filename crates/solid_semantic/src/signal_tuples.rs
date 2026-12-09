@@ -433,7 +433,7 @@ impl<'a> Visit<'a> for Prefilter<'_> {
             }
         {
             let symbol = |index: usize| match pattern.elements.get(index) {
-                Some(Some(BindingPattern::BindingIdentifier(id))) => id.symbol_id.get(),
+                Some(ArrayPatternElement::BindingIdentifier(id)) => id.symbol_id.get(),
                 _ => None,
             };
             self.tuples.push((symbol(0), symbol(1)));
