@@ -783,13 +783,13 @@ impl<'s> Printer<'s> {
         self.push("[");
         let len = array.elements.len();
         for (index, element) in array.elements.iter().enumerate() {
-            if let Some(pattern) = element {
+            if let Some(pattern) = element.as_binding_pattern() {
                 if index > 0 {
                     self.push(" ");
                 }
                 self.print_binding_pattern(pattern);
             }
-            if index < len - 1 || element.is_none() {
+            if index < len - 1 || !element.is_binding_pattern() {
                 self.push(",");
             }
         }
@@ -799,7 +799,7 @@ impl<'s> Printer<'s> {
                 if array
                     .elements
                     .last()
-                    .is_some_and(|element| element.is_some())
+                    .is_some_and(ArrayPatternElement::is_binding_pattern)
                 {
                     self.push(",");
                 }

@@ -78,13 +78,17 @@ snapshot's new outcomes re-recorded (`solid-diff --record`), after checking each
 
 The entries come from four sources:
 
-- **oxc 0.160.** Upstream 2.0.3 (and 2.0.4) builds on oxc 0.144; this compiler moved to 0.160
-  in 1aef65f, whose message lists the codegen changes and their counts: source-map mappings
+- **oxc 0.160 and later.** Upstream 2.0.3 (and 2.0.4) builds on oxc 0.144; this compiler moved
+  to 0.160 in 1aef65f, whose message lists the codegen changes and their counts: source-map mappings
   (a later mapping at the same source position names the previous token, one at the same generated
   position replaces the earlier, JSX spread braces, private names), integers printed as hex when
   no longer than decimal, JSX expression containers at comma precedence, a line comment before a
   conditional's alternate on its own line. A lone surrogate is read as WTF-8, so a string
   holding one is written at runtime (batch 6 step 2a) where upstream folds its U+FFFD encoding.
+  Later moves add to the same entries: 0.161 maps a call with a generated callee at the call's
+  start (oxc #30204); 0.162 leaves the `}` of a generated block (oxc #30713) and the condition of
+  a generated `if` (oxc #30569) unmapped, and stops splitting a generated call's arguments for a
+  comment inside its last argument (oxc #30557: SSR's `_$escape(call(a /* arg */))`, one probe).
   The `map` entry covers every map-only difference: it is the one coarse entry, and should be
   narrowed (or dropped) once upstream moves to oxc 0.160 or later.
 - **The simplification batches** (`docs/simplification-batch-*.md`, batch 5 in

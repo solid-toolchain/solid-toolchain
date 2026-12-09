@@ -7,7 +7,10 @@ include!(concat!(env!("OUT_DIR"), "/rules.rs"));
 
 use std::cell::Cell;
 
-use oxc_ast::ast::{BindingPattern, Expression, PropertyKey, Statement, VariableDeclarationKind};
+use oxc_ast::ast::{
+    ArrayPatternElement, BindingPattern, Expression, PropertyKey, Statement,
+    VariableDeclarationKind,
+};
 use oxc_semantic::SymbolId;
 use oxc_syntax::scope::ScopeId;
 use rustc_hash::FxHashSet;
@@ -149,7 +152,7 @@ pub(crate) fn props_objects(
                         .elements
                         .iter()
                         .filter_map(|element| match element {
-                            Some(BindingPattern::BindingIdentifier(id)) => id.symbol_id.get(),
+                            ArrayPatternElement::BindingIdentifier(id) => id.symbol_id.get(),
                             _ => None,
                         })
                         .collect(),

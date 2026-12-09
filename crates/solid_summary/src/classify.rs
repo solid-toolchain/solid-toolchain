@@ -1165,7 +1165,7 @@ fn declare_pattern<'p, 'a>(
         }
         BindingPattern::ArrayPattern(array) if index.is_none() => {
             for (position, element) in array.elements.iter().enumerate() {
-                if let Some(element) = element {
+                if let Some(element) = element.as_binding_pattern() {
                     declare_pattern(element, init, Some(position), scope);
                 }
             }
@@ -1206,7 +1206,11 @@ fn pattern_names<'p>(pattern: &'p BindingPattern<'_>, names: &mut Vec<&'p str>) 
             }
         }
         BindingPattern::ArrayPattern(array) => {
-            for element in array.elements.iter().flatten() {
+            for element in array
+                .elements
+                .iter()
+                .filter_map(ArrayPatternElement::as_binding_pattern)
+            {
                 pattern_names(element, names);
             }
             if let Some(rest) = &array.rest {

@@ -1755,7 +1755,12 @@ fn bound<'p, 'a>(pattern: &'p BindingPattern<'a>, mut each: impl FnMut(&'p Bindi
                 patterns.extend(object.rest.as_ref().map(|rest| &rest.argument));
             }
             BindingPattern::ArrayPattern(array) => {
-                patterns.extend(array.elements.iter().flatten());
+                patterns.extend(
+                    array
+                        .elements
+                        .iter()
+                        .filter_map(ArrayPatternElement::as_binding_pattern),
+                );
                 patterns.extend(array.rest.as_ref().map(|rest| &rest.argument));
             }
         }

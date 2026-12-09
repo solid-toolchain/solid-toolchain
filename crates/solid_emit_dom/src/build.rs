@@ -694,11 +694,11 @@ fn walk_statement<'a>(ast: &AstBuilder<'a>, declaration: &Declaration) -> Statem
             );
             let mut names = ArenaVec::with_capacity_in(2, ast);
             for name in [&declaration.name, current] {
-                names.push(Some(BindingPattern::new_binding_identifier(
+                names.push(ArrayPatternElement::new_binding_identifier(
                     span,
                     Ident::from_str_in(name, ast),
                     ast,
-                )));
+                ));
             }
             let declarator = VariableDeclarator::new(
                 span,
