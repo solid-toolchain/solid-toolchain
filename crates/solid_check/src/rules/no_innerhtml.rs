@@ -79,14 +79,20 @@
 //!
 //! What a quoted `innerHTML="…"` holds is the compiler's reading of its text. This compiler and
 //! the official `@solidjs/compiler` decode its character references and keep its backslashes
-//! (`\x3c` stays four characters). `@solidjs/babel-plugin` 2.0.3 (which `@solidjs/vite-plugin`
-//! compiles with) agrees in SSR, but in DOM mode prints the attribute's source text as the
-//! JavaScript string it assigns (`_el$.innerHTML = "\x3cb\x3ex"`): its escapes are decoded
-//! (`<b>x`, markup) and its references are not (`&#72;ello`, which `innerHTML` reads as `Hello`
-//! and `textContent` writes as written). No host attests which compiler builds a module except
-//! a compile by this one ([`CheckCx::host_compiles`]), so the reports that read the value ("not
-//! HTML", the conflict) read a quoted text holding a backslash or a reference only there
-//! ([`content_value`]). A string in braces is JavaScript's under every compiler.
+//! (`\x3c` stays four characters). `@solidjs/babel-plugin` 2.0.3 agrees in SSR, but in DOM mode
+//! prints the attribute's source text as the JavaScript string it assigns (`_el$.innerHTML =
+//! "\x3cb\x3ex"`): its escapes are decoded (`<b>x`, markup) and its references are not
+//! (`&#72;ello`, which `innerHTML` reads as `Hello` and `textContent` writes as written). Babel
+//! also collapses a folded `textarea`'s default value (`trimWhitespace`: a run of JavaScript
+//! `\s` holding a line break or a tab becomes one space), where the native compiler keeps it
+//! raw. `@solidjs/vite-plugin` 3.0.1 compiles with the native `@solidjs/compiler` 2.0.3 unless
+//! its `compiler` option asks for Babel, and the project's compile reading refuses that option
+//! (review 4 of lane B, R4-B1/F1: `RenderConfig::native_compiler`, twins
+//! `solid_equiv::no_innerhtml::compiler_dependent_texts_review4`). So the reports that read the
+//! value ("not HTML", the conflict, a textarea's overwritten default) read such a text only where
+//! this compiler or the attested native one builds the module ([`CheckCx::compiled_as_ours`],
+//! [`content_value`]); elsewhere the compiler is unknown and they stay silent. A string in braces
+//! is JavaScript's under every compiler.
 //!
 //! # Children conflict
 //!

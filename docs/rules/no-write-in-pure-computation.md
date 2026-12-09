@@ -462,22 +462,35 @@ direct case (twins under `rwo/`, dev and prod, synchronous callbacks only):
   (`getowner_async_compute`), a patched or re-bound `runWithOwner` (`patched_rwo`), a callback not
   written in place.
 
-**The uninstrumented attestation.** Every proof that goes past a first store write, a literal
-signal read or a memo's compute (the completion oracle's `observed` and `watched`) now needs
-`RenderConfig::uninstrumented` known `true`: a project-wide fact that no module of the program
-(the project's own and every installed package's sources that import `solid-js` or
-`@solidjs/*`) references any of Solid 2.0.4's instrumentation hooks
-(`solid_semantic::instrumentation::HOOKS`: `OBSERVE`, `DEV`, `setReadWatch`, `setWriteHook`,
-`setConsoleFooter`, `enableExternalSource`, `setSnapshotCapture`, … every export outside the
-inert list `INERT`) by any spelling. Another module may install a diagnostics subscriber or a
-read hook first (a side-effect import, a sibling, a facade, a dependency, a native ESM cycle),
-or bridge an external source whose reads run arbitrary code, so no per-module proof suffices.
-A module that itself reaches a hook (a non-inert Solid import, a subpath, `export *`, a
-namespace used other than as `S.inert`, `require`, `import()`, `Solid$$`) stops the rule at
-once (`reaches_instrumentation`), which also fixes the false positive a same-module
-`enableExternalSource` bridge gave on `main` (`setTarget(1)`). No host computes the
-project-wide fact yet: until one does, every module is unattested and these reports stay
-silent (a known limit of the host, not of the fact: it is provable from the installed sources).
+**The uninstrumented attestation, per premise** (lane B, part 6). Every proof that goes past a
+first store write, a literal signal read or a memo's compute needs the host's fact
+`RenderConfig::uninstrumented` for the premise it rests on (`solid_semantic::host::Uninstrumented`):
+
+- **Write**: a compute runs at once and `setSignal`'s guard sees the write. Broken by a write hook
+  (`setWriteHook`, which runs before the guard), an external source (`enableExternalSource`, whose
+  `track` may never run the compute) and a diagnostics listener that throws (`emitDiagnostic` runs
+  after the guard, uncaught);
+- **Warn**: a store write outside its setter warns and completes. Broken by a diagnostics
+  listener (`OBSERVE.diagnostics`), a console footer, and a module replacing `console.warn`;
+- **Read**: a read runs no code. Broken by a read hook (`setReadWatch`, the only setter of
+  `DEV.hooks.onRead`) and a diagnostics listener (`devRead` emits).
+
+A records listener (`OBSERVE.records`, caught by Solid) and the attribution engine break none.
+The project host (`solid_project::instrumentation::program`) computes each premise over the
+program: the project's own modules and the installed packages that import Solid, where no module
+references a hook breaking it, plus what the development server loads into the page. That is read
+from the Vite config (`solid_project::builds::page`): `@solidjs/vite-plugin` 3.0.1 injects
+`@solidjs/web/performance-tracks` (2.0.4) and, where the app declares `@solidjs/diagnostics`
+(2.0.0), its bridge, whose hooks are known facts (`KNOWN_INJECTIONS`); `@tailwindcss/vite` and
+`vite-tsconfig-paths` add nothing to the page; any other plugin, an alias rewriting a Solid
+specifier, a proxy over the app's modules or a `define` holding code leaves every premise unknown.
+Twins: `solid_equiv::instrumentation::premises_under_every_prelude` (none, `vite-dev`,
+`vite-dev-agent`, a throwing diagnostics or records listener, an external source, a write hook,
+each also through the refresh pass). A module that itself reaches a hook (a non-inert Solid import,
+a subpath, `export *`, a namespace used other than as `S.inert`, `require`, `import()`, `Solid$$`)
+stops the rule at once (`reaches_instrumentation`), which also fixes the false positive a
+same-module `enableExternalSource` bridge gave on `main` (`setTarget(1)`). Where the host knows no
+premise (no project, an unread config), these reports stay silent.
 Tests: `run_with_owner_callbacks_hold_the_literal` (4 reports, 18 attacks),
 `hooks_installed_anywhere_rereview_b`, and the attested host in `eslint_plugin_solid_invalid`
 (the unattested counts are pinned beside it).

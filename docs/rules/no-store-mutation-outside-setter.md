@@ -116,14 +116,22 @@ global timer is not in executes' list of steps that complete, so what follows it
   side-effect import, a sibling, a facade, a same-module `setConsoleFooter`, a dependency, a
   native ESM cycle), and no per-module proof excludes it. Past the first write (or a first read
   of a logical write, whose read precedes it), something is proven only where the host attests
-  `RenderConfig::uninstrumented`: no module of the program (the project's own and every
-  installed package's sources that import `solid-js` or `@solidjs/*`) references any of Solid
-  2.0.4's instrumentation hooks (`solid_semantic::instrumentation::HOOKS`) by any spelling, and
-  this module reaches none itself (`reaches_instrumentation`). No host computes the fact yet, so
-  today only the first write of each chain is reported (an update's own read is its write's
-  step: `state[0]++` alone stays reported); the attested results are pinned
-  (`writes_past_the_first_need_no_instrumentation_anywhere_rereview_b`, the attested host in the
-  B1/B2 tests). A known limit of the host only: the fact is provable from installed sources.
+  the Warn premise of `RenderConfig::uninstrumented` (lane B, part 6: no module of the program
+  and nothing the development server injects installs a diagnostics listener, a console footer or
+  a throwing `console.warn`; `solid_project::instrumentation::program`), and this module reaches
+  no hook itself (`reaches_instrumentation`). Twins:
+  `solid_equiv::instrumentation::premises_under_every_prelude` (two writes, two warnings under
+  every development-server prelude; none after a throwing diagnostics listener).
+- **Operations** (review 4 of lane B, R4-B2): a compound assignment or an update reads the key and
+  converts it before the trap; where the conversion throws (`1n + 1`, `0n / 0n`, `>>>` over a
+  bigint) nothing is written, nothing is reported and nothing after it runs. The rule and the
+  completion walk evaluate the operation exactly over the seed's literal and a literal right-hand
+  side (`solid_semantic::operation`: `"a" + 1n` concatenates, an object literal converts through
+  built-ins); the value is the seed's only where nothing may change it before the write (the
+  setter, the store handed out, a member called only after it; never an exported store or setter,
+  which an importer in a cycle may reach). A deeper write (`s.a.b.v = 1`) completes where each
+  level is a seed object literal nothing handed out before it. Twins:
+  `solid_equiv::store_writes::review4_twins`.
 - **Seeds** (second re-review of B): a `BigInt` (`0n` falsy, any other truthy), a template
   literal without substitutions (truthy where its cooked text is not empty), a negated number or
   `BigInt` literal (`-0` falsy), and a numeric key (`{ 0: 1 }` read as `state[0]`, the key

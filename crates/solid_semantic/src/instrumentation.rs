@@ -44,9 +44,10 @@
 //!   before the write would leave the compute function there);
 //! - [`Premise::Warn`], a development warning runs no code that may throw (a store write outside
 //!   its setter warns and completes): broken by a diagnostics listener or a console footer that
-//!   may throw (the twin's store write throws the listener's error), and by every hook a proof of
-//!   completion may meet on its way (an external source's factory runs at each computation's
-//!   creation, a write hook at each setter call);
+//!   may throw (the twin's store write throws the listener's error), by a `console.warn` the
+//!   program replaces (the warning calls it: [`pollutes`] names `console`), and by every hook a
+//!   proof of completion may meet on its way (an external source's factory runs at each
+//!   computation's creation, a write hook at each setter call);
 //! - [`Premise::Read`], a read runs no code: broken by a read watch (`setReadWatch` sets
 //!   `DEV.hooks.onRead`, which Solid calls at every read) and the development hooks (`DEV`).
 //!
