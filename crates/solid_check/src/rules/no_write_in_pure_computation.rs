@@ -113,7 +113,12 @@
 //!   on the module body's chain no setter has run before the scope's first run, so the signal
 //!   holds its literal, and two such primitives convert without running code. The executes
 //!   filter then asks at the callee; the callee and the getters are tuples declared before the
-//!   scope (no temporal dead zone). Not where the module may install a read hook.
+//!   scope (no temporal dead zone). Not where the module may install a read hook. Every other
+//!   use of the signal's setter is guarded (it throws before writing), dead in every build, or
+//!   reached only past the scope's first run (review 3 of lane B, F4): in the module's own code
+//!   after the call creating the scope, or in a `const`-bound function only an importer runs
+//!   (after the module's evaluation, cycle or not; a hoisted `export function` may be called
+//!   first by a cycle's module).
 //! - **No module of the program installs a hook or changes a built-in** (review 3 of lane B,
 //!   B1-B3): the host proves it over the whole program (`RenderConfig::uninstrumented`,
 //!   `solid_project::instrumentation`), or nothing is reported. A dependency's
@@ -321,6 +326,9 @@ impl Check for NoWriteInPureComputation {
         if contexts.is_empty() {
             return;
         }
+        // Where each of `literal_firsts` has a live setter use in the module's own code, the
+        // first one's start (review 3 of lane B, F4).
+        let mut late_uses: FxHashMap<SymbolId, u32> = FxHashMap::default();
         // Review B3: a getter holds its literal at the write only where nothing else may write
         // it first: every use of its setter is a direct call in a synchronous compute function
         // (the development build throws there before writing: no `ownedWrite`, which
@@ -362,14 +370,33 @@ impl Check for NoWriteInPureComputation {
                 signal_setters.get(getter).is_some_and(|setter| {
                     setter.is_none_or(|setter| {
                         let found = spans.get(&setter).map_or(&[][..], Vec::as_slice);
-                        setters.contains_key(&setter)
+                        let mut late = u32::MAX;
+                        let kept = setters.contains_key(&setter)
                             // Every reference is one the walk saw (none in a TypeScript type or
                             // an export specifier left uncounted).
                             && found.len() == scoping.get_resolved_reference_ids(setter).len()
                             && found.iter().all(|span| {
-                                guarded.contains(span)
+                                if guarded.contains(span)
                                     || cx.dead_in_every_build(*span, Build::Client)
-                            })
+                                {
+                                    return true;
+                                }
+                                // Review 3 of lane B, F4: a live use in the module's own code
+                                // runs where the module body reaches it, never before a scope
+                                // its body created earlier first ran ([`literal_reads`]); one
+                                // only an importer runs, after the module's evaluation.
+                                let function = calls.enclosing(span.start);
+                                if function == FnId::MODULE {
+                                    late = late.min(span.start);
+                                    true
+                                } else {
+                                    importer_only(calls, function)
+                                }
+                            });
+                        if kept && late != u32::MAX {
+                            late_uses.insert(*getter, late);
+                        }
+                        kept
                     })
                 })
             });
@@ -453,6 +480,7 @@ impl Check for NoWriteInPureComputation {
                 calls,
                 &contexts,
                 &literal_firsts,
+                &late_uses,
                 &declared,
                 hooked,
                 function,
@@ -556,6 +584,7 @@ fn literal_reads(
     calls: &Calls,
     contexts: &FxHashMap<FnId, Scope>,
     literal_firsts: &FxHashSet<SymbolId>,
+    late_uses: &FxHashMap<SymbolId, u32>,
     declared: &FxHashMap<SymbolId, u32>,
     hooked: bool,
     function: FnId,
@@ -563,6 +592,20 @@ fn literal_reads(
 ) -> bool {
     let start = calls.get(function).span.start;
     let initialized = |symbol: SymbolId| declared.get(&symbol).is_some_and(|end| *end <= start);
+    // The call creating the scope, which runs its first computation before it returns
+    // (`computes_at_creation`): a setter use of the module's own code after it is reached
+    // only past that first run (review 3 of lane B, F4).
+    let created = calls
+        .callbacks()
+        .find(|&(callback, role, _)| callback == function && role == Role::Compute)
+        .and_then(|(_, _, call)| calls.primitive(call))
+        .filter(|call| call.proven && !call.spread && computes_at_creation(call))
+        .map(|call| call.span.end);
+    let before = |getter: SymbolId| {
+        late_uses
+            .get(&getter)
+            .is_none_or(|&late| created.is_some_and(|end| end <= late))
+    };
     !hooked
         && matches!(contexts.get(&function), Some(Scope::Compute(_)))
         && calls.get(function).parent == Some(FnId::MODULE)
@@ -573,10 +616,33 @@ fn literal_reads(
                 Operand::Read(getter) => {
                     calls.plain_signal(getter)
                         && literal_firsts.contains(&getter)
+                        && before(getter)
                         && initialized(getter)
                 }
             })
         })
+}
+
+/// Whether `function` runs only once the module's evaluation completed (review 3 of lane B,
+/// F4): it is, or is written inside, a function of the module's top level that only an
+/// importer runs ([`Calls::exported_only`], no site in the module), not hoisted (an
+/// `export function` declaration is initialized at instantiation, so an import cycle's module
+/// evaluated first may call it before this module's body runs; a `const` binding is in its
+/// temporal dead zone until then) and not a class's (a class body runs where it is
+/// evaluated).
+fn importer_only(calls: &Calls, function: FnId) -> bool {
+    let mut outer = function;
+    while let Some(parent) = calls.get(outer).parent {
+        if parent == FnId::MODULE {
+            let info = calls.get(outer);
+            return info.kind == FunctionKind::Function
+                && !info.hoisted
+                && calls.exported_only(outer)
+                && calls.sites(outer).is_empty();
+        }
+        outer = parent;
+    }
+    false
 }
 
 /// Whether a setter call directly in a `runWithOwner` callback ([`OwnerWrite`]) leaves the

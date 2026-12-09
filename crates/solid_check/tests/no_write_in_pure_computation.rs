@@ -1659,7 +1659,8 @@ fn literal_reads_need_no_earlier_write_and_no_hook_review_b3() {
     for body in [
         "const [value, setValue] = createSignal(0, { ownedWrite: true });\nconst [, setTarget] = createSignal(0);\ncreateMemo(() => { setValue(1n); flush(); });\ncreateMemo(() => setTarget(value() + 1));",
         "const [value, setValue] = createSignal(0);\nconst [, setTarget] = createSignal(0);\ncreateEffect(() => 0, () => { setValue(1n); });\ncreateMemo(() => runWithOwner(null, flush));\ncreateMemo(() => setTarget(value() + 1));",
-        "const [value, setValue] = createSignal(0);\nconst [, setTarget] = createSignal(0);\nexport const write = () => setValue(1n);\ncreateMemo(() => setTarget(value() + 1));",
+        // A hoisted export an import cycle's module evaluated first may call.
+        "const [value, setValue] = createSignal(0);\nconst [, setTarget] = createSignal(0);\nexport function write() { setValue(1n); }\ncreateMemo(() => setTarget(value() + 1));",
         "const [value, setValue] = createSignal(0);\nconst [, setTarget] = createSignal(0);\nconst write = () => setValue(1n);\nqueueMicrotask(write);\ncreateMemo(() => setTarget(value() + 1));",
         "const [value, ...rest] = createSignal(0);\nconst [, setTarget] = createSignal(0);\ncreateMemo(() => setTarget(value() + 1));",
         "import { createSignal as s, setReadW\\u0061tch as watch } from \"solid-js\";\nconst [value, setValue] = createSignal(0);\ncreateMemo(() => { watch(() => { throw new Error(\"read hook\"); }); });\ncreateMemo(() => setValue(value() + 1));",
@@ -1671,6 +1672,16 @@ fn literal_reads_need_no_earlier_write_and_no_hook_review_b3() {
             "{body}\n{found:?}"
         );
     }
+    // Review 3 of lane B, F4: a `const` export only an importer runs, after the module's
+    // evaluation (its binding is in its temporal dead zone until the body reaches it, and an
+    // importer evaluates after this module, cycle or not): the memo's first read comes first.
+    let source = format!(
+        "{header}const [value, setValue] = createSignal(0);\nconst [, setTarget] = createSignal(0);\nexport const write = () => setValue(1n);\ncreateMemo(() => setTarget(value() + 1));"
+    );
+    assert_eq!(
+        spans(&source, &check_attested(RULE, &source)),
+        ["setTarget(value() + 1)"]
+    );
     // A setter's only other use is in a function nothing calls and nothing can reach (dead in
     // every build): its write never happens, the literal holds (`solid_equiv`'s `pure_writes`
     // m1: an unrendered component writing the signal).
@@ -1986,4 +1997,42 @@ fn owner_callbacks_and_async_prefixes_review3_f3() {
         "{IMPORTS}const [value, set] = createSignal(0);\nconst result = createMemo(() => runWithOwner(getOwner(), () => set(1)));\n"
     );
     assert!(check_unattested(RULE, &source).is_empty());
+}
+
+/// Review 3 of lane B, F4 (dev logs `REACTIVE_WRITE_IN_OWNED_SCOPE`, prod logs `1`): a live
+/// setter use in the module's own code after the memo's creation runs past its first
+/// computation, so the read there still holds the literal. One before it, or in a function,
+/// may write first.
+#[test]
+fn setter_uses_after_the_first_read_review3_f4() {
+    let header =
+        "const [value, setValue] = createSignal(0);\nconst [, setTarget] = createSignal(0);\n";
+    for tail in [
+        "const result = createMemo(() => setTarget(value() + 1));\ntry { console.log(result()); } catch (e) { console.log(e.message); }\nsetValue(1n);\n",
+        "const result = createMemo(() => setTarget(value() + 1));\nsetValue(1n);\nexport const later = () => 0;\n",
+        // Only an importer runs it, after the module's evaluation.
+        "const result = createMemo(() => setTarget(value() + 1));\nexport const bump = () => setValue(1n);\n",
+        "export const bump = () => { const go = () => setValue(1n); go(); };\nconst result = createMemo(() => setTarget(value() + 1));\n",
+    ] {
+        assert_eq!(
+            found(&format!("{header}{tail}")),
+            ["setTarget(value() + 1)"],
+            "{tail}"
+        );
+    }
+    for tail in [
+        // Before the creation.
+        "setValue(1n);\nconst result = createMemo(() => setTarget(value() + 1));\n",
+        // In a function the module may call before (hoisted), or that escapes.
+        "bump();\nconst result = createMemo(() => setTarget(value() + 1));\nfunction bump() { setValue(1n); }\n",
+        // A hoisted export an import cycle may call first; one the module also calls.
+        "const result = createMemo(() => setTarget(value() + 1));\nexport function bump() { setValue(1n); }\n",
+        "export const bump = () => setValue(1n);\nbump();\nconst result = createMemo(() => setTarget(value() + 1));\n",
+    ] {
+        let found = found(&format!("{header}{tail}"));
+        assert!(
+            !found.iter().any(|span| span == "setTarget(value() + 1)"),
+            "{tail}\n{found:?}"
+        );
+    }
 }
