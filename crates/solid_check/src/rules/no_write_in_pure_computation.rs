@@ -247,7 +247,6 @@ impl Check for NoWriteInPureComputation {
             owner_writes,
             cleanup,
             meta,
-            many: _,
             ..
         } = walk;
         // Merge gate B1: a cleanup registered here may create any scope of the module while

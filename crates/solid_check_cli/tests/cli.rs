@@ -4143,7 +4143,9 @@ fn the_program_fact_over_every_route() {
     let app_dep = importing("dep");
     let app_sibling = importing("./sibling");
     let app_vue = importing("./Widget.vue");
-    let cases: Vec<(&str, Vec<(&str, &str)>, &str)> = vec![
+    // (what the case is, the files it adds over the clean project, the reason it reads)
+    type Case<'a> = (&'a str, Vec<(&'a str, &'a str)>, &'a str);
+    let cases: Vec<Case> = vec![
         (
             "a sibling module installs a read hook",
             vec![(
