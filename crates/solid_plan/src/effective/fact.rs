@@ -735,7 +735,11 @@ fn confine(element: &Element, effective: &mut Effective, placement: Placement) {
                                     }
                                 ))
                                 && !matches!(write.value, WriteValue::Dynamic { .. })
-                                && parser_stable(write)
+                                && (parser_stable(write)
+                                    || (writer
+                                        && client
+                                        && attribute.name == "innerHTML"
+                                        && inner_html_stable(write)))
                         })
                         && single_writes(&attribute.writes)
                         && !(tag == "select" && names[index] == "value")
@@ -975,6 +979,22 @@ fn parser_stable(write: &Write) -> bool {
                 && !((class || style) && spaced(text))
                 && !(style && text.contains(['\'', '"', '\\']))
         })
+}
+
+/// Whether the client's `innerHTML` property write `write` (the element's content writer)
+/// leaves what its text says, a line feed included (review B4): the property hands the text
+/// as it is to the fragment parser, which keeps a line feed where it is (no attribute value,
+/// no template, no start tag before it to drop a `<pre>`'s first one). Any other control
+/// character (a carriage return the parser normalizes, a NUL) stays [`parser_stable`]'s.
+fn inner_html_stable(write: &Write) -> bool {
+    matches!(write.path, WritePath::Dom { .. })
+        && !write.target.chars().any(char::is_control)
+        && match &write.value {
+            WriteValue::Text(text) | WriteValue::Folded(Confident::Str(text)) => {
+                text.chars().all(|c| c == '\n' || !c.is_control())
+            }
+            _ => false,
+        }
 }
 
 /// Whether a child property's write is a content operation with content: not a template

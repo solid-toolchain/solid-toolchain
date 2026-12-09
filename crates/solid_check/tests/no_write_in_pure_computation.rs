@@ -1585,3 +1585,47 @@ fn module_memo_reads_a_literal_signal() {
         assert_eq!(spans(&source, &check(RULE, &source)), expected, "{body}");
     }
 }
+
+/// Review B3 (`literal_reads`): the read signal holds its literal only where no write of it may
+/// run first, and no read hook the module may install under any name.
+/// - `signal-after-flush`: an `ownedWrite` signal written `1n` in an earlier memo (no throw),
+///   then `value() + 1` throws a `TypeError` before the write.
+/// - an effect's apply half (`setValue(1n)`) `flush()` runs from `runWithOwner(null, …)` in an
+///   earlier memo: no owner, no throw (the twin wrote `1n`).
+/// - `signal-escaped-hook`: `setReadWatch` imported under another name;
+///   `signal-facade-hook`: a facade's `export { setReadWatch as watch } from "solid-js"`.
+#[test]
+fn literal_reads_need_no_earlier_write_and_no_hook_review_b3() {
+    let header = "import { createSignal, createMemo, createEffect, flush, runWithOwner } from \"solid-js\";\n";
+    for body in [
+        "const [value, setValue] = createSignal(0, { ownedWrite: true });\nconst [, setTarget] = createSignal(0);\ncreateMemo(() => { setValue(1n); flush(); });\ncreateMemo(() => setTarget(value() + 1));",
+        "const [value, setValue] = createSignal(0);\nconst [, setTarget] = createSignal(0);\ncreateEffect(() => 0, () => { setValue(1n); });\ncreateMemo(() => runWithOwner(null, flush));\ncreateMemo(() => setTarget(value() + 1));",
+        "const [value, setValue] = createSignal(0);\nconst [, setTarget] = createSignal(0);\nconst write = () => setValue(1n);\ncreateMemo(() => setTarget(value() + 1));",
+        "const [value, ...rest] = createSignal(0);\nconst [, setTarget] = createSignal(0);\ncreateMemo(() => setTarget(value() + 1));",
+        "import { createSignal as s, setReadW\\u0061tch as watch } from \"solid-js\";\nconst [value, setValue] = createSignal(0);\ncreateMemo(() => { watch(() => { throw new Error(\"read hook\"); }); });\ncreateMemo(() => setValue(value() + 1));",
+    ] {
+        let source = format!("{header}{body}");
+        let found = spans(&source, &check(RULE, &source));
+        assert!(
+            !found.iter().any(|span| span.contains("value() + 1")),
+            "{body}\n{found:?}"
+        );
+    }
+    // Writes in a synchronous memo throw first in the development build: the literal holds.
+    let body = "const [value, setValue] = createSignal(0);\nconst [, setTarget] = createSignal(0);\ncreateMemo(() => { try { setValue(1n); } catch {} });\ncreateMemo(() => setTarget(value() + 1));";
+    let source = format!("{header}{body}");
+    assert_eq!(
+        spans(&source, &check(RULE, &source)),
+        ["setValue(1n)", "setTarget(value() + 1)"]
+    );
+    // The facade, proven by the host, and the same import with nothing proven.
+    use solid_semantic::values::Exported;
+    let facade = |source: &str, name: &str| {
+        (source == "./watch.js" && name == "watch")
+            .then(|| Exported::Solid("setReadWatch".to_owned()))
+    };
+    let nothing = |_: &str, _: &str| None;
+    let body = "import { watch } from \"./watch.js\";\nconst [value, setValue] = createSignal(0);\ncreateMemo(() => { watch(() => { throw new Error(\"read hook\"); }); });\ncreateMemo(() => setValue(value() + 1));";
+    assert!(hosted(body, &client(), &facade).is_empty());
+    assert_eq!(hosted(body, &client(), &nothing), ["setValue(value() + 1)"]);
+}

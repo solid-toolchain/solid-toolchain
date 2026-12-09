@@ -112,6 +112,22 @@ export const result = () => [store.count, store.flag, store.items.length];"#,
         value: "[0,false,1]",
         landed: false,
     },
+    // Reported, each: an update and a compound write whose reads return a seed's literal
+    // (Solid 2.0.4's `get` trap, untracked, no node), then the writes after them.
+    Probe {
+        name: "module body writes after an update and a compound write",
+        source: r#"import { createStore } from "solid-js";
+const [store] = createStore({ a: 0, b: 0, c: 1, d: "" });
+store.a++;
+store.b = 2;
+store.c += 2;
+store.d ||= "x";
+export const App = () => <p>{store.a}</p>;
+export const result = () => [store.a, store.b, store.c, store.d];"#,
+        reported: true,
+        value: "[0,0,1,\"\"]",
+        landed: false,
+    },
     Probe {
         name: "module body writes in loops entered at once",
         source: r#"import { createStore } from "solid-js";
@@ -195,7 +211,9 @@ const [state, setState] = createStore({ count: 1, name: "" });
 setTimeout(() => { state.count += 2; state.name ||= "x"; });
 export const App = () => <p />;
 export const result = () => [state.count, state.name];"#,
-        reported: true,
+        // Review B1: the write's own read runs first, in a timer, after code that may have read
+        // the store tracked (a node: core's `read()` and its hooks, not proven): silent.
+        reported: false,
         value: "[1,\"\"]",
         landed: false,
     },

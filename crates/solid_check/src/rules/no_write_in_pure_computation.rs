@@ -191,6 +191,7 @@ impl Check for NoWriteInPureComputation {
             constant: false,
             exporting: 0,
             literal_firsts: FxHashSet::default(),
+            signal_setters: FxHashMap::default(),
             declared: FxHashMap::default(),
             writes: Vec::new(),
             members: FxHashSet::default(),
@@ -200,7 +201,8 @@ impl Check for NoWriteInPureComputation {
         };
         walk.visit_program(&cx.module.program);
         // Whether the module may install Solid's read hook (`setReadWatch`), whose code runs at
-        // every read ([`literal_reads`]): as the templates' fact (M6 P1) judges it.
+        // every read ([`literal_reads`]): as the templates' fact (M6 P1) judges it, the
+        // import's decoded name and a facade's re-export too (`CheckCx::reaches_solid`).
         let hooked = {
             let text = cx.source();
             text.contains("setReadWatch")
@@ -211,11 +213,14 @@ impl Check for NoWriteInPureComputation {
                     .scoping
                     .root_unresolved_references()
                     .contains_key("require")
+                // Review B3: under another name (a facade's re-export, an escaped import name).
+                || cx.reaches_solid(&["setReadWatch"])
         };
         let Walk {
             tuples,
             plain_options,
-            literal_firsts,
+            mut literal_firsts,
+            signal_setters,
             declared,
             mut writes,
             cleanup,
@@ -271,6 +276,34 @@ impl Check for NoWriteInPureComputation {
         let contexts = contexts(calls, &component, &many);
         if contexts.is_empty() {
             return;
+        }
+        // Review B3: a getter holds its literal at the write only where nothing else may write
+        // it first: every use of its setter is a direct call in a synchronous compute function
+        // (the development build throws there before writing: no `ownedWrite`, which
+        // `setters` rules out), never an effect's apply half `flush()` may run, a
+        // `runWithOwner(null, …)` callback, a handler.
+        {
+            let mut guarded: FxHashMap<SymbolId, usize> = FxHashMap::default();
+            for write in &writes {
+                if write.synchronous
+                    && matches!(
+                        contexts.get(&calls.enclosing(write.span.start)),
+                        Some(Scope::Compute(_))
+                    )
+                {
+                    *guarded.entry(write.setter).or_default() += 1;
+                }
+            }
+            let scoping = &cx.facts.scoping;
+            literal_firsts.retain(|getter| {
+                signal_setters.get(getter).is_some_and(|setter| {
+                    setter.is_none_or(|setter| {
+                        setters.contains_key(&setter)
+                            && guarded.get(&setter).copied().unwrap_or(0)
+                                == scoping.get_resolved_reference_ids(setter).len()
+                    })
+                })
+            });
         }
         let region = calls.region(contexts.keys().copied());
         let mut created: FxHashMap<FnId, bool> = FxHashMap::default();
@@ -601,6 +634,9 @@ struct Walk<'w, 'c, 'a> {
     /// The getters of `[getter, …] = …` patterns whose call's first argument is a primitive
     /// literal but a `BigInt` ([`Operand::Literal`]).
     literal_firsts: FxHashSet<SymbolId>,
+    /// The setter bound beside each of [`Walk::literal_firsts`] (`None`: no setter bound, no
+    /// rest); absent where the pattern binds it otherwise.
+    signal_setters: FxHashMap<SymbolId, Option<SymbolId>>,
     /// The end of the declarator binding each `[getter, setter]` pattern's two names: where
     /// they are initialized ([`literal_reads`]).
     declared: FxHashMap<SymbolId, u32>,
@@ -629,6 +665,8 @@ struct Frame {
     jsx: u32,
     /// The walk is in its parameter list.
     parameters: bool,
+    /// Neither `async` nor a generator: its own code runs where it is called.
+    synchronous: bool,
 }
 
 /// A call by an identifier's name (see [`Walk::writes`]).
@@ -639,6 +677,8 @@ struct Write {
     setter: SymbolId,
     /// In the parameter list (a default).
     parameter: bool,
+    /// Its function is neither `async` nor a generator ([`Frame::synchronous`]).
+    synchronous: bool,
     /// The operands of its one argument, where that argument is a [`Operand`] or a binary
     /// operation of two that converts without throwing when both are primitives but a
     /// `BigInt` ([`arithmetic`]); `None` for any other argument list.
@@ -689,12 +729,13 @@ impl Walk<'_, '_, '_> {
         }
     }
 
-    fn enter(&mut self, node: NodeId) {
+    fn enter(&mut self, node: NodeId, synchronous: bool) {
         let scope = self.scopes.contains(&node);
         self.frames.push(Frame {
             scope,
             jsx: 0,
             parameters: false,
+            synchronous,
         });
     }
 
@@ -801,6 +842,7 @@ impl<'a> Visit<'a> for Walk<'_, '_, 'a> {
             && let Some(symbol) = self.symbol(callee)
         {
             let parameter = frame.parameters;
+            let synchronous = frame.synchronous;
             let operands = match call.arguments.as_slice() {
                 [Argument::BinaryExpression(binary)] if arithmetic(binary.operator) => self
                     .operand(&binary.left)
@@ -817,6 +859,7 @@ impl<'a> Visit<'a> for Walk<'_, '_, 'a> {
                 callee: callee.span,
                 setter: symbol,
                 parameter,
+                synchronous,
                 operands,
             });
         }
@@ -890,6 +933,18 @@ impl<'a> Visit<'a> for Walk<'_, '_, 'a> {
                         .is_some_and(primitive_literal)
                 {
                     self.literal_firsts.insert(symbol);
+                    let setter = match pattern.elements.get(1) {
+                        Some(ArrayPatternElement::BindingIdentifier(setter)) => {
+                            setter.symbol_id.get().map(Some)
+                        }
+                        None | Some(ArrayPatternElement::Elision(_)) if pattern.rest.is_none() => {
+                            Some(None)
+                        }
+                        _ => None,
+                    };
+                    if let Some(setter) = setter {
+                        self.signal_setters.insert(symbol, setter);
+                    }
                 }
             }
             BindingPattern::BindingIdentifier(name)
@@ -928,14 +983,14 @@ impl<'a> Visit<'a> for Walk<'_, '_, 'a> {
             self.scopes.insert(function.node_id());
         }
         self.arity(function.node_id(), &function.params);
-        self.enter(function.node_id());
+        self.enter(function.node_id(), !function.r#async && !function.generator);
         walk::walk_function(self, function, flags);
         self.frames.pop();
     }
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
         self.arity(arrow.node_id(), &arrow.params);
-        self.enter(arrow.node_id());
+        self.enter(arrow.node_id(), !arrow.r#async);
         walk::walk_arrow_function_expression(self, arrow);
         self.frames.pop();
     }

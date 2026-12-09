@@ -88,6 +88,31 @@ global timer is not in executes' list of steps that complete, so what follows it
   The executes filter asks at the root identifier: each level's read is an own data key of a
   plain literal, which the proxy's `get` trap serves without user code. `solid-js/store` does
   not exist in Solid 2.0.4 (`removed-api` reports the import).
+
+  **Updates, compound writes and reads** (`store.n++`, `store.n += 1`, `store.f ||= true`,
+  `const v = store.n`): the write itself is reported, and so is what follows it, where the read
+  is proven to complete. The store is a closed seed: a one-argument `createStore` over an object
+  literal of static keys (no spread, accessor or method), not exported; its setter never
+  referenced; every reference of the store a static member read or write in the module's own
+  code (outside JSX, classes, calls through it and `?.`), or anywhere in a function of the
+  module's top level only an importer runs (exported, no site in the module: nothing of it runs
+  during the module's evaluation, where any read of an import already stops the proof). The read
+  is then an untracked read with no node, which Solid 2.0.4's `get` trap serves from the seed
+  (development: `checkForeignRead`, and the post-await check while an async flight is open); it
+  completes where the module may patch none of the F4 groups `ArrayProto`, `ObjectProto`,
+  `FunctionProto`, `Error`, `Timer`, `Diagnostics` and `StoreRead` (`Map`, `WeakRef`,
+  `copies`, `running`, `deref`, `getFunctionName`). The key holds a primitive literal (a
+  compound write's right-hand side a literal too, never a `BigInt`: `1n + 1` throws).
+- **What reaches the trap** (review B1): a write is reported only where its value and key are
+  evaluated without a throw first, the executes filter asked at the whole assignment (its
+  right-hand side, computed key and, for an update, a compound or a logical write, its read). A
+  deeper path's right-hand side must be a literal.
+- **A diagnostics listener** (review B2): the development warning for a write outside its setter
+  calls every `OBSERVE.diagnostics.subscribe` listener synchronously, and one may throw. Past a
+  write (and a read), nothing is proven in a module that may reach `OBSERVE` by its own code:
+  imported under any name (decoded, `OBSERVE as O`, a facade's re-export the host's summaries
+  prove), through a namespace, `require` or `import()`. Another module's own listener is the
+  premise.
 - **No setter can be open**: the write is in the own code of a global timer's callback, of a
   registration the rule reads, in a module that may neither replace nor cancel a timer.
   - **The registration**: `setTimeout(cb)`, `setTimeout(cb, 10)`, `setInterval(cb, 10)`, a whole
@@ -177,7 +202,9 @@ handler, a root that is not a fresh literal, every compile host's module, functi
 calls (but a `const` passed by name only to it), named function expressions, nested callbacks,
 microtasks, effects, cleanups, component bodies, a logical assignment in the module body whose
 seed does not prove the write (or a store whose setter or a member call may have changed the
-key), timers outside a known client
+key), an update, compound or logical write in a timer (review B1: its read runs first, after
+code that may have read the store tracked: a node, whose core `read()` runs devtools hooks not
+proven), timers outside a known client
 build, a store reached through props or an import, and every write in a checked file with no
 type layer.
 
@@ -190,9 +217,10 @@ module may replace the array iterator (F4)); in a
 function executes does not prove invoked (an event handler, `onMount`, an exported function that
 is not component-shaped, a component of a module that may throw first); a second write in the
 same timer callback (a store write is a proxy's trap; the module body's writes complete, see
-above); in the module body, a step after an update (`store.n++`) or a logical store write (the
-read through the proxy's `get` trap runs the dev build's foreign-read check and hooks, not yet
-in `completes`' list: a follow-up, not a limit); `requestAnimationFrame` and
+above); in the module body, a step after a read of a store that is not a closed seed (a
+reference in a function the module may run, in JSX or a class, the setter referenced: a node
+may exist, and core's `read()` runs hooks no fact proves), or past a write in a module that may
+reach `OBSERVE`; `requestAnimationFrame` and
 `requestIdleCallback`; a registration not written as a whole statement (`const id =
 setTimeout(…)`), or with a delay that is not a number literal; and every module the declines
 silence.

@@ -181,7 +181,32 @@
 //!   fresh array literal, an object literal with no `__proto__` key, or no seed. Outside a
 //!   setter Solid 2.0.4's `set` and `deleteProperty` traps return `true`; development first
 //!   warns (`WeakMap`, `Set`, `RegExp#test`, `String`, `JSON.stringify`, `console.warn`). The
-//!   module body never runs inside a setter (ruling O7). The value is a step of its own;
+//!   module body never runs inside a setter (ruling O7). The value is a step of its own. Never
+//!   where the module may reach Solid's `OBSERVE` by its own code ([`Attests::observed`], or an
+//!   `import()`): the warning calls its diagnostics listeners synchronously, and one may throw
+//!   (review B2);
+//! - **An untracked read of a store's key in the module's own code**, made by an update
+//!   (`s.key++`, `--`), a compound assignment (`s.key += v`) or a logical one (`s.key ||= v`,
+//!   `&&=`, `??=`), and the write that follows it ([`Hazard::StoreWrite`] too, in the client
+//!   build only where F4 answers that the module leaves [`STORE_READ`] and [`STORE_WRITE`]
+//!   intact; [`Items::close_store_reads`]): `s` the store of a module-level `createStore` over
+//!   one object literal (not exported, no option), `key` a static or string literal key (not
+//!   `constructor`, `prototype` or `__proto__`) holding a primitive literal there (its last
+//!   definition, no spread, no computed key), the setter never referenced, and every reference
+//!   of `s` the object of such a member (no `?.`, never called) in the module's own code,
+//!   outside JSX and classes, or anywhere in a function of the module's top level only an
+//!   importer runs ([`Calls::exported_only`], no site here: nothing of it runs during the
+//!   module's evaluation, where a read of an import is no step this list holds). Then no tracked read of the store ever ran (the module body runs
+//!   on an empty stack, where Solid 2.0.4 has restored `tracking`, `context`, `writeScopes`,
+//!   `strictRead` and its copy's `running` in `finally`s: owner ruling O7's reason), so the
+//!   key has no node and the store no staging: every build's `get` trap serves the seed's own
+//!   data value straight from the literal (no getter, `isWrappable` of a primitive is
+//!   `false`); development first checks a foreign read (`Solid$$copies`, `console.warn`) and,
+//!   while an async computation's flight is open, the post-await read (`hasOwnProperty.call`,
+//!   `Error.captureStackTrace`'s call sites, `queueMicrotask`, a `RegExp`'s `exec`). The update
+//!   converts that primitive (no user code: a literal is no symbol), a compound only with a
+//!   primitive literal right-hand side and no bigint on either side (no `TypeError`), a logical
+//!   one tests it; the write is the store write above;
 //! - **A loop entered at once** (its body runs a first time; later iterations stay
 //!   [`Completion::looped`]): a `for` with no test, a truthy literal test or a [`counted`] one
 //!   (`for (let i = 0; i < 3; i++)`: a single numeric declarator, compared to a number literal
@@ -403,7 +428,9 @@ enum Hazard {
     /// takes as is ([`Completion::delivers`]), outside ruling E's context.
     Component(FnId, u32),
     /// A write to a store's read proxy in the module's own code ([`Items::store_write`]):
-    /// `store.key = value` or `delete store.key`. In the client build, where `proven` (F4
+    /// `store.key = value` or `delete store.key`; or an untracked read of a seed's primitive
+    /// key an update, a compound or a logical assignment makes, and its write
+    /// ([`Items::close_store_reads`]). In the client build, where `proven` (F4
     /// vouches for what the development build's warning runs: [`STORE_WRITE`]), Solid 2.0.4's
     /// `set` or `deleteProperty` trap returns `true` at once (no setter is open in a module
     /// body: owner ruling O7), development warning first; abrupt in any other build (the
@@ -557,6 +584,15 @@ pub struct Attests {
     /// The compiler binds dynamic attributes in an effect (`effectWrapper` attested on): they
     /// are computed after every insert of their template (fact M6's piece P4).
     pub effect_wrapper: bool,
+    /// The module may reach Solid's `OBSERVE` by its own code (review B2): a diagnostics
+    /// listener it subscribes runs synchronously inside a development build's warning (a
+    /// store write outside its setter: [`Hazard::StoreWrite`]) and may throw. Another
+    /// module's own listener is the premise.
+    pub observed: bool,
+    /// The module may reach Solid's `setReadWatch` by its own code, under any name (review B3:
+    /// a facade's re-export, an escaped import name): a read hook it installs runs at every
+    /// read ([`Completion::templates`]' `hooked`).
+    pub watched: bool,
 }
 
 /// What `createComponent` relies on to call a component at once ([`Completion::renders`]) (Solid 2.0.4's client build:
@@ -593,6 +629,23 @@ const STORE_WRITE: &[Builtin] = &[
     Builtin::ObjectProto,
     Builtin::Conversions,
     Builtin::Diagnostics,
+];
+/// What Solid 2.0.4's development build runs in a store proxy's `get` trap for an untracked
+/// read of an own data key with no node, outside any setter ([`Items::close_store_reads`]):
+/// `checkForeignRead` (the copies' shared record, `console.warn` through `warnOnce`) and,
+/// while an async computation's flight is open, `checkPostAwaitRead`: `hasOwnProperty`'s
+/// `call` on the seed, `attributedFlight`'s `Error.captureStackTrace` and `stackTraceLimit`,
+/// `Array.isArray` and an array's iteration over the call sites, their `getFunctionName`, a
+/// `RegExp`'s `exec`, `queueMicrotask`, the flights' `Map` and `WeakRef`s and the
+/// diagnostics of [`STORE_WRITE`]. Production runs none of it.
+const STORE_READ: &[Builtin] = &[
+    Builtin::ArrayProto,
+    Builtin::ObjectProto,
+    Builtin::FunctionProto,
+    Builtin::Error,
+    Builtin::Timer,
+    Builtin::Diagnostics,
+    Builtin::StoreRead,
 ];
 
 /// What `merge` and `omit` rely on to build a view of the sources [`Items::view`] accepts
@@ -1108,6 +1161,8 @@ impl Completion {
             components,
             dom,
             effect_wrapper,
+            observed,
+            watched,
         } = attests;
         let count = calls.functions().len();
         let mut items = Items {
@@ -1120,6 +1175,7 @@ impl Completion {
             hoists: FxHashSet::default(),
             hoist: None,
             meta_env,
+            observed,
             components,
             arguments: Vec::new(),
             intact,
@@ -1211,16 +1267,33 @@ impl Completion {
             provider_items: Vec::new(),
             component_elements: Vec::new(),
             finalizing: None,
+            seeds: FxHashMap::default(),
+            seed_literals: FxHashMap::default(),
+            store_members: FxHashMap::default(),
+            callees: FxHashSet::default(),
+            nested_code: 0,
+            store_reads: Vec::new(),
         };
         items.record.walked[FnId::MODULE.index()] = true;
         items.visit_program(program);
         items.close_views();
+        items.close_store_reads();
         items.close_dynamics();
         items.close_providers();
         items.close_contexts(calls);
         items.signals();
         items.bindings();
         let dynamic = items.walk.imports;
+        if dynamic {
+            // Review B2: a module loaded by `import()` may hand this one `OBSERVE`.
+            for items in &mut items.record.items {
+                for item in items {
+                    if let Hazard::StoreWrite(proven) = &mut item.hazard {
+                        *proven = false;
+                    }
+                }
+            }
+        }
         let mut arguments = std::mem::take(&mut items.arguments);
         // A first parameter referenced otherwise than as `props.k` (passed, spread, written,
         // aliased, `props?.k`, `props[k]`, a type query): not [`Shape::Reads`]. (`delete
@@ -1256,7 +1329,7 @@ impl Completion {
         let mut record = items.record;
         record.templates.dom = dom;
         record.templates.effect_wrapper = effect_wrapper;
-        record.templates.hook(program, scoping, dynamic);
+        record.templates.hook(program, scoping, dynamic || watched);
         record.deferred = outermost(std::mem::take(&mut record.deferred));
         record.reordered = outermost(std::mem::take(&mut record.reordered));
         record.getters = outermost(std::mem::take(&mut record.getters));
@@ -1777,6 +1850,94 @@ fn keys(pattern: &ObjectPattern<'_>) -> Option<Box<[CompactStr]>> {
 /// or no seed (a fresh `{}`). The root is the first argument, or the second where the first is
 /// a function literal (a derived store) and always for `createProjection`. A value from
 /// elsewhere may be `markRaw`'d, ingested by a shallow store or of an unwrappable class.
+/// A member's key, where it is static or a string literal (no conversion runs).
+fn static_key<'b>(member: &'b MemberExpression<'_>) -> Option<&'b str> {
+    match member {
+        MemberExpression::StaticMemberExpression(member) => Some(member.property.name.as_str()),
+        MemberExpression::ComputedMemberExpression(member) => {
+            match member.expression.without_parentheses() {
+                Expression::StringLiteral(key) => key.value.as_str(),
+                _ => None,
+            }
+        }
+        MemberExpression::PrivateFieldExpression(_) => None,
+    }
+}
+
+/// Whether `expression` is a primitive literal (TypeScript's wrappers aside): `Some(bigint)`.
+fn primitive_literal(expression: &Expression<'_>) -> Option<bool> {
+    match expression.get_inner_expression() {
+        Expression::NumericLiteral(_)
+        | Expression::StringLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_) => Some(false),
+        Expression::TemplateLiteral(template) if template.expressions.is_empty() => Some(false),
+        Expression::BigIntLiteral(_) => Some(true),
+        _ => None,
+    }
+}
+
+/// Whether a compound assignment's right-hand side is a primitive literal other than a bigint:
+/// with a seed's such literal, the operator converts primitives and never throws.
+fn operand_literal(expression: &Expression<'_>) -> bool {
+    primitive_literal(expression) == Some(false)
+}
+
+/// The key of a seed's property ([`seed_keys`]): a static one or a string literal; `None` for
+/// a spread or a computed key (any key).
+fn seed_key<'p>(property: &'p ObjectPropertyKind<'_>) -> Option<(&'p str, Option<bool>)> {
+    let (key, literal) = match property {
+        ObjectPropertyKind::ObjectProperty(property) => {
+            (&property.key, primitive_literal(&property.value))
+        }
+        // A method or accessor: its key holds no literal.
+        ObjectPropertyKind::MethodProperty(method) => (&method.key, None),
+        ObjectPropertyKind::SpreadProperty(_) => return None,
+    };
+    let key = match key {
+        PropertyKey::StaticIdentifier(key) => key.name.as_str(),
+        PropertyKey::StaticStringLiteral(key) | PropertyKey::StringLiteral(key) => {
+            key.value.as_str()?
+        }
+        _ => return None,
+    };
+    Some((key, literal))
+}
+
+/// Writes into `keys`, under `store`, the keys of the object literal `object` whose last
+/// definition is a plain property holding a primitive literal (whether a bigint), two passes in
+/// order; `false` (nothing written) where a key may be any (a spread or a computed key). A later
+/// accessor, method or other value takes its key out. One map for every store: no allocation
+/// per seed.
+fn seed_keys(
+    keys: &mut FxHashMap<(SymbolId, CompactStr), bool>,
+    store: SymbolId,
+    object: &ObjectExpression<'_>,
+) -> bool {
+    if object.properties.iter().any(|property| {
+        solid_kernel::work::tick();
+        seed_key(property).is_none()
+    }) {
+        return false;
+    }
+    for property in &object.properties {
+        solid_kernel::work::tick();
+        let Some((key, literal)) = seed_key(property) else {
+            continue;
+        };
+        let key = (store, CompactStr::from(key));
+        match literal {
+            Some(bigint) => {
+                keys.insert(key, bigint);
+            }
+            None => {
+                keys.remove(&key);
+            }
+        }
+    }
+    true
+}
+
 fn wraps(primitive: SolidPrimitive, call: &CallExpression<'_>) -> bool {
     let first = call.arguments.first();
     let derived = primitive == SolidPrimitive::CreateProjection
@@ -2807,6 +2968,8 @@ struct Items<'w> {
     /// and its span.
     hoist: Option<(usize, Span)>,
     meta_env: bool,
+    /// [`Attests::observed`].
+    observed: bool,
     /// The host attests an output whose components' tags may complete ([`Completion::of`]).
     components: bool,
     /// The starts of the reads of an unresolved `arguments`.
@@ -2929,6 +3092,35 @@ struct Items<'w> {
     component_elements: Vec<(Span, Span, u32)>,
     /// The innermost try with a finalizer's function. Mount declines returns in its own code.
     finalizing: Option<FnId>,
+    /// The stores of [`Items::stores`] a module-level `createStore` over one object literal
+    /// makes (no option, the declaration not exported), with their seed
+    /// ([`Items::close_store_reads`]).
+    seeds: FxHashMap<SymbolId, Option<SymbolId>>,
+    /// By store of [`Items::seeds`] and key, the keys whose last definition in the seed is a
+    /// primitive literal, whether that literal is a bigint ([`seed_keys`]).
+    seed_literals: FxHashMap<(SymbolId, CompactStr), bool>,
+    /// By store of [`Items::seeds`], how many of its references are the object of a static
+    /// member or one under a string literal key, with no `?.`, not called, in the module's own
+    /// code outside JSX and classes: an untracked read or write of the proxy.
+    store_members: FxHashMap<SymbolId, usize>,
+    /// The callees (by span) of the calls, `new`s and tagged templates walked: a member called
+    /// is no plain read.
+    callees: FxHashSet<(u32, u32)>,
+    /// How many JSX elements, fragments and classes the walk is in.
+    nested_code: u32,
+    /// The steps of the module's own code an untracked store read makes, by index in its
+    /// items ([`Items::close_store_reads`]).
+    store_reads: Vec<(usize, SymbolId, CompactStr, StoreStep)>,
+}
+
+/// What a step reading a seed's key needs of its literal ([`Items::close_store_reads`]).
+#[derive(Clone, Copy)]
+enum StoreStep {
+    /// The read itself, a logical assignment's write, an update: any primitive literal.
+    Read,
+    /// A compound assignment's operation and write: a right-hand side that is a primitive
+    /// literal other than a bigint (`rhs`), and a seed's literal other than a bigint.
+    Compound { rhs: bool },
 }
 
 /// What a `merge` or `omit` source holds (M14-P2, [`Items::view`]).
@@ -3084,6 +3276,147 @@ impl Items<'_> {
             && wraps(primitive.primitive, call)
         {
             self.stores.insert(symbol);
+            if primitive.primitive == SolidPrimitive::CreateStore
+                && primitive.getter == Some(symbol)
+                && call.arguments.len() == 1
+                && !self.exporting
+                && self.stack.last() == Some(&Some(FnId::MODULE))
+                && let Some(Expression::ObjectExpression(object)) = call.arguments[0]
+                    .as_expression()
+                    .map(Expression::get_inner_expression)
+                && seed_keys(&mut self.seed_literals, symbol, object)
+            {
+                self.seeds.insert(symbol, primitive.setter);
+            }
+        }
+    }
+
+    /// The store of [`Items::seeds`] and the key `member` reads in the module's own code,
+    /// where that key holds a primitive literal in the seed: no `?.`, a static key or a string
+    /// literal one, not `constructor`, `prototype` or `__proto__` (the trap's
+    /// `hasOwnProperty.call` path).
+    fn seeded_key(&self, member: &MemberExpression<'_>) -> Option<(SymbolId, CompactStr)> {
+        if self.stack.last() != Some(&Some(FnId::MODULE)) || member.optional() {
+            return None;
+        }
+        let key = static_key(member)?;
+        if matches!(key, "constructor" | "prototype" | "__proto__") {
+            return None;
+        }
+        let Expression::Identifier(object) = member.object() else {
+            return None;
+        };
+        let symbol = self.symbol(object)?;
+        let key = (symbol, CompactStr::from(key));
+        self.seed_literals.contains_key(&key).then_some(key)
+    }
+
+    /// Records the item just pushed, `step` reading `member`'s key, for
+    /// [`Items::close_store_reads`] where it is a seed's key ([`Items::seeded_key`]).
+    fn store_step(&mut self, member: &MemberExpression<'_>, step: StoreStep) {
+        if let Some((symbol, key)) = self.seeded_key(member)
+            && let Some(index) = self.record.items[FnId::MODULE.index()].len().checked_sub(1)
+        {
+            self.store_reads.push((index, symbol, key, step));
+        }
+    }
+
+    /// A plain read of a seed's key (`store.key`, `store["key"]`): the getter step just pushed
+    /// for it, recorded for [`Items::close_store_reads`].
+    fn store_read(&mut self, expression: &Expression<'_>) {
+        if let Some(member) = expression.as_member_expression()
+            && self.record.items[FnId::MODULE.index()]
+                .last()
+                .is_some_and(|item| {
+                    item.span == member.span()
+                        && matches!(item.hazard, Hazard::Always(Kind::Getter))
+                })
+        {
+            self.store_step(member, StoreStep::Read);
+        }
+    }
+
+    /// Counts `member` among [`Items::store_members`] where it is such a use of a store of
+    /// [`Items::seeds`].
+    fn store_member(&mut self, member: &MemberExpression<'_>) {
+        if self.nested_code != 0
+            || self.stack.last() != Some(&Some(FnId::MODULE))
+            || member.optional()
+            || static_key(member).is_none()
+            || self
+                .callees
+                .contains(&(member.span().start, member.span().end))
+        {
+            return;
+        }
+        if let Expression::Identifier(object) = member.object()
+            && let Some(symbol) = self.symbol(object)
+            && self.seeds.contains_key(&symbol)
+        {
+            *self.store_members.entry(symbol).or_default() += 1;
+        }
+    }
+
+    /// Counts a reference of a seeded store among [`Items::store_members`] where it is in the
+    /// code of a function of the module's top level that runs only from an importer
+    /// ([`Calls::exported_only`], no site in the module): nothing of it runs during the module's
+    /// evaluation, where any read of an import is a step no proof passes (an importer's code
+    /// runs only through one). Whatever it does with the store (a tracked read, the proxy
+    /// handed out) comes after every module-body step.
+    fn dormant_store_use(&mut self, identifier: &IdentifierReference<'_>) {
+        let Some(&Some(outer)) = self.stack.get(1) else {
+            return;
+        };
+        if self.stack.first() != Some(&Some(FnId::MODULE))
+            || self.calls.get(outer).parent != Some(FnId::MODULE)
+            // A class body runs its static blocks and fields where the class is evaluated.
+            || self.calls.get(outer).kind != crate::calls::FunctionKind::Function
+            || !self.calls.exported_only(outer)
+            || !self.calls.sites(outer).is_empty()
+        {
+            return;
+        }
+        if let Some(symbol) = self.symbol(identifier)
+            && self.seeds.contains_key(&symbol)
+        {
+            *self.store_members.entry(symbol).or_default() += 1;
+        }
+    }
+
+    /// Records `callee`, a call's, `new`'s or tagged template's, among [`Items::callees`].
+    fn callee(&mut self, callee: &Expression<'_>) {
+        let span = callee.get_inner_expression().span();
+        self.callees.insert((span.start, span.end));
+    }
+
+    /// Proves the steps [`Items::store_reads`] recorded where their store is closed: the setter
+    /// never referenced, every reference of the store one [`Items::store_members`] counts (no
+    /// tracked read, no raw value handed out, nothing written), so each read is an untracked
+    /// one of the seed's own literal; each then completes in the client build where F4 vouches
+    /// for [`STORE_READ`] and [`STORE_WRITE`] (`Hazard::StoreWrite`).
+    fn close_store_reads(&mut self) {
+        let reads = std::mem::take(&mut self.store_reads);
+        if reads.is_empty() {
+            return;
+        }
+        let proven = !self.observed && self.intact(STORE_READ) && self.intact(STORE_WRITE);
+        for (index, store, key, step) in reads {
+            solid_kernel::work::tick();
+            let Some(&setter) = self.seeds.get(&store) else {
+                continue;
+            };
+            let closed = setter
+                .is_none_or(|setter| self.scoping.get_resolved_reference_ids(setter).is_empty())
+                && self.store_members.get(&store).copied().unwrap_or(0)
+                    == self.scoping.get_resolved_reference_ids(store).len();
+            let fits = match (step, self.seed_literals.get(&(store, key))) {
+                (_, None) => false,
+                (StoreStep::Read, Some(_)) => true,
+                (StoreStep::Compound { rhs }, Some(&bigint)) => rhs && !bigint,
+            };
+            if closed && fits {
+                self.record.items[FnId::MODULE.index()][index].hazard = Hazard::StoreWrite(proven);
+            }
         }
     }
 
@@ -3118,7 +3451,7 @@ impl Items<'_> {
         let symbol = self.symbol(object)?;
         self.stores
             .contains(&symbol)
-            .then(|| self.intact(STORE_WRITE))
+            .then(|| !self.observed && self.intact(STORE_WRITE))
     }
 
     /// Whether the first iteration of the `for` loop `statement` enters its body once its
@@ -5590,7 +5923,12 @@ impl Items<'_> {
         if assignment.operator != AssignmentOperator::Assign {
             match &assignment.left {
                 AssignmentTarget::AssignmentTargetIdentifier(identifier) => self.read(identifier),
-                target => self.always(target.span(), Kind::Getter),
+                target => {
+                    self.always(target.span(), Kind::Getter);
+                    if let Some(member) = target.as_member_expression() {
+                        self.store_step(member, StoreStep::Read);
+                    }
+                }
             }
         }
         let plain = matches!(
@@ -5614,6 +5952,16 @@ impl Items<'_> {
                 self.push(assignment.span, Hazard::StoreWrite(proven));
             } else {
                 self.always(assignment.span, Kind::Setter);
+                if let Some(member) = assignment.left.as_member_expression() {
+                    let step = if assignment.operator.is_logical() {
+                        StoreStep::Read
+                    } else {
+                        StoreStep::Compound {
+                            rhs: operand_literal(&assignment.right),
+                        }
+                    };
+                    self.store_step(member, step);
+                }
             }
             return;
         };
@@ -5744,12 +6092,19 @@ impl Items<'_> {
                 }
             }
             Expression::CallExpression(call) => {
+                self.callee(&call.callee);
                 self.store_created(call);
                 self.call(call);
             }
-            Expression::StaticMemberExpression(member) => self.member(member),
+            Expression::StaticMemberExpression(member) => {
+                self.member(member);
+                self.store_read(expression);
+            }
             Expression::ChainExpression(chain) => match &chain.expression {
-                ChainElement::CallExpression(call) => self.call(call),
+                ChainElement::CallExpression(call) => {
+                    self.callee(&call.callee);
+                    self.call(call);
+                }
                 ChainElement::StaticMemberExpression(member) => self.member(member),
                 ChainElement::TSNonNullExpression(_) => {}
                 ChainElement::ComputedMemberExpression(member) => {
@@ -5760,10 +6115,12 @@ impl Items<'_> {
             // Classified where every element is visited (a child element is not an expression).
             Expression::JSXElement(_) => {}
             Expression::NewExpression(new) => {
+                self.callee(&new.callee);
                 let root = self.root(&new.callee);
                 self.push_rooted(new.span, Hazard::Always(Kind::New), root);
             }
             Expression::TaggedTemplateExpression(tagged) => {
+                self.callee(&tagged.tag);
                 let root = self.root(&tagged.tag);
                 self.push_rooted(tagged.span, Hazard::Always(Kind::TaggedTemplate), root);
             }
@@ -5776,8 +6133,16 @@ impl Items<'_> {
             Expression::ClassExpression(class) => self.always(class.span, Kind::Class),
             // A counted loop's update runs after its body's first iteration ([`counted`]).
             Expression::UpdateExpression(update) if self.counted_update == Some(update.span) => {}
-            Expression::UpdateExpression(update) => self.always(update.span, Kind::Write),
-            Expression::ComputedMemberExpression(member) => self.computed(member.span, expression),
+            Expression::UpdateExpression(update) => {
+                self.always(update.span, Kind::Write);
+                if let Some(member) = update.argument.as_member_expression() {
+                    self.store_step(member, StoreStep::Read);
+                }
+            }
+            Expression::ComputedMemberExpression(member) => {
+                self.computed(member.span, expression);
+                self.store_read(expression);
+            }
             other => self.always(other.span(), Kind::Unlisted),
         }
     }
@@ -5809,14 +6174,23 @@ impl<'a> Visit<'a> for Items<'_> {
         self.record.outputs.jsx.push(element.span);
         self.element(element);
         let raw = self.entered(element);
+        self.nested_code += 1;
         walk::walk_jsx_element(self, element);
+        self.nested_code -= 1;
         self.left(raw);
     }
 
     fn visit_jsx_fragment(&mut self, fragment: &JSXFragment<'a>) {
         self.record.outputs.jsx.push(fragment.span);
         self.defer_children(&fragment.children);
+        self.nested_code += 1;
         walk::walk_jsx_fragment(self, fragment);
+        self.nested_code -= 1;
+    }
+
+    fn visit_member_expression(&mut self, member: &MemberExpression<'a>) {
+        self.store_member(member);
+        walk::walk_member_expression(self, member);
     }
 
     fn visit_jsx_child(&mut self, child: &JSXChild<'a>) {
@@ -5838,6 +6212,7 @@ impl<'a> Visit<'a> for Items<'_> {
     }
 
     fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        self.dormant_store_use(identifier);
         if self.tag_names.contains(&identifier.span.start)
             && let Some(symbol) = self.symbol(identifier)
         {
@@ -5959,7 +6334,9 @@ impl<'a> Visit<'a> for Items<'_> {
         {
             self.record.declared.insert(symbol, class.span.end);
         }
+        self.nested_code += 1;
         walk::walk_class(self, class);
+        self.nested_code -= 1;
     }
 
     fn visit_export_declaration(&mut self, declaration: &ExportDeclaration<'a>) {

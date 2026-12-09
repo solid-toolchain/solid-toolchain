@@ -749,46 +749,46 @@ impl<'q, R: Resolver, S: Summaries> Exports<'q, R, S> {
 }
 
 impl<R: Resolver, S: Summaries> ConstantQuery<'_, R, S> {
-    /// Whether `file`'s export `name` is `isServer` of `@solidjs/web` re-exported as it is
-    /// ([`Fact::IsServer`]): a chain of named re-exports (`export { isServer } from
-    /// "@solidjs/web"`, or `import { isServer } from …; export { isServer }`, renamed or not),
-    /// each step to the one file every host loads ([`Exports::step`]), none a declaration
-    /// file's or a `"use server"` module's, the last naming `@solidjs/web` itself (the premise
-    /// of a direct import's fold: Solid's package). No star, no namespace.
-    fn reexports_is_server(&mut self, file: FileId, name: &str) -> bool {
+    /// The Solid package and the name there of `file`'s export `name`, where it is one of
+    /// Solid's exports re-exported as it is ([`Fact::IsServer`] for `isServer` of
+    /// `@solidjs/web`, [`Fact::Solid`] otherwise): a chain of named re-exports (`export {
+    /// isServer } from "@solidjs/web"`, or `import { isServer } from …; export { isServer }`,
+    /// renamed or not), each step to the one file every host loads ([`Exports::step`]), none a
+    /// declaration file's or a `"use server"` module's, the last naming a Solid package itself
+    /// (`solid_semantic::imports::is_solid_module`: the premise of a direct import's fold,
+    /// Solid's package). No star, no namespace.
+    fn reexported_solid(&mut self, file: FileId, name: &str) -> Option<(String, String)> {
         let (mut file, mut name) = (file, name.to_owned());
         let mut seen = FxHashSet::default();
         loop {
             solid_kernel::work::tick();
             if !seen.insert((file, name.clone())) {
-                return false;
+                return None;
             }
             let graph = self.exports.graph;
             if graph
                 .path(file)
                 .is_none_or(solid_summary::constants::is_declaration_file)
             {
-                return false;
+                return None;
             }
-            let Some(summary) = self.exports.summaries.summary(file) else {
-                return false;
-            };
+            let summary = self.exports.summaries.summary(file)?;
             if summary.server() {
-                return false;
+                return None;
             }
             let Some(Binding::ReExport {
                 specifier,
                 imported: Imported::Name(imported),
             }) = summary.export(&name).map(|export| &export.binding)
             else {
-                return false;
+                return None;
             };
-            if specifier == solid_semantic::modes::IS_SERVER_MODULE {
-                return imported == "isServer";
+            if solid_semantic::imports::is_solid_module(specifier) {
+                return Some((specifier.clone(), imported.clone()));
             }
             let (specifier, imported) = (specifier.clone(), imported.clone());
             let Target::File(next) = self.exports.step(file, &specifier) else {
-                return false;
+                return None;
             };
             (file, name) = (next, imported);
         }
@@ -883,8 +883,8 @@ pub fn name_keys(summary: &Summary) -> Vec<String> {
 
 /// The names a constant (or a component's props in place, [`Fact`]) can be read under, over
 /// every summary of the graph: each declared constant's (`Summary::constants`) and component's
-/// (`Summary::in_place`), and to a fixpoint each by-name re-export's whose
-/// imported name is one (`export { a as b } from`, `b` once `a` is). A star forwards a name
+/// (`Summary::in_place`), each by-name re-export's of a Solid package ([`Fact::Solid`]), and
+/// to a fixpoint each by-name re-export's whose imported name is one (`export { a as b } from`, `b` once `a` is). A star forwards a name
 /// as it is. An answer is a declared constant reached through by-name hops and stars, each
 /// hop's name in the set, so a name outside it has none.
 pub fn constant_names<R: Resolver>(
@@ -905,12 +905,17 @@ pub fn constant_names<R: Resolver>(
         }
         for export in summary.exports() {
             if let Binding::ReExport {
+                specifier,
                 imported: Imported::Name(imported),
-                ..
             } = &export.binding
-                && imported != &export.name
             {
-                renames.push((imported.as_str(), export.name.as_str()));
+                // A Solid export re-exported ([`Fact::Solid`], [`Fact::IsServer`]).
+                if solid_semantic::imports::is_solid_module(specifier) {
+                    names.insert(export.name.clone());
+                }
+                if imported != &export.name {
+                    renames.push((imported.as_str(), export.name.as_str()));
+                }
             }
         }
     }
@@ -979,7 +984,11 @@ impl<'q, R: Resolver, S: Summaries> ConstantQuery<'q, R, S> {
     pub fn answer(&mut self, importer: FileId, specifier: &str, name: &str) -> Option<Constant> {
         match self.fact(importer, specifier, name)? {
             Fact::Constant(constant) => Some(constant),
-            Fact::InPlace(_) | Fact::IsServer | Fact::Hoisted | Fact::Evaluated => None,
+            Fact::InPlace(_)
+            | Fact::IsServer
+            | Fact::Solid(_)
+            | Fact::Hoisted
+            | Fact::Evaluated => None,
         }
     }
 
@@ -1049,9 +1058,14 @@ impl<'q, R: Resolver, S: Summaries> ConstantQuery<'q, R, S> {
     /// (no type, no server reference, no declaration file).
     fn constant(&mut self, file: FileId, name: &str) -> Option<Fact> {
         let Resolved::Export { file, name, kind } = self.exports.resolve(file, name) else {
-            return self
-                .reexports_is_server(file, name)
-                .then_some(Fact::IsServer);
+            let (specifier, imported) = self.reexported_solid(file, name)?;
+            return Some(
+                if specifier == solid_semantic::modes::IS_SERVER_MODULE && imported == "isServer" {
+                    Fact::IsServer
+                } else {
+                    Fact::Solid(imported)
+                },
+            );
         };
         // A type has no value; a `"use server"` module's export is a server reference on the
         // client (a function), whatever its declaration holds.

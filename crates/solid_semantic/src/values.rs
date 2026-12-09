@@ -713,6 +713,10 @@ pub enum Exported {
     /// isServer } from "@solidjs/web"`, through named re-exports only): `false` in the client
     /// build and `true` in the server build, as the import itself ([`Outside::reexports_is_server`]).
     IsServer,
+    /// An export of one of Solid's packages, re-exported as it is through named re-exports
+    /// (renamed or not), under the name it has there: the import is Solid's own function or
+    /// object (`setReadWatch`, `OBSERVE`), whatever this module calls it.
+    Solid(String),
     /// A component that inserts these props in place ([`crate::in_place`], #134): the
     /// exporting module's proof, by that rule with its own functions only (a tag there that
     /// names an import proves nothing). An importer's tag that names it, with no spread,

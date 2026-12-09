@@ -213,6 +213,7 @@ impl Check for NoStoreMutationOutsideSetter {
             statements: FxHashSet::default(),
             exported: 0,
             logical: None,
+            write: (Span::default(), false),
             seeds: FxHashMap::default(),
             member_reads: FxHashSet::default(),
             called: FxHashSet::default(),
@@ -235,6 +236,7 @@ impl Check for NoStoreMutationOutsideSetter {
         // no projection's draft operation runs user code): a write in its own code, after the
         // call creating the store (before it, the read throws in its temporal dead zone). The
         // executes filter keeps only a write it proves runs (`Entry::Module`).
+        let closure = Closure::of(cx, &stores, &found);
         let module_writes: Vec<(Span, Span)> = found
             .iter()
             .filter(|write| {
@@ -242,11 +244,10 @@ impl Check for NoStoreMutationOutsideSetter {
                     write.path.is_none()
                         && writes_through(
                             cx,
-                            &stores,
+                            &closure,
                             &seeds,
                             &member_reads,
                             &called,
-                            &found,
                             write,
                             operator,
                         )
@@ -256,15 +257,20 @@ impl Check for NoStoreMutationOutsideSetter {
                         .is_some_and(|created| created.end <= write.target.start)
                     && match &write.path {
                         None => true,
-                        Some(path) => deep_proxy(cx, &stores, &literal, &found, write.store, path),
+                        Some(path) => {
+                            write.settled && deep_proxy(cx, &closure, &literal, write.store, path)
+                        }
                     }
             })
             .map(|write| {
-                // A deeper path runs when its root does: each level's read is an own data key
-                // of a plain object literal, which the proxy's `get` trap serves without user
-                // code (no getter; no observer at module level), so it completes.
+                // The trap runs once the whole write is evaluated: executes is asked there (the
+                // key, the right-hand side, a compound's or logical's read before it). A deeper
+                // path's write is a plain `=` of a primitive literal or a `delete` (nothing runs
+                // but the chain's reads) and runs when its root does: each level's read is an own
+                // data key of a plain object literal, which the proxy's `get` trap serves
+                // without user code (no getter; no observer at module level), so it completes.
                 let at = match write.path {
-                    None => write.target,
+                    None => write.span,
                     Some(_) => write.root,
                 };
                 (write.target, at)
@@ -296,7 +302,7 @@ impl Check for NoStoreMutationOutsideSetter {
             })
             .map(|registration| registration.callback)
             .collect();
-        let timer_writes: Vec<(Span, SymbolId)> = if timers.is_empty() {
+        let timer_writes: Vec<(Span, Span, SymbolId)> = if timers.is_empty() {
             Vec::new()
         } else {
             found
@@ -304,7 +310,7 @@ impl Check for NoStoreMutationOutsideSetter {
                 .filter(|write| {
                     write.path.is_none() && timers.contains(&calls.enclosing(write.target.start))
                 })
-                .map(|write| (write.target, write.store))
+                .map(|write| (write.target, write.span, write.store))
                 .collect()
         };
         if module_writes.is_empty() && timer_writes.is_empty() {
@@ -328,10 +334,11 @@ impl Check for NoStoreMutationOutsideSetter {
             let diagnostic = cx.diagnostic(target, MESSAGE, Vec::new());
             cx.report_where_accepted_at(&REJECTED, target, at, diagnostic);
         }
-        for (target, store) in timer_writes {
+        for (target, span, store) in timer_writes {
             if wrapped.contains_key(&store) && outside_every_setter(cx, &timers, target) {
+                // Asked at the whole write: the trap runs once its value is evaluated.
                 let diagnostic = cx.diagnostic(target, MESSAGE, Vec::new());
-                cx.report_where_accepted(&REJECTED, target, diagnostic);
+                cx.report_where_accepted_at(&REJECTED, target, span, diagnostic);
             }
         }
     }
@@ -347,34 +354,79 @@ impl Check for NoStoreMutationOutsideSetter {
 /// export), and its declaration is not exported.
 fn deep_proxy(
     cx: &CheckCx<'_, '_>,
-    stores: &FxHashMap<NodeId, (SolidPrimitive, SymbolId)>,
+    closure: &Closure,
     literal: &FxHashSet<(SymbolId, Vec<String>)>,
-    found: &[Write],
     store: SymbolId,
     path: &[String],
 ) -> bool {
     if !literal.contains(&(store, path.to_vec())) {
         return false;
     }
-    let Some(call) = cx
-        .calls()
-        .primitive_calls()
-        .find(|(node, _)| stores.get(node).is_some_and(|(_, symbol)| *symbol == store))
-        .map(|(_, call)| call)
-    else {
-        return false;
-    };
     let scoping = &cx.facts.scoping;
     // Each recorded write's root is one reference of the store: as many distinct roots as
     // references means no other.
-    let roots: FxHashSet<u32> = found
-        .iter()
-        .filter(|write| write.store == store)
-        .map(|write| write.root.start)
-        .collect();
-    call.setter
-        .is_none_or(|setter| scoping.get_resolved_reference_ids(setter).is_empty())
-        && scoping.get_resolved_reference_ids(store).len() == roots.len()
+    closure.setter_unread(cx, store)
+        && closure.roots.get(&store).map_or(0, FxHashSet::len)
+            == scoping.get_resolved_reference_ids(store).len()
+}
+
+/// What [`deep_proxy`] and [`writes_through`] read of each store, gathered once (review B5:
+/// they gathered it per write): its setter, and the starts and references of the recorded
+/// writes' roots.
+struct Closure {
+    /// Each store's setter binding (`None`: no setter is bound), for the stores created by a
+    /// proven call the rule reads.
+    setters: FxHashMap<SymbolId, Option<SymbolId>>,
+    roots: FxHashMap<SymbolId, FxHashSet<u32>>,
+    references: FxHashMap<SymbolId, FxHashSet<ReferenceId>>,
+    /// Whether each store's every reference is a write's root or a member read, once asked
+    /// ([`writes_through`]).
+    read_only: std::cell::RefCell<FxHashMap<SymbolId, bool>>,
+}
+
+impl Closure {
+    fn of(
+        cx: &CheckCx<'_, '_>,
+        stores: &FxHashMap<NodeId, (SolidPrimitive, SymbolId)>,
+        found: &[Write],
+    ) -> Closure {
+        let mut setters = FxHashMap::default();
+        for (node, call) in cx.calls().primitive_calls() {
+            if let Some((_, symbol)) = stores.get(&node) {
+                setters.entry(*symbol).or_insert(call.setter);
+            }
+        }
+        let mut roots: FxHashMap<SymbolId, FxHashSet<u32>> = FxHashMap::default();
+        let mut references: FxHashMap<SymbolId, FxHashSet<ReferenceId>> = FxHashMap::default();
+        for write in found {
+            roots
+                .entry(write.store)
+                .or_default()
+                .insert(write.root.start);
+            if let Some(reference) = write.reference {
+                references.entry(write.store).or_default().insert(reference);
+            }
+        }
+        Closure {
+            setters,
+            roots,
+            references,
+            read_only: std::cell::RefCell::default(),
+        }
+    }
+
+    /// The store was created by a call the rule reads, and its setter (if bound) is never
+    /// referenced.
+    fn setter_unread(&self, cx: &CheckCx<'_, '_>, store: SymbolId) -> bool {
+        self.setters.get(&store).is_some_and(|setter| {
+            setter.is_none_or(|setter| {
+                cx.facts
+                    .scoping
+                    .get_resolved_reference_ids(setter)
+                    .is_empty()
+            })
+        })
+    }
 }
 
 /// Whether the logical assignment `write` (`operator`: `||=`, `&&=`, `??=`) to a store's
@@ -387,14 +439,12 @@ fn deep_proxy(
 /// (`member_reads`: it serves a value, never the raw root, and runs no user code; a call of a
 /// member would run the seed's function with the proxy as `this`), its declaration not
 /// exported.
-#[allow(clippy::too_many_arguments)]
 fn writes_through(
     cx: &CheckCx<'_, '_>,
-    stores: &FxHashMap<NodeId, (SolidPrimitive, SymbolId)>,
+    closure: &Closure,
     seeds: &FxHashMap<(SymbolId, String), Seeded>,
     member_reads: &FxHashSet<ReferenceId>,
     called: &FxHashSet<SymbolId>,
-    found: &[Write],
     write: &Write,
     operator: AssignmentOperator,
 ) -> bool {
@@ -413,30 +463,22 @@ fn writes_through(
     if !writes || called.contains(&write.store) {
         return false;
     }
-    let Some(call) = cx
-        .calls()
-        .primitive_calls()
-        .find(|(node, _)| {
-            stores
-                .get(node)
-                .is_some_and(|(_, symbol)| *symbol == write.store)
-        })
-        .map(|(_, call)| call)
-    else {
-        return false;
-    };
-    let scoping = &cx.facts.scoping;
-    let roots: FxHashSet<ReferenceId> = found
-        .iter()
-        .filter(|other| other.store == write.store)
-        .filter_map(|other| other.reference)
-        .collect();
-    call.setter
-        .is_none_or(|setter| scoping.get_resolved_reference_ids(setter).is_empty())
-        && scoping
-            .get_resolved_reference_ids(write.store)
-            .iter()
-            .all(|reference| roots.contains(reference) || member_reads.contains(reference))
+    closure.setter_unread(cx, write.store)
+        && *closure
+            .read_only
+            .borrow_mut()
+            .entry(write.store)
+            .or_insert_with(|| {
+                let roots = closure.references.get(&write.store);
+                cx.facts
+                    .scoping
+                    .get_resolved_reference_ids(write.store)
+                    .iter()
+                    .all(|reference| {
+                        roots.is_some_and(|roots| roots.contains(reference))
+                            || member_reads.contains(reference)
+                    })
+            })
 }
 
 /// A seed's top-level key holding a primitive literal: what a logical assignment reads.
@@ -518,6 +560,12 @@ struct Write {
     logical: Option<AssignmentOperator>,
     /// The written key at depth one, when static.
     key: Option<String>,
+    /// The whole write: the assignment, the update or the `delete`. The trap runs once
+    /// everything in it is evaluated (the key, the right-hand side): executes is asked there.
+    span: Span,
+    /// A plain `=` whose right-hand side is a primitive literal, or a `delete`: nothing but the
+    /// member chain's reads runs before the trap (a deeper path's only form).
+    settled: bool,
 }
 
 /// The writes to a store binding: their targets' spans, in source order.
@@ -540,6 +588,8 @@ struct Writes<'s, 'c, 'x, 'a> {
     exported: u32,
     /// The target being recorded is a logical assignment's: its operator.
     logical: Option<AssignmentOperator>,
+    /// The write being recorded ([`Write::span`], [`Write::settled`]).
+    write: (Span, bool),
     /// The top-level keys of a `createStore` seed (an object literal, no options, its
     /// declaration not exported) holding a primitive literal, each in a plain object
     /// ([`seeded`]).
@@ -551,22 +601,26 @@ struct Writes<'s, 'c, 'x, 'a> {
     called: FxHashSet<SymbolId>,
 }
 
+/// Whether a written value is a primitive literal (TypeScript's wrappers aside): its
+/// evaluation runs nothing.
+fn settled_value(value: &Expression<'_>) -> bool {
+    match value.get_inner_expression() {
+        Expression::NumericLiteral(_)
+        | Expression::StringLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_)
+        | Expression::BigIntLiteral(_) => true,
+        Expression::TemplateLiteral(template) => template.expressions.is_empty(),
+        _ => false,
+    }
+}
+
 /// Records in `out` each key of `object` holding a primitive literal, where `object` is plain
 /// (only static-keyed `key: value` properties, no `__proto__` key) and the key is named once.
 fn seeded(object: &ObjectExpression<'_>, out: &mut Vec<(String, Seeded)>) {
-    let mut keys: Vec<&str> = Vec::new();
-    for property in &object.properties {
-        let ObjectPropertyKind::ObjectProperty(property) = property else {
-            return;
-        };
-        let Some(key) = super::static_key(&property.key) else {
-            return;
-        };
-        if key == "__proto__" {
-            return;
-        }
-        keys.push(key);
-    }
+    let Some(keys) = plain_keys(object) else {
+        return;
+    };
     for property in &object.properties {
         let ObjectPropertyKind::ObjectProperty(property) = property else {
             continue;
@@ -574,7 +628,7 @@ fn seeded(object: &ObjectExpression<'_>, out: &mut Vec<(String, Seeded)>) {
         let Some(key) = super::static_key(&property.key) else {
             continue;
         };
-        if keys.iter().filter(|other| **other == key).count() != 1 {
+        if keys.get(key) != Some(&1) {
             continue;
         }
         let seeded = match property.value.get_inner_expression() {
@@ -600,6 +654,24 @@ fn seeded(object: &ObjectExpression<'_>, out: &mut Vec<(String, Seeded)>) {
     }
 }
 
+/// How many times `object` names each key, where it is plain: only static-keyed `key: value`
+/// properties (no spread, accessor, method shorthand, unknown computed key), no `__proto__`
+/// key. One pass, one index (review B5: a key's count was a scan of the list per property).
+fn plain_keys<'a>(object: &ObjectExpression<'a>) -> Option<FxHashMap<&'a str, u32>> {
+    let mut keys: FxHashMap<&str, u32> = FxHashMap::default();
+    for property in &object.properties {
+        let ObjectPropertyKind::ObjectProperty(property) = property else {
+            return None;
+        };
+        let key = super::static_key(&property.key)?;
+        if key == "__proto__" {
+            return None;
+        }
+        *keys.entry(key).or_default() += 1;
+    }
+    Some(keys)
+}
+
 /// Records in `out` every static key path from `object` that names a plain object literal,
 /// each object on the way plain itself: only static-keyed `key: value` properties (no spread,
 /// accessor, method shorthand, unknown computed key), no `__proto__` key; a key named twice
@@ -609,19 +681,9 @@ fn literal_paths(
     prefix: &mut Vec<String>,
     out: &mut Vec<Vec<String>>,
 ) {
-    let mut keys: Vec<&str> = Vec::new();
-    for property in &object.properties {
-        let ObjectPropertyKind::ObjectProperty(property) = property else {
-            return;
-        };
-        let Some(key) = super::static_key(&property.key) else {
-            return;
-        };
-        if key == "__proto__" {
-            return;
-        }
-        keys.push(key);
-    }
+    let Some(keys) = plain_keys(object) else {
+        return;
+    };
     for property in &object.properties {
         let ObjectPropertyKind::ObjectProperty(property) = property else {
             continue;
@@ -629,7 +691,7 @@ fn literal_paths(
         let Some(key) = super::static_key(&property.key) else {
             continue;
         };
-        if keys.iter().filter(|other| **other == key).count() != 1 {
+        if keys.get(key) != Some(&1) {
             continue;
         }
         if let Expression::ObjectExpression(inner) = property.value.get_inner_expression() {
@@ -684,6 +746,8 @@ impl Writes<'_, '_, '_, '_> {
                         path: (!path.is_empty()).then_some(path),
                         logical: self.logical,
                         key,
+                        span: self.write.0,
+                        settled: self.write.1,
                     });
                 }
                 return;
@@ -791,6 +855,11 @@ impl<'a> Visit<'a> for Writes<'_, '_, '_, '_> {
                 .operator
                 .is_logical()
                 .then_some(assignment.operator);
+            self.write = (
+                assignment.span,
+                assignment.operator == AssignmentOperator::Assign
+                    && settled_value(&assignment.right),
+            );
             self.simple(target);
             self.logical = None;
         }
@@ -821,6 +890,7 @@ impl<'a> Visit<'a> for Writes<'_, '_, '_, '_> {
     }
 
     fn visit_update_expression(&mut self, update: &UpdateExpression<'a>) {
+        self.write = (update.span, false);
         self.simple(&update.argument);
         walk::walk_update_expression(self, update);
     }
@@ -829,6 +899,9 @@ impl<'a> Visit<'a> for Writes<'_, '_, '_, '_> {
         if unary.operator == UnaryOperator::Delete
             && let Some(member) = unary.argument.as_member_expression()
         {
+            // A `delete` evaluates its reference alone: the trap runs once the member's object
+            // and key are, asked at the member itself.
+            self.write = (member.span(), true);
             self.member(member);
         }
         walk::walk_unary_expression(self, unary);

@@ -1779,3 +1779,40 @@ fn static_children_overwritten_in_a_client_only_build() {
         assert!(!found.contains(&"overwritten"), "{jsx}: {found:?}");
     }
 }
+
+/// Review B4: the template's parser reads a `<pre>`'s, a `<listing>`'s (and a `<textarea>`'s)
+/// children after the start tag, which drops one leading newline; `innerHTML`'s fragment parse
+/// in the element keeps one (twins `jsx-pre`, `jsx-pre-different`, and the `<div>` and `<pre>`
+/// controls, Solid 2.0.4 under jsdom, both compilers). A line feed in the value is the
+/// property's text as it is.
+#[test]
+fn a_leading_newline_in_the_children_of_pre_review_b4() {
+    for jsx in [
+        "<pre innerHTML=\"<b>x</b>\">{\"\\n\"}<b>x</b></pre>",
+        "<listing innerHTML=\"<b>x</b>\">{\"\\n\"}<b>x</b></listing>",
+        "<PRE innerHTML=\"<b>x</b>\">{\"\\n\"}<b>x</b></PRE>",
+        "<textarea innerHTML=\"x\">{\"\\n\"}x</textarea>",
+        "<div innerHTML={\"\\n<b>x</b>\"}>{\"\\n\"}<b>x</b></div>",
+        // A carriage return, which the parser normalizes: not judged.
+        "<div innerHTML={\"\\r<b>x</b>\"}><b>x</b></div>",
+    ] {
+        let found = kinds(&CLIENT, jsx);
+        assert!(
+            !found.contains(&"overwritten") && !found.contains(&"conflict"),
+            "{jsx}: {found:?}"
+        );
+    }
+    // Reported (where both builds' facts are known, the conflict's report comes first).
+    for jsx in [
+        "<pre innerHTML={\"\\n<b>x</b>\"}>{\"\\n\"}<b>x</b></pre>",
+        "<pre innerHTML={\"\\n<b>x</b>\"}><b>x</b></pre>",
+        "<div innerHTML={\"\\n<b>x</b>\"}><b>x</b></div>",
+        "<pre innerHTML=\"<b>y</b>\">{\"\\n\"}<b>x</b></pre>",
+    ] {
+        let found = kinds(&CLIENT, jsx);
+        assert!(
+            found.contains(&"overwritten") || found.contains(&"conflict"),
+            "{jsx}: {found:?}"
+        );
+    }
+}

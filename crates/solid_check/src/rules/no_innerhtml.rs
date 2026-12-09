@@ -683,6 +683,19 @@ fn overwritten(
     let Some(value) = attribute.value.as_ref() else {
         return;
     };
+    // The template's parser reads the children after the element's start tag, where a `<pre>`,
+    // a `<listing>` or a `<textarea>` drops one leading newline (HTML's "in body" start tags);
+    // `innerHTML`'s fragment parse in the element has no start tag and keeps it (review B4:
+    // `<pre innerHTML="<b>x</b>">{"\n"}<b>x</b></pre>` leaves one tree; `innerHTML={"\n<b>x</b>"}`
+    // another). `static_children` holds no `\r` and no reference: only a raw `\n` is a newline.
+    let children = if ["pre", "listing", "textarea"]
+        .iter()
+        .any(|name| tag.eq_ignore_ascii_case(name))
+    {
+        children.strip_prefix('\n').unwrap_or(children)
+    } else {
+        children
+    };
     // Every value leaves another tree than the children (`same_tree`, the fragment parser in
     // the element): what was there is gone, not rewritten the same.
     let differs = |constant: &Const| {

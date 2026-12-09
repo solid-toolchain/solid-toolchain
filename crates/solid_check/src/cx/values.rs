@@ -24,7 +24,10 @@ impl Outside for HostImports<'_> {
     fn import(&self, import: &Import) -> Option<Value> {
         match self.host.imported(&import.source, &import.imported)? {
             Exported::Constant(constant) => Some(Value::Known(constant)),
-            Exported::Environment | Exported::IsServer | Exported::InPlace(_) => None,
+            Exported::Environment
+            | Exported::IsServer
+            | Exported::Solid(_)
+            | Exported::InPlace(_) => None,
         }
     }
 

@@ -192,6 +192,11 @@ pub enum Fact {
     /// summary's own line (a project host's query finds it along the re-export chain), `false`
     /// in the client build and `true` in the server build.
     IsServer,
+    /// An export of one of Solid's packages (`solid-js`, `@solidjs/signals`, `@solidjs/web`),
+    /// re-exported as it is through named re-exports (renamed or not): never a summary's own
+    /// line. The name it has there: an importer that reaches a hook (`setReadWatch`,
+    /// `OBSERVE`) through a facade reaches Solid's own (review B3).
+    Solid(String),
     /// The import's binding, an importer's question about it being initialized (research F1,
     /// never a summary's own line): it resolves, through ES modules alone, to a function
     /// declaration ([`Summary::hoisted`]), initialized when its module is instantiated, before
@@ -212,6 +217,7 @@ impl Fact {
         match self {
             Fact::Constant(constant) => constant.encode(),
             Fact::IsServer => "isserver".to_owned(),
+            Fact::Solid(name) => format!("solid\0{name}"),
             Fact::Hoisted => "hoisted".to_owned(),
             Fact::Evaluated => "evaluated".to_owned(),
             Fact::InPlace(keys) => {
@@ -233,6 +239,9 @@ impl Fact {
             "evaluated" => return Some(Fact::Evaluated),
             _ => {}
         }
+        if let Some(name) = text.strip_prefix("solid\0") {
+            return Some(Fact::Solid(name.to_owned()));
+        }
         match text.strip_prefix("inplace") {
             Some(keys) if keys.is_empty() || keys.starts_with('\0') => Some(Fact::InPlace(
                 keys.split('\0').skip(1).map(str::to_owned).collect(),
@@ -245,7 +254,11 @@ impl Fact {
     pub fn constant(&self) -> Option<&Constant> {
         match self {
             Fact::Constant(constant) => Some(constant),
-            Fact::InPlace(_) | Fact::IsServer | Fact::Hoisted | Fact::Evaluated => None,
+            Fact::InPlace(_)
+            | Fact::IsServer
+            | Fact::Solid(_)
+            | Fact::Hoisted
+            | Fact::Evaluated => None,
         }
     }
 }

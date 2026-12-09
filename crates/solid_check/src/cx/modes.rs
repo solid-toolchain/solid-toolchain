@@ -364,6 +364,8 @@ impl CheckCx<'_, '_> {
                             ),
                             effect_wrapper: self.render_config().effect_wrapper.known()
                                 == Some(&true),
+                            observed: self.reaches_solid(&["OBSERVE"]),
+                            watched: self.reaches_solid(&["setReadWatch"]),
                         },
                         &|group| self.intrinsics().intact(group),
                     )

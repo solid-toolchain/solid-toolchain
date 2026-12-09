@@ -421,11 +421,18 @@ one (its tuple declared before the scope), or `+ - * / %`, a comparison or an eq
 those. Only in a compute function written directly in the module's own code: its first run is
 the one the module body's chain makes at creation, and nothing before it on that chain may
 complete abruptly, so no setter has written the signal another value (a setter call, a function
-writing one and a render effect's apply half are never in F1's list; an earlier owned scope's
-write throws first in development). No read hook the module may install (`setReadWatch`, a
-`require`, an `import()`, a Solid namespace). The executes filter then asks at the callee. Twins:
-`solid_equiv`'s `pure_writes` (m1–m8). A memo in a component, an object or `BigInt` value, an
-unknown operand, `in`, a setter call before the memo, a `lazy` memo stay silent.
+writing one and a render effect's apply half are never in F1's list). Every use of the read
+signal's setter is a direct call in a synchronous compute function of the module (no
+`ownedWrite`, a setter the rule proves: such a write throws first in development), or there is
+none (review B3: an `ownedWrite` signal written `1n` in an earlier memo, or an effect's apply half
+that `runWithOwner(null, flush)` in an earlier memo runs, holds `1n` and `value() + 1` throws a
+`TypeError` before the write; a setter in a nested callback, a handler, a function the module
+holds stays silent). No read hook the module may install (`setReadWatch` under any name: an
+escaped import name, `as`, a facade's re-export the host's summaries prove; a `require`, an
+`import()`, a namespace). The executes filter then asks at the callee. Twins: `solid_equiv`'s
+`pure_writes` (m1–m8), review B3's `signal-after-flush`, `signal-facade-hook`,
+`signal-escaped-hook`. A memo in a component, an object or `BigInt` value, an unknown operand,
+`in`, a setter call before the memo, a `lazy` memo stay silent.
 
 The options `{ name: "…" }` (a string) and a `const` holding a plain options literal that nothing
 else reads (not exported) are in F1's list (S1): Solid 2.0.4 stores `name` as is.

@@ -291,14 +291,19 @@ custom element anywhere in the module) and not in the markup; the element is of 
 content and built as an HTML element; every JSX child is static (`Writers::static_children`:
 text, strings the compiler folds, attribute-free `span`, `b`, `em`, `code`, `br`, `img` and the
 like, and `div` or `p` where no `p` is open, which the parser keeps where written); and every
-value builds another tree than the children (`solid_html::content::same_tree`). Eslint-plugin-
-solid's invalid #5, #6 and #7 are these reports.
+value builds another tree than the children (`solid_html::content::same_tree`). The children
+are compared as the template's parser reads them, after the element's start tag: a `<pre>`, a
+`<listing>` or a `<textarea>` drops one leading newline there, which `innerHTML`'s fragment parse
+keeps (review B4); a line feed in the value is the property's text as it is (any other control
+character is not judged). Eslint-plugin-solid's invalid #5, #6 and #7 are these reports.
 
 ```jsx
 // solid-check.json: a client-only build
 <div innerHTML="<p>Hello</p><p>world!</p>"><p>Child element content</p></div>  // overwritten
 <div innerHTML="<p>Hello</p>">{"Child text content"}</div>                     // overwritten
 <div innerHTML="<p>kid</p>"><p>kid</p></div>       // silent: the same tree
+<pre innerHTML="<b>x</b>">{"\n"}<b>x</b></pre>    // silent: the template drops the newline
+<pre innerHTML={"\n<b>x</b>"}><b>x</b></pre>      // overwritten: innerHTML keeps it
 <div innerHTML="<b>x</b>">{props.kid}</div>        // silent: an expression, inserted after
 <div innerHTML="<b>x</b>">kid{null}</div>          // silent here: `{null}` is still inserted
 <p innerHTML="<b>x</b>"><div>kid</div></p>         // silent: the parser moves the div out

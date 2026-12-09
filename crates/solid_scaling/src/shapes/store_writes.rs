@@ -32,4 +32,20 @@ pub(super) static CONSTRUCTS: &[Construct] = &[
             ))
         )
     ),
+    // Review B5: one flat seed of n primitive keys, and n module-body writes of each form
+    // (`=`, `++`, `+=`, `||=`, a deeper path's `=`): one index of the seed's keys
+    // (`no_store_mutation_outside_setter::plain_keys`, `completes::seed_keys`), not a scan of
+    // the key list per property, and one count of the store's references.
+    construct!("store-writes-flat-seed", Siblings, Unchecked, |n| format!(
+        "import {{ createStore }} from \"solid-js\";\nconst [store] = createStore({{ {}, nested: {{ {} }} }});\n{}\nexport const App = () => <p />;",
+        items(n, ", ", |i| format!("k{i}: {}", if i % 2 == 0 { "0" } else { "false" })),
+        items(n, ", ", |i| format!("d{i}: 0")),
+        items(n, "\n", |i| match i % 5 {
+            0 => format!("store.k{i} = 1;"),
+            1 => format!("store.k{i} ||= true;"),
+            2 => format!("store.k{i}++;"),
+            3 => format!("store.k{i} += 1;"),
+            _ => format!("store.nested.d{i} = 1;"),
+        })
+    )),
 ];

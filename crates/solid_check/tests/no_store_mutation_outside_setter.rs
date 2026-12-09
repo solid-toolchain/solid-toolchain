@@ -126,14 +126,12 @@ fn writes_in_timers() {
             "setInterval(() => { state.count = 1; state.count += 2; state.flag ||= false; }, 10);",
             &["state.count"],
         ),
-        (
-            "setInterval(() => { state.count += 2; }, 10);",
-            &["state.count"],
-        ),
-        (
-            "setInterval(() => { state.flag ||= false; }, 10);",
-            &["state.flag"],
-        ),
+        // A compound or logical write reads the key through the `get` trap before its trap
+        // runs: in a timer's callback a tracked read may have made the key's node, whose
+        // read runs core's `read()` (devtools hooks, hydration snapshots): not proven to
+        // complete, so the write is not proven to reach its trap (review B1).
+        ("setInterval(() => { state.count += 2; }, 10);", &[]),
+        ("setInterval(() => { state.flag ||= false; }, 10);", &[]),
         (
             "const key = \"count\";\nsetTimeout(() => { state[key] = 2; });",
             &["state[key]"],
@@ -2090,12 +2088,22 @@ fn module_body_writes_after_a_write() {
             "store[\"count\"] = 5;\nstore.flag = true;\n",
             &["store[\"count\"]", "store.flag"],
         ),
-        // Not past a write whose key converts, an update (the `get` trap runs first), a logical
-        // assignment (its `get` trap), a deeper path's: each stays the first.
+        // Not past a write whose key converts.
         ("store[k] = 5;\nstore.flag = true;\n", &[]),
-        ("store.count++;\nstore.flag = true;\n", &["store.count"]),
-        ("store.count += 1;\nstore.flag = true;\n", &["store.count"]),
-        ("store.count ||= 1;\nstore.flag = true;\n", &["store.count"]),
+        // Past an update, a compound and a logical assignment of a seed's primitive key: the
+        // untracked `get` trap serves the literal (`module_body_writes_after_an_update`).
+        (
+            "store.count++;\nstore.flag = true;\n",
+            &["store.count", "store.flag"],
+        ),
+        (
+            "store.count += 1;\nstore.flag = true;\n",
+            &["store.count", "store.flag"],
+        ),
+        (
+            "store.count ||= 1;\nstore.flag = true;\n",
+            &["store.count", "store.flag"],
+        ),
     ] {
         assert_eq!(reported(&format!("{header}{code}")), expected, "{code}");
     }
@@ -2127,6 +2135,170 @@ fn module_body_writes_after_a_write() {
             "import {{ createStore }} from \"solid-js\";\nconst [store] = createStore({{ a: 0, b: 0 }});\nexport function f(x) {{ {patch} }}\nstore.a = 1;\nstore.b = 2;\n"
         );
         assert_eq!(reported(&source), ["store.a"], "{patch}");
+    }
+}
+
+/// An update, a compound or a logical assignment of a store's key in the module body reads it
+/// through the proxy's `get` trap first: untracked (no store reference can run in a computation:
+/// every one is a member in the module's own code, outside JSX and classes) and with no node or
+/// staging (the setter never referenced), the trap serves the seed's primitive literal; the
+/// development build's foreign-read and post-await checks run only the F4 groups of
+/// `STORE_READ` (twins `base`, `attack-*`). So what follows is reached.
+#[test]
+fn module_body_writes_after_an_update() {
+    let header = "import { createStore } from \"solid-js\";\nconst [store, setStore] = createStore({ n: 0, s: \"a\", f: false, z: null, b: 1n, o: { x: 1 } });\n";
+    for (code, expected) in [
+        ("store.n++;\nstore.f = true;\n", &["store.n", "store.f"][..]),
+        ("--store.n;\nstore.f = true;\n", &["store.n", "store.f"]),
+        ("store.b++;\nstore.f = true;\n", &["store.b", "store.f"]),
+        ("store.n += 2;\nstore.f = true;\n", &["store.n", "store.f"]),
+        (
+            "store.s += \"x\";\nstore.f = true;\n",
+            &["store.s", "store.f"],
+        ),
+        (
+            "store.n **= 2;\nstore.n >>>= 1;\nstore.f = true;\n",
+            &["store.n", "store.n", "store.f"],
+        ),
+        (
+            "store[\"n\"] -= `1`;\nstore.f = true;\n",
+            &["store[\"n\"]", "store.f"],
+        ),
+        (
+            "store.f ||= true;\nstore.f &&= true;\nstore.z ??= 1;\nstore.n = 1;\n",
+            &["store.f", "store.z", "store.n"],
+        ),
+        // Reads of the store's keys elsewhere in the module's own code are untracked.
+        (
+            "const v = store.n;\nconst w = store[\"s\"];\nstore.n++;\nstore.f = true;\n",
+            &["store.n", "store.f"],
+        ),
+        // A function only an importer runs (exported, no site here): nothing of it runs during
+        // the module's evaluation (`solid_equiv`'s "module body logical assignments that write").
+        (
+            "store.n++;\nstore.f = true;\nexport const m = () => store.n;\nexport function g() { return store; }\nexport const App = () => <p>{store.n}</p>;\n",
+            &["store.n", "store.f"],
+        ),
+    ] {
+        assert_eq!(reported(&format!("{header}{code}")), expected, "{code}");
+    }
+    // Each stays the first: what follows may not be reached.
+    for (code, first) in [
+        // A bigint in a compound (`1n + 1` throws), a right-hand side that may convert.
+        ("store.b += 1;\nstore.f = true;\n", "store.b"),
+        ("store.n += 1n;\nstore.f = true;\n", "store.n"),
+        // A key holding no primitive literal.
+        ("store.missing++;\nstore.f = true;\n", "store.missing"),
+        // A tracked read may have made the key's node (core's `read()` then runs a devtools
+        // hook, twin `attack-node`): a reference in a function the module may run (called,
+        // stored, not exported), in JSX, in a class.
+        (
+            "store.n++;\nstore.f = true;\nexport const m = () => store.n;\nconst list = [m];\n",
+            "store.n",
+        ),
+        (
+            "const m = () => store.n;\nstore.n++;\nstore.f = true;\n",
+            "store.n",
+        ),
+        (
+            "store.n++;\nstore.f = true;\nexport const m = () => store.n;\nfunction later() { m(); }\n",
+            "store.n",
+        ),
+        // An exported class runs its static blocks where it is evaluated.
+        (
+            "store.n++;\nstore.f = true;\nexport class A { static { createMemo(() => store.n); } }\n",
+            "store.n",
+        ),
+        (
+            "store.n++;\nstore.f = true;\nexport class A { static x = store.n; }\n",
+            "store.n",
+        ),
+        (
+            "store.n++;\nstore.f = true;\nconst v = <p>{store.n}</p>;\n",
+            "store.n",
+        ),
+        (
+            "store.n++;\nstore.f = true;\nclass A { x = store.n; }\n",
+            "store.n",
+        ),
+        // The setter referenced, the store handed out, a member called, an optional read.
+        (
+            "store.n++;\nstore.f = true;\nsetStore((s) => { s.n = \"x\"; });\n",
+            "store.n",
+        ),
+        ("store.n++;\nstore.f = true;\nfoo(store);\n", "store.n"),
+        (
+            "store.n++;\nstore.f = true;\nstore.toString();\n",
+            "store.n",
+        ),
+        ("store.n++;\nstore.f = true;\nstore?.n;\n", "store.n"),
+    ] {
+        assert_eq!(reported(&format!("{header}{code}")), [first], "{code}");
+    }
+    // Not a closed seed: exported, with options, derived, spread, a later accessor.
+    for create in [
+        "export const [store] = createStore({ n: 0, f: false });",
+        "const [store] = createStore({ n: 0, f: false }, { shallow: true });",
+        "const [store] = createStore({ n: 0, f: false, n: {} });",
+        "const [store] = createOptimisticStore({ n: 0, f: false });",
+    ] {
+        let source = format!(
+            "import {{ createStore, createOptimisticStore }} from \"solid-js\";\n{create}\nstore.n++;\nstore.f = true;\n"
+        );
+        assert_eq!(reported(&source), ["store.n"], "{create}");
+    }
+    // A right-hand side that may throw (an unresolved global): the write's trap is not
+    // reached, nothing is reported (review B1).
+    silent(&format!("{header}store.n += x;\nstore.f = true;\n"));
+    // A deeper path's update reads its last key through the trap first (an accessor there may
+    // throw, twin `review-b/store-deep`): only a plain `=` of a literal or a `delete` is a
+    // deeper write.
+    silent(&format!("{header}store.o.x++;\nstore.f = true;\n"));
+    // A spread or an accessor in the seed: its creation is not proven to complete, nothing is
+    // reached.
+    for create in [
+        "createStore({ ...base, n: 0, f: false })",
+        "createStore({ n: 0, f: false, get n() { return {}; } })",
+    ] {
+        silent(&format!(
+            "import {{ createStore }} from \"solid-js\";\nconst [store] = {create};\nstore.n++;\nstore.f = true;\n"
+        ));
+    }
+    // What the development build's `get` trap runs, replaced anywhere in the module (twins
+    // `attack-copies`, `attack-warn`, `attack-call`, `attack-capture`): the update may throw.
+    // The control: with no patch, the write after it is reported.
+    assert_eq!(
+        reported(
+            "import { createStore } from \"solid-js\";\nconst [store] = createStore({ a: 0, b: 0 });\nexport function f(x) { x.other = 1; }\nstore.a++;\nstore.b = 2;\n"
+        ),
+        ["store.a", "store.b"]
+    );
+    for patch in [
+        "x.copies = 2;",
+        "x.running = {};",
+        "Error.captureStackTrace = null;",
+        "x.stackTraceLimit = 0;",
+        "Function.prototype.call = null;",
+        "x.call = null;",
+        "queueMicrotask = null;",
+        "x.getFunctionName = null;",
+        "x.deref = null;",
+        "Map = class {};",
+        "WeakRef = class {};",
+        "Array.isArray = null;",
+        "x.hasOwnProperty = null;",
+        "console.warn = null;",
+        "x.exec = null;",
+    ] {
+        let source = format!(
+            "import {{ createStore }} from \"solid-js\";\nconst [store] = createStore({{ a: 0, b: 0 }});\nexport function f(x) {{ {patch} }}\nstore.a++;\nstore.b = 2;\n"
+        );
+        // `store.a` itself where nothing else declines it (a prototype written declines more).
+        let found = reported(&source);
+        assert!(
+            !found.iter().any(|write| write == "store.b"),
+            "{patch}: {found:?}"
+        );
     }
 }
 
@@ -2220,4 +2392,141 @@ fn module_body_logical_assignments() {
     silent(
         "import { createStore } from \"solid-js\";\nexport const [store] = createStore({ flag: false });\nstore.flag ||= true;\n",
     );
+}
+
+/// Review B1 (twins `review-b/store-deep`, `review-b/store-top`): a write is reported only where
+/// it reaches the proxy's trap, which runs once the key and the right-hand side are evaluated
+/// (and, for a compound or logical write, the read before them): a right-hand side or a key that
+/// throws first, a deeper path's getter, never reach it.
+#[test]
+fn writes_reach_the_trap_review_b1() {
+    let stop = "import { createStore } from \"solid-js\";\nconst stop = () => { throw new Error(\"stop\"); };\n";
+    for code in [
+        "const [a] = createStore({ nested: { value: 0 } });\ntry { a.nested.value = stop(); } catch (e) {}\n",
+        "const [b] = createStore({ nested: { value: 0 } });\ntry { b.nested[stop()] = 1; } catch (e) {}\n",
+        "const [c] = createStore({ nested: { get value() { throw new Error(\"get\"); } } });\ntry { c.nested.value++; } catch (e) {}\n",
+        "const [a] = createStore({ value: 0 });\ntry { a.value = stop(); } catch (e) {}\n",
+        "const [b] = createStore({ value: false });\ntry { b.value ||= stop(); } catch (e) {}\n",
+        "const [b] = createStore({ value: 0 });\ntry { b.value += stop(); } catch (e) {}\n",
+        "const [b] = createStore({ value: 0 });\ntry { b[stop()] = 1; } catch (e) {}\n",
+        "const [b] = createStore({ value: 0 });\nsetTimeout(() => { b.value = stop(); });\n",
+    ] {
+        silent(&format!("{stop}{code}"));
+    }
+    // The controls: a literal value, a deeper path's literal, reach the trap.
+    for (code, expected) in [
+        (
+            "const [a] = createStore({ nested: { value: 0 } });\ntry { a.nested.value = 1; } catch (e) {}\n",
+            "a.nested.value",
+        ),
+        (
+            "const [a] = createStore({ value: 0 });\ntry { a.value = 1; } catch (e) {}\n",
+            "a.value",
+        ),
+        (
+            "const [b] = createStore({ value: false });\ntry { b.value ||= true; } catch (e) {}\n",
+            "b.value",
+        ),
+        (
+            "const [b] = createStore({ value: 0 });\nsetTimeout(() => { b.value = 2; });\n",
+            "b.value",
+        ),
+    ] {
+        assert_eq!(reported(&format!("{stop}{code}")), [expected], "{code}");
+    }
+}
+
+/// Review B5: a flat seed of `n` keys, each written once in the module body in every form (an
+/// 8,000-key seed took 1.08 s where each key's count rescanned the list): linear.
+#[test]
+fn linear_in_a_flat_seed() {
+    assert_linear(
+        "store writes over a flat seed",
+        512,
+        |n| {
+            let keys: Vec<String> = (0..n).map(|i| format!("k{i}: {}", i % 2)).collect();
+            let deep: Vec<String> = (0..n).map(|i| format!("d{i}: 0")).collect();
+            let mut source = format!(
+                "import {{ createStore }} from \"solid-js\";\nconst [store] = createStore({{ {}, nested: {{ {} }} }});\n",
+                keys.join(", "),
+                deep.join(", ")
+            );
+            for i in 0..n {
+                source.push_str(&match i % 5 {
+                    0 => format!("store.k{i} = 1;\n"),
+                    1 => format!("store.k{i} &&= 2;\n"),
+                    2 => format!("store.k{i}++;\n"),
+                    3 => format!("store.k{i} += 1;\n"),
+                    _ => format!("store.nested.d{i} = 1;\n"),
+                });
+            }
+            source
+        },
+        |source| {
+            let found = reported(source);
+            assert!(found.len() > 4, "{found:?}");
+        },
+    );
+}
+
+/// Review B2: the development build's warning for a write outside the setter calls the
+/// listeners `OBSERVE.diagnostics.subscribe` registered, synchronously; one may throw, and the
+/// next write never runs (twins `warning-listener`, `warning-shared`). A module that may reach
+/// `OBSERVE` by its own code (named, renamed, through a namespace, `require`, `import()`) proves
+/// no later step: only the first write is reported.
+#[test]
+fn writes_after_a_write_where_a_listener_may_throw_review_b2() {
+    let listener = "createMemo(() => {\n  OBSERVE?.diagnostics.subscribe(event => { throw new Error(\"stop\"); });\n});\n";
+    let body = "const [state] = createStore({ a: 0, b: 0 });\ntry {\n  state.a = 1;\n  state.b = 2;\n} catch (e) {}\n";
+    for (imports, extra) in [
+        (
+            "import { createMemo, createStore, OBSERVE } from \"solid-js\";\n",
+            "",
+        ),
+        (
+            "import { createMemo, createStore, OBSERVE as O } from \"solid-js\";\nconst OBSERVE = O;\n",
+            "",
+        ),
+        (
+            "import { createMemo, createStore } from \"solid-js\";\nimport { OBSERVE } from \"./facade\";\n",
+            "",
+        ),
+        (
+            "import { createMemo, createStore } from \"solid-js\";\nimport * as S from \"solid-js\";\nconst OBSERVE = S.OBSERVE;\n",
+            "",
+        ),
+    ] {
+        let code = format!("{imports}{extra}{listener}{body}");
+        assert_eq!(reported(&code), ["state.a"], "{code}");
+    }
+    // A namespace read by a computed key, `require`, `import()`: nothing is proven (silent).
+    for reach in [
+        "import * as S from \"solid-js\";\nconst OBSERVE = S[\"OBS\" + \"ERVE\"];\n",
+        "const { OBSERVE } = require(\"solid-js\");\n",
+        "let OBSERVE;\nconst loaded = import(\"./devtools\");\n",
+    ] {
+        let code = format!(
+            "import {{ createMemo, createStore }} from \"solid-js\";\n{reach}{listener}{body}"
+        );
+        assert!(!reported(&code).contains(&"state.b".to_owned()), "{code}");
+    }
+    // The control: no way to `OBSERVE`, both writes reported.
+    let code = format!(
+        "import {{ createMemo, createStore }} from \"solid-js\";\nconst OBSERVE = undefined;\n{listener}{body}"
+    );
+    assert_eq!(reported(&code), ["state.a", "state.b"], "{code}");
+    // An update, followed by a write: the update alone. A plain read, followed by writes: the
+    // read's trap (its post-await check may emit too) proves nothing after it either.
+    let code = "import { createStore, OBSERVE } from \"solid-js\";\nOBSERVE;\nconst [state] = createStore({ a: 0, b: 0 });\nstate.a++;\nstate.b = 2;\n";
+    assert_eq!(reported(code), ["state.a"], "{code}");
+    let code = "import { createStore, OBSERVE } from \"solid-js\";\nOBSERVE;\nconst [state] = createStore({ a: 0, b: 0 });\nconst v = state.a;\nstate.a = 1;\nstate.b = 2;\n";
+    assert!(reported(code).is_empty(), "{code}");
+}
+
+/// The `solid_equiv` probe "module body writes after an update and a compound write": each
+/// write reported (Solid 2.0.4 ignores them all, both builds).
+#[test]
+fn the_runtime_probe_of_updates_reports_every_write() {
+    let code = "import { createStore } from \"solid-js\";\nconst [store] = createStore({ a: 0, b: 0, c: 1, d: \"\" });\nstore.a++;\nstore.b = 2;\nstore.c += 2;\nstore.d ||= \"x\";\nexport const App = () => <p>{store.a}</p>;\nexport const result = () => [store.a, store.b, store.c, store.d];";
+    assert_eq!(reported(code), ["store.a", "store.b", "store.c", "store.d"]);
 }
