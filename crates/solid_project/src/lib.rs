@@ -18,6 +18,7 @@ pub mod builds;
 pub mod cache;
 pub mod config;
 mod dirty;
+mod foreign_config;
 mod foreign_props;
 mod graph;
 pub mod installs;
@@ -32,6 +33,7 @@ mod store;
 pub mod types;
 
 pub use dirty::{Cutoff, DirtySet, NoCutoff};
+pub use foreign_props::reads_on_disk;
 pub use graph::{Change, EdgeDiff, FileId, ModuleGraph, Target};
 pub use outside::is_declaration_name;
 pub use project::{Contents, Demanded, Project, Reader, Update};

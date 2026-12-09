@@ -14,19 +14,30 @@
 //! setter, a bare test-runner mock, an element of a project function's returned array that is
 //! one). Anything this fact cannot see answers [`Answer::Unknown`] (the report stands):
 //!
-//! - *The world is closed.* The module sits in a git repository (the walk's root), and every
-//!   file under it but `node_modules` and `.git` is walked on disk. A symlink out of the root,
-//!   or one whose target holds the module, opens it; so does a file another compiler reads
-//!   imports from (`.mdx`, `.astro`, `.vue`, `.svelte`, `.marko`). A file the graph does not
-//!   hold is judged by the literal specifiers it names (code), or by its text (a config,
-//!   `package.json`, `tsconfig*.json`, `.babelrc`, an HTML page with a script, code that does
-//!   not parse or runs strings): neither may name the module's stem (the file name without its
-//!   extension; the directory's name for an `index` file, which `.` and `..` also name), case
-//!   aside, between path delimiters. In the graph's files, a load by a computed name opens the
-//!   world unless traced to a pattern of the last segment that cannot match the module
-//!   (`import.meta.glob` likewise); an untraced one in a browser driver or a config only
-//!   watches its text; `require.context` opens it; `eval` and `Function` watch the text. No
-//!   import the resolver left outside the project names the stem or the module's own package.
+//! - *The world is closed.* The module sits in a git repository (the walk's root) that no
+//!   directory above holds in another repository or a workspace (`.git`, `pnpm-workspace.yaml`,
+//!   `lerna.json`, `nx.json`, `turbo.json`, `rush.json`, a `package.json` or `deno.json` naming
+//!   a workspace), and every file under it but `node_modules` and `.git` is walked on disk. A
+//!   symlink out of the root, or one whose target holds the module, opens it; so does a file
+//!   another compiler reads imports from (`.mdx`, `.astro`, `.vue`, `.svelte`, `.marko`). A file
+//!   the graph does not hold is judged by the literal specifiers it names (code), or by its text
+//!   (a config, `package.json`, `tsconfig*.json`, `.babelrc`, an HTML page with a script, code
+//!   that does not parse or runs strings): neither may name the module's stem (the file name
+//!   without its extension; the directory's name for an `index` file, which `.` and `..` also
+//!   name), case aside, after a path delimiter, a quote, `#`, `~`, `@` or `:` ([`Index`]). In
+//!   the graph's files, a load by a computed name opens the world unless traced to a pattern of
+//!   the last segment that cannot match the module (`import.meta.glob` likewise); an untraced
+//!   one in a browser driver or a config only watches its text; `require.context` and an HMR
+//!   callback (`import.meta.hot.accept` with an argument, `acceptExports`) open it; `eval` and
+//!   `Function` watch the text. An import the resolver left unresolved opens it (a root-relative
+//!   path, a query, an alias it does not read); one it left outside the project may not name the
+//!   stem or the module's own package, and must be a valid package name (`#…`, `~/…`, `@/…`,
+//!   `virtual:…` open it) unless a declared string alias, `paths` or `imports` key covers it (a
+//!   prefix replaced: the rest names the file). A build tool that may add an import the graph
+//!   never sees opens it (`crate::foreign_config`: a plugin not modelled, a Babel plugin, a
+//!   `RegExp` alias or one with its own resolver, Jest's `moduleNameMapper`), and so does a name
+//!   some code file reads with no binding equal to one of the component's export names (an
+//!   auto-import plugin's).
 //! - *The package does not publish it.* The nearest `package.json` is `private`, or has an
 //!   `exports` map with no pattern and no target (nor `main`, `module`, `browser`) named like
 //!   the module.
@@ -36,11 +47,20 @@
 //!   for other members or as `<ns.C>`; a dynamic import is destructured by static keys without
 //!   the component's; every value reference to an imported binding of it is a JSX element's
 //!   name; and no such element spreads attributes, writes a namespaced one or a `ref`.
+//! - *Some site renders it.* Its module or an importer renders it at least once: a component
+//!   nothing renders keeps its report (owner decision 5, ruled 2026-12-10).
+//!
+//! A function is free of `this` only as proven from one declaration: a binding declared twice
+//! (`var`), a generator's or an `async` function's returns, a name its module only has through
+//! `export *`, and a mock something may give an implementation (any use but an assertion's
+//! argument or one tag's attribute) are not.
 //!
 //! The project's files are read once, when each is checked: what these tests need of each
 //! ([`FileFacts`]) is kept with its results in the store, so a warm load reads none of them
 //! again. Files the graph does not hold are read from disk by the walk. Answered when a check
-//! asks, kept until the next propagation or disk change ([`Cache::reset`]). The walk's
+//! asks, kept until the next propagation or disk change ([`Cache::reset`]); each watched
+//! text's names are read once per version of the text ([`Index`]), so settling every answer
+//! again costs work linear in the questions and the texts. The walk's
 //! listing of the repository and the files it read from disk stay across edits: only a file
 //! added, removed or renamed, a link changed, or a change in the files the graph holds walks
 //! the directories again, and only a file changed on disk is read again
@@ -72,6 +92,10 @@ use crate::scan::ImportKind;
 
 /// Each graph file's [`FileFacts`], as its checks hold them (`None`: not checked).
 pub(crate) type FactsOf<'f> = &'f dyn Fn(FileId) -> Option<Arc<FileFacts>>;
+
+/// The text the project holds at a path (normalized), which the walk reads instead of the
+/// disk's: an edit not saved yet (a config the language server has open).
+pub(crate) type TextOf<'t> = &'t dyn Fn(&str) -> Option<String>;
 
 /// The answers and the walked repositories, until the next reset; what the disk holds, until
 /// it changes.
@@ -129,6 +153,7 @@ impl Cache {
         &self,
         graph: &ModuleGraph<R>,
         facts: FactsOf<'_>,
+        texts: TextOf<'_>,
         file: FileId,
         span: Span,
         want: Want,
@@ -136,7 +161,7 @@ impl Cache {
         if let Some(&answer) = self.answers.lock().unwrap().get(&(file, span, want)) {
             return answer;
         }
-        let answer = if self.holds(graph, facts, file, span, want) {
+        let answer = if self.holds(graph, facts, texts, file, span, want) {
             Answer::Yes
         } else {
             Answer::Unknown
@@ -152,6 +177,7 @@ impl Cache {
         &self,
         graph: &ModuleGraph<R>,
         facts: FactsOf<'_>,
+        texts: TextOf<'_>,
         file: FileId,
         span: Span,
         want: Want,
@@ -169,7 +195,7 @@ impl Cache {
                 .entry(root.clone())
                 .or_insert_with(|| {
                     let mut disk = self.disk.lock().unwrap();
-                    World::walk(graph, facts, &root, &mut disk).map(Arc::new)
+                    World::walk(graph, facts, texts, &root, &mut disk).map(Arc::new)
                 })
                 .clone()
         };
@@ -185,21 +211,30 @@ impl Cache {
             .as_ref()
             .and_then(|manifest| manifest.get("name"))
             .and_then(serde_json::Value::as_str);
-        let exported = facts(file).and_then(|own| {
-            own.exports
-                .iter()
-                .find(|(at, _)| *at == span)
-                .map(|(_, names)| names.clone())
-        });
-        world.closed_for(&names, path, own)
+        let Some(module) = facts(file) else {
+            return false;
+        };
+        let Some(exported) = module
+            .exports
+            .iter()
+            .find(|(at, _)| *at == span)
+            .map(|(_, names)| names.as_slice())
+        else {
+            return false;
+        };
+        let importers = graph.importers(file);
+        world.closed_for(&names, path, own, exported)
             && unpublished(manifest.as_ref(), &names)
-            && match exported {
-                Some(exported) => graph.importers(file).iter().all(|&importer| {
-                    importer == file
-                        || renders_constant(graph, facts, importer, file, &exported, want)
-                }),
-                None => false,
-            }
+            // Some site renders it: its module, or an importer. With none, nothing here says
+            // how it is rendered: it reports, as an unreached module's component does (owner
+            // decision 5, ruled 2026-12-10).
+            && (module.rendered_here.contains(&span)
+                || importers.iter().any(|&importer| {
+                    importer != file && renders(graph, facts, importer, file, exported)
+                }))
+            && importers.iter().all(|&importer| {
+                importer == file || renders_constant(graph, facts, importer, file, exported, want)
+            })
     }
 }
 
@@ -230,6 +265,15 @@ pub(crate) struct FileFacts {
     pub(crate) imports: Vec<ImportFacts>,
     /// Some `import(…)` of no literal.
     pub(crate) computed_import: bool,
+    /// The names it reads as values with no binding: an import a build tool adds (an
+    /// auto-import plugin) may bind one ([`World::globals`]).
+    pub(crate) globals: Vec<String>,
+    /// The spans of its [`FileFacts::exports`] it renders itself (a JSX element naming the
+    /// function's binding).
+    pub(crate) rendered_here: Vec<Span>,
+    /// It drives a bundler whose plugins or aliases may add a way to a module the graph does
+    /// not see ([`crate::foreign_config`]): the world is open.
+    pub(crate) bundler_open: bool,
 }
 
 /// How a file loads modules by name outside its imports ([`World::dynamic`]'s walk).
@@ -300,17 +344,22 @@ impl FileFacts {
         let loads = loads_of(text, program, scoping);
         let watched = (!loads.closed || loads.evaluates).then(|| text.to_owned());
         let (frees, namespaces) = free_bindings(program, scoping, text);
-        let aliases = export_aliases(program);
+        let exported = exported_locals(program);
         let (imports, computed_import) = importer_facts(program, scoping, &frees, &namespaces);
+        let (exports, rendered_here) = export_facts(program, scoping);
         Self {
             opaque: false,
             loads,
             watched,
-            exports: export_facts(program),
-            free_exports: free_exports(program, scoping, &aliases),
-            returns_free: returns_free(program, scoping, &frees, &aliases),
+            exports,
+            free_exports: free_exports(program, scoping, &exported),
+            returns_free: returns_free(program, scoping, &frees, &exported),
             imports,
             computed_import,
+            globals: globals_of(scoping),
+            rendered_here,
+            bundler_open: crate::foreign_config::drives_bundler(program)
+                && crate::foreign_config::program_opens(program),
         }
     }
 }
@@ -333,7 +382,28 @@ struct Names {
     file_name: String,
 }
 
+/// A character a name may follow (a path delimiter, a quote, or what starts a specifier a
+/// bundler rewrites: `#` subpath imports, `~` and `@` aliases, `virtual:` modules).
+fn before(c: char) -> bool {
+    matches!(c, '/' | '\\' | '\'' | '"' | '`' | '#' | '~' | '@' | ':')
+}
+
+/// A character a name may end at (an extension, a delimiter, a query, a hash).
+fn after(c: char) -> bool {
+    matches!(c, '.' | '/' | '\\' | '\'' | '"' | '`' | '?' | '#')
+}
+
+/// A character no name holds ([`Names::of`] refuses one that does): a text's run of
+/// characters is cut there ([`Index`]).
+fn stop(c: char) -> bool {
+    c != '.' && (before(c) || after(c) || c == '\n')
+}
+
+/// The longest name [`Index`] reads: no file name is longer.
+const LONGEST: usize = 255;
+
 impl Names {
+    /// `None` (the world is open) when a name holds a character [`Index`] cuts runs at.
     fn of(path: &Path) -> Option<Self> {
         let file_name = path.file_name()?.to_str()?.to_owned();
         let stem = match file_name.rfind('.') {
@@ -345,6 +415,12 @@ impl Names {
         if index {
             names.push(path.parent()?.file_name()?.to_str()?.to_lowercase());
         }
+        if names
+            .iter()
+            .any(|name| name.is_empty() || name.len() > LONGEST || name.chars().any(stop))
+        {
+            return None;
+        }
         Some(Self {
             names,
             index,
@@ -354,23 +430,82 @@ impl Names {
 
     /// Whether `text` may name the module (case-insensitive: a case-insensitive file system
     /// resolves any spelling).
-    /// A name counts between path delimiters (`./Row'`, `/Row.tsx`, `"Row"`), not inside a
-    /// longer word (`__ROWS__`).
+    /// A name counts between path delimiters (`./Row'`, `/Row.tsx`, `"Row"`, `#Row`), not
+    /// inside a longer word (`__ROWS__`).
     fn named_in(&self, text: &str) -> bool {
-        let lower = text.to_lowercase();
-        let before = |c: char| matches!(c, '/' | '\\' | '\'' | '"' | '`');
-        let after = |c: char| matches!(c, '.' | '/' | '\\' | '\'' | '"' | '`' | '?' | '#');
-        self.names.iter().any(|name| {
-            lower.match_indices(name.as_str()).any(|(at, _)| {
-                lower[..at].chars().next_back().is_none_or(before)
-                    && lower[at + name.len()..].chars().next().is_none_or(after)
-            })
-        }) || (self.index
-            && [
+        Index::of(text).names(self)
+    }
+}
+
+/// What a text may name a module by ([`Names::named_in`]), read once per text: every run of
+/// characters that follows a [`before`] character (or starts the text) and ends at an
+/// [`after`] character (or the text's end), holding no [`stop`] character, lowercased. A name
+/// is in the text exactly when it is one of these runs (no name holds a [`stop`] character, nor
+/// is longer than [`LONGEST`]): asking costs a lookup, whatever the text's length.
+#[derive(Default, Debug)]
+pub(crate) struct Index {
+    runs: FxHashSet<Box<str>>,
+    /// It holds `'.'`, `"./"`, `'..'`, …: a specifier naming an `index` file by its directory.
+    dots: bool,
+}
+
+impl Index {
+    pub(crate) fn of(text: &str) -> Self {
+        solid_kernel::work::add(text.len());
+        let mut index = Index {
+            runs: FxHashSet::default(),
+            dots: [
                 "'.'", "\".\"", "'..'", "\"..\"", "'./'", "\"./\"", "'../'", "\"../\"",
             ]
             .iter()
-            .any(|specifier| text.contains(specifier)))
+            .any(|specifier| text.contains(specifier)),
+        };
+        index.add(text);
+        index
+    }
+
+    /// The runs of `text`, added.
+    fn add(&mut self, text: &str) {
+        let lower = text.to_lowercase();
+        let mut previous: Option<char> = None;
+        for (start, c) in lower.char_indices() {
+            if previous.is_none_or(before) {
+                let rest = &lower[start..];
+                // Whether the run reaches the text's end (no stop, not too long).
+                let mut to_end = true;
+                for (offset, next) in rest.char_indices() {
+                    if offset > LONGEST {
+                        to_end = false;
+                        break;
+                    }
+                    if after(next) && offset > 0 {
+                        self.runs.insert(Box::from(&rest[..offset]));
+                    }
+                    if stop(next) {
+                        to_end = false;
+                        break;
+                    }
+                }
+                if to_end && rest.len() <= LONGEST {
+                    self.runs.insert(Box::from(rest));
+                }
+            }
+            previous = Some(c);
+        }
+    }
+
+    /// Several texts' runs together.
+    fn merge(&mut self, other: &Index) {
+        self.dots |= other.dots;
+        self.runs.extend(other.runs.iter().cloned());
+    }
+
+    fn names(&self, names: &Names) -> bool {
+        names
+            .names
+            .iter()
+            .any(|name| self.runs.contains(name.as_str()))
+            || (names.index && self.dots)
     }
 }
 
@@ -385,6 +520,12 @@ struct Disk {
     parts: FxHashMap<PathBuf, Option<Arc<Part>>>,
     /// By path, with the metadata it was read under; `None`: the module opens the world.
     modules: FxHashMap<PathBuf, (Stamp, Option<Arc<Module>>)>,
+    /// The [`Index`] of each graph file's watched text, by its facts (the `Arc` kept, so the
+    /// address names these facts until dropped): read once per version of the text.
+    indexes: FxHashMap<usize, (Arc<FileFacts>, Arc<Index>)>,
+    /// Each repository's watched texts merged, with the indexes merged (by address, in order):
+    /// merged again only when one of them changes.
+    merged: FxHashMap<PathBuf, (Vec<usize>, Arc<Index>)>,
 }
 
 /// A file's length and modification time, as `std::fs::metadata` gives them.
@@ -427,9 +568,16 @@ enum Kind {
 /// What one file the walk reads from disk adds to the world.
 #[derive(Default)]
 struct Part {
-    watched: Option<Arc<str>>,
+    /// The runs of its text, where watched.
+    watched: Option<Arc<Index>>,
     loaded: Vec<String>,
     globs: Vec<String>,
+    /// The names its code reads with no binding ([`FileFacts::globals`]).
+    globals: Vec<String>,
+    /// The alias keys and path patterns it declares (a config's `alias`, a manifest's `paths`
+    /// or `imports`): what explains a specifier no package can have
+    /// ([`crate::foreign_config::alias_covers`]).
+    aliases: Vec<String>,
 }
 
 /// A module the graph holds summaries only (no checks), read from disk.
@@ -501,12 +649,16 @@ impl Disk {
         }
     }
 
-    /// The part of the file at `path` of `kind`, read once.
-    fn part(&mut self, path: &Path, kind: Kind) -> Option<Arc<Part>> {
+    /// The part of the file at `path` of `kind`, read once (from the project's text when it
+    /// holds one, `texts`).
+    fn part(&mut self, path: &Path, kind: Kind, texts: TextOf<'_>) -> Option<Arc<Part>> {
         if let Some(part) = self.parts.get(path) {
             return part.clone();
         }
-        let part = Part::read(path, kind).map(Arc::new);
+        let held = path
+            .to_str()
+            .and_then(|path| texts(&crate::resolve::normalize_path(path)));
+        let part = Part::read(path, kind, held).map(Arc::new);
         self.parts.insert(path.to_path_buf(), part.clone());
         part
     }
@@ -534,16 +686,32 @@ impl Module {
     fn read(path: &str) -> Option<Self> {
         let text = std::fs::read_to_string(path).ok()?;
         let loaded = specifiers(path, &text)?;
-        let loads = disk_loads(path, &text)?;
+        let read = disk_loads(path, &text)?;
         Some(Module {
             facts: Arc::new(FileFacts {
-                watched: (!loads.closed || loads.evaluates).then_some(text),
-                loads,
+                watched: (!read.loads.closed || read.loads.evaluates).then_some(text),
+                loads: read.loads,
+                globals: read.globals,
+                bundler_open: read.bundler_open,
                 ..FileFacts::default()
             }),
             loaded,
         })
     }
+}
+
+/// Whether the cross-module props fact reads the file at `path` from disk when the project
+/// does not hold it (a module, a config, a manifest, a page): a host reports an edit of one in
+/// place to [`crate::Project::disk_changed`].
+pub fn reads_on_disk(path: &str) -> bool {
+    Listing::kind(Path::new(path)).is_some()
+}
+
+/// Whether the walk reads the file at `path` as a text (a config, a manifest, a page), even
+/// when the project holds it: an edit of one moves what the walk read
+/// ([`Cache::disk_changed`]).
+pub(crate) fn reads_as_text(path: &str) -> bool {
+    Listing::kind(Path::new(path)).is_some_and(|kind| kind != Kind::Code)
 }
 
 impl Listing {
@@ -560,6 +728,7 @@ impl Listing {
         } else if code {
             Some(Kind::Code)
         } else if name == "package.json"
+            || name == "babel.config.json"
             || name == ".babelrc"
             || name.starts_with(".babelrc.")
             || name == "deno.json"
@@ -597,6 +766,9 @@ impl Listing {
             links: Vec::new(),
         };
         let canonical = std::fs::canonicalize(root).ok()?;
+        if nested(root) || nested(&canonical) {
+            return None;
+        }
         let mut directories = vec![root.to_path_buf()];
         while let Some(directory) = directories.pop() {
             for entry in std::fs::read_dir(&directory).ok()? {
@@ -638,17 +810,32 @@ impl Listing {
 }
 
 impl Part {
-    /// The part of a listed file (`path`, of `kind`); `None` when it opens the world.
-    fn read(path: &Path, kind: Kind) -> Option<Self> {
-        let Ok(text) = std::fs::read_to_string(path) else {
+    /// The part of a listed file (`path`, of `kind`, its text `held` when the project holds
+    /// one); `None` when it opens the world.
+    fn read(path: &Path, kind: Kind, held: Option<String>) -> Option<Self> {
+        let Some(text) = held.or_else(|| std::fs::read_to_string(path).ok()) else {
             // A file the walk cannot read may name the module.
             return None;
         };
+        let name = path.file_name()?.to_str()?;
         match kind {
             Kind::Page if !text.contains("<script") => Some(Part::default()),
             Kind::Code => Part::code(path.to_str()?, text),
-            Kind::Config | Kind::Manifest | Kind::Page => Some(Part {
-                watched: Some(Arc::from(text)),
+            // A config whose plugins or aliases may add a way to the module the graph does not
+            // see ([`crate::foreign_config`]): `None`.
+            Kind::Config => Some(Part {
+                aliases: crate::foreign_config::config_read(path.to_str()?, &text)?,
+                watched: Some(Arc::new(Index::of(&text))),
+                ..Part::default()
+            }),
+            Kind::Manifest if crate::foreign_config::manifest_opens(name, &text) => None,
+            Kind::Manifest => Some(Part {
+                aliases: crate::foreign_config::manifest_aliases(name, &text),
+                watched: Some(Arc::new(Index::of(&text))),
+                ..Part::default()
+            }),
+            Kind::Page => Some(Part {
+                watched: Some(Arc::new(Index::of(&text))),
                 ..Part::default()
             }),
         }
@@ -660,33 +847,89 @@ impl Part {
     fn code(path: &str, text: String) -> Option<Self> {
         let mut part = Part::default();
         let read = specifiers(path, &text).map(|named| part.loaded.extend(named));
-        if read.is_some()
-            && let Some(loads) = disk_loads(path, &text)
-        {
-            part.globs.extend(loads.globs.iter().cloned());
-            part.loaded.extend(loads.loaded.iter().cloned());
-            if loads.closed && !loads.evaluates {
-                return Some(part);
+        match read.and_then(|()| disk_loads(path, &text)) {
+            Some(read) => {
+                if read.bundler_open {
+                    return None;
+                }
+                part.globs.extend(read.loads.globs.iter().cloned());
+                part.loaded.extend(read.loads.loaded.iter().cloned());
+                part.globals = read.globals;
+                if read.loads.closed && !read.loads.evaluates {
+                    return Some(part);
+                }
             }
+            // Not parsed: what it reads with no binding is not known; every word of its text
+            // may be one ([`World::globals`]).
+            None => part.globals = words(&text),
         }
-        part.watched = Some(Arc::from(text));
+        part.watched = Some(Arc::new(Index::of(&text)));
         Some(part)
     }
 }
 
 /// What the walk of one repository found, for any module in it.
 struct World {
-    /// Texts that must not name the module: files the graph does not hold, configs and
-    /// manifests, and project files that may load a module by a name the graph does not see.
-    watched: Vec<Arc<str>>,
+    /// The runs of the texts that must not name the module ([`Index`]): files the graph does
+    /// not hold, configs and manifests, and project files that may load a module by a name the
+    /// graph does not see; and of the specifiers project files load by name outside their
+    /// imports (`require`, mocks) or the resolver left outside the project.
+    index: Arc<Index>,
+    /// The specifiers' runs ([`World::index`]'s second part, built with each world).
+    specifiers: Index,
     /// Every `import.meta.glob` pattern of a project file.
     globs: Vec<String>,
-    /// The specifiers project files load by name outside their imports (`require`, mocks).
-    loaded: Vec<String>,
-    /// The specifiers the resolver left outside the project, in value imports.
-    externals: FxHashSet<String>,
+    /// The packages the value imports the resolver left outside the project name.
+    packages: FxHashSet<String>,
+    /// The names some code file reads with no binding: an import a build tool adds (an
+    /// auto-import plugin) may bind one to the module's export.
+    globals: FxHashSet<String>,
     /// The targets of the symbolic links under the root, canonical (all within it).
     links: Vec<PathBuf>,
+    /// [`World::closed_for`]'s answers, by module.
+    closed: Mutex<FxHashMap<PathBuf, bool>>,
+}
+
+/// What a [`Kind::Code`] file read from disk ([`disk_loads`]) gives the world.
+struct DiskRead {
+    loads: LoadFacts,
+    globals: Vec<String>,
+    bundler_open: bool,
+}
+
+/// Whether a directory above `root` holds a repository or a workspace root: code there may
+/// import the module by a path the walk of `root` never reads.
+fn nested(root: &Path) -> bool {
+    root.ancestors().skip(1).any(|directory| {
+        solid_kernel::work::tick();
+        directory.join(".git").exists()
+            || [
+                "pnpm-workspace.yaml",
+                "lerna.json",
+                "nx.json",
+                "turbo.json",
+                "rush.json",
+            ]
+            .iter()
+            .any(|marker| directory.join(marker).exists())
+            || ["package.json", "deno.json", "deno.jsonc"]
+                .iter()
+                .any(|manifest| {
+                    std::fs::read_to_string(directory.join(manifest))
+                        .is_ok_and(|text| text.contains("workspace"))
+                })
+    })
+}
+
+/// Every word of `text` that may be an identifier (a run of letters, digits, `_` and `$`).
+fn words(text: &str) -> Vec<String> {
+    let mut found: FxHashSet<&str> = FxHashSet::default();
+    for word in text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')) {
+        if !word.is_empty() {
+            found.insert(word);
+        }
+    }
+    found.into_iter().map(str::to_owned).collect()
 }
 
 impl World {
@@ -696,6 +939,7 @@ impl World {
     fn walk<R: Resolver>(
         graph: &ModuleGraph<R>,
         facts: FactsOf<'_>,
+        texts: TextOf<'_>,
         root: &Path,
         disk: &mut Disk,
     ) -> Option<Self> {
@@ -709,12 +953,20 @@ impl World {
                 listing?
             }
         };
+        // The watched texts' indexes, in order: merged into one unless the same as last time.
+        let mut watched: Vec<Arc<Index>> = Vec::new();
+        // The alias keys and path patterns declared, and the specifiers only one can explain.
+        let mut aliases: Vec<String> = Vec::new();
+        let mut unexplained: FxHashSet<String> = FxHashSet::default();
+        let mut specifiers: FxHashSet<String> = FxHashSet::default();
         let mut world = World {
-            watched: Vec::new(),
+            index: Arc::default(),
+            specifiers: Index::default(),
             globs: Vec::new(),
-            loaded: Vec::new(),
-            externals: FxHashSet::default(),
+            packages: FxHashSet::default(),
+            globals: FxHashSet::default(),
             links: listing.links.clone(),
+            closed: Mutex::default(),
         };
         // In path order: the world is the same whatever order the walk met them.
         let mut files: Vec<(&PathBuf, &Kind)> = listing.files.iter().collect();
@@ -728,13 +980,16 @@ impl World {
             {
                 continue;
             }
-            let part = disk.part(path, kind)?;
+            let part = disk.part(path, kind, texts)?;
             world.globs.extend(part.globs.iter().cloned());
-            world.loaded.extend(part.loaded.iter().cloned());
-            if let Some(text) = &part.watched {
-                world.watched.push(text.clone());
+            specifiers.extend(part.loaded.iter().cloned());
+            world.globals.extend(part.globals.iter().cloned());
+            aliases.extend(part.aliases.iter().cloned());
+            if let Some(index) = &part.watched {
+                watched.push(index.clone());
             }
         }
+        let mut indexes: FxHashMap<usize, (Arc<FileFacts>, Arc<Index>)> = FxHashMap::default();
         for file in graph.files() {
             solid_kernel::work::tick();
             let found = match facts(file) {
@@ -745,11 +1000,11 @@ impl World {
                 // open.
                 None => {
                     let module = disk.module(graph.path(file)?)?;
-                    world.loaded.extend(module.loaded.iter().cloned());
+                    specifiers.extend(module.loaded.iter().cloned());
                     module.facts.clone()
                 }
             };
-            if found.opaque {
+            if found.opaque || found.bundler_open {
                 return None;
             }
             // A browser driver's code runs in the page, not in the app's graph: it reaches the
@@ -771,7 +1026,8 @@ impl World {
                     )
                 });
             world.globs.extend(found.loads.globs.iter().cloned());
-            world.loaded.extend(found.loads.loaded.iter().cloned());
+            specifiers.extend(found.loads.loaded.iter().cloned());
+            world.globals.extend(found.globals.iter().cloned());
             let watch = if found.loads.closed {
                 found.loads.evaluates
             } else if driver {
@@ -780,19 +1036,130 @@ impl World {
                 return None;
             };
             if watch {
-                world.watched.push(Arc::from(found.watched.as_deref()?));
+                let text = found.watched.as_deref()?;
+                let key = Arc::as_ptr(&found) as usize;
+                let index = match disk.indexes.get(&key) {
+                    Some((_, index)) => index.clone(),
+                    None => Arc::new(Index::of(text)),
+                };
+                indexes.insert(key, (found.clone(), index.clone()));
+                watched.push(index);
             }
+            // The imports the resolver left outside the project (or deferred: a package's),
+            // by specifier. One it left unresolved naming no file may name a project file the
+            // graph does not resolve (a root-relative path, a query, an alias the resolver does
+            // not read): the world is open. One naming a file the project does not hold loads
+            // that file: a package's (under `node_modules`), or one under the root, which the
+            // walk reads like any other; one elsewhere may import anything: the world is open.
+            let deferred: FxHashSet<*const crate::scan::ImportRecord> =
+                graph.deferred(file).map(std::ptr::from_ref).collect();
+            let unloaded: FxHashMap<*const crate::scan::ImportRecord, &str> = graph
+                .unloaded(file)
+                .map(|(record, answer)| (std::ptr::from_ref(record), answer))
+                .collect();
             for (record, target) in graph.imports(file) {
-                if target == Target::External && record.kind != ImportKind::TypeOnly {
-                    world.externals.insert(record.specifier.clone());
+                if record.kind == ImportKind::TypeOnly {
+                    continue;
+                }
+                let key = std::ptr::from_ref(record);
+                if target == Target::Unresolved && !deferred.contains(&key) {
+                    let &answer = unloaded.get(&key)?;
+                    let package = Path::new(answer)
+                        .components()
+                        .any(|part| part.as_os_str() == "node_modules");
+                    if !package && !Path::new(answer).starts_with(root) {
+                        return None;
+                    }
+                }
+                match target {
+                    Target::File(_) => {}
+                    Target::External | Target::Unresolved
+                        if record.specifier.starts_with('.')
+                            || record.specifier.starts_with('/') =>
+                    {
+                        // A file on disk that is no module (a stylesheet, an asset): named
+                        // by its path.
+                        specifiers.insert(record.specifier.clone());
+                    }
+                    Target::External | Target::Unresolved => {
+                        // A specifier no package can have (`#…`, `~/…`, `@/…`, `virtual:…`):
+                        // a bundler's alias or a plugin's module, which may hand the module on.
+                        // Open, unless a declared alias key or path pattern covers it: a string
+                        // alias replaces a prefix, so the rest names the file (the plugins and
+                        // the patterns that map otherwise open the world:
+                        // `crate::foreign_config`).
+                        let package = package_name(&record.specifier);
+                        if valid_package_name(package) {
+                            world.packages.insert(package.to_owned());
+                        } else {
+                            unexplained.insert(record.specifier.clone());
+                        }
+                        specifiers.insert(record.specifier.clone());
+                    }
                 }
             }
         }
+        disk.indexes = indexes;
+        if !unexplained.iter().all(|specifier| {
+            aliases
+                .iter()
+                .any(|key| crate::foreign_config::alias_covers(key, specifier))
+        }) {
+            return None;
+        }
+        // The specifiers' runs, and the texts' merged (again only when one changed).
+        for specifier in &specifiers {
+            world.specifiers.add(specifier);
+            // `.`, `..`, `./`, `lib/..`: a directory, which names its `index` file.
+            let last = specifier.split(['?', '#']).next().unwrap_or(specifier);
+            let last = last.rsplit('/').next().unwrap_or(last);
+            world.specifiers.dots |= matches!(last, "" | "." | "..");
+        }
+        let key: Vec<usize> = watched
+            .iter()
+            .map(|index| Arc::as_ptr(index) as usize)
+            .collect();
+        world.index = match disk.merged.get(root) {
+            Some((at, merged)) if *at == key => merged.clone(),
+            _ => {
+                let mut merged = Index::default();
+                for index in &watched {
+                    solid_kernel::work::add(index.runs.len());
+                    merged.merge(index);
+                }
+                let merged = Arc::new(merged);
+                disk.merged
+                    .insert(root.to_path_buf(), (key, merged.clone()));
+                merged
+            }
+        };
         Some(world)
     }
 
-    /// Whether the world is closed for the module at `path`.
-    fn closed_for(&self, names: &Names, path: &Path, own: Option<&str>) -> bool {
+    /// Whether the world is closed for the module at `path` (named `names`, its package's name
+    /// `own`), whose exports `exported` render it: once per module.
+    fn closed_for(
+        &self,
+        names: &Names,
+        path: &Path,
+        own: Option<&str>,
+        exported: &[String],
+    ) -> bool {
+        if exported.iter().any(|name| self.globals.contains(name)) {
+            return false;
+        }
+        if let Some(&closed) = self.closed.lock().unwrap().get(path) {
+            return closed;
+        }
+        let closed = self.closed_at(names, path, own);
+        self.closed
+            .lock()
+            .unwrap()
+            .insert(path.to_path_buf(), closed);
+        closed
+    }
+
+    fn closed_at(&self, names: &Names, path: &Path, own: Option<&str>) -> bool {
         let Ok(canonical) = std::fs::canonicalize(path) else {
             return false;
         };
@@ -800,28 +1167,38 @@ impl World {
             .links
             .iter()
             .any(|target| canonical.starts_with(target))
-            && !self.watched.iter().any(|text| names.named_in(text))
-            && !self
-                .loaded
-                .iter()
-                .any(|specifier| names.named_in(specifier))
+            && !self.index.names(names)
+            && !self.specifiers.names(names)
             && !self.globs.iter().any(|pattern| {
                 let segment = pattern.rsplit('/').next().unwrap_or(pattern);
                 !pattern.starts_with('!')
                     && (glob_matches(segment, &names.file_name)
                         || names.names.iter().any(|name| glob_matches(segment, name)))
             })
-            && !self.externals.iter().any(|specifier| {
-                names.named_in(specifier)
-                    || own == Some(package_name(specifier))
-                    || (names.index && !valid_package_name(package_name(specifier)))
-            })
+            && !own.is_some_and(|own| self.packages.contains(own))
     }
 }
 
-/// How the file a non-graph walk reads (`path`, `text`) loads modules; `None` when it does
-/// not parse or is too deep.
-fn disk_loads(path: &str, text: &str) -> Option<LoadFacts> {
+/// The names `scoping`'s program reads as values with no binding, sorted.
+fn globals_of(scoping: &Scoping) -> Vec<String> {
+    let mut names: Vec<String> = scoping
+        .root_unresolved_references()
+        .iter()
+        .filter(|(_, references)| {
+            references
+                .iter()
+                .any(|&id| !scoping.get_reference(id).flags().is_type_only())
+        })
+        .map(|(name, _)| name.to_string())
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+/// How the file a non-graph walk reads (`path`, `text`) loads modules, the names it reads with
+/// no binding, and whether it drives a bundler the world cannot model; `None` when it does not
+/// parse or is too deep.
+fn disk_loads(path: &str, text: &str) -> Option<DiskRead> {
     let allocator = Allocator::default();
     let source_type = solid_syntax::lenient_source_type(path);
     let module = solid_syntax::parse_source(&allocator, text, source_type).ok()?;
@@ -832,7 +1209,12 @@ fn disk_loads(path: &str, text: &str) -> Option<LoadFacts> {
         .with_build_nodes(false)
         .build(&module.program)
         .semantic;
-    Some(loads_of(text, &module.program, semantic.scoping()))
+    Some(DiskRead {
+        loads: loads_of(text, &module.program, semantic.scoping()),
+        globals: globals_of(semantic.scoping()),
+        bundler_open: crate::foreign_config::drives_bundler(&module.program)
+            && crate::foreign_config::program_opens(&module.program),
+    })
 }
 
 /// How `program` (`text`) loads modules outside its imports: not closed when by a computed
@@ -870,6 +1252,7 @@ fn loads_of(text: &str, program: &Program<'_>, scoping: &Scoping) -> LoadFacts {
         computed: Vec::new(),
         open: false,
         evaluates: false,
+        hot_inert: FxHashSet::default(),
     };
     loads.visit_program(program);
     let (open, evaluates, computed) = (loads.open, loads.evaluates, loads.computed);
@@ -1032,9 +1415,9 @@ fn collect_strings(value: &serde_json::Value, out: &mut Vec<String>) {
 /// The top-level functions `program` exports under names none of them `default` (nor by
 /// `export =`): each function's span (a `function` declaration's, or the arrow's or function
 /// expression's a declarator binds), and its export names.
-fn export_facts(program: &Program<'_>) -> Vec<(Span, Vec<String>)> {
+fn export_facts(program: &Program<'_>, scoping: &Scoping) -> (Vec<(Span, Vec<String>)>, Vec<Span>) {
     // Each top-level function: its span, binding and whether exported where declared.
-    let mut functions: Vec<(Span, String, bool)> = Vec::new();
+    let mut functions: Vec<(Span, String, bool, Option<SymbolId>)> = Vec::new();
     for statement in &program.body {
         solid_kernel::work::tick();
         let (declaration, exported) = match statement {
@@ -1047,7 +1430,12 @@ fn export_facts(program: &Program<'_>) -> Vec<(Span, Vec<String>)> {
         match declaration {
             Declaration::FunctionDeclaration(function) => {
                 if let Some(id) = &function.id {
-                    functions.push((function.span, id.name.to_string(), exported));
+                    functions.push((
+                        function.span,
+                        id.name.to_string(),
+                        exported,
+                        id.symbol_id.get(),
+                    ));
                 }
             }
             Declaration::VariableDeclaration(variables) => {
@@ -1060,7 +1448,7 @@ fn export_facts(program: &Program<'_>) -> Vec<(Span, Vec<String>)> {
                             Expression::FunctionExpression(function) => function.span,
                             _ => continue,
                         };
-                        functions.push((span, id.name.to_string(), exported));
+                        functions.push((span, id.name.to_string(), exported, id.symbol_id.get()));
                     }
                 }
             }
@@ -1089,25 +1477,54 @@ fn export_facts(program: &Program<'_>) -> Vec<(Span, Vec<String>)> {
                     defaults.insert(identifier.name.as_str());
                 }
             }
-            Statement::TSExportAssignment(_) => return Vec::new(),
+            Statement::TSExportAssignment(_) => return (Vec::new(), Vec::new()),
             _ => {}
         }
     }
-    functions
-        .into_iter()
-        .filter_map(|(span, local, exported)| {
-            if defaults.contains(local.as_str()) {
-                return None;
+    // The references that are an element's name (`<C>`): the module renders the binding.
+    struct Tags(FxHashSet<ReferenceId>);
+    impl<'a> Visit<'a> for Tags {
+        fn visit_jsx_opening_element(&mut self, it: &oxc_ast::ast::JSXOpeningElement<'a>) {
+            solid_kernel::work::tick();
+            if let JSXElementName::IdentifierReference(identifier) = &it.name
+                && let Some(reference) = identifier.reference_id.get()
+            {
+                self.0.insert(reference);
             }
-            let mut names = Vec::new();
-            if exported {
-                names.push(local.clone());
-            }
-            names.extend(renamed.get(local.as_str()).into_iter().flatten().cloned());
-            (!names.is_empty() && !names.iter().any(|name| name == "default"))
-                .then_some((span, names))
-        })
-        .collect()
+            oxc_ast_visit::walk::walk_jsx_opening_element(self, it);
+        }
+    }
+    let mut tags: Option<Tags> = None;
+    let mut exports = Vec::new();
+    let mut rendered = Vec::new();
+    for (span, local, exported, symbol) in functions {
+        if defaults.contains(local.as_str()) {
+            continue;
+        }
+        let mut names = Vec::new();
+        if exported {
+            names.push(local.clone());
+        }
+        names.extend(renamed.get(local.as_str()).into_iter().flatten().cloned());
+        if names.is_empty() || names.iter().any(|name| name == "default") {
+            continue;
+        }
+        let tags = tags.get_or_insert_with(|| {
+            let mut tags = Tags(FxHashSet::default());
+            tags.visit_program(program);
+            tags
+        });
+        if symbol.is_some_and(|symbol| {
+            scoping
+                .get_resolved_reference_ids(symbol)
+                .iter()
+                .any(|id| tags.0.contains(id))
+        }) {
+            rendered.push(span);
+        }
+        exports.push((span, names));
+    }
+    (exports, rendered)
 }
 
 fn export_local<'a>(name: &'a ModuleExportName<'_>) -> Option<&'a str> {
@@ -1118,55 +1535,82 @@ fn export_local<'a>(name: &'a ModuleExportName<'_>) -> Option<&'a str> {
     }
 }
 
-/// The local each `export { local as name }` (a value export) names, by export name, the
-/// last one written; a string local names none (`""`).
-fn export_aliases(program: &Program<'_>) -> FxHashMap<String, String> {
-    let mut aliases = FxHashMap::default();
+/// The names each top-level local is exported under (value exports): its own name where an
+/// `export` declares it, and each `export { local as name }`. A name the module exports only
+/// through `export *`, or not at all, is no local's: what an import of it reaches is not known
+/// here.
+fn exported_locals(program: &Program<'_>) -> FxHashMap<String, Vec<String>> {
+    let mut exported: FxHashMap<String, Vec<String>> = FxHashMap::default();
     for statement in &program.body {
-        if let Statement::ExportNamedDeclaration(export) = statement
-            && !export.export_kind.is_type()
-        {
-            for specifier in &export.specifiers {
-                aliases.insert(
-                    specifier.exported.name().to_string(),
-                    export_local(&specifier.local).unwrap_or("").to_owned(),
-                );
+        solid_kernel::work::tick();
+        match statement {
+            Statement::ExportDeclaration(export) => {
+                let mut add = |name: &str| {
+                    exported
+                        .entry(name.to_owned())
+                        .or_default()
+                        .push(name.to_owned());
+                };
+                match &export.declaration {
+                    Declaration::FunctionDeclaration(function) => {
+                        if let Some(id) = &function.id {
+                            add(id.name.as_str());
+                        }
+                    }
+                    Declaration::VariableDeclaration(variables) => {
+                        for declarator in &variables.declarations {
+                            for id in declarator.id.get_binding_identifiers() {
+                                add(id.name.as_str());
+                            }
+                        }
+                    }
+                    Declaration::ClassDeclaration(class) => {
+                        if let Some(id) = &class.id {
+                            add(id.name.as_str());
+                        }
+                    }
+                    _ => {}
+                }
             }
+            Statement::ExportNamedDeclaration(export) if !export.export_kind.is_type() => {
+                for specifier in &export.specifiers {
+                    if specifier.export_kind.is_type() {
+                        continue;
+                    }
+                    if let Some(local) = export_local(&specifier.local) {
+                        exported
+                            .entry(local.to_owned())
+                            .or_default()
+                            .push(specifier.exported.name().to_string());
+                    }
+                }
+            }
+            _ => {}
         }
     }
-    aliases
+    exported
 }
 
-/// The names a top-level `local` is exported under, read as an import resolves them: an
-/// alias names its local; any other name names the binding of that name.
-fn names_of<'a>(aliases: &'a FxHashMap<String, String>, local: &'a str) -> Vec<&'a str> {
-    let mut names: Vec<&str> = aliases
-        .iter()
-        .filter(|(_, aliased)| aliased.as_str() == local)
-        .map(|(name, _)| name.as_str())
-        .collect();
-    if !aliases.contains_key(local) {
-        names.push(local);
-    }
-    names
+/// Whether the top-level binding `id` (a module's `function` or `const`: a second declaration
+/// of either is a syntax error in a module) is never written.
+fn declared_once_unwritten(scoping: &Scoping, id: &oxc_ast::ast::BindingIdentifier<'_>) -> bool {
+    id.symbol_id.get().is_some_and(|symbol| {
+        scoping
+            .get_resolved_references(symbol)
+            .all(|reference| !reference.is_write())
+    })
 }
 
-/// [`FileFacts::free_exports`]: each top-level `function` (with a body) or `const` binding,
-/// declared once, free when a `function` naming no `this` ([`names_this`]) never written, or a
-/// `const` arrow or function expression naming none.
+/// [`FileFacts::free_exports`]: the names the module exports ([`exported_locals`]) a
+/// top-level `function` (with a body) or `const` binding, declared once and never written,
+/// free when a `function` naming no `this` ([`names_this`]), or a `const` arrow or function
+/// expression naming none.
 fn free_exports(
     program: &Program<'_>,
     scoping: &Scoping,
-    aliases: &FxHashMap<String, String>,
+    exported: &FxHashMap<String, Vec<String>>,
 ) -> Vec<String> {
-    let unwritten = |id: &oxc_ast::ast::BindingIdentifier<'_>| {
-        id.symbol_id.get().is_some_and(|symbol| {
-            scoping
-                .get_resolved_references(symbol)
-                .all(|reference| !reference.is_write())
-        })
-    };
-    // Declared twice: not proven.
+    // Declared twice at the top: not proven.
     let set = |name: &str, holds: bool, found: &mut FxHashMap<String, bool>| {
         found
             .entry(name.to_owned())
@@ -1185,7 +1629,7 @@ fn free_exports(
                 if let Some(id) = &function.id {
                     set(
                         id.name.as_str(),
-                        !names_this(function) && unwritten(id),
+                        !names_this(function) && declared_once_unwritten(scoping, id),
                         &mut found,
                     );
                 }
@@ -1197,11 +1641,12 @@ fn free_exports(
                     if let (BindingPattern::BindingIdentifier(id), Some(init)) =
                         (&declarator.id, &declarator.init)
                     {
-                        let holds = match init.without_parentheses() {
-                            Expression::ArrowFunctionExpression(_) => true,
-                            Expression::FunctionExpression(function) => !names_this(function),
-                            _ => false,
-                        };
+                        let holds = declared_once_unwritten(scoping, id)
+                            && match init.without_parentheses() {
+                                Expression::ArrowFunctionExpression(_) => true,
+                                Expression::FunctionExpression(function) => !names_this(function),
+                                _ => false,
+                            };
                         set(id.name.as_str(), holds, &mut found);
                     }
                 }
@@ -1212,25 +1657,24 @@ fn free_exports(
     let mut names: Vec<String> = found
         .iter()
         .filter(|(_, holds)| **holds)
-        .flat_map(|(local, _)| names_of(aliases, local))
-        .map(str::to_owned)
+        .flat_map(|(local, _)| exported.get(local).into_iter().flatten().cloned())
         .collect();
     names.sort_unstable();
     names.dedup();
     names
 }
 
-/// [`FileFacts::returns_free`]: each top-level `function` (the first with a body of its name),
-/// never written, whose every own `return` gives an array literal: the indices where each
-/// holds a function naming no `this` (an arrow, or a binding [`free_bindings`] proves free
-/// from this module alone).
+/// [`FileFacts::returns_free`]: each top-level `function` the module exports
+/// ([`exported_locals`]), declared once, never written, neither `async` nor a generator (its
+/// call gives a promise or an iterator, not what it returns), whose every own `return` gives
+/// an array literal: the indices where each holds a function naming no `this` (an arrow, or a
+/// binding [`free_bindings`] proves free from this module alone).
 fn returns_free(
     program: &Program<'_>,
     scoping: &Scoping,
     frees: &FxHashMap<SymbolId, Free2>,
-    aliases: &FxHashMap<String, String>,
+    exported: &FxHashMap<String, Vec<String>>,
 ) -> Vec<(String, u32)> {
-    let mut seen: FxHashSet<&str> = FxHashSet::default();
     let mut pairs = Vec::new();
     for statement in &program.body {
         solid_kernel::work::tick();
@@ -1244,17 +1688,12 @@ fn returns_free(
         let (Some(id), Some(body)) = (&function.id, &function.body) else {
             continue;
         };
-        if !seen.insert(id.name.as_str()) {
+        if function.generator || function.r#async || !declared_once_unwritten(scoping, id) {
             continue;
         }
-        let unwritten = id.symbol_id.get().is_some_and(|symbol| {
-            scoping
-                .get_resolved_references(symbol)
-                .all(|reference| !reference.is_write())
-        });
-        if !unwritten {
+        let Some(names) = exported.get(id.name.as_str()) else {
             continue;
-        }
+        };
         let mut returns = Returns {
             scoping,
             frees,
@@ -1273,8 +1712,8 @@ fn returns_free(
         };
         for index in 0..length {
             if arrays.iter().all(|array| array[index]) {
-                for name in names_of(aliases, id.name.as_str()) {
-                    pairs.push((name.to_owned(), u32::try_from(index).unwrap_or(u32::MAX)));
+                for name in names {
+                    pairs.push((name.clone(), u32::try_from(index).unwrap_or(u32::MAX)));
                 }
             }
         }
@@ -1793,6 +2232,36 @@ fn renders_constant<R: Resolver>(
         })
 }
 
+/// Whether `importer` renders the module's component (`exported` names) in JSX at least once.
+fn renders<R: Resolver>(
+    graph: &ModuleGraph<R>,
+    facts: FactsOf<'_>,
+    importer: FileId,
+    module: FileId,
+    exported: &[String],
+) -> bool {
+    let specifiers: FxHashSet<&str> = graph
+        .imports(importer)
+        .filter(|(record, target)| {
+            *target == Target::File(module) && record.kind != ImportKind::TypeOnly
+        })
+        .map(|(record, _)| record.specifier.as_str())
+        .collect();
+    !specifiers.is_empty()
+        && facts(importer).is_some_and(|found| {
+            found
+                .imports
+                .iter()
+                .filter(|import| specifiers.contains(import.specifier.as_str()))
+                .any(|import| {
+                    import
+                        .rendered
+                        .iter()
+                        .any(|render| exported.contains(&render.name))
+                })
+        })
+}
+
 /// Whether `free`, deferred to the module an import of `importer` names, holds there.
 fn free_holds<R: Resolver>(
     graph: &ModuleGraph<R>,
@@ -1831,9 +2300,25 @@ struct Loads<'w> {
     open: bool,
     /// Something runs code from a string.
     evaluates: bool,
+    /// The `import.meta.hot` reads (by span start) that load nothing: a test, a member that
+    /// loads no module (`dispose`, `data`, `on`, …), a self-accept with no callback.
+    hot_inert: FxHashSet<u32>,
+}
+
+/// `import.meta.hot`.
+fn is_hot(expression: &Expression<'_>) -> bool {
+    matches!(expression.without_parentheses(), Expression::StaticMemberExpression(member)
+        if member.property.name == "hot" && matches!(member.object, Expression::ImportMeta(_)))
 }
 
 impl Loads<'_> {
+    /// `expression`'s `import.meta.hot`, when it is one, counted as loading nothing.
+    fn hot_inert(&mut self, expression: &Expression<'_>) {
+        if is_hot(expression) {
+            self.hot_inert
+                .insert(expression.without_parentheses().span().start);
+        }
+    }
     /// A literal specifier or pattern: a string, a template with no substitution, or a
     /// `const` binding holding one.
     fn literal(&self, expression: &Expression<'_>) -> Option<String> {
@@ -1905,10 +2390,46 @@ impl<'a> Visit<'a> for Loads<'_> {
     // Types run nothing.
     fn visit_ts_type(&mut self, _: &oxc_ast::ast::TSType<'a>) {}
 
+    // A test of `import.meta.hot` loads nothing.
+    fn visit_if_statement(&mut self, it: &oxc_ast::ast::IfStatement<'a>) {
+        self.hot_inert(&it.test);
+        oxc_ast_visit::walk::walk_if_statement(self, it);
+    }
+
+    fn visit_logical_expression(&mut self, it: &oxc_ast::ast::LogicalExpression<'a>) {
+        self.hot_inert(&it.left);
+        oxc_ast_visit::walk::walk_logical_expression(self, it);
+    }
+
+    fn visit_conditional_expression(&mut self, it: &oxc_ast::ast::ConditionalExpression<'a>) {
+        self.hot_inert(&it.test);
+        oxc_ast_visit::walk::walk_conditional_expression(self, it);
+    }
+
+    fn visit_unary_expression(&mut self, it: &oxc_ast::ast::UnaryExpression<'a>) {
+        self.hot_inert(&it.argument);
+        oxc_ast_visit::walk::walk_unary_expression(self, it);
+    }
+
     fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
         let property = it.property.name.as_str();
         if property == "eval" {
             self.evaluates = true;
+        }
+        // HMR: `accept(deps, cb)` and `acceptExports(…, cb)` hand the callback a module (its
+        // own new version, or another's) that may render the component where the graph cannot
+        // see; only these members are known to load nothing.
+        if matches!(
+            property,
+            "dispose" | "prune" | "data" | "on" | "off" | "send" | "invalidate" | "decline"
+        ) {
+            self.hot_inert(&it.object);
+        }
+        if property == "hot"
+            && matches!(it.object, Expression::ImportMeta(_))
+            && !self.hot_inert.contains(&it.span.start)
+        {
+            self.open = true;
         }
         if property == "context"
             && matches!(&it.object, Expression::Identifier(object) if object.name == "require")
@@ -1922,6 +2443,12 @@ impl<'a> Visit<'a> for Loads<'_> {
         solid_kernel::work::tick();
         if constructs_code(&it.callee) {
             self.evaluates = true;
+        }
+        if it.arguments.is_empty()
+            && let Expression::StaticMemberExpression(member) = it.callee.without_parentheses()
+            && member.property.name == "accept"
+        {
+            self.hot_inert(&member.object);
         }
         match it.callee.without_parentheses() {
             Expression::Identifier(callee) if callee.name == "require" => {
@@ -2103,7 +2630,10 @@ impl<'a> Visit<'a> for ThisFinder {
 /// imported function ([`Free::Returns`]); the accessors and setters `solid-js`'s
 /// `createSignal`, `createMemo` and `createStore` give (Solid's own functions, which read no
 /// `this`); a test runner's mock (`vi.fn()`, `jest.fn()`, with no implementation or an
-/// arrow), unless the file names `contexts` or `instances` (the mock's records of `this`).
+/// arrow), unless the file names `contexts` or `instances` (the mock's records of `this`) or
+/// uses the binding otherwise than as an assertion's argument or one tag's attribute, or as
+/// a key's value a local function returns to callers holding that key the same way
+/// ([`MockUses`]). A binding declared twice (`var`) is not free.
 /// With the namespace imports, by binding: the specifier.
 fn free_bindings(
     program: &Program<'_>,
@@ -2120,16 +2650,21 @@ fn free_bindings(
         modules: FxHashMap<SymbolId, String>,
         /// Value imports from `solid-js` and the test runners, by binding: the imported name.
         named: FxHashMap<SymbolId, (bool, String)>,
+        /// The bindings of the mocks found free.
+        mocks: Vec<SymbolId>,
     }
     impl Bindings<'_> {
         fn add(&mut self, id: &oxc_ast::ast::BindingIdentifier<'_>, free: Free2) {
             let Some(symbol) = id.symbol_id.get() else {
                 return;
             };
-            let unwritten = self
-                .scoping
-                .get_resolved_references(symbol)
-                .all(|reference| !reference.is_write());
+            // Declared twice (`var f = …; var f = …`): the last declarator run wins, and one
+            // declarator with no initializer, or another kind, adds nothing here.
+            let unwritten = self.scoping.symbol_redeclarations(symbol).is_empty()
+                && self
+                    .scoping
+                    .get_resolved_references(symbol)
+                    .all(|reference| !reference.is_write());
             self.found
                 .insert(symbol, if unwritten { free } else { Free2::No });
         }
@@ -2263,6 +2798,9 @@ fn free_bindings(
                         }
                         Expression::CallExpression(call) if self.mock(call) => {
                             self.add_free(id, true);
+                            if let Some(symbol) = id.symbol_id.get() {
+                                self.mocks.push(symbol);
+                            }
                         }
                         init if self.solid_call(init, &["createMemo"]) => self.add_free(id, true),
                         _ => {}
@@ -2322,9 +2860,333 @@ fn free_bindings(
         found: FxHashMap::default(),
         modules: FxHashMap::default(),
         named: FxHashMap::default(),
+        mocks: Vec::new(),
     };
     bindings.visit_program(program);
+    if !bindings.mocks.is_empty() {
+        // A mock is free only while nothing can set its implementation
+        // (`mockImplementation(function () { this… })`, `mockReturnThis`, a helper handed the
+        // mock): every reference is an assertion's argument (`expect(f)`, `expect` the runner's)
+        // or an attribute's value on elements of one tag (the component asked).
+        // A reference may also be a key's value in an object a local function returns
+        // (`return { onChange }`), when every call of that function binds its result to a name
+        // read only by other keys or by an assertion of that key (`expect(b.onChange)`), or
+        // destructures that key to a binding held the same way.
+        let mut uses = MockUses {
+            scoping,
+            named: &bindings.named,
+            allowed: FxHashSet::default(),
+            tags: FxHashMap::default(),
+            functions: FxHashMap::default(),
+            current: Vec::new(),
+            carried: FxHashMap::default(),
+            calls: FxHashMap::default(),
+            members: FxHashMap::default(),
+            expected: FxHashSet::default(),
+            exported: FxHashSet::default(),
+        };
+        uses.visit_program(program);
+        for statement in &program.body {
+            let function = match statement {
+                Statement::ExportDeclaration(export) => match &export.declaration {
+                    Declaration::FunctionDeclaration(function) => function.id.as_ref(),
+                    Declaration::VariableDeclaration(variables) => {
+                        for declarator in &variables.declarations {
+                            for id in declarator.id.get_binding_identifiers() {
+                                uses.exported.extend(id.symbol_id.get());
+                            }
+                        }
+                        None
+                    }
+                    _ => None,
+                },
+                Statement::ExportDefaultDeclaration(export) => match &export.declaration {
+                    ExportDefaultDeclarationKind::FunctionDeclaration(function) => {
+                        function.id.as_ref()
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            uses.exported
+                .extend(function.and_then(|id| id.symbol_id.get()));
+        }
+        for symbol in std::mem::take(&mut bindings.mocks) {
+            let mut tags: FxHashSet<&str> = FxHashSet::default();
+            let held = uses.held(symbol, &mut tags, 0) && tags.len() <= 1;
+            if !held {
+                bindings.found.insert(symbol, Free2::No);
+            }
+        }
+    }
     (bindings.found, bindings.modules)
+}
+
+/// The references of a file that only pass a value to an assertion (`expect(f)`, `expect` a
+/// test runner's: the global or an import of one) or to one element's attribute (`<C k={f} />`,
+/// by the element's tag as written).
+struct MockUses<'s> {
+    scoping: &'s Scoping,
+    /// Value imports from `solid-js` and the test runners ([`free_bindings`]'s).
+    named: &'s FxHashMap<SymbolId, (bool, String)>,
+    allowed: FxHashSet<ReferenceId>,
+    tags: FxHashMap<ReferenceId, String>,
+    /// The functions a `const` names (an arrow or a function expression), by start.
+    functions: FxHashMap<u32, SymbolId>,
+    /// The function whose body is being visited, when a declaration or a `const` names it.
+    current: Vec<Option<SymbolId>>,
+    /// References that are a key's value in an object a named function returns: the function
+    /// and the key.
+    carried: FxHashMap<ReferenceId, (SymbolId, String)>,
+    /// Callees whose call initializes a declarator, by reference: what the result binds.
+    calls: FxHashMap<ReferenceId, Bound>,
+    /// References that are the object of a static member: the property and the member.
+    members: FxHashMap<ReferenceId, (String, oxc_span::Span)>,
+    /// The static members that are an assertion's argument.
+    expected: FxHashSet<oxc_span::Span>,
+    /// The functions the module exports (another module may call them).
+    exported: FxHashSet<SymbolId>,
+}
+
+/// What a declarator binds the result of a call to.
+enum Bound {
+    /// `const x = f()`.
+    Name(SymbolId),
+    /// `const { k: x } = f()`: the keys' bindings (`None` for a nested pattern), and whether a
+    /// rest element or a computed key may take any key.
+    Keys(FxHashMap<String, Option<SymbolId>>, bool),
+}
+
+impl MockUses<'_> {
+    /// Whether every reference of `symbol` passes the value only to an assertion or to an
+    /// attribute (collecting the tags), or returns it under a key held the same way.
+    fn held<'t>(&'t self, symbol: SymbolId, tags: &mut FxHashSet<&'t str>, depth: u32) -> bool {
+        if depth > 4 {
+            return false;
+        }
+        self.scoping
+            .get_resolved_reference_ids(symbol)
+            .iter()
+            .all(|id| {
+                if let Some(tag) = self.tags.get(id) {
+                    tags.insert(tag);
+                    return true;
+                }
+                if self.allowed.contains(id) {
+                    return true;
+                }
+                let Some((function, key)) = self.carried.get(id) else {
+                    return false;
+                };
+                !self.exported.contains(function)
+                    && self
+                        .scoping
+                        .get_resolved_references(*function)
+                        .all(|reference| !reference.is_write())
+                    && self
+                        .scoping
+                        .get_resolved_reference_ids(*function)
+                        .iter()
+                        .all(|call| match self.calls.get(call) {
+                            Some(Bound::Name(name)) => {
+                                self.scoping.symbol_redeclarations(*name).is_empty()
+                                    && self.scoping.get_resolved_reference_ids(*name).iter().all(
+                                        |read| {
+                                            !self.scoping.get_reference(*read).is_write()
+                                                && self.members.get(read).is_some_and(
+                                                    |(property, member)| {
+                                                        property != key
+                                                            || self.expected.contains(member)
+                                                    },
+                                                )
+                                        },
+                                    )
+                            }
+                            Some(Bound::Keys(keys, open)) => {
+                                !open
+                                    && match keys.get(key) {
+                                        None => true,
+                                        Some(None) => false,
+                                        Some(Some(binding)) => self.held(*binding, tags, depth + 1),
+                                    }
+                            }
+                            None => false,
+                        })
+            })
+    }
+
+    /// Notes the references `value` returns under a key, from `function`.
+    fn carry(&mut self, value: &Expression<'_>) {
+        let Some(Some(function)) = self.current.last().copied() else {
+            return;
+        };
+        let Expression::ObjectExpression(object) = value.without_parentheses() else {
+            return;
+        };
+        for item in &object.properties {
+            if let oxc_ast::ast::ObjectPropertyKind::ObjectProperty(property) = item
+                && let Ok(Some(key)) = crate::builds::key_name(&property.key)
+                && let Expression::Identifier(value) = property.value.without_parentheses()
+                && let Some(reference) = value.reference_id.get()
+            {
+                self.carried.insert(reference, (function, key.to_owned()));
+            }
+        }
+    }
+}
+
+impl<'a> Visit<'a> for MockUses<'_> {
+    fn visit_variable_declarator(&mut self, it: &oxc_ast::ast::VariableDeclarator<'a>) {
+        if let Some(init) = &it.init {
+            match (init.without_parentheses(), &it.id) {
+                (
+                    Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_),
+                    BindingPattern::BindingIdentifier(id),
+                ) => {
+                    if let Some(symbol) = id.symbol_id.get() {
+                        self.functions
+                            .insert(init.without_parentheses().span().start, symbol);
+                    }
+                }
+                (Expression::CallExpression(call), pattern) => {
+                    if let Expression::Identifier(callee) = call.callee.without_parentheses()
+                        && let Some(reference) = callee.reference_id.get()
+                    {
+                        let bound = match pattern {
+                            BindingPattern::BindingIdentifier(id) => {
+                                id.symbol_id.get().map(Bound::Name)
+                            }
+                            BindingPattern::ObjectPattern(pattern) => {
+                                let mut keys = FxHashMap::default();
+                                let mut open = pattern.rest.is_some();
+                                for property in &pattern.properties {
+                                    let binding = match &property.value {
+                                        BindingPattern::BindingIdentifier(id) => id.symbol_id.get(),
+                                        BindingPattern::AssignmentPattern(assigned) => {
+                                            match &assigned.left {
+                                                BindingPattern::BindingIdentifier(id) => {
+                                                    id.symbol_id.get()
+                                                }
+                                                _ => None,
+                                            }
+                                        }
+                                        _ => None,
+                                    };
+                                    match crate::builds::key_name(&property.key) {
+                                        Ok(Some(key)) => {
+                                            keys.insert(key.to_owned(), binding);
+                                        }
+                                        Ok(None) => {}
+                                        Err(()) => open = true,
+                                    }
+                                }
+                                Some(Bound::Keys(keys, open))
+                            }
+                            _ => None,
+                        };
+                        if let Some(bound) = bound {
+                            self.calls.insert(reference, bound);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        oxc_ast_visit::walk::walk_variable_declarator(self, it);
+    }
+
+    fn visit_function(
+        &mut self,
+        it: &oxc_ast::ast::Function<'a>,
+        flags: oxc_syntax::scope::ScopeFlags,
+    ) {
+        let symbol = if it.is_declaration() {
+            it.id.as_ref().and_then(|id| id.symbol_id.get())
+        } else {
+            self.functions.get(&it.span.start).copied()
+        };
+        self.current.push(symbol);
+        oxc_ast_visit::walk::walk_function(self, it, flags);
+        self.current.pop();
+    }
+
+    fn visit_arrow_function_expression(&mut self, it: &oxc_ast::ast::ArrowFunctionExpression<'a>) {
+        self.current
+            .push(self.functions.get(&it.span.start).copied());
+        if let Some(body) = it.body.as_expression() {
+            self.carry(body);
+        }
+        oxc_ast_visit::walk::walk_arrow_function_expression(self, it);
+        self.current.pop();
+    }
+
+    fn visit_return_statement(&mut self, it: &oxc_ast::ast::ReturnStatement<'a>) {
+        if let Some(argument) = &it.argument {
+            self.carry(argument);
+        }
+        oxc_ast_visit::walk::walk_return_statement(self, it);
+    }
+
+    fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
+        if let Expression::Identifier(object) = &it.object
+            && let Some(reference) = object.reference_id.get()
+        {
+            self.members
+                .insert(reference, (it.property.name.to_string(), it.span));
+        }
+        oxc_ast_visit::walk::walk_static_member_expression(self, it);
+    }
+
+    fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        solid_kernel::work::tick();
+        if let Expression::Identifier(callee) = it.callee.without_parentheses()
+            && callee.name == "expect"
+            && callee.reference_id.get().is_some_and(|reference| {
+                match self.scoping.get_reference(reference).symbol_id() {
+                    None => true,
+                    Some(symbol) => self
+                        .named
+                        .get(&symbol)
+                        .is_some_and(|(solid, name)| !solid && name == "expect"),
+                }
+            })
+            && let [argument] = it.arguments.as_slice()
+        {
+            match argument
+                .as_expression()
+                .map(Expression::without_parentheses)
+            {
+                Some(Expression::Identifier(value)) => {
+                    if let Some(reference) = value.reference_id.get() {
+                        self.allowed.insert(reference);
+                    }
+                }
+                Some(Expression::StaticMemberExpression(member)) => {
+                    self.expected.insert(member.span);
+                }
+                _ => {}
+            }
+        }
+        oxc_ast_visit::walk::walk_call_expression(self, it);
+    }
+
+    fn visit_jsx_element(&mut self, it: &JSXElement<'a>) {
+        solid_kernel::work::tick();
+        let tag = it.opening_element.name.to_string();
+        for item in &it.opening_element.attributes {
+            if let JSXAttributeItem::Attribute(attribute) = item
+                && let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value
+                && let Some(Expression::Identifier(value)) = container
+                    .expression
+                    .as_expression()
+                    .map(Expression::without_parentheses)
+                && let Some(reference) = value.reference_id.get()
+            {
+                self.tags.insert(reference, tag.clone());
+            }
+        }
+        oxc_ast_visit::walk::walk_jsx_element(self, it);
+    }
 }
 
 /// The pattern of the last path segment of the specifier spanning `span` in `program`

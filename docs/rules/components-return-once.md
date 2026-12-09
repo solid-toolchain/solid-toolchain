@@ -6,7 +6,8 @@ What is the rule's alone. The shared method is in [`../lint-design.md`](../lint-
 
 A known limit is a report that no fact over the program's text could decide: not its types,
 not what the compiler emits, not its syntax trees. The case below was proven against Solid
-2.0.4 at runtime (the eval corpus, `pr2-cases.md`).
+2.0.4 at runtime (the eval corpus, `pr2-cases.md`). The owner ruled it never provable on
+2026-12-10.
 
 ### Reported, though the early return is the intended behaviour
 

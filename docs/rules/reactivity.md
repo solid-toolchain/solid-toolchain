@@ -7,7 +7,10 @@ What is the rule's alone. The shared method is in [`../lint-design.md`](../lint-
 A known limit is a report (or a report left out) that no fact over the program's text could
 decide: not its types, not what the compiler emits, not its syntax trees. Every case below was
 proven against Solid 2.0.4 at runtime (the eval corpus, `pr2-cases.md`). The rule's result there
-is the one it keeps.
+is the one it keeps. The owner ruled each of them never provable on 2026-12-10.
+
+An exported component that nothing renders (no site in its module, no importer's tag) keeps
+its report: no site says how it is rendered (owner decision 5, ruled 2026-12-10).
 
 ### Reported, though the snapshot never shows a stale value: equality of persisted data
 

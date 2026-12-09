@@ -2154,3 +2154,68 @@ fn a_folder_with_no_repository_is_noted_once() {
     );
     client.shutdown();
 }
+
+/// Review F1 (pr2-a review 1): a file the cross-module props fact reads on disk (a Babel config,
+/// `deno.json`, an import map, an `.htm` page), edited in place, settles the answer again: an
+/// edit that opens the world brings `Row`'s report back without a restart.
+#[test]
+fn an_edit_of_a_text_the_props_fact_reads_settles_again() {
+    const RULE: &str = "solid/reactivity";
+    let row = "export function Row(props) {\n  const label = props.label;\n  return <div>{label}</div>;\n}\n";
+    let app = "import { Row } from './Row';\nexport const App = () => <Row label=\"a\" />;\n";
+    for (name, before, after) in [
+        (
+            ".babelrc.json",
+            "{}",
+            r#"{ "plugins": [["module-resolver", { "alias": { "rowlib": "./src/Row.jsx" } }]] }"#,
+        ),
+        (".babelrc", "{}", r#"{ "plugins": ["auto-import"] }"#),
+        (
+            "deno.json",
+            "{}",
+            r#"{ "imports": { "rowlib": "./src/Row.jsx" } }"#,
+        ),
+        (
+            "import_map.json",
+            "{}",
+            r#"{ "imports": { "rowlib": "./src/Row.jsx" } }"#,
+        ),
+        (
+            "page.htm",
+            "<p>hi</p>\n",
+            "<script type=\"module\">import { Row } from './src/Row.jsx';</script>\n",
+        ),
+    ] {
+        let project = Project::new(
+            "props-text",
+            &[
+                (".git/HEAD", "ref: refs/heads/main\n"),
+                ("package.json", r#"{ "name": "app", "private": true }"#),
+                (name, before),
+                ("src/Row.jsx", row),
+                ("src/App.jsx", app),
+            ],
+        );
+        let mut client = Client::start(&project.root, json!({}), &[]);
+        let file = project.path("src/Row.jsx");
+        client.open(&file, row);
+        client.wait_loaded();
+        let reported = |published: &[(String, Vec<Value>)]| {
+            published
+                .iter()
+                .rev()
+                .find(|(at, _)| *at == uri(&file))
+                .map(|(_, diagnostics)| codes(diagnostics).contains(&RULE.to_owned()))
+        };
+        let published = client.take_published();
+        assert_eq!(reported(&published), Some(false), "{name}: {published:#?}");
+        project.write(name, after);
+        client.notify(
+            "workspace/didChangeWatchedFiles",
+            json!({ "changes": [{ "uri": uri(&project.path(name)), "type": 2 }] }),
+        );
+        let published = client.take_published();
+        assert_eq!(reported(&published), Some(true), "{name}: {published:#?}");
+        client.shutdown();
+    }
+}

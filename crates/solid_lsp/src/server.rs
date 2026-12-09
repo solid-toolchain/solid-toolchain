@@ -317,7 +317,10 @@ impl Server {
                     // through (`Project::disk_changed`).
                     "**/*.{mjs,cjs,mts,cts}".to_owned(),
                     // An app's page, which the build fact reads its client entries from.
-                    "**/*.html".to_owned(),
+                    "**/*.{html,htm}".to_owned(),
+                    // Babel's configs, which the cross-module props fact reads
+                    // (`solid_project::reads_on_disk`).
+                    "**/{.babelrc,.babelrc.*,babel.config.*}".to_owned(),
                     format!("**/{CONFIG_FILE}"),
                     // `package.json`, `tsconfig*.json`, `jsconfig*.json`, and any JSON file
                     // (a TypeScript config of any name), with the workspace markers.
@@ -611,8 +614,11 @@ impl Server {
             // And, for the build fact, an `index.html` edited and any file created or removed
             // (one of an app's public directory may now shadow a page's script):
             // `Project::disk_changed` reads each for what it may move.
+            // And, for the cross-module props fact, any file it reads on disk edited in place
+            // (a Babel config, `deno.json`, an import map, a page: `reads_on_disk`).
             if !in_node_modules(&path)
                 && (change.typ != FileChangeType::CHANGED
+                    || solid_project::reads_on_disk(&path)
                     || path.rsplit('/').next().is_some_and(|name| {
                         name == "package.json"
                             || [

@@ -78,7 +78,11 @@ impl Fixture {
     }
 
     /// The `solid/reactivity` reports in `relative`, as the source they cover.
-    fn reported(&self, project: &Project<Relative>, relative: &str) -> Vec<String> {
+    fn reported<R: solid_project::Resolver>(
+        &self,
+        project: &Project<R>,
+        relative: &str,
+    ) -> Vec<String> {
         let file = project.graph().file(&self.path(relative)).unwrap();
         let text = project.text(file).unwrap();
         project
@@ -705,4 +709,750 @@ fn a_module_held_summaries_only_is_read_from_disk() {
             "{script}"
         );
     }
+}
+
+/// A project whose `Other` importer is in `files` (with the base `Row.tsx` and `App.tsx`):
+/// the reports in `Row.tsx`, every code file held.
+fn reports_with(test: &str, files: &[(&str, &str)]) -> usize {
+    let code = |path: &&str| {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        !name.starts_with('.')
+            && [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"]
+                .iter()
+                .any(|extension| name.ends_with(extension))
+    };
+    let held: Vec<&str> = ["src/Row.tsx", "src/App.tsx"]
+        .into_iter()
+        .chain(files.iter().map(|(path, _)| *path).filter(code))
+        .collect();
+    row_reports(test, files, Some(&held))
+}
+
+/// Review B1: an importer the resolver leaves unresolved (a root-relative path Vite resolves
+/// from the root, a query) is no importer the host reads: the world is open.
+#[test]
+fn an_unresolved_import_opens_the_world() {
+    for (test, specifier) in [
+        ("root-relative", "/src/Row.tsx"),
+        ("query", "./Row.tsx?v=1"),
+    ] {
+        let other = format!(
+            "import {{ createSignal }} from 'solid-js';
+import {{ Row }} from '{specifier}';
+export const [n, setN] = createSignal(0);
+export function Other() {{ return <Row label={{n()}} />; }}
+"
+        );
+        assert_eq!(
+            reports_with(test, &[("src/Other.tsx", &other)]),
+            1,
+            "{test}"
+        );
+    }
+}
+
+/// Relative imports, and the paths `answers` gives for other specifiers (a host's resolver
+/// naming a file the project does not hold: a package's, a script the run does not load).
+struct Answering {
+    answers: Vec<(String, String)>,
+}
+
+impl solid_project::Resolver for Answering {
+    fn resolve(
+        &self,
+        importer: &str,
+        specifier: &str,
+        files: &solid_project::Lookup<'_>,
+    ) -> solid_project::Resolution {
+        match self.answers.iter().find(|(asked, _)| asked == specifier) {
+            Some((_, answer)) => solid_project::Resolution::File(answer.clone()),
+            None => RelativeResolver::default().resolve(importer, specifier, files),
+        }
+    }
+
+    fn js_programs(&self, _: &str) -> solid_project::JsPrograms {
+        solid_project::JsPrograms::Unchecked
+    }
+}
+
+/// Review B1, an import the resolver answered with a file the project does not hold: one under
+/// `node_modules` (a package's) or under the root (which the walk reads) keeps the world
+/// closed; one elsewhere may import anything.
+#[test]
+fn an_import_of_a_file_the_project_does_not_hold() {
+    let other = "import { Row } from './Row';
+import { run } from 'tool';
+run();
+export const Other = () => <Row label=\"b\" />;
+";
+    let plain = "export const run = () => 0;\n";
+    let rendering = "import { createSignal } from 'solid-js';
+import { Row } from '../src/Row';
+const [n] = createSignal(0);
+export const run = () => <Row label={n()} />;
+";
+    for (test, answer, script, expected) in [
+        ("package", "node_modules/tool/index.js", plain, 0),
+        (
+            "package-store",
+            "../store/node_modules/tool/index.js",
+            plain,
+            0,
+        ),
+        ("under-root", "scripts/tool.mjs", plain, 0),
+        ("under-root-renders", "scripts/tool.mjs", rendering, 1),
+        ("outside", "../elsewhere/tool.mjs", plain, 1),
+    ] {
+        let files = [
+            ("src/Row.tsx", ROW),
+            ("src/App.tsx", APP),
+            ("src/Other.tsx", other),
+            ("scripts/tool.mjs", script),
+            ("node_modules/tool/index.js", plain),
+        ];
+        let fixture = Fixture::new(test, &files);
+        let mut project = Project::with_checks(
+            Answering {
+                answers: vec![("tool".to_owned(), fixture.path(answer))],
+            },
+            Checks::default(),
+        );
+        let held: Vec<(String, String)> = ["src/Row.tsx", "src/App.tsx", "src/Other.tsx"]
+            .iter()
+            .map(|relative| {
+                let text = std::fs::read_to_string(fixture.root.join(relative)).unwrap();
+                (fixture.path(relative), text)
+            })
+            .collect();
+        project.update_many(
+            held.iter()
+                .map(|(path, text)| (path.as_str(), text.as_str())),
+        );
+        assert_eq!(
+            fixture.reported(&project, "src/Row.tsx").len(),
+            expected,
+            "{test}"
+        );
+    }
+}
+
+/// Review B2: a specifier no package can have (`#Row`, `~Row`, `@Row`, `virtual:Row`) is a
+/// bundler's alias or a plugin's module; a `RegExp` alias may map any specifier; a text names
+/// the module right after `#`, `~`, `@` or `:`.
+#[test]
+fn an_alias_or_a_name_after_a_prefix_opens_the_world() {
+    for (test, specifier) in [
+        ("hash", "#Row"),
+        ("tilde", "~/Row"),
+        ("at", "@/components"),
+        ("virtual", "virtual:rows"),
+    ] {
+        let other = format!(
+            "import {{ Row }} from '{specifier}';\nexport const Other = () => <Row label={{x()}} />;\n"
+        );
+        assert_eq!(
+            reports_with(test, &[("src/Other.tsx", &other)]),
+            1,
+            "{test}"
+        );
+    }
+    // Explained by a declared string alias or path pattern: the rest of the specifier names
+    // the file, here another.
+    let other = "import { cn } from '@/lib/utils';\nexport const Other = () => cn();\n";
+    for (test, name, config) in [
+        (
+            "vite-alias",
+            "vite.config.ts",
+            "export default { resolve: { alias: { '@': '/lib' } } };\n",
+        ),
+        (
+            "vite-find",
+            "vite.config.ts",
+            "export default { resolve: { alias: [{ find: '@', replacement: '/lib' }] } };\n",
+        ),
+        (
+            "paths",
+            "tsconfig.json",
+            "{\n  // the app's\n  \"compilerOptions\": { \"paths\": { \"@/*\": [\"./src/*\"], }, },\n}\n",
+        ),
+    ] {
+        assert_eq!(
+            reports_with(test, &[(name, config), ("src/Other.tsx", other)]),
+            0,
+            "{test}"
+        );
+    }
+    // Explained, but naming the module; an alias with a resolver of its own.
+    let naming = "import { Row } from '@/Row';\nexport const Other = () => <Row label={x()} />;\n";
+    let alias = "export default { resolve: { alias: { '@': '/src' } } };\n";
+    assert_eq!(
+        reports_with(
+            "alias-naming",
+            &[("vite.config.ts", alias), ("src/Other.tsx", naming)]
+        ),
+        1
+    );
+    let elsewhere = "export default { resolve: { alias: { '~': '/lib' } } };\n";
+    assert_eq!(
+        reports_with(
+            "alias-other",
+            &[("vite.config.ts", elsewhere), ("src/Other.tsx", other)]
+        ),
+        1
+    );
+    let resolver = "export default { resolve: { alias: [{ find: '@', replacement: '', customResolver: (id) => id }] } };\n";
+    assert_eq!(
+        reports_with(
+            "custom-resolver",
+            &[("vite.config.ts", resolver), ("src/Other.tsx", other)]
+        ),
+        1
+    );
+    let regex = "export default { resolve: { alias: [{ find: /^#(.*)$/, replacement: '/src/$1.tsx' }] } };\n";
+    assert_eq!(reports_with("regex-alias", &[("vite.config.ts", regex)]), 1);
+    let strings = "export default { resolve: { alias: [{ find: '@lib', replacement: '/lib' }], dedupe: ['solid-js'] } };\n";
+    assert_eq!(
+        reports_with("string-alias", &[("vite.config.ts", strings)]),
+        0
+    );
+    for (test, text) in [
+        (
+            "after-colon",
+            "export default { define: { x: 'virtual:Row' } };\n",
+        ),
+        ("after-hash", "export default { define: { x: '#Row' } };\n"),
+        ("after-tilde", "export default { define: { x: '~Row' } };\n"),
+        ("after-at", "export default { define: { x: '@Row' } };\n"),
+    ] {
+        assert_eq!(reports_with(test, &[("vite.config.ts", text)]), 1, "{test}");
+    }
+}
+
+/// Review B3: a repository inside another repository or a workspace: code above the root (a
+/// sibling package importing `../app/src/Row`) is never walked, so the world is open.
+#[test]
+fn a_repository_inside_another_opens_the_world() {
+    // The fixture's root holds `.git`; the module's repository is `app/` (its own `.git`).
+    let nested = [
+        ("app/.git", "gitdir: ../.git/modules/app\n"),
+        ("app/package.json", PRIVATE),
+        ("app/src/Row.tsx", ROW),
+        ("app/src/App.tsx", APP),
+    ];
+    let fixture = Fixture::new("nested-git", &nested);
+    let project = fixture.project(&["app/src/Row.tsx", "app/src/App.tsx"]);
+    assert_eq!(fixture.reported(&project, "app/src/Row.tsx").len(), 1);
+    // A workspace root above (no `.git` there): each marker.
+    for (test, marker, text) in [
+        ("pnpm", "pnpm-workspace.yaml", "packages: ['*']\n"),
+        (
+            "workspaces",
+            "package.json",
+            r#"{ "private": true, "workspaces": ["app", "web"] }"#,
+        ),
+        ("lerna", "lerna.json", "{}"),
+        ("nx", "nx.json", "{}"),
+        ("turbo", "turbo.json", "{}"),
+    ] {
+        let base = std::env::temp_dir().join(format!(
+            "solid-foreign-props-above-{test}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("app/.git")).unwrap();
+        std::fs::create_dir_all(base.join("app/src")).unwrap();
+        let base = std::fs::canonicalize(&base).unwrap();
+        std::fs::write(base.join(marker), text).unwrap();
+        std::fs::write(base.join("app/package.json"), PRIVATE).unwrap();
+        std::fs::write(base.join("app/src/Row.tsx"), ROW).unwrap();
+        std::fs::write(base.join("app/src/App.tsx"), APP).unwrap();
+        let held = |relative: &str| {
+            let path = base.join(relative);
+            (
+                path.to_string_lossy().into_owned(),
+                std::fs::read_to_string(&path).unwrap(),
+            )
+        };
+        let files = [held("app/src/Row.tsx"), held("app/src/App.tsx")];
+        let mut project = Project::with_checks(Relative, Checks::default());
+        project.update_many(
+            files
+                .iter()
+                .map(|(path, text)| (path.as_str(), text.as_str())),
+        );
+        let row = project.graph().file(&files[0].0).unwrap();
+        let reported = project
+            .diagnostics(row)
+            .into_iter()
+            .filter(|diagnostic| diagnostic.code == "solid/reactivity")
+            .count();
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(reported, 1, "{test}");
+    }
+}
+
+/// Review B4: an import a build tool adds is never in the graph. A name read with no binding
+/// like the component's export may be bound by one (an auto-import plugin); a plugin not
+/// modelled as adding none may add any.
+#[test]
+fn an_import_a_tool_may_add_opens_the_world() {
+    let unbound = "export const O = () => <Row label={n()} />;\n";
+    assert_eq!(reports_with("unbound", &[("src/Other.tsx", unbound)]), 1);
+    let value = "export const C = typeof Row === 'function' ? 1 : 0;\n";
+    assert_eq!(
+        reports_with("unbound-value", &[("src/Other.tsx", value)]),
+        1
+    );
+    let auto = "import solid from 'vite-plugin-solid';
+import AutoImport from 'unplugin-auto-import/vite';
+export default { plugins: [solid(), AutoImport({ dirs: ['./src/components'], dts: false })] };
+";
+    assert_eq!(reports_with("auto-import", &[("vite.config.ts", auto)]), 1);
+    for (test, config) in [
+        (
+            "local-plugin",
+            "import solid from 'vite-plugin-solid';\nconst mine = () => ({ name: 'mine' });\nexport default { plugins: [solid(), mine()] };\n",
+        ),
+        (
+            "babel-plugin",
+            "import solid from 'vite-plugin-solid';\nexport default { plugins: [solid({ babel: { plugins: ['auto-import'] } })] };\n",
+        ),
+        (
+            "spread",
+            "import solid from 'vite-plugin-solid';\nconst more = [];\nexport default { plugins: [solid(), ...more] };\n",
+        ),
+        (
+            "vitest-project",
+            "import { defineConfig } from 'vitest/config';\nimport auto from 'unplugin-auto-import/vite';\nexport default defineConfig({ test: { projects: [{ plugins: [auto()] }] } });\n",
+        ),
+        (
+            "webpack",
+            "const webpack = require('webpack');\nmodule.exports = { plugins: [new webpack.ProvidePlugin({ R: ['./src/components', 'R'] })] };\n",
+        ),
+        (
+            "inject",
+            "export default { esbuild: { inject: ['./src/shim.ts'] } };\n",
+        ),
+        (
+            "jest-mapper",
+            "export default { moduleNameMapper: { '^ui$': '<rootDir>/src/R.tsx' } };\n",
+        ),
+    ] {
+        let name = if test == "webpack" {
+            "webpack.config.cjs"
+        } else if test == "jest-mapper" {
+            "jest.config.ts"
+        } else {
+            "vite.config.ts"
+        };
+        assert_eq!(reports_with(test, &[(name, config)]), 1, "{test}");
+    }
+    // A driver of a bundler not named as a config.
+    let script = "import { build } from 'vite';\nimport auto from 'unplugin-auto-import/vite';\nexport const run = () => build({ plugins: [auto()] });\n";
+    assert_eq!(reports_with("driver", &[("scripts/build.ts", script)]), 1);
+    // Babel's configs.
+    for (test, name, text) in [
+        ("babelrc", ".babelrc", r#"{ "plugins": ["auto-import"] }"#),
+        (
+            "babel-json",
+            "babel.config.json",
+            r#"{ "env": { "test": { "plugins": ["x"] } } }"#,
+        ),
+        (
+            "babel-field",
+            "package.json",
+            r#"{ "name": "app", "private": true, "babel": { "plugins": ["x"] } }"#,
+        ),
+        (
+            "jest-field",
+            "package.json",
+            r#"{ "name": "app", "private": true, "jest": { "moduleNameMapper": {} } }"#,
+        ),
+    ] {
+        assert_eq!(reports_with(test, &[(name, text)]), 1, "{test}");
+    }
+    // Modelled plugins, presets, an inert tool's plugins: the world stays closed.
+    for (test, name, text) in [
+        (
+            "solid-react-tailwind",
+            "vite.config.ts",
+            "import { defineConfig } from 'vite';\nimport solid from '@solidjs/vite-plugin';\nimport react from '@vitejs/plugin-react';\nimport tailwindcss from '@tailwindcss/vite';\nexport default defineConfig({ plugins: [solid({ ssr: true, exclude: ['x.ts'] }), react(), tailwindcss()], resolve: { alias: { '@': '/lib' } } });\n",
+        ),
+        (
+            "eslint",
+            "eslint.config.js",
+            "import solid from 'eslint-plugin-solid';\nexport default [{ plugins: { solid } }];\n",
+        ),
+        (
+            "babel-presets",
+            ".babelrc",
+            r#"{ "presets": ["babel-preset-solid", ["@babel/preset-env", {}]] }"#,
+        ),
+    ] {
+        assert_eq!(reports_with(test, &[(name, text)]), 0, "{test}");
+    }
+}
+
+/// `Row` hands its props to `props.pick` as `this`; `App` passes an arrow.
+const PICKING_ROW: &str = "export function Row(props) {
+  const label = props.label;
+  return <div onClick={() => props.pick()}>{label}</div>;
+}
+";
+
+/// The reports in `Row.tsx` (a method of the props: [`PICKING_ROW`]) with `files`.
+fn picking_reports(test: &str, files: &[(&str, &str)]) -> usize {
+    let app = "import { Row } from './Row';\nexport const App = () => <Row label=\"a\" pick={() => 0} />;\n";
+    let mut all = vec![("src/Row.tsx", PICKING_ROW), ("src/App.tsx", app)];
+    all.extend_from_slice(files);
+    let fixture = Fixture::new(test, &all);
+    let held: Vec<&str> = all
+        .iter()
+        .map(|(path, _)| *path)
+        .filter(|path| !path.ends_with(".json"))
+        .collect();
+    let project = fixture.project(&held);
+    fixture.reported(&project, "src/Row.tsx").len()
+}
+
+/// Review B5: a name the exporting module has only through `export *` is the other module's,
+/// whatever local of that name the module declares without exporting it.
+#[test]
+fn a_name_only_through_export_star_is_not_known() {
+    let implementation = "export function f() { this.label = 'changed'; }\n";
+    let shadowing = "export * from './impl';\nconst f = () => 1;\nexport const unrelated = f;\n";
+    let other = "import { Row } from './Row';\nimport { f } from './mod';\nexport const Other = () => <Row label=\"b\" pick={f} />;\n";
+    let files = [
+        ("src/impl.ts", implementation),
+        ("src/mod.ts", shadowing),
+        ("src/Other.tsx", other),
+    ];
+    assert_eq!(picking_reports("star-shadow", &files), 1);
+    // Exported under the name, an arrow: free.
+    let own = "export * from './impl';\nconst g = () => 1;\nexport { g as f };\n";
+    let files = [
+        ("src/impl.ts", implementation),
+        ("src/mod.ts", own),
+        ("src/Other.tsx", other),
+    ];
+    assert_eq!(picking_reports("star-own", &files), 0);
+}
+
+/// Review B6: a binding declared twice (`var`) holds the last declarator run, which no
+/// single declarator proves.
+#[test]
+fn a_binding_declared_twice_is_not_free() {
+    let importer = "import { Row } from './Row';
+var f = function () { this.label = 'changed'; };
+if (globalThis.never) { var f = () => 0; }
+export const Other = () => <Row label=\"b\" pick={f} />;
+";
+    assert_eq!(
+        picking_reports("var-importer", &[("src/Other.tsx", importer)]),
+        1
+    );
+    // In the exporting module.
+    let module = "export var f = () => 0;\nif (globalThis.never) { var f = function () { this.label = 'x'; }; }\n";
+    let other = "import { Row } from './Row';\nimport { f } from './mod';\nexport const Other = () => <Row label=\"b\" pick={f} />;\n";
+    assert_eq!(
+        picking_reports(
+            "var-module",
+            &[("src/mod.ts", module), ("src/Other.tsx", other)]
+        ),
+        1
+    );
+}
+
+/// Review B7: a mock whose implementation may be set later (`mockImplementation(function () {
+/// this… })`, `mockReturnThis`, a helper handed the mock) is no free function.
+#[test]
+fn a_mock_whose_implementation_may_be_set_is_not_free() {
+    for (test, uses) in [
+        (
+            "implementation",
+            "f.mockImplementation(function () { this.label = 'changed'; });",
+        ),
+        (
+            "once",
+            "f.mockImplementationOnce(function () { this.label = 'changed'; });",
+        ),
+        ("return-this", "f.mockReturnThis();"),
+        ("return-value", "f.mockReturnValue(1);"),
+        ("helper", "setUp(f);"),
+        (
+            "mocked",
+            "vi.mocked(f).mockImplementation(function () { this.label = 'x'; });",
+        ),
+    ] {
+        let other = format!(
+            "import {{ vi, expect }} from 'vitest';
+import {{ Row }} from './Row';
+const f = vi.fn();
+{uses}
+export const Other = () => <Row label=\"b\" pick={{f}} />;
+"
+        );
+        assert_eq!(
+            picking_reports(test, &[("src/Other.tsx", &other)]),
+            1,
+            "{test}"
+        );
+    }
+    // Passed to another component, which may set it.
+    let elsewhere = "import { vi } from 'vitest';
+import { Row } from './Row';
+import { Setter } from './Setter';
+const f = vi.fn();
+export const Other = () => <><Row label=\"b\" pick={f} /><Setter fn={f} /></>;
+";
+    let setter = "export const Setter = (props) => { props.fn.mockImplementation(function () { this.label = 'x'; }); return null; };\n";
+    assert_eq!(
+        picking_reports(
+            "other-tag",
+            &[("src/Other.tsx", elsewhere), ("src/Setter.tsx", setter)]
+        ),
+        1
+    );
+    // Asserted only: free.
+    let asserted = "import { vi, expect } from 'vitest';
+import { Row } from './Row';
+const f = vi.fn();
+export const Other = () => <Row label=\"b\" pick={f} />;
+export const check = () => expect(f).toHaveBeenCalled();
+";
+    assert_eq!(
+        picking_reports("asserted", &[("src/Other.tsx", asserted)]),
+        0
+    );
+    // Returned by a local helper under a key read only by an assertion, or destructured to a
+    // binding held the same way: free. Read otherwise, rest-destructured, or the helper
+    // exported or handed on: not.
+    for (test, uses, expected) in [
+        (
+            "helper-asserted",
+            "const b = make(); expect(b.f).toHaveBeenCalled(); b.g;",
+            0,
+        ),
+        (
+            "helper-destructured",
+            "const { f: h } = make(); expect(h).toHaveBeenCalled();",
+            0,
+        ),
+        (
+            "helper-other-key",
+            "const { g } = make(); g.mockImplementation(function () { this.label = 'x'; });",
+            0,
+        ),
+        (
+            "helper-set",
+            "const b = make(); b.f.mockImplementation(function () { this.label = 'x'; });",
+            1,
+        ),
+        ("helper-escapes", "const b = make(); setUp(b);", 1),
+        (
+            "helper-rest",
+            "const { ...all } = make(); all.f.mockReturnThis();",
+            1,
+        ),
+        (
+            "helper-destructured-set",
+            "const { f: h } = make(); h.mockReturnThis();",
+            1,
+        ),
+        ("helper-handed", "setUp(make);", 1),
+        ("helper-discarded", "make().f.mockReturnThis();", 1),
+    ] {
+        let other = format!(
+            "import {{ vi, expect }} from 'vitest';
+import {{ Row }} from './Row';
+function make() {{
+  const f = vi.fn();
+  const g = vi.fn();
+  render(() => <Row label=\"b\" pick={{f}} />);
+  return {{ f, g }};
+}}
+{uses}
+"
+        );
+        assert_eq!(
+            picking_reports(test, &[("src/Other.tsx", &other)]),
+            expected,
+            "{test}"
+        );
+    }
+    let exported = "import { vi } from 'vitest';
+import { Row } from './Row';
+export const make = () => {
+  const f = vi.fn();
+  render(() => <Row label=\"b\" pick={f} />);
+  return { f };
+};
+";
+    assert_eq!(
+        picking_reports("helper-exported", &[("src/Other.tsx", exported)]),
+        1
+    );
+}
+
+/// Review B8: a generator's call gives an iterator (destructured, its first yield), an async
+/// function's a promise: what they `return` is not what the binding holds.
+#[test]
+fn a_generator_or_async_function_returns_nothing_proven() {
+    for (test, make) in [
+        (
+            "generator",
+            "export function* make() {\n  yield function () { this.label = 'changed'; };\n  return [() => 0];\n}\n",
+        ),
+        (
+            "async",
+            "export async function make() {\n  return [() => 0];\n}\n",
+        ),
+    ] {
+        let other = "import { Row } from './Row';\nimport { make } from './make';\nconst [f] = make();\nexport const Other = () => <Row label=\"b\" pick={f} />;\n";
+        assert_eq!(
+            picking_reports(test, &[("src/make.ts", make), ("src/Other.tsx", other)]),
+            1,
+            "{test}"
+        );
+    }
+    let plain = "export function make() {\n  return [() => 0];\n}\n";
+    let other = "import { Row } from './Row';\nimport { make } from './make';\nconst [f] = make();\nexport const Other = () => <Row label=\"b\" pick={f} />;\n";
+    assert_eq!(
+        picking_reports("plain", &[("src/make.ts", plain), ("src/Other.tsx", other)]),
+        0
+    );
+}
+
+/// Review N2: an exported component nothing renders (no site in its module, no importer's
+/// tag) reports, as before the fact: nothing says how it is rendered.
+#[test]
+fn a_component_nothing_renders_reports() {
+    let fixture = Fixture::new("unrendered", &[("src/Row.tsx", ROW)]);
+    let project = fixture.project(&["src/Row.tsx"]);
+    assert_eq!(fixture.reported(&project, "src/Row.tsx").len(), 1);
+    // Imported, never rendered.
+    let unused = "import { Row } from './Row';\nexport const keep = 1;\n";
+    let fixture = Fixture::new(
+        "imported-unrendered",
+        &[("src/Row.tsx", ROW), ("src/App.tsx", unused)],
+    );
+    let project = fixture.project(&["src/Row.tsx", "src/App.tsx"]);
+    assert_eq!(fixture.reported(&project, "src/Row.tsx").len(), 1);
+    // Rendered in its own module only: the site is there.
+    let own = format!("{ROW}export const Own = () => <Row label=\"a\" />;\n");
+    let fixture = Fixture::new("rendered-here", &[("src/Row.tsx", &own)]);
+    let project = fixture.project(&["src/Row.tsx"]);
+    assert_eq!(fixture.reported(&project, "src/Row.tsx").len(), 0);
+}
+
+/// Review N3: an HMR callback is handed a module (another's, or this one's next version) that
+/// may render the component where the graph cannot see.
+#[test]
+fn an_hmr_accept_opens_the_world() {
+    for (test, main) in [
+        (
+            "deps",
+            "import { render } from '@solidjs/web';\nif (import.meta.hot) import.meta.hot.accept('./Row', (m) => render(() => <m.Row label={x()} />, document.body));\n",
+        ),
+        ("self-callback", "import.meta.hot?.accept((m) => m);\n"),
+        (
+            "exports",
+            "import.meta.hot.acceptExports(['Row'], (m) => m);\n",
+        ),
+        (
+            "alias",
+            "const hot = import.meta.hot;\nhot?.accept('./Row', (m) => m);\n",
+        ),
+    ] {
+        assert_eq!(reports_with(test, &[("src/main.tsx", main)]), 1, "{test}");
+    }
+    let inert =
+        "if (import.meta.hot) { import.meta.hot.dispose(() => {}); import.meta.hot.accept(); }\n";
+    assert_eq!(reports_with("inert", &[("src/main.tsx", inert)]), 0);
+}
+
+/// Review F1 (the host's half): a config the project holds, edited (not saved), is read again
+/// from the project's text.
+#[test]
+fn an_edit_of_a_held_config_moves_the_answer() {
+    let fixture = Fixture::new(
+        "held-config",
+        &[
+            ("src/Row.tsx", ROW),
+            ("src/App.tsx", APP),
+            ("vite.config.ts", "export default {};\n"),
+        ],
+    );
+    let mut project = fixture.project(&["src/Row.tsx", "src/App.tsx", "vite.config.ts"]);
+    assert_eq!(fixture.reported(&project, "src/Row.tsx").len(), 0);
+    project.update(
+        &fixture.path("vite.config.ts"),
+        "import auto from 'unplugin-auto-import/vite';\nexport default { plugins: [auto()] };\n",
+    );
+    assert_eq!(fixture.reported(&project, "src/Row.tsx").len(), 1);
+    project.update(&fixture.path("vite.config.ts"), "export default {};\n");
+    assert_eq!(fixture.reported(&project, "src/Row.tsx").len(), 0);
+}
+
+/// Review N1: the closed-world check reads each watched text once per version, not once per
+/// question. `n` components, each rendered constant by one importer, and `n` watched pages: a
+/// change on disk (one page edited) settles every answer again in work linear in `n` (the
+/// counted work at `4n` at most 4.5 times `n`'s; a per-question read of every page is `n²`).
+#[test]
+fn settling_every_answer_is_linear_in_questions_and_texts() {
+    let work = |n: usize| {
+        let mut files: Vec<(String, String)> = Vec::new();
+        let mut app = String::new();
+        let mut tags = String::new();
+        for i in 0..n {
+            files.push((
+                format!("src/R{i}.tsx"),
+                format!(
+                    "export function R{i}(props) {{\n  const label = props.label;\n  return <div>{{label}}</div>;\n}}\n"
+                ),
+            ));
+            app.push_str(&format!("import {{ R{i} }} from './R{i}';\n"));
+            tags.push_str(&format!("<R{i} label=\"a\" />"));
+            files.push((
+                format!("pages/p{i}.html"),
+                format!(
+                    "<script type=\"module\" src=\"/assets/page{i}.js\"></script>\n<a href=\"/docs/guide{i}/intro.html\">{}</a>\n",
+                    "lorem ipsum ".repeat(20)
+                ),
+            ));
+        }
+        app.push_str(&format!("export const App = () => <>{tags}</>;\n"));
+        files.push(("src/App.tsx".to_owned(), app));
+        let borrowed: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str()))
+            .collect();
+        let fixture = Fixture::new(&format!("linear-{n}"), &borrowed);
+        let held: Vec<&str> = files
+            .iter()
+            .map(|(path, _)| path.as_str())
+            .filter(|path| path.ends_with(".tsx"))
+            .collect();
+        let mut project = fixture.project(&held);
+        // Every component silent: each asked, each answered.
+        assert_eq!(fixture.reported(&project, "src/R0.tsx").len(), 0);
+        fixture.write(
+            "pages/p0.html",
+            "<script type=\"module\">console.log(1);</script>\n",
+        );
+        let page = fixture.path("pages/p0.html");
+        let (units, _) = solid_kernel::work::counted(|| project.disk_changed(&[page.as_str()]));
+        assert_eq!(
+            fixture
+                .reported(&project, &format!("src/R{}.tsx", n - 1))
+                .len(),
+            0
+        );
+        units
+    };
+    let (small, large) = (work(16), work(64));
+    assert!(
+        large * 2 <= small * 9,
+        "work at 16: {small}, at 64: {large} (more than 4.5 times)"
+    );
 }

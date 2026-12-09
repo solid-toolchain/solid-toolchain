@@ -343,17 +343,23 @@ fn run(args: impl IntoIterator<Item = String>) -> Result<ExitCode, String> {
         );
         // The imports deferred until a question needed them are worked out to be counted
         // (after the timings: the count is not part of a check).
+        // One round: a propagation per import would ask every cross-module fact again each
+        // time.
         let files: Vec<FileId> = loaded.files().collect();
+        let mut requests: Vec<(FileId, String)> = Vec::new();
         for file in files {
-            let specifiers: Vec<String> = loaded
-                .project
-                .graph()
-                .deferred(file)
-                .map(|record| record.specifier.clone())
-                .collect();
-            for specifier in specifiers {
-                loaded.project.resolve_deferred(file, &specifier);
-            }
+            requests.extend(
+                loaded
+                    .project
+                    .graph()
+                    .deferred(file)
+                    .map(|record| (file, record.specifier.clone())),
+            );
+        }
+        requests.sort_unstable();
+        requests.dedup();
+        if !requests.is_empty() {
+            loaded.project.resolve_deferred_many(&requests);
         }
         eprintln!("imports: {}", ImportCounts::of(&loaded));
     }

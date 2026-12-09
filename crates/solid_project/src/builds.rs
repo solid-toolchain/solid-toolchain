@@ -708,7 +708,7 @@ enum Property<'b, 'a> {
 
 /// A property key's static name: `Ok(None)` for a numeric, big-integer or private key, `Err(())`
 /// for a computed one.
-fn key_name<'a>(key: &PropertyKey<'a>) -> Result<Option<&'a str>, ()> {
+pub(crate) fn key_name<'a>(key: &PropertyKey<'a>) -> Result<Option<&'a str>, ()> {
     match key {
         PropertyKey::StaticIdentifier(key) => Ok(Some(key.name.as_str())),
         PropertyKey::StaticStringLiteral(key) => key.value.as_str().map(Some).ok_or(()),
@@ -870,7 +870,7 @@ const SOLID_PLUGIN_OPTIONS: [&str; 15] = [
 
 /// Whether `expression` is plain data written in place: a literal, or an array or object
 /// literal of plain data with static keys (no spread, no computed key, no method, no call).
-fn plain_data(expression: &Expression<'_>) -> bool {
+pub(crate) fn plain_data(expression: &Expression<'_>) -> bool {
     solid_kernel::work::tick();
     match expression.without_parentheses() {
         Expression::StringLiteral(_)

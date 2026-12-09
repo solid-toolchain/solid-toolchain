@@ -891,6 +891,13 @@ impl<R: Resolver> Project<R> {
         self.propagate(change)
     }
 
+    /// [`Project::resolve_deferred`] for many imports at once: one resolution round and one
+    /// propagation (each propagation asks the cross-module facts again).
+    pub fn resolve_deferred_many(&mut self, requests: &[(FileId, String)]) -> Update {
+        let change = self.graph.resolve_deferred_many(requests);
+        self.propagate(change)
+    }
+
     /// Re-resolves every import after the resolver's configuration changed.
     pub fn resolve_all(&mut self) -> Update {
         let change = self.graph.resolve_all();
@@ -2147,6 +2154,13 @@ impl<R: Resolver> Project<R> {
                                         .and_then(|state| state.checks.as_ref())
                                         .and_then(|checks| checks.foreign.clone())
                                 },
+                                // The text it holds at a path, edits not saved included.
+                                &|path| {
+                                    self.graph
+                                        .file(path)
+                                        .and_then(|held| self.text(held))
+                                        .map(str::to_owned)
+                                },
                                 file,
                                 question.span,
                                 want,
@@ -2368,7 +2382,21 @@ impl<R: Resolver> Project<R> {
         // Any edit may move which builds load a module, for files the dirty walk does not reach
         // (an entry added, an import kept or dropped far away): computed again on first use.
         self.builds = OnceLock::new();
-        self.foreign_props.reset();
+        // A config the project holds, edited: the walk reads its text again
+        // (`crate::foreign_props`).
+        let configs: Vec<&str> = change
+            .roots
+            .iter()
+            .filter_map(|&root| self.graph.path(root))
+            .filter(|path| crate::foreign_props::reads_as_text(path))
+            .collect();
+        if configs.is_empty() {
+            self.foreign_props.reset();
+        } else {
+            let configs: Vec<String> = configs.into_iter().map(str::to_owned).collect();
+            let configs: Vec<&str> = configs.iter().map(String::as_str).collect();
+            self.foreign_props.disk_changed(&configs);
+        }
         self.reconstant(&dirty.files, init);
         for file in self.reconstant(&extra, Reask::None) {
             if !dirty.files.contains(&file) {
