@@ -20,6 +20,7 @@ pub mod config;
 mod dirty;
 mod graph;
 pub mod installs;
+pub mod instrumentation;
 pub mod outside;
 pub mod presets;
 mod project;

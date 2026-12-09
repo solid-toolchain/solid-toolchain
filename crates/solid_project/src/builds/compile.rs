@@ -470,6 +470,82 @@ pub struct Compile {
     /// The server-function pass runs on the modules of its default filter, with `use server`
     /// ([`server_functions_hold`]).
     pub server_functions: bool,
+    /// Why the config may add a module or code to the program beyond the project's modules and
+    /// the plugin's own injections (`crate::instrumentation`): start mode or the server-function
+    /// pass (their generated entries), or a key that may add an entry, an alias, a transform or
+    /// a defined expression ([`adds_code`]). `None`: it adds none.
+    pub adds: Option<&'static str>,
+}
+
+/// The config keys [`adds_code`] reads past: where the dev server listens, where output is
+/// written, how CSS and JSON are read. None of them adds an entry, remaps a specifier,
+/// transforms a module or defines an expression (`define`, `esbuild`, `oxc`, `optimizeDeps`,
+/// `worker`, `ssr`, `experimental`, `html`, `assetsInclude` are refused).
+const ADD_FREE_KEYS: [&str; 15] = [
+    "plugins",
+    "server",
+    "preview",
+    "base",
+    "publicDir",
+    "clearScreen",
+    "logLevel",
+    "envDir",
+    "envPrefix",
+    "cacheDir",
+    "appType",
+    "css",
+    "json",
+    "test",
+    "build",
+];
+
+/// The `build` keys [`adds_code`] reads past: what is written where (no `rollupOptions` or
+/// `rolldownOptions`, whose `input` adds entries and whose plugins transform; no `ssr` entry; no
+/// `lib`; no `modulePreload` polyfill options).
+const ADD_FREE_BUILD_KEYS: [&str; 9] = [
+    "outDir",
+    "emptyOutDir",
+    "assetsDir",
+    "sourcemap",
+    "minify",
+    "target",
+    "manifest",
+    "ssrManifest",
+    "cssCodeSplit",
+];
+
+/// The Vitest keys [`adds_code`] reads past: which files are tests and how they report (no
+/// `setupFiles`, `globalSetup`, `alias`, `deps`, `server`, `environmentOptions`, `coverage`).
+const ADD_FREE_TEST_KEYS: [&str; 8] = [
+    "environment",
+    "globals",
+    "include",
+    "exclude",
+    "testTimeout",
+    "hookTimeout",
+    "reporters",
+    "passWithNoTests",
+];
+
+/// Why the config object may add a module or code to the program (see [`Compile::adds`]).
+fn adds_code(config: &ObjectExpression<'_>) -> Option<&'static str> {
+    if !plain_properties(config, Some(&ADD_FREE_KEYS)) {
+        return Some("a Vite config key that may add an entry, an alias, a transform or code");
+    }
+    let only = |name: &str, keys: &[&str]| match property(config, name) {
+        Property::Absent => true,
+        Property::Value(Expression::ObjectExpression(object)) => {
+            plain_properties(object, Some(keys))
+        }
+        Property::Value(_) | Property::Unknown => false,
+    };
+    if !only("build", &ADD_FREE_BUILD_KEYS) {
+        return Some("a Vite `build` option that may add an entry or a transform");
+    }
+    if !only("test", &ADD_FREE_TEST_KEYS) {
+        return Some("a Vitest option that may load modules (setup files, aliases, deps)");
+    }
+    None
 }
 
 /// Whether `object` holds only `name: value` properties with a static name, none of them
@@ -688,10 +764,18 @@ pub fn compile(path: &str, text: &str) -> Option<Compile> {
         vite_env: Known::Unknown,
         ..render.clone()
     });
+    let adds = if start != Some(false) {
+        Some("start mode (its generated entries load Solid's server runtime subpaths)")
+    } else if server_functions {
+        Some("the server-function pass (its runtime is a subpath of @solidjs/web)")
+    } else {
+        adds_code(config)
+    };
     Some(Compile {
         render,
         runner,
         server_functions,
+        adds,
     })
 }
 
@@ -1447,6 +1531,7 @@ pub fn workspace_compiles(root: &Path) -> Option<Workspace> {
         render: meet(agreed.render, &reading.render),
         runner: None,
         server_functions: agreed.server_functions && reading.server_functions,
+        adds: agreed.adds.or(reading.adds),
     });
     let mut agreed = Compile {
         runner: None,

@@ -97,6 +97,54 @@ pub struct Settings<'a> {
     pub resolve: ResolveOptions,
     /// Reads the configuration again, flags applied: the rules and the resolver's options.
     pub reload: &'a dyn Fn() -> Result<(Config, ResolveOptions), String>,
+    /// The configuration in effect.
+    pub config: Config,
+    /// The program fact under a configuration, over the project as it holds its files
+    /// (`solid_project::instrumentation::program`).
+    pub fact: &'a dyn Fn(&Config, &Loaded) -> solid_project::instrumentation::Program,
+}
+
+/// Whether an event at `path` may move the program fact
+/// (`solid_project::instrumentation`): a module, a page, a manifest or a lockfile, anywhere
+/// (a package's under `node_modules` included, not the bundlers' caches there), or a directory
+/// (a package installed or removed).
+fn moves_program(path: &Path) -> bool {
+    if path.components().any(|part| {
+        let part = part.as_os_str();
+        part == ".git" || part == ".vite" || part == ".cache"
+    }) {
+        return false;
+    }
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    match name.rsplit_once('.') {
+        None => true,
+        Some((_, extension)) => {
+            matches!(
+                extension,
+                "js" | "mjs"
+                    | "cjs"
+                    | "jsx"
+                    | "ts"
+                    | "mts"
+                    | "cts"
+                    | "tsx"
+                    | "tsrx"
+                    | "html"
+                    | "htm"
+            ) || matches!(
+                name,
+                "package.json"
+                    | "package-lock.json"
+                    | "pnpm-lock.yaml"
+                    | "yarn.lock"
+                    | "bun.lock"
+                    | "bun.lockb"
+                    | ".gitignore"
+            )
+        }
+    }
 }
 
 pub fn run(
@@ -173,6 +221,8 @@ pub fn run(
         let mut settings_changed = false;
         // Files the type layer's answers depend on (configurations, lockfiles, `.d.ts`).
         let mut environment: BTreeSet<PathBuf> = BTreeSet::new();
+        // Whether the program fact may have moved (`moves_program`).
+        let mut program_moved = false;
         // Takes an event in; the paths it created or renamed to (those that are directories
         // are read once the batch gathered, below), and the directories it removed or renamed
         // from (the project's files under them are taken as removed).
@@ -180,6 +230,7 @@ pub fn run(
             let mut created = Vec::new();
             let mut gone = Vec::new();
             if let Ok(event) = event {
+                program_moved |= event.paths.iter().any(|path| moves_program(path));
                 // The configuration file, or a file that moves what the root's Vite config
                 // proves of Solid's compiles (`Config::with_vite`): a config of Vite or Vitest,
                 // a manifest, a workspace's marker, an ignore file, code naming Vite (a
@@ -353,6 +404,7 @@ pub fn run(
             && configs.is_empty()
             && environment.is_empty()
             && !settings_changed
+            && !program_moved
         {
             continue;
         }
@@ -390,9 +442,12 @@ pub fn run(
                         eprintln!("solid-check: warning: {warning}");
                     }
                     let update_start = Instant::now();
+                    let program = (settings.fact)(&config, loaded);
                     let checks = config
                         .checks()
-                        .resolved_with(resolve.platform, resolve.conditions.as_deref());
+                        .resolved_with(resolve.platform, resolve.conditions.as_deref())
+                        .with_uninstrumented(program.uninstrumented);
+                    settings.config = config;
                     // Nothing moved (a directory or a manifest written that says nothing new):
                     // nothing to check again. The checks' equality covers every field, every
                     // rule's options included.
@@ -494,6 +549,21 @@ pub fn run(
                 }
                 absorb(update, &mut dirty);
             }
+        }
+        if program_moved || !edited.is_empty() || !removed.is_empty() {
+            // The program fact over the project as it now holds its files: where it moved,
+            // every file is checked again under it.
+            let update_start = Instant::now();
+            let program = (settings.fact)(&settings.config, loaded);
+            if let Some(current) = loaded.project.checks()
+                && current.render.uninstrumented != program.uninstrumented
+            {
+                let checks = current.clone().with_uninstrumented(program.uninstrumented);
+                loaded.project.set_checks(Some(checks));
+                dirty.extend(loaded.project.graph().files());
+                edited.push("(the program's instrumentation fact)".to_owned());
+            }
+            update_time += update_start.elapsed();
         }
         if edited.is_empty() && removed.is_empty() && environment.is_empty() {
             continue;

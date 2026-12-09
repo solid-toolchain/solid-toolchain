@@ -1087,6 +1087,7 @@ mod tests {
             }),
             render,
             server_functions: true,
+            adds: None,
         };
         let mut config = parse(r#"{ "render": { "hydratable": false } }"#).unwrap();
         config.vite = Some(("/app".to_owned(), vite.clone()));
@@ -1218,6 +1219,7 @@ mod tests {
             },
             runner: None,
             server_functions: false,
+            adds: None,
         };
         let mut config = parse("{}").unwrap();
         config.vite = Some(("/app".to_owned(), compile.clone()));

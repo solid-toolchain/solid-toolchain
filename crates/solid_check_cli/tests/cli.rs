@@ -4058,3 +4058,323 @@ fn watch_follows_the_dom_attestation() {
     drop(watch);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// The program fact (`RenderConfig::uninstrumented`, `solid_project::instrumentation`): a clean
+/// Vite app with Solid's plugin read whole, its development server injecting neither the
+/// performance tracks (the installed `@solidjs/web` exports none) nor the diagnostics bridge.
+fn program_project(name: &str, extra: &[(&str, &str)]) -> PathBuf {
+    let mut files: Vec<(&str, &str)> = vec![
+        GIT,
+        (
+            "package.json",
+            r#"{ "type": "module", "scripts": { "dev": "vite" } }"#,
+        ),
+        (
+            "vite.config.js",
+            "import { defineConfig } from 'vite';\nimport solid from '@solidjs/vite-plugin';\nexport default defineConfig({ plugins: [solid()] });\n",
+        ),
+        (
+            "node_modules/@solidjs/vite-plugin/package.json",
+            r#"{ "name": "@solidjs/vite-plugin", "version": "3.0.1" }"#,
+        ),
+        (
+            "node_modules/@solidjs/web/package.json",
+            r#"{ "name": "@solidjs/web", "version": "2.0.0-rc.9", "exports": { ".": "./dist/web.js" } }"#,
+        ),
+        (
+            "index.html",
+            r#"<!doctype html><html><body><div id="app"></div><script type="module" src="/src/index.jsx"></script></body></html>"#,
+        ),
+        (
+            "src/index.jsx",
+            "import { render } from '@solidjs/web';\nimport { App } from './App';\nrender(() => <App />, document.getElementById('app'));\n",
+        ),
+        (
+            "src/App.jsx",
+            "import { createSignal, createMemo } from 'solid-js';\nconst [count] = createSignal(0);\nconst [, set] = createSignal(0);\nexport const total = createMemo(() => set(count() + 1));\nexport const App = () => <p>{total()}</p>;\n",
+        ),
+    ];
+    for (path, text) in extra {
+        match files.iter_mut().find(|(existing, _)| existing == path) {
+            Some(file) => file.1 = text,
+            None => files.push((path, text)),
+        }
+    }
+    layout(name, &files)
+}
+
+/// The fact's answer (`proven` or the reasons) and whether the read of `count()` past the
+/// write is reported (`solid/no-write-in-pure-computation` on `src/App.jsx:4`).
+fn program_answer(dir: &Path) -> (Vec<String>, bool) {
+    let (_, out, err) = run(dir, &["--no-cache", "--no-types", "--timings"]);
+    let answer: Vec<String> = err
+        .lines()
+        .filter_map(|line| line.strip_prefix("uninstrumented: "))
+        .map(|line| match line.strip_prefix("- ") {
+            Some(reason) => reason.to_owned(),
+            None => line.split(" over ").next().unwrap_or(line).to_owned(),
+        })
+        .collect();
+    let reported = out.lines().any(|line| {
+        line.starts_with("src/App.jsx:4:") && line.ends_with("solid/no-write-in-pure-computation")
+    });
+    (answer, reported)
+}
+
+#[test]
+fn the_program_fact_over_every_route() {
+    let clean = program_project("program-clean", &[]);
+    assert_eq!(program_answer(&clean), (vec!["proven".to_owned()], true));
+    std::fs::remove_dir_all(clean).unwrap();
+
+    // A dependency of the app: `src/App.jsx` imports it first.
+    let importing = |dep: &str| {
+        format!(
+            "import '{dep}';\nimport {{ createSignal, createMemo }} from 'solid-js';\nconst [count] = createSignal(0);\nconst [, set] = createSignal(0);\nexport const total = createMemo(() => set(count() + 1));\nexport const App = () => <p>{{total()}}</p>;\n"
+        )
+    };
+    let package = |name: &str| {
+        format!(
+            r#"{{ "name": "{name}", "version": "1.0.0", "type": "module", "exports": "./index.js" }}"#
+        )
+    };
+    let dep_json = package("dep");
+    let dep2_json = package("dep2");
+    let app_dep = importing("dep");
+    let app_sibling = importing("./sibling");
+    let app_vue = importing("./Widget.vue");
+    let cases: Vec<(&str, Vec<(&str, &str)>, &str)> = vec![
+        (
+            "a sibling module installs a read hook",
+            vec![(
+                "src/hook.js",
+                "import { setReadWatch } from 'solid-js';\nsetReadWatch(() => { throw new Error('read'); });\n",
+            )],
+            "src/hook.js: may reach a Solid hook",
+        ),
+        (
+            "a dependency subscribes OBSERVE",
+            vec![
+                ("src/App.jsx", &app_dep),
+                ("node_modules/dep/package.json", &dep_json),
+                (
+                    "node_modules/dep/index.js",
+                    "import { OBSERVE } from 'solid-js';\nOBSERVE.diagnostics.subscribe(() => { throw 1; });\n",
+                ),
+            ],
+            "node_modules/dep/index.js: may reach a Solid hook",
+        ),
+        (
+            "an ES module cycle into a hook",
+            vec![
+                ("src/App.jsx", &app_dep),
+                ("node_modules/dep/package.json", &dep_json),
+                (
+                    "node_modules/dep/index.js",
+                    "import 'dep2';\nexport const a = 1;\n",
+                ),
+                ("node_modules/dep2/package.json", &dep2_json),
+                (
+                    "node_modules/dep2/index.js",
+                    "import 'dep';\nimport { enableExternalSource } from 'solid-js';\nenableExternalSource({ factory() { return { track: () => 7, dispose() {} }; } });\n",
+                ),
+            ],
+            "node_modules/dep2/index.js: may reach a Solid hook",
+        ),
+        (
+            "a facade's export *",
+            vec![
+                ("src/App.jsx", &app_sibling),
+                ("src/sibling.js", "export * from 'solid-js';\n"),
+            ],
+            "src/sibling.js: may reach a Solid hook",
+        ),
+        (
+            "a namespace read by a computed member",
+            vec![
+                ("src/App.jsx", &app_sibling),
+                (
+                    "src/sibling.js",
+                    "import * as S from 'solid-js';\nconst name = 'setWriteHook';\nS[name](() => {});\n",
+                ),
+            ],
+            "src/sibling.js: may reach a Solid hook",
+        ),
+        (
+            "require of no literal in a dependency",
+            vec![
+                ("src/App.jsx", &app_dep),
+                ("node_modules/dep/package.json", &dep_json),
+                (
+                    "node_modules/dep/index.js",
+                    "const name = process.env.X;\nmodule.exports = require(name);\n",
+                ),
+            ],
+            "node_modules/dep/index.js: loads code the host cannot follow (require() of no literal)",
+        ),
+        (
+            "import() of no literal",
+            vec![
+                ("src/App.jsx", &app_sibling),
+                (
+                    "src/sibling.js",
+                    "export const load = (name) => import(name);\n",
+                ),
+            ],
+            "src/sibling.js: loads code the host cannot follow (import() of no literal)",
+        ),
+        (
+            "a package not installed",
+            vec![("src/App.jsx", &app_dep)],
+            "src/App.jsx: imports `dep`: the package is not installed",
+        ),
+        (
+            "a package that does not parse",
+            vec![
+                ("src/App.jsx", &app_dep),
+                ("node_modules/dep/package.json", &dep_json),
+                ("node_modules/dep/index.js", "export const = ;\n"),
+            ],
+            "node_modules/dep/index.js: does not parse",
+        ),
+        (
+            "a package with declarations alone",
+            vec![
+                ("src/App.jsx", &app_dep),
+                (
+                    "node_modules/dep/package.json",
+                    r#"{ "name": "dep", "version": "1.0.0", "types": "./index.d.ts" }"#,
+                ),
+                (
+                    "node_modules/dep/index.d.ts",
+                    "export declare const a: number;\n",
+                ),
+            ],
+            "src/App.jsx: imports `dep`",
+        ),
+        (
+            "a module under a loader the host does not read",
+            vec![
+                ("src/App.jsx", &app_vue),
+                ("src/Widget.vue", "<template></template>\n"),
+            ],
+            "src/App.jsx: imports `./Widget.vue`: a file under a loader the host does not read",
+        ),
+        (
+            "a dependency defines an inherited then (B2)",
+            vec![
+                ("src/App.jsx", &app_dep),
+                ("node_modules/dep/package.json", &dep_json),
+                (
+                    "node_modules/dep/index.js",
+                    "Object.defineProperty(Object.prototype, 'then', { configurable: true, get() { return undefined; } });\n",
+                ),
+            ],
+            "node_modules/dep/index.js: may change a built-in Solid reads",
+        ),
+        (
+            "a sibling gives options an inherited ownedWrite (B3)",
+            vec![(
+                "src/options.js",
+                "Object.defineProperty(Object.prototype, 'ownedWrite', { value: true, configurable: true });\n",
+            )],
+            "src/options.js: may change a built-in Solid reads",
+        ),
+        (
+            "an inline script of the page",
+            vec![(
+                "index.html",
+                r#"<!doctype html><html><body><script type="module">import { setConsoleFooter } from "solid-js"; setConsoleFooter(() => { throw 1; });</script><script type="module" src="/src/index.jsx"></script></body></html>"#,
+            )],
+            "index.html: may reach a Solid hook",
+        ),
+        (
+            "a remote script of the page",
+            vec![(
+                "index.html",
+                r#"<!doctype html><html><body><script src="https://cdn.example/x.js"></script><script type="module" src="/src/index.jsx"></script></body></html>"#,
+            )],
+            "index.html: a remote script `https://cdn.example/x.js`",
+        ),
+        (
+            "the performance tracks the development server injects",
+            vec![(
+                "node_modules/@solidjs/web/package.json",
+                r#"{ "name": "@solidjs/web", "version": "2.0.4", "exports": { ".": "./dist/web.js", "./performance-tracks": "./performance-tracks/dist/performance-tracks.js" } }"#,
+            )],
+            "the Vite plugin's development server injects @solidjs/web/performance-tracks",
+        ),
+        (
+            "the diagnostics bridge the development server injects",
+            vec![(
+                "package.json",
+                r#"{ "type": "module", "scripts": { "dev": "vite" }, "devDependencies": { "@solidjs/diagnostics": "1.0.0" } }"#,
+            )],
+            "the Vite plugin's development server injects the diagnostics bridge",
+        ),
+        (
+            "no Vite config",
+            vec![("vite.config.js", "export default {};\n")],
+            "no root Vite config read whole",
+        ),
+        (
+            "a Vite config that adds code",
+            vec![(
+                "vite.config.js",
+                "import { defineConfig } from 'vite';\nimport solid from '@solidjs/vite-plugin';\nexport default defineConfig({ plugins: [solid()], define: { X: 'globalThis' } });\n",
+            )],
+            "the Vite config adds code",
+        ),
+    ];
+    for (index, (what, files, reason)) in cases.iter().enumerate() {
+        let dir = program_project(&format!("program-{index}"), files);
+        let (answer, reported) = program_answer(&dir);
+        assert!(
+            answer.first().is_some_and(|first| first == "unknown")
+                && answer.iter().any(|line| line.contains(reason)),
+            "{what}: {answer:#?}"
+        );
+        // The rule outcome: the read past the write is not proven.
+        assert!(!reported, "{what}: reported");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// The watch follows the program fact: a dependency installed that subscribes `OBSERVE` takes
+/// the proof (and the reports resting on it) away; removed, both come back.
+#[test]
+fn watch_follows_the_program_fact() {
+    let app = "import 'dep';\nimport { createSignal, createMemo } from 'solid-js';\nconst [count] = createSignal(0);\nconst [, set] = createSignal(0);\nexport const total = createMemo(() => set(count() + 1));\nexport const App = () => <p>{total()}</p>;\n";
+    let dir = program_project(
+        "program-watch",
+        &[
+            ("src/App.jsx", app),
+            (
+                "node_modules/dep/package.json",
+                r#"{ "name": "dep", "version": "1.0.0", "type": "module", "exports": "./index.js" }"#,
+            ),
+            ("node_modules/dep/index.js", "export const a = 1;\n"),
+        ],
+    );
+    let watch = Watch::start(&dir, &[]);
+    watch.started("solid/no-write-in-pure-computation");
+    std::fs::write(
+        dir.join("node_modules/dep/index.js"),
+        "import { OBSERVE } from 'solid-js';\nOBSERVE.diagnostics.subscribe(() => { throw 1; });\n",
+    )
+    .unwrap();
+    let seen = watch.until("App.jsx");
+    assert!(
+        !seen.iter().any(|line| line.contains("App.jsx:4:")
+            && line.contains("solid/no-write-in-pure-computation")),
+        "{seen:#?}"
+    );
+    std::fs::write(
+        dir.join("node_modules/dep/index.js"),
+        "export const a = 2;\n",
+    )
+    .unwrap();
+    watch.until("solid/no-write-in-pure-computation");
+    drop(watch);
+    std::fs::remove_dir_all(dir).unwrap();
+}

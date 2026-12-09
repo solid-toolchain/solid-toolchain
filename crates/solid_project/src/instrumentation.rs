@@ -1,0 +1,979 @@
+//! Whether any module of the program may install one of Solid 2.0.4's runtime hooks: the
+//! project host's proof of `solid_semantic::host::RenderConfig::uninstrumented` (lane B,
+//! part 5). Read as written, nothing run.
+//!
+//! # The program
+//!
+//! What runs in a page of the app, under the one build the host knows: the root's Vite config,
+//! read whole by [`crate::builds::compile::root_compile`] (`Config::vite`; never a workspace's,
+//! whose apps may load each other's modules under other configs), with nothing in it that may
+//! add a module or code ([`crate::builds::compile::Compile::adds`]: start mode, the
+//! server-function pass, an alias, an extra entry, a transform, a `define`, Vitest setup files).
+//! Its modules are:
+//!
+//! - **what `@solidjs/vite-plugin` 3.0.x injects into the development server** (read in 3.0.1's
+//!   `dist/esm/index.mjs`): the performance tracks (`@solidjs/web/performance-tracks`, which
+//!   subscribes `OBSERVE.diagnostics` and enables `solid-js/attribution`), on unless the
+//!   installed `@solidjs/web` does not export them (the plugin's own
+//!   `detectPerformanceTracksSubpath`: the first `node_modules/@solidjs/web/package.json` at
+//!   the root or above it; none at all counts as exporting them); the diagnostics bridge
+//!   (`@solidjs/diagnostics/browser`), on where the nearest `package.json` declares
+//!   `@solidjs/diagnostics` (`detectDiagnosticsPackage`); and the refresh runtime
+//!   (`solid-js/refresh`), which installs nothing while the program runs as written (its
+//!   `resetErrorHalt` runs only when a hot update patches a component, a program other than
+//!   the one written). Either of the first two installs a hook: the program is not proven;
+//! - **every HTML page** under the root (`.gitignore` respected, `node_modules` skipped: what
+//!   the development server serves as a page): its inline scripts, read as modules, and every
+//!   script it loads by `src` (from the root for `/x`, then the public directory's `public/x`);
+//!   an import map, a remote script (`https:`, `//`) or a script the host cannot find is not
+//!   followed;
+//! - **every code file the walk found** (`.js`, `.jsx`, `.ts`, `.tsx`, `.tsrx`) but a test
+//!   module (`solid_semantic::host::test_module`: a test runner's program is another, and a test
+//!   module is checked under no attestation) and a tool's config (`*.config.*`: Node runs it at
+//!   build time), each still read where a module of the program loads it; and every module any
+//!   of them loads, by any
+//!   spelling the resolver follows (a relative path, a `tsconfig` path, a package's `exports`,
+//!   a workspace link, a `.mjs` or a gitignored file the walk skipped), transitively: through
+//!   re-exports (`export *`, `export { x } from`), ES module cycles (each module is read once,
+//!   wherever the cycle enters), `import()` and `require()` of a literal, `import x =
+//!   require()`, into every installed package's modules.
+//!
+//! Solid's own runtime entries (`solid-js`, `@solidjs/web`, `@solidjs/signals`:
+//! `solid_semantic::instrumentation::solid_module`) are the runtime, not read; a load of one of
+//! their subpaths is a route by itself (`solid_semantic::instrumentation::subpath`).
+//!
+//! # The proof
+//!
+//! `Known(true)` where the build is that one, neither injection is on, and every module of the
+//! program was read, parsed, and holds no route to a hook and no load the host cannot follow
+//! (`solid_semantic::instrumentation::routes`: a Solid export not known inert, a subpath, a
+//! whole re-export, a namespace used dynamically, `Solid$$`, a load of a Solid module whole;
+//! `import()` or `require()` of no literal, `require` read otherwise, `import.meta.glob`,
+//! `createRequire`, `eval` or `Function` of code that is no literal). Every load is resolved;
+//! an import to a stylesheet, JSON or another asset loads no code ([`ASSETS`]), and a Node
+//! builtin none of Solid's (`vm` and `module` compile code: not followed).
+//!
+//! Anything else is `Unknown`, with its reasons ([`Program::reasons`]): no root Vite config
+//! read, a key or mode that adds code, an injection on, a module unreadable or unparsable (a
+//! minified bundle the parser refuses included), a load unresolved, a package not installed or
+//! with no source (declarations alone), a module under a loader the host does not read (`.vue`,
+//! `.svelte`, `.mdx`, a query on a module, a virtual id, a URL), a `.tsrx` module (its
+//! lowering is not read here yet), a dynamic load, a route to a hook. Never `Known(false)`: a
+//! route says the program may install one, not that it does.
+//!
+//! # Premises
+//!
+//! Code that installs a hook by spelling it: a specifier or `Solid$$` built at run time from
+//! pieces (`"solid" + "-js"`) by code that loads it through a host function that evaluates
+//! strings (`setTimeout("…")`) is not seen. A worker or an iframe is another realm, with
+//! Solid's copy of its own: what it installs is not this page's.
+//!
+//! # Cost and invalidation
+//!
+//! Each module's reading is kept by its path and text (in the host's [`Store`] across runs and
+//! in a [`Memo`] across a watch's batches), so a warm run reads only the closure's packages
+//! from the disk. The command line computes the fact again on every batch of its watch (a
+//! module, a `package.json`, a lockfile or `node_modules` changed), and checks every file
+//! again when it moves.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use rustc_hash::{FxHashMap, FxHashSet};
+use solid_semantic::host::Known;
+use solid_semantic::instrumentation::Routes;
+use xxhash_rust::xxh3::Xxh3;
+
+use crate::cache::{BUILD_ID, Digest, FORMAT, Store};
+use crate::config::Config;
+use crate::resolve::{Lookup, Resolution, Resolver, normalize_path};
+use crate::{Contents, FileId};
+
+/// What [`program`] proved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Program {
+    /// `Known(true)`, or `Unknown` (see the module documentation).
+    pub uninstrumented: Known<bool>,
+    /// Why it is `Unknown`, sorted (the first [`MAX_REASONS`], then how many more).
+    pub reasons: Vec<String>,
+    /// The modules read.
+    pub modules: usize,
+}
+
+impl Program {
+    /// Whether the fact is proven (`Known(true)`).
+    pub fn proven(&self) -> bool {
+        self.uninstrumented == Known::Known(true)
+    }
+}
+
+/// The reasons [`Program::reasons`] lists before it counts the rest.
+pub const MAX_REASONS: usize = 40;
+
+/// Extensions of files a module may import that load no code under the read build (Vite
+/// serves them as a URL, a string, CSS or JSON).
+pub const ASSETS: &[&str] = &[
+    "css", "scss", "sass", "less", "styl", "stylus", "pcss", "postcss", "sss", "json", "svg",
+    "png", "jpg", "jpeg", "gif", "webp", "avif", "ico", "bmp", "apng", "tif", "tiff", "woff",
+    "woff2", "ttf", "otf", "eot", "mp3", "mp4", "webm", "ogg", "wav", "flac", "aac", "m4a", "txt",
+    "pdf",
+];
+
+/// The readings of modules kept across calls (a watch's batches), by path and text.
+#[derive(Default)]
+pub struct Memo {
+    readings: Mutex<FxHashMap<u128, Arc<Reading>>>,
+}
+
+impl Memo {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// One module read: its routes, or why it could not be.
+#[derive(Debug, PartialEq, Eq)]
+enum Reading {
+    Routes(Routes),
+    Unreadable(String),
+}
+
+/// The host's proof (see the module documentation) for the project at `root` under `config`,
+/// whose walk found `files`. `resolver` resolves as the project's graph does; `reader` reads a
+/// file the walk did not ([`Contents::Unread`]: from the `store`'s entry first).
+pub fn program<R: Resolver>(
+    root: &Path,
+    config: &Config,
+    files: &[(String, Contents)],
+    resolver: &R,
+    store: Option<&dyn Store>,
+    memo: &Memo,
+) -> Program {
+    let root_name = normalize_path(&root.to_string_lossy());
+    let mut reasons: Vec<String> = Vec::new();
+    match &config.vite {
+        Some((directory, compile)) if *directory == root_name => {
+            if let Some(adds) = compile.adds {
+                reasons.push(format!("the Vite config adds code: {adds}"));
+            }
+        }
+        Some(_) => reasons.push("the Vite config read is not the root's".to_owned()),
+        None => reasons.push(
+            "no root Vite config read whole (the build, and what its plugins inject, unknown)"
+                .to_owned(),
+        ),
+    }
+    if let Some(why) = performance_tracks(root) {
+        reasons.push(why);
+    }
+    if let Some(why) = diagnostics(root) {
+        reasons.push(why);
+    }
+    if !reasons.is_empty() {
+        // The build is not known: what it loads is not read (a run with no premise reads
+        // nothing more).
+        return Program {
+            uninstrumented: Known::Unknown,
+            reasons: finish(reasons),
+            modules: 0,
+        };
+    }
+    let walked: FxHashMap<String, FileId> = files
+        .iter()
+        .enumerate()
+        .map(|(index, (path, _))| (path.clone(), FileId(index as u32)))
+        .collect();
+    let given: FxHashMap<&str, &Contents> = files
+        .iter()
+        .map(|(path, contents)| (path.as_str(), contents))
+        .collect();
+    let mut seen: FxHashSet<String> = FxHashSet::default();
+    let mut wave: Vec<Module> = Vec::new();
+    for (path, _) in files {
+        if !tooling(path) && !solid_semantic::host::test_module(path) && seen.insert(path.clone()) {
+            wave.push(Module::File(path.clone()));
+        }
+    }
+    for (page, scripts) in pages(root) {
+        for script in scripts {
+            match script {
+                Script::Inline { code, module } => wave.push(Module::Inline {
+                    page: page.clone(),
+                    code,
+                    module,
+                }),
+                Script::Src(path) => {
+                    if seen.insert(path.clone()) {
+                        wave.push(Module::File(path));
+                    }
+                }
+                Script::Unfollowed(why) => {
+                    reasons.push(format!("{}: {why}", shown(&root_name, &page)));
+                }
+            }
+        }
+    }
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |threads| threads.get())
+        .min(8);
+    let mut modules = 0;
+    while !wave.is_empty() {
+        modules += wave.len();
+        let chunk = wave.len().div_ceil(threads);
+        let results: Vec<(Vec<String>, Vec<String>)> = std::thread::scope(|scope| {
+            let handles: Vec<_> = wave
+                .chunks(chunk.max(1))
+                .map(|chunk| {
+                    let (walked, given) = (&walked, &given);
+                    scope.spawn(move || {
+                        let lookup = Lookup::new(walked);
+                        let mut reasons = Vec::new();
+                        let mut next = Vec::new();
+                        for module in chunk {
+                            visit(
+                                module,
+                                given,
+                                resolver,
+                                &lookup,
+                                store,
+                                memo,
+                                &mut reasons,
+                                &mut next,
+                            );
+                        }
+                        (reasons, next)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| {
+                    handle.join().unwrap_or_else(|_| {
+                        (vec!["a module's reading panicked".to_owned()], Vec::new())
+                    })
+                })
+                .collect()
+        });
+        wave = Vec::new();
+        for (found, next) in results {
+            reasons.extend(found.into_iter().map(|why| relative(&root_name, &why)));
+            for path in next {
+                if seen.insert(path.clone()) {
+                    wave.push(Module::File(path));
+                }
+            }
+        }
+    }
+    Program {
+        uninstrumented: if reasons.is_empty() {
+            Known::Known(true)
+        } else {
+            Known::Unknown
+        },
+        reasons: finish(reasons),
+        modules,
+    }
+}
+
+/// A module to read: a file, or a page's inline script.
+enum Module {
+    File(String),
+    Inline {
+        page: String,
+        code: String,
+        module: bool,
+    },
+}
+
+/// Reads `module`, pushing why it is not proven to `reasons` and the files it loads to `next`.
+#[allow(clippy::too_many_arguments)]
+fn visit<R: Resolver>(
+    module: &Module,
+    given: &FxHashMap<&str, &Contents>,
+    resolver: &R,
+    lookup: &Lookup<'_>,
+    store: Option<&dyn Store>,
+    memo: &Memo,
+    reasons: &mut Vec<String>,
+    next: &mut Vec<String>,
+) {
+    let (path, reading) = match module {
+        Module::File(path) => (
+            path.as_str(),
+            read(path, given.get(path.as_str()).copied(), store, memo),
+        ),
+        Module::Inline { page, code, module } => {
+            let name = if *module { "inline.mjs" } else { "inline.cjs" };
+            (page.as_str(), Arc::new(parse(name, code)))
+        }
+    };
+    let routes = match &*reading {
+        Reading::Routes(routes) => routes,
+        Reading::Unreadable(why) => {
+            reasons.push(format!("{path}: {why}"));
+            return;
+        }
+    };
+    if routes.hook {
+        reasons.push(format!("{path}: may reach a Solid hook"));
+    }
+    if let Some(what) = &routes.dynamic {
+        reasons.push(format!(
+            "{path}: loads code the host cannot follow ({what})"
+        ));
+    }
+    if let Some(what) = &routes.pollutes {
+        reasons.push(format!(
+            "{path}: may change a built-in Solid reads ({what})"
+        ));
+    }
+    for specifier in &routes.loads {
+        if solid_semantic::instrumentation::solid_module(specifier)
+            || solid_semantic::instrumentation::subpath(specifier)
+        {
+            // The runtime; a subpath is a route the reading counted.
+            continue;
+        }
+        if let Some(why) = unfollowed(specifier) {
+            reasons.push(format!("{path}: imports `{specifier}`: {why}"));
+            continue;
+        }
+        if builtin(specifier) {
+            if matches!(specifier.trim_start_matches("node:"), "vm" | "module") {
+                reasons.push(format!(
+                    "{path}: imports `{specifier}`, which compiles code"
+                ));
+            }
+            continue;
+        }
+        match resolver.resolve_now(path, specifier, lookup) {
+            Resolution::File(target) => {
+                if declaration(&target) {
+                    reasons.push(format!(
+                        "{path}: imports `{specifier}`, which resolves to declarations alone (a package with no source)"
+                    ));
+                } else {
+                    next.push(target);
+                }
+            }
+            Resolution::External => {
+                if let Some(why) = external(path, specifier) {
+                    reasons.push(format!("{path}: imports `{specifier}`: {why}"));
+                }
+            }
+            Resolution::Unresolved | Resolution::Deferred => {
+                reasons.push(format!(
+                    "{path}: imports `{specifier}`, which does not resolve"
+                ));
+            }
+        }
+    }
+}
+
+/// A tool's config (`vite.config.ts`, `eslint.config.js`, `tailwind.config.cjs`): Node runs it
+/// at build time, no page loads it (a module that imports one reads it as any other).
+fn tooling(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let mut parts = name.split('.');
+    parts.next();
+    parts.any(|part| part == "config")
+}
+
+/// A specifier the host does not follow, and why: a URL, a virtual id, a query on a module.
+fn unfollowed(specifier: &str) -> Option<&'static str> {
+    if specifier.contains("://") || specifier.starts_with("//") || specifier.starts_with("data:") {
+        Some("a URL")
+    } else if specifier.starts_with("virtual:") || specifier.starts_with('\0') {
+        Some("a virtual module")
+    } else if let Some((file, _)) = specifier.split_once(['?', '#'])
+        && !specifier.starts_with('#')
+    {
+        // `./x.css?inline`, `./w.ts?worker`: an asset's query loads no code; any other may.
+        (!asset(file)).then_some("a query the build's loaders answer")
+    } else {
+        None
+    }
+}
+
+/// A Node builtin (`node:x`, or one of the names Node loads without the prefix).
+fn builtin(specifier: &str) -> bool {
+    const BUILTINS: &[&str] = &[
+        "assert",
+        "async_hooks",
+        "buffer",
+        "child_process",
+        "cluster",
+        "console",
+        "constants",
+        "crypto",
+        "dgram",
+        "diagnostics_channel",
+        "dns",
+        "domain",
+        "events",
+        "fs",
+        "http",
+        "http2",
+        "https",
+        "inspector",
+        "module",
+        "net",
+        "os",
+        "path",
+        "perf_hooks",
+        "process",
+        "punycode",
+        "querystring",
+        "readline",
+        "repl",
+        "stream",
+        "string_decoder",
+        "sys",
+        "timers",
+        "tls",
+        "trace_events",
+        "tty",
+        "url",
+        "util",
+        "v8",
+        "vm",
+        "wasi",
+        "worker_threads",
+        "zlib",
+    ];
+    specifier.starts_with("node:")
+        || BUILTINS.contains(&specifier.split('/').next().unwrap_or(specifier))
+}
+
+/// A declaration file (`.d.ts`, `.d.mts`, `.d.cts`, `.d.x.ts`).
+fn declaration(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.contains(".d.")
+        && [".ts", ".mts", ".cts"]
+            .iter()
+            .any(|end| name.ends_with(end))
+}
+
+/// Whether the file at `path` (a query stripped) is an asset ([`ASSETS`]).
+fn asset(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.rsplit_once('.')
+        .is_some_and(|(_, extension)| ASSETS.contains(&extension.to_ascii_lowercase().as_str()))
+}
+
+/// Why an import the resolver answered with no module is not proven to load no code: a
+/// package not installed, a file under a loader the host does not read. `None`: an asset.
+fn external(importer: &str, specifier: &str) -> Option<&'static str> {
+    let path_like = specifier.starts_with('.') || specifier.starts_with('/');
+    if path_like {
+        return (!asset(specifier)).then_some("a file under a loader the host does not read");
+    }
+    if specifier.starts_with('#') {
+        return (!asset(specifier)).then_some("a subpath import the host does not follow");
+    }
+    // A package: installed where Node looks from the importer?
+    let mut segments = specifier.split('/');
+    let first = segments.next().unwrap_or_default();
+    let name = if first.starts_with('@') {
+        format!("{first}/{}", segments.next().unwrap_or_default())
+    } else {
+        first.to_owned()
+    };
+    let installed = Path::new(importer).ancestors().skip(1).any(|directory| {
+        directory
+            .join("node_modules")
+            .join(&name)
+            .join("package.json")
+            .is_file()
+    });
+    if !installed {
+        Some("the package is not installed")
+    } else if asset(specifier) {
+        None
+    } else {
+        Some("the package resolves to no module the host reads")
+    }
+}
+
+/// The reading of the module at `path` (handed by the walk, or read from the disk).
+fn read(
+    path: &str,
+    given: Option<&Contents>,
+    store: Option<&dyn Store>,
+    memo: &Memo,
+) -> Arc<Reading> {
+    if path.ends_with(".tsrx") {
+        return Arc::new(Reading::Unreadable(
+            "a `.tsrx` module (its lowering is not read for this fact)".to_owned(),
+        ));
+    }
+    let (digest, text) = match given {
+        Some(Contents::Text(text)) => (Digest::of(text), Some(text.clone())),
+        Some(Contents::Unread(digest)) => (*digest, None),
+        None => match std::fs::read_to_string(path) {
+            Ok(text) => (Digest::of(&text), Some(text)),
+            Err(error) => return Arc::new(Reading::Unreadable(format!("unreadable: {error}"))),
+        },
+    };
+    let key = key(path, digest);
+    if let Some(reading) = memo
+        .readings
+        .lock()
+        .ok()
+        .and_then(|memo| memo.get(&key).cloned())
+    {
+        return reading;
+    }
+    if let Some(reading) = store
+        .and_then(|store| store.get(key))
+        .and_then(|bytes| decode(&bytes))
+    {
+        let reading = Arc::new(Reading::Routes(reading));
+        if let Ok(mut memo) = memo.readings.lock() {
+            memo.insert(key, Arc::clone(&reading));
+        }
+        return reading;
+    }
+    let text = match text {
+        Some(text) => text,
+        None => match std::fs::read_to_string(path) {
+            Ok(text) if Digest::of(&text) == digest => text,
+            Ok(_) => {
+                return Arc::new(Reading::Unreadable("changed on disk while read".to_owned()));
+            }
+            Err(error) => return Arc::new(Reading::Unreadable(format!("unreadable: {error}"))),
+        },
+    };
+    let reading = Arc::new(parse(path, &text));
+    if let Reading::Routes(routes) = &*reading
+        && let Some(store) = store
+    {
+        store.put(key, encode(routes));
+    }
+    if let Ok(mut memo) = memo.readings.lock() {
+        memo.insert(key, Arc::clone(&reading));
+    }
+    reading
+}
+
+/// Parses `text` as the module at `path` (its dialect from the extension) and reads its routes.
+fn parse(path: &str, text: &str) -> Reading {
+    let allocator = oxc_allocator::Allocator::default();
+    let source_type = match solid_syntax::source_type(path) {
+        Ok(source_type) => source_type,
+        Err(_) => return Reading::Unreadable("a file of no JavaScript dialect".to_owned()),
+    };
+    let source = allocator.alloc_str(text);
+    let module = match solid_syntax::parse_source(&allocator, source, source_type) {
+        Ok(module) => module,
+        Err(error) => return Reading::Unreadable(format!("does not parse: {}", error.message)),
+    };
+    let scoping = oxc_semantic::SemanticBuilder::new()
+        .build(&module.program)
+        .semantic
+        .into_scoping();
+    Reading::Routes(solid_semantic::instrumentation::routes(
+        &module.program,
+        &scoping,
+        text,
+    ))
+}
+
+/// The key of a module's reading, by its path and text, under this build.
+fn key(path: &str, digest: Digest) -> u128 {
+    let mut hasher = Xxh3::new();
+    for field in [
+        b"solid-project instrumentation routes".as_slice(),
+        &FORMAT.to_le_bytes(),
+        BUILD_ID.as_bytes(),
+        path.as_bytes(),
+        &digest.len.to_le_bytes(),
+        &digest.hash.to_le_bytes(),
+    ] {
+        hasher.update(&(field.len() as u64).to_le_bytes());
+        hasher.update(field);
+    }
+    hasher.digest128()
+}
+
+/// A reading's entry: the hook flag, the dynamic load, the loads.
+fn encode(routes: &Routes) -> Vec<u8> {
+    let mut bytes = vec![u8::from(routes.hook)];
+    let string = |bytes: &mut Vec<u8>, text: &str| {
+        bytes.extend_from_slice(&(text.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(text.as_bytes());
+    };
+    match &routes.dynamic {
+        Some(what) => {
+            bytes.push(1);
+            string(&mut bytes, what);
+        }
+        None => bytes.push(0),
+    }
+    bytes.extend_from_slice(&(routes.loads.len() as u32).to_le_bytes());
+    for load in &routes.loads {
+        string(&mut bytes, load);
+    }
+    match &routes.pollutes {
+        Some(what) => {
+            bytes.push(1);
+            string(&mut bytes, what);
+        }
+        None => bytes.push(0),
+    }
+    bytes
+}
+
+/// What [`encode`] wrote; `None` when the bytes are not one.
+fn decode(bytes: &[u8]) -> Option<Routes> {
+    struct Input<'b> {
+        bytes: &'b [u8],
+        at: usize,
+    }
+    impl Input<'_> {
+        fn take(&mut self, count: usize) -> Option<&[u8]> {
+            let slice = self.bytes.get(self.at..self.at.checked_add(count)?)?;
+            self.at += count;
+            Some(slice)
+        }
+        fn flag(&mut self) -> Option<bool> {
+            match self.take(1)?[0] {
+                0 => Some(false),
+                1 => Some(true),
+                _ => None,
+            }
+        }
+        fn u32(&mut self) -> Option<usize> {
+            Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?) as usize)
+        }
+        fn string(&mut self) -> Option<String> {
+            let len = self.u32()?;
+            String::from_utf8(self.take(len)?.to_vec()).ok()
+        }
+        fn optional(&mut self) -> Option<Option<String>> {
+            Some(if self.flag()? {
+                Some(self.string()?)
+            } else {
+                None
+            })
+        }
+    }
+    let mut input = Input { bytes, at: 0 };
+    let hook = input.flag()?;
+    let dynamic = input.optional()?;
+    let count = input.u32()?;
+    let mut loads = Vec::with_capacity(count.min(4096));
+    for _ in 0..count {
+        loads.push(input.string()?);
+    }
+    let pollutes = input.optional()?;
+    (input.at == bytes.len()).then_some(Routes {
+        hook,
+        dynamic,
+        loads,
+        pollutes,
+    })
+}
+
+/// A script of a page.
+enum Script {
+    Inline { code: String, module: bool },
+    Src(String),
+    Unfollowed(String),
+}
+
+/// The HTML pages under `root` (`.gitignore` respected, `node_modules` and `.git` skipped) and
+/// their scripts.
+fn pages(root: &Path) -> Vec<(String, Vec<Script>)> {
+    let mut pages = Vec::new();
+    for entry in ignore::WalkBuilder::new(root)
+        .require_git(false)
+        .filter_entry(|entry| entry.file_name() != "node_modules" && entry.file_name() != ".git")
+        .build()
+        .flatten()
+    {
+        let path = entry.path();
+        if !entry.file_type().is_some_and(|kind| kind.is_file())
+            || !path.extension().is_some_and(|extension| {
+                extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")
+            })
+        {
+            continue;
+        }
+        let name = normalize_path(&path.to_string_lossy());
+        let scripts = match std::fs::read_to_string(path) {
+            Ok(html) => scripts(root, path, &html),
+            Err(error) => vec![Script::Unfollowed(format!("unreadable: {error}"))],
+        };
+        pages.push((name, scripts));
+    }
+    pages.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    pages
+}
+
+/// The scripts of the page at `page` (`html`): every `<script>` element, its type read.
+fn scripts(root: &Path, page: &Path, html: &str) -> Vec<Script> {
+    let lower = html.to_ascii_lowercase();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(start) = lower[at..].find("<script").map(|index| at + index) {
+        let after = start + "<script".len();
+        // `<scripts>` or `<script-x>`: another element.
+        if lower[after..]
+            .chars()
+            .next()
+            .is_some_and(|next| !(next.is_ascii_whitespace() || next == '>' || next == '/'))
+        {
+            at = after;
+            continue;
+        }
+        let Some(tag_end) = lower[after..].find('>').map(|index| after + index) else {
+            found.push(Script::Unfollowed("a `<script>` tag left open".to_owned()));
+            break;
+        };
+        let attributes = &html[after..tag_end];
+        let (body_end, next) = match lower[tag_end..]
+            .find("</script")
+            .map(|index| tag_end + index)
+        {
+            Some(end) => (end, end + "</script".len()),
+            None => (html.len(), html.len()),
+        };
+        at = next;
+        let kind = attribute(attributes, "type").map(|kind| kind.trim().to_ascii_lowercase());
+        let module = match kind.as_deref() {
+            None | Some("" | "text/javascript" | "application/javascript" | "text/ecmascript") => {
+                false
+            }
+            Some("module") => true,
+            Some("importmap") => {
+                found.push(Script::Unfollowed(
+                    "an import map (remaps specifiers)".to_owned(),
+                ));
+                continue;
+            }
+            // Data (`application/json`, `application/ld+json`, a template): no code run.
+            Some(_) => continue,
+        };
+        match attribute(attributes, "src") {
+            Some(src) => found.push(source(root, page, src.trim())),
+            None => found.push(Script::Inline {
+                code: html[tag_end + 1..body_end].to_owned(),
+                module,
+            }),
+        }
+    }
+    found
+}
+
+/// The file a script's `src` names: from the root for `/x` (then the public directory), from
+/// the page's directory otherwise.
+fn source(root: &Path, page: &Path, src: &str) -> Script {
+    if src.contains("://") || src.starts_with("//") || src.starts_with("data:") {
+        return Script::Unfollowed(format!("a remote script `{src}`"));
+    }
+    let src = src.split(['?', '#']).next().unwrap_or(src);
+    let candidates: Vec<PathBuf> = match src.strip_prefix('/') {
+        Some(rest) => vec![root.join(rest), root.join("public").join(rest)],
+        None => vec![page.parent().unwrap_or(root).join(src)],
+    };
+    match candidates.into_iter().find(|candidate| candidate.is_file()) {
+        Some(path) => Script::Src(normalize_path(&path.to_string_lossy())),
+        None => Script::Unfollowed(format!("a script `{src}` the host cannot find")),
+    }
+}
+
+/// The value of `name` among a tag's attributes (quoted or not; case ignored).
+fn attribute<'h>(attributes: &'h str, name: &str) -> Option<&'h str> {
+    let lower = attributes.to_ascii_lowercase();
+    let mut at = 0;
+    while let Some(index) = lower[at..].find(name).map(|index| at + index) {
+        at = index + name.len();
+        let before = lower[..index].chars().next_back();
+        if before.is_some_and(|before| !before.is_ascii_whitespace()) {
+            continue;
+        }
+        let rest = &attributes[at..];
+        let trimmed = rest.trim_start();
+        let Some(value) = trimmed.strip_prefix('=') else {
+            // A bare attribute (`<script async>`).
+            if rest.is_empty() || rest.starts_with(char::is_whitespace) || rest.starts_with('/') {
+                return Some("");
+            }
+            continue;
+        };
+        let value = value.trim_start();
+        return Some(match value.chars().next() {
+            Some(quote @ ('"' | '\'')) => {
+                let inner = &value[1..];
+                &inner[..inner.find(quote).unwrap_or(inner.len())]
+            }
+            _ => {
+                &value[..value
+                    .find(|c: char| c.is_ascii_whitespace() || c == '>')
+                    .unwrap_or(value.len())]
+            }
+        });
+    }
+    None
+}
+
+/// Whether `@solidjs/vite-plugin`'s development server injects the performance tracks, and why
+/// (see the module documentation).
+fn performance_tracks(root: &Path) -> Option<String> {
+    for directory in root.ancestors() {
+        let manifest = directory.join("node_modules/@solidjs/web/package.json");
+        if manifest.exists() {
+            let exports = std::fs::read_to_string(&manifest)
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .map(|manifest| {
+                    manifest
+                        .get("exports")
+                        .and_then(serde_json::Value::as_object)
+                        .is_some_and(|exports| exports.contains_key("./performance-tracks"))
+                });
+            return match exports {
+                Some(false) => None,
+                Some(true) => Some(
+                    "the Vite plugin's development server injects @solidjs/web/performance-tracks (an OBSERVE.diagnostics listener and solid-js/attribution)"
+                        .to_owned(),
+                ),
+                None => Some(format!(
+                    "{} could not be read (whether the development server injects the performance tracks)",
+                    manifest.display()
+                )),
+            };
+        }
+    }
+    Some("no @solidjs/web installed: the Vite plugin's development server injects the performance tracks".to_owned())
+}
+
+/// Whether `@solidjs/vite-plugin`'s development server injects the diagnostics bridge, and why
+/// (see the module documentation).
+fn diagnostics(root: &Path) -> Option<String> {
+    for directory in root.ancestors() {
+        let manifest = directory.join("package.json");
+        if manifest.exists() {
+            let declared = std::fs::read_to_string(&manifest)
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .map(|manifest| {
+                    ["dependencies", "devDependencies", "optionalDependencies"]
+                        .iter()
+                        .any(|field| {
+                            manifest
+                                .get(field)
+                                .and_then(|dependencies| dependencies.get("@solidjs/diagnostics"))
+                                .is_some()
+                        })
+                });
+            return match declared {
+                Some(false) => None,
+                Some(true) => Some(
+                    "the Vite plugin's development server injects the diagnostics bridge (@solidjs/diagnostics is declared)"
+                        .to_owned(),
+                ),
+                None => Some(format!(
+                    "{} could not be read (whether the development server injects the diagnostics bridge)",
+                    manifest.display()
+                )),
+            };
+        }
+    }
+    None
+}
+
+/// `path` relative to the root where it lies under it.
+fn shown(root: &str, path: &str) -> String {
+    path.strip_prefix(root)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .unwrap_or(path)
+        .to_owned()
+}
+
+/// A reason with its leading path shown relative to the root.
+fn relative(root: &str, reason: &str) -> String {
+    match reason.split_once(": ") {
+        Some((path, rest)) => format!("{}: {rest}", shown(root, path)),
+        None => reason.to_owned(),
+    }
+}
+
+/// The reasons sorted and deduplicated, the first [`MAX_REASONS`] kept.
+fn finish(mut reasons: Vec<String>) -> Vec<String> {
+    reasons.sort_unstable();
+    reasons.dedup();
+    if reasons.len() > MAX_REASONS {
+        let more = reasons.len() - MAX_REASONS;
+        reasons.truncate(MAX_REASONS);
+        reasons.push(format!("… and {more} more"));
+    }
+    reasons
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reading_round_trips_through_its_entry() {
+        let routes = Routes {
+            hook: true,
+            dynamic: Some("import() of no literal".to_owned()),
+            loads: vec!["./a".to_owned(), "pkg/x".to_owned()],
+            pollutes: Some("x".to_owned()),
+        };
+        assert_eq!(decode(&encode(&routes)), Some(routes));
+        let plain = Routes::default();
+        assert_eq!(decode(&encode(&plain)), Some(plain));
+        assert_eq!(decode(&[2]), None);
+    }
+
+    #[test]
+    fn script_elements_are_read_with_their_types() {
+        let root = Path::new("/nowhere");
+        let page = root.join("index.html");
+        let html = r#"<html><head>
+            <script type="importmap">{"imports":{}}</script>
+            <script type="application/ld+json">{"a":1}</script>
+            <script>window.x = 1</script>
+            <SCRIPT type='module'>import "./a.js"</SCRIPT>
+            <script src="https://cdn.example/x.js"></script>
+            <script type="module" src="/src/missing.tsx"></script>
+            <scripts></scripts>
+        </head></html>"#;
+        let found = scripts(root, &page, html);
+        let kinds: Vec<String> = found
+            .iter()
+            .map(|script| match script {
+                Script::Inline { code, module } => format!("inline {module} {}", code.trim()),
+                Script::Src(path) => format!("src {path}"),
+                Script::Unfollowed(why) => format!("unfollowed {why}"),
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "unfollowed an import map (remaps specifiers)",
+                "inline false window.x = 1",
+                "inline true import \"./a.js\"",
+                "unfollowed a remote script `https://cdn.example/x.js`",
+                "unfollowed a script `/src/missing.tsx` the host cannot find",
+            ]
+        );
+    }
+
+    #[test]
+    fn imports_that_load_no_code() {
+        assert_eq!(unfollowed("./a.css?inline"), None);
+        assert!(unfollowed("./w.ts?worker").is_some());
+        assert!(unfollowed("virtual:solid-manifest").is_some());
+        assert!(unfollowed("https://x/y.js").is_some());
+        assert_eq!(unfollowed("#internal"), None);
+        assert!(builtin("node:fs") && builtin("fs/promises") && !builtin("fsx"));
+        assert!(declaration("/n/node_modules/p/index.d.ts") && !declaration("/a/b.ts"));
+        assert_eq!(external("/app/src/a.ts", "./a.css"), None);
+        assert!(external("/app/src/a.ts", "./a.vue").is_some());
+    }
+}

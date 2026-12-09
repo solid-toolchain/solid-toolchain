@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use solid_project::config::{self, Config};
+use solid_project::instrumentation;
 use solid_project::{Contents, FileId, ImportKind, Project, Target};
 use solid_resolve::{NodeResolver, Packages, Platform, ResolveOptions, Source};
 
@@ -245,14 +246,31 @@ fn run(args: impl IntoIterator<Item = String>) -> Result<ExitCode, String> {
     let resolver = NodeResolver::new(options.clone())
         .with_walked_workspace(json, args.watch.then(|| vec![root.clone()]));
     let walked = start.elapsed();
+    // Whether any module of the program may install one of Solid's hooks or change a built-in
+    // it reads (`RenderConfig::uninstrumented`): over the walk's files and what they load.
+    let program_start = Instant::now();
+    let memo = instrumentation::Memo::new();
+    let program = instrumentation::program(
+        &root,
+        &config,
+        &contents,
+        &resolver,
+        cache
+            .as_deref()
+            .map(|cache| cache as &dyn solid_project::cache::Store),
+        &memo,
+    );
+    let programmed = program_start.elapsed();
     let load_start = Instant::now();
+    let answers_types = !args.no_types && solid_types::linked().is_some();
     let mut loaded = Loaded {
         project: Project::with_checks(resolver, {
             let mut checks = config
                 .checks()
-                .resolved_with(options.platform, options.conditions.as_deref());
+                .resolved_with(options.platform, options.conditions.as_deref())
+                .with_uninstrumented(program.uninstrumented.clone());
             // The type layer answers the type questions: the grants only it can make are asked.
-            checks.answers_types = !args.no_types && solid_types::linked().is_some();
+            checks.answers_types = answers_types;
             checks
         }),
         packages: Packages::new(),
@@ -356,6 +374,7 @@ fn run(args: impl IntoIterator<Item = String>) -> Result<ExitCode, String> {
             }
         }
         eprintln!("imports: {}", ImportCounts::of(&loaded));
+        print_program(&program, programmed);
     }
     if args.watch {
         let reload = || {
@@ -363,10 +382,34 @@ fn run(args: impl IntoIterator<Item = String>) -> Result<ExitCode, String> {
             let options = resolve_options(&args, &config);
             Ok((config, options))
         };
+        let fact = |config: &Config, loaded: &Loaded| {
+            // The project's own files as it holds them now (an edit applied), and what they
+            // load, read again (a package installed or removed, a lockfile written).
+            let contents: Vec<(String, Contents)> = loaded
+                .files()
+                .filter_map(|file| {
+                    let path = loaded.project.graph().path(file)?;
+                    checked_file(Path::new(path)).then(|| {
+                        let text = loaded.project.text(file).unwrap_or_default();
+                        (path.to_owned(), Contents::Text(text.to_owned()))
+                    })
+                })
+                .collect();
+            instrumentation::program(
+                &root,
+                config,
+                &contents,
+                loaded.project.graph().resolver(),
+                None,
+                &memo,
+            )
+        };
         let settings = watch::Settings {
             path: config_path(&args, &root),
             resolve: options,
             reload: &reload,
+            config,
+            fact: &fact,
         };
         watch::run(
             &root,
@@ -383,6 +426,27 @@ fn run(args: impl IntoIterator<Item = String>) -> Result<ExitCode, String> {
     } else {
         ExitCode::SUCCESS
     })
+}
+
+/// The program fact's answer and its reasons (`--timings`).
+fn print_program(program: &instrumentation::Program, took: std::time::Duration) {
+    match program.proven() {
+        true => eprintln!(
+            "uninstrumented: proven over {} modules ({:.1} ms)",
+            program.modules,
+            ms(took)
+        ),
+        false => {
+            eprintln!(
+                "uninstrumented: unknown over {} modules ({:.1} ms)",
+                program.modules,
+                ms(took)
+            );
+            for reason in &program.reasons {
+                eprintln!("uninstrumented: - {reason}");
+            }
+        }
+    }
 }
 
 /// The configuration file: `--config`, else `<root>/solid-check.json` (which may not exist).

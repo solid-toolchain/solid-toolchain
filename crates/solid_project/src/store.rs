@@ -136,6 +136,18 @@ impl Default for Checks {
 }
 
 impl Checks {
+    /// These checks with the host's proof that no module of the program may install one of
+    /// Solid's hooks or change a built-in it reads (`RenderConfig::uninstrumented`,
+    /// `crate::instrumentation::program`): on `render`, the one build that proof is of. Never a
+    /// test runner's compile, a module outside the app, nor a workspace's apps.
+    pub fn with_uninstrumented(
+        mut self,
+        uninstrumented: solid_semantic::host::Known<bool>,
+    ) -> Self {
+        self.render.uninstrumented = uninstrumented;
+        self
+    }
+
     /// The notice a host prints once when the workspace's TypeScript programs cannot all be
     /// known for want of a boundary (`why`: `solid_resolve::NodeResolver::coverage_notice`):
     /// which of these rules it silences, and how to lift it.
