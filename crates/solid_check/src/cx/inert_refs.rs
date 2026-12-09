@@ -28,8 +28,14 @@ pub(crate) type Cells = OnceCell<Bindings>;
 pub(crate) struct Bindings {
     /// `let x;` and `var x;`: one name, no initializer, outside a TypeScript namespace.
     unset: FxHashSet<SymbolId>,
-    /// The setter of a proven `createSignal` or `createOptimistic` tuple.
+    /// The setter of a proven `createSignal` or `createOptimistic` tuple whose getter is read
+    /// only where it writes nothing ([`Uses`]), with that getter.
     setters: FxHashSet<SymbolId>,
+    /// The read references the module reads an element through and writes nothing
+    /// ([`Uses`], review lane-a B6).
+    safe: FxHashSet<ReferenceId>,
+    /// The bindings another module may read: exported.
+    exported: FxHashSet<SymbolId>,
     /// A `const` holding an object literal of plain data properties, read only as the object of
     /// a static member (`r.current`, never passed, spread or returned): its keys.
     objects: FxHashMap<SymbolId, Vec<String>>,
@@ -59,6 +65,11 @@ impl CheckCx<'_, '_> {
     /// properties (no spread, accessor, computed key or `__proto__`), which the module reads
     /// only as the object of a static member (never passed, spread, returned or written): an
     /// own data property, which no setter or freeze can reach (`(el) => (r.current = el)`).
+    ///
+    /// What keeps the element (the binding, the getter, the object) is read only where no code
+    /// runs with it ([`Uses`]: a test, `!`, `typeof`, `===`, the left of `&&`) and is not
+    /// exported: code handed the element may write it under a key no token names (review
+    /// lane-a B6).
     ///
     /// Anything else (another function, a call, another member assigned, an array) is not
     /// answered. One walk of the module on first use; a lookup after.
@@ -97,13 +108,29 @@ impl CheckCx<'_, '_> {
                 members: FxHashSet::default(),
             };
             walk.visit_program(&self.module.program);
+            let mut uses = Uses {
+                safe: FxHashSet::default(),
+                keys_written: FxHashSet::default(),
+                exported: FxHashSet::default(),
+            };
+            uses.visit_program(&self.module.program);
             let scoping = &self.facts.scoping;
             let members = walk.members;
+            let kept_safely =
+                |symbol: SymbolId| kept_safely(scoping, &uses.safe, &uses.exported, symbol);
             let objects = walk
                 .objects
                 .into_iter()
                 .filter(|(symbol, _)| {
-                    scoping.symbol_redeclarations(*symbol).is_empty()
+                    !uses.exported.contains(symbol)
+                        && scoping
+                            .get_resolved_reference_ids(*symbol)
+                            .iter()
+                            .all(|reference| {
+                                uses.safe.contains(reference)
+                                    || uses.keys_written.contains(reference)
+                            })
+                        && scoping.symbol_redeclarations(*symbol).is_empty()
                         && scoping
                             .get_resolved_reference_ids(*symbol)
                             .iter()
@@ -125,13 +152,21 @@ impl CheckCx<'_, '_> {
                                 call.primitive,
                                 SolidPrimitive::CreateSignal | SolidPrimitive::CreateOptimistic
                             )
+                            && call.getter.is_some_and(kept_safely)
                     })
                     .filter_map(|(_, call)| call.setter)
+                    .filter(|setter| !uses.exported.contains(setter))
                     .collect()
             };
             Bindings {
-                unset: walk.found,
+                unset: walk
+                    .found
+                    .into_iter()
+                    .filter(|symbol| kept_safely(*symbol))
+                    .collect(),
                 setters,
+                safe: uses.safe,
+                exported: uses.exported,
                 objects,
                 unanswered: OnceCell::new(),
             }
@@ -247,6 +282,7 @@ fn stores_one(
             resolve(scoping, target).is_some_and(|symbol| {
                 let flags = scoping.symbol_flags(symbol);
                 symbol != element
+                    && kept_safely(scoping, &bindings.safe, &bindings.exported, symbol)
                     && flags.intersects(
                         SymbolFlags::BlockScopedVariable | SymbolFlags::FunctionScopedVariable,
                     )
@@ -266,6 +302,23 @@ fn stores_one(
         }
         _ => false,
     }
+}
+
+/// Whether every read of `symbol` writes nothing through the element it may hold ([`Uses`]),
+/// and no other module reads it (review lane-a B6).
+fn kept_safely(
+    scoping: &Scoping,
+    safe: &FxHashSet<ReferenceId>,
+    exported: &FxHashSet<SymbolId>,
+    symbol: SymbolId,
+) -> bool {
+    !exported.contains(&symbol)
+        && scoping
+            .get_resolved_reference_ids(symbol)
+            .iter()
+            .all(|reference| {
+                scoping.get_reference(*reference).is_write() || safe.contains(reference)
+            })
 }
 
 fn resolve(
@@ -365,6 +418,133 @@ fn plain_keys(object: &ObjectExpression<'_>) -> Option<Vec<String>> {
             _ => None,
         })
         .collect()
+}
+
+/// The read references through which the module reads an element and runs no code with it
+/// (review lane-a B6): a test (`if (r)`, `r ? a : b`, `while (r)`), `!r`, `typeof r`, `void r`,
+/// `r === x`, `r !== x`, `r && …` (the left of `&&`: its value is the right's or a falsy one),
+/// for `r` a binding, `r.current` (an object holding it) or `node()` (a getter called with no
+/// argument); `ref={r}` itself; `r.current = el` (the holder's own key written). Any other
+/// read hands the element to code that may write it: an argument
+/// (`createEffect(node, (el) => { el["drag" + "gable"] = false })`), a value stored, returned
+/// or spread, a member read or called (the platform's own may be replaced by another module,
+/// and the events a method fires run listeners: review-a B4), `==` (which may convert the
+/// element).
+struct Uses {
+    safe: FxHashSet<ReferenceId>,
+    /// `r.k = v`'s `r`: safe for a holder only.
+    keys_written: FxHashSet<ReferenceId>,
+    exported: FxHashSet<SymbolId>,
+}
+
+impl Uses {
+    /// The reference an element expression reads through: `r`, `r.k`, `g()`.
+    fn candidate(expression: &Expression<'_>) -> Option<ReferenceId> {
+        match crate::rules::unwrap_ts(expression) {
+            Expression::Identifier(identifier) => identifier.reference_id.get(),
+            Expression::StaticMemberExpression(member) => {
+                match crate::rules::unwrap_ts(&member.object) {
+                    Expression::Identifier(identifier) => identifier.reference_id.get(),
+                    _ => None,
+                }
+            }
+            Expression::CallExpression(call) if call.arguments.is_empty() => {
+                match crate::rules::unwrap_ts(&call.callee) {
+                    Expression::Identifier(identifier) => identifier.reference_id.get(),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn mark(&mut self, expression: &Expression<'_>) {
+        if let Some(reference) = Self::candidate(expression) {
+            self.safe.insert(reference);
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Uses {
+    fn visit_expression(&mut self, expression: &Expression<'a>) {
+        use oxc_syntax::operator::{BinaryOperator, LogicalOperator, UnaryOperator};
+        match expression.without_parentheses() {
+            Expression::UnaryExpression(unary)
+                if matches!(
+                    unary.operator,
+                    UnaryOperator::LogicalNot | UnaryOperator::Typeof | UnaryOperator::Void
+                ) =>
+            {
+                self.mark(&unary.argument);
+            }
+            Expression::BinaryExpression(binary)
+                if matches!(
+                    binary.operator,
+                    BinaryOperator::StrictEquality | BinaryOperator::StrictInequality
+                ) =>
+            {
+                self.mark(&binary.left);
+                self.mark(&binary.right);
+            }
+            Expression::LogicalExpression(logical) if logical.operator == LogicalOperator::And => {
+                self.mark(&logical.left);
+            }
+            Expression::ConditionalExpression(conditional) => self.mark(&conditional.test),
+            _ => {}
+        }
+        walk::walk_expression(self, expression);
+    }
+
+    // `ref={r}`: the `ref` assigns the element to `r` (`ref_answered`).
+    fn visit_jsx_attribute(&mut self, attribute: &oxc_ast::ast::JSXAttribute<'a>) {
+        if matches!(&attribute.name, JSXAttributeName::Identifier(name) if name.name == "ref")
+            && let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value
+            && let Some(Expression::Identifier(identifier)) = container
+                .expression
+                .as_expression()
+                .map(crate::rules::unwrap_ts)
+            && let Some(reference) = identifier.reference_id.get()
+        {
+            self.safe.insert(reference);
+        }
+        walk::walk_jsx_attribute(self, attribute);
+    }
+
+    fn visit_assignment_expression(&mut self, assignment: &oxc_ast::ast::AssignmentExpression<'a>) {
+        // `r.current = el`: a key written, of a holder (an object literal's own data property,
+        // `Bindings::objects`), no element's.
+        if let AssignmentTarget::StaticMemberExpression(member) = &assignment.left
+            && let Expression::Identifier(holder) = crate::rules::unwrap_ts(&member.object)
+            && let Some(reference) = holder.reference_id.get()
+        {
+            self.keys_written.insert(reference);
+        }
+        walk::walk_assignment_expression(self, assignment);
+    }
+
+    fn visit_statement(&mut self, statement: &Statement<'a>) {
+        match statement {
+            Statement::IfStatement(statement) => self.mark(&statement.test),
+            Statement::WhileStatement(statement) => self.mark(&statement.test),
+            Statement::DoWhileStatement(statement) => self.mark(&statement.test),
+            // `export let r;` (`export { r }` and `export default r` read `r`: not safe).
+            Statement::ExportDeclaration(export) => {
+                if let oxc_ast::ast::Declaration::VariableDeclaration(declaration) =
+                    &export.declaration
+                {
+                    for declarator in &declaration.declarations {
+                        for binding in declarator.id.get_binding_identifiers() {
+                            if let Some(symbol) = binding.symbol_id.get() {
+                                self.exported.insert(symbol);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        walk::walk_statement(self, statement);
+    }
 }
 
 /// The JSX elements with a `ref` [`ref_answered`] does not answer.

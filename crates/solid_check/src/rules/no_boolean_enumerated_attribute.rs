@@ -58,9 +58,11 @@
 //!   does. The element's own `ref` or spread is a writer of the attribute (below), unless the
 //!   `ref` only keeps the element (a `let`/`var` it assigns, a proven signal setter, a key of
 //!   a `const` object read only as `r.key`, a literal kept in a `let`:
-//!   `CheckCx::ref_writes_nothing`) and the spread is closed. A `ref` that calls `focus`,
-//!   `blur` or `select` is a writer: focusing runs the page's focus listeners, which may write
-//!   anything (review-a B4).
+//!   `CheckCx::ref_writes_nothing`), every read of what keeps it runs no code with the element
+//!   (a test, `!`, `typeof`, `===`, the left of `&&`; not exported: review lane-a B6, an
+//!   effect handed the getter may write `el["drag" + "gable"]`, which no token names), and the
+//!   spread is closed. A `ref` that calls `focus`, `blur` or `select` is a writer: focusing
+//!   runs the page's focus listeners, which may write anything (review-a B4).
 //! - **The attribute is what the element keeps**, in each web mode (DOM, hydratable DOM, SSR,
 //!   hydratable SSR): the mode emits the element (`Render::emitted`), and the `draggable`
 //!   sink's writers (`Render::writers`) decide this attribute with no reason that anything else
@@ -86,7 +88,12 @@
 //!   element: no module of the program names a construct that branches on the build
 //!   (`ProgramScan::builds_agree`: `isServer`, `import.meta.env.SSR`, `typeof window`, ...;
 //!   review-a B1, a parent rendering `isServer ? <Server /> : <Client />` around it), read from
-//!   the root; with no root read, silent. Where the host attests one build, the client's (`serverRender: false`), only that
+//!   the root and each module's syntax tree (review lane-a B1: `typeof` of any global in any
+//!   spelling, `import.meta` but the keys both builds share, the global object read, an
+//!   import of a package not Solid's own, whose export conditions or code may differ, a
+//!   relative import the scan does not read: outside the root, in a `build/` directory, a
+//!   link; a Vite configuration that defines per build; a global one build may lack read where
+//!   a `try` or an error boundary may catch the throw); with no root read, silent. Where the host attests one build, the client's (`serverRender: false`), only that
 //!   build runs it: a condition the build may decide through state (`Why::Entangled`, an
 //!   environment read kept in a `let`) is then that build's runtime data, as any data
 //!   condition is.

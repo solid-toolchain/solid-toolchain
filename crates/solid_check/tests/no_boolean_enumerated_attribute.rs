@@ -1195,7 +1195,12 @@ fn a_ref_that_only_keeps_the_element() {
         "let input;\nreturn <><i ref={input} /><img src=\"/logo.png\" ref={input} draggable={false} /></>;",
         // A key of a `const` object literal read only as `r.key`.
         "const r = { current: null };\nreturn <img src=\"/logo.png\" ref={(el) => (r.current = el)} draggable={false} />;",
-        "const r = { current: null };\nconst f = () => r.current;\nreturn <img src=\"/logo.png\" ref={(el) => { r.current = el; }} draggable={false} />;",
+        "const r = { current: null };\nreturn <img src=\"/logo.png\" ref={(el) => { r.current = el; }} draggable={false} />;",
+        // Review lane-a B6: read only where no code runs with it.
+        "let input;\nconst open = () => (input ? 1 : 2);\nreturn <input ref={input} spellcheck={false} />;",
+        "let input;\nconst open = () => !input || typeof input === \"object\" || input === props.o;\nreturn <input ref={input} spellcheck={false} />;",
+        "const [el, setEl] = createSignal();\nconst shown = () => (el() ? 1 : 0);\nreturn <input ref={setEl} spellcheck={false} />;",
+        "const r = { current: null };\nconst ready = () => r.current !== null;\nreturn <img src=\"/logo.png\" ref={(el) => (r.current = el)} draggable={false} />;",
         // Below an ancestor whose `ref` only keeps its element: in its children, in a nested
         // root inserted there.
         "let stage;\nreturn <div ref={stage}><img src=\"/logo.png\" draggable={false} /></div>;",
@@ -1223,6 +1228,19 @@ fn a_ref_that_only_keeps_the_element() {
         "let input;\nreturn <input ref={async (el) => { input = el; }} spellcheck={false} />;",
         "let input;\nreturn <input ref={(el = props.f) => { input = el; }} spellcheck={false} />;",
         "let input;\nreturn <input ref={(el) => { input = el; }} ref={props.r} spellcheck={false} />;",
+        // Review lane-a B6: the kept element read where code runs with it (handed to an
+        // effect, a member read or called, returned, exported, compared loosely).
+        "const [node, setNode] = createSignal();\ncreateEffect(node, (el) => { if (el) el[\"drag\" + \"gable\"] = false; });\nreturn <img src=\"/logo.png\" ref={setNode} draggable={false} />;",
+        "const [node, setNode] = createSignal();\nconst f = () => node()?.focus;\nreturn <input ref={setNode} spellcheck={false} />;",
+        "let r;\nonMount(() => r.setAttribute(\"spellcheck\", \"true\"));\nreturn <input ref={r} spellcheck={false} />;",
+        "let r;\nconst f = () => r;\nreturn <input ref={r} spellcheck={false} />;",
+        "let r;\nconst f = () => r || props.o;\nreturn <input ref={r} spellcheck={false} />;",
+        "let r;\nconst f = () => r == props.o;\nreturn <input ref={r} spellcheck={false} />;",
+        "let r;\nconst f = () => r.offsetWidth;\nreturn <input ref={r} spellcheck={false} />;",
+        "let r;\nconst f = () => { r.scrollTop = 0; };\nreturn <input ref={r} spellcheck={false} />;",
+        "let r;\nconst f = () => { r.current.x = 0; };\nreturn <input ref={(el) => (r = el)} spellcheck={false} />;",
+        "const r = { current: null };\nconst f = () => r.current;\nreturn <img src=\"/logo.png\" ref={(el) => { r.current = el; }} draggable={false} />;",
+        "const r = { current: null };\nconst f = () => { r.current.draggable = true; };\nreturn <img src=\"/logo.png\" ref={(el) => { r.current = el; }} draggable={false} />;",
         // An object that escapes, a key it does not hold, an accessor or a spread in it.
         "const r = { current: null };\nprops.take(r);\nreturn <img src=\"/logo.png\" ref={(el) => (r.current = el)} draggable={false} />;",
         "const r = { current: null };\nreturn <img src=\"/logo.png\" ref={(el) => (r.other = el)} draggable={false} />;",
