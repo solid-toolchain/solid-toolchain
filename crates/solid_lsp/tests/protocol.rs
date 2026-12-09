@@ -1947,7 +1947,7 @@ fn an_import_landing_inside_reads_the_program_scan_again() {
     };
     let published = client.take_published();
     assert_eq!(reported(&published), Some(false), "{published:#?}");
-    let mut event = |client: &mut Client, path: &str, kind: u8| {
+    let event = |client: &mut Client, path: &str, kind: u8| {
         client.notify(
             "workspace/didChangeWatchedFiles",
             json!({ "changes": [{ "uri": uri(&project.path(path)), "type": kind }] }),

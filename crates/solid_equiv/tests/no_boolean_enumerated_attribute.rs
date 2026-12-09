@@ -195,11 +195,12 @@ const PROBES: &[Probe] = &[
     ),
     // A `<Dynamic>` that renders the same tag with the keyword, beside the element: the state
     // stays the printed one (Solid inserts a component's markup at its marker and reconciles only what it inserted,
-    // `Render::inserts_keep_siblings`: the element stays as written).
+    // `Render::inserts_keep_siblings`: the element stays as written). A plain tag's `<Dynamic>`
+    // is read by the program scan (review lane-a F3): an empty sibling, which takes no press.
     probe(
         "<div><Dynamic component=\"b\" draggable=\"true\" /><b id=\"t\" draggable>x</b></div>",
         true,
-        Agree::Unobservable,
+        Agree::No,
         false,
     ),
     probe(

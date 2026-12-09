@@ -11,8 +11,10 @@ import { createProject } from '../test/fork-harness.js';
 import solidPlugin from './index.js';
 
 const RULE = 'solid/no-boolean-enumerated-attribute';
+// The element carries the class the fixtures' stylesheets select: a rule for a class no element
+// carries matches nothing and decides no drag (review lane-a F3).
 const APP = `// @ts-nocheck
-export function D() { return <div draggable>Move</div>; }
+export function D() { return <div class="x" draggable>Move</div>; }
 `;
 
 let project: ReturnType<typeof createProject> | undefined;
