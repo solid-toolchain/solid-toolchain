@@ -352,6 +352,7 @@ function Plain() { return 1; }
 fn solidjs_compiler_refresh(source: &str) -> String {
     let options = solid_compile::RefreshOptions {
         filename: Some("view.tsx"),
+        root: None,
         bundler: solid_compile::Bundler::Vite,
         fix_render: true,
         granular: true,

@@ -45,6 +45,7 @@ fn stages() -> Vec<(&'static str, Passes<'static>)> {
             fix_render: true,
             granular: true,
             import_source: None,
+            root: None,
         })
     };
     vec![

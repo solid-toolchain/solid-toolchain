@@ -49,6 +49,7 @@ fn options<'o>(built_ins: &'o [String]) -> TransformOptions<'o> {
                 fix_render: false,
                 granular: false,
                 import_source: None,
+                root: None,
             }),
             ..Passes::default()
         },

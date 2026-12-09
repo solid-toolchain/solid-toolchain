@@ -8,6 +8,7 @@ import * as compiler from '@yumemi-thomas/solid-toolchain-compiler';
 import solidPlugin from './index.js';
 import {
   detectLocationSupport,
+  detectRefreshRootSupport,
   getJsxSourceNamesOptions,
   getPrimitiveNamesOptions,
   getSourceNames,
@@ -153,6 +154,21 @@ describe('detectLocationSupport', () => {
       { filename: '/probe.jsx', root: '/', sourceNames: { locations: true } },
       { filename: '/probe.ts', root: '/', locations: true },
     ]);
+  });
+});
+
+describe('detectRefreshRootSupport', () => {
+  it('asks the loaded compiler whether transformRefresh takes root (#426)', () => {
+    expect(detectRefreshRootSupport(compiler)).toBe(true);
+    const older = {
+      transform: () => ({}),
+      transformRefresh(_code: string, options: Record<string, unknown> = {}) {
+        if ('root' in options) throw new Error('received unknown option `root`');
+        return { code: '', map: null };
+      },
+    };
+    expect(detectRefreshRootSupport(older)).toBe(false);
+    expect(detectRefreshRootSupport({ transform: () => ({}) })).toBe(false);
   });
 });
 

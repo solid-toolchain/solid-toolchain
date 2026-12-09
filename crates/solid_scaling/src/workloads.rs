@@ -195,6 +195,7 @@ fn transform_options(workload: Workload, built_ins: &[String]) -> TransformOptio
                 fix_render: false,
                 granular: false,
                 import_source: None,
+                root: None,
             }),
             ..Passes::default()
         },

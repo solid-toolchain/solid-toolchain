@@ -91,6 +91,7 @@ pub fn transform_refresh(
     }
     let options = solid_compile::RefreshOptions {
         filename: options.and_then(|o| o.filename.as_deref()),
+        root: options.and_then(|o| o.root.as_deref()),
         bundler,
         fix_render: options.and_then(|o| o.fix_render).unwrap_or(true),
         granular: options.and_then(|o| o.granular).unwrap_or(true),
@@ -127,6 +128,7 @@ fn passes<'o>(
             fix_render: refresh.fix_render.unwrap_or(true),
             granular: refresh.granular.unwrap_or(true),
             import_source: refresh.import_source.as_deref(),
+            root,
         }),
     };
     Ok(solid_compile::Passes {

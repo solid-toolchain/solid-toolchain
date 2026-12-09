@@ -211,3 +211,41 @@ describe("transform passes", () => {
     ).toThrow(/`bundler` option must be "vite" or "standard"/);
   });
 });
+
+// #426: refresh `location`s are relative to the `root` given (`transformRefresh`'s, and
+// `transform`'s for `passes.refresh`, as `sourceNames.locations` are), so the output is the same
+// from any working directory. Each run is a Node process of its own, started in the directory.
+describe("refresh locations and the working directory", () => {
+  const { execFileSync } = require("child_process");
+  const os = require("os");
+  const script = `
+    const { transform, transformRefresh } = require(${JSON.stringify(compilerDir)});
+    const source = "export function App() {\\n  return <div />;\\n}\\n";
+    const filename = "/project/src/App.tsx";
+    const refresh = ${JSON.stringify(REFRESH)};
+    process.stdout.write(JSON.stringify({
+      standalone: transformRefresh(source, { filename, root: "/project", jsx: false, ...refresh }).code,
+      passes: transform(source, { filename, root: "/project", dev: true, passes: { refresh } }).code,
+      unrooted: transformRefresh(source, { filename, jsx: false, ...refresh }).code,
+    }));
+  `;
+  const runFrom = cwd => JSON.parse(execFileSync(process.execPath, ["-e", script], { cwd, encoding: "utf8" }));
+  const locations = code => [...code.matchAll(/location: "([^"]*)"/g)].map(match => match[1]);
+
+  it("follow the root, not the working directory", () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "solid-refresh-root-"));
+    const deeper = path.join(scratch, "a", "b");
+    fs.mkdirSync(deeper, { recursive: true });
+    try {
+      const [a, b] = [runFrom(scratch), runFrom(deeper)];
+      expect(b.standalone).toBe(a.standalone);
+      expect(b.passes).toBe(a.passes);
+      expect(locations(a.standalone)).toEqual(["src/App.tsx:1:7"]);
+      expect(locations(a.passes)).toEqual(["src/App.tsx:1:7"]);
+      // Without a root: the working directory, as documented (the Babel plugin's default).
+      expect(b.unrooted).not.toBe(a.unrooted);
+    } finally {
+      fs.rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+});

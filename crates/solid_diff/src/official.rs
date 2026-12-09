@@ -178,6 +178,7 @@ impl Binding for Official {
     ) -> napi::Result<TransformResult> {
         let TransformRefreshOptions {
             filename,
+            root,
             bundler,
             fix_render,
             granular,
@@ -187,6 +188,7 @@ impl Binding for Official {
         } = &options;
         let mut o = Object::default();
         o.string("filename", filename);
+        o.string("root", root);
         o.string("bundler", bundler);
         o.bool("fixRender", fix_render);
         o.bool("granular", granular);

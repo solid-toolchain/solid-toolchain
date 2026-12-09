@@ -65,6 +65,7 @@ fn variants<'o>(
         fix_render: true,
         granular: true,
         import_source: Some("solid-js/refresh"),
+        root: None,
     };
     let names = SourceNamesPass {
         locations: true,

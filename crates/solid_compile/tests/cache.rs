@@ -131,6 +131,7 @@ fn dev_client() -> Passes<'static> {
             fix_render: true,
             granular: false,
             import_source: Some("solid-js/refresh"),
+            root: None,
         }),
         ..dev_server()
     }

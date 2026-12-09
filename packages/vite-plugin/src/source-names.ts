@@ -105,6 +105,23 @@ export function requestedLocations(user: boolean | SourceNamesOptions | undefine
 export interface LocationProbeCompiler {
   transform(code: string, options?: object | null): unknown;
   transformSourceNames?(code: string, options?: object | null): unknown;
+  transformRefresh?(code: string, options?: object | null): unknown;
+}
+
+/**
+ * Whether the installed compiler's `transformRefresh` takes `root`, the
+ * directory its `location`s are relative to (#426; the working directory
+ * before). Probed like `detectLocationSupport`: the compiler throws on an
+ * unknown option.
+ */
+export function detectRefreshRootSupport(compiler: LocationProbeCompiler): boolean {
+  if (typeof compiler.transformRefresh !== 'function') return false;
+  try {
+    compiler.transformRefresh('', { filename: '/probe.jsx', root: '/', jsx: false });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

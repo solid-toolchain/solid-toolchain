@@ -397,7 +397,7 @@ function transformRefresh(code, options) {
     throw new TypeError("@solidjs/compiler transformRefresh() expects source code as a string");
   }
 
-  const nativeOptions = validateRefreshOptions(options);
+  const nativeOptions = hostRoot(validateRefreshOptions(options));
   const result = native.transformRefresh(code, nativeOptions);
   return {
     code: result.code,
@@ -476,6 +476,7 @@ function validateLazyOptions(options) {
 
 const refreshOptionKeys = new Set([
   "filename",
+  "root",
   "bundler",
   "fixRender",
   "granular",
@@ -498,7 +499,10 @@ function validateRefreshOptions(options) {
     if (!refreshOptionKeys.has(key)) {
       throw new Error(`@solidjs/compiler received unknown option \`${key}\``);
     }
-    if ((key === "filename" || key === "importSource") && typeof value !== "string") {
+    if (
+      (key === "filename" || key === "root" || key === "importSource") &&
+      typeof value !== "string"
+    ) {
       throw new TypeError(`@solidjs/compiler \`${key}\` option must be a string`);
     }
     if (

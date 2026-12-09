@@ -4,7 +4,9 @@
 // 3.0.1 plugin on this repository's compiler, test/fork-harness.ts) modulo the
 // documented improvements: refresh signatures and `file:line:col` locations
 // (the one call's are positions in the source; the chain's in the code the
-// previous pass printed), and `/*@static*/` markers the chain's reprint drops.
+// previous pass printed), `/*@static*/` markers the chain's reprint drops, and
+// refresh `location` paths, relative to the Vite root (#426) where upstream's
+// are relative to the working directory.
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -146,6 +148,12 @@ async function outputs(variant: 'fork' | 'upstream', mode: Mode, modules: string
 
 const normalize = (code: string) => locations(signatures(code));
 
+/** Upstream's refresh `location`s, made relative to the project root as the fork's are (#426). */
+const rooted = (code: string) => {
+  const fromCwd = path.relative(process.cwd(), project.root).split(path.sep).join('/');
+  return code.replaceAll(`location: "${fromCwd}/`, 'location: "');
+};
+
 describe.each<Mode>(['client dev', 'ssr dev', 'client build', 'ssr build'])('%s', (mode) => {
   let fork: Map<string, string>;
   let upstream: Map<string, string>;
@@ -160,7 +168,7 @@ describe.each<Mode>(['client dev', 'ssr dev', 'client build', 'ssr build'])('%s'
     const id = path.join(project.root, 'src', file);
     expect(fork.get(id), 'fork output').toBeDefined();
     expect(upstream.get(id), 'upstream output').toBeDefined();
-    expect(normalize(fork.get(id)!)).toBe(normalize(upstream.get(id)!));
+    expect(normalize(fork.get(id)!)).toBe(normalize(rooted(upstream.get(id)!)));
   });
 
   if (mode.endsWith('dev')) {

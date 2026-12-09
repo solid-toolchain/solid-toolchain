@@ -99,6 +99,7 @@ fn compile(source: &str, generate: Generate<'_>, refresh: Option<Bundler>) -> St
                 fix_render: true,
                 granular: true,
                 import_source: None,
+                root: None,
             }),
             ..Default::default()
         },
@@ -159,6 +160,7 @@ fn refresh_drops_the_overload_signatures_of_a_registered_component() {
                     OVERLOADED,
                     &RefreshOptions {
                         filename: Some("a.tsx"),
+                        root: None,
                         bundler,
                         fix_render: true,
                         granular: true,
