@@ -100,8 +100,9 @@ in upstream's 3.0.1 lockfile: Vite 8.4.0 changes the SSR client-entry chunking t
    `build.sourcemap` is on (`true`, `"inline"` or `"hidden"`), or a
    `rolldownOptions.output.sourcemap` (which Vite warns about but honours). With it off,
    Rolldown writes no map, and the maps were 15–25% of the compile. The output code is the same
-   either way. The passes ahead of the JSX compile (the chain above) keep their maps while
-   `checks` or JSX locations are on, since diagnostics and locations are placed through them.
+   either way. The passes ahead of the JSX compile (the chain above) keep their maps ahead of
+   the native compile, and while JSX locations are on, since its errors, diagnostics and the
+   locations are placed through them.
    A build without maps returns `map: null` from the transform hook, so a later plugin that
    reads `this.getCombinedSourcemap()` in such a build sees no map for these modules: turn
    `build.sourcemap` on for it (`src/environment.ts`, `requestMaps`).

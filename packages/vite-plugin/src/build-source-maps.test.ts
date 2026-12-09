@@ -1,7 +1,7 @@
 // The compiler's source maps are requested only where a map is used (`requestMaps` in
 // environment.ts): always in dev, and in a build only with the environment's `build.sourcemap`
-// on, except the passes ahead of the JSX compile, which keep theirs while checks are on
-// (diagnostics are placed through them). The output code does not depend on it.
+// on, except the passes ahead of the native JSX compile, which keep theirs (its errors and
+// diagnostics are placed through them). The output code does not depend on it.
 import path from 'node:path';
 import { build, type Plugin, type Rolldown } from 'vite';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -169,10 +169,42 @@ describe('source maps the compiler is asked for', () => {
     expect(app).toEqual(['App.tsx transformAsync:false', 'App.tsx transformLazyAsync:true']);
   });
 
-  it('without checks, the chain asks for no map', async () => {
+  it('without checks, the native chain still keeps the prelude maps (compile errors read them)', async () => {
     await viteBuild(false, { babel: { plugins: [] } });
     const app = requests().filter((request) => request.startsWith('App.tsx'));
-    expect(app).toEqual(['App.tsx transformAsync:false', 'App.tsx transformLazyAsync:false']);
+    expect(app).toEqual(['App.tsx transformAsync:false', 'App.tsx transformLazyAsync:true']);
+  });
+
+  it('a compile error after a reprinting prelude pass is placed in the source', async () => {
+    const broken = createProject('solid-build-maps-error-', {
+      'src/main.tsx': `import { lazy } from 'solid-js';
+const Page = lazy(() => import('./Page'));
+
+
+export const v = <Page ref={a?.[k]} />;
+`,
+      'src/Page.tsx': FILES['src/Page.tsx'],
+    });
+    try {
+      const error: any = await build({
+        configFile: false,
+        logLevel: 'silent',
+        root: broken.root,
+        mode: 'production',
+        plugins: [solidPlugin({ babel: { plugins: [] } })].flat(),
+        build: {
+          write: false,
+          sourcemap: false,
+          rollupOptions: { input: path.join(broken.root, 'src', 'main.tsx') },
+        },
+      }).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(String(error?.message)).toContain('main.tsx:5:28');
+    } finally {
+      broken.dispose();
+    }
   });
 
   // (Without server functions: their build stamp is random per build.)

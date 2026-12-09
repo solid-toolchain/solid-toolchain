@@ -3478,9 +3478,10 @@ export default manifest;`;
       // app's to fix.
       const lint = inNodeModules ? undefined : checks;
       // The maps of the native passes ahead of the JSX compile are also read here, without
-      // `emitMaps`: diagnostics are placed in the source through them, and JSX locations
-      // remapped (`remapJsxLocations`).
-      const preludeMaps = emitMaps || !!lint || sourceNames.locations;
+      // `emitMaps`: the native compile's errors and diagnostics are placed in the source
+      // through them (`diagnosticReport`), and JSX locations remapped (`remapJsxLocations`).
+      const preludeMaps =
+        emitMaps || options.compiler !== 'babel' || !!lint || sourceNames.locations;
       // The server-function pass (`enforce: 'pre'`) has already rejected a module whose
       // server functions capture; what reaches here with the directive is one it leaves
       // alone (off, filtered out, another directive), where nothing is captured.

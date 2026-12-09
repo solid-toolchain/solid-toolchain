@@ -35,7 +35,8 @@ export function getEnvironmentConsumer(
  * `'inline'` or `'hidden'`), or a `rolldownOptions.output.sourcemap` Vite lets through. With
  * it off, Rolldown writes no map, so a map would cost 15–25% of the compile for nothing. The
  * plugin's own readers of a pass's map ask for it regardless: the passes ahead of the JSX
- * compile keep theirs while checks or JSX locations are on (`preludeMaps` in index.ts). The
+ * compile keep theirs ahead of the native compile (its errors and diagnostics are placed
+ * through them) and while JSX locations are on (`preludeMaps` in index.ts). The
  * hook's returned map is then `null`.
  */
 export function requestMaps(isBuild: boolean, environment: unknown): boolean {
