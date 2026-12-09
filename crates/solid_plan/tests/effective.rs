@@ -3082,3 +3082,93 @@ fn built_where_placed_reads_a_component_s_children_from_their_own_root() {
         );
     }
 }
+
+/// Review 3 of lane B, B4: the content writer keeps its local order, but the mounted tree
+/// takes it as harmless only where it creates no element. Markup may create a custom element
+/// whose `connectedCallback` removes a sibling at mount (an SVG `textarea` has no RCDATA; an
+/// HTML `div` parses the markup alike). Both builds print the sibling absent after mount.
+#[test]
+fn a_content_writer_with_markup_proves_no_sibling_mounted_review3_b4() {
+    for (source, host, key) in [
+        (
+            r#"const root = <svg><textarea innerHTML="<foreignObject><prune-sibling></prune-sibling></foreignObject>">old</textarea><g id="keep" /></svg>;"#,
+            "textarea",
+            ContentKey::InnerHtml,
+        ),
+        (
+            r#"const root = <section><div innerHTML="<prune-sibling></prune-sibling>"><b>old</b></div><g id="keep" /></section>;"#,
+            "div",
+            ContentKey::InnerHtml,
+        ),
+        (
+            r#"const root = <section><div innerHTML="<b onclick=x>y</b><iframe onload=f()>"><b>old</b></div><g id="keep" /></section>;"#,
+            "div",
+            ContentKey::InnerHtml,
+        ),
+    ] {
+        let planned = plan_of(source);
+        // The writer still orders the element's own content.
+        assert!(
+            matches!(
+                fact(&planned, host, Mode::Dom).content.writer,
+                ContentWriter::Attribute { key: k, .. } if k == key
+            ),
+            "{source}"
+        );
+        let g = nodes(&planned.plans, "g")[0];
+        assert_ne!(
+            facts_for(&planned).in_root_tree(&planned.plans, g, Mode::Dom),
+            Some(true),
+            "{source}"
+        );
+    }
+    // Text alone creates no element: the sibling stays proven.
+    for source in [
+        r#"const root = <section><div innerHTML="plain text"><b>old</b></div><i id="keep" /></section>;"#,
+        r#"const root = <section><div textContent="<b>x</b>" /><i id="keep" /></section>;"#,
+        r#"const root = <section><div innerHTML="<b>x</b><br/></P>"><b>old</b></div><i id="keep" /></section>;"#,
+    ] {
+        let planned = plan_of(source);
+        let i = nodes(&planned.plans, "i")[0];
+        assert_eq!(
+            facts_for(&planned).in_root_tree(&planned.plans, i, Mode::Dom),
+            Some(true),
+            "{source}"
+        );
+    }
+}
+
+/// Review 3 of lane B, B5: a `<div>` start tag inside a `span` inside a `p` closes the `p`,
+/// and the `div` leaves the `span` (`validate: false`, both builds print
+/// `<div><p><span>x</span></p><div>y</div></div>`): its children are not overwritten. A
+/// button-scope boundary between hides the `p`.
+#[test]
+fn an_open_p_around_the_host_moves_its_block_children_out_review3_b5() {
+    for source in [
+        r#"const root = <div><p><span innerHTML="x"><div>y</div></span></p></div>;"#,
+        r#"const root = <p><em><span innerHTML="x"><p>y</p></span></em></p>;"#,
+    ] {
+        let planned = plan_of(source);
+        assert_eq!(
+            fact(&planned, "span", Mode::Dom).content.writer,
+            ContentWriter::Unknown,
+            "{source}"
+        );
+    }
+    for source in [
+        r#"const root = <div><span innerHTML="x"><div>y</div></span></div>;"#,
+        r#"const root = <p><button><span innerHTML="x"><div>y</div></span></button></p>;"#,
+    ] {
+        let planned = plan_of(source);
+        assert!(
+            matches!(
+                fact(&planned, "span", Mode::Dom).content.writer,
+                ContentWriter::Attribute {
+                    key: ContentKey::InnerHtml,
+                    ..
+                }
+            ),
+            "{source}"
+        );
+    }
+}

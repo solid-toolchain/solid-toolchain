@@ -100,6 +100,32 @@ pub struct Placement {
     /// No `select` may be open around it (`false`, the default, where one may: the parsers
     /// disagree on an `option`'s children there, [`parser_keeps`]).
     pub outside_select: bool,
+    /// A `p` may be open around it in button scope (review 3 of lane B, B5): an ancestor in its
+    /// template is a `p` with no `button`, table cell, `table`, `caption`, `object`, `applet`,
+    /// `marquee`, `template` or `html` between, or the template is the server's markup (a
+    /// caller may write it inside a `p`). A `<div>` or `<p>` start tag in its children then
+    /// closes that `p`, and what follows leaves the element. `false` (the default) only where
+    /// none may.
+    pub p_open: bool,
+}
+
+/// Whether a `p` may be open around the children of `tag` (an element `p_open` says of):
+/// it opens one, a scope boundary of "has a `p` element in button scope" hides any, and any
+/// other element keeps what is open around it (review 3 of lane B, B5).
+pub(super) fn p_open_in(tag: &str, p_open: bool) -> bool {
+    if tag.eq_ignore_ascii_case("p") {
+        true
+    } else if one_of(
+        tag,
+        &[
+            "button", "applet", "caption", "html", "table", "td", "th", "marquee", "object",
+            "template",
+        ],
+    ) {
+        false
+    } else {
+        p_open
+    }
 }
 
 /// What one native element writes in one mode.
@@ -441,7 +467,7 @@ impl Effective {
         resolve_collisions(&mut effective.attributes, &mut effective.merged);
         if effective.renderer == Renderer::Dom {
             if !effective.spread {
-                dom_content_sources(element, effective);
+                dom_content_sources(element, effective, placement.p_open);
             }
             if mode == Mode::DomHydratable {
                 adopted_server_writes(element, effective);
@@ -640,7 +666,7 @@ fn confine(element: &Element, effective: &mut Effective, placement: Placement) {
     // `innerHTML`, which replaces them: no source of their own then.
     let templated = matches!(
         content_sources[..],
-        [only] if over_static_children(element, effective, only)
+        [only] if over_static_children(element, effective, only, placement.p_open)
     );
     let sources = content_sources.len() + usize::from(!children.is_empty() && !templated);
     let writer = match (sources, content_sources.first()) {
@@ -1016,6 +1042,102 @@ fn writes_content(attribute: &EffectiveAttr) -> bool {
         })
 }
 
+/// Whether every value a content attribute writes is known and, parsed as markup in any
+/// namespace, runs no user code at mount (review 3 of lane B, B4): a number, or text whose
+/// every `<` opens or closes a tag of [`INERT_MARKUP_TAGS`] with no attribute (`<b>`, `</p>`,
+/// `<br/>`). Any other markup may create a custom element (its `connectedCallback` runs at
+/// mount and may remove any element of the tree), an element whose insertion fires a handler
+/// attribute (`<iframe onload>`), or one the parser treats specially.
+pub(super) fn markup_free(attribute: &EffectiveAttr) -> bool {
+    !attribute.writes.is_empty()
+        && attribute.writes.iter().all(|write| match &write.value {
+            WriteValue::Text(text) | WriteValue::Folded(Confident::Str(text)) => inert_markup(text),
+            WriteValue::Folded(Confident::Num(_)) => true,
+            _ => false,
+        })
+}
+
+/// Tags whose bare start or end tag creates an ordinary HTML element (no custom element, no
+/// handler, no resource, no special parsing) in any namespace: in SVG or MathML content each
+/// breaks out to HTML, or is the same name's plain element.
+const INERT_MARKUP_TAGS: [&str; 42] = [
+    "span",
+    "b",
+    "i",
+    "em",
+    "strong",
+    "code",
+    "small",
+    "sub",
+    "sup",
+    "u",
+    "s",
+    "mark",
+    "abbr",
+    "cite",
+    "q",
+    "kbd",
+    "samp",
+    "var",
+    "time",
+    "data",
+    "br",
+    "wbr",
+    "bdi",
+    "bdo",
+    "dfn",
+    "ins",
+    "del",
+    "div",
+    "p",
+    "pre",
+    "ul",
+    "ol",
+    "li",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "hr",
+    "blockquote",
+    "section",
+];
+
+/// Whether every `<` of `text` is a bare start or end tag of [`INERT_MARKUP_TAGS`] (ASCII
+/// case-insensitive, an optional self-closing slash): see [`markup_free`].
+fn inert_markup(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    while let Some(offset) = text[at..].find('<') {
+        solid_kernel::work::tick();
+        let mut index = at + offset + 1;
+        if bytes.get(index) == Some(&b'/') {
+            index += 1;
+        }
+        let name_start = index;
+        while bytes.get(index).is_some_and(u8::is_ascii_alphanumeric) {
+            index += 1;
+        }
+        let name = &text[name_start..index];
+        if !INERT_MARKUP_TAGS
+            .iter()
+            .any(|tag| tag.eq_ignore_ascii_case(name))
+        {
+            return false;
+        }
+        if bytes.get(index) == Some(&b'/') {
+            index += 1;
+        }
+        if bytes.get(index) != Some(&b'>') {
+            return false;
+        }
+        at = index + 1;
+    }
+    true
+}
+
 /// Whether a content attribute's every write is a known non-empty string or a non-zero finite
 /// number: a hydratable server writes `value || " "` (a space for `0`, `-0`, `NaN`, `""`).
 fn nonempty_content(attribute: &EffectiveAttr) -> bool {
@@ -1215,7 +1337,7 @@ fn resolve_collisions(attributes: &mut [EffectiveAttr], merged: &mut Vec<Write>)
 ///
 /// The promoted `children` attribute is the same source as the children it provides: it is
 /// inserted like them, so beside a child property it is unknown too.
-fn dom_content_sources(element: &Element, effective: &mut Effective) {
+fn dom_content_sources(element: &Element, effective: &mut Effective, p_open: bool) {
     let written =
         |attribute: &EffectiveAttr| matches!(attribute.fate, Fate::Final | Fate::Unknown { .. });
     let sources: Vec<usize> = effective
@@ -1254,7 +1376,7 @@ fn dom_content_sources(element: &Element, effective: &mut Effective) {
     // The fresh client writes `innerHTML` over static children its template holds.
     if let [only] = sources[..]
         && promoted.is_empty()
-        && over_static_children(element, effective, only)
+        && over_static_children(element, effective, only, p_open)
     {
         return;
     }
@@ -1274,7 +1396,12 @@ fn dom_content_sources(element: &Element, effective: &mut Effective) {
 /// children no parser rule moves out (`static_children`); not on a hydrating client (it adopts
 /// the server's markup), a server or a universal renderer, nor beside a spread. (`textContent`
 /// beside JSX children is not written by the compiler at all.)
-fn over_static_children(element: &Element, effective: &Effective, index: usize) -> bool {
+fn over_static_children(
+    element: &Element,
+    effective: &Effective,
+    index: usize,
+    p_open: bool,
+) -> bool {
     let tag = element.tag.as_str();
     let attribute = &effective.attributes[index];
     effective.mode == Mode::Dom
@@ -1299,7 +1426,7 @@ fn over_static_children(element: &Element, effective: &Effective, index: usize) 
             tag,
             &["option", "optgroup", "ruby", "rb", "rp", "rt", "rtc"],
         )
-        && super::print::static_children(tag, &element.children).is_some()
+        && super::print::static_children(tag, &element.children, p_open).is_some()
 }
 
 /// Nothing is known of what the element writes or evaluates: inside a `<template>`, whose

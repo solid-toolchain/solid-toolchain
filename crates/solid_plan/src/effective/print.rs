@@ -1120,8 +1120,9 @@ pub fn children_markup(children: &[crate::PlanNode]) -> ChildrenMarkup {
 /// the markup (`InsertKind::Static`), with no `<`, `&`, carriage return or NUL, and native
 /// elements with no attribute, spread or removed form, not universal, of a phrasing tag the
 /// parser keeps where written (`span`, `b`, `em`, `code`, `br`, `img`, ...; [`STATIC_PHRASING`])
-/// or a `div` or `p` where no `p` is open around it (the host's or an ancestor's: a `<div>` or
-/// `<p>` start tag closes it), holding the same, at any depth (`<tag>` … `</tag>`, a void
+/// or a `div` or `p` where no `p` is open around it in button scope (the host, an ancestor
+/// within the children, or, where `p_open`, one around the host: [`super::fact::p_open_in`];
+/// a `<div>` or `<p>` start tag closes it, review 3 of lane B, B5), holding the same, at any depth (`<tag>` … `</tag>`, a void
 /// element's start tag alone). Written into the template, they are what the element holds
 /// once cloned, before any property its code writes, and the parser keeps every one inside
 /// it. `None` for anything else: an expression, even one that renders nothing (the compiler
@@ -1129,7 +1130,7 @@ pub fn children_markup(children: &[crate::PlanNode]) -> ChildrenMarkup {
 /// fragment, an attribute, another tag (one whose start tag closes or moves an open element:
 /// `a`, `li`, a heading, a table part, `option`, a ruby part, ...), or past
 /// [`MAX_CHILDREN_MARKUP`] bytes. Linear in the children.
-pub fn static_children(host: &str, children: &[crate::PlanNode]) -> Option<String> {
+pub fn static_children(host: &str, children: &[crate::PlanNode], p_open: bool) -> Option<String> {
     use crate::PlanNode;
     fn text(out: &mut String, value: &str) -> Option<()> {
         if value.contains(['<', '&', '\r', '\0']) || out.len() + value.len() > MAX_CHILDREN_MARKUP {
@@ -1183,7 +1184,7 @@ pub fn static_children(host: &str, children: &[crate::PlanNode]) -> Option<Strin
         Some(())
     }
     let mut out = String::new();
-    nodes(&mut out, children, host.eq_ignore_ascii_case("p"))?;
+    nodes(&mut out, children, super::fact::p_open_in(host, p_open))?;
     Some(out)
 }
 

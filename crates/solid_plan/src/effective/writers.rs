@@ -653,7 +653,8 @@ impl Writers {
     /// and children, which the confident core leaves as planned) and the plan's own fates
     /// (`fates`, before the core reduced them: [`Fate::ShadowedBy`] and [`Fate::MergedInto`]
     /// included, and `merged_style`, whether it merged a `style`); `reasons` are the element's
-    /// own from the planning and the walk (unplanned, adopted, markup).
+    /// own from the planning and the walk (unplanned, adopted, markup); `p_open`, whether a `p`
+    /// may be open around it ([`super::fact::Placement::p_open`]).
     pub(super) fn build(
         element: &Element,
         effective: &Effective,
@@ -661,6 +662,7 @@ impl Writers {
         merged_style: bool,
         mode: Mode,
         reasons: Reasons,
+        p_open: bool,
     ) -> Writers {
         let tag = element.tag.as_str();
         let client = !mode.server();
@@ -818,7 +820,7 @@ impl Writers {
             .is_some_and(|entry| !entry.planned.is_empty())
         {
             writers.children_markup = Some(super::print::children_markup(&element.children));
-            writers.static_children = super::print::static_children(tag, &element.children);
+            writers.static_children = super::print::static_children(tag, &element.children, p_open);
         }
         // Refused forms, which the web transforms report (a universal renderer plans them as
         // written: writers of their own).

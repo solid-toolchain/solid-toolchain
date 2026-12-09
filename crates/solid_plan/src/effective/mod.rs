@@ -327,6 +327,9 @@ struct ElementFacts {
     /// `built` within the element's own template, wherever that template is placed
     /// ([`RenderFacts::built_where_placed`]).
     placed: Option<bool>,
+    /// A `p` may be open around it ([`Placement::p_open`]): what its static children print
+    /// is what the parser keeps only where none is.
+    p_open: bool,
     /// The namespace the parser creates it in ([`RenderFacts::namespace`]).
     namespace: Option<Namespace>,
 }
@@ -375,6 +378,10 @@ struct Context {
     /// `option`'s or `optgroup`'s children (`solid_html::namespace::child_namespace`); a DOM
     /// template is parsed alone, in a `<template>`.
     in_select: bool,
+    /// A `p` may be open around the element in button scope ([`Placement::p_open`]): an
+    /// ancestor in its template is a `p` with no scope boundary between, or the template is
+    /// the server's markup, which a caller may write inside a `p`.
+    p_open: bool,
     /// In a DOM mode, below a `<noscript>` the mode emits, through native elements alone: the
     /// DOM transform renders none of a `<noscript>`'s children, and still refuses a removed
     /// form anywhere in its template root's native subtree before it lays anything out
@@ -398,6 +405,11 @@ struct Scan<'p> {
     /// The tree may change (a client property write, raw server HTML, markup a server writes
     /// at runtime inside an HTML element): its membership and content are not known.
     tree: bool,
+    /// A client writes markup that may run user code at mount (a content writer's `innerHTML`
+    /// not known to be inert markup, which may create a custom element: review 3 of lane B,
+    /// B4): what the client mounts is not known, though each element is built as written and
+    /// its writers' order holds.
+    markup_code: bool,
     /// Raw server HTML or code that runs at parse (an `innerHTML`, any `<script>`, a
     /// `<style>`'s text, a `<plaintext>`, a `textContent` or `innerText` the server writes of a
     /// value not known at compile time, a custom element): in the server modes and on a
@@ -510,6 +522,7 @@ impl RenderFacts {
                             facts.merged_style,
                             mode,
                             facts.writer_reasons,
+                            facts.p_open,
                         );
                         Some((*node, writers))
                     })
@@ -561,8 +574,9 @@ impl RenderFacts {
 
     /// Whether the planned native element at `node` is in its root's tree in `mode` as the mode
     /// builds it, before any user code runs on the tree: [`RenderFacts::in_root_tree`] without
-    /// its premise that no `ref`, spread or custom element anywhere in the module runs code at
-    /// mount (such code may move or remove the element afterwards, as any later code may).
+    /// its premise that no `ref`, spread or custom element anywhere in the module (nor markup a
+    /// client's `innerHTML` writes that may create one) runs code at mount (such code may move
+    /// or remove the element afterwards, as any later code may).
     /// Everything else still decides it as there: the parser's own drops and moves (inside a
     /// `<select>`'s `<option>`, a `<template>`'s inert content, a `<noscript>`, a family with an
     /// HTML element in foreign content), an ancestor's content writer that is not its plain JSX
@@ -759,6 +773,7 @@ impl RenderFacts {
                 namespace: None,
                 in_form: false,
                 in_select: markup,
+                p_open: markup,
                 refused_unemitted: false,
             };
             let scan = &mut scans[family];
@@ -794,7 +809,7 @@ impl RenderFacts {
             || attribute_jsx
             || scans
                 .iter()
-                .any(|scan| scan.mounted || scan.broken || scan.tree)
+                .any(|scan| scan.mounted || scan.broken || scan.tree || scan.markup_code)
         {
             for element in facts.elements.values_mut() {
                 solid_kernel::work::tick();
@@ -802,6 +817,9 @@ impl RenderFacts {
                 if scan.broken || scan.tree {
                     element.built = element.built.filter(|built| !built);
                     element.placed = element.placed.filter(|placed| !placed);
+                }
+                if scan.markup_code {
+                    element.rendered = element.rendered.filter(|rendered| !rendered);
                 }
                 if scan.mounted || scan.broken || scan.tree {
                     element.rendered = element.rendered.filter(|rendered| !rendered);
@@ -847,6 +865,7 @@ impl RenderFacts {
                 let placement = Placement {
                     template_root: context.template_root,
                     outside_select: !context.in_select,
+                    p_open: context.p_open,
                     adopted: context.adopted
                         || (mode == Mode::DomHydratable
                             && context.template_root
@@ -1118,6 +1137,7 @@ impl RenderFacts {
                             || (tag.eq_ignore_ascii_case("form")
                                 && namespace == Some(Namespace::Html)),
                         in_select: context.in_select || tag.eq_ignore_ascii_case("select"),
+                        p_open: fact::p_open_in(tag, context.p_open),
                         refused_unemitted: matches!(mode, Mode::Dom | Mode::DomHydratable)
                             && !incompatible
                             && matches!(child, PlanNode::Element(_))
@@ -1141,6 +1161,7 @@ impl RenderFacts {
                         rendered: public_rendered,
                         built: public_rendered,
                         placed: public_placed,
+                        p_open: context.p_open,
                         namespace,
                     },
                 );
@@ -1225,12 +1246,24 @@ impl RenderFacts {
             scan.mounted = true;
         }
         // A client property other than the element's own content writer's: a setter may
-        // replace or remove children (`text`, `tHead`, `caption`, `length`…).
+        // replace or remove children (`text`, `tHead`, `caption`, `length`…). The content
+        // writer keeps its own order; the mounted tree takes it as harmless only where its
+        // markup runs no user code (review 3 of lane B, B4: `fact::markup_free`; other markup
+        // may create a custom element, whose `connectedCallback` runs at mount and may remove
+        // any element of the tree, in any namespace: in SVG a `textarea` is no RCDATA).
         if matches!(mode, Mode::Dom | Mode::DomHydratable) {
             let writer = match effective.content.writer {
                 ContentWriter::Attribute { index, .. } => Some(index),
                 _ => None,
             };
+            if let Some(index) = writer
+                && effective.attributes.get(index).is_some_and(|attribute| {
+                    attribute.name.eq_ignore_ascii_case("innerHTML")
+                        && !fact::markup_free(attribute)
+                })
+            {
+                scan.markup_code = true;
+            }
             if effective
                 .attributes
                 .iter()

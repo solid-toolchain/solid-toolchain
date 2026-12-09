@@ -1765,6 +1765,8 @@ fn static_children_overwritten_in_a_client_only_build() {
         // the compiler still emits its `insert`, after the property write).
         "<p innerHTML=\"<b>x</b>\"><div>kid</div></p>",
         "<p innerHTML=\"<b>x</b>\"><span><p>kid</p></span></p>",
+        // An open `p` around the host (review 3 of lane B, B5): the `div` closes it and leaves.
+        "<div><p><span innerHTML=\"x\"><div>y</div></span></p></div>",
         "<div innerHTML=\"<b>x</b>\"><ul><li>a</li></ul></div>",
         "<div innerHTML=\"<b>x</b>\"><a>kid</a></div>",
         "<div innerHTML=\"<b>x</b>\">kid{null}</div>",
