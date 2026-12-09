@@ -494,9 +494,11 @@ owner's ruling of 2026-12-10, below), and what the host could not read is listed
 ordinary".
 Twins: `solid_equiv::instrumentation::premises_under_every_prelude` (none, `vite-dev`,
 `vite-dev-agent`, a throwing diagnostics or records listener, an external source, a write hook,
-each also through the refresh pass). A module that itself reaches a hook (a non-inert Solid import,
-a subpath, `export *`, a namespace used other than as `S.inert`, a literal `require` or
-`import()` of a Solid module) stops the rule at once (`reaches_instrumentation`), which also
+each also through the refresh pass). A module that itself reaches a hook (an import of one of
+Solid's hook exports, `solid_semantic::instrumentation::HOOKS`, from any entry or subpath; an
+attribution engine's entry; `export *`; a namespace used other than as `S.name` or `<S.Name>`
+for a name no hook; `DEV` or `sharedConfig` written, handed on, or `DEV.hooks`/`DEV.setSignal`;
+a literal `require` or `import()` of a Solid module) stops the rule at once (`reaches_instrumentation`), which also
 fixes the false positive a same-module `enableExternalSource` bridge gave on `main`
 (`setTarget(1)`). Where no host answers (a lone file, the language server with no project),
 the premise holds too: an ordinary program installs no hook it does not import.
@@ -569,7 +571,15 @@ page that blocks its entry (CSP, `integrity`), no absurd bigint. A report that o
 would make wrong is not a false positive, and none of it is scanned. What is modelled exactly is
 what real code writes: `enableExternalSource`, `setWriteHook`, `setReadWatch` and the other hook
 exports, `OBSERVE` listeners as written, `runWithOwner`, what the development server injects,
-the Vite config and its plugins. So the literal first write (`createMemo(() => set(1))` at
+the Vite config and its plugins. Every other export is an ordinary API (`HydrationScript`,
+`getRequestEvent`, `storePath`, `solid-js/internal`'s `createOwner`, …), and `DEV` and
+`sharedConfig` read (`if (DEV)`, `DEV.getChildren(o)`, `sharedConfig.context`) install nothing:
+on the evaluation corpus the write premise now holds in 17 of its 23 projects: 13 of the 15
+apps (not `smail`, whose `useHead` installs a swap hook, nor `solid-flow`, which imports the
+attribution engine) and 4 of the 8 libraries (`solid-devtools`, `solid-primitives`,
+`solid-router` and `solid-start` write `sharedConfig`, subscribe `OBSERVE` or install
+`DEV.hooks` for real), where any import of Solid's outside a short inert list refuted it
+before. So the literal first write (`createMemo(() => set(1))` at
 module level, eslint-plugin-solid's invalid #1) is reported on an ordinary project again: its
 only premise is that no hook is installed, refuted only by a hook export statically reachable
 from the program. A project with no `node_modules`, or a module the host cannot read, is no
@@ -579,11 +589,12 @@ evidence of one (an ordinary package installs none). The CLI prints the fact per
 **Roots and slots the owned walk decides** (`solid_project::builds::owned`, pinned in
 `owned_components_review6`; runtime twins `pure_writes::owned_slots_review6`):
 
-- **R6-B5, a root the client build does not reach**: a `render` after a `throw`, after a
-  `break` out of its block, or after a statement that may not complete is not reached (the
-  semantic layer's chains, `solid_semantic::executes::proven_in_client`, or every earlier
-  statement of the chain to the program proven to complete: imports, declarations, `const`s
-  of literals, `lazy`, `createContext`, `document.getElementById("…")`). A `-0`, `+0` or `NaN`
+- **R6-B5, a root the client build does not reach**: a `render` after a statement that always
+  completes abruptly (a `throw`, a `break` out of its block, a block or an `if` whose both
+  branches do, a `try` whose `catch` does not complete it) is not reached, unless the semantic
+  layer's chains prove its callee runs (`solid_semantic::executes::proven_in_client`). A guard
+  that throws only when it fails (`if (!root) throw …`) and ordinary code before the root are
+  taken to complete (the ruling above: the app starts). A `-0`, `+0` or `NaN`
   `when` is falsy; a `Match` whose `when` is truthy ends the `Switch` wherever it sits among the
   children (in a fragment, in an expression container); an `Errored` or `Loading` around static
   native markup never renders its fallback; a `when` read in its temporal dead zone (a `const`,

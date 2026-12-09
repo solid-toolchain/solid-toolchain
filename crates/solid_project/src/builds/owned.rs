@@ -336,11 +336,12 @@ impl<'a> Module<'_, 'a> {
 
     /// Whether the client build reaches the root call `call` and makes it (R6-B5): its callee
     /// is proven to run (`callee_runs`), or no statement before it on its way up to the
-    /// enclosing function or the program completes abruptly by itself ([`abrupt`]: a `throw`,
-    /// a `break` or `continue` leaving it); and no argument named by a binding is read in its
-    /// temporal dead zone. A call that may throw before it is not looked for: the owner's
-    /// ruling of 2026-12-10 takes the program as ordinary, and an ordinary app's module code
-    /// before its render completes (the app would not start otherwise).
+    /// enclosing function or the program always completes abruptly ([`abrupt`]: a `throw`, a
+    /// `break` or `continue` leaving it, unconditionally); and no argument named by a binding
+    /// is read in its temporal dead zone. A call or a guard that may throw before it is not
+    /// looked for: the owner's ruling of 2026-12-10 takes the program as ordinary, and an
+    /// ordinary app's module code before its render completes (the app would not start
+    /// otherwise).
     fn call_reached(&self, call: NodeId, callee_runs: bool) -> bool {
         let AstKind::CallExpression(expression) = self.nodes.kind(call) else {
             return false;
@@ -1865,85 +1866,61 @@ fn asset(specifier: &str) -> bool {
         .any(|extension| path.ends_with(extension))
 }
 
-/// Whether `statement` may by itself leave the statement list holding it (R6-B5): a `throw`,
-/// or a `break` or `continue` whose target is outside it, anywhere in it but a nested function
-/// or class. A `return` cannot appear in a module's top level, and a function's is its own.
+/// Whether `statement` always leaves the statement list holding it (R6-B5): a `throw`, a
+/// `return`, a `break` or `continue` whose target is outside it, a block holding one, an `if`
+/// whose both branches do, a labeled statement whose body leaves past its label, a `try`
+/// whose block does with no `catch` that completes (or whose `finally` does). A conditional
+/// abrupt completion (`if (!root) throw …`, the common guard before a `render`) and a loop or
+/// `switch` do not: the program is ordinary, its guards hold.
 fn abrupt(statement: &Statement<'_>) -> bool {
-    use oxc_ast::ast::{BreakStatement, ContinueStatement, LabeledStatement, ThrowStatement};
-    use oxc_ast_visit::{Visit, walk};
-    use oxc_syntax::scope::ScopeFlags;
-    #[derive(Default)]
-    struct Abrupt<'a> {
-        found: bool,
-        loops: u32,
-        switches: u32,
-        labels: Vec<&'a str>,
+    fn leaves<'a>(statement: &Statement<'a>, labels: &mut Vec<&'a str>) -> bool {
+        match statement {
+            Statement::ThrowStatement(_) | Statement::ReturnStatement(_) => true,
+            Statement::BreakStatement(statement) => statement
+                .label
+                .as_ref()
+                .is_none_or(|label| !labels.contains(&label.name.as_str())),
+            Statement::ContinueStatement(statement) => statement
+                .label
+                .as_ref()
+                .is_none_or(|label| !labels.contains(&label.name.as_str())),
+            Statement::BlockStatement(block) => {
+                block.body.iter().any(|statement| leaves(statement, labels))
+            }
+            Statement::IfStatement(branch) => {
+                branch
+                    .alternate
+                    .as_ref()
+                    .is_some_and(|alternate| leaves(alternate, labels))
+                    && leaves(&branch.consequent, labels)
+            }
+            Statement::LabeledStatement(labeled) => {
+                labels.push(labeled.label.name.as_str());
+                let leaves = leaves(&labeled.body, labels);
+                labels.pop();
+                leaves
+            }
+            Statement::TryStatement(attempt) => {
+                attempt.finalizer.as_ref().is_some_and(|finalizer| {
+                    finalizer
+                        .body
+                        .iter()
+                        .any(|statement| leaves(statement, labels))
+                }) || (attempt
+                    .block
+                    .body
+                    .iter()
+                    .any(|statement| leaves(statement, labels))
+                    && attempt.handler.as_ref().is_none_or(|handler| {
+                        handler
+                            .body
+                            .body
+                            .iter()
+                            .any(|statement| leaves(statement, labels))
+                    }))
+            }
+            _ => false,
+        }
     }
-    impl<'a> Visit<'a> for Abrupt<'a> {
-        fn visit_throw_statement(&mut self, _: &ThrowStatement<'a>) {
-            self.found = true;
-        }
-        fn visit_return_statement(&mut self, _: &oxc_ast::ast::ReturnStatement<'a>) {
-            self.found = true;
-        }
-        fn visit_break_statement(&mut self, statement: &BreakStatement<'a>) {
-            let local = match &statement.label {
-                Some(label) => self.labels.contains(&label.name.as_str()),
-                None => self.loops + self.switches > 0,
-            };
-            self.found |= !local;
-        }
-        fn visit_continue_statement(&mut self, statement: &ContinueStatement<'a>) {
-            let local = match &statement.label {
-                Some(label) => self.labels.contains(&label.name.as_str()),
-                None => self.loops > 0,
-            };
-            self.found |= !local;
-        }
-        fn visit_labeled_statement(&mut self, statement: &LabeledStatement<'a>) {
-            self.labels.push(statement.label.name.as_str());
-            walk::walk_labeled_statement(self, statement);
-            self.labels.pop();
-        }
-        fn visit_switch_statement(&mut self, statement: &oxc_ast::ast::SwitchStatement<'a>) {
-            self.switches += 1;
-            walk::walk_switch_statement(self, statement);
-            self.switches -= 1;
-        }
-        fn visit_for_statement(&mut self, statement: &oxc_ast::ast::ForStatement<'a>) {
-            self.loops += 1;
-            walk::walk_for_statement(self, statement);
-            self.loops -= 1;
-        }
-        fn visit_for_in_statement(&mut self, statement: &oxc_ast::ast::ForInStatement<'a>) {
-            self.loops += 1;
-            walk::walk_for_in_statement(self, statement);
-            self.loops -= 1;
-        }
-        fn visit_for_of_statement(&mut self, statement: &oxc_ast::ast::ForOfStatement<'a>) {
-            self.loops += 1;
-            walk::walk_for_of_statement(self, statement);
-            self.loops -= 1;
-        }
-        fn visit_while_statement(&mut self, statement: &oxc_ast::ast::WhileStatement<'a>) {
-            self.loops += 1;
-            walk::walk_while_statement(self, statement);
-            self.loops -= 1;
-        }
-        fn visit_do_while_statement(&mut self, statement: &oxc_ast::ast::DoWhileStatement<'a>) {
-            self.loops += 1;
-            walk::walk_do_while_statement(self, statement);
-            self.loops -= 1;
-        }
-        fn visit_function(&mut self, _: &oxc_ast::ast::Function<'a>, _: ScopeFlags) {}
-        fn visit_arrow_function_expression(
-            &mut self,
-            _: &oxc_ast::ast::ArrowFunctionExpression<'a>,
-        ) {
-        }
-        fn visit_class(&mut self, _: &oxc_ast::ast::Class<'a>) {}
-    }
-    let mut visitor = Abrupt::default();
-    visitor.visit_statement(statement);
-    visitor.found
+    leaves(statement, &mut Vec::new())
 }

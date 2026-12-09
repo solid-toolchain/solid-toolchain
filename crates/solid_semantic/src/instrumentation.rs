@@ -24,9 +24,10 @@
 //!   internals (`solid-js/internal`) and the refresh runtime's configuration
 //!   (`configureRefresh`).
 //!
-//! The list is closed by inversion: what counts as inert is [`INERT`], the public primitives,
-//! control flow and the compiler's runtime helpers, each read in the dist to install nothing
-//! of the above; any other export (one added later included) counts as a hook.
+//! The list is [`HOOKS`], read in the dist; every other export (the public primitives, control
+//! flow, the compiler's runtime helpers, the server and hydration APIs, one added later) is an
+//! ordinary API (the owner's ruling of 2026-12-10: a premise is refuted only by a hook export
+//! statically reached).
 //!
 //! # Premises ([`Premise`])
 //!
@@ -76,12 +77,12 @@
 //!
 //! A module may reach a hook by its own code where it:
 //! - imports, or re-exports (`export { x } from`), a name of a Solid module ([`solid_module`])
-//!   that is not [`INERT`], or imports from a Solid subpath that is not one of the three
-//!   runtime entries (`solid-js/attribution`, `solid-js/internal`, …: [`subpath`]);
+//!   that is one of [`HOOKS`] (from a runtime entry or any subpath: `solid-js/internal`, …), or
+//!   imports from an attribution engine's entry ([`hook_entry`]);
 //! - re-exports a Solid module whole (`export * from "solid-js"`, `export * as S`): it is a
 //!   facade any importer may reach every export through;
-//! - binds a Solid namespace (`import * as S`) used other than as `S.name` for an [`INERT`]
-//!   name (a computed member, the object passed on);
+//! - binds a Solid namespace (`import * as S`) used other than as `S.name` for a name not in
+//!   [`HOOKS`] (a computed member, the object passed on);
 //! - loads a Solid module or subpath named by a literal: `import("solid-js")`, a global
 //!   `require("solid-js")`, `import x = require("solid-js")`.
 //!
@@ -156,118 +157,6 @@ pub fn hook_premises(name: &str) -> Premises {
     }
 }
 
-/// The Solid 2.0.4 exports known to install no hook ([module documentation](self)): the
-/// primitives, control flow, the store and owner helpers, and the runtime helpers Solid's
-/// compiler emits (`@solidjs/web`'s `template`, `insert`, …). Sorted.
-pub const INERT: &[&str] = &[
-    "$PROXY",
-    "$TRACK",
-    "Dynamic",
-    "Errored",
-    "For",
-    "Hydration",
-    "Loading",
-    "Match",
-    "NoHydration",
-    "NotReadyError",
-    "Portal",
-    "Repeat",
-    "Reveal",
-    "Show",
-    "Switch",
-    "TimeoutError",
-    "action",
-    "addEvent",
-    "applyRef",
-    "assign",
-    "children",
-    "className",
-    "clientOnly",
-    "createComponent",
-    "createContext",
-    "createDeferred",
-    "createEffect",
-    "createMemo",
-    "createOptimistic",
-    "createOptimisticStore",
-    "createOwner",
-    "createProjection",
-    "createRenderEffect",
-    "createRoot",
-    "createSignal",
-    "createStore",
-    "createTrackedEffect",
-    "createUniqueId",
-    "deep",
-    "delegateEvents",
-    "dynamic",
-    "dynamicProperty",
-    "effect",
-    "escape",
-    "flatten",
-    "flush",
-    "from",
-    "getFirstChild",
-    "getNextChildId",
-    "getNextElement",
-    "getNextMarker",
-    "getNextMatch",
-    "getNextSibling",
-    "getObserver",
-    "getOwner",
-    "getRequestEvent",
-    "hydrate",
-    "insert",
-    "isDev",
-    "isDisposed",
-    "isEqual",
-    "isPending",
-    "isServer",
-    "isWrappable",
-    "latest",
-    "lazy",
-    "mapArray",
-    "markRaw",
-    "memo",
-    "merge",
-    "mergeProps",
-    "omit",
-    "onCleanup",
-    "onSettled",
-    "reconcile",
-    "ref",
-    "refresh",
-    "render",
-    "renderToStream",
-    "renderToString",
-    "repeat",
-    "resolve",
-    "runWithOwner",
-    "setAttribute",
-    "setAttributeNS",
-    "setProperty",
-    "setStatefulProperty",
-    "setStyleProperty",
-    "signalName",
-    "snapshot",
-    "splitProps",
-    "spread",
-    "ssr",
-    "ssrAttribute",
-    "ssrClassName",
-    "ssrElement",
-    "ssrHydrationKey",
-    "ssrStyle",
-    "ssrStyleProperty",
-    "storeName",
-    "style",
-    "template",
-    "trustedHTML",
-    "until",
-    "untrack",
-    "useContext",
-];
-
 /// The hooks named in the [module documentation](self): what a facade may re-export under
 /// its own module's name (`import { OBSERVE } from "./facade"`), matched by name from any
 /// module by a reader that sees no facade (`solid_check`'s `CheckCx::reaches_instrumentation`).
@@ -312,9 +201,28 @@ pub const HOOKS: &[&str] = &[
     "withHydrationGate",
 ];
 
-/// Whether `name` is one of [`INERT`].
+/// The members of Solid 2.0.4's `DEV` that read: the graph getters, `report` (a development
+/// warning) and `guideUrl`.
+const DEV_READS: &[&str] = &[
+    "getChildren",
+    "getObservers",
+    "getParent",
+    "getSignals",
+    "getSources",
+    "guideUrl",
+    "report",
+];
+
+/// Whether `name` is one of [`HOOKS`]: the exports a module reaches a hook by (the owner's
+/// ruling of 2026-12-10: static reachability of a hook export; every other export, one added
+/// later included, is an ordinary API).
+pub fn hook(name: &str) -> bool {
+    HOOKS.binary_search(&name).is_ok()
+}
+
+/// Whether `name` is no hook ([`hook`]).
 pub fn inert(name: &str) -> bool {
-    INERT.binary_search(&name).is_ok()
+    !hook(name)
 }
 
 /// One of Solid's three runtime entries, or a name `crate::imports::is_solid_module` reads as
@@ -331,6 +239,16 @@ pub fn subpath(source: &str) -> bool {
         && ["solid-js/", "@solidjs/signals/", "@solidjs/web/"]
             .iter()
             .any(|prefix| source.starts_with(prefix))
+}
+
+/// An entry of Solid's runtime packages that installs a hook as it loads, or whose every export
+/// is one: the attribution engines (`solid-js/attribution`, `@solidjs/signals/attribution`).
+/// Every other subpath ([`subpath`]: `solid-js/internal`, `solid-js/jsx-runtime`,
+/// `@solidjs/web/storage`, …) is read by the names imported from it ([`HOOKS`]).
+pub fn hook_entry(source: &str) -> bool {
+    ["solid-js/attribution", "@solidjs/signals/attribution"]
+        .iter()
+        .any(|entry| source == *entry || source.starts_with(&format!("{entry}/")))
 }
 
 /// Whether the module's own code may reach one of Solid's hooks ([module
@@ -366,6 +284,11 @@ struct Reach<'s> {
     /// The references to them read as `OBSERVE.records…`, `OBSERVE.ownerPath` or
     /// `OBSERVE.isExcluded` ([module documentation](self), "Premises").
     observe_uses: rustc_hash::FxHashSet<oxc_syntax::reference::ReferenceId>,
+    /// The bindings of Solid's `DEV` (`true`) and `sharedConfig` (`false`) imported by name:
+    /// read, they install nothing ([`Reach::guarded_use`]).
+    guarded: rustc_hash::FxHashMap<oxc_syntax::symbol::SymbolId, bool>,
+    /// The references to them that only read.
+    guarded_uses: rustc_hash::FxHashSet<oxc_syntax::reference::ReferenceId>,
     found: Premises,
 }
 
@@ -377,6 +300,8 @@ impl<'s> Reach<'s> {
             member_uses: rustc_hash::FxHashSet::default(),
             observe: rustc_hash::FxHashSet::default(),
             observe_uses: rustc_hash::FxHashSet::default(),
+            guarded: rustc_hash::FxHashMap::default(),
+            guarded_uses: rustc_hash::FxHashSet::default(),
             found: Premises::NONE,
         }
     }
@@ -391,14 +316,20 @@ impl<'s> Reach<'s> {
             |symbols: &rustc_hash::FxHashSet<oxc_syntax::symbol::SymbolId>,
              uses: &rustc_hash::FxHashSet<oxc_syntax::reference::ReferenceId>| {
                 symbols.iter().any(|&symbol| {
+                    // A type-only reference (`S.JSX.Element`) is erased: no use.
                     self.scoping
                         .get_resolved_reference_ids(symbol)
                         .iter()
-                        .any(|reference| !uses.contains(reference))
+                        .any(|reference| {
+                            self.scoping.get_reference(*reference).is_value()
+                                && !uses.contains(reference)
+                        })
                 })
             };
+        let guarded: rustc_hash::FxHashSet<_> = self.guarded.keys().copied().collect();
         if escapes(&self.namespaces, &self.member_uses)
             || escapes(&self.observe, &self.observe_uses)
+            || escapes(&guarded, &self.guarded_uses)
         {
             Premises::ALL
         } else {
@@ -411,22 +342,29 @@ impl Reach<'_> {
     fn import(&mut self, import: &ImportDeclaration<'_>) {
         let source = import.source.value.display().to_string();
         let source = source.as_str();
-        if subpath(source) {
+        if import.import_kind.is_type() {
+            return;
+        }
+        if hook_entry(source) {
             self.found(Premises::ALL);
             return;
         }
-        if !solid_module(source) || import.import_kind.is_type() {
+        if !solid_module(source) && !subpath(source) {
             return;
         }
         for specifier in import.specifiers.iter().flatten() {
             match specifier {
                 ImportDeclarationSpecifier::ImportSpecifier(specifier) => {
                     let name = specifier.imported.name();
-                    if specifier.import_kind.is_type() || inert(&name) {
+                    if specifier.import_kind.is_type() || !hook(&name) {
                     } else if name == "OBSERVE"
                         && let Some(symbol) = specifier.local.symbol_id.get()
                     {
                         self.observe.insert(symbol);
+                    } else if (name == "DEV" || name == "sharedConfig")
+                        && let Some(symbol) = specifier.local.symbol_id.get()
+                    {
+                        self.guarded.insert(symbol, name == "DEV");
                     } else {
                         self.found(hook_premises(&name));
                     }
@@ -448,11 +386,12 @@ impl<'a> Visit<'a> for Reach<'_> {
     fn visit_export_from_declaration(&mut self, export: &ExportFromDeclaration<'a>) {
         let source = export.source.value.display().to_string();
         let source = source.as_str();
-        if subpath(source) {
+        if export.export_kind.is_type() {
+        } else if hook_entry(source) {
             self.found(Premises::ALL);
-        } else if solid_module(source) && !export.export_kind.is_type() {
+        } else if solid_module(source) || subpath(source) {
             for specifier in &export.specifiers {
-                if !specifier.export_kind.is_type() && !inert(&specifier.local.name()) {
+                if !specifier.export_kind.is_type() && hook(&specifier.local.name()) {
                     // A facade: its importers may use the hook any way.
                     self.found(Premises::ALL);
                 }
@@ -493,6 +432,21 @@ impl<'a> Visit<'a> for Reach<'_> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         self.visit_call_only(call);
         walk::walk_call_expression(self, call);
+    }
+
+    fn visit_expression(&mut self, expression: &Expression<'a>) {
+        self.visit_expression_only(expression);
+        walk::walk_expression(self, expression);
+    }
+
+    fn visit_jsx_member_expression(&mut self, member: &JSXMemberExpression<'a>) {
+        self.visit_jsx_member_expression_only(member);
+        walk::walk_jsx_member_expression(self, member);
+    }
+
+    fn visit_statement(&mut self, statement: &Statement<'a>) {
+        self.visit_statement_only(statement);
+        walk::walk_statement(self, statement);
     }
 }
 
@@ -545,8 +499,140 @@ impl Reach<'_> {
         }
     }
 
+    /// The `DEV` (`true`) or `sharedConfig` (`false`) binding `expression` reads, with its
+    /// reference.
+    fn guarded_reference(
+        &self,
+        expression: &Expression<'_>,
+    ) -> Option<(oxc_syntax::reference::ReferenceId, bool)> {
+        let Expression::Identifier(identifier) = expression.without_parentheses() else {
+            return None;
+        };
+        let reference = identifier.reference_id.get()?;
+        let symbol = self.scoping.get_reference(reference).symbol_id()?;
+        self.guarded.get(&symbol).map(|&dev| (reference, dev))
+    }
+
+    /// Whether `expression` reads a Solid namespace binding (`import * as S`).
+    fn namespace_reference(&self, expression: &Expression<'_>) -> bool {
+        let Expression::Identifier(identifier) = expression.without_parentheses() else {
+            return false;
+        };
+        identifier.reference_id.get().is_some_and(|reference| {
+            self.scoping
+                .get_reference(reference)
+                .symbol_id()
+                .is_some_and(|symbol| self.namespaces.contains(&symbol))
+        })
+    }
+
+    /// A reference to `DEV` or `sharedConfig` in a test (`if (DEV)`, `DEV && …`, `!DEV`,
+    /// `DEV ? … : …`, `typeof DEV`): a read.
+    fn guarded_test(&mut self, expression: &Expression<'_>) {
+        if let Some((reference, _)) = self.guarded_reference(expression) {
+            self.guarded_uses.insert(reference);
+        }
+    }
+
+    /// A write through `DEV` or `sharedConfig` (`sharedConfig.context = …`, `DEV.hooks.x++`,
+    /// `delete …`): the flags and hooks Solid reads ([module documentation](self)): every
+    /// premise.
+    fn guarded_write(&mut self, target: Option<&MemberExpression<'_>>) {
+        let mut object = match target {
+            Some(member) => member.object(),
+            None => return,
+        };
+        loop {
+            match object.without_parentheses() {
+                // `S.sharedConfig.context = …` through a Solid namespace.
+                Expression::StaticMemberExpression(member)
+                    if member.property.name == "sharedConfig"
+                        && self.namespace_reference(&member.object) =>
+                {
+                    self.found(Premises::ALL);
+                    return;
+                }
+                Expression::StaticMemberExpression(member) => object = &member.object,
+                Expression::ComputedMemberExpression(member) => object = &member.object,
+                other => {
+                    if self.guarded_reference(other).is_some() {
+                        self.found(Premises::ALL);
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    /// [`Reach`]'s reading of one expression's test positions and write targets, its children
+    /// left to the caller.
+    fn visit_expression_only(&mut self, expression: &Expression<'_>) {
+        match expression {
+            Expression::LogicalExpression(logical) => {
+                self.guarded_test(&logical.left);
+                self.guarded_test(&logical.right);
+            }
+            Expression::ConditionalExpression(conditional) => self.guarded_test(&conditional.test),
+            Expression::UnaryExpression(unary) => match unary.operator {
+                UnaryOperator::LogicalNot | UnaryOperator::Typeof => {
+                    self.guarded_test(&unary.argument);
+                }
+                UnaryOperator::Delete => {
+                    self.guarded_write(unary.argument.without_parentheses().as_member_expression());
+                }
+                _ => {}
+            },
+            Expression::AssignmentExpression(assignment) => {
+                self.guarded_write(assignment.left.as_member_expression());
+            }
+            Expression::UpdateExpression(update) => {
+                self.guarded_write(update.argument.as_member_expression());
+            }
+            _ => {}
+        }
+    }
+
+    /// [`Reach`]'s reading of one statement's test, its children left to the caller.
+    fn visit_statement_only(&mut self, statement: &Statement<'_>) {
+        match statement {
+            Statement::IfStatement(branch) => self.guarded_test(&branch.test),
+            Statement::WhileStatement(loop_) => self.guarded_test(&loop_.test),
+            Statement::DoWhileStatement(loop_) => self.guarded_test(&loop_.test),
+            _ => {}
+        }
+    }
+
+    /// A JSX tag `<S.Show>` of a Solid namespace: a member use when the name is no hook.
+    fn visit_jsx_member_expression_only(&mut self, member: &JSXMemberExpression<'_>) {
+        if let JSXMemberExpressionObject::IdentifierReference(object) = &member.object
+            && let Some(reference) = object.reference_id.get()
+            && self
+                .scoping
+                .get_reference(reference)
+                .symbol_id()
+                .is_some_and(|symbol| self.namespaces.contains(&symbol))
+            && !hook(&member.property.name)
+        {
+            self.member_uses.insert(reference);
+        }
+    }
+
     /// [`Reach`]'s reading of one member expression, its children left to the caller.
     fn visit_member_expression_only(&mut self, member: &MemberExpression<'_>) {
+        // `DEV`'s graph getters, its report and guide URL, and any read of `sharedConfig`:
+        // reads (Solid 2.0.4's `DEV` is `{ hooks, getChildren, getSignals, getParent,
+        // getSources, getObservers, setSignal, report, guideUrl }`; `hooks` and `setSignal`
+        // install or write, a write through either is [`Reach::guarded_write`]'s).
+        if let Some((reference, dev)) = self.guarded_reference(member.object()) {
+            let read = !dev
+                || member
+                    .static_property_name()
+                    .and_then(|name| name.as_str())
+                    .is_some_and(|name| DEV_READS.contains(&name));
+            if read {
+                self.guarded_uses.insert(reference);
+            }
+        }
         if let Expression::Identifier(object) = member.object()
             && let Some(reference) = object.reference_id.get()
             && self
@@ -557,7 +643,9 @@ impl Reach<'_> {
             && member
                 .static_property_name()
                 .and_then(|name| name.as_str())
-                .is_some_and(inert)
+                // `S.sharedConfig` read as the named import is ([`Reach::guarded_write`]
+                // finds a write through it).
+                .is_some_and(|name| !hook(name) || name == "sharedConfig")
         {
             self.member_uses.insert(reference);
         }
@@ -663,6 +751,21 @@ fn routes_walk<'a>(walk: &mut Reach<'_>, loads: &mut Loads<'_>, program: &Progra
         fn visit_member_expression(&mut self, member: &MemberExpression<'a>) {
             self.walk.visit_member_expression_only(member);
             walk::walk_member_expression(self, member);
+        }
+
+        fn visit_expression(&mut self, expression: &Expression<'a>) {
+            self.walk.visit_expression_only(expression);
+            walk::walk_expression(self, expression);
+        }
+
+        fn visit_jsx_member_expression(&mut self, member: &JSXMemberExpression<'a>) {
+            self.walk.visit_jsx_member_expression_only(member);
+            walk::walk_jsx_member_expression(self, member);
+        }
+
+        fn visit_statement(&mut self, statement: &Statement<'a>) {
+            self.walk.visit_statement_only(statement);
+            walk::walk_statement(self, statement);
         }
     }
     let mut both = Both { walk, loads };
@@ -806,6 +909,69 @@ mod tests {
     #[test]
     fn hooks_break_their_premises() {
         for (code, premises) in [
+            // `DEV` and `sharedConfig` read (the ruling of 2026-12-10: what the corpus writes),
+            // and written or handed on.
+            (
+                r#"import { DEV, sharedConfig } from "solid-js"; if (DEV) DEV.report(e); const n = DEV && DEV.getChildren(o); if (!sharedConfig.context) x(); const id = sharedConfig.getNextContextId(); typeof DEV;"#,
+                Premises::NONE,
+            ),
+            (
+                r#"import { sharedConfig } from "solid-js/internal"; export const h = () => sharedConfig.hydrating ? 1 : 2;"#,
+                Premises::NONE,
+            ),
+            (
+                r#"import { DEV } from "solid-js"; DEV.hooks.onRead = f;"#,
+                Premises::ALL,
+            ),
+            (
+                r#"import { DEV } from "solid-js"; DEV.setSignal(s, 1);"#,
+                Premises::ALL,
+            ),
+            (
+                r#"import { DEV } from "solid-js"; install(DEV);"#,
+                Premises::ALL,
+            ),
+            (
+                r#"import { sharedConfig } from "solid-js"; sharedConfig.context = c;"#,
+                Premises::ALL,
+            ),
+            (
+                r#"import { sharedConfig } from "solid-js"; sharedConfig.registry.x = 1;"#,
+                Premises::ALL,
+            ),
+            (
+                r#"import { sharedConfig } from "solid-js"; const { context } = sharedConfig;"#,
+                Premises::ALL,
+            ),
+            (
+                r#"import * as Solid from "solid-js"; if (Solid.sharedConfig.context) Solid.createSignal(0);"#,
+                Premises::NONE,
+            ),
+            (
+                r#"import * as Solid from "solid-js"; Solid.sharedConfig.context = c;"#,
+                Premises::ALL,
+            ),
+            (
+                r#"import * as Solid from "solid-js"; export const C = (p: { c: Solid.JSX.Element }): Solid.JSX.Element => <Solid.Show when={p.c}><Solid.Switch /></Solid.Show>;"#,
+                Premises::NONE,
+            ),
+            // Ordinary APIs and subpaths, read by name; the attribution entries whole.
+            (
+                r#"import { HydrationScript, getRequestEvent, RequestContext } from "@solidjs/web"; import { storePath } from "@solidjs/signals"; import { jsx } from "solid-js/jsx-runtime"; import { createOwner, createErrorBoundary } from "solid-js/internal"; import { getServerFunctionMeta } from "@solidjs/web/server-functions";"#,
+                Premises::NONE,
+            ),
+            (
+                r#"import { enableServerComponentHydration } from "solid-js/internal";"#,
+                Premises::ALL,
+            ),
+            (
+                r#"import { attribution } from "solid-js/attribution";"#,
+                Premises::ALL,
+            ),
+            (
+                r#"export { setWriteHook } from "solid-js/internal";"#,
+                Premises::ALL,
+            ),
             (
                 r#"import { OBSERVE } from "solid-js"; OBSERVE.records.subscribe("rerun", () => { throw new Error("x"); }); OBSERVE.ownerPath(o); OBSERVE.isExcluded(o);"#,
                 Premises::NONE,
@@ -881,9 +1047,19 @@ mod tests {
     }
 
     #[test]
-    fn the_lists_are_sorted_and_disjoint() {
-        assert!(INERT.windows(2).all(|pair| pair[0] < pair[1]));
+    fn the_hook_list_is_sorted() {
         assert!(HOOKS.windows(2).all(|pair| pair[0] < pair[1]));
-        assert!(HOOKS.iter().all(|hook| !inert(hook)));
+        assert!(HOOKS.iter().all(|name| hook(name) && !inert(name)));
+        // Ordinary APIs the corpus imports: never a hook (the ruling of 2026-12-10).
+        for name in [
+            "HydrationScript",
+            "getRequestEvent",
+            "RequestContext",
+            "storePath",
+            "isHydrating",
+            "createSignal",
+        ] {
+            assert!(inert(name), "{name}");
+        }
     }
 }

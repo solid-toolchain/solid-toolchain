@@ -1036,7 +1036,9 @@ fn alias_matches(find: &str, specifier: &str) -> bool {
 
 /// Whether a `resolve` object leaves every build's resolution of Solid's packages and of the
 /// project's relative imports as Vite's defaults: only `alias` (string keys, or `find` strings,
-/// none matching a Solid specifier) and `dedupe`.
+/// none matching a Solid specifier), `dedupe`, and `tsconfigPaths` as a boolean literal (Vite
+/// then resolves the tsconfig's `paths` as the project's resolver does; a path remapping
+/// Solid's own packages is no ordinary project, the owner's ruling of 2026-12-10).
 fn resolve_clear(resolve: &ObjectExpression<'_>) -> bool {
     resolve.properties.iter().all(|item| {
         solid_kernel::work::tick();
@@ -1045,6 +1047,12 @@ fn resolve_clear(resolve: &ObjectExpression<'_>) -> bool {
         };
         match key_name(&item.key) {
             Ok(Some("dedupe")) => true,
+            Ok(Some("tsconfigPaths")) => {
+                matches!(
+                    item.value.without_parentheses(),
+                    Expression::BooleanLiteral(_)
+                )
+            }
             Ok(Some("alias")) => {
                 let clear = |find: &str| {
                     !SOLID_SPECIFIERS

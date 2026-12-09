@@ -2714,6 +2714,7 @@ fn a_vite_config_attests_its_env_flags_only_when_nothing_moves_them() {
         "",
         ", server: { port: 3000 }",
         ", resolve: { alias: { '~': '/src' }, dedupe: ['solid-js'] }",
+        ", resolve: { tsconfigPaths: true, alias: { 'solid-js/web': '@solidjs/web' } }",
         ", build: { ssr: 'src/entry-server.tsx', outDir: 'dist' }",
         ", build: { rollupOptions: { input: 'index.html' } }",
         ", test: { environment: 'node' }",
@@ -2739,6 +2740,7 @@ fn a_vite_config_attests_its_env_flags_only_when_nothing_moves_them() {
         ", build: { lib: { entry: 'x' } }",
         ", worker: { format: 'es' }",
         ", resolve: shared",
+        ", resolve: { tsconfigPaths: shared }",
     ] {
         let text = format!(
             "import {{ defineConfig }} from 'vite';\nimport solid from '@solidjs/vite-plugin';\nconst shared = {{}};\nexport default defineConfig({{ plugins: [solid({{ ssr: true }})]{rest} }});"
@@ -3203,7 +3205,7 @@ export function C() { set(1); console.log('C wrote'); return <p>{v()}</p>; }",
                     format!(
                         "// @ts-nocheck
 import {{ render, createComponent }} from '@solidjs/web';
-import {{ Show, Switch, Match, Errored, Loading, createRoot }} from 'solid-js';
+import {{ Show, Switch, Match, Errored, Loading, createRoot, createSignal }} from 'solid-js';
 import {{ C }} from './c.jsx';
 const root = document.getElementById('root');
 {main}"
@@ -3219,6 +3221,9 @@ const root = document.getElementById('root');
     for main in [
         "throw new Error('stop'); render(() => <C />, root);",
         "out: { break out; render(() => <C />, root); }",
+        "if (globalThis.x) { throw 1; } else { throw 2; }\nrender(() => <C />, root);",
+        "try { throw 1; } finally { }\nrender(() => <C />, root);",
+        "{ throw new Error('stop'); }\nrender(() => <C />, root);",
         "render(() => <Show when={-0}><C /></Show>, root);",
         "render(() => <Show when={NaN}><C /></Show>, root);",
         "render(() => <Show when={+0}><C /></Show>, root);",
@@ -3245,6 +3250,14 @@ const root = document.getElementById('root');
         "render(() => <Errored fallback={<C />}><my-el /></Errored>, root);",
         "const flag = true; render(() => <Show when={flag}><C /></Show>, root);",
         "out: { render(() => <C />, root); break out; }",
+        // A guard that throws only when it fails, and code before the root that is ordinary
+        // (the ruling of 2026-12-10: it completes), each before the root.
+        "if (root === null) { throw new Error('Missing root'); }\nrender(() => <C />, root);",
+        "if (!root) throw new Error('no root');\nrender(() => <C />, root);",
+        "const [n, setN] = createSignal(0);\nglobalThis.setup?.();\nrender(() => <C />, root);",
+        "try { globalThis.boot(); } catch {}\nrender(() => <C />, root);",
+        "out: { if (globalThis.x) break out; }\nrender(() => <C />, root);",
+        "for (const x of [1]) { if (x) break; }\nrender(() => <C />, root);",
         // R6-F1: the callback by name.
         "const App = () => <C />; render(App, root);",
         "function App() { return <C />; } render(App, root);",
