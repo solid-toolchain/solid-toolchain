@@ -517,3 +517,177 @@ fn a_pattern_written_empty_stays() {
     let client = build(source, true);
     assert!(!client.contains("globalThis.source"), "{client}");
 }
+
+/// #422: a removed object rest stays, bound to a fresh name, while the pattern binds something
+/// else. The rest copies every remaining own enumerable property (getters and Proxy `ownKeys`,
+/// `getOwnPropertyDescriptor` and `get` traps run); without it, destructuring reads the named
+/// properties only. An object rest's target must be an identifier, so the name is a new one,
+/// `name_N`, skipping the file's names and the names the pass already generated.
+#[test]
+fn a_removed_object_rest_still_copies() {
+    for (declarations, client_reads, kept) in [
+        (
+            "const { k, ...a } = globalThis.source;",
+            "k",
+            "const { k, ...a_1 } = globalThis.source;",
+        ),
+        // The fresh name skips the file's names.
+        (
+            "const a_1 = 1, a_2 = 2;\nconst { k, ...a } = globalThis.source;",
+            "[k, a_1, a_2]",
+            "const { k, ...a_3 } = globalThis.source;",
+        ),
+        // A property and the rest removed: the property keeps its key, so the rest still
+        // skips it.
+        (
+            "const { k, t, ...a } = globalThis.source;",
+            "k",
+            "const { k, t: t_1, ...a_1 } = globalThis.source;",
+        ),
+        (
+            "let { k, ...a } = globalThis.source;",
+            "k",
+            "let { k, ...a_1 } = globalThis.source;",
+        ),
+        (
+            "var { k, ...a } = globalThis.source;",
+            "k",
+            "var { k, ...a_1 } = globalThis.source;",
+        ),
+        // Nested in an object, and in an array.
+        (
+            "const { x: { k, ...a } } = globalThis.source;",
+            "k",
+            "const { x: { k, ...a_1 } } = globalThis.source;",
+        ),
+        (
+            "const [{ k, ...a }] = globalThis.source;",
+            "k",
+            "const [{ k, ...a_1 }] = globalThis.source;",
+        ),
+        // A nested pattern left binding nothing goes with its property, as in #419.
+        (
+            "const { k, x: [...[{ ...a }]] } = globalThis.source;",
+            "k",
+            "const { k } = globalThis.source;",
+        ),
+        // A declarator split off: the other one stays whole.
+        (
+            "const z = 1, { k, ...a } = globalThis.source;",
+            "[z, k]",
+            "const z = 1, { k, ...a_1 } = globalThis.source;",
+        ),
+        // A loop's pattern stays even when it binds nothing: its rest still copies.
+        (
+            "for (const { ...a } of globalThis.source) globalThis.step();",
+            "1",
+            "for (const { ...a_1 } of globalThis.source)",
+        ),
+        (
+            "for (const { k, ...a } in globalThis.source) globalThis.step(k);",
+            "1",
+            "for (const { k, ...a_1 } in globalThis.source)",
+        ),
+        // The rest only written: it leaves the pattern for a declarator of its own, and the
+        // copy stays under a fresh name.
+        (
+            "let { k, ...a } = globalThis.source;\nexport function set() { a = 1; }",
+            "k",
+            "let { k, ...a_1 } = globalThis.source, a;",
+        ),
+    ] {
+        let source = format!(
+            "{declarations}\nexport async function list() {{ \"use server\"; return [a, typeof t]; }}\nexport function client() {{ return {client_reads}; }}\n"
+        );
+        let client = build(&source, true);
+        assert!(client.contains(kept), "{source}\n{client}");
+    }
+}
+
+/// #422: a pattern left binding nothing but the fresh rest goes whole with its initializer, as
+/// a pattern of holes and `...[]` does (#419). An exported rest is never removed.
+#[test]
+fn an_object_pattern_left_with_its_rest_alone_goes() {
+    for declaration in [
+        "const { ...a } = globalThis.source;",
+        "const { t, ...a } = globalThis.source;",
+        "const { x: { ...a } } = globalThis.source;",
+        "const [, { ...a }] = globalThis.source;",
+    ] {
+        let source = format!(
+            "{declaration}\nexport async function list() {{ \"use server\"; return [a, typeof t]; }}\n"
+        );
+        let client = build(&source, true);
+        assert!(!client.contains("globalThis.source"), "{source}\n{client}");
+    }
+    let source = "export const { k, ...a } = globalThis.source;\nexport async function list() { \"use server\"; return a; }\n";
+    let client = build(source, true);
+    assert!(
+        client.contains("export const { k, ...a } = globalThis.source;"),
+        "{client}"
+    );
+}
+
+/// #422: the fresh name skips the names the server-function pass generated.
+#[test]
+fn the_fresh_rest_name_skips_generated_names() {
+    // The pass generated `createServerReference_1`: the rest's fresh name is the next one.
+    let source = "const { k, ...createServerReference } = globalThis.source;\nexport async function list() { \"use server\"; return createServerReference; }\nexport function client() { return k; }\n";
+    let client = build(source, true);
+    assert!(
+        client.contains("import { createServerReference as createServerReference_1 }"),
+        "{client}"
+    );
+    assert!(
+        client.contains("const { k, ...createServerReference_2 } = globalThis.source;"),
+        "{client}"
+    );
+}
+
+/// #422: beside a rest, a removed property keeps its key, bound to a fresh name: the rest copies
+/// every property the pattern does not name, so a kept rest would gain the key (and a getter or
+/// trap run in another order). Its default and nested pattern go, as removed code; a computed
+/// key's code stays with the key.
+#[test]
+fn a_removed_property_beside_a_rest_keeps_its_key() {
+    for (declarations, kept) in [
+        (
+            "const { a, ...r } = globalThis.source;",
+            "const { a: a_1, ...r } = globalThis.source;",
+        ),
+        (
+            "const { k, a = globalThis.fallback(), ...r } = globalThis.source;",
+            "const { k, a: a_1, ...r } = globalThis.source;",
+        ),
+        (
+            "const { [globalThis.key()]: a, ...r } = globalThis.source;",
+            "const { [globalThis.key()]: a_1, ...r } = globalThis.source;",
+        ),
+        (
+            "const { x: { a }, ...r } = globalThis.source;",
+            "const { x: value_1, ...r } = globalThis.source;",
+        ),
+        (
+            "const { x: [a], ...r } = globalThis.source;",
+            "const { x: value_1, ...r } = globalThis.source;",
+        ),
+        // Only written: a declarator of its own, and the key stays.
+        (
+            "let { a, ...r } = globalThis.source;\nexport function set() { a = 1; }",
+            "let { a: a_1, ...r } = globalThis.source, a;",
+        ),
+    ] {
+        let source = format!(
+            "{declarations}\nexport async function list() {{ \"use server\"; return a; }}\nexport function client() {{ return r; }}\n"
+        );
+        let client = build(&source, true);
+        assert!(client.contains(kept), "{source}\n{client}");
+    }
+    // Without a rest the property goes, as before.
+    let source = "const { k, a } = globalThis.source;\nexport async function list() { \"use server\"; return a; }\nexport function client() { return k; }\n";
+    let client = build(source, true);
+    assert!(
+        client.contains("const { k } = globalThis.source;"),
+        "{client}"
+    );
+}

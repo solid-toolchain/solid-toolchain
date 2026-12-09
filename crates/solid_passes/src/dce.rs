@@ -26,6 +26,8 @@ use oxc_syntax::{node::NodeId, reference::ReferenceId, scope::ScopeFlags, symbol
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_semantic::dce::{DceFacts, Removal};
 
+use crate::server_fns::UniqueNames;
+
 /// A binding the server-function pass generated, which the facts know nothing about: the
 /// `createServerReference` import, read once by each reference.
 pub(crate) struct Generated<'g> {
@@ -55,6 +57,8 @@ struct State<'n, 'f> {
     generated: Generated<'n>,
     /// The generated import's count would have gone below zero: it stays.
     generated_unsure: bool,
+    /// Names for the bindings this pass mints: a removed object rest's (#422).
+    names: UniqueNames<'n>,
 }
 
 /// One round's removals.
@@ -100,6 +104,7 @@ pub(crate) fn remove_orphans<'a: 'n, 'n>(
     scoping: &'n Scoping,
     facts: &'n DceFacts,
     generated: Generated<'n>,
+    names: UniqueNames<'n>,
 ) {
     let mut state = State {
         scoping,
@@ -114,6 +119,7 @@ pub(crate) fn remove_orphans<'a: 'n, 'n>(
         unsure: FxHashSet::default(),
         generated,
         generated_unsure: false,
+        names,
     };
     loop {
         let removals = state.removals();
@@ -417,31 +423,56 @@ impl<'a: 'n, 'n, 'f> Remover<'_, 'n, 'f, 'a> {
             }
             BindingPattern::ObjectPattern(object) => {
                 let mut changed = false;
-                let mut index = 0;
-                while index < object.properties.len() {
-                    match self.prune_pattern_parts(&mut object.properties[index].value) {
-                        Pruned::Emptied => {
-                            let removed = object.properties.remove(index);
-                            self.account().visit_binding_property(&removed);
-                            self.changed = true;
-                            changed = true;
-                        }
-                        part => {
-                            changed |= part == Pruned::Changed;
-                            index += 1;
-                        }
+                let mut emptied = Vec::new();
+                for (index, property) in object.properties.iter_mut().enumerate() {
+                    match self.prune_pattern_parts(&mut property.value) {
+                        Pruned::Emptied => emptied.push(index),
+                        part => changed |= part == Pruned::Changed,
                     }
                 }
                 if let Some(rest) = &mut object.rest {
                     match self.prune_pattern_parts(&mut rest.argument) {
+                        // A removed object rest stays, bound to a fresh name (#422): the rest
+                        // copies every remaining own enumerable property, so getters and Proxy
+                        // traps (`ownKeys`, `getOwnPropertyDescriptor`, `get`) run, and an
+                        // object rest's target must be an identifier. The minted binding has no
+                        // symbol: it binds nothing for emptiness, so a pattern binding nothing
+                        // else goes whole, as below, and later rounds keep it.
                         Pruned::Emptied => {
-                            let removed = object.rest.take().expect("checked above");
-                            self.account().visit_binding_rest_element(&removed);
+                            let name = self.state.names.fresh(base_name(&rest.argument), self.ast);
+                            let fresh =
+                                BindingPattern::new_binding_identifier(SPAN, name, self.ast);
+                            let removed = std::mem::replace(&mut rest.argument, fresh);
+                            self.account().visit_binding_pattern(&removed);
                             self.changed = true;
                             changed = true;
                         }
                         part => changed |= part == Pruned::Changed,
                     }
+                }
+                if object.rest.is_some() {
+                    // Beside a rest, a removed property keeps its key, bound to a fresh name
+                    // (#422): the rest copies every property the pattern does not name, so
+                    // without the key it would copy that one too (a kept rest gains the key, a
+                    // getter or a trap runs in another order). The key's code stays with it; its
+                    // value's default and nested pattern go, as removed code.
+                    for &index in &emptied {
+                        let property = &mut object.properties[index];
+                        let name = self.state.names.fresh(base_name(&property.value), self.ast);
+                        let fresh = BindingPattern::new_binding_identifier(SPAN, name, self.ast);
+                        let removed = std::mem::replace(&mut property.value, fresh);
+                        property.shorthand = false;
+                        self.account().visit_binding_pattern(&removed);
+                    }
+                } else {
+                    for &index in emptied.iter().rev() {
+                        let removed = object.properties.remove(index);
+                        self.account().visit_binding_property(&removed);
+                    }
+                }
+                if !emptied.is_empty() {
+                    self.changed = true;
+                    changed = true;
                 }
                 Pruned::after(changed, pattern)
             }
@@ -761,10 +792,12 @@ impl Pruned {
     }
 }
 
-/// Whether `pattern` binds no name (holes, `[]`, `{}` and patterns of them).
+/// Whether `pattern` binds no name (holes, `[]`, `{}` and patterns of them). A binding with no
+/// symbol is one this pass minted for a removed object rest (#422), which nothing reads: it
+/// counts as binding nothing.
 fn binds_nothing(pattern: &BindingPattern<'_>) -> bool {
     match pattern {
-        BindingPattern::BindingIdentifier(_) => false,
+        BindingPattern::BindingIdentifier(id) => id.symbol_id.get().is_none(),
         BindingPattern::AssignmentPattern(assignment) => binds_nothing(&assignment.left),
         BindingPattern::ObjectPattern(object) => {
             object
@@ -786,6 +819,15 @@ fn binds_nothing(pattern: &BindingPattern<'_>) -> bool {
                     .as_ref()
                     .is_none_or(|rest| binds_nothing(&rest.argument))
         }
+    }
+}
+
+/// The base of a name minted in `pattern`'s place: the name it binds, or `value`.
+fn base_name<'p>(pattern: &'p BindingPattern<'_>) -> &'p str {
+    match pattern {
+        BindingPattern::BindingIdentifier(id) => id.name.as_str(),
+        BindingPattern::AssignmentPattern(assignment) => base_name(&assignment.left),
+        _ => "value",
     }
 }
 
