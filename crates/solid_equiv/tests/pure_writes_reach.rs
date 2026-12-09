@@ -686,7 +686,7 @@ fn render(index: usize) -> RenderConfig {
         effect_wrapper: Known::Known(true),
         // The twin's program is the module and Solid 2.0.4: no other module installs a hook or
         // changes a built-in, as a project host would attest (review 3 of lane B, B1-B3).
-        uninstrumented: Known::Known(true),
+        uninstrumented: solid_semantic::host::Uninstrumented::PROVEN,
         ..RenderConfig::UNKNOWN
     };
     match index {

@@ -213,10 +213,13 @@ impl Check for NoStoreMutationOutsideSetter {
             statements: FxHashSet::default(),
             exported: 0,
             logical: None,
-            write: (Span::default(), false),
+            write: (Span::default(), false, Operation::Plain),
             seeds: FxHashMap::default(),
             member_reads: FxHashSet::default(),
             called: FxHashSet::default(),
+            member_calls: FxHashMap::default(),
+            positions: FxHashMap::default(),
+            kinds: FxHashMap::default(),
         };
         walk.visit_program(&cx.module.program);
         let Writes {
@@ -227,8 +230,18 @@ impl Check for NoStoreMutationOutsideSetter {
             seeds,
             member_reads,
             called,
+            member_calls,
+            positions,
+            kinds,
             ..
         } = walk;
+        let uses = Uses {
+            member_reads,
+            called,
+            calls: member_calls,
+            positions,
+        };
+        let (member_reads, called) = (&uses.member_reads, &uses.called);
         if found.is_empty() {
             return;
         }
@@ -240,18 +253,20 @@ impl Check for NoStoreMutationOutsideSetter {
         let module_writes: Vec<(Span, Span)> = found
             .iter()
             .filter(|write| {
-                write.logical.is_none_or(|operator| {
-                    write.path.is_none()
-                        && writes_through(
-                            cx,
-                            &closure,
-                            &seeds,
-                            &member_reads,
-                            &called,
-                            write,
-                            operator,
-                        )
-                }) && calls.enclosing(write.target.start) == FnId::MODULE
+                completes_operation(cx, &closure, &kinds, &uses, write, false)
+                    && write.logical.is_none_or(|operator| {
+                        write.path.is_none()
+                            && writes_through(
+                                cx,
+                                &closure,
+                                &seeds,
+                                &member_reads,
+                                &called,
+                                write,
+                                operator,
+                            )
+                    })
+                    && calls.enclosing(write.target.start) == FnId::MODULE
                     && wrapped
                         .get(&write.store)
                         .is_some_and(|created| created.end <= write.target.start)
@@ -308,7 +323,9 @@ impl Check for NoStoreMutationOutsideSetter {
             found
                 .iter()
                 .filter(|write| {
-                    write.path.is_none() && timers.contains(&calls.enclosing(write.target.start))
+                    write.path.is_none()
+                        && timers.contains(&calls.enclosing(write.target.start))
+                        && completes_operation(cx, &closure, &kinds, &uses, write, true)
                 })
                 .map(|write| (write.target, write.span, write.store))
                 .collect()
@@ -460,25 +477,7 @@ fn writes_through(
         AssignmentOperator::LogicalNullish => seeded.nullish,
         _ => false,
     };
-    if !writes || called.contains(&write.store) {
-        return false;
-    }
-    closure.setter_unread(cx, write.store)
-        && *closure
-            .read_only
-            .borrow_mut()
-            .entry(write.store)
-            .or_insert_with(|| {
-                let roots = closure.references.get(&write.store);
-                cx.facts
-                    .scoping
-                    .get_resolved_reference_ids(write.store)
-                    .iter()
-                    .all(|reference| {
-                        roots.is_some_and(|roots| roots.contains(reference))
-                            || member_reads.contains(reference)
-                    })
-            })
+    writes && store_closed(cx, closure, member_reads, called, write.store)
 }
 
 /// A seed's top-level key holding a primitive literal: what a logical assignment reads.
@@ -507,6 +506,39 @@ fn root<'b, 'a>(
         }),
     };
     if seed { call.arguments.get(1) } else { first }
+}
+
+/// Whether the store `call` creates is derived: a function first, or a projection (its
+/// function may write the draft when the store is created).
+fn derived(primitive: SolidPrimitive, call: &CallExpression<'_>) -> bool {
+    primitive == SolidPrimitive::CreateProjection
+        || call.arguments.first().is_some_and(|first| {
+            first.as_expression().is_some_and(|first| {
+                matches!(
+                    first.get_inner_expression(),
+                    Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+                )
+            })
+        })
+}
+
+/// [`Kinds`] of the seed `object`: `None` where a key may be any (a spread, a computed key no
+/// conversion finds); a method or accessor makes its key hold no literal.
+fn seed_kinds(object: &ObjectExpression<'_>) -> Option<FxHashMap<String, Option<Literal>>> {
+    let mut keys = FxHashMap::default();
+    for property in &object.properties {
+        solid_kernel::work::tick();
+        let (key, value) = match property {
+            ObjectPropertyKind::ObjectProperty(property) => {
+                (&property.key, Literal::of(&property.value))
+            }
+            ObjectPropertyKind::MethodProperty(method) => (&method.key, None),
+            ObjectPropertyKind::SpreadProperty(_) => return None,
+        };
+        let key = seed_property_key(key)?;
+        keys.insert(key.into_owned(), value);
+    }
+    Some(keys)
 }
 
 /// Whether Solid wraps `root` in a proxy: a fresh array literal, or a fresh object literal
@@ -566,6 +598,322 @@ struct Write {
     /// A plain `=` whose right-hand side is a primitive literal, or a `delete`: nothing but the
     /// member chain's reads runs before the trap (a deeper path's only form).
     settled: bool,
+    /// What the write does with the key's value before the trap ([`completes_operation`]).
+    operation: Operation,
+}
+
+/// What a write does with the key's value before the store's trap runs (review 4 of lane B,
+/// R4-B2): a compound assignment's or an update's operation may throw first (`0n / 0n`, `0n +
+/// 1`), and then nothing is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Operation {
+    /// `=`, a logical assignment (`||=`, `&&=`, `??=`) or a `delete`: no value is converted.
+    Plain,
+    /// A compound assignment: its operator, and its right-hand side where it is a primitive
+    /// literal.
+    Compound(AssignmentOperator, Option<Literal>),
+    /// `++` or `--`: completes over any primitive (a bigint stays one, anything else becomes a
+    /// number).
+    Update,
+}
+
+/// A primitive literal, as an operator converts it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Literal {
+    /// A string (`"a"`, a template with no substitution).
+    Str,
+    /// A number, a boolean or `null`.
+    Other,
+    /// A bigint: its value where it fits in an `i128` (`None`: larger, and so not zero).
+    BigInt(Option<i128>),
+}
+
+/// The keys `Object.prototype` holds: a store key the seed lacks reads one of them.
+const OBJECT_PROTOTYPE: [&str; 12] = [
+    "constructor",
+    "hasOwnProperty",
+    "isPrototypeOf",
+    "propertyIsEnumerable",
+    "toLocaleString",
+    "toString",
+    "valueOf",
+    "__proto__",
+    "__defineGetter__",
+    "__defineSetter__",
+    "__lookupGetter__",
+    "__lookupSetter__",
+];
+
+/// The most bits a bigint result may have before V8 throws a `RangeError` (`kMaxLengthBits`,
+/// 2^30), kept well below it.
+const BIGINT_BITS: i128 = 1 << 24;
+
+impl Literal {
+    fn of(value: &Expression<'_>) -> Option<Literal> {
+        match value.get_inner_expression() {
+            Expression::StringLiteral(_) => Some(Literal::Str),
+            Expression::TemplateLiteral(template) if template.expressions.is_empty() => {
+                Some(Literal::Str)
+            }
+            Expression::NumericLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_) => Some(Literal::Other),
+            // An object or array literal whose conversion runs only built-ins converts to a
+            // string (`"[object Object]"`, the elements joined), through the store's proxy too
+            // (twin `store-object-operand`).
+            Expression::ObjectExpression(_) | Expression::ArrayExpression(_)
+                if converts_to_string(value, 0) =>
+            {
+                Some(Literal::Str)
+            }
+            Expression::BigIntLiteral(literal) => {
+                Some(Literal::BigInt(literal.value.as_str().parse().ok()))
+            }
+            Expression::UnaryExpression(unary)
+                if unary.operator == UnaryOperator::UnaryNegation =>
+            {
+                match unary.argument.get_inner_expression() {
+                    Expression::NumericLiteral(_) => Some(Literal::Other),
+                    Expression::BigIntLiteral(literal) => Some(Literal::BigInt(
+                        literal
+                            .value
+                            .as_str()
+                            .parse::<i128>()
+                            .ok()
+                            .map(|value| -value),
+                    )),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Whether `ToPrimitive` of the object or array literal `value` runs only built-ins: an object
+/// of plain static keys, none `Object.prototype`'s (no `toString`, `valueOf`, `__proto__`), no
+/// method, accessor, spread or computed key (no `Symbol.toPrimitive`); an array (holes
+/// allowed, no spread) whose elements are primitive literals or such literals themselves
+/// (`join` converts each).
+fn converts_to_string(value: &Expression<'_>, depth: u32) -> bool {
+    if depth > 8 {
+        return false;
+    }
+    match value.get_inner_expression() {
+        Expression::ObjectExpression(object) => object.properties.iter().all(|property| {
+            let ObjectPropertyKind::ObjectProperty(property) = property else {
+                return false;
+            };
+            seed_property_key(&property.key).is_some_and(|key| !OBJECT_PROTOTYPE.contains(&&*key))
+        }),
+        Expression::ArrayExpression(array) => array.elements.iter().all(|element| match element {
+            ArrayExpressionElement::SpreadElement(_) => false,
+            ArrayExpressionElement::Elision(_) => true,
+            element => element.as_expression().is_some_and(|element| {
+                match element.get_inner_expression() {
+                    Expression::ObjectExpression(_) | Expression::ArrayExpression(_) => {
+                        converts_to_string(element, depth + 1)
+                    }
+                    _ => Literal::of(element).is_some(),
+                }
+            }),
+        }),
+        _ => false,
+    }
+}
+
+/// Whether `left op= right` completes over the primitive literals `left` and `right`
+/// (ECMAScript's `ApplyStringOrNumericBinaryOperator`): `+` with a string on either side
+/// concatenates; a bigint with anything but a bigint throws a `TypeError`; two bigints complete
+/// unless `/` or `%` by zero, `**` by a negative exponent, `>>>` (always a `TypeError`), or a
+/// result too large (a `RangeError`: `**` and `<<` are bounded here); anything else converts to
+/// numbers and completes.
+fn operation_completes(operator: AssignmentOperator, left: Literal, right: Literal) -> bool {
+    use AssignmentOperator as Op;
+    if operator == Op::Addition && (left == Literal::Str || right == Literal::Str) {
+        return true;
+    }
+    let (left, right) = match (left, right) {
+        (Literal::BigInt(left), Literal::BigInt(right)) => (left, right),
+        (Literal::BigInt(_), _) | (_, Literal::BigInt(_)) => return false,
+        _ => return true,
+    };
+    // The bits of `left`'s magnitude (`None`: larger than an `i128`).
+    let bits = left.map(|left| 128 - i128::from(left.unsigned_abs().leading_zeros()));
+    let shifted = |by: i128| match (left, bits) {
+        (Some(0), _) => true,
+        (_, Some(bits)) => by < 0 || bits + by < BIGINT_BITS,
+        _ => by <= 0,
+    };
+    match operator {
+        Op::Addition
+        | Op::Subtraction
+        | Op::Multiplication
+        | Op::BitwiseAnd
+        | Op::BitwiseOR
+        | Op::BitwiseXOR => true,
+        Op::Division | Op::Remainder => right != Some(0),
+        Op::Exponential => match (left, right) {
+            (_, Some(exponent)) if exponent < 0 => false,
+            (Some(-1..=1), Some(_)) => true,
+            (Some(_), Some(exponent)) => bits.is_some_and(|bits| bits * exponent < BIGINT_BITS),
+            _ => false,
+        },
+        Op::ShiftLeft => right.is_some_and(shifted),
+        Op::ShiftRight => right.is_some_and(|by| shifted(-by)),
+        _ => false,
+    }
+}
+
+/// Whether `write`'s own operation completes before the trap (review 4 of lane B, R4-B2): a
+/// plain `=`, a logical assignment or a `delete` reads no value it converts; a compound
+/// assignment or an update reads the key's value and converts it, which may throw (`0n / 0n`,
+/// `0n + 1`, a symbol), and then nothing is written. The value is the seed's literal
+/// ([`Kinds`]) where nothing can have changed it: a write outside every setter leaves it as it
+/// was in both builds (Solid 2.0.4's development build warns and ignores it, as production does:
+/// twin `store-write-keeps-value`), so only the setter, a raw value handed out (`unwrap`, a
+/// member called with the proxy as `this`) can. From the module body, only what may run before
+/// the write ([`unchanged_before`]); from a timer, anything ([`store_closed`]). The operation
+/// must complete over that literal and the right-hand side's ([`operation_completes`]).
+fn completes_operation(
+    cx: &CheckCx<'_, '_>,
+    closure: &Closure,
+    kinds: &Kinds,
+    uses: &Uses,
+    write: &Write,
+    timer: bool,
+) -> bool {
+    if write.operation == Operation::Plain {
+        return true;
+    }
+    let (Some(key), None) = (&write.key, &write.path) else {
+        return false;
+    };
+    let Some(keys) = kinds.get(&write.store) else {
+        return false;
+    };
+    let seed = match keys.get(key) {
+        Some(&Some(seed)) => seed,
+        Some(None) => return false,
+        // A key the seed lacks reads `undefined`, but for one `Object.prototype` holds.
+        None if OBJECT_PROTOTYPE.contains(&key.as_str()) => return false,
+        None => Literal::Other,
+    };
+    let completes = match write.operation {
+        Operation::Plain | Operation::Update => true,
+        Operation::Compound(operator, Some(right)) => operation_completes(operator, seed, right),
+        Operation::Compound(_, None) => false,
+    };
+    completes
+        && if timer {
+            store_closed(cx, closure, &uses.member_reads, &uses.called, write.store)
+        } else {
+            unchanged_before(cx, closure, uses, write)
+        }
+}
+
+/// Each store's seed, key by key: `Some(literal)` where the key's last definition holds a
+/// primitive literal, `None` where it holds anything else (a key absent is
+/// not in the map). A store has an entry where its root is an object literal of static keys
+/// (no spread) that Solid wraps ([`fresh`]), not derived (no function first: a derived store's
+/// function may write its draft when created).
+type Kinds = FxHashMap<SymbolId, FxHashMap<String, Option<Literal>>>;
+
+/// The references of the module's stores that may hand out a raw value or call a member, by
+/// their position ([`unchanged_before`]).
+struct Uses {
+    member_reads: FxHashSet<ReferenceId>,
+    called: FxHashSet<SymbolId>,
+    /// Each store's member calls (`store.method()`), by the call's start.
+    calls: FxHashMap<SymbolId, Vec<u32>>,
+    /// Where each identifier reference of the module starts.
+    positions: FxHashMap<ReferenceId, u32>,
+}
+
+/// Whether nothing that may change `write`'s store before the write runs: every reference of
+/// the setter, every reference of the store that is neither a recorded write's root nor a
+/// static member read, and every call of a member of the store, is either in the module's own
+/// code after the top-level statement holding the write (it runs after the write's first
+/// evaluation, a loop of that statement included), or in a function of the module's top level
+/// only an importer runs ([`Calls::exported_only`], no site in the module: after the module's
+/// evaluation, a cycle's included, whose importer evaluates first only where it reads none of
+/// this module's bindings before they are initialized).
+fn unchanged_before(cx: &CheckCx<'_, '_>, closure: &Closure, uses: &Uses, write: &Write) -> bool {
+    let calls = cx.calls();
+    let program = &cx.module.program;
+    let Some(statement_end) = program
+        .body
+        .iter()
+        .map(GetSpan::span)
+        .find(|span| span.start <= write.target.start && write.target.end <= span.end)
+        .map(|span| span.end)
+    else {
+        return false;
+    };
+    let after = |offset: u32| {
+        let function = calls.enclosing(offset);
+        if function == FnId::MODULE {
+            return offset >= statement_end;
+        }
+        let info = calls.get(function);
+        info.parent == Some(FnId::MODULE)
+            && info.kind == solid_semantic::calls::FunctionKind::Function
+            && calls.exported_only(function)
+            && calls.sites(function).is_empty()
+    };
+    let scoping = &cx.facts.scoping;
+    let roots = closure.references.get(&write.store);
+    let Some(setter) = closure.setters.get(&write.store) else {
+        return false;
+    };
+    // A reference the walk did not see is never after.
+    let span_of = |reference: ReferenceId| uses.positions.get(&reference).copied().unwrap_or(0);
+    setter.is_none_or(|setter| {
+        scoping
+            .get_resolved_reference_ids(setter)
+            .iter()
+            .all(|&reference| after(span_of(reference)))
+    }) && scoping
+        .get_resolved_reference_ids(write.store)
+        .iter()
+        .all(|&reference| {
+            roots.is_some_and(|roots| roots.contains(&reference))
+                || uses.member_reads.contains(&reference)
+                || after(span_of(reference))
+        })
+        && uses
+            .calls
+            .get(&write.store)
+            .is_none_or(|starts| starts.iter().all(|&start| after(start)))
+}
+
+/// Whether nothing but a write outside every setter can reach `store`'s values: its setter
+/// (if bound) never referenced, no member of it called, every reference a recorded write's
+/// root or a static member read.
+fn store_closed(
+    cx: &CheckCx<'_, '_>,
+    closure: &Closure,
+    member_reads: &FxHashSet<ReferenceId>,
+    called: &FxHashSet<SymbolId>,
+    store: SymbolId,
+) -> bool {
+    !called.contains(&store)
+        && closure.setter_unread(cx, store)
+        && *closure
+            .read_only
+            .borrow_mut()
+            .entry(store)
+            .or_insert_with(|| {
+                let roots = closure.references.get(&store);
+                cx.facts
+                    .scoping
+                    .get_resolved_reference_ids(store)
+                    .iter()
+                    .all(|reference| {
+                        roots.is_some_and(|roots| roots.contains(reference))
+                            || member_reads.contains(reference)
+                    })
+            })
 }
 
 /// The writes to a store binding: their targets' spans, in source order.
@@ -588,8 +936,8 @@ struct Writes<'s, 'c, 'x, 'a> {
     exported: u32,
     /// The target being recorded is a logical assignment's: its operator.
     logical: Option<AssignmentOperator>,
-    /// The write being recorded ([`Write::span`], [`Write::settled`]).
-    write: (Span, bool),
+    /// The write being recorded ([`Write::span`], [`Write::settled`], [`Write::operation`]).
+    write: (Span, bool, Operation),
     /// The top-level keys of a `createStore` seed (an object literal, no options, its
     /// declaration not exported) holding a primitive literal, each in a plain object
     /// ([`seeded`]).
@@ -599,6 +947,12 @@ struct Writes<'s, 'c, 'x, 'a> {
     member_reads: FxHashSet<ReferenceId>,
     /// The stores one of whose members is called (`store.method()`).
     called: FxHashSet<SymbolId>,
+    /// Each store's member calls, by the call's start ([`Uses::calls`]).
+    member_calls: FxHashMap<SymbolId, Vec<u32>>,
+    /// Where each identifier reference starts ([`Uses::positions`]).
+    positions: FxHashMap<ReferenceId, u32>,
+    /// Each store's seed, key by key ([`Kinds`]).
+    kinds: Kinds,
 }
 
 /// Whether a written value is a primitive literal (TypeScript's wrappers aside): its
@@ -814,6 +1168,7 @@ impl Writes<'_, '_, '_, '_> {
                         key,
                         span: self.write.0,
                         settled: self.write.1,
+                        operation: self.write.2,
                     });
                 }
                 return;
@@ -874,6 +1229,14 @@ impl<'a> Visit<'a> for Writes<'_, '_, '_, '_> {
             let root = root(primitive, call);
             if fresh(root) {
                 self.wrapped.insert(symbol, call.span);
+                if let Some(Expression::ObjectExpression(seed)) = root
+                    .and_then(Argument::as_expression)
+                    .map(Expression::get_inner_expression)
+                    && !derived(primitive, call)
+                    && let Some(keys) = seed_kinds(seed)
+                {
+                    self.kinds.insert(symbol, keys);
+                }
             }
             if primitive == SolidPrimitive::CreateStore
                 && call.arguments.len() == 1
@@ -899,8 +1262,18 @@ impl<'a> Visit<'a> for Writes<'_, '_, '_, '_> {
             && self.symbols.contains(&symbol)
         {
             self.called.insert(symbol);
+            self.member_calls
+                .entry(symbol)
+                .or_default()
+                .push(call.span.start);
         }
         walk::walk_call_expression(self, call);
+    }
+
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        if let Some(reference) = identifier.reference_id.get() {
+            self.positions.insert(reference, identifier.span.start);
+        }
     }
 
     fn visit_export_declaration(&mut self, export: &ExportDeclaration<'a>) {
@@ -921,10 +1294,17 @@ impl<'a> Visit<'a> for Writes<'_, '_, '_, '_> {
                 .operator
                 .is_logical()
                 .then_some(assignment.operator);
+            let operation = match assignment.operator {
+                operator if operator == AssignmentOperator::Assign || operator.is_logical() => {
+                    Operation::Plain
+                }
+                operator => Operation::Compound(operator, Literal::of(&assignment.right)),
+            };
             self.write = (
                 assignment.span,
                 assignment.operator == AssignmentOperator::Assign
                     && settled_value(&assignment.right),
+                operation,
             );
             self.simple(target);
             self.logical = None;
@@ -956,7 +1336,7 @@ impl<'a> Visit<'a> for Writes<'_, '_, '_, '_> {
     }
 
     fn visit_update_expression(&mut self, update: &UpdateExpression<'a>) {
-        self.write = (update.span, false);
+        self.write = (update.span, false, Operation::Update);
         self.simple(&update.argument);
         walk::walk_update_expression(self, update);
     }
@@ -967,7 +1347,7 @@ impl<'a> Visit<'a> for Writes<'_, '_, '_, '_> {
         {
             // A `delete` evaluates its reference alone: the trap runs once the member's object
             // and key are, asked at the member itself.
-            self.write = (member.span(), true);
+            self.write = (member.span(), true, Operation::Plain);
             self.member(member);
         }
         walk::walk_unary_expression(self, unary);

@@ -3,7 +3,8 @@
 // browser entries (`solid-js`, `@solidjs/web`, `@solidjs/signals`), in development (the
 // `development` condition) or production, and reads back whether its write took effect.
 //
-// Input (stdin): a JSON array of cases `{ key, probe, dev, calls?, scripts? }`, `probe` the compiled module
+// Input (stdin): a JSON array of cases `{ key, probe, dev, calls?, scripts?, prelude? }`
+// (`prelude`: what a development server loads first, `dev_server.cjs`, read back as `devServer`), `probe` the compiled module
 // (DOM), which exports `App` and `result()` (the probed value, read after the run); `calls`: the
 // exports an importer calls once the module loaded (`name`, `name@setter` inside the probe's
 // exported `setState`, or `name@effect` inside an effect's callback); `scripts`: the document
@@ -27,9 +28,11 @@
 const { requireFromCompiler, compilerDir } = require("./paths.cjs");
 
 const { build } = require("./bundle.cjs");
+const { prelude, NODE_PATHS, chromeTimeline } = require("./dev_server.cjs");
 const { JSDOM } = requireFromCompiler("jsdom");
 
 const ENTRY = `
+import "./prelude.js";
 import { createRoot, createEffect, flush } from "solid-js";
 import { render } from "@solidjs/web";
 import * as probe from "./probe.js";
@@ -67,8 +70,8 @@ window.__done = () => {
 };
 `;
 
-async function bundle(probe, dev) {
-  const files = { "./probe.js": probe };
+async function bundle(probe, dev, before) {
+  const files = { "./probe.js": probe, "./prelude.js": prelude(before) };
   return build(
     {
       stdin: { contents: ENTRY, resolveDir: compilerDir, sourcefile: "entry.js", loader: "js" },
@@ -78,17 +81,18 @@ async function bundle(probe, dev) {
       conditions: dev ? ["development"] : [],
       target: "es2022",
       logLevel: "silent",
-      define: { "process.env.NODE_ENV": dev ? '"development"' : '"production"' }
+      define: { "process.env.NODE_ENV": dev ? '"development"' : '"production"' },
+      nodePaths: NODE_PATHS
     },
     { files, shared: true }
   );
 }
 
 async function run(testCase) {
-  const out = { key: testCase.key, value: null, warnings: [], errors: [] };
+  const out = { key: testCase.key, value: null, warnings: [], errors: [], devServer: null };
   let code;
   try {
-    code = await bundle(testCase.probe, testCase.dev);
+    code = await bundle(testCase.probe, testCase.dev, testCase.prelude);
   } catch (error) {
     out.errors.push("bundle: " + (error && error.message || String(error)));
     return out;
@@ -100,6 +104,7 @@ async function run(testCase) {
   const stream = process.env.STORE_WRITES_STREAM ? (line) => process.stderr.write(line + " " + testCase.key + "\n") : () => {};
   const { window } = dom;
   window.__log = out;
+  if (String(testCase.prelude).startsWith("vite-dev")) chromeTimeline(window);
   window.__calls = testCase.calls || [];
   const text = (args) => args.map((arg) => (arg && arg.message) || String(arg)).join(" ");
   window.console.warn = (...args) => {
@@ -142,6 +147,7 @@ async function run(testCase) {
   }
   await new Promise((resolve) => setTimeout(resolve, 40));
   if (window.__done) window.__done();
+  if (typeof window.__devServer === "function") out.devServer = window.__devServer();
   window.close();
   stream("DONE");
   return out;

@@ -142,7 +142,7 @@ impl Checks {
     /// test runner's compile, a module outside the app, nor a workspace's apps.
     pub fn with_uninstrumented(
         mut self,
-        uninstrumented: solid_semantic::host::Known<bool>,
+        uninstrumented: solid_semantic::host::Uninstrumented,
     ) -> Self {
         self.render.uninstrumented = uninstrumented;
         self

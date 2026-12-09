@@ -730,7 +730,7 @@ fn reported(source: &str) -> Vec<String> {
     // the host attests (`uninstrumented`, second re-review of B), so proofs go past a write.
     let render = RenderConfig {
         build: Ok(Build::Client),
-        uninstrumented: solid_semantic::host::Known::Known(true),
+        uninstrumented: solid_semantic::host::Uninstrumented::PROVEN,
         ..RenderConfig::UNKNOWN
     };
     let redirects = || Redirected::NONE;

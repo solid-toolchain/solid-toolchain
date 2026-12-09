@@ -119,7 +119,7 @@ fn client() -> RenderConfig {
 /// throw inside the first one's warning).
 fn uninstrumented() -> RenderConfig {
     RenderConfig {
-        uninstrumented: Known::Known(true),
+        uninstrumented: solid_semantic::host::Uninstrumented::PROVEN,
         ..client()
     }
 }
@@ -2218,9 +2218,6 @@ fn module_body_writes_after_an_update() {
     }
     // Each stays the first: what follows may not be reached.
     for (code, first) in [
-        // A bigint in a compound (`1n + 1` throws), a right-hand side that may convert.
-        ("store.b += 1;\nstore.f = true;\n", "store.b"),
-        ("store.n += 1n;\nstore.f = true;\n", "store.n"),
         // A key holding no primitive literal.
         ("store.missing++;\nstore.f = true;\n", "store.missing"),
         // A tracked read may have made the key's node (core's `read()` then runs a devtools
@@ -2284,6 +2281,44 @@ fn module_body_writes_after_an_update() {
     // A right-hand side that may throw (an unresolved global): the write's trap is not
     // reached, nothing is reported (review B1).
     attested_silent(&format!("{header}store.n += x;\nstore.f = true;\n"));
+    // Review 4 of lane B, R4-B2: an operation that throws over the seed's literal before the
+    // trap (`1n + 1`, `0 + 1n`: a `TypeError`; twins `h/cases/r4-b2-*`): nothing is written,
+    // nothing reported, and nothing after it is reached.
+    for code in [
+        "store.b += 1;\nstore.f = true;\n",
+        "store.n += 1n;\nstore.f = true;\n",
+        "store.b -= true;\nstore.f = true;\n",
+    ] {
+        attested_silent(&format!("{header}{code}"));
+    }
+    // Over a string, `+` concatenates whatever the other side.
+    for (code, written) in [
+        ("store.s += 1n;\n", "store.s"),
+        ("store.b += \"x\";\n", "store.b"),
+    ] {
+        assert_eq!(attested(&format!("{header}{code}")), [written], "{code}");
+    }
+    attested_silent(&format!("{header}store.o -= 1n;\n"));
+    // Before the write, the value is the seed's: the setter, a store handed out or a member
+    // called only after the write's statement, or only in a function an importer runs.
+    for code in [
+        "store.n++;\nsetStore(\"n\", Symbol());\n",
+        "store.n++;\nfoo(store);\n",
+        "store.n++;\nexport function g() { setStore(\"n\", Symbol()); }\n",
+    ] {
+        assert_eq!(attested(&format!("{header}{code}")), ["store.n"], "{code}");
+    }
+    // Anything that may run first (`Symbol()++` throws a `TypeError`): the setter called
+    // earlier, a function declared later but called before, the store handed out before, the
+    // setter later in a loop's body.
+    for code in [
+        "setStore(\"n\", Symbol());\nstore.n++;\n",
+        "init();\nstore.n++;\nfunction init() { setStore(\"n\", Symbol()); }\n",
+        "foo(store);\nstore.n++;\n",
+        "for (const i of [1, 2]) { store.n++; setStore(\"n\", Symbol()); }\n",
+    ] {
+        attested_silent(&format!("{header}{code}"));
+    }
     // A deeper path's update reads its last key through the trap first (an accessor there may
     // throw, twin `review-b/store-deep`): only a plain `=` of a literal or a `delete` is a
     // deeper write.
@@ -2712,16 +2747,23 @@ fn numeric_segments_arrays_wrapped_keys_and_bigints_review3_f2() {
             None,
         ),
         // A bigint division by zero, a shift, `>>>`, `**`: may throw.
+        // Review 4 of lane B, R4-B2: an operation that throws before the trap (division by
+        // zero, a negative exponent, `>>>` over any bigint) writes nothing: silent.
         (
             "import { createStore } from \"solid-js\";\nconst [big] = createStore({ n: 0n, m: 0 });\nbig.n /= 0n;\nbig.m = 1;\n",
-            Some("big.n"),
+            None,
         ),
         (
-            "import { createStore } from \"solid-js\";\nconst [big] = createStore({ n: 1n, m: 0 });\nbig.n <<= 1n;\nbig.m = 1;\n",
-            Some("big.n"),
+            "import { createStore } from \"solid-js\";\nconst [big] = createStore({ n: 2n, m: 0 });\nbig.n **= -1n;\nbig.m = 1;\n",
+            None,
         ),
         (
             "import { createStore } from \"solid-js\";\nconst [big] = createStore({ n: 1n, m: 0 });\nbig.n >>>= 1n;\nbig.m = 1;\n",
+            None,
+        ),
+        // One that completes over the seed's literal is reported.
+        (
+            "import { createStore } from \"solid-js\";\nconst [big] = createStore({ n: 1n, m: 0 });\nbig.n <<= 1n;\nbig.m = 1;\n",
             Some("big.n"),
         ),
         (
@@ -2731,5 +2773,70 @@ fn numeric_segments_arrays_wrapped_keys_and_bigints_review3_f2() {
     ] {
         let expected: Vec<String> = first.into_iter().map(str::to_owned).collect();
         assert_eq!(attested_ts(source), expected, "{source}");
+    }
+}
+
+/// Review 4 of lane B, R4-F2: a deeper write through a closed seed's literal path completes as
+/// a depth-one write does (the nested proxy's `set` trap warns in development and ignores it
+/// in production; twin `r4-f2-deep-write`), so the next write is reached. R4-F3: `-0` and a
+/// bigint fold to their property keys (`s[-0]`, `s[0n]` are `s["0"]`); the strings `"-0"` and
+/// `"00"` stay keys of their own (an `undefined` there: the deeper write throws a `TypeError`).
+#[test]
+fn deep_writes_and_folded_keys_review4() {
+    let store = |seed: &str, code: &str| {
+        attested_ts(&format!(
+            "import {{ createStore }} from \"solid-js\";\nconst [s] = createStore({seed});\n{code}"
+        ))
+    };
+    for (seed, code, expected) in [
+        (
+            "{ a: { v: 0 }, m: 0 }",
+            "s.a.v = 1;\ns.m = 1;\n",
+            &["s.a.v", "s.m"][..],
+        ),
+        (
+            "{ a: { b: { v: 0 } }, m: 0 }",
+            "s.a.b.v = 1;\ns.m = 1;\n",
+            &["s.a.b.v", "s.m"],
+        ),
+        (
+            "{ a: [{ v: 0 }], m: 0 }",
+            "s.a[0].v = 1;\ns.m = 1;\n",
+            &["s.a[0].v", "s.m"],
+        ),
+        (
+            "{ 16: { v: 0 }, m: 0 }",
+            "s[16].v = 1;\ns.m = 1;\n",
+            &["s[16].v", "s.m"],
+        ),
+        (
+            "{ 1e21: { v: 0 }, m: 0 }",
+            "s[1e21].v = 1;\ns.m = 1;\n",
+            &["s[1e21].v", "s.m"],
+        ),
+        (
+            "{ 0: { v: 0 }, m: 0 }",
+            "s[-0].v = 1;\ns.m = 1;\n",
+            &["s[-0].v", "s.m"],
+        ),
+        (
+            "{ 0: { v: 0 }, m: 0 }",
+            "s[0n].v = 1;\ns.m = 1;\n",
+            &["s[0n].v", "s.m"],
+        ),
+        // Not a path of the seed, a key of its own, the setter read: the deeper write may
+        // throw, nothing past it is proven.
+        ("{ 0: { v: 0 }, m: 0 }", "s[\"-0\"].v = 1;\ns.m = 1;\n", &[]),
+        ("{ 0: { v: 0 }, m: 0 }", "s[\"00\"].v = 1;\ns.m = 1;\n", &[]),
+        ("{ a: [{ v: 0 }], m: 0 }", "s.a[1].v = 1;\ns.m = 1;\n", &[]),
+        ("{ a: null, m: 0 }", "s.a.v = 1;\ns.m = 1;\n", &[]),
+        // The store handed out: the deeper write is not reported (`deep_proxy`), nor what follows.
+        (
+            "{ a: { v: 0 }, m: 0 }",
+            "s.a.v = 1;\ns.m = 1;\nfoo(s);\n",
+            &[],
+        ),
+    ] {
+        assert_eq!(store(seed, code), expected, "{seed} {code}");
     }
 }

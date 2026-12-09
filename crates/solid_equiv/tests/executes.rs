@@ -3183,7 +3183,7 @@ fn answers_hosted(source: &str, fact: Fact, hydratable: Known<bool>, vite: bool)
         },
         // The twin's program is the module and Solid 2.0.4: no instrumentation hook beyond what
         // the module itself reaches (`uninstrumented`, second re-review of B).
-        uninstrumented: Known::Known(true),
+        uninstrumented: solid_semantic::host::Uninstrumented::PROVEN,
         ..RenderConfig::UNKNOWN
     };
     let options = AnalysisOptions {

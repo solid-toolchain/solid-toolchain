@@ -39,6 +39,7 @@ use solid_semantic::components::ComponentShapes;
 use solid_semantic::effects::{Ask, Attests, Builds, Completion, Context, Kind, Oracle, Runs};
 use solid_semantic::executes::{Entries, Exec, Executes, Why};
 use solid_semantic::host::{Build, Initialized, Known, OutputMode};
+use solid_semantic::instrumentation::Premise;
 use solid_semantic::intrinsics::Builtin;
 use solid_semantic::modes::{MetaEnv, Modes, Reach, ServerDom};
 use solid_semantic::starvation::Window;
@@ -367,12 +368,12 @@ impl CheckCx<'_, '_> {
                             // Re-review of lane B: a listener another module subscribes, or one
                             // installed under any hook's name, throws as the module's own may:
                             // nothing past a store write is proven unless the host attests
-                            // that no module installs one.
-                            observed: !self.uninstrumented()
-                                || self.reaches_solid(&["OBSERVE"])
-                                || self.reaches_instrumentation(),
-                            watched: self.reaches_solid(&["setReadWatch"])
-                                || self.reaches_instrumentation(),
+                            // that no module installs one (part 6: per premise, a warning's).
+                            observed: !self.uninstrumented(Premise::Warn)
+                                || self.reaches_instrumentation(Premise::Warn),
+                            // A read hook the module's own code may install (another
+                            // module's is the premise, as before).
+                            watched: self.reaches_instrumentation(Premise::Read),
                         },
                         &|group| self.intrinsics().intact(group),
                     )

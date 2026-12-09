@@ -4123,9 +4123,93 @@ fn program_answer(dir: &Path) -> (Vec<String>, bool) {
 
 #[test]
 fn the_program_fact_over_every_route() {
+    const PROVEN: &str = "write proven, warn proven, read proven";
     let clean = program_project("program-clean", &[]);
-    assert_eq!(program_answer(&clean), (vec!["proven".to_owned()], true));
+    assert_eq!(program_answer(&clean), (vec![PROVEN.to_owned()], true));
     std::fs::remove_dir_all(clean).unwrap();
+
+    // What the development server injects, at the releases read, and what the page reads
+    // whole: proven.
+    let web_204 = r#"{ "name": "@solidjs/web", "version": "2.0.4", "exports": { ".": "./dist/web.js", "./performance-tracks": "./performance-tracks/dist/performance-tracks.js" } }"#;
+    let solid_204 = r#"{ "name": "solid-js", "version": "2.0.4" }"#;
+    let signals_204 = r#"{ "name": "@solidjs/signals", "version": "2.0.4" }"#;
+    let released = [
+        ("node_modules/@solidjs/web/package.json", web_204),
+        ("node_modules/solid-js/package.json", solid_204),
+        ("node_modules/@solidjs/signals/package.json", signals_204),
+    ];
+    let with_released = |more: &[(&'static str, &'static str)]| {
+        let mut files: Vec<(&str, &str)> = released.to_vec();
+        files.extend_from_slice(more);
+        files
+    };
+    let proven: Vec<(&str, Vec<(&str, &str)>)> = vec![
+        ("the performance tracks at 2.0.4", with_released(&[])),
+        (
+            "the diagnostics bridge at 2.0.0",
+            with_released(&[
+                (
+                    "package.json",
+                    r#"{ "type": "module", "scripts": { "dev": "vite" }, "devDependencies": { "@solidjs/diagnostics": "2.0.0" } }"#,
+                ),
+                (
+                    "node_modules/@solidjs/diagnostics/package.json",
+                    r#"{ "name": "@solidjs/diagnostics", "version": "2.0.0" }"#,
+                ),
+            ]),
+        ),
+        (
+            "the diagnostics bridge turned off",
+            vec![
+                (
+                    "package.json",
+                    r#"{ "type": "module", "scripts": { "dev": "vite" }, "devDependencies": { "@solidjs/diagnostics": "1.0.0" } }"#,
+                ),
+                (
+                    "vite.config.js",
+                    "import { defineConfig } from 'vite';\nimport solid from '@solidjs/vite-plugin';\nexport default defineConfig({ plugins: [solid({ diagnostics: false })] });\n",
+                ),
+            ],
+        ),
+        (
+            "a config read for the page alone",
+            vec![(
+                "vite.config.js",
+                "import { defineConfig } from 'vite';\nimport solid from '@solidjs/vite-plugin';\nimport path from 'node:path';\nexport default defineConfig({\n  base: '/',\n  plugins: [solid()],\n  resolve: { alias: { '~': path.resolve(__dirname, 'src') } },\n  define: { __VERSION__: JSON.stringify('1.0.0') },\n  server: { port: 3000, proxy: { '/api': 'http://localhost:8080' } },\n});\n",
+            )],
+        ),
+        (
+            "a read hook leaves the write premise",
+            vec![(
+                "src/hook.js",
+                "import { setReadWatch } from 'solid-js';\nsetReadWatch(() => {});\n",
+            )],
+        ),
+    ];
+    for (index, (what, files)) in proven.iter().enumerate() {
+        let dir = program_project(&format!("program-proven-{index}"), files);
+        let (answer, reported) = program_answer(&dir);
+        if index == proven.len() - 1 {
+            // The read premise is not proven: the read of `count()` before the write may throw,
+            // and the rule stays silent.
+            assert_eq!(
+                answer,
+                [
+                    "write proven, warn proven, read unknown",
+                    "src/hook.js: may reach a Solid hook (the read premise)"
+                ],
+                "{what}"
+            );
+            assert!(!reported, "{what}: reported");
+        } else {
+            assert_eq!(
+                (answer, reported),
+                (vec![PROVEN.to_owned()], true),
+                "{what}"
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     // A dependency of the app: `src/App.jsx` imports it first.
     let importing = |dep: &str| {
@@ -4147,10 +4231,10 @@ fn the_program_fact_over_every_route() {
     type Case<'a> = (&'a str, Vec<(&'a str, &'a str)>, &'a str);
     let cases: Vec<Case> = vec![
         (
-            "a sibling module installs a read hook",
+            "a sibling module installs a write hook",
             vec![(
                 "src/hook.js",
-                "import { setReadWatch } from 'solid-js';\nsetReadWatch(() => { throw new Error('read'); });\n",
+                "import { setWriteHook } from 'solid-js';\nsetWriteHook(() => { throw new Error('write'); });\n",
             )],
             "src/hook.js: may reach a Solid hook",
         ),
@@ -4299,25 +4383,25 @@ fn the_program_fact_over_every_route() {
             "index.html: a remote script `https://cdn.example/x.js`",
         ),
         (
-            "the performance tracks the development server injects",
+            "the performance tracks of a release not read",
             vec![(
                 "node_modules/@solidjs/web/package.json",
-                r#"{ "name": "@solidjs/web", "version": "2.0.4", "exports": { ".": "./dist/web.js", "./performance-tracks": "./performance-tracks/dist/performance-tracks.js" } }"#,
+                r#"{ "name": "@solidjs/web", "version": "2.0.3", "exports": { ".": "./dist/web.js", "./performance-tracks": "./performance-tracks/dist/performance-tracks.js" } }"#,
             )],
-            "the Vite plugin's development server injects @solidjs/web/performance-tracks",
+            "the development server injects @solidjs/web 2.0.3, not the release read (2.0.4)",
         ),
         (
-            "the diagnostics bridge the development server injects",
+            "the diagnostics bridge not installed",
             vec![(
                 "package.json",
                 r#"{ "type": "module", "scripts": { "dev": "vite" }, "devDependencies": { "@solidjs/diagnostics": "1.0.0" } }"#,
             )],
-            "the Vite plugin's development server injects the diagnostics bridge",
+            "the development server injects @solidjs/diagnostics, which is not installed",
         ),
         (
-            "no Vite config",
-            vec![("vite.config.js", "export default {};\n")],
-            "no root Vite config read whole",
+            "a Vite config key that moves the page",
+            vec![("vite.config.js", "export default { root: 'src' };\n")],
+            "the config's `root` may add code or move the page",
         ),
         (
             "a Vite config that adds code",
@@ -4325,14 +4409,64 @@ fn the_program_fact_over_every_route() {
                 "vite.config.js",
                 "import { defineConfig } from 'vite';\nimport solid from '@solidjs/vite-plugin';\nexport default defineConfig({ plugins: [solid()], define: { X: 'globalThis' } });\n",
             )],
-            "the Vite config adds code",
+            "`define`'s `X` may insert code",
+        ),
+        (
+            "a plugin of the project's own",
+            vec![(
+                "vite.config.js",
+                "import { defineConfig } from 'vite';\nimport solid from '@solidjs/vite-plugin';\nimport mine from './plugin.js';\nexport default defineConfig({ plugins: [solid(), mine()] });\n",
+            )],
+            "a plugin of `./plugin.js` (its transforms are not read)",
+        ),
+        (
+            "an alias of Solid's runtime",
+            vec![
+                (
+                    "vite.config.js",
+                    "import { defineConfig } from 'vite';\nimport solid from '@solidjs/vite-plugin';\nexport default defineConfig({ plugins: [solid()], resolve: { alias: { 'solid-js': '/src/my-solid.js' } } });\n",
+                ),
+                (
+                    "src/my-solid.js",
+                    "export const createSignal = () => [() => 0, () => {}];\n",
+                ),
+            ],
+            "imports `solid-js`, which `resolve.alias` rewrites (another runtime)",
+        ),
+        (
+            "a tsconfig path to the project's own runtime",
+            vec![
+                (
+                    "vite.config.js",
+                    "import { defineConfig } from 'vite';\nimport solid from '@solidjs/vite-plugin';\nexport default defineConfig({ plugins: [solid()], resolve: { tsconfigPaths: true } });\n",
+                ),
+                (
+                    "tsconfig.json",
+                    r#"{ "compilerOptions": { "baseUrl": ".", "paths": { "solid-js": ["./src/my-solid.js"] } } }"#,
+                ),
+                (
+                    "src/my-solid.js",
+                    "export const createSignal = () => [() => 0, () => {}];\n",
+                ),
+            ],
+            "tsconfig.json: its `paths` may send an import of Solid's runtime elsewhere",
+        ),
+        (
+            "a proxy over the page's modules",
+            vec![(
+                "vite.config.js",
+                "import { defineConfig } from 'vite';\nimport solid from '@solidjs/vite-plugin';\nexport default defineConfig({ plugins: [solid()], server: { proxy: { '/src': 'http://localhost:9' } } });\n",
+            )],
+            "`server.proxy` serves `/src`",
         ),
     ];
     for (index, (what, files, reason)) in cases.iter().enumerate() {
         let dir = program_project(&format!("program-{index}"), files);
         let (answer, reported) = program_answer(&dir);
         assert!(
-            answer.first().is_some_and(|first| first == "unknown")
+            answer
+                .first()
+                .is_some_and(|first| first.contains("write unknown"))
                 && answer.iter().any(|line| line.contains(reason)),
             "{what}: {answer:#?}"
         );

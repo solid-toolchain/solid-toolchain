@@ -222,6 +222,25 @@ fn apply_override(options: &mut TransformOptions, key: &str, value: &str) -> Res
         "builtIns" => {
             options.built_ins = Some(value.split(',').map(str::to_owned).collect());
         }
+        // What `@solidjs/vite-plugin` 3.0.1's development server runs before the JSX
+        // transform of every module outside `node_modules` (`needRefresh`): the `lazy()` pass,
+        // then the refresh pass with `bundler: "vite"`, `fixRender: true` and
+        // `importSource: "solid-js/refresh"` (`refresh=vite`).
+        "refresh" => {
+            if value != "vite" {
+                return Err(format!("refresh takes vite, not {value:?}"));
+            }
+            options.passes = Some(solidjs_compiler::TransformPassesOption {
+                lazy: Some(true),
+                refresh: Some(solidjs_compiler::RefreshPassOption {
+                    bundler: Some("vite".to_owned()),
+                    fix_render: Some(true),
+                    import_source: Some("solid-js/refresh".to_owned()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+        }
         _ => return Err(format!("unknown or unsupported option override {key:?}")),
     }
     Ok(())

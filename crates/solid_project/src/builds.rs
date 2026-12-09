@@ -191,6 +191,7 @@ pub(crate) struct FileFacts<'f> {
 }
 
 pub mod compile;
+pub mod page;
 mod rendered;
 
 /// Which builds are proven to load each module ([`Builds::answer`]), and which exported

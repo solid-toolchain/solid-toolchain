@@ -49,25 +49,33 @@ impl<'c> CheckCx<'c, '_> {
 }
 
 impl CheckCx<'_, '_> {
-    /// Whether the module's own code may reach one of Solid 2.0.4's runtime hooks
-    /// (`solid_semantic::instrumentation`): a Solid export not known inert, a subpath, a
-    /// whole re-export, a namespace used dynamically, `import()`, `require`, Solid's global
-    /// record; or one of the hooks by name from any module (a facade:
-    /// [`CheckCx::reaches_solid`]).
-    pub(crate) fn reaches_instrumentation(&self) -> bool {
-        solid_semantic::instrumentation::reaches(
-            &self.module.program,
-            &self.facts.scoping,
-            self.source(),
-        ) || self.reaches_solid(solid_semantic::instrumentation::HOOKS)
+    /// Whether the module's own code may reach one of Solid 2.0.4's runtime hooks that breaks
+    /// `premise` (`solid_semantic::instrumentation`, "Premises"): a Solid export not known inert
+    /// (`OBSERVE` but as `OBSERVE.records.subscribe(…)` and the queries; `setReadWatch` breaks
+    /// only the reads), a subpath, a whole re-export, a namespace used dynamically, `import()`,
+    /// `require`, Solid's global record; or one of the hooks by name from a module that is not
+    /// one of Solid's (a facade: [`CheckCx::reaches_solid`]).
+    pub(crate) fn reaches_instrumentation(
+        &self,
+        premise: solid_semantic::instrumentation::Premise,
+    ) -> bool {
+        use solid_semantic::instrumentation::{HOOKS, hook_premises, reached};
+        if reached(&self.module.program, &self.facts.scoping, self.source()).breaks(premise) {
+            return true;
+        }
+        let hooks: Vec<&str> = HOOKS
+            .iter()
+            .copied()
+            .filter(|hook| hook_premises(hook).breaks(premise))
+            .collect();
+        self.reaches_names(&hooks, true)
     }
 
-    /// Whether the host attests that no other module installs one of Solid's runtime hooks
-    /// (`RenderConfig::uninstrumented`; never a test runner's module, whose runner may load
-    /// anything first).
-    pub(crate) fn uninstrumented(&self) -> bool {
-        self.render_config().uninstrumented == solid_semantic::host::Known::Known(true)
-            && !self.options.host.test_module
+    /// Whether the host attests, for `premise`, that no other module installs one of Solid's
+    /// runtime hooks that breaks it (`RenderConfig::uninstrumented`; never a test runner's
+    /// module, whose runner may load anything first).
+    pub(crate) fn uninstrumented(&self, premise: solid_semantic::instrumentation::Premise) -> bool {
+        self.render_config().uninstrumented.proven(premise) && !self.options.host.test_module
     }
 
     /// Whether the module may reach one of Solid's exports `names` (a hook its code may install:
@@ -85,6 +93,12 @@ impl CheckCx<'_, '_> {
     /// Another module's own code installing a hook is the premise (`solid_semantic::writes`'
     /// residuals): unseen code behaves normally.
     pub(crate) fn reaches_solid(&self, names: &[&str]) -> bool {
+        self.reaches_names(names, false)
+    }
+
+    /// [`CheckCx::reaches_solid`]; with `facades_only`, imports of Solid's own modules left out
+    /// (`solid_semantic::instrumentation::reached` reads them, by their uses).
+    fn reaches_names(&self, names: &[&str], facades_only: bool) -> bool {
         use solid_semantic::values::Exported;
         let scoping = &self.facts.scoping;
         if scoping.root_unresolved_references().contains_key("require") {
@@ -98,6 +112,9 @@ impl CheckCx<'_, '_> {
         };
         let mut namespaces = rustc_hash::FxHashMap::default();
         for (symbol, import) in self.imports().iter() {
+            if facades_only && solid_semantic::instrumentation::solid_module(&import.source) {
+                continue;
+            }
             if import.is_namespace() {
                 namespaces.insert(symbol, import);
             } else if named(&import.source, &import.imported) {

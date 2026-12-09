@@ -1092,7 +1092,7 @@ pub fn in_workspace(root: &Path) -> bool {
 /// What the scripts of the `package.json` at `root` say of the configs `vite` and `vitest`
 /// read: `(vite, vitest)`, each `true` when a script may run it with another config (or
 /// another root), or the manifest is not read.
-fn scripts_elsewhere(root: &Path) -> (bool, bool) {
+pub(crate) fn scripts_elsewhere(root: &Path) -> (bool, bool) {
     let manifest = root.join("package.json");
     if !manifest.exists() {
         return (false, false);
@@ -1208,7 +1208,7 @@ pub fn read_plugin_installed(root: &Path) -> bool {
 }
 
 /// The Vite configs Vite reads in `directory` (by its default names) that exist on disk.
-fn configs_in(directory: &Path) -> Vec<PathBuf> {
+pub(crate) fn configs_in(directory: &Path) -> Vec<PathBuf> {
     VITE_CONFIG_NAMES
         .iter()
         .map(|name| directory.join(name))
@@ -1218,7 +1218,7 @@ fn configs_in(directory: &Path) -> Vec<PathBuf> {
 
 /// Whether a file of a Vite config's name other than `config` sits in `root` (one a command
 /// may name: `vite.ssr.config.ts`), and whether one of Vitest's does.
-fn other_configs_at(root: &Path, config: &Path) -> (bool, bool) {
+pub(crate) fn other_configs_at(root: &Path, config: &Path) -> (bool, bool) {
     let (mut vite, mut vitest) = (false, false);
     if let Ok(entries) = std::fs::read_dir(root) {
         for entry in entries.flatten() {
@@ -1365,7 +1365,7 @@ fn meet(a: RenderConfig, b: &RenderConfig) -> RenderConfig {
         aliases: same(a.aliases, &b.aliases),
         dev: same(a.dev, &b.dev),
         vite_env: same(a.vite_env, &b.vite_env),
-        uninstrumented: same(a.uninstrumented, &b.uninstrumented),
+        uninstrumented: a.uninstrumented.meet(&b.uninstrumented),
         effect_wrapper: same(a.effect_wrapper, &b.effect_wrapper),
         static_marker: same(a.static_marker, &b.static_marker),
         built_ins: same(a.built_ins, &b.built_ins),

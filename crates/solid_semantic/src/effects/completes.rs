@@ -1269,6 +1269,8 @@ impl Completion {
             finalizing: None,
             seeds: FxHashMap::default(),
             seed_literals: FxHashMap::default(),
+            seed_paths: FxHashSet::default(),
+            deep_writes: Vec::new(),
             store_members: FxHashMap::default(),
             callees: FxHashSet::default(),
             nested_code: 0,
@@ -1278,6 +1280,7 @@ impl Completion {
         items.visit_program(program);
         items.close_views();
         items.close_store_reads();
+        items.close_deep_writes();
         items.close_dynamics();
         items.close_providers();
         items.close_contexts(calls);
@@ -1920,6 +1923,91 @@ fn bigint_operand(operator: AssignmentOperator, expression: &Expression<'_>) -> 
             literal.value.as_str().bytes().any(|digit| digit != b'0')
         }
         _ => false,
+    }
+}
+
+/// A deeper write of the module's own code to a store of [`Items::seeds`]
+/// ([`Items::deep_store_write`]).
+struct DeepWrite {
+    store: SymbolId,
+    /// The static keys between the root and the written key.
+    path: Box<[CompactStr]>,
+    /// The spans of the chain's reads (`store.a`, `store.a.b`).
+    getters: Vec<Span>,
+    /// The span of the whole assignment.
+    write: Span,
+}
+
+/// Writes into `out` every static key path from `object` that names a plain object literal
+/// (only `key: value` properties of keys [`seed_key`] reads, none `__proto__`, each named once)
+/// or a dense array literal (no hole, no spread: its elements own data keys `"0"`, `"1"`…),
+/// each object on the way plain itself.
+fn seed_paths(
+    object: &ObjectExpression<'_>,
+    prefix: &mut Vec<CompactStr>,
+    out: &mut Vec<Vec<CompactStr>>,
+) {
+    let mut counts: FxHashMap<CompactStr, u32> = FxHashMap::default();
+    for property in &object.properties {
+        solid_kernel::work::tick();
+        let ObjectPropertyKind::ObjectProperty(_) = property else {
+            return;
+        };
+        let Some((key, _)) = seed_key(property) else {
+            return;
+        };
+        if key == "__proto__" {
+            return;
+        }
+        *counts.entry(CompactStr::from(&*key)).or_default() += 1;
+    }
+    for property in &object.properties {
+        let ObjectPropertyKind::ObjectProperty(inner) = property else {
+            continue;
+        };
+        let Some((key, _)) = seed_key(property) else {
+            continue;
+        };
+        let key = CompactStr::from(&*key);
+        if counts.get(&key) == Some(&1) {
+            seed_path_value(&inner.value, key, prefix, out);
+        }
+    }
+}
+
+/// [`seed_paths`] of the value `value` under `key`.
+fn seed_path_value(
+    value: &Expression<'_>,
+    key: CompactStr,
+    prefix: &mut Vec<CompactStr>,
+    out: &mut Vec<Vec<CompactStr>>,
+) {
+    match value.get_inner_expression() {
+        Expression::ObjectExpression(inner) => {
+            prefix.push(key);
+            out.push(prefix.clone());
+            seed_paths(inner, prefix, out);
+            prefix.pop();
+        }
+        Expression::ArrayExpression(array)
+            if array.elements.iter().all(|element| {
+                !matches!(
+                    element,
+                    ArrayExpressionElement::SpreadElement(_) | ArrayExpressionElement::Elision(_)
+                )
+            }) =>
+        {
+            prefix.push(key);
+            out.push(prefix.clone());
+            for (index, element) in array.elements.iter().enumerate() {
+                solid_kernel::work::tick();
+                if let Some(element) = element.as_expression() {
+                    seed_path_value(element, CompactStr::from(index.to_string()), prefix, out);
+                }
+            }
+            prefix.pop();
+        }
+        _ => {}
     }
 }
 
@@ -3145,6 +3233,12 @@ struct Items<'w> {
     /// By store of [`Items::seeds`] and key, the keys whose last definition in the seed is a
     /// primitive literal, whether that literal is a bigint ([`seed_keys`]).
     seed_literals: FxHashMap<(SymbolId, CompactStr), bool>,
+    /// By store of [`Items::seeds`], the static key paths that name a plain object literal or
+    /// a dense array literal in the seed ([`seed_paths`]).
+    seed_paths: FxHashSet<(SymbolId, Box<[CompactStr]>)>,
+    /// The module's own deeper writes (`store.a.b = v`) to a store of [`Items::seeds`], for
+    /// [`Items::close_deep_writes`].
+    deep_writes: Vec<DeepWrite>,
     /// By store of [`Items::seeds`], how many of its references are the object of a static
     /// member or one under a string literal key, with no `?.`, not called, in the module's own
     /// code outside JSX and classes: an untracked read or write of the proxy.
@@ -3336,6 +3430,13 @@ impl Items<'_> {
                 && seed_keys(&mut self.seed_literals, symbol, object)
             {
                 self.seeds.insert(symbol, primitive.setter);
+                let mut paths = Vec::new();
+                seed_paths(object, &mut Vec::new(), &mut paths);
+                self.seed_paths.extend(
+                    paths
+                        .into_iter()
+                        .map(|path| (symbol, path.into_boxed_slice())),
+                );
             }
         }
     }
@@ -3451,13 +3552,10 @@ impl Items<'_> {
         let proven = !self.observed && self.intact(STORE_READ) && self.intact(STORE_WRITE);
         for (index, store, key, step) in reads {
             solid_kernel::work::tick();
-            let Some(&setter) = self.seeds.get(&store) else {
+            if !self.seeds.contains_key(&store) {
                 continue;
-            };
-            let closed = setter
-                .is_none_or(|setter| self.scoping.get_resolved_reference_ids(setter).is_empty())
-                && self.store_members.get(&store).copied().unwrap_or(0)
-                    == self.scoping.get_resolved_reference_ids(store).len();
+            }
+            let closed = self.store_closed(store);
             let fits = match (step, self.seed_literals.get(&(store, key))) {
                 (_, None) => false,
                 (StoreStep::Read, Some(_)) => true,
@@ -3467,6 +3565,100 @@ impl Items<'_> {
                 self.record.items[FnId::MODULE.index()][index].hazard = Hazard::StoreWrite(proven);
             }
         }
+    }
+
+    /// Records `member`, written (`=`) at `write` in the module's own code, among
+    /// [`Items::deep_writes`] where it is a deeper path of a store of [`Items::seeds`]
+    /// (`store.a.b = v`): every key of the chain static (no `?.`), the written one not
+    /// `__proto__`, `constructor`, `prototype` or `length` (an array's own non-configurable key).
+    fn deep_store_write(&mut self, member: &MemberExpression<'_>, write: Span) {
+        if self.stack.last() != Some(&Some(FnId::MODULE)) || member.optional() {
+            return;
+        }
+        let Some(last) = static_key(member) else {
+            return;
+        };
+        if matches!(&*last, "__proto__" | "constructor" | "prototype" | "length") {
+            return;
+        }
+        let mut path = Vec::new();
+        let mut getters = Vec::new();
+        let mut current = member.object();
+        let store = loop {
+            match current.get_inner_expression() {
+                Expression::Identifier(identifier) => match self.symbol(identifier) {
+                    Some(symbol) if self.seeds.contains_key(&symbol) => break symbol,
+                    _ => return,
+                },
+                expression => {
+                    let Some(inner) = expression.as_member_expression() else {
+                        return;
+                    };
+                    if inner.optional() {
+                        return;
+                    }
+                    let Some(key) = static_key(inner) else {
+                        return;
+                    };
+                    path.push(CompactStr::from(&*key));
+                    getters.push(inner.span());
+                    current = inner.object();
+                }
+            }
+        };
+        if path.is_empty() {
+            return;
+        }
+        path.reverse();
+        self.deep_writes.push(DeepWrite {
+            store,
+            path: path.into_boxed_slice(),
+            getters,
+            write,
+        });
+    }
+
+    /// Proves the module's own deeper writes (review 4 of lane B, R4-F2): where the store is
+    /// closed ([`Items::store_closed`]) and the path names a plain object or array literal of
+    /// the seed, each read of the chain serves a nested proxy of Solid's (an own data key of a
+    /// plain literal: no user code), whose `set` trap warns in development and ignores the write
+    /// in production, as the root's does: the chain's reads and the write complete in the
+    /// client build where F4 vouches for [`STORE_READ`] and [`STORE_WRITE`]
+    /// (`Hazard::StoreWrite`, twin `r4-f2-deep-write`).
+    fn close_deep_writes(&mut self) {
+        let writes = std::mem::take(&mut self.deep_writes);
+        if writes.is_empty() {
+            return;
+        }
+        let proven = !self.observed && self.intact(STORE_READ) && self.intact(STORE_WRITE);
+        for write in writes {
+            solid_kernel::work::tick();
+            if !self.store_closed(write.store)
+                || !self.seed_paths.contains(&(write.store, write.path.clone()))
+            {
+                continue;
+            }
+            for item in &mut self.record.items[FnId::MODULE.index()] {
+                let getter = matches!(item.hazard, Hazard::Always(Kind::Getter))
+                    && write.getters.contains(&item.span);
+                let setter =
+                    matches!(item.hazard, Hazard::Always(Kind::Setter)) && item.span == write.write;
+                if getter || setter {
+                    item.hazard = Hazard::StoreWrite(proven);
+                }
+            }
+        }
+    }
+
+    /// Whether the store of [`Items::seeds`] is closed: its setter (if bound) never referenced,
+    /// and every reference of the store one [`Items::store_members`] counts.
+    fn store_closed(&self, store: SymbolId) -> bool {
+        let Some(&setter) = self.seeds.get(&store) else {
+            return false;
+        };
+        setter.is_none_or(|setter| self.scoping.get_resolved_reference_ids(setter).is_empty())
+            && self.store_members.get(&store).copied().unwrap_or(0)
+                == self.scoping.get_resolved_reference_ids(store).len()
     }
 
     /// `Some(proven)` where `member`, written (`=`) or deleted (`delete`) in the module's own
@@ -6013,6 +6205,11 @@ impl Items<'_> {
             {
                 self.push(assignment.span, Hazard::StoreWrite(proven));
             } else {
+                if assignment.operator == AssignmentOperator::Assign
+                    && let Some(member) = assignment.left.as_member_expression()
+                {
+                    self.deep_store_write(member, assignment.span);
+                }
                 self.always(assignment.span, Kind::Setter);
                 if let Some(member) = assignment.left.as_member_expression() {
                     let step = if assignment.operator.is_logical() {

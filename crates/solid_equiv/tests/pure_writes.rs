@@ -561,7 +561,7 @@ fn reported(source: &str) -> Vec<String> {
         // The twin's program is the module and Solid 2.0.4: no instrumentation hook beyond what
         // the module itself reaches (which stops the rule), as a project host would attest
         // (`uninstrumented`, second re-review of B).
-        uninstrumented: solid_semantic::host::Known::Known(true),
+        uninstrumented: solid_semantic::host::Uninstrumented::PROVEN,
         ..solid_semantic::host::RenderConfig::UNKNOWN
     };
     let options = AnalysisOptions {

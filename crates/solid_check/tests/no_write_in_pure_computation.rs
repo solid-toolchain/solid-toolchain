@@ -25,7 +25,7 @@ const IMPORTS: &str = "import { createSignal, createStore, createOptimistic, cre
 fn client() -> RenderConfig {
     RenderConfig {
         build: Ok(Build::Client),
-        uninstrumented: solid_semantic::host::Known::Known(true),
+        uninstrumented: solid_semantic::host::Uninstrumented::PROVEN,
         ..dom_render()
     }
 }
@@ -39,7 +39,7 @@ fn check(rule: &str, source: &str) -> Vec<Diagnostic> {
 /// The rule under [`client`] less the program fact: silent (B1).
 fn check_unattested(rule: &str, source: &str) -> Vec<Diagnostic> {
     let render = RenderConfig {
-        uninstrumented: solid_semantic::host::Known::Unknown,
+        uninstrumented: solid_semantic::host::Uninstrumented::UNKNOWN,
         ..client()
     };
     check_under(rule, source, false, SourceType::tsx(), &render)
@@ -51,7 +51,7 @@ fn check_unattested(rule: &str, source: &str) -> Vec<Diagnostic> {
 /// only then.
 fn uninstrumented() -> RenderConfig {
     RenderConfig {
-        uninstrumented: solid_semantic::host::Known::Known(true),
+        uninstrumented: solid_semantic::host::Uninstrumented::PROVEN,
         ..client()
     }
 }
@@ -1734,7 +1734,7 @@ fn run_with_owner_callbacks_hold_the_literal() {
     };
     let unattested = RenderConfig {
         vite_env: Known::Known(true),
-        uninstrumented: Known::Unknown,
+        uninstrumented: solid_semantic::host::Uninstrumented::UNKNOWN,
         ..client()
     };
     let run = |before: &str, after: &str, render: &RenderConfig| {

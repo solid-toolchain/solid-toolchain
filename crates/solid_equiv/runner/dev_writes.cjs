@@ -5,7 +5,8 @@
 // `development` conditions), whose `setSignal` and `storeSetter` throw
 // `REACTIVE_WRITE_IN_OWNED_SCOPE` in a pure owned scope; production never throws.
 //
-// Input (stdin): a JSON array of cases `{ key, probe, host? }`, `probe` the compiled module
+// Input (stdin): a JSON array of cases `{ key, probe, host?, prelude? }` (`prelude`: what a
+// development server loads first, `dev_server.cjs`; its `__devServer()` is the output's `devServer`), `probe` the compiled module
 // (DOM, `dev: true`), which imports `./lib.js` (below). With `host` (compiled the same way), the
 // probe is served as `./component.js` and `host` in its place: an importer that renders the
 // probe's exports its own way and exports `__marks` and `dispose` as a probe would. Output (stdout): a JSON array of
@@ -30,6 +31,7 @@
 const { requireFromCompiler, compilerDir } = require("./paths.cjs");
 
 const { build } = require("./bundle.cjs");
+const { prelude, NODE_PATHS, chromeTimeline } = require("./dev_server.cjs");
 const { JSDOM } = requireFromCompiler("jsdom");
 
 // The foreign module: reads what it is given in its own cleanups (never in the module under
@@ -74,6 +76,7 @@ window.__leave = (name) => { active.splice(active.lastIndexOf(name), 1); };
 `;
 
 const ENTRY = `
+import "./prelude.js";
 import "./hooks.js";
 import { createRoot, createComponent, flush } from "solid-js";
 import * as probe from "./probe.js";
@@ -100,10 +103,11 @@ step("flush", () => flush());
 window.__phase("timers");
 `;
 
-async function bundle(probe, host) {
+async function bundle(probe, host, before) {
   const files = host
     ? { "./probe.js": host, "./component.js": probe, "./lib.js": LIB, "./hooks.js": HOOKS }
     : { "./probe.js": probe, "./lib.js": LIB, "./hooks.js": HOOKS };
+  files["./prelude.js"] = prelude(before);
   return build(
     {
       stdin: { contents: ENTRY, resolveDir: compilerDir, sourcefile: "entry.js", loader: "js" },
@@ -113,17 +117,18 @@ async function bundle(probe, host) {
       conditions: ["development"],
       target: "es2022",
       logLevel: "silent",
-      define: { "process.env.NODE_ENV": '"development"' }
+      define: { "process.env.NODE_ENV": '"development"' },
+      nodePaths: NODE_PATHS
     },
     { files, shared: true }
   );
 }
 
 async function run(testCase) {
-  const out = { key: testCase.key, hits: [], oks: [], reads: [], trace: [], errors: [], warnings: [] };
+  const out = { key: testCase.key, hits: [], oks: [], reads: [], trace: [], errors: [], warnings: [], devServer: null };
   let code;
   try {
-    code = await bundle(testCase.probe, testCase.host);
+    code = await bundle(testCase.probe, testCase.host, testCase.prelude);
   } catch (error) {
     out.errors.push("bundle: " + (error && error.message || String(error)));
     return out;
@@ -131,6 +136,7 @@ async function run(testCase) {
   const dom = new JSDOM("<!doctype html><html><body></body></html>", { runScripts: "outside-only" });
   const { window } = dom;
   window.__log = out;
+  if (String(testCase.prelude).startsWith("vite-dev")) chromeTimeline(window);
   window.__w = (key) => out.hits.push(key);
   window.__ok = (key) => out.oks.push(key);
   window.console.error = (...args) => out.errors.push("console.error: " + args.map(String).join(" "));
@@ -155,6 +161,7 @@ async function run(testCase) {
       out.errors.push("marks: " + (error && error.message || String(error)));
     }
   }
+  if (typeof window.__devServer === "function") out.devServer = window.__devServer();
   window.close();
   return out;
 }

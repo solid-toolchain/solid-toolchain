@@ -430,22 +430,20 @@ fn run(args: impl IntoIterator<Item = String>) -> Result<ExitCode, String> {
 
 /// The program fact's answer and its reasons (`--timings`).
 fn print_program(program: &instrumentation::Program, took: std::time::Duration) {
-    match program.proven() {
-        true => eprintln!(
-            "uninstrumented: proven over {} modules ({:.1} ms)",
-            program.modules,
-            ms(took)
-        ),
-        false => {
-            eprintln!(
-                "uninstrumented: unknown over {} modules ({:.1} ms)",
-                program.modules,
-                ms(took)
-            );
-            for reason in &program.reasons {
-                eprintln!("uninstrumented: - {reason}");
-            }
-        }
+    let state = |proven: bool| if proven { "proven" } else { "unknown" };
+    let facts = &program.uninstrumented;
+    let known =
+        |fact: &solid_project::instrumentation::Fact| state(*fact == instrumentation::PROVEN_FACT);
+    eprintln!(
+        "uninstrumented: write {}, warn {}, read {} over {} modules ({:.1} ms)",
+        known(&facts.write),
+        known(&facts.warn),
+        known(&facts.read),
+        program.modules,
+        ms(took)
+    );
+    for reason in &program.reasons {
+        eprintln!("uninstrumented: - {reason}");
     }
 }
 

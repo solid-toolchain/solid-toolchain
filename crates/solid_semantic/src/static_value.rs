@@ -230,11 +230,32 @@ pub fn member_key<'b>(member: &'b MemberExpression<'_>) -> Option<std::borrow::C
 }
 
 /// The property key a computed key `expression` names where no conversion runs
-/// ([`member_key`]).
+/// ([`member_key`]): `ToPropertyKey` of a primitive literal, a negated number or bigint literal
+/// included (review 4 of lane B, R4-F3: `s[-0]` and `s[0n]` are `s["0"]`, `s[-1n]` is
+/// `s["-1"]`; the string `"-0"` and `"00"` stay their own keys).
 pub fn computed_key<'b>(expression: &'b Expression<'_>) -> Option<std::borrow::Cow<'b, str>> {
     match expression.get_inner_expression() {
         Expression::StringLiteral(key) => key.value.as_str().map(std::borrow::Cow::Borrowed),
         Expression::NumericLiteral(key) => Some(std::borrow::Cow::Owned(format_number(key.value))),
+        Expression::BigIntLiteral(key) => Some(std::borrow::Cow::Borrowed(key.value.as_str())),
+        Expression::UnaryExpression(unary)
+            if unary.operator == oxc_syntax::operator::UnaryOperator::UnaryNegation =>
+        {
+            match unary.argument.get_inner_expression() {
+                Expression::NumericLiteral(key) => {
+                    Some(std::borrow::Cow::Owned(format_number(-key.value)))
+                }
+                Expression::BigIntLiteral(key) => {
+                    let digits = key.value.as_str();
+                    Some(std::borrow::Cow::Owned(if digits == "0" {
+                        "0".to_owned()
+                    } else {
+                        format!("-{digits}")
+                    }))
+                }
+                _ => None,
+            }
+        }
         Expression::TemplateLiteral(template) if template.expressions.is_empty() => {
             let [quasi] = &template.quasis[..] else {
                 return None;

@@ -163,6 +163,7 @@ use solid_semantic::effects::Completion;
 use solid_semantic::executes::{Chains, Premise, computes_at_creation};
 
 use solid_semantic::host::Build;
+use solid_semantic::instrumentation::Premise as InstrumentedPremise;
 use solid_semantic::modes::Run;
 
 use crate::{Check, CheckCx, Loads, Needs};
@@ -206,7 +207,7 @@ impl Check for NoWriteInPureComputation {
         // Solid reads (an inherited `then` getter its thenable probe runs, an inherited
         // `ownedWrite` that lifts the guard). Only the host's proof over the whole program
         // rules them out (`RenderConfig::uninstrumented`).
-        if !cx.uninstrumented() {
+        if !cx.uninstrumented(InstrumentedPremise::Write) {
             return;
         }
         // A light walk first: the call-graph facts are built only where a tuple's setter is
@@ -250,7 +251,8 @@ impl Check for NoWriteInPureComputation {
                 || cx.reaches_solid(&["setReadWatch"])
                 // Re-review of lane B: a read hook another module installs first (a
                 // dependency, a module of an import cycle) runs at every read too.
-                || !cx.uninstrumented()
+                || !cx.uninstrumented(InstrumentedPremise::Read)
+                || cx.reaches_instrumentation(InstrumentedPremise::Read)
         };
         let Walk {
             tuples,
@@ -284,7 +286,7 @@ impl Check for NoWriteInPureComputation {
         // Re-review of lane B: a hook the module's own code may install changes what every
         // premise here reads (an external source's `track` may never call a compute function,
         // `runRefCallback` lifts the guard, a write hook runs before it).
-        if cx.reaches_instrumentation() {
+        if cx.reaches_instrumentation(InstrumentedPremise::Write) {
             return;
         }
         let calls = cx.calls();

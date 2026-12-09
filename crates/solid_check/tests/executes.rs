@@ -2033,7 +2033,7 @@ fn prop_reading_component_tags_complete() {
 fn past_store_writes_where_uninstrumented() {
     let body = "const [s] = createStore({ a: 0, b: 1 });\nconst [l] = createStore([1]);\ns.a = 1;\ndelete s.b;\ns[\"a\"] = 2;\ns[0] = 3;\nvoid \"@a\";\n";
     let config = RenderConfig {
-        uninstrumented: Known::Known(true),
+        uninstrumented: solid_semantic::host::Uninstrumented::PROVEN,
         ..Default::default()
     };
     assert_eq!(answers_config(body, config), ["a P U"]);

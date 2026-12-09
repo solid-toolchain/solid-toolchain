@@ -28,6 +28,39 @@
 //! control flow and the compiler's runtime helpers, each read in the dist to install nothing
 //! of the above; any other export (one added later included) counts as a hook.
 //!
+//! # Premises ([`Premise`])
+//!
+//! A hook matters to a fact only through the premise it breaks, read in Solid 2.0.4's
+//! `@solidjs/signals` `dist/dev-shared.js` and `dist/dev.js` and run by the twins
+//! (`crates/solid_equiv/tests/instrumentation.rs`, with `runner/dev_server.cjs`'s preludes):
+//!
+//! - [`Premise::Write`], every compute function runs as written and Solid's owned-scope guard
+//!   sees each write (`setSignal`, `storeSetter`): broken by an external source (`wireExternalSource`
+//!   replaces the compute with the source's `track`, which may never call it: the twin's write
+//!   never runs), a write hook (`setWriteHook`: runs before the guard, and is handed the node), a
+//!   flag the guard reads (`runRefCallback`, the internals), and a diagnostics listener that may
+//!   throw (`emitDiagnostic` calls every `OBSERVE.diagnostics` listener with no `try`: the
+//!   twin's listener error leaves the setter in place of Solid's, and a diagnostic emitted
+//!   before the write would leave the compute function there);
+//! - [`Premise::Warn`], a development warning runs no code that may throw (a store write outside
+//!   its setter warns and completes): broken by a diagnostics listener or a console footer that
+//!   may throw (the twin's store write throws the listener's error), and by every hook a proof of
+//!   completion may meet on its way (an external source's factory runs at each computation's
+//!   creation, a write hook at each setter call);
+//! - [`Premise::Read`], a read runs no code: broken by a read watch (`setReadWatch` sets
+//!   `DEV.hooks.onRead`, which Solid calls at every read) and the development hooks (`DEV`).
+//!
+//! What no premise depends on: an `OBSERVE.records` listener (`recordsChannel().emit` calls each
+//! in a `try` and logs what it throws: the twin's throwing listener changes nothing), and
+//! `OBSERVE.ownerPath`, `OBSERVE.isExcluded` (queries). A module that names `OBSERVE` only as
+//! `OBSERVE.records.…`, `OBSERVE.ownerPath` or `OBSERVE.isExcluded` breaks none
+//! ([`Premises::NONE`]); `setReadWatch` breaks [`Premise::Read`] alone; every other hook, and
+//! every route that may reach any (a namespace used dynamically, a whole re-export, a load), all
+//! three ([`Premises::ALL`]).
+//!
+//! What a development server injects is no module of the program's own code: the project host
+//! models it (`solid_project::instrumentation`), from these packages' fixed sources.
+//!
 //! # Reaching one ([`reaches`])
 //!
 //! A module may reach a hook by its own code where it:
@@ -48,6 +81,70 @@ use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
 use oxc_span::GetSpan;
+
+/// A premise of Solid 2.0.4's runtime a fact reads ([module documentation](self), "Premises").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Premise {
+    /// Every compute function runs as written, and the owned-scope guard sees each write.
+    Write,
+    /// A development warning runs no code that may throw.
+    Warn,
+    /// A read of a signal or a store runs no code.
+    Read,
+}
+
+/// A set of [`Premise`]s: the ones a module's hooks may break.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Premises(u8);
+
+impl Premises {
+    pub const NONE: Premises = Premises(0);
+    pub const ALL: Premises = Premises(0b111);
+    pub const READ: Premises = Premises(Premises::bit(Premise::Read));
+
+    const fn bit(premise: Premise) -> u8 {
+        match premise {
+            Premise::Write => 1,
+            Premise::Warn => 2,
+            Premise::Read => 4,
+        }
+    }
+
+    /// Whether `premise` is one of them.
+    pub fn breaks(self, premise: Premise) -> bool {
+        self.0 & Self::bit(premise) != 0
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The premises of `self` and of `other`.
+    pub fn with(self, other: Premises) -> Premises {
+        Premises(self.0 | other.0)
+    }
+
+    /// The bits, for a host's store.
+    pub fn bits(self) -> u8 {
+        self.0
+    }
+
+    /// The set of `bits` ([`Premises::bits`]), `None` where they name no premise.
+    pub fn from_bits(bits: u8) -> Option<Premises> {
+        (bits & !Self::ALL.0 == 0).then_some(Premises(bits))
+    }
+}
+
+/// What a hook exported under `name` breaks ([module documentation](self), "Premises"):
+/// `setReadWatch` only [`Premise::Read`]; every other hook all three (`OBSERVE`'s own uses are
+/// read where it is imported).
+pub fn hook_premises(name: &str) -> Premises {
+    if name == "setReadWatch" {
+        Premises::READ
+    } else {
+        Premises::ALL
+    }
+}
 
 /// The Solid 2.0.4 exports known to install no hook ([module documentation](self)): the
 /// primitives, control flow, the store and owner helpers, and the runtime helpers Solid's
@@ -229,15 +326,16 @@ pub fn subpath(source: &str) -> bool {
 /// Whether the module's own code may reach one of Solid's hooks ([module
 /// documentation](self), "Reaching one"). Linear in the module.
 pub fn reaches(program: &Program<'_>, scoping: &Scoping, text: &str) -> bool {
+    !reached(program, scoping, text).is_empty()
+}
+
+/// The premises the module's own code may break by a hook it reaches ([module
+/// documentation](self), "Premises" and "Reaching one"). Linear in the module.
+pub fn reached(program: &Program<'_>, scoping: &Scoping, text: &str) -> Premises {
     if text.contains("Solid$$") || scoping.root_unresolved_references().contains_key("require") {
-        return true;
+        return Premises::ALL;
     }
-    let mut walk = Reach {
-        scoping,
-        namespaces: rustc_hash::FxHashSet::default(),
-        member_uses: rustc_hash::FxHashSet::default(),
-        found: false,
-    };
+    let mut walk = Reach::new(scoping);
     // Import declarations first: they are hoisted, and a namespace's member may be read above
     // its declaration.
     for statement in &program.body {
@@ -246,15 +344,7 @@ pub fn reaches(program: &Program<'_>, scoping: &Scoping, text: &str) -> bool {
         }
     }
     walk.visit_program(program);
-    if walk.found {
-        return true;
-    }
-    walk.namespaces.iter().any(|&symbol| {
-        scoping
-            .get_resolved_reference_ids(symbol)
-            .iter()
-            .any(|reference| !walk.member_uses.contains(reference))
-    })
+    walk.finish()
 }
 
 struct Reach<'s> {
@@ -263,7 +353,50 @@ struct Reach<'s> {
     namespaces: rustc_hash::FxHashSet<oxc_syntax::symbol::SymbolId>,
     /// The references to them read as `S.name` with `name` inert.
     member_uses: rustc_hash::FxHashSet<oxc_syntax::reference::ReferenceId>,
-    found: bool,
+    /// The bindings of Solid's `OBSERVE` imported by name.
+    observe: rustc_hash::FxHashSet<oxc_syntax::symbol::SymbolId>,
+    /// The references to them read as `OBSERVE.records…`, `OBSERVE.ownerPath` or
+    /// `OBSERVE.isExcluded` ([module documentation](self), "Premises").
+    observe_uses: rustc_hash::FxHashSet<oxc_syntax::reference::ReferenceId>,
+    found: Premises,
+}
+
+impl<'s> Reach<'s> {
+    fn new(scoping: &'s Scoping) -> Self {
+        Reach {
+            scoping,
+            namespaces: rustc_hash::FxHashSet::default(),
+            member_uses: rustc_hash::FxHashSet::default(),
+            observe: rustc_hash::FxHashSet::default(),
+            observe_uses: rustc_hash::FxHashSet::default(),
+            found: Premises::NONE,
+        }
+    }
+
+    fn found(&mut self, premises: Premises) {
+        self.found = self.found.with(premises);
+    }
+
+    /// What the walk found, with the namespaces and `OBSERVE` bindings used otherwise.
+    fn finish(&self) -> Premises {
+        let escapes =
+            |symbols: &rustc_hash::FxHashSet<oxc_syntax::symbol::SymbolId>,
+             uses: &rustc_hash::FxHashSet<oxc_syntax::reference::ReferenceId>| {
+                symbols.iter().any(|&symbol| {
+                    self.scoping
+                        .get_resolved_reference_ids(symbol)
+                        .iter()
+                        .any(|reference| !uses.contains(reference))
+                })
+            };
+        if escapes(&self.namespaces, &self.member_uses)
+            || escapes(&self.observe, &self.observe_uses)
+        {
+            Premises::ALL
+        } else {
+            self.found
+        }
+    }
 }
 
 impl Reach<'_> {
@@ -271,7 +404,7 @@ impl Reach<'_> {
         let source = import.source.value.display().to_string();
         let source = source.as_str();
         if subpath(source) {
-            self.found = true;
+            self.found(Premises::ALL);
             return;
         }
         if !solid_module(source) || import.import_kind.is_type() {
@@ -280,11 +413,17 @@ impl Reach<'_> {
         for specifier in import.specifiers.iter().flatten() {
             match specifier {
                 ImportDeclarationSpecifier::ImportSpecifier(specifier) => {
-                    if !specifier.import_kind.is_type() && !inert(&specifier.imported.name()) {
-                        self.found = true;
+                    let name = specifier.imported.name();
+                    if specifier.import_kind.is_type() || inert(&name) {
+                    } else if name == "OBSERVE"
+                        && let Some(symbol) = specifier.local.symbol_id.get()
+                    {
+                        self.observe.insert(symbol);
+                    } else {
+                        self.found(hook_premises(&name));
                     }
                 }
-                ImportDeclarationSpecifier::ImportDefaultSpecifier(_) => self.found = true,
+                ImportDeclarationSpecifier::ImportDefaultSpecifier(_) => self.found(Premises::ALL),
                 ImportDeclarationSpecifier::ImportNamespaceSpecifier(namespace) => {
                     if let Some(symbol) = namespace.local.symbol_id.get() {
                         self.namespaces.insert(symbol);
@@ -302,11 +441,12 @@ impl<'a> Visit<'a> for Reach<'_> {
         let source = export.source.value.display().to_string();
         let source = source.as_str();
         if subpath(source) {
-            self.found = true;
+            self.found(Premises::ALL);
         } else if solid_module(source) && !export.export_kind.is_type() {
             for specifier in &export.specifiers {
                 if !specifier.export_kind.is_type() && !inert(&specifier.local.name()) {
-                    self.found = true;
+                    // A facade: its importers may use the hook any way.
+                    self.found(Premises::ALL);
                 }
             }
         }
@@ -316,26 +456,62 @@ impl<'a> Visit<'a> for Reach<'_> {
         let source = export.source.value.display().to_string();
         let source = source.as_str();
         if (solid_module(source) || subpath(source)) && !export.export_kind.is_type() {
-            self.found = true;
+            self.found(Premises::ALL);
         }
     }
 
     fn visit_import_expression(&mut self, import: &ImportExpression<'a>) {
-        self.found = true;
+        self.found(Premises::ALL);
         walk::walk_import_expression(self, import);
     }
 
     fn visit_ts_import_equals_declaration(&mut self, _: &TSImportEqualsDeclaration<'a>) {
-        self.found = true;
+        self.found(Premises::ALL);
     }
 
     fn visit_member_expression(&mut self, member: &MemberExpression<'a>) {
         self.visit_member_expression_only(member);
         walk::walk_member_expression(self, member);
     }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        self.visit_call_only(call);
+        walk::walk_call_expression(self, call);
+    }
 }
 
 impl Reach<'_> {
+    /// [`Reach`]'s reading of one call, its children left to the caller: `OBSERVE.records
+    /// .subscribe(…)`, `OBSERVE.records.observed(…)`, `OBSERVE.ownerPath(…)` and
+    /// `OBSERVE.isExcluded(…)` break no premise (a records listener runs in Solid's `try`).
+    fn visit_call_only(&mut self, call: &CallExpression<'_>) {
+        let Some(member) = call.callee.without_parentheses().as_member_expression() else {
+            return;
+        };
+        let Some(name) = member.static_property_name() else {
+            return;
+        };
+        let object = match (name.as_str(), member.object().without_parentheses()) {
+            (Some("ownerPath" | "isExcluded"), object) => object,
+            (Some("subscribe" | "observed"), Expression::StaticMemberExpression(records))
+                if records.property.name == "records" =>
+            {
+                records.object.without_parentheses()
+            }
+            _ => return,
+        };
+        if let Expression::Identifier(object) = object
+            && let Some(reference) = object.reference_id.get()
+            && self
+                .scoping
+                .get_reference(reference)
+                .symbol_id()
+                .is_some_and(|symbol| self.observe.contains(&symbol))
+        {
+            self.observe_uses.insert(reference);
+        }
+    }
+
     /// [`Reach`]'s reading of one member expression, its children left to the caller.
     fn visit_member_expression_only(&mut self, member: &MemberExpression<'_>) {
         if let Expression::Identifier(object) = member.object()
@@ -362,10 +538,11 @@ impl Reach<'_> {
 /// of the program when its specifier is a literal, which the host follows and reads in turn.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Routes {
-    /// The module's own code may reach a hook: [`reaches`]'s rules for imports, re-exports,
-    /// namespaces and `Solid$$`, and a load of a Solid module or subpath whole (`import("solid-js")`,
-    /// `require("solid-js")`, `import S = require("solid-js")`: the module object escapes).
-    pub hook: bool,
+    /// The premises a hook the module's own code may reach breaks: [`reached`]'s rules for
+    /// imports, re-exports, namespaces and `Solid$$`, and a load of a Solid module or subpath
+    /// whole (`import("solid-js")`, `require("solid-js")`, `import S = require("solid-js")`: the
+    /// module object escapes, [`Premises::ALL`]).
+    pub hook: Premises,
     /// The module loads code the host cannot follow, and what (the first found): `import(x)` or
     /// `require(x)` with a specifier that is no literal, `require` itself passed on or read
     /// (`require.context`, `require.resolve`), `import.meta.glob`, `import.meta.webpackContext`,
@@ -382,12 +559,10 @@ pub struct Routes {
 
 /// [`Routes`] of a module. Linear in the module.
 pub fn routes(program: &Program<'_>, scoping: &Scoping, text: &str) -> Routes {
-    let mut walk = Reach {
-        scoping,
-        namespaces: rustc_hash::FxHashSet::default(),
-        member_uses: rustc_hash::FxHashSet::default(),
-        found: text.contains("Solid$$"),
-    };
+    let mut walk = Reach::new(scoping);
+    if text.contains("Solid$$") {
+        walk.found(Premises::ALL);
+    }
     let mut loads = Loads {
         scoping,
         loads: Vec::new(),
@@ -406,13 +581,11 @@ pub fn routes(program: &Program<'_>, scoping: &Scoping, text: &str) -> Routes {
             }
         }
     }
-    walk.found |= routes_walk(&mut walk, &mut loads, program);
-    let namespace_escapes = walk.namespaces.iter().any(|&symbol| {
-        scoping
-            .get_resolved_reference_ids(symbol)
-            .iter()
-            .any(|reference| !walk.member_uses.contains(reference))
-    });
+    routes_walk(&mut walk, &mut loads, program);
+    let mut hook = walk.finish();
+    if loads.hook {
+        hook = Premises::ALL;
+    }
     // A global `require`, `eval` or `Function` read other than as handled (passed on, a
     // member read, an alias).
     for (name, what) in [
@@ -429,7 +602,7 @@ pub fn routes(program: &Program<'_>, scoping: &Scoping, text: &str) -> Routes {
         }
     }
     Routes {
-        hook: walk.found || namespace_escapes || loads.hook,
+        hook,
         dynamic: loads.dynamic,
         loads: loads.loads,
         pollutes: pollutes(program, scoping),
@@ -722,9 +895,8 @@ impl<'a> Visit<'a> for Pollution<'_> {
     }
 }
 
-/// Visits `program` with [`Reach`]'s visitor and [`Loads`]' at once; whether [`Reach`] found a
-/// route.
-fn routes_walk<'a>(walk: &mut Reach<'_>, loads: &mut Loads<'_>, program: &Program<'a>) -> bool {
+/// Visits `program` with [`Reach`]'s visitor and [`Loads`]' at once.
+fn routes_walk<'a>(walk: &mut Reach<'_>, loads: &mut Loads<'_>, program: &Program<'a>) {
     struct Both<'w, 'r, 'l> {
         walk: &'w mut Reach<'r>,
         loads: &'w mut Loads<'l>,
@@ -769,6 +941,7 @@ fn routes_walk<'a>(walk: &mut Reach<'_>, loads: &mut Loads<'_>, program: &Progra
 
         fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
             self.loads.call(&call.callee, &call.arguments);
+            self.walk.visit_call_only(call);
             walk::walk_call_expression(self, call);
         }
 
@@ -822,7 +995,6 @@ fn routes_walk<'a>(walk: &mut Reach<'_>, loads: &mut Loads<'_>, program: &Progra
     }
     let mut both = Both { walk, loads };
     both.visit_program(program);
-    both.walk.found
 }
 
 /// The module loads [`routes`] collects.
@@ -960,7 +1132,7 @@ mod tests {
         assert_eq!(
             clean,
             Routes {
-                hook: false,
+                hook: Premises::NONE,
                 dynamic: None,
                 loads: [
                     "solid-js", "./side", "./facade", "pkg", "./Page", "./cjs", "./eq"
@@ -972,7 +1144,11 @@ mod tests {
         );
         for (code, hook) in [
             (r#"import { setReadWatch } from "solid-js";"#, true),
-            (r#"import { OBSERVE } from "@solidjs/web";"#, true),
+            (
+                r#"import { OBSERVE } from "@solidjs/web"; OBSERVE.diagnostics.subscribe(f);"#,
+                true,
+            ),
+            (r#"import { OBSERVE } from "@solidjs/web";"#, false),
             (r#"export * from "solid-js";"#, true),
             (
                 r#"export { enableExternalSource } from "@solidjs/signals";"#,
@@ -990,7 +1166,7 @@ mod tests {
             (r#"import S = require("solid-js");"#, true),
             (r#"globalThis.Solid$$;"#, true),
         ] {
-            assert_eq!(read(code).hook, hook, "{code}");
+            assert_eq!(!read(code).hook.is_empty(), hook, "{code}");
         }
         for (code, dynamic) in [
             ("import(name);", "import() of no literal"),
@@ -1057,6 +1233,66 @@ mod tests {
         ] {
             assert!(read(code).pollutes.is_some(), "{code}");
         }
+    }
+
+    #[test]
+    fn hooks_break_their_premises() {
+        for (code, premises) in [
+            (
+                r#"import { OBSERVE } from "solid-js"; OBSERVE.records.subscribe("rerun", f); OBSERVE.ownerPath(o); OBSERVE.isExcluded(o);"#,
+                Premises::NONE,
+            ),
+            (
+                r#"import { OBSERVE as O } from "solid-js"; O.records.observed("create");"#,
+                Premises::NONE,
+            ),
+            (
+                r#"import { OBSERVE } from "solid-js"; OBSERVE.records.emit = f;"#,
+                Premises::ALL,
+            ),
+            (
+                r#"import { OBSERVE } from "solid-js"; const r = OBSERVE.records; r.subscribe("x", f);"#,
+                Premises::ALL,
+            ),
+            (
+                r#"import { OBSERVE } from "solid-js"; OBSERVE.diagnostics.subscribe(f);"#,
+                Premises::ALL,
+            ),
+            (
+                r#"import { OBSERVE } from "solid-js"; const o = OBSERVE; o.records;"#,
+                Premises::ALL,
+            ),
+            (
+                r#"import { OBSERVE } from "solid-js"; OBSERVE["diagnostics"];"#,
+                Premises::ALL,
+            ),
+            (
+                r#"import { OBSERVE } from "solid-js"; OBSERVE.records = x;"#,
+                Premises::ALL,
+            ),
+            (
+                r#"import { setReadWatch } from "solid-js"; setReadWatch(f);"#,
+                Premises::READ,
+            ),
+            (
+                r#"import { enableExternalSource } from "solid-js";"#,
+                Premises::ALL,
+            ),
+            (r#"import { setWriteHook } from "solid-js";"#, Premises::ALL),
+            (r#"export { OBSERVE } from "solid-js";"#, Premises::ALL),
+            (
+                r#"import * as S from "solid-js"; S.OBSERVE.records;"#,
+                Premises::ALL,
+            ),
+        ] {
+            assert_eq!(read(code).hook, premises, "{code}");
+        }
+        assert!(Premises::READ.breaks(Premise::Read) && !Premises::READ.breaks(Premise::Write));
+        assert_eq!(
+            Premises::from_bits(Premises::ALL.bits()),
+            Some(Premises::ALL)
+        );
+        assert_eq!(Premises::from_bits(8), None);
     }
 
     #[test]
