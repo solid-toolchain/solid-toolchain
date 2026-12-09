@@ -136,10 +136,11 @@ export interface TransformOptions {
    * Code extension's pages check no spelling: `render.spellChecker` `false`) and under it
    * (`.gitignore` respected, `node_modules` skipped: a module whose nearest package names
    * React's or Preact's runtime and none of Solid's is compiled by that runtime, found by
-   * `filename`), and its `.css`, `.pcss`, `.postcss`, `.scss` and `.less` files (rules that
-   * keep a press from starting a drag: `pointer-events: none`, `user-drag: none`). Left out:
-   * none is read, as in a host without a root (never the working directory): spelling
-   * unknown, Solid's JSX, no stylesheet. Resolved against the working directory.
+   * `filename`), and the program under it (its modules, stylesheets, pages, images and style
+   * tools' files: whether the style picture is known, whether the builds render the same tree).
+   * Left out: none is read, as in a host without a root (never the working directory), and a
+   * rule whose report one of these facts could silence is silent. Resolved against the working
+   * directory.
    */
   projectRoot?: string;
   /**
@@ -438,11 +439,19 @@ export function prefetchConfigs(): void;
 export function invalidateConfigs(paths: string[]): boolean;
 
 /**
- * Drops the facts read for every `projectRoot` (its manifests and stylesheets): the next compile
- * or dev project that names one reads them again. A host calls it when a `package.json`, a
- * `.gitignore` or a stylesheet changes. A no-op with a binding that predates it.
+ * Drops the facts read for every `projectRoot` (its manifests, stylesheets, pages and modules):
+ * the next compile or dev project that names one reads them again. A no-op with a binding that
+ * predates it.
  */
 export function invalidateProjectFacts(): void;
+
+/**
+ * A file event at `file` (`createdOrRemoved`: created, removed or renamed): drops the facts of
+ * each root it may move (a `package.json`, a stylesheet, a page, an image or a style tool's file
+ * under the root, a module created or removed or whose scan moved, a `package.json` above it).
+ * Whether any was dropped. A dev server calls it on every file event.
+ */
+export function projectFileChanged(file: string, createdOrRemoved?: boolean): boolean;
 
 /** The lint rules `check` and `transform`'s `checks` know, in id order. */
 export function checkRules(): { id: string; description: string }[];

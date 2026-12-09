@@ -128,7 +128,10 @@ fix (the message says to write `<Theme value={…}>`). The facts:
   calls a value import of `createContext` from `solid-js` under any local name, where the host
   attests the specifier Solid's (`Host::resolves`: no alias or resolver redirect).
 - **Nothing gives it a `Provider`**: every value reference to the binding is a JSX tag name or
-  the argument of Solid's `useContext`; no member write, export, or call that receives it.
+  the argument of Solid's `useContext`; no member write, export, or call that receives it. A
+  module-level `const` alias (`const Alias = Theme`, chains too) is the same object: its
+  initializer counts as a reference, and the alias's own references are read the same way;
+  reported only where every member of the group is fully read (review-a, `Alias.Provider`).
 - **TypeScript** (TS2339, `report_where_accepted`): with Solid's types the member is
   TypeScript's error where it checks the file; reported in a file it does not check, elsewhere
   only where the type layer says TypeScript reports nothing at the member (a context typed

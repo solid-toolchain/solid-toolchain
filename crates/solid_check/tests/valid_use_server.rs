@@ -467,10 +467,7 @@ fn a_server_function_helper_from_web() {
         assert_eq!(spans(source, &reported), [expected], "{source}");
     }
     for (source, missing) in [
-        (
-            "export { GET } from \"@solidjs/web\";",
-            Answer::Unknown,
-        ),
+        ("export { GET } from \"@solidjs/web\";", Answer::Unknown),
         (
             "export { GET } from \"@solidjs/web/server-functions\";",
             Answer::Yes,
@@ -489,10 +486,7 @@ fn a_server_function_helper_from_web() {
             "export type { GET } from \"@solidjs/web\";",
             SourceType::tsx(),
         ),
-        (
-            "export { GET } from \"@solidjs/web\";",
-            SourceType::tsx(),
-        ),
+        ("export { GET } from \"@solidjs/web\";", SourceType::tsx()),
     ] {
         assert!(
             imports_run(source, source_type, Answer::Yes, &render).is_empty(),

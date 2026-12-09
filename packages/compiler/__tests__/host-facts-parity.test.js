@@ -63,7 +63,7 @@ describe("projectRoot", () => {
   }
 
   it("is read again after invalidateProjectFacts()", () => {
-    const dir = layout(TABLE.cases[0].files);
+    const dir = layout(TABLE.cases.find((c) => c.name === "draggable, no stylesheet").files);
     const filename = path.join(dir, "src/app.jsx");
     const code = fs.readFileSync(filename, "utf8");
     const check = () =>
@@ -73,6 +73,37 @@ describe("projectRoot", () => {
     expect(check()).toEqual(["2:46"]);
     compiler.invalidateProjectFacts();
     expect(check()).toEqual([]);
+  });
+
+  it("is read again after projectFileChanged() where the file moves the facts", () => {
+    const dir = layout(TABLE.cases.find((c) => c.name === "draggable, no stylesheet").files);
+    const filename = path.join(dir, "src/app.jsx");
+    const code = fs.readFileSync(filename, "utf8");
+    const check = () =>
+      at(compiler.check(code, { filename, projectRoot: dir, rules: { [RULE]: "warn" } }));
+    expect(check()).toEqual(["2:46"]);
+    // A module edited whose scan moves nothing: the facts stay.
+    const other = path.join(dir, "src/other.js");
+    fs.writeFileSync(other, "export const a = 1;\n");
+    expect(compiler.projectFileChanged(other, true)).toBe(true);
+    expect(check()).toEqual(["2:46"]);
+    fs.writeFileSync(other, "export const a = 2;\n");
+    expect(compiler.projectFileChanged(other)).toBe(false);
+    // Now it may give an element a style: read again, silent.
+    fs.writeFileSync(other, "export const a = (el) => { el.style.pointerEvents = 'none'; };\n");
+    expect(compiler.projectFileChanged(other)).toBe(true);
+    expect(check()).toEqual([]);
+    fs.writeFileSync(other, "export const a = 3;\n");
+    expect(compiler.projectFileChanged(other)).toBe(true);
+    expect(check()).toEqual(["2:46"]);
+    // A stylesheet written: always read again.
+    const css = path.join(dir, "src/app.css");
+    fs.writeFileSync(css, ".handle { pointer-events: none; }\n");
+    expect(compiler.projectFileChanged(css, true)).toBe(true);
+    expect(check()).toEqual([]);
+    // Outside the root, or under node_modules: nothing.
+    expect(compiler.projectFileChanged(path.join(dir, "node_modules/x/a.css"))).toBe(false);
+    expect(() => compiler.projectFileChanged("")).toThrow(/takes a file path/);
   });
 
   it("takes render.spellChecker as the project's attestation; the manifests only make it false", () => {

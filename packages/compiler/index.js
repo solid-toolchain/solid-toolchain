@@ -788,10 +788,24 @@ function validateProjectRoot(value) {
   return path.resolve(value);
 }
 
-// The facts read for every `projectRoot` (its manifests, its stylesheets) are read again on the
-// next compile that names one: a host calls it when a `package.json` or a stylesheet changes.
+// The facts read for every `projectRoot` (its manifests, stylesheets, pages, modules) are read
+// again on the next compile that names one.
 function invalidateProjectFacts() {
   if (typeof native.invalidateProjectFacts === "function") native.invalidateProjectFacts();
+}
+
+// A file event: the facts of each root it may move are read again on the next compile (an edit
+// that moves nothing keeps them). A binding that predates it drops every root's facts for a
+// file the scan may read.
+function projectFileChanged(file, createdOrRemoved = false) {
+  if (typeof file !== "string" || file === "") {
+    throw new TypeError("@solidjs/compiler `projectFileChanged` takes a file path");
+  }
+  if (typeof native.projectFileChanged === "function") {
+    return native.projectFileChanged(file, !!createdOrRemoved);
+  }
+  invalidateProjectFacts();
+  return true;
 }
 
 // `render`: what the host knows of the project beyond the compile (the lint rules read it).
@@ -1076,6 +1090,7 @@ module.exports = {
   prefetchConfigs,
   invalidateConfigs,
   invalidateProjectFacts,
+  projectFileChanged,
   resolveChecks,
   analysisCacheStats,
   clearAnalysisCache,

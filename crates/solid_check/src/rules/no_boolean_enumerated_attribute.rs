@@ -8,11 +8,11 @@
 //! `ssrAttribute` on the server (`effective::print`: `true` prints `""`, `false` removes the
 //! attribute). Neither is a keyword of `draggable`: the attribute is then in its `auto` state,
 //! where the element's own default decides (HTML, "The `draggable` attribute"). The report
-//! states only that (the printed value is no keyword), nothing of the drag behaviour, which
-//! CSS (`-webkit-user-drag`) may decide either way (sol-pr22-r2 B2); where the styles keep any
-//! press from starting a drag on the element, whether it is draggable changes nothing, and it
-//! is silent (below, "Styles"). Two cases are reported, the ones where the element's default
-//! is the other state than the boolean names:
+//! states only that (the printed value is no keyword), but it is made only where the wrong
+//! state is observable: a press on the element can start a drag (or, for `false` on an
+//! `<img>`, does), which needs the program's whole style picture known (below, "The style
+//! picture"; review-a B2). Two cases are reported, the ones where the element's default is the
+//! other state than the boolean names:
 //!
 //! - **`true`** (bare, or a value the constants fold to `true`) on an HTML element whose
 //!   `auto` state is not draggable: every element checked but `img` and `embed` (an `a`/`area`
@@ -43,15 +43,19 @@
 //!   writes nothing: a `ref` that only keeps the element (`CheckCx::ref_writes_nothing`) and
 //!   a spread whose keys the module spells, each a plain attribute's
 //!   (`CheckCx::spreads_closed`); an element's own `ref` and `innerHTML` replace its children
-//!   alone. Code a `ref`, a spread or a custom element
+//!   alone. A closed spread's values are primitives (a literal, a constant the facts fold to a
+//!   string, number, boolean, `null` or `undefined` without the realm's built-ins): an object
+//!   or a function there may be a ref, a handler or a getter the runtime runs (review-a B4).
+//!   Code a `ref`, a spread or a custom element
 //!   elsewhere in the module runs at mount is not asked
 //!   (#85 item 4): it may move the element or write the attribute afterwards, as any later
 //!   code may, and the report states what Solid prints for the boolean, not what later code
 //!   does. The element's own `ref` or spread is a writer of the attribute (below), unless the
 //!   `ref` only keeps the element (a `let`/`var` it assigns, a proven signal setter, a key of
-//!   a `const` object read only as `r.key`, a literal kept in a `let`, the platform's
-//!   `focus`/`blur`/`select` now or from the global timers, the module replacing none:
-//!   `CheckCx::ref_writes_nothing`) and the spread is closed.
+//!   a `const` object read only as `r.key`, a literal kept in a `let`:
+//!   `CheckCx::ref_writes_nothing`) and the spread is closed. A `ref` that calls `focus`,
+//!   `blur` or `select` is a writer: focusing runs the page's focus listeners, which may write
+//!   anything (review-a B4).
 //! - **The attribute is what the element keeps**, in each web mode (DOM, hydratable DOM, SSR,
 //!   hydratable SSR): the mode emits the element (`Render::emitted`), and the `draggable`
 //!   sink's writers (`Render::writers`) decide this attribute with no reason that anything else
@@ -73,8 +77,11 @@
 //!   and the server's (`CheckCx::reach`: `Run::Runs` in both, no undecided condition and no
 //!   component between them): the server, rendering that function, prints this element, as
 //!   every mode does above, and the client adopts it. That both render the same functions at
-//!   the same places is hydration's premise (a tree that differs above is a mismatch of its
-//!   own). Where the host attests one build, the client's (`serverRender: false`), only that
+//!   the same places is hydration's premise, which the program must not break above the
+//!   element: no module of the program names a construct that branches on the build
+//!   (`ProgramScan::builds_agree`: `isServer`, `import.meta.env.SSR`, `typeof window`, ...;
+//!   review-a B1, a parent rendering `isServer ? <Server /> : <Client />` around it), read from
+//!   the root; with no root read, silent. Where the host attests one build, the client's (`serverRender: false`), only that
 //!   build runs it: a condition the build may decide through state (`Why::Entangled`, an
 //!   environment read kept in a `let`) is then that build's runtime data, as any data
 //!   condition is.
@@ -89,14 +96,30 @@
 //!   attribute (TS2322, and the value diagnostics a folding expression may raise there, as
 //!   TS2367 or TS2352: sol-pr22-r2 B3).
 //!
-//! - **Styles** (`draggable` only): silent where a press can never start a drag on the
-//!   element (`CheckCx::styles_drag_nothing`): `pointer-events: none` on it or on a JSX
-//!   ancestor (inherited), or `user-drag: none` on it, from its own `style` or utility class
-//!   (`pointer-events-none`), or from a rule of the project's stylesheets the host read
-//!   (`Host::drag_styles`: `solid_project` reads every `.css`, `.pcss`, `.scss` and `.less`
-//!   file under the root) whose selector the element matches with the classes, `id` and
-//!   attributes it is always written with (a class only some renders write proves nothing).
-//!   The answer only ever silences; with no stylesheet read, the markup alone.
+//! - **The style picture** (`draggable` only, `drag_happens`): reported only where a press on
+//!   the element starts a drag, which needs every fact that may stop it known. The host's
+//!   root scan (`solid_semantic::program::ProgramScan::styles_known`, `CheckCx::program_facts`)
+//!   says the program has none of them: every stylesheet plain CSS of paint-only declarations,
+//!   no style tool that generates CSS, no module or page naming a style or interaction
+//!   construct (`STYLE_TOKENS`: `style`, `pointer-events`, `inert`, `hidden`, `<dialog`,
+//!   `addEventListener`, `dragstart`, `mousedown`, `innerHTML`, ...; an `<a href>`), no package
+//!   that may inject one. The module's own other `draggable`s are settled (each on a void
+//!   element, the element itself, or an element that inserts nothing and holds it not: no
+//!   ancestor drags instead). The element has no `width`/`height` (a box that may be empty),
+//!   and a box: for `true`, static text (not a `table`, `head`, `meta` or `body`, which lay
+//!   none out as a text box); an `<img>`'s `src` loads (a `data:image/` URL, an absolute path
+//!   to an image file under the root or its `public/`, the default import of an image file
+//!   beside the module). Anything unknown: silent.
+//!
+//!   A known limit, never provable statically here: a program with any layout or interaction
+//!   style (a `pointer-events: none` on one class, a Tailwind build) needs the cascade, the
+//!   layout and the hit test of the rendered page to say whether a press reaches this element,
+//!   and no engine here runs them; those programs are silent, whatever their styles say about
+//!   this element.
+//! - **The root's facts**: with no root read (`CheckCx::program_facts` none: a bare
+//!   `transform` or `check` without `projectRoot`), nothing is reported unless the host itself
+//!   compiles the module with Solid's transform (`Host::compiles`): which JSX runtime owns the
+//!   module, whether the builds agree and the style picture are the root's.
 //!
 //! No fix: the keyword is not what Solid prints for the boolean, so not an equivalent
 //! rewrite.
@@ -152,7 +175,8 @@
 //! `false`: the project says so, or its manifests make it a VS Code extension, whose webviews
 //! wire no spell checker: microsoft/vscode#214367). The element must be an HTML one in the
 //! client's template, and the same host, hydration, emission, writers and TypeScript facts as
-//! `draggable` hold.
+//! `draggable` hold. With no root read and `spell_checker` not configured, silent: the root's
+//! manifests may say the browser checks no spelling.
 //!
 //! # Not reported
 //!

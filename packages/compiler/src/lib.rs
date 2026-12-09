@@ -65,7 +65,7 @@ pub use options::{
     TransformRefreshOptions, TransformResult, TransformSourceNamesOptions,
 };
 #[cfg(feature = "node")]
-pub use project_facts::invalidate_project_facts;
+pub use project_facts::{invalidate_project_facts, project_file_changed};
 #[cfg(all(feature = "node", feature = "tsrx"))]
 pub use typecheck::{
     ProjectTsrxForTypecheckOptions, TsrxTypecheckEmbeddedRegion, TsrxTypecheckProjectionResult,

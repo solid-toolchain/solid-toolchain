@@ -21,8 +21,11 @@
 //! a file written in a new directory before it watched it, and a directory moved in is one event.
 //!
 //! The configuration file (`--config`, else the root's `solid-check.json`; its directory is
-//! watched too when it is outside the root), and the root's Vite config (the output mode it
-//! declares to Solid's plugin), are read again when edited, created or removed, with the `--rule` and resolution flags applied over it as at startup: new levels
+//! watched too when it is outside the root), the root's Vite config (the output mode it
+//! declares to Solid's plugin), and the root's program scan (a stylesheet, an HTML page, an
+//! image, a style tool's file or a `package.json` written, a module created or removed, or one
+//! whose scan flags or imports' landing moved: `installs::program_moved`), are read again when
+//! edited, created or removed, with the `--rule` and resolution flags applied over it as at startup: new levels
 //! recompute every file's results (`Project::set_checks`), and a changed `resolve` section
 //! replaces the resolver (`Project::set_resolver`). A configuration that does not read (bad
 //! JSON, an unknown preset, rule or level, an explicit `--config` removed) is reported on
@@ -173,6 +176,9 @@ pub fn run(
         let mut settings_changed = false;
         // Files the type layer's answers depend on (configurations, lockfiles, `.d.ts`).
         let mut environment: BTreeSet<PathBuf> = BTreeSet::new();
+        // Files the root's program scan may read (`installs::program_moved`), and whether the
+        // event created or removed them.
+        let mut program_events: Vec<(PathBuf, bool)> = Vec::new();
         // Takes an event in; the paths it created or renamed to (those that are directories
         // are read once the batch gathered, below), and the directories it removed or renamed
         // from (the project's files under them are taken as removed).
@@ -236,6 +242,19 @@ pub fn run(
                             );
                     }
                 }
+                let created_or_removed = matches!(
+                    event.kind,
+                    notify::EventKind::Create(_)
+                        | notify::EventKind::Remove(_)
+                        | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+                );
+                program_events.extend(
+                    event
+                        .paths
+                        .iter()
+                        .filter(|path| path.starts_with(root))
+                        .map(|path| (path.clone(), created_or_removed)),
+                );
                 for path in &event.paths {
                     // By name, or a config an `extends` chain reaches (`./base.json`).
                     if (path
@@ -343,6 +362,18 @@ pub fn run(
                         .is_ignore()
             })
             .collect();
+        // The root's program scan (the style picture, whether the builds agree, the images:
+        // `Config::with_root_facts`): read again with the configuration where a file it reads
+        // may have moved it. The reload rechecks nothing unless the checks it gives differ.
+        if !settings_changed {
+            let scan = loaded
+                .project
+                .checks()
+                .and_then(|checks| checks.program.as_ref());
+            settings_changed = program_events.iter().any(|(path, created_or_removed)| {
+                solid_project::installs::program_moved(scan, root, path, *created_or_removed)
+            });
+        }
         for path in &environment {
             types.environment_changed(path);
             // The program reads it again (a config whose options it merged).

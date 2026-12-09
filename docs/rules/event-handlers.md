@@ -98,3 +98,11 @@ name check first), and the value origins only for such an attribute. `solid-chec
 the same release binary with the rule on and off (`--rule solid/event-handlers=off`), CPU over
 21 interleaved pairs: codeimage 190.0 / 190.0 ms (paired median +0.0 ms), the corpus 790.0 /
 810.0 ms (−10.0 ms): inside the noise (`time`'s 10 ms resolution, load average 27–47).
+
+**A later writer of the same attribute** (review-a B3). Solid applies an element's attributes in
+the order written, the last writer of a name (ASCII case-insensitive, `prop:` the same name)
+winning: a report or a fix on an `on…` attribute that a later attribute or an opaque spread
+replaces would describe a value the element never keeps. Such an attribute is not reported
+(`Element::replaced_later`, one map of last writers per element, built on first need); a
+listener spelling (`onClick`) binds a listener and writes no attribute, so it never replaces
+one.

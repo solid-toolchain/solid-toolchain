@@ -3290,6 +3290,37 @@ fn watch_follows_a_rule_s_options() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The root's program scan in `--watch` (review-a, twin `css-watch`): a stylesheet written, a
+/// module created or one whose scan moved reads the root again, and every file is checked
+/// under the new facts; an edit that moves nothing reloads nothing.
+#[test]
+fn watch_reads_the_program_scan_again() {
+    const APP: &str = "// @ts-nocheck\nexport function D() { return <div draggable>Move</div>; }\n";
+    let dir = attested_project(
+        "program-scan-watch",
+        Some("solid({ ssr: true })"),
+        &[("src/App.jsx", APP)],
+    );
+    let watch = Watch::start(&dir, &[]);
+    watch.started("solid/no-boolean-enumerated-attribute");
+    // A declaration that may keep a press from it: the style picture unknown.
+    std::fs::write(dir.join("src/app.css"), ".x { pointer-events: none; }\n").unwrap();
+    watch.until("App.jsx: no problems");
+    std::fs::write(dir.join("src/app.css"), ".x { color: red; }\n").unwrap();
+    watch.until("solid/no-boolean-enumerated-attribute");
+    // A module created that renders per build, then edited not to.
+    std::fs::write(
+        dir.join("src/env.js"),
+        "import { isServer } from '@solidjs/web';\nexport const where = isServer;\n",
+    )
+    .unwrap();
+    watch.until("App.jsx: no problems");
+    std::fs::write(dir.join("src/env.js"), "export const where = 'client';\n").unwrap();
+    watch.until("solid/no-boolean-enumerated-attribute");
+    drop(watch);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// H1, the watch's cost: a directory created (a build's `dist/`) or a manifest written that
 /// moves nothing checks nothing again; only what is edited is.
 #[test]
@@ -3619,7 +3650,8 @@ fn a_vite_config_attests_what_solid_compiles() {
         row("App.jsx", 2, "removed-api"),
         row("App.jsx", 3, "no-react-specific-props"),
         row("App.jsx", 4, "style-prop"),
-        row("App.jsx", 5, "no-boolean-enumerated-attribute"),
+        // `D`'s `draggable` is silent in all of these projects: `C`'s `style` leaves the style
+        // picture unknown (`a_vite_config_attests_hydration_to_draggable` holds it).
         row("App.jsx", 6, "removed-api"),
         row("App.jsx", 7, "event-handlers"),
         row("Class.jsx", 4, "prefer-structured-class"),
@@ -3639,7 +3671,7 @@ fn a_vite_config_attests_what_solid_compiles() {
             .map(|&index| web[index].clone())
             .collect::<Vec<_>>()
     };
-    assert_eq!(rows(&dir, &[]), pick(&[0, 1, 2, 3, 4, 5]));
+    assert_eq!(rows(&dir, &[]), pick(&[0, 1, 2, 3, 4]));
     std::fs::remove_dir_all(dir).unwrap();
     // `effectWrapper` (B1): absent, the compiler's default binds the class in an effect (the
     // `web` row above); `false` writes it once. Any other value (`null`, which Vite compiles
@@ -3751,13 +3783,7 @@ fn a_vite_config_attests_what_solid_compiles() {
         ),
     ] {
         let dir = attested_project(name, plugin, extra);
-        // `draggable` on `D`'s root needs no option: the element runs whenever its function
-        // does in both builds, so whatever the host compiles, every build prints it.
-        assert_eq!(
-            rows(&dir, &[]),
-            vec![row("App.jsx", 5, "no-boolean-enumerated-attribute")],
-            "{name}"
-        );
+        assert_eq!(rows(&dir, &[]), [], "{name}");
         std::fs::remove_dir_all(dir).unwrap();
     }
     // A test runner's module: Vitest compiles `hydratable: false` whatever `ssr` says, and no
@@ -3782,8 +3808,6 @@ fn a_vite_config_attests_what_solid_compiles() {
             (2, "solid/removed-api"),
             (3, "solid/no-react-specific-props"),
             (4, "solid/style-prop"),
-            // `D`'s root runs whenever its function does in every build.
-            (5, "solid/no-boolean-enumerated-attribute"),
             (6, "solid/removed-api"),
             (7, "solid/event-handlers"),
         ]
@@ -3803,15 +3827,11 @@ fn a_vite_config_attests_what_solid_compiles() {
             ("vitest.config.js", "export default {};\n"),
         ],
     );
-    // The test module's `draggable` on `D`'s root: reported whatever compiles it (it runs
-    // whenever its function does in every build).
-    let mut vitest = web.clone();
-    vitest.insert(6, row("App.test.jsx", 5, "no-boolean-enumerated-attribute"));
-    assert_eq!(rows(&dir, &[]), vitest);
+    assert_eq!(rows(&dir, &[]), web);
     std::fs::remove_dir_all(dir).unwrap();
-    // `draggable` on `D`'s root needs no attestation (it runs whenever its function does in
-    // every build): the one row where nothing is attested.
-    let only_d = vec![row("App.jsx", 5, "no-boolean-enumerated-attribute")];
+    // Where nothing is attested: no row (`D`'s `draggable` needs no attestation, but `C`'s
+    // `style` leaves the style picture unknown).
+    let only_d: Vec<(String, usize, String)> = Vec::new();
     // A monorepo's package (its own Vite config, a workspace above it, another app beside it
     // that compiles its sources): nothing.
     let mono = attested_project(
@@ -3873,7 +3893,7 @@ fn a_vite_config_attests_what_solid_compiles() {
     let dir = attested_project("h1-flags-over", Some("solid({ ssr: true })"), &[]);
     assert_eq!(
         rows(&dir, &["--render", r#"{"hydratable":false}"#]),
-        web[..7]
+        web[..6]
     );
     std::fs::remove_dir_all(dir).unwrap();
     // `solid-check.json`'s `render` and `serverDirective` win over the Vite config.
@@ -3885,8 +3905,67 @@ fn a_vite_config_attests_what_solid_compiles() {
             r#"{ "render": { "hydratable": true }, "serverDirective": false }"#,
         )],
     );
-    assert_eq!(rows(&dir, &[]), pick(&[0, 1, 2, 3, 4, 5]));
+    assert_eq!(rows(&dir, &[]), pick(&[0, 1, 2, 3, 4]));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `solid/no-boolean-enumerated-attribute` under a Vite config that hydrates (`ssr: true`):
+/// reported where the element's JSX runs whenever its function does in both builds, no module
+/// of the program branches on the build (`ProgramScan::builds_agree`, review-a B1) and the
+/// program's style picture is known (review-a B2); silent where either is not.
+#[test]
+fn a_vite_config_attests_hydration_to_draggable() {
+    const APP: &str = "// @ts-nocheck\nexport function D() { return <div draggable>Move</div>; }\n";
+    let rows = |dir: &Path| {
+        let (_, out, err) = run(dir, &["--no-types", "--no-cache"]);
+        assert!(!err.contains("error"), "{err}");
+        attested_reports(&out)
+            .into_iter()
+            .filter(|(_, _, rule)| rule == "solid/no-boolean-enumerated-attribute")
+            .collect::<Vec<_>>()
+    };
+    let reported = vec![(
+        "src/App.jsx".to_owned(),
+        2,
+        "solid/no-boolean-enumerated-attribute".to_owned(),
+    )];
+    for (name, extra, expected) in [
+        ("h1-drag", &[][..], reported.clone()),
+        (
+            "h1-drag-paint",
+            &[("src/app.css", ".x { color: #333; background: #eee; }\n")][..],
+            reported.clone(),
+        ),
+        // A module that renders per build: the server may print another element there.
+        (
+            "h1-drag-is-server",
+            &[(
+                "src/env.js",
+                "import { isServer } from '@solidjs/web';\nexport const where = isServer ? 'server' : 'client';\n",
+            )][..],
+            Vec::new(),
+        ),
+        // A declaration that may keep a press from the element: no cascade engine, silent.
+        (
+            "h1-drag-pointer",
+            &[("src/app.css", ".x { pointer-events: none; }\n")][..],
+            Vec::new(),
+        ),
+        (
+            "h1-drag-style",
+            &[(
+                "src/Other.jsx",
+                "// @ts-nocheck\nexport const O = () => <p style=\"display: none\">x</p>;\n",
+            )][..],
+            Vec::new(),
+        ),
+    ] {
+        let mut files = vec![("src/App.jsx", APP)];
+        files.extend_from_slice(extra);
+        let dir = attested_project(name, Some("solid({ ssr: true })"), &files);
+        assert_eq!(rows(&dir), expected, "{name}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 /// H1 in `--watch`, a directory's contents its events may not name (inotify never reports a

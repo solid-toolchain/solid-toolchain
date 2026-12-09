@@ -69,3 +69,10 @@ The fact: the value origins (`Origins::holds`: a `function` or class declared, a
 to one, never written) or a function or arrow written in place. No fix: whether the author meant
 its result or a handler under another name is not known. TypeScript checks `title` and every
 plain name (TS2322): in a checked file the rule leaves them to it, as for a signal.
+
+## A later writer (review-a B3)
+
+An attribute that a later attribute of the same name (ASCII case-insensitive, `prop:` the same
+name) or an opaque spread replaces is not what the element keeps: Solid applies the attributes
+in the order written, the last writer winning. The rule skips it (`solid_project`'s `Writers`,
+built per element on first need), as `solid/event-handlers` does.

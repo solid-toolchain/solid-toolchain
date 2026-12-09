@@ -157,10 +157,13 @@ pub fn jsx_packages(root: &Path) -> Vec<(String, bool)> {
     packages
 }
 
-/// The directories the program scan never enters: dependencies, the repository, and the
-/// build outputs a project writes (`dist`, `.output`, ...), which copy its own sources.
-const UNSCANNED: [&str; 9] = [
+/// The directories the program scan never enters: dependencies and Vite's cache of them
+/// (`.vite`, a `cacheDir` under the root: copies of packages, which the importing module's
+/// specifier is judged by), the repository, and the build outputs a project writes (`dist`,
+/// `.output`, ...), which copy its own sources.
+const UNSCANNED: [&str; 10] = [
     "node_modules",
+    ".vite",
     ".git",
     "dist",
     "build",
@@ -370,6 +373,70 @@ pub fn program_scan(root: &Path) -> solid_semantic::program::ProgramScan {
     scan.modules.sort_unstable();
     scan.images.sort_unstable();
     scan
+}
+
+/// Whether a file event at `path` may move what [`program_scan`] read of the program under
+/// `root` (`scan`: the scan the host holds, `None` where it holds none). A source module
+/// written in place moves it only where its flags or its relative imports' landing do (its
+/// new text read here: `None` when it is gone); a module created or removed, a stylesheet,
+/// an HTML page, an image, a style tool's file or a `package.json` always may. A path under
+/// [`UNSCANNED`] directories or outside the root never does.
+pub fn program_moved(
+    scan: Option<&solid_semantic::program::ProgramScan>,
+    root: &Path,
+    path: &Path,
+    created_or_removed: bool,
+) -> bool {
+    use solid_semantic::program;
+    let Ok(rest) = path.strip_prefix(root) else {
+        return false;
+    };
+    if rest.components().any(|part| {
+        part.as_os_str()
+            .to_str()
+            .is_some_and(|part| UNSCANNED.contains(&part))
+    }) {
+        return false;
+    }
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !SOURCES.contains(&extension.as_str()) {
+        return unread_style(name, &extension)
+            || matches!(extension.as_str(), "css" | "html" | "htm")
+            || program::IMAGES.contains(&extension.as_str())
+            || name == "package.json";
+    }
+    if created_or_removed {
+        return true;
+    }
+    let Some(scan) = scan else {
+        return true;
+    };
+    let Some(framed) = std::path::absolute(path)
+        .ok()
+        .and_then(|path| path.to_str().map(crate::normalize_path))
+    else {
+        return true;
+    };
+    let Some(&(_, before)) = scan.modules.iter().find(|(module, _)| **module == *framed) else {
+        return true;
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return true;
+    };
+    let directory = path.parent().unwrap_or(root);
+    let outside = program::specifiers(&text).0.into_iter().any(|specifier| {
+        (specifier.starts_with("./") || specifier.starts_with("../"))
+            && !resolves_inside(root, directory, specifier)
+    });
+    outside || program::scan_source(&text) != before
 }
 
 /// Whether a manifest names React's or Preact's runtime and no package of Solid's

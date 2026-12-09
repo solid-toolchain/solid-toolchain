@@ -318,6 +318,14 @@ impl Server {
                     "**/*.{mjs,cjs,mts,cts}".to_owned(),
                     // An app's page, which the build fact reads its client entries from.
                     "**/*.html".to_owned(),
+                    // What the root's program scan reads beyond modules and manifests
+                    // (`installs::program_scan`): stylesheets, pages, images, the files of
+                    // style tools.
+                    "**/*.{css,scss,sass,less,styl,stylus,pcss,postcss,htm,vue,svelte,astro,mdx}"
+                        .to_owned(),
+                    "**/*.{png,jpg,jpeg,gif,webp,avif,svg,bmp,ico}".to_owned(),
+                    "**/{.postcssrc*,postcss.config.*,tailwind.config.*,uno.config.*,unocss.config.*,windi.config.*,panda.config.*,twind.config.*}"
+                        .to_owned(),
                     format!("**/{CONFIG_FILE}"),
                     // `package.json`, `tsconfig*.json`, `jsconfig*.json`, and any JSON file
                     // (a TypeScript config of any name), with the workspace markers.
@@ -635,7 +643,10 @@ impl Server {
                 && self.roots.first().is_some_and(|root| {
                     path.starts_with(&format!("{}/", root.trim_end_matches('/')))
                 });
-            if folder_gone || self.is_config(&path) {
+            if folder_gone
+                || self.is_config(&path)
+                || self.program_moved(&path, change.typ != FileChangeType::CHANGED)
+            {
                 reload = true;
                 // The Vite config is a module the project holds too: updated as one below.
                 if path.ends_with(CONFIG_FILE) {
@@ -1296,6 +1307,25 @@ impl Server {
                                     std::path::Path::new(path),
                                 )))
                 })
+        })
+    }
+
+    /// Whether a file event at `path` may move the first root's program scan
+    /// (`installs::program_moved`: a stylesheet, a page, an image, a style tool's file, a
+    /// manifest, a module created or removed or whose scan moved): the configuration is read
+    /// again, which rechecks nothing unless the checks it gives differ.
+    fn program_moved(&self, path: &str, created_or_removed: bool) -> bool {
+        self.roots.first().is_some_and(|root| {
+            let scan = self
+                .project
+                .checks()
+                .and_then(|checks| checks.program.as_ref());
+            solid_project::installs::program_moved(
+                scan,
+                Path::new(root),
+                Path::new(path),
+                created_or_removed,
+            )
         })
     }
 

@@ -104,9 +104,10 @@ fn the_binding_reads_the_root_as_the_command_line_does() {
         differ += usize::from(with_root != without_root);
         std::fs::remove_dir_all(dir).unwrap();
     }
-    // Each fact silences at least one case: the stylesheets (two), the spell checker, the
-    // packages.
-    assert_eq!(differ, 4);
+    // Without a root nothing is reported: every case the root lets through differs (no
+    // stylesheet, a paint-only one, one in node_modules, a web app's field, a package naming
+    // both runtimes).
+    assert_eq!(differ, 5);
 }
 
 /// The root's facts are kept until `invalidateProjectFacts`: a stylesheet written after the
@@ -115,7 +116,12 @@ fn the_binding_reads_the_root_as_the_command_line_does() {
 fn the_root_is_read_again_after_invalidation() {
     let table = table();
     let rule = table["rule"].as_str().unwrap();
-    let case = &table["cases"][0];
+    let case = table["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "draggable, no stylesheet")
+        .unwrap();
     let dir = layout("invalidation", case["files"].as_object().unwrap());
     let options = || TransformOptions {
         project_root: Some(dir.to_str().unwrap().to_owned()),

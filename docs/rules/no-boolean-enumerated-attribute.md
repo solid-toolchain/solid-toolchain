@@ -13,25 +13,29 @@ draggable, nothing else is). Solid 2.0.4 writes a boolean to it as to any attrib
 
 The report says only that: "`true` on `draggable` renders `draggable=""`, which is not a
 `draggable` keyword; write `draggable="true"`" (and for `false`, that it renders no attribute).
-It claims nothing about whether the element drags, which CSS (`-webkit-user-drag`) may decide
-either way; but where the styles keep any press from starting a drag on the element
-(`pointer-events: none` on it or an ancestor, `user-drag: none` on it), whether it is
-draggable changes nothing, and it is silent ("Styles", below). It is reported where the element's default is the other state than the boolean
-names (`true` on an element not draggable by default, `false` on an `<img>`). Where the project
-may hydrate (`hydratable` or `serverRender` not known `false`), a hydrating client keeps the
-element the server printed, which another branch may have printed with the keyword: there it is
-reported only where the element's JSX runs whenever its function does, in the client's build and
-the server's (`Run::Runs`: no undecided condition, no component between them), so the server
-prints this element. Where the host attests one build, the client's (`serverRender: false`),
+It is made only where the wrong state is observable: a press on the element starts a drag (or,
+for `false` on an `<img>`, does). That needs the program's whole style picture known ("The style
+picture", below): anything unknown is silent. It is reported where the element's default is the
+other state than the boolean names (`true` on an element not draggable by default, `false` on an
+`<img>`). Where the project may hydrate (`hydratable` or `serverRender` not known `false`), a
+hydrating client keeps the element the server printed, which another branch may have printed
+with the keyword: there it is reported only where the element's JSX runs whenever its function
+does, in the client's build and the server's (`Run::Runs`: no undecided condition, no component
+between them), and no module of the program branches on the build (`ProgramScan::builds_agree`:
+no `isServer`, `import.meta.env.SSR`, `typeof window`, ...; review-a B1), so the server prints
+this element. Where the host attests one build, the client's (`serverRender: false`),
 only that build runs the element: a condition the build may decide through state (an environment
 read kept in a `let`, `Why::Entangled`) is that build's runtime data, as any data condition is.
 
 ```jsx
-// view.jsx: unchecked JavaScript, a host with `hydratable: false`
+// view.jsx: unchecked JavaScript, a host with `hydratable: false`, a root whose styles are
+// paint-only plain CSS
 <li draggable>Item</li>                 // reported: "" is not a keyword
-<div draggable={true} />                // reported
-<img src={src} draggable={false} />     // reported: no attribute, no keyword
+<div draggable={true}>Handle</div>      // reported
+<img src="/logo.png" draggable={false} />  // reported: no attribute, no keyword
 
+<div draggable={true} />                // silent: no text, the box may be empty
+<img src={src} draggable={false} />     // silent: whether the image loads is not known
 <div draggable="true" />                // fine
 <div draggable={false} />               // fine: `auto` is not draggable either
 <img draggable />                       // fine: `auto` is draggable
@@ -40,6 +44,11 @@ read kept in a `let`, `Why::Entangled`) is that build's runtime data, as any dat
 ```
 
 There is no fix: the keyword is not an equivalent rewrite of what Solid prints.
+
+Every report needs the root's facts (`solid-check` and the language server read them from their
+root, the compiler's `transform`/`check` from `projectRoot`): which JSX runtime owns the module,
+whether the builds agree, the style picture. With no root read, the rule is silent unless the
+host itself compiles the module with Solid's transform (`Host::compiles`).
 
 ## ARIA states, `spellcheck`, booleans of unknown value
 
@@ -71,9 +80,9 @@ in Solid 2.0.4 (runtime twins on the official compiler and ours):
 | Is the value a boolean? | syntax: a constant (as above), or an expression whose operator always yields one (`!`, `==`/`===`/`!=`/`!==`, `<`/`<=`/`>`/`>=`, `in`, `instanceof`, `&&`/`\|\|` of such) | `??`, a conditional, a call, a signal, a type's word (Solid 2.0.4's types reject `boolean` on these: TS2322) |
 | ARIA: does the role support the state? | one `role` attribute whose constant value is one token among the state's roles (WAI-ARIA 1.2), or none and a `<button>` (implicit `button` role: `aria-pressed`, `aria-expanded`), an HTML element in the client's template; `aria-hidden` on any element; the element keeps that `role` (`Writers::of(Sink::Attribute("role"))`) | another role, a dynamic one, several tokens or attributes, a spread, a `ref`; a custom element, a component |
 | ARIA: does the printed value differ? | `true` → `""`: no value, the default, for all five; `false` → absent, `undefined`, differs for `aria-expanded`, `aria-pressed`, `aria-selected` | `false` on `aria-hidden`, `aria-checked` |
-| `spellcheck`: a text field? | `<textarea>`, `<input>` with no `type` or a constant `text`/`search`/`url` one (any case), no `readonly` or `disabled` Solid always prints; or an editing host, a lowercase non-void HTML element whose one `contenteditable` is bare, `""`, `"true"` or `"plaintext-only"` (any case, and its `contenteditable` kept as written in every mode); a spread on it only where closed (`CheckCx::spreads_closed`: keys the module spells, each a plain lowercase attribute name no check reads, no `ref`, content or handler) (bare, or every value the facts know of it printed: anything but `false`, `null`, `undefined`); an HTML element in the client's template | another type, a dynamic `type`, a field always read-only or disabled (one whose `disabled={busy()}` may be absent is edited then: en-passant's `GameImport.tsx`) |
+| `spellcheck`: a text field? | `<textarea>`, `<input>` with no `type` or a constant `text`/`search`/`url` one (any case), no `readonly` or `disabled` Solid always prints; or an editing host, a lowercase non-void HTML element whose one `contenteditable` is bare, `""`, `"true"` or `"plaintext-only"` (any case, and its `contenteditable` kept as written in every mode); a spread on it only where closed (`CheckCx::spreads_closed`: keys the module spells, each a plain lowercase attribute name no check reads, no `ref`, content or handler, each value a primitive: a literal or a constant the facts fold without the realm's built-ins; review-a B4) (bare, or every value the facts know of it printed: anything but `false`, `null`, `undefined`); an HTML element in the client's template | another type, a dynamic `type`, a field always read-only or disabled (one whose `disabled={busy()}` may be absent is edited then: en-passant's `GameImport.tsx`) |
 | `spellcheck`: does an ancestor decide? | the JSX elements around it (across nested roots: a conditional's, a callback's) write no `spellcheck` in any case and spread nothing but closed spreads (`{...tool()}` where `const tool = () => c ? { toolname: n } : {}`); one a component renders around it is not known (the message says the ancestors decide) | an ancestor writes it or spreads anything else (`{...props}`, `{...rest}`) |
-| `spellcheck`: does the browser check spelling? | `RenderConfig::spell_checker`: known `false` where the project says so (`render.spellChecker: false`) or its manifests (`package.json` at the root or above it) declare `engines.vscode` (a VS Code extension: webviews wire no spell checker, microsoft/vscode#214367), read by `solid-check` and the language server from their root and by the compiler's `transform`/`check` from `projectRoot` (one reader, `Config::with_root_facts`) | that host |
+| `spellcheck`: does the browser check spelling? | `RenderConfig::spell_checker`: known `false` where the project says so (`render.spellChecker: false`) or its manifests (`package.json` at the root or above it) declare `engines.vscode` (a VS Code extension: webviews wire no spell checker, microsoft/vscode#214367), read by `solid-check` and the language server from their root and by the compiler's `transform`/`check` from `projectRoot` (one reader, `Config::with_root_facts`); with no root read and no `spellChecker` configured, unknown | that host, or no root and no configured `spellChecker` |
 
 The rest is `draggable`'s table: the element built, the attribute the sink's sole writer in every
 web mode, the printed text for each value it may be, a build that renders it, what a hydrating
@@ -90,12 +99,37 @@ the rule's verdict on it.
 | Is the value the boolean? | `CheckCx::attribute_value`: `Value::Known(Const::Bool(..))`, or a bare attribute | a choice (`Value::OneOf`), a signal, a prop, a call, a fold through a built-in a program may replace (`Values::relies_on_builtins`: `String(true) === "true"`) |
 | Does the state differ? | `true` on a tag whose `auto` state is not draggable (not `img`, `embed`); `false` on `img` | the states agree |
 | Is the element built? | `Render::built_where_placed(node, Dom)`, or `Render::placed_unless_refs(node, Dom)` where the rule proves every `ref` on its JSX ancestors only keeps its element (`CheckCx::refs_around_write_nothing`) and every spread on it and on them closed (`CheckCx::spreads_closed`); an inserted expression beside it leaves it in place (Solid inserts at a marker and reconciles only what it inserted), and an element's own `ref` and `innerHTML` replace its children alone: the tree as a fresh client builds it, before user code at mount (a `ref`, a spread or a custom element elsewhere may change it afterwards, as any later code may: #85 item 4), read from the element's own template: in a component's JSX child or prop (imported or not, the component unread), a conditional's branch or a `<Show>`'s body, from that template's root down (the client clones it as written and the component inserts the clone through the DOM; whether the component renders it is the reach question, as for any root); not where this module inserts that template below an element that may not render it as built (a `<template>`, a `<noscript>`, a `<select>`, SVG or MathML content, a custom element, an ancestor's spread, `ref` or content writer: review of the recall round) | dropped or replaced by the parser within that template (`<select>`, `<option>`, an ancestor's `innerHTML`, `ref` or spread, `<template>`, `<noscript>`, HTML in foreign content, a client property that may replace children) |
-| Is this attribute what every web mode leaves? | per mode (DOM, hydratable DOM, SSR, hydratable SSR): `Render::emitted`, `Writers::of(Sink::Attribute("draggable"))` with this attribute the winner and no reason (a hydrating client's `ADOPTED` aside: it keeps the hydratable server's markup) | a spread that is not closed, a ref on the element that may run code (not one that only keeps it: a `let`/`var` it assigns, a proven signal setter, a key of a `const` object literal read only as `r.key`, a literal kept in a `let`, the platform's `focus`/`blur`/`select`, now or from the global timers, where the module replaces none: `CheckCx::ref_writes_nothing`), another spelling (`Draggable`, `prop:draggable`), a custom element, a family the parser may rebuild (`MARKUP_ATTRIBUTE`, `MARKUP_FOREIGN`); raw server HTML elsewhere (`MARKUP_RAW`: a spread or a custom element anywhere, an `innerHTML`, a `<script>`) is no reason, as it may keep the parser from building the element but never builds it with another `draggable` |
-| Do the styles let a press drag it? (`draggable`) | `CheckCx::styles_drag_nothing`: `pointer-events: none` on the element or a JSX ancestor in its component (through `solid-js`'s control flow, which renders in place; inherited), `user-drag: none` (any prefix) on the element, from its own `style` (a string or an object literal) or a utility class it always has (`pointer-events-none`, `[-webkit-user-drag:none]`), or from a rule of the project's stylesheets (`Host::drag_styles`, `solid_semantic::styles`: every `.css`, `.pcss`, `.postcss`, `.scss` and `.less` file under the root: `solid-check`'s and the language server's, the compiler's `projectRoot`, none without one; nesting and at-rules read) whose compound it matches with its tag and the classes (a string, a template's whole words, an array's, `clsx`'s or a stylesheet module's member, a key of `true`, both branches' of a condition), `id` and attributes it is always written with; a child combinator's compound by its JSX parent; a descendant's context by an ancestor unless the compound or its parent's asks for a class, `id` or attribute (`.chanwin .kart-img`). A pseudo-element's rule, or a pseudo-class the markup does not show (`:disabled`), selects nothing | (reported) a class only some renders write, `user-drag` on an ancestor, no stylesheet read and nothing in the markup |
+| Is this attribute what every web mode leaves? | per mode (DOM, hydratable DOM, SSR, hydratable SSR): `Render::emitted`, `Writers::of(Sink::Attribute("draggable"))` with this attribute the winner and no reason (a hydrating client's `ADOPTED` aside: it keeps the hydratable server's markup) | a spread that is not closed, a ref on the element that may run code (not one that only keeps it: a `let`/`var` it assigns, a proven signal setter, a key of a `const` object literal read only as `r.key`, a literal kept in a `let`: `CheckCx::ref_writes_nothing`; a `ref` calling `focus`, `blur` or `select` runs the page's focus listeners, which may write anything: review-a B4), another spelling (`Draggable`, `prop:draggable`), a custom element, a family the parser may rebuild (`MARKUP_ATTRIBUTE`, `MARKUP_FOREIGN`); raw server HTML elsewhere (`MARKUP_RAW`: a spread or a custom element anywhere, an `innerHTML`, a `<script>`) is no reason, as it may keep the parser from building the element but never builds it with another `draggable` |
+| Do the styles let a press drag it? (`draggable`) | see "The style picture" below | anything unknown |
 | What does it print? | `effective::print(Sink::Attribute, mode, value)`: `""` for `true`, absent for `false` | (always answered for a boolean) |
 | Does a build render it? | `CheckCx::reach` (`Run::possible`) | both builds `Never` or unknown (an unreferenced function, a dead branch) |
 | Is the element the server prints what a hydrating client adopts? | `RenderConfig::hydratable` known `false`, or `server_render` known `false`; else `CheckCx::reach` is `Run::Runs` in the client's build and the server's (the JSX runs whenever its function does) | the project may hydrate and a condition or a component lies between the function and the element: the hydrating client adopts the server's element, whose writer may be another branch (sol-pr22-r2 B1) |
 | Does TypeScript report it? | Solid 2.0.4's types: `draggable?: "true" \| "false" \| undefined \| false` (a project's may reject `false` too). Every value through `report_where_accepted`, asking TS2322 and the value diagnostics a folding expression raises in the attribute (TS2352, TS2365, TS2367, TS2839, TS2845, TS2872, TS2873): in a checked file reported only where the type layer says none is reported there | a checked file with no type layer, or where TypeScript reports one of them |
+
+## The style picture (`draggable`)
+
+The report is made only where a press on the element starts a drag. A drag needs the press to
+reach the element and the element to have a box: `pointer-events`, `user-drag`, `display`,
+`visibility`, an overlay (`position`, `transform`, negative margins, a fixed size whose content
+overflows under later content), a clip, `inert`, `hidden`, a modal dialog, a `dragstart` or
+`mousedown` listener that cancels it, an ancestor that drags instead (`<a href>`,
+`draggable="true"`) all may decide it (review-a B2, twins under `twins/review-a/`). The rule
+reports only where every one of them is known absent:
+
+| Question | Fact | Silent when |
+| --- | --- | --- |
+| Is the root read? | `CheckCx::program_facts` (`solid-check` and the language server from their root, the compiler from `projectRoot`) | no root (a bare `transform`/`check`) |
+| Is the program's style picture known? | `ProgramScan::styles_known` (`crates/solid_semantic/src/program.rs`, the root scan in `crates/solid_project/src/installs.rs`): every stylesheet plain CSS (its local `@import`s read) whose every declaration is paint-only (`HARMLESS`: colours, backgrounds, borders' colours, fonts' faces, shadows, `cursor`, ...); no preprocessor file, no PostCSS, Tailwind, UnoCSS, ... configuration or `postcss` field; no module or HTML page naming a style or interaction construct (`STYLE_TOKENS`: `style`, `pointer-events`, `inert`, `hidden`, `<dialog`, `addEventListener`, `dragstart`, `mousedown`, `innerHTML`, `setAttribute`, ...; an `<a href>`, a router `<A>`); only Solid's, Vite's and the test runner's packages imported (`QUIET_PACKAGES`); the checked module's own text read in place of its copy on disk | any of them (a single `pointer-events: none` anywhere, a Tailwind build, a `.scss` file, an imported UI kit) |
+| Does an ancestor drag instead? | the module's own `draggable`s settled: each on a void element, on the element itself, or on an element that inserts nothing (no expression, no component) and does not hold it; a page naming `draggable` is unknown | another `draggable` the module may render around it |
+| Does the element have a box? | no `width`/`height` attribute; for `true`, static text among its children, and not a `table`, `head`, `meta` or `body` | an empty element, a sized one |
+| Does an `<img>` load? (`<img>` only) | its `src` is a `data:image/` URL, an absolute path to an image file under the root or its `public/` (`ProgramScan::image`), or the default import of an image file beside the module | any other `src` (a remote URL, a prop, a missing file) |
+
+**Known limit, written down per the bar (no static fact could ever prove it):** a program with
+any layout or interaction style is silent, even where its styles say nothing about this
+element. Whether a press reaches an element there is decided by the cascade, the layout and
+the hit test of the rendered page (a sibling's `position: absolute` may cover it, a fixed size
+may let later content overflow onto it), which needs a CSS and layout engine run on the page's
+real content; none runs here.
 
 ## Runtime evidence
 

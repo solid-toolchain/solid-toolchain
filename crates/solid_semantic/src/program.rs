@@ -209,13 +209,14 @@ pub const BUILD_TOKENS: [&str; 26] = [
 /// runtime and router (whose `<A>` is read as the `<a>` it renders: [`anchors`]), Vite, the
 /// Solid plugin, the test runner. Any other package's code may inject a stylesheet, a
 /// listener or an overlay.
-pub const QUIET_PACKAGES: [&str; 12] = [
+pub const QUIET_PACKAGES: [&str; 13] = [
     "solid-js",
     "@solidjs/web",
     "@solidjs/signals",
     "@solidjs/router",
     "@solidjs/meta",
     "@solidjs/testing-library",
+    "@solidjs/vite-plugin",
     "vite",
     "vite-plugin-solid",
     "vitest",

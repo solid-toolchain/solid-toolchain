@@ -409,6 +409,16 @@ impl<'e> Element<'e, '_> {
                                 (index, attribute.span.start),
                             );
                         }
+                        // `prop:onclick` writes the handler the attribute sets (`attr:` is
+                        // removed in Solid 2: the compile refuses it).
+                        if let JSXAttributeName::NamespacedName(name) = &attribute.name
+                            && name.namespace.name == "prop"
+                        {
+                            last.insert(
+                                name.name.name.to_ascii_lowercase(),
+                                (index, attribute.span.start),
+                            );
+                        }
                     }
                     JSXAttributeItem::SpreadAttribute(spread) => {
                         let Expression::ObjectExpression(object) =

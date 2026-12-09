@@ -604,6 +604,8 @@ fn names_that_are_no_event() {
         "const handler = () => \"f\";\nlet el = <div onfoo={handler} {...{ ONFOO: \"configured\" }} />",
         "const handler = () => \"f\";\nlet el = <div onfoo={handler} {...props} />",
         "const handler = () => \"f\";\nlet el = <div onclick={handler} {...{ onclick: \"go()\" }} />",
+        // `prop:` writes the handler the attribute sets.
+        "const handler = () => \"f\";\nlet el = <div onclick={handler} prop:onclick={null} />",
     ] {
         assert_none(RULE, &unchecked(source));
     }

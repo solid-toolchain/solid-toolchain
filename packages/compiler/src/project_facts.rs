@@ -102,3 +102,35 @@ pub(crate) fn of(root: &str) -> Arc<RootFacts> {
 pub fn invalidate_project_facts() {
     *roots() = None;
 }
+
+/// A file event at `file` (`createdOrRemoved`: created, removed or renamed to or from): drops
+/// the facts of each root read whose program scan it may move
+/// (`solid_project::installs::program_moved`: a stylesheet, a page, an image, a style tool's
+/// file or a `package.json` under the root, a module created or removed, or one whose scan
+/// flags or imports' landing moved) or whose manifests it is (a `package.json` above the root).
+/// Whether any was dropped. A dev server calls it on every file event; an edit that moves
+/// nothing keeps the facts read.
+#[napi(js_name = "projectFileChanged")]
+pub fn project_file_changed(file: String, created_or_removed: Option<bool>) -> bool {
+    let file = absolute(&file);
+    let path = std::path::Path::new(&file);
+    let created_or_removed = created_or_removed.unwrap_or(false);
+    let mut guard = roots();
+    let Some(map) = guard.as_mut() else {
+        return false;
+    };
+    let before = map.len();
+    map.retain(|root, facts| {
+        let root = std::path::Path::new(root);
+        let manifest_above = path.file_name() == Some(std::ffi::OsStr::new("package.json"))
+            && path.parent().is_some_and(|parent| root.starts_with(parent));
+        !(manifest_above
+            || solid_project::installs::program_moved(
+                Some(&facts.program),
+                root,
+                path,
+                created_or_removed,
+            ))
+    });
+    map.len() != before
+}
