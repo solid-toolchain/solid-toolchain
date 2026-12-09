@@ -3,7 +3,10 @@ name: CI
 on:
   push:
     branches: [main]
+  # A draft pull request runs nothing (`changes` is skipped, so every job is) and `ci-ok` fails
+  # on it, so a draft never satisfies the required check; marking it ready starts the full run.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   # The merge queue: each queued pull request is tested on top of main and the entries ahead
   # of it; `ci-ok` (below) is the check the ruleset requires.
   merge_group:
@@ -51,6 +54,8 @@ jobs:
   #   - a pull request merged while behind main falls back to the full run on its own.
   changes:
     name: changes
+    # Not on a draft pull request (above).
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -938,7 +943,12 @@ jobs:
       - name: Every job passed or was skipped
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
+          DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
         run: |
+          if [ "$DRAFT" = true ]; then
+            echo "a draft pull request: CI runs when it is marked ready for review"
+            exit 1
+          fi
           echo "results: $RESULTS"
           for result in $RESULTS; do
             case "$result" in
