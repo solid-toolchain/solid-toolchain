@@ -90463,7 +90463,7 @@ server-fn/client	crates/solid_diff/probes/server-fn-with.js	af64724c8602eb6e - -
 server-fn/client	crates/solid_diff/probes/syntax-early-arguments-static.ts	af64724c8602eb6e - - - - a869a063ded53fe1
 server-fn/client	crates/solid_diff/probes/syntax-early-super-top.ts	af64724c8602eb6e - - - - 6d6e2e2cc9114231
 server-fn/client	packages/compiler/__tests__/directives/fixtures/anonymous-inline/code.js	23010644ac19a281 - - - 3b5268a1311cd38c -
-server-fn/client	packages/compiler/__tests__/directives/fixtures/array-pattern-holes/code.js	9f598cad2ea318a1 - - - 2d56d9cc05d0fffc -
+server-fn/client	packages/compiler/__tests__/directives/fixtures/array-pattern-holes/code.js	597f7e5f24b51011 - - - 2d56d9cc05d0fffc -
 server-fn/client	packages/compiler/__tests__/directives/fixtures/const-arrow/code.js	65e97f4affb0728b - - - cb990b02cdd6f2f4 -
 server-fn/client	packages/compiler/__tests__/directives/fixtures/dead-code-scoped/code.js	8ac0355748110723 - - - 6c2a49919eb97e1c -
 server-fn/client	packages/compiler/__tests__/directives/fixtures/default-arrow/code.js	707d715ab8cb3e41 - - - eb0340046fc804b3 -
@@ -90611,7 +90611,7 @@ server-fn/client-dev	crates/solid_diff/probes/server-fn-with.js	af64724c8602eb6e
 server-fn/client-dev	crates/solid_diff/probes/syntax-early-arguments-static.ts	af64724c8602eb6e - - - - a869a063ded53fe1
 server-fn/client-dev	crates/solid_diff/probes/syntax-early-super-top.ts	af64724c8602eb6e - - - - 6d6e2e2cc9114231
 server-fn/client-dev	packages/compiler/__tests__/directives/fixtures/anonymous-inline/code.js	23010644ac19a281 - - - 3b5268a1311cd38c -
-server-fn/client-dev	packages/compiler/__tests__/directives/fixtures/array-pattern-holes/code.js	919f24b48ca6fcf3 - - - 2d56d9cc05d0fffc -
+server-fn/client-dev	packages/compiler/__tests__/directives/fixtures/array-pattern-holes/code.js	3c301dc3c39c45c3 - - - 2d56d9cc05d0fffc -
 server-fn/client-dev	packages/compiler/__tests__/directives/fixtures/const-arrow/code.js	4df113121c5d9910 - - - cb990b02cdd6f2f4 -
 server-fn/client-dev	packages/compiler/__tests__/directives/fixtures/dead-code-scoped/code.js	02f87400f5d1c364 - - - 6c2a49919eb97e1c -
 server-fn/client-dev	packages/compiler/__tests__/directives/fixtures/default-arrow/code.js	707d715ab8cb3e41 - - - eb0340046fc804b3 -
@@ -90759,7 +90759,7 @@ server-fn/client-source-map	crates/solid_diff/probes/server-fn-with.js	af64724c8
 server-fn/client-source-map	crates/solid_diff/probes/syntax-early-arguments-static.ts	af64724c8602eb6e - - - - a869a063ded53fe1
 server-fn/client-source-map	crates/solid_diff/probes/syntax-early-super-top.ts	af64724c8602eb6e - - - - 6d6e2e2cc9114231
 server-fn/client-source-map	packages/compiler/__tests__/directives/fixtures/anonymous-inline/code.js	23010644ac19a281 37d1cb395508e46e - - 3b5268a1311cd38c -
-server-fn/client-source-map	packages/compiler/__tests__/directives/fixtures/array-pattern-holes/code.js	9f598cad2ea318a1 cc930f4f80fd4ace - - 2d56d9cc05d0fffc -
+server-fn/client-source-map	packages/compiler/__tests__/directives/fixtures/array-pattern-holes/code.js	597f7e5f24b51011 cee1b71b5a7ff44c - - 2d56d9cc05d0fffc -
 server-fn/client-source-map	packages/compiler/__tests__/directives/fixtures/const-arrow/code.js	65e97f4affb0728b 43ced8724fd6ef2f - - cb990b02cdd6f2f4 -
 server-fn/client-source-map	packages/compiler/__tests__/directives/fixtures/dead-code-scoped/code.js	8ac0355748110723 a9dab4e8ef7b381c - - 6c2a49919eb97e1c -
 server-fn/client-source-map	packages/compiler/__tests__/directives/fixtures/default-arrow/code.js	707d715ab8cb3e41 ac96c234f7a51073 - - eb0340046fc804b3 -
