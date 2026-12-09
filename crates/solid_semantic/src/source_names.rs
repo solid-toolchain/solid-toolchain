@@ -348,7 +348,7 @@ fn declared_name<'a>(pattern: &BindingPattern<'a>) -> Option<&'a str> {
     match pattern {
         BindingPattern::BindingIdentifier(id) => Some(id.name.as_str()),
         BindingPattern::ArrayPattern(array) => match array.elements.first()? {
-            Some(BindingPattern::BindingIdentifier(id)) => Some(id.name.as_str()),
+            ArrayPatternElement::BindingIdentifier(id) => Some(id.name.as_str()),
             _ => None,
         },
         _ => None,

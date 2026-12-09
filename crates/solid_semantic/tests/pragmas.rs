@@ -494,8 +494,15 @@ fn agrees_with_tsc_7_on_leading_and_trailing_characters() {
             let source = format!("{header}\nexport const x = 1;\n");
             let allocator = Allocator::default();
             let document = Document::new(&source, name);
-            let module = solid_syntax::parse(&allocator, &document)
-                .unwrap_or_else(|_| panic!("{header:?} parses as {name}"));
+            let parsed = solid_syntax::parse(&allocator, &document);
+            // U+0085 and U+200B are no ECMAScript white space (oxc #30581, oxc 0.162): a
+            // JavaScript file that starts with one is a syntax error, as in Node. TypeScript
+            // files still read them as white space, as tsc does.
+            if name == "a.js" && header.starts_with(['\u{85}', '\u{200b}']) {
+                assert!(parsed.is_err(), "{header:?} is a syntax error as {name}");
+                continue;
+            }
+            let module = parsed.unwrap_or_else(|_| panic!("{header:?} parses as {name}"));
             assert_eq!(ts_check(&module.program), expected, "{header:?} as {name}");
         }
     }

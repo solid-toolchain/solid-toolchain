@@ -538,7 +538,7 @@ impl<'a> Visit<'a> for Collect<'_> {
                 let binding = match (&declarator.id, tuple) {
                     (BindingPattern::ArrayPattern(pattern), true) => match pattern.elements.first()
                     {
-                        Some(Some(BindingPattern::BindingIdentifier(first))) => Some(first),
+                        Some(ArrayPatternElement::BindingIdentifier(first)) => Some(first),
                         _ => None,
                     },
                     (BindingPattern::BindingIdentifier(result), false) => Some(result),

@@ -1057,7 +1057,7 @@ fn plain_pattern(pattern: &BindingPattern<'_>) -> bool {
             array
                 .elements
                 .iter()
-                .flatten()
+                .filter_map(ArrayPatternElement::as_binding_pattern)
                 .all(|element| plain_pattern(element))
                 && array
                     .rest

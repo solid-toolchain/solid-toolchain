@@ -346,7 +346,7 @@ impl Reads {
                 };
                 let first = || match &declarator.id {
                     BindingPattern::ArrayPattern(array) => match array.elements.first() {
-                        Some(Some(BindingPattern::BindingIdentifier(id))) => id.symbol_id.get(),
+                        Some(ArrayPatternElement::BindingIdentifier(id)) => id.symbol_id.get(),
                         _ => None,
                     },
                     _ => None,

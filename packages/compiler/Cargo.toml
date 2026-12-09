@@ -49,12 +49,12 @@ napi = { version = "3.12", default-features = false, features = ["napi4"], optio
 napi-derive = { version = "3.6", optional = true }
 
 [dev-dependencies]
-oxc_allocator = "0.161"
-oxc_ast = "0.161"
-oxc_ast_visit = "0.161"
-oxc_parser = "0.161"
-oxc_sourcemap = "10.0"
-oxc_span = "0.161"
+oxc_allocator = "0.162"
+oxc_ast = "0.162"
+oxc_ast_visit = "0.162"
+oxc_parser = "0.162"
+oxc_sourcemap = "11.0"
+oxc_span = "0.162"
 # `noop` builds the napi layer as plain Rust (no Node-API symbol referenced) so `cargo test`
 # and `cargo bench` link without a Node host. Dev-only: the shipped cdylib is unaffected.
 napi = { version = "3.12", default-features = false, features = ["napi4", "noop"] }

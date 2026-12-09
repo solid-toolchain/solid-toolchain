@@ -4806,17 +4806,19 @@ impl<'a> Visit<'a> for Walk<'_> {
                     // Through type assertions, as for a single binding: they do not run.
                     if let Expression::CallExpression(call) = strip(init) {
                         let plain = |index: usize| match pattern.elements.get(index) {
-                            Some(Some(BindingPattern::BindingIdentifier(id))) => id.symbol_id.get(),
+                            Some(ArrayPatternElement::BindingIdentifier(id)) => id.symbol_id.get(),
                             _ => None,
                         };
-                        let identifier = |element: &Option<BindingPattern<'_>>| {
-                            matches!(element, Some(BindingPattern::BindingIdentifier(_)))
+                        let identifier = |element: &ArrayPatternElement<'_>| {
+                            matches!(element, ArrayPatternElement::BindingIdentifier(_))
                         };
                         let standard = pattern.rest.is_none()
                             && match pattern.elements.as_slice() {
                                 [first] => identifier(first),
                                 [first, second] => {
-                                    (first.is_none() || identifier(first)) && identifier(second)
+                                    (matches!(first, ArrayPatternElement::Elision(_))
+                                        || identifier(first))
+                                        && identifier(second)
                                 }
                                 _ => false,
                             };
