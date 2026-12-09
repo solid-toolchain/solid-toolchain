@@ -106,6 +106,12 @@
 //!   holds its literal, and two such primitives convert without running code. The executes
 //!   filter then asks at the callee; the callee and the getters are tuples declared before the
 //!   scope (no temporal dead zone). Not where the module may install a read hook.
+//! - **No module of the program installs a hook or changes a built-in** (review 3 of lane B,
+//!   B1-B3): the host proves it over the whole program (`RenderConfig::uninstrumented`,
+//!   `solid_project::instrumentation`), or nothing is reported. A dependency's
+//!   `enableExternalSource` may never call a compute function, a first write included (B1); an
+//!   inherited `then` getter runs in Solid's thenable probe of a compute's result and may flush
+//!   (B2); an inherited `ownedWrite` lifts the guard of a signal given an options object (B3).
 //! - **Not server-only code** (`"use server"`, `CheckCx::report`). No text of the module is
 //!   read: a mention of `isServer` or `import.meta.env.SSR` silences nothing by itself.
 //!
@@ -179,6 +185,15 @@ impl Check for NoWriteInPureComputation {
         if loads == Loads::Unproven {
             return;
         }
+        // Review 3 of lane B, B1-B3: a module of the program may install a hook that changes
+        // every premise below (an external source whose `track` never calls the compute
+        // function, a first write included; a write hook; `runRefCallback`), or a built-in
+        // Solid reads (an inherited `then` getter its thenable probe runs, an inherited
+        // `ownedWrite` that lifts the guard). Only the host's proof over the whole program
+        // rules them out (`RenderConfig::uninstrumented`).
+        if !cx.uninstrumented() {
+            return;
+        }
         // A light walk first: the call-graph facts are built only where a tuple's setter is
         // called directly in a function that may be a scope (a necessary condition of a report).
         let mut walk = Walk {
@@ -232,7 +247,7 @@ impl Check for NoWriteInPureComputation {
             owner_writes,
             cleanup,
             meta,
-            many,
+            many: _,
             ..
         } = walk;
         // Merge gate B1: a cleanup registered here may create any scope of the module while
@@ -286,7 +301,7 @@ impl Check for NoWriteInPureComputation {
                 .get_or_init(|| ComponentShapes::find_used(&cx.module.program, calls))
                 .contains(node)
         };
-        let contexts = contexts(calls, &component, &many);
+        let contexts = contexts(calls);
         if contexts.is_empty() {
             return;
         }
@@ -765,11 +780,7 @@ enum Scope {
 }
 
 /// The proven pure scopes, by function.
-fn contexts(
-    calls: &Calls,
-    component: &dyn Fn(NodeId) -> bool,
-    many: &FxHashSet<NodeId>,
-) -> FxHashMap<FnId, Scope> {
+fn contexts(calls: &Calls) -> FxHashMap<FnId, Scope> {
     let mut contexts = FxHashMap::default();
     for (function, role, call) in calls.callbacks() {
         if role != Role::Compute {
@@ -807,42 +818,10 @@ fn contexts(
             contexts.insert(id, Scope::Component(None));
         }
     }
-    // The functions a plain binding holds, collected once: `Calls::plainly_bound` is linear in
-    // the module's plain bindings, and a module may export many components.
-    let plain = std::cell::OnceCell::new();
-    let plainly_bound = |id| {
-        plain
-            .get_or_init(|| calls.plain_bindings().collect::<FxHashSet<FnId>>())
-            .contains(&id)
-    };
-    // Ruling RC: an exported component (component-shaped, `crate::components`), rendered by
-    // Solid's `createComponent` wherever an importer renders it. Escaping by its exports alone
-    // (not passed, stored, read as a member, written into JSX here), held by a plain binding,
-    // and no site of this module but its tags: no direct call. At most one parameter, no rest:
-    // `createComponent` passes props alone, so a function declaring more (`Toast(message,
-    // options)`) is called some other way, maybe where no owner is open. Whether it is entered as an
-    // exported component (P2's conditions, the module loaded: ruling L) is the client's
-    // chains' to say ([`Prefix::new`]).
-    for id in calls.ids() {
-        let function = calls.get(id);
-        if function.kind == FunctionKind::Function
-            && function
-                .node
-                .is_some_and(|node| component(node) && !many.contains(&node))
-            && calls.exported_only(id)
-            && plainly_bound(id)
-            && !function.deferred
-            && !function.derived
-            && calls
-                .sites(id)
-                .iter()
-                .all(|site| site.kind == SiteKind::Callback(Role::Render))
-        {
-            contexts
-                .entry(id)
-                .or_insert(Scope::Component(Some(Premise::RenderedContext)));
-        }
-    }
+    // Review 3 of lane B, B6: an exported component is not an owned render entry. An importer
+    // may call it as a plain function, with no owner (twin `review3/b6-plain-call`: both
+    // builds write and render), so ruling RC's entry (`Premise::RenderedContext`) stays
+    // unused until a host proves every importer's invocation chain owned.
     contexts
 }
 

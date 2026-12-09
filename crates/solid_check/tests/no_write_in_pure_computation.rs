@@ -12,23 +12,37 @@ const RULE: &str = "solid/no-write-in-pure-computation";
 /// (`RenderConfig::uninstrumented`): every `count() + 1` case is silent (a dependency's read
 /// hook may throw at the read: twin `rereview-b/read-hook-dependency.jsx`); the store
 /// updater and the store's `ownedWrite` (no read) stay.
-const UNATTESTED: [usize; 13] = [0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0];
+/// Review 3 of lane B, B1: without it, nothing at all (a dependency's `enableExternalSource`
+/// may never call the compute function, a first write included).
+const UNATTESTED: [usize; 13] = [0; 13];
 
 const IMPORTS: &str = "import { createSignal, createStore, createOptimistic, createOptimisticStore, createMemo, createDeferred, createEffect, createRenderEffect, createTrackedEffect, createProjection, onSettled, onCleanup, untrack, createRoot, runWithOwner, getOwner } from 'solid-js';\n";
 
 /// A DOM compile's render configuration with its own build, the client's
 /// (`RenderConfig::build`, as `solid_compile` sets it): the build the rule judges.
+/// With the host's program fact (`RenderConfig::uninstrumented`): every report rests on it
+/// (review 3 of lane B, B1-B3), so the rule's own premises are tested under it.
 fn client() -> RenderConfig {
     RenderConfig {
         build: Ok(Build::Client),
+        uninstrumented: solid_semantic::host::Known::Known(true),
         ..dom_render()
     }
 }
 
-/// The rule under [`client`] (`support::check`'s host leaves the build unstated, where the rule
-/// is silent).
+/// The rule under [`uninstrumented`]: every report rests on the host's program fact (review 3
+/// of lane B, B1-B3), so the rule's own premises are tested under it.
 fn check(rule: &str, source: &str) -> Vec<Diagnostic> {
-    check_under(rule, source, false, SourceType::tsx(), &client())
+    check_under(rule, source, false, SourceType::tsx(), &uninstrumented())
+}
+
+/// The rule under [`client`] less the program fact: silent (B1).
+fn check_unattested(rule: &str, source: &str) -> Vec<Diagnostic> {
+    let render = RenderConfig {
+        uninstrumented: solid_semantic::host::Known::Unknown,
+        ..client()
+    };
+    check_under(rule, source, false, SourceType::tsx(), &render)
 }
 
 /// [`client`] where the host attests that no other module installs one of Solid's runtime
@@ -103,12 +117,12 @@ fn eslint_plugin_solid_invalid() {
         .map(|source| check_attested(RULE, source).len())
         .collect();
     assert_eq!(found, expected);
-    // Without the host's attestation, no read of a literal signal is proven to complete (a
-    // dependency's read hook runs first): the `count() + 1` cases are silent.
+    // Without the host's program fact nothing is proven: a dependency's hook runs first (a read
+    // hook at the read, an external source in place of the compute: B1).
     let unattested: Vec<usize> = cases::INVALID
         .iter()
         .chain(cases::IMPORTS_INVALID)
-        .map(|source| check(RULE, source).len())
+        .map(|source| check_unattested(RULE, source).len())
         .collect();
     assert_eq!(unattested, UNATTESTED);
     assert_eq!(
@@ -1368,8 +1382,17 @@ fn exported_components() {
             "function C() { const [a, setA] = createSignal(0); setA(1); return <p />; }\nexport { C as D };",
             "setA(1)",
         ),
+        // B6's twin (`route.jsx`; `entry.jsx` calls `Route()` then flushes: `route`, `1`).
+        (
+            "const [value, set] = createSignal(0);\nexport { value };\nexport function Route() { set(1); return <p>route</p>; }",
+            "set(1)",
+        ),
     ] {
-        assert_eq!(found(body), [write], "{body}");
+        // Review 3 of lane B, B6: an importer may call the export as a plain function, with
+        // no owner (twin `review3/b6-plain-call`: both builds render `route` and write `1`).
+        // Silent until a host proves every importer's invocation chain owned.
+        let _ = write;
+        none(body);
     }
     for (name, body) in [
         // B1: a cleanup of the module's own.
@@ -1462,6 +1485,9 @@ fn exported_components() {
     }
 }
 
+/// Review 3 of lane B, B6: ruling RC's exported entry is not taken (see `exported_components`),
+/// so only the module's own chains remain; any order of asking still reports each.
+///
 /// Ruling RC's steps are taken lazily (`Prefix::runs_to`): a write the module's own chains
 /// reach (a module-level memo) needs none, a write in an exported component's own setup the
 /// entry alone, a write in a memo that setup creates the entry and its chains (a memo of the
@@ -1474,14 +1500,6 @@ fn exported_components_any_order() {
         (
             "const [g, setG] = createSignal(0);\nconst mg = createMemo(() => { setG(1); return 1; });",
             "setG(1)",
-        ),
-        (
-            "export function B() { const [b, setB] = createSignal(0); setB(1); return <p />; }",
-            "setB(1)",
-        ),
-        (
-            "export function C() { const [c, setC] = createSignal(0); const m = createMemo(() => { setC(1); return 1; }); return <p>{m()}</p>; }",
-            "setC(1)",
         ),
         (
             "const [e, setE] = createSignal(0);\nconst me = createMemo(() => { setE(1); return 1; });\nexport function E() { return <p>{me()}</p>; }",
@@ -1503,7 +1521,7 @@ fn exported_components_any_order() {
             })
             .collect();
     }
-    assert_eq!(orders.len(), 24);
+    assert_eq!(orders.len(), 2);
     for order in orders {
         let body = order
             .iter()
@@ -1617,7 +1635,7 @@ fn module_memo_reads_a_literal_signal() {
             expected,
             "{body}"
         );
-        assert!(check(RULE, &source).is_empty(), "{body}");
+        assert!(check_unattested(RULE, &source).is_empty(), "{body}");
     }
 }
 
@@ -1699,6 +1717,7 @@ fn run_with_owner_callbacks_hold_the_literal() {
     };
     let unattested = RenderConfig {
         vite_env: Known::Known(true),
+        uninstrumented: Known::Unknown,
         ..client()
     };
     let run = |before: &str, after: &str, render: &RenderConfig| {
@@ -1873,6 +1892,30 @@ fn hooks_installed_anywhere_rereview_b() {
         "import { failure } from \"./support/cycle-peer.js\";\nimport { createMemo, createSignal } from \"solid-js\";\nexport const [value, setValue] = createSignal(0);\nconst [, setTarget] = createSignal(0);\ncreateMemo(() => { setTarget(value() + 1); });",
         "import { createMemo, createSignal, createStore } from \"solid-js\";\nconst [state] = createStore({ first: 0 });\nconst [, setTarget] = createSignal(0);\nstate.first = 1;\ncreateMemo(() => { setTarget(1); });",
     ] {
-        assert!(check(RULE, source).is_empty(), "{source}");
+        assert!(check_unattested(RULE, source).is_empty(), "{source}");
     }
+}
+
+/// Review 3 of lane B, B1-B3 (twins `review3/b1-external-source`, `b2-then-getter`,
+/// `b3-inherited-owned-write`): another module's `enableExternalSource` replaces even the
+/// first compute (both builds print `7`, no guard diagnostic); an inherited `then` getter runs
+/// in Solid's thenable probe and flushes; an inherited `ownedWrite` lifts the guard. Each
+/// module is clean on its own: only the host's program fact (which reads the other module)
+/// rules them out, so without it nothing is reported, the literal first write included.
+#[test]
+fn every_report_rests_on_the_program_fact_review3_b1_b3() {
+    for source in [
+        // B1: `hook.js` installs the external source.
+        "import \"./hook.js\";\nimport { createMemo, createSignal } from \"solid-js\";\nconst [, set] = createSignal(0);\nconst read = createMemo(() => { set(1); return 2; });\nconsole.log(read());",
+        // B2: `then.js` defines `Object.prototype.then`.
+        "import \"./then.js\";\nimport { createSignal, createMemo, runWithOwner } from \"solid-js\";\nconst [value, setValue] = createSignal(0);\nconst [, setTarget] = createSignal(0);\ncreateMemo(() => runWithOwner(null, () => setValue(1n)));\ncreateMemo(() => ({}));\nexport const result = createMemo(() => setTarget(value() + 1));\nexport { value };",
+        // B3: `options.js` defines `Object.prototype.ownedWrite`.
+        "import \"./options.js\";\nimport { createMemo, createSignal, flush } from \"solid-js\";\nconst [value, set] = createSignal(0, { name: \"value\" });\nconst result = createMemo(() => set(1));\nflush();\nconsole.log(result(), value());",
+    ] {
+        assert!(check_unattested(RULE, source).is_empty(), "{source}");
+    }
+    // Under the fact (no module installs one: `solid_project::instrumentation` proves it over
+    // `hook.js` too), B1's literal first write is reported.
+    let source = "import \"./hook.js\";\nimport { createMemo, createSignal } from \"solid-js\";\nconst [, set] = createSignal(0);\nconst read = createMemo(() => { set(1); return 2; });";
+    assert_eq!(spans(source, &check(RULE, source)), ["set(1)"]);
 }
