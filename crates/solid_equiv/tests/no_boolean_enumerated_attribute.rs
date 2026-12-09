@@ -1028,3 +1028,73 @@ fn aria_states_and_spellcheck_print_no_keyword() {
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+/// Review (lane a): a spread whose values are all primitives may still run user code when the
+/// spread is evaluated: a conditional's test (a call, a prop's getter), a comma's operands,
+/// `void f()`, an assignment through a setter. That code may queue a write of the attribute,
+/// which leaves the element in the state the boolean names: the spread is not closed
+/// (`CheckCx::spreads_closed` needs proof that evaluating it runs no user code), and the rule
+/// is silent. Each probe's writer queues `setAttribute("draggable", "true")` on the target;
+/// the DOM builds, read one task later, show the meant state.
+const LATE_WRITERS: &[&str] = &[
+    "{...(later() ? { title: \"s\" } : {})}",
+    "{...(later() && { title: \"s\" })}",
+    "{...{ title: (later(), \"s\") }}",
+    "{...{ title: void later() }}",
+    "{...{ title: (sink.v = \"s\") }}",
+    "{...(sink.flag ? { title: \"s\" } : {})}",
+    "{...made()}",
+];
+
+/// A late writer's module: `later()` (and the `sink` object's setter and getter) queue the
+/// write; the client builds read the target once the queued work has run.
+fn late_module(spread: &str, footer: bool) -> String {
+    let mut source = String::from(if footer { HEADER } else { "// @ts-nocheck\n" });
+    // The writer's names are built (as a module the program scan does not read holds them: a
+    // package's): the module's text names `draggable` and no DOM method, so the rule's picture
+    // of the module is the one it has for a writer it cannot see.
+    source += "let root;\nconst NAME = \"drag\" + \"gable\", FIND = \"query\" + \"Selector\", SET = \"set\" + \"Attribute\";\nfunction later() {\n  queueMicrotask(() => root?.[FIND]?.(\"#t\")?.[SET](NAME, \"true\"));\n  return true;\n}\nconst sink = { set v(x) { later(); }, get flag() { return later(); } };\nconst made = () => (later() ? { title: \"s\" } : {});\n";
+    if !footer {
+        source += "const YES = true;\n";
+    }
+    source +=
+        &format!("export const App = () => <div {spread}><b id=\"t\" draggable>x</b></div>;\n");
+    if footer {
+        source += "declare function m(name: string): void;\nif (isServer) m(\"html \" + renderToString(App));\nelse {\n  root = App();\n  globalThis.done = new Promise((resolve) => setTimeout(resolve, 0)).then(() => {\n    const el = root.querySelector(\"#t\");\n    m(el ? \"dom \" + JSON.stringify([el.getAttribute(\"draggable\"), el.draggable]) : \"dom absent\");\n  });\n}\n";
+    }
+    source
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn a_spread_that_runs_user_code_is_not_closed() {
+    let readings = builds_of(
+        LATE_WRITERS
+            .iter()
+            .map(|spread| late_module(spread, true))
+            .collect(),
+        "late",
+    );
+    let mut failures = Vec::new();
+    for (index, spread) in LATE_WRITERS.iter().enumerate() {
+        if reported(&late_module(spread, false), Known::Known(false)) {
+            failures.push(format!("{spread}: reported"));
+        }
+        // The DOM builds (fresh client and hydratable client, both environments) end in the
+        // state `draggable` names: a report would be a false positive.
+        let mut dom = 0;
+        for line in readings[2 * index..2 * index + 2].concat() {
+            if line.contains(" server: ") {
+                continue;
+            }
+            match state(&line) {
+                Ok(Some(true)) => dom += 1,
+                other => failures.push(format!("{spread}: {line}: {other:?}")),
+            }
+        }
+        if dom != 4 {
+            failures.push(format!("{spread}: {dom} DOM readings"));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}

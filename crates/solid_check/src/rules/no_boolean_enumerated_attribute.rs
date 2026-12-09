@@ -46,6 +46,11 @@
 //!   alone. A closed spread's values are primitives (a literal, a constant the facts fold to a
 //!   string, number, boolean, `null` or `undefined` without the realm's built-ins): an object
 //!   or a function there may be a ref, a handler or a getter the runtime runs (review-a B4).
+//!   And evaluating the spread runs no user code (`CheckCx::runs_no_code`: no call but a
+//!   plain signal's read, no member read, no assignment, no conversion of an unknown value,
+//!   in the values and in a `?:`'s test or a `&&`'s left side): a prop's getter, a call or a
+//!   setter there may queue a write of the attribute (review lane-a, runtime twins
+//!   `LATE_WRITERS`).
 //!   Code a `ref`, a spread or a custom element
 //!   elsewhere in the module runs at mount is not asked
 //!   (#85 item 4): it may move the element or write the attribute afterwards, as any later

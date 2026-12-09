@@ -3,9 +3,10 @@
 
 use oxc_ast::ast::{
     ArrowFunctionBody, BindingPattern, Expression, JSXAttributeItem, JSXElement, LogicalOperator,
-    ObjectPropertyKind, PropertyKey, Statement, VariableDeclarator,
+    ObjectPropertyKind, PropertyKey, Statement, UnaryOperator, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
+use oxc_syntax::operator::BinaryOperator;
 use oxc_syntax::symbol::SymbolId;
 
 use crate::CheckCx;
@@ -19,7 +20,8 @@ impl CheckCx<'_, '_> {
     /// a lowercase attribute name (letters, digits, `-`: no property, no `prop:` or `on:`
     /// prefix), not an event handler's (`on…`), not `ref`, `children`, `is`, nor `spellcheck`,
     /// `contenteditable`, `draggable`, `role`, `type`, `readonly` or `disabled`, which the checks
-    /// read. Then the spread writes attributes the check does not read, the same at every update.
+    /// read; evaluating the spread runs no user code ([`CheckCx::spread_keys`]). Then the spread
+    /// writes attributes the check does not read, the same at every update.
     /// `true` with no spread.
     pub(crate) fn spreads_closed(&self, element: &JSXElement<'_>, sinks: &[&str]) -> bool {
         element
@@ -58,12 +60,16 @@ impl CheckCx<'_, '_> {
             })
     }
 
-    /// Every key `value`, a JSX spread's argument, may hold, where the module spells them all:
+    /// Every key `value`, a JSX spread's argument, may hold, where the module spells them all
+    /// and evaluating the argument runs no user code ([`Self::runs_no_code`]: code run there
+    /// may queue a write of anything, review lane-a, twins
+    /// `solid_equiv::no_boolean_enumerated_attribute::LATE_WRITERS`):
     ///
     /// - an object literal of plain data properties (no spread, getter, setter, method,
     ///   computed key or `__proto__`), each holding a primitive ([`Self::primitive`]);
     /// - `c ? a : b` (either's), `c && a` (`a`'s: `c` falsy is a falsy primitive, which spreads
-    ///   no key, the empty string included), `a || b` and `a ?? b` (both's);
+    ///   no key, the empty string included), `a || b` and `a ?? b` (both's), where `c` runs no
+    ///   user code;
     /// - a call with no arguments of a `const` the module declares once, initialized with a
     ///   non-async arrow whose body (an expression, or a block of one `return`) is one of these.
     ///
@@ -81,6 +87,17 @@ impl CheckCx<'_, '_> {
     /// substitution), the global `undefined`, or a value the constants know as a primitive
     /// without relying on the realm's built-ins. Coercing it to text runs no user code.
     fn primitive(&self, value: &Expression<'_>) -> bool {
+        let value = crate::rules::unwrap_ts(value).without_parentheses();
+        // The constants fold `(f(), "s")`, `void f()` and `o.p = "s"` to a primitive, and each
+        // runs code first.
+        if !self.runs_no_code(value) {
+            return false;
+        }
+        self.known_primitive(value)
+    }
+
+    /// Whether the constants know `value` as a primitive without the realm's built-ins.
+    fn known_primitive(&self, value: &Expression<'_>) -> bool {
         let value = crate::rules::unwrap_ts(value).without_parentheses();
         match value {
             Expression::StringLiteral(_)
@@ -102,6 +119,103 @@ impl CheckCx<'_, '_> {
                         )
                     )
             }
+        }
+    }
+
+    /// Whether evaluating `value` runs no code but the engine's and Solid's: no call (but a
+    /// proven plain signal's read, `s()`: [`solid_semantic::calls::Calls::kind`] known, not a
+    /// derived signal's, which runs its function), no member read (a getter, a `Proxy`), no
+    /// assignment (a setter), no conversion of a value not known as a primitive (`valueOf`,
+    /// `toString`, `Symbol.toPrimitive`). Each part is one of:
+    ///
+    /// - a literal, a template with no substitution, a function or arrow expression (made,
+    ///   not run);
+    /// - a binding the module declares or imports (a read of a binding runs no code; a global's
+    ///   may be a getter of the global object), or the global `undefined`, `NaN`, `Infinity`
+    ///   where unshadowed (not writable, not configurable);
+    /// - `!`, `typeof`, `void` of one (`typeof` and `!` convert nothing: ToBoolean runs no
+    ///   code), or `-`, `+`, `~` of a known primitive;
+    /// - `===`, `!==` of two, or any other binary operator (`in` and `instanceof` excepted:
+    ///   a `Proxy`'s `has`, `Symbol.hasInstance`) of two known primitives;
+    /// - `&&`, `||`, `??`, `?:` and `,` of these, every operand (taken or not).
+    pub(crate) fn runs_no_code(&self, value: &Expression<'_>) -> bool {
+        let value = crate::rules::unwrap_ts(value).without_parentheses();
+        match value {
+            Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+            | Expression::BigIntLiteral(_)
+            | Expression::ArrowFunctionExpression(_)
+            | Expression::FunctionExpression(_) => true,
+            Expression::TemplateLiteral(template) => template.expressions.is_empty(),
+            Expression::Identifier(identifier) => {
+                let scoping = &self.facts.scoping;
+                match identifier
+                    .reference_id
+                    .get()
+                    .and_then(|reference| scoping.get_reference(reference).symbol_id())
+                {
+                    Some(_) => true,
+                    None => matches!(identifier.name.as_str(), "undefined" | "NaN" | "Infinity"),
+                }
+            }
+            Expression::UnaryExpression(unary) => match unary.operator {
+                UnaryOperator::LogicalNot | UnaryOperator::Typeof | UnaryOperator::Void => {
+                    self.runs_no_code(&unary.argument)
+                }
+                UnaryOperator::UnaryNegation
+                | UnaryOperator::UnaryPlus
+                | UnaryOperator::BitwiseNot => {
+                    self.runs_no_code(&unary.argument) && self.known_primitive(&unary.argument)
+                }
+                UnaryOperator::Delete => false,
+            },
+            Expression::BinaryExpression(binary) => {
+                let both = self.runs_no_code(&binary.left) && self.runs_no_code(&binary.right);
+                match binary.operator {
+                    BinaryOperator::StrictEquality | BinaryOperator::StrictInequality => both,
+                    BinaryOperator::In | BinaryOperator::Instanceof => false,
+                    _ => {
+                        both && self.known_primitive(&binary.left)
+                            && self.known_primitive(&binary.right)
+                    }
+                }
+            }
+            Expression::LogicalExpression(logical) => {
+                self.runs_no_code(&logical.left) && self.runs_no_code(&logical.right)
+            }
+            Expression::ConditionalExpression(conditional) => {
+                self.runs_no_code(&conditional.test)
+                    && self.runs_no_code(&conditional.consequent)
+                    && self.runs_no_code(&conditional.alternate)
+            }
+            Expression::SequenceExpression(sequence) => sequence
+                .expressions
+                .iter()
+                .all(|expression| self.runs_no_code(expression)),
+            Expression::CallExpression(call) => {
+                // `s()`: a proven plain signal's accessor (`createSignal(value)`), whose read
+                // runs Solid's code alone.
+                if !call.arguments.is_empty() || call.optional {
+                    return false;
+                }
+                let Expression::Identifier(callee) = call.callee.without_parentheses() else {
+                    return false;
+                };
+                let scoping = &self.facts.scoping;
+                callee
+                    .reference_id
+                    .get()
+                    .and_then(|reference| scoping.get_reference(reference).symbol_id())
+                    .is_some_and(|symbol| {
+                        matches!(
+                            self.calls().kind(symbol),
+                            solid_semantic::calls::Kinded::Known(_)
+                        )
+                    })
+            }
+            _ => false,
         }
     }
 
@@ -132,13 +246,20 @@ impl CheckCx<'_, '_> {
                 Some(())
             }
             Expression::ConditionalExpression(conditional) => {
+                if !self.runs_no_code(&conditional.test) {
+                    return None;
+                }
                 self.keys_of(&conditional.consequent, keys, depth)?;
                 self.keys_of(&conditional.alternate, keys, depth)
             }
             Expression::LogicalExpression(logical) => {
                 // `c && a`: `c` falsy spreads as itself; only a falsy boolean, `null`,
                 // `undefined`, `0`, `NaN` or `""` (none with a key) is: so `a`'s keys.
-                if logical.operator != LogicalOperator::And {
+                if logical.operator == LogicalOperator::And {
+                    if !self.runs_no_code(&logical.left) {
+                        return None;
+                    }
+                } else {
                     self.keys_of(&logical.left, keys, depth)?;
                 }
                 self.keys_of(&logical.right, keys, depth)

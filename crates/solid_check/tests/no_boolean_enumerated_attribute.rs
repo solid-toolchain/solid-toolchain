@@ -1335,15 +1335,18 @@ fn a_ref_d_editing_host_with_its_own_markup() {
 #[test]
 fn closed_spreads() {
     let answers = |body: &str| {
-        let source = format!("export function App(props) {{\n{body}\n}}\n");
+        let source = format!(
+            "import {{ createSignal }} from \"solid-js\";\nexport function App(props) {{\n{body}\n}}\n"
+        );
         run(&JSX, &source).0.len()
     };
     for body in [
-        "const tool = () => props.words ? { toolparamdescription: \"on\" } : {};\nreturn <input type=\"search\" {...tool()} spellcheck={false} />;",
-        "const tool = () => { return props.on && { \"data-tool\": `tool` }; };\nreturn <input {...tool()} spellcheck={false} />;",
+        "const words = props.words;\nconst tool = () => words ? { toolparamdescription: \"on\" } : {};\nreturn <input type=\"search\" {...tool()} spellcheck={false} />;",
+        "const [on] = createSignal(false);\nconst tool = () => { return on() && { \"data-tool\": `tool` }; };\nreturn <input {...tool()} spellcheck={false} />;",
+        "const [on] = createSignal(false);\nreturn <input {...(!on() && typeof on === \"function\" ? { title: -1 } : { title: void 0 })} spellcheck={false} />;",
         "return <input type=\"search\" {...{ \"data-x\": \"1\" }} spellcheck={false} />;",
         "const LABEL = \"Name\";\nreturn <input spellcheck={false} {...{ \"aria-label\": LABEL }} />;",
-        "const form = () => (props.tool ? { toolname: null } : {});\nreturn <form {...form()}><input spellcheck={false} /></form>;",
+        "const tool = props.tool;\nconst form = () => (tool ? { toolname: null } : {});\nreturn <form {...form()}><input spellcheck={false} /></form>;",
         "return <section {...{ \"data-a\": 1 }}><img src=\"/logo.png\" draggable={false} /></section>;",
     ] {
         assert_eq!(answers(body), 1, "{body}");
@@ -1372,6 +1375,25 @@ fn closed_spreads() {
         "return <input {...{ ...props.o }} spellcheck={false} />;",
         "return <input {...(props.s || {})} spellcheck={false} />;",
         "return <form {...props}><input spellcheck={false} /></form>;",
+        // Evaluating the spread runs user code (review lane-a; runtime twins
+        // `solid_equiv::no_boolean_enumerated_attribute::LATE_WRITERS`): a prop's getter, a
+        // call, a member read, a setter, a global, a derived signal, a conversion; any of them
+        // may queue a write of the attribute.
+        "const tool = () => props.words ? { toolparamdescription: \"on\" } : {};\nreturn <input type=\"search\" {...tool()} spellcheck={false} />;",
+        "const tool = () => { return props.on && { \"data-tool\": `tool` }; };\nreturn <input {...tool()} spellcheck={false} />;",
+        "return <input {...(later() ? { title: \"s\" } : {})} spellcheck={false} />;",
+        "return <input {...{ title: (later(), \"s\") }} spellcheck={false} />;",
+        "return <input {...{ title: void later() }} spellcheck={false} />;",
+        "return <input {...{ title: (sink.v = \"s\") }} spellcheck={false} />;",
+        "return <input {...(globalFlag ? { title: \"s\" } : {})} spellcheck={false} />;",
+        "const on = () => later();\nreturn <input {...(on() ? { title: \"s\" } : {})} spellcheck={false} />;",
+        "const [on] = createSignal(() => later());\nreturn <input {...(on() ? { title: \"s\" } : {})} spellcheck={false} />;",
+        "const [on] = createSignal(false);\nreturn <input {...(on(1) ? { title: \"s\" } : {})} spellcheck={false} />;",
+        "const o = props.o;\nreturn <input {...(o == 1 ? { title: \"s\" } : {})} spellcheck={false} />;",
+        "const o = props.o;\nreturn <input {...(\"k\" in o ? { title: \"s\" } : {})} spellcheck={false} />;",
+        "const o = props.o;\nreturn <input {...(-o ? { title: \"s\" } : {})} spellcheck={false} />;",
+        "const o = props.o;\nreturn <input {...{ title: `${o}` }} spellcheck={false} />;",
+        "const form = () => (props.tool ? { toolname: null } : {});\nreturn <form {...form()}><input spellcheck={false} /></form>;",
     ] {
         assert_eq!(answers(body), 0, "{body}");
     }
