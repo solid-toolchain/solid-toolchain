@@ -213,7 +213,9 @@ pub(super) fn run(cx: &mut CheckCx<'_, '_>) {
             .get_resolved_references(symbol)
             .filter(|reference| reference.is_value())
             .count();
-        holders.get(&symbol).is_some_and(|holder| holder.uses == values)
+        holders
+            .get(&symbol)
+            .is_some_and(|holder| holder.uses == values)
     };
     // A context some holder holds: that holder must be counted too.
     let held_by = |context: SymbolId| -> Vec<SymbolId> {
@@ -313,7 +315,8 @@ impl Uses<'_> {
         reference: Option<oxc_syntax::reference::ReferenceId>,
         key: &str,
     ) -> Option<(SymbolId, SymbolId)> {
-        let symbol = reference.and_then(|reference| self.scoping.get_reference(reference).symbol_id())?;
+        let symbol =
+            reference.and_then(|reference| self.scoping.get_reference(reference).symbol_id())?;
         let holder = self.holders.get_mut(&symbol)?;
         let context = *holder.keys.get(key)?;
         holder.uses += 1;
@@ -321,7 +324,10 @@ impl Uses<'_> {
     }
 
     /// A context read as `expression`: `Theme` (counted) or `holder.key` (the holder's use).
-    fn read(&mut self, expression: &Expression<'_>) -> Option<(SymbolId, Option<SymbolId>, String)> {
+    fn read(
+        &mut self,
+        expression: &Expression<'_>,
+    ) -> Option<(SymbolId, Option<SymbolId>, String)> {
         match expression.without_parentheses() {
             Expression::Identifier(identifier) => {
                 let symbol = self.context(identifier.reference_id.get())?;

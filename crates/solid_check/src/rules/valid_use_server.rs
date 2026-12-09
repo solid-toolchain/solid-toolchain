@@ -232,7 +232,7 @@ fn namespace_calls(cx: &CheckCx<'_, '_>) -> Vec<(solid_kernel::Span, String)> {
             if !self.namespaces.contains(&symbol) || !SERVER_FUNCTIONS.contains(&name) {
                 return;
             }
-            let span = solid_kernel::Span::from(member.property.span);
+            let span = member.property.span;
             if [Build::Client, Build::Server]
                 .into_iter()
                 .all(|build| self.cx.dead(span, build))
