@@ -590,6 +590,12 @@ fn confine(element: &Element, effective: &mut Effective, placement: Placement) {
         .map(|attribute| name_sink(&attribute.name, tag))
         .collect();
     let mut known = vec![true; effective.attributes.len()];
+    // The content's sources, and the `innerHTML` written over a `<textarea>`'s static default
+    // value (`over_default_value`: the template holds the default, its pair is known).
+    let content_sources: Vec<usize> = (0..effective.attributes.len())
+        .filter(|&index| names[index] == CONTENT)
+        .collect();
+    let defaulted = over_default_value(element, effective, &content_sources, placement.p_open);
     // Two attributes in one sink (a `prop:` the server leaves out writes nothing there).
     let mut written: Vec<usize> = (0..effective.attributes.len())
         .filter(|&index| {
@@ -599,7 +605,7 @@ fn confine(element: &Element, effective: &mut Effective, placement: Placement) {
     written.sort_unstable_by(|a, b| names[*a].cmp(&names[*b]));
     for pair in written.windows(2) {
         solid_kernel::work::tick();
-        if names[pair[0]] == names[pair[1]] {
+        if names[pair[0]] == names[pair[1]] && !(defaulted.is_some() && names[pair[0]] == CONTENT) {
             known[pair[0]] = false;
             known[pair[1]] = false;
         }
@@ -658,9 +664,6 @@ fn confine(element: &Element, effective: &mut Effective, placement: Placement) {
         }
     }
     // The content.
-    let content_sources: Vec<usize> = (0..effective.attributes.len())
-        .filter(|&index| names[index] == CONTENT)
-        .collect();
     let children = &effective.content.children;
     // Static children the fresh client's template holds are written before a lone
     // `innerHTML`, which replaces them: no source of their own then.
@@ -668,8 +671,13 @@ fn confine(element: &Element, effective: &mut Effective, placement: Placement) {
         content_sources[..],
         [only] if over_static_children(element, effective, only, placement.p_open)
     );
-    let sources = content_sources.len() + usize::from(!children.is_empty() && !templated);
-    let writer = match (sources, content_sources.first()) {
+    // A `<textarea>`'s static default value is its template's text too.
+    let sources = match defaulted {
+        Some(_) => 1,
+        None => content_sources.len() + usize::from(!children.is_empty() && !templated),
+    };
+    let first = defaulted.as_ref().or(content_sources.first());
+    let writer = match (sources, first) {
         (0, _) => match effective.content.writer {
             ContentWriter::None => ContentWriter::None,
             _ => ContentWriter::Unknown,
@@ -1380,11 +1388,55 @@ fn dom_content_sources(element: &Element, effective: &mut Effective, p_open: boo
     {
         return;
     }
+    // A `<textarea>`'s static default value under `innerHTML` (`over_default_value`).
+    if promoted.is_empty()
+        && let Some(inner) = over_default_value(element, effective, &sources, p_open)
+    {
+        effective.content.writer = ContentWriter::Attribute {
+            index: inner,
+            key: ContentKey::InnerHtml,
+        };
+        return;
+    }
     for &index in sources.iter().chain(&promoted) {
         solid_kernel::work::tick();
         unknown(&mut effective.attributes[index]);
     }
     effective.content.writer = ContentWriter::Unknown;
+}
+
+/// Of a `<textarea>`'s two content `sources`, its static default value and an `innerHTML` the
+/// fresh client writes over it ([`over_static_children`]), the `innerHTML`: the default value is
+/// the template's text, written before the element's code runs, whose `innerHTML` then replaces
+/// it (review 3 of lane B, F1; `solid_compile/tests/inner_html_over_children.rs` pins the
+/// template). `None` otherwise.
+fn over_default_value(
+    element: &Element,
+    effective: &Effective,
+    sources: &[usize],
+    p_open: bool,
+) -> Option<usize> {
+    let &[first, second] = sources else {
+        return None;
+    };
+    if !element.tag.eq_ignore_ascii_case("textarea") {
+        return None;
+    }
+    let default = |index: usize| {
+        let writes = &effective.attributes[index].writes;
+        !writes.is_empty()
+            && writes
+                .iter()
+                .all(|write| write.path == WritePath::Content(ContentKey::TextareaValue))
+    };
+    let inner = if default(first) {
+        second
+    } else if default(second) {
+        first
+    } else {
+        return None;
+    };
+    over_static_children(element, effective, inner, p_open).then_some(inner)
 }
 
 /// Whether the fresh client writes the attribute at `index`, a lone unprefixed `innerHTML`, over
@@ -1413,7 +1465,8 @@ fn over_static_children(
             .writes
             .iter()
             .all(|write| matches!(write.path, WritePath::Dom { .. }))
-        && !effective.content.children.is_empty()
+        // A `textarea`'s text may be its default value's (`print::textarea_text`, below).
+        && (!effective.content.children.is_empty() || tag.eq_ignore_ascii_case("textarea"))
         && (super::print::ordinary_content(tag)
             // A `textarea`'s template text is RCDATA: text children only (an element child
             // would print as its text), as the compiler emits (`solid_compile`'s pin).

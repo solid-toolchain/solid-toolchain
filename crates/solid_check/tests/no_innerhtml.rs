@@ -1732,9 +1732,15 @@ fn static_children_overwritten_in_a_client_only_build() {
         // Not where a server may render or the client hydrate: the conflict's own grammar.
         silent(&JSX, jsx);
     }
-    // Where a server may render, the conflict's own grammar reports this one too.
+    // The conflict's grammar reports this one where a server may render; a client-only build
+    // has no server markup, so it is overwritten (review 3 of lane B, F1).
     reported(
         &CLIENT,
+        "<p innerHTML=\"<b>x</b>\"><em>kid</em> text</p>",
+        &["overwritten"],
+    );
+    reported(
+        &JSX,
         "<p innerHTML=\"<b>x</b>\"><em>kid</em> text</p>",
         &["conflict"],
     );

@@ -487,6 +487,11 @@ fn conflict(
     tag: &str,
     found: &Found<'_, '_>,
 ) -> bool {
+    // A build with no server render has no server markup to disagree with: the children the
+    // write replaces are [`overwritten`]'s (review 3 of lane B, F1).
+    if cx.render_config().server_render == Known::Known(false) {
+        return false;
+    }
     let Some(render) = cx.render() else {
         return false;
     };
