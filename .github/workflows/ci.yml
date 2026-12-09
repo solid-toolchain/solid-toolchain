@@ -368,13 +368,6 @@ jobs:
       # change code run here under Solid 2.0.4. About a minute on 4 workers, plus the build.
       - name: The fix check
         run: cargo nextest run --locked -p solid_fuzz --release --test fixes --run-ignored all
-      # The dead-path harness over the rules that do not declare `Needs::executes`
-      # (crates/solid_check/tests/dead_paths.rs, ignored in the debug runs: ten minutes there):
-      # report only, its lines in this log; it fails only where a rule panics on a mutant.
-      - name: Dead paths of the unflagged rules (report)
-        run: >-
-          cargo nextest run --locked -p solid_check --release --test dead_paths
-          --run-ignored only --no-capture
 
   # The scaling gate (crates/solid_scaling, FACTS2 Z; its README), on every pull request that
   # touches code: every shape of the catalog (siblings, nesting, references, size; each
@@ -655,6 +648,15 @@ jobs:
           cargo run --locked -p solid_equiv --release -- --threads 4
           --official "$RUNNER_TEMP/official"
           --expected crates/solid_equiv/official-expected.tsv
+      # The dead-path harness over the rules that do not declare `Needs::executes`
+      # (crates/solid_check/tests/dead_paths.rs, ignored in the debug runs: ten minutes there):
+      # report only, its lines in this log; it fails only where a rule panics on a mutant. Here
+      # because this shard is the shorter one and shares the release cache.
+      - if: needs.changes.outputs.tested != 'true' && matrix.shard == 1
+        name: Dead paths of the unflagged rules (report)
+        run: >-
+          cargo nextest run --locked -p solid_check --release --test dead_paths
+          --run-ignored only --no-capture
 
   # The same on the real-world corpus (slower; on demand: `gh workflow run ci.yml`). A/A must be
   # equal; against the official compiler the report lists the differences (none recorded).
