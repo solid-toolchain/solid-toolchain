@@ -114,7 +114,8 @@
 //!   holds its literal, and two such primitives convert without running code. The executes
 //!   filter then asks at the callee; the callee and the getters are tuples declared before the
 //!   scope (no temporal dead zone). Not where the module may install a read hook. Every other
-//!   use of the signal's setter is guarded (it throws before writing), dead in every build, or
+//!   use of the signal's setter is guarded (it throws before writing), never run by the client
+//!   (proven unreachable there, across compilation and invocation; the server is not asked), or
 //!   reached only past the scope's first run (review 3 of lane B, F4): in the module's own code
 //!   after the call creating the scope, or in a `const`-bound function only an importer runs
 //!   (after the module's evaluation, cycle or not; a hoisted `export function` may be called
