@@ -4,8 +4,8 @@ eslint-plugin-solid 0.20.1's rule: Solid 1.x APIs and forms that Solid 2 removed
 Error in `solid/v2` and `solid/v2-strict` (the default), off in `recommended`/`typescript`.
 Rebuilt on the facts (`crates/solid_check/src/rules/removed_api/`): the rule decides nothing of
 its own. It reports only code that fails under Solid 2.0.4, and only where TypeScript does not
-report it first (D12). One id, two parts with disjoint spans (import specifiers and module
-literals; attributes).
+report it first (D12). One id, three parts with disjoint spans (import specifiers and module
+literals; attributes; a context's `.Provider` tag name).
 
 ## The API part (`api.rs`)
 
@@ -115,6 +115,28 @@ read through `CheckCx::render`), with the compiler's message and no fix.
   removed form on one element (TypeScript names the first excess property only). In a file
   TypeScript does not check: reported, unasked. Nothing in server-only code.
 
+## The context part (`provider.rs`)
+
+Solid 2.0.4's `createContext` returns the provider itself, a function with `id` and
+`defaultValue`: it has no `Provider`. `<Theme.Provider value={…}>` compiles to
+`createComponent(Theme.Provider, …)`, which calls `undefined` and throws wherever the element is
+created (eslint-plugin-solid's invalid #25 and #26; the 2026-12-09 twins `ctx-025`, `ctx-026`,
+on the official compiler and ours, client and server). Reported at the opening tag's name, no
+fix (the message says to write `<Theme value={…}>`). The facts:
+
+- **The context** (syntax, imports): a module-level `const`, not exported, whose initializer
+  calls a value import of `createContext` from `solid-js` under any local name, where the host
+  attests the specifier Solid's (`Host::resolves`: no alias or resolver redirect).
+- **Nothing gives it a `Provider`**: every value reference to the binding is a JSX tag name or
+  the argument of Solid's `useContext`; no member write, export, or call that receives it.
+- **TypeScript** (TS2339, `report_where_accepted`): with Solid's types the member is
+  TypeScript's error where it checks the file; reported in a file it does not check, elsewhere
+  only where the type layer says TypeScript reports nothing at the member (a context typed
+  `any`).
+
+Silent: an exported context, one handed to a call or written to, an alias that touches
+`solid-js`, a `createContext` from another module.
+
 ## Runtime agreement
 
 `crates/solid_equiv/tests/removed_api.rs` (Node and Vite over the installed 2.0.4 packages):
@@ -166,8 +188,8 @@ measures the allocated bytes themselves, with the rule off and on.
 - Re-exports (`export { createResource } from "solid-js"`), namespace members
   (`S.createResource`), `require`, `import()`.
 - 1.x names outside the plugin's list (`requestCallback`, `$RAW`, ...).
-- `<Ctx.Provider>`: a `Function.prototype.Provider` shim from any module makes it work, and in
-  a checked file TypeScript reports it (TS2339).
+- `<Ctx.Provider>` where the context is exported, handed to a call, or written to (another
+  module may give it a `Provider`), or comes from a module other than `solid-js`.
 - Anything in a TypeScript dialect, in JavaScript a TypeScript program may check or emit, under
   a path mapping or an alias that touches Solid, or without installed packages (`--no-packages`).
 - A 1.x name the module keeps no proven use of, though a build that links every import fails

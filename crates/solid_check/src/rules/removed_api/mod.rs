@@ -15,11 +15,15 @@
 //!   the output mode the host says it builds ([`crate::CheckCx::host_modes`]), renamed to this
 //!   rule's id. A compile reports its own error ([`crate::CheckCx::host_compiles`]): one owner
 //!   per problem.
+//! - [`provider`]: `<Theme.Provider>` where `Theme` is Solid's `createContext` result, which
+//!   has no `Provider` in Solid 2 (creating the element throws).
 //!
-//! The two report disjoint spans (import specifiers and module literals; attributes).
+//! The three report disjoint spans (import specifiers and module literals; attributes; tag
+//! names).
 
 mod api;
 mod jsx;
+mod provider;
 
 use oxc_ast::ast::JSXElement;
 use solid_semantic::Needs;
@@ -43,7 +47,7 @@ impl Check for RemovedApi {
     }
 
     fn description(&self) -> &'static str {
-        "Solid 1.x APIs and forms that fail under Solid 2: imports of removed names and modules, and the 1.x attribute forms the configured web compile refuses (`classList`, `on:`, `oncapture:`, `attr:`, `bool:`, `use:`)"
+        "Solid 1.x APIs and forms that fail under Solid 2: imports of removed names and modules, the 1.x attribute forms the configured web compile refuses (`classList`, `on:`, `oncapture:`, `attr:`, `bool:`, `use:`), and a context's `.Provider`"
     }
 
     fn needs(&self) -> Needs {
@@ -61,6 +65,7 @@ impl Check for RemovedApi {
 
     fn run(&self, cx: &mut CheckCx<'_, '_>) {
         api::run(cx);
+        provider::run(cx);
     }
 
     fn jsx_whole_element(&self, cx: &mut CheckCx<'_, '_>, element: &JSXElement<'_>) {

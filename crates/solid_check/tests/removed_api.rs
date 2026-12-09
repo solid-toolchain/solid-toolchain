@@ -671,8 +671,9 @@ fn not_candidates() {
         "const web = import(\"solid-js/web\");",
         // Server-only code (a module directive).
         "\"use server\";\nimport { createResource } from \"solid-js\";",
-        // `<Ctx.Provider>`: a shim from any module may provide it (gate-pr32 4).
-        "import { createContext } from \"solid-js\";\nconst Theme = createContext(\"light\");\nlet el = <Theme.Provider value=\"dark\"><App /></Theme.Provider>;",
+        // `<Ctx.Provider>` of an exported context: a module importing it may give it one
+        // (gate-pr32 4). A module-private one is the context part's (`a_context_s_provider`).
+        "import { createContext } from \"solid-js\";\nexport const Theme = createContext(\"light\");\nlet el = <Theme.Provider value=\"dark\"><App /></Theme.Provider>;",
     ] {
         let ran = Run::default().go(source, |_, _| Answer::Yes);
         assert!(
@@ -1146,4 +1147,140 @@ fn removed_api_scales() {
         );
         assert_linear(&format!("removed-api {name}"), n, build, run);
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The context part.
+
+/// Unchecked JavaScript as written (no uses added), its diagnostics' texts.
+fn contexts(source: &str) -> Vec<String> {
+    let run = Run {
+        unused: true,
+        ..Run::default()
+    };
+    let ran = run.go(source, |_, _| Answer::Unknown);
+    texts(source, &ran.diagnostics)
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// eslint-plugin-solid 0.20.1's removed-api invalid #25 and #26 (lane A, proven on Solid
+/// 2.0.4: `createContext` returns the provider itself, with no `Provider`, so the element
+/// throws when it is created), and the shapes around them.
+#[test]
+fn a_context_s_provider() {
+    for (source, expected) in [
+        (
+            "import { createContext } from \"solid-js\";\nconst Theme = createContext(\"light\");\nlet el = <Theme.Provider value=\"dark\"><App /></Theme.Provider>;",
+            vec!["Theme.Provider"],
+        ),
+        (
+            "import { createContext as cc } from \"solid-js\";\nconst Theme = cc();\nlet el = <Theme.Provider value=\"dark\" />;",
+            vec!["Theme.Provider"],
+        ),
+        // In a component, beside the Solid 2 form and `useContext`.
+        (
+            "import { createContext, useContext } from \"solid-js\";\nconst Theme = createContext();\nfunction A() { return <Theme value=\"a\"><Theme.Provider value=\"b\" /></Theme>; }\nfunction B() { return useContext(Theme); }",
+            vec!["Theme.Provider"],
+        ),
+    ] {
+        assert_eq!(contexts(source), expected, "{source}");
+    }
+    let message = &Run {
+        unused: true,
+        ..Run::default()
+    }
+    .go(
+        "import { createContext } from \"solid-js\";\nconst T = createContext();\nlet el = <T.Provider value={1} />;",
+        |_, _| Answer::Unknown,
+    )
+    .diagnostics[0]
+        .message;
+    assert!(
+        message.contains("`T.Provider` is `undefined` in Solid 2")
+            && message.contains("<T value={…}>"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_context_something_may_give_a_provider_is_silent() {
+    for source in [
+        // The Solid 2 form.
+        "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nlet el = <Theme value=\"dark\" />;",
+        // Something may give it a `Provider`: a member write, an export, a call it is handed
+        // to, an alias.
+        "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nTheme.Provider = (p) => p.children;\nlet el = <Theme.Provider value=\"dark\" />;",
+        "import { createContext } from \"solid-js\";\nexport const Theme = createContext();\nlet el = <Theme.Provider value=\"dark\" />;",
+        "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nexport { Theme };\nlet el = <Theme.Provider value=\"dark\" />;",
+        "import { createContext } from \"solid-js\";\nconst Theme = createContext();\npatch(Theme);\nlet el = <Theme.Provider value=\"dark\" />;",
+        "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nObject.assign(Theme, { Provider: X });\nlet el = <Theme.Provider value=\"dark\" />;",
+        "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nconst T = Theme;\nlet el = <Theme.Provider value=\"dark\" />;",
+        // `useContext` that is not Solid's.
+        "import { createContext } from \"solid-js\";\nimport { useContext } from \"./mine\";\nconst Theme = createContext();\nuseContext(Theme);\nlet el = <Theme.Provider value=\"dark\" />;",
+        // Not Solid's `createContext`: another module's, React's, a local one, a `let`.
+        "import { createContext } from \"react\";\nconst Theme = createContext();\nlet el = <Theme.Provider value=\"dark\" />;",
+        "import { createContext } from \"./ctx\";\nconst Theme = createContext();\nlet el = <Theme.Provider value=\"dark\" />;",
+        "const createContext = () => ({ Provider: (p) => p.children });\nconst Theme = createContext();\nlet el = <Theme.Provider value=\"dark\" />;",
+        "import { createContext } from \"solid-js\";\nlet Theme = createContext();\nlet el = <Theme.Provider value=\"dark\" />;",
+        // Another member, a member's member, a context from another module.
+        "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nlet el = <Theme.Consumer />;",
+        "import { Theme } from \"./theme\";\nimport { createContext } from \"solid-js\";\nlet el = <Theme.Provider value=\"dark\" />;",
+        // Not at the module's top level.
+        "import { createContext } from \"solid-js\";\nfunction A() { const Theme = createContext(); return <Theme.Provider value=\"dark\" />; }",
+    ] {
+        assert!(contexts(source).is_empty(), "{source}");
+    }
+}
+
+/// An alias of `solid-js` the host forwards: its `createContext` is not proven Solid's.
+#[test]
+fn a_context_under_an_alias_of_solid_is_silent() {
+    let run = Run {
+        unused: true,
+        render: RenderConfig {
+            aliases: Known::Known(vec![Alias::Text {
+                find: "solid-js".to_owned(),
+                replacement: "./my-solid".to_owned(),
+            }]),
+            ..Run::default().render
+        },
+        ..Run::default()
+    };
+    let ran = run.go(
+        "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nlet el = <Theme.Provider value=\"dark\" />;",
+        |_, _| Answer::Unknown,
+    );
+    assert!(ran.diagnostics.is_empty());
+}
+
+/// In a file TypeScript checks, TS2339 reports the member: asked, reported only where the type
+/// layer says TypeScript reports nothing there (a context typed `any`).
+#[test]
+fn a_context_s_provider_where_typescript_checks_the_file() {
+    let run = Run {
+        unused: true,
+        source_type: SourceType::tsx(),
+        ..Run::default()
+    };
+    let source = "import { createContext } from \"solid-js\";\nconst Theme = createContext(\"light\");\nlet el = <Theme.Provider value=\"dark\" />;";
+    let ran = run.go(source, |_, _| Answer::Unknown);
+    assert!(ran.diagnostics.is_empty());
+    assert!(
+        matches!(ran.asked.as_slice(), [(Ask::Rejected(codes), token)]
+            if codes.as_slice() == [2339] && token == "Theme.Provider"),
+        "{:?}",
+        ran.asked
+    );
+    let ran = run.go(source, |ask, _| match ask {
+        Ask::Rejected(_) => Answer::No,
+        _ => Answer::Unknown,
+    });
+    assert_eq!(texts(source, &ran.diagnostics), ["Theme.Provider"]);
+    let ran = run.go(source, |ask, _| match ask {
+        Ask::Rejected(_) => Answer::Yes,
+        _ => Answer::Unknown,
+    });
+    assert!(ran.diagnostics.is_empty());
 }

@@ -1102,7 +1102,10 @@ every one tested reported and not reported, every fix applied and re-checked):
   the modes the host's render configuration names (`CheckCx::host_modes`), renamed, only in a
   check-only host (`CheckCx::host_compiles`: a compile reports its own error) and where
   TypeScript reports no TS2322 in the attribute (`Ask::Rejected`). Nothing without a project
-  host for the imports, nothing for an unknown or universal output.
+  host for the imports, nothing for an unknown or universal output. And `<Ctx.Provider>` where
+  `Ctx` is a module-level, unexported `const` holding `solid-js`'s `createContext` result and
+  every value reference to it is a JSX tag name or `useContext`'s argument (Solid 2's context
+  has no `Provider`: the element throws), not where TypeScript reports TS2339 there.
 - `solid/require-async-server-function`: a function the server-function pass extracts
   (`server::extracted`, the slot `CheckCx::server_functions`), not `async`, whose every
   `return` gives a value that is never a Promise and that the runtime encodes
