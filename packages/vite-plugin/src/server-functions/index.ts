@@ -21,7 +21,7 @@ import {
 } from 'vite';
 import { removeClientBuildFile } from '../build-files.js';
 import { codeFrame } from '../compile-diagnostics.js';
-import { getEnvironmentConsumer, isRunnableEnvironment } from '../environment.js';
+import { getEnvironmentConsumer, isRunnableEnvironment, requestMaps } from '../environment.js';
 import { exactIds } from '../hook-filters.js';
 import { joinBase, parseRequestTarget, sendWebResponse, webRequestFromNode } from '../http.js';
 import { isTsrxModule } from '../tsrx.js';
@@ -959,8 +959,11 @@ export function createServerFunctionsPlugins(
       mode,
       env,
       root,
-      // A front end's module arrives with its map (native `.tsrx` does not).
-      sourceMap: !tsrx || !!internal.tsrxSourceMap || !isTsrxModule(id),
+      // A front end's module arrives with its map (native `.tsrx` does not); a build
+      // without `build.sourcemap` writes none (`requestMaps`).
+      sourceMap:
+        requestMaps(isBuild, ctx.environment) &&
+        (!tsrx || !!internal.tsrxSourceMap || !isTsrxModule(id)),
     }).catch((error: unknown) => raise(id, code, error));
     raisedErrors.delete(id);
 

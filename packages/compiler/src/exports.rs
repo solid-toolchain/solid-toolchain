@@ -181,3 +181,137 @@ pub fn analysis_cache_stats() -> Option<AnalysisCacheStats> {
 pub fn clear_analysis_cache() {
     crate::cache::clear();
 }
+
+/// The standalone passes' results (`code`, `map`) as `[code, map]`: a plain array, for napi's
+/// `noop` test build (see [`TransformTask`]).
+fn code_and_map(output: TransformResult) -> Vec<Option<String>> {
+    vec![Some(output.code), output.map]
+}
+
+/// `transformLazy` on the libuv thread pool (as [`transform_async`]): resolves to
+/// `[code, map]`, rejects with `transformLazy`'s error.
+#[napi(js_name = "transformLazyAsync")]
+pub fn transform_lazy_async(
+    code: String,
+    options: Option<TransformLazyOptions>,
+) -> napi::bindgen_prelude::AsyncTask<TransformLazyTask> {
+    napi::bindgen_prelude::AsyncTask::new(TransformLazyTask { code, options })
+}
+
+pub struct TransformLazyTask {
+    code: String,
+    options: Option<TransformLazyOptions>,
+}
+
+impl napi::Task for TransformLazyTask {
+    type Output = TransformResult;
+    type JsValue = Vec<Option<String>>;
+
+    fn compute(&mut self) -> Result<TransformResult> {
+        rebuilt::transform_lazy(&self.code, self.options.as_ref())
+    }
+
+    fn resolve(&mut self, _env: napi::Env, output: TransformResult) -> Result<Self::JsValue> {
+        Ok(code_and_map(output))
+    }
+}
+
+/// `transformRefresh` on the libuv thread pool: resolves to `[code, map]`.
+#[napi(js_name = "transformRefreshAsync")]
+pub fn transform_refresh_async(
+    code: String,
+    options: Option<TransformRefreshOptions>,
+) -> napi::bindgen_prelude::AsyncTask<TransformRefreshTask> {
+    napi::bindgen_prelude::AsyncTask::new(TransformRefreshTask { code, options })
+}
+
+pub struct TransformRefreshTask {
+    code: String,
+    options: Option<TransformRefreshOptions>,
+}
+
+impl napi::Task for TransformRefreshTask {
+    type Output = TransformResult;
+    type JsValue = Vec<Option<String>>;
+
+    fn compute(&mut self) -> Result<TransformResult> {
+        rebuilt::transform_refresh(&self.code, self.options.as_ref())
+    }
+
+    fn resolve(&mut self, _env: napi::Env, output: TransformResult) -> Result<Self::JsValue> {
+        Ok(code_and_map(output))
+    }
+}
+
+/// `transformSourceNames` on the libuv thread pool: resolves to `[code, map]`.
+#[napi(js_name = "transformSourceNamesAsync")]
+pub fn transform_source_names_async(
+    code: String,
+    options: Option<TransformSourceNamesOptions>,
+) -> napi::bindgen_prelude::AsyncTask<TransformSourceNamesTask> {
+    napi::bindgen_prelude::AsyncTask::new(TransformSourceNamesTask { code, options })
+}
+
+pub struct TransformSourceNamesTask {
+    code: String,
+    options: Option<TransformSourceNamesOptions>,
+}
+
+impl napi::Task for TransformSourceNamesTask {
+    type Output = TransformResult;
+    type JsValue = Vec<Option<String>>;
+
+    fn compute(&mut self) -> Result<TransformResult> {
+        rebuilt::transform_source_names(&self.code, self.options.as_ref())
+    }
+
+    fn resolve(&mut self, _env: napi::Env, output: TransformResult) -> Result<Self::JsValue> {
+        Ok(code_and_map(output))
+    }
+}
+
+/// `transformDirectives` on the libuv thread pool. Resolves to rows of strings: first
+/// `[code, map, valid]` (`valid` is `"valid"` or absent), then one `[id, name, ...exports]` per
+/// extracted function, which `index.js` shapes as `transformDirectives`'s result.
+#[napi(js_name = "transformDirectivesAsync")]
+pub fn transform_directives_async(
+    code: String,
+    options: Option<TransformDirectivesOptions>,
+) -> napi::bindgen_prelude::AsyncTask<TransformDirectivesTask> {
+    napi::bindgen_prelude::AsyncTask::new(TransformDirectivesTask { code, options })
+}
+
+pub struct TransformDirectivesTask {
+    code: String,
+    options: Option<TransformDirectivesOptions>,
+}
+
+impl napi::Task for TransformDirectivesTask {
+    type Output = TransformDirectivesResult;
+    type JsValue = Vec<Vec<Option<String>>>;
+
+    fn compute(&mut self) -> Result<TransformDirectivesResult> {
+        rebuilt::transform_directives(&self.code, self.options.as_ref())
+    }
+
+    fn resolve(
+        &mut self,
+        _env: napi::Env,
+        output: TransformDirectivesResult,
+    ) -> Result<Self::JsValue> {
+        let mut rows = Vec::with_capacity(output.functions.len() + 1);
+        rows.push(vec![
+            Some(output.code),
+            output.map,
+            output.valid.then(|| "valid".to_owned()),
+        ]);
+        rows.extend(output.functions.into_iter().map(|function| {
+            [function.id, function.name]
+                .into_iter()
+                .chain(function.exports)
+                .map(Some)
+                .collect()
+        }));
+        Ok(rows)
+    }
+}

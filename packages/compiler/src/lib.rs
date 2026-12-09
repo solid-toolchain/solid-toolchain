@@ -48,10 +48,12 @@ pub use configs::{
 pub use dev_project::{DevProject, DevTransformTask, DevUpdateTask};
 #[cfg(feature = "node")]
 pub use exports::{
+    TransformDirectivesTask, TransformLazyTask, TransformRefreshTask, TransformSourceNamesTask,
     TransformTask, analysis_cache_stats, analyze as analyze_json, check as check_json,
     check_rules as check_rules_json, clear_analysis_cache, resolve_checks, transform,
-    transform_async, transform_directives, transform_lazy, transform_refresh,
-    transform_source_names,
+    transform_async, transform_directives, transform_directives_async, transform_lazy,
+    transform_lazy_async, transform_refresh, transform_refresh_async, transform_source_names,
+    transform_source_names_async,
 };
 #[cfg(feature = "node")]
 pub use options::{
