@@ -453,12 +453,19 @@ impl Disk {
     /// A change on disk at each of `paths`: the parts read there are read again; one that adds,
     /// removes or renames a file the walk may read, a directory or a link walks its repository
     /// again. A change below `node_modules` or `.git`, which the walk skips, walks nothing
-    /// again.
+    /// again; one under no repository walked walks them all again.
     fn changed(&mut self, paths: &[&str]) {
         for &path in paths {
             let path = Path::new(path);
             self.parts.remove(path);
             self.modules.remove(path);
+            // A path under no repository walked may name one of them another way (a link to
+            // it, `/tmp` for `/private/tmp`): every repository is walked and read again.
+            if !self.listings.keys().any(|root| path.starts_with(root)) {
+                self.listings.clear();
+                self.parts.clear();
+                continue;
+            }
             self.listings.retain(|root, listing| {
                 let Ok(below) = path.strip_prefix(root) else {
                     return true;

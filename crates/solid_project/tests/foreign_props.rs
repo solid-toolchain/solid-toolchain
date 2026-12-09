@@ -593,6 +593,36 @@ fn only_a_change_on_disk_walks_again() {
     );
 }
 
+/// A change reported under another spelling of the repository's path (a link to it) is not
+/// matched to the walk's listing: every repository is walked and read again.
+#[cfg(unix)]
+#[test]
+fn a_change_named_through_a_link_walks_again() {
+    let fixture = Fixture::new(
+        "spelled",
+        &[
+            ("src/Row.tsx", ROW),
+            ("src/App.tsx", APP),
+            ("scripts/a.mjs", "export const a = 1;\n"),
+        ],
+    );
+    let mut project = fixture.project(&["src/Row.tsx", "src/App.tsx"]);
+    assert_eq!(fixture.reported(&project, "src/Row.tsx").len(), 0);
+    let alias =
+        std::env::temp_dir().join(format!("solid-foreign-props-alias-{}", std::process::id()));
+    let _ = std::fs::remove_file(&alias);
+    std::os::unix::fs::symlink(&fixture.root, &alias).unwrap();
+    fixture.write(
+        "scripts/a.mjs",
+        "import { Row } from '../src/Row';\nexport const R = () => <Row label={x()} />;\n",
+    );
+    let named = alias.join("scripts/a.mjs").to_string_lossy().into_owned();
+    project.disk_changed(&[named.as_str()]);
+    let reports = fixture.reported(&project, "src/Row.tsx").len();
+    std::fs::remove_file(&alias).unwrap();
+    assert_eq!(reports, 1);
+}
+
 /// The answer rests on facts each file's checks stored (`FileFacts`), never on reading the
 /// project's files again: a warm load from the store reads none, and answers as the cold one.
 #[test]
