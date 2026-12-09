@@ -327,3 +327,54 @@ fn an_import_equals_reads_the_binding_its_scope_finds() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
+
+/// #414: a removed element keeps its hole even at the end of the pattern. A `...rest` after it
+/// collects the same items, and an iterator is stepped as often as before (a generator's code
+/// between its yields, and when `return()` runs, are observable).
+#[test]
+fn a_removed_element_keeps_its_hole_at_the_end() {
+    for (declarations, client_reads, kept) in [
+        // A rest element after the removed one: without the hole, `r` takes `a`'s item.
+        (
+            "const [k, a, ...r] = globalThis.source;",
+            "[k, r]",
+            "const [k, , ...r] = globalThis.source;",
+        ),
+        (
+            "const [a, ...r] = globalThis.source;",
+            "r",
+            "const [, ...r] = globalThis.source;",
+        ),
+        // The removed element last, over a generator: still two steps.
+        (
+            "function* items() { yield 1; yield 2; }\nconst [k, a] = items();",
+            "k",
+            "const [k, ,] = items();",
+        ),
+        (
+            "const [k, , a] = globalThis.source;",
+            "k",
+            "const [k, , ,] = globalThis.source;",
+        ),
+        // Nested: the inner pattern keeps its hole too.
+        (
+            "const [[k, a], z] = globalThis.source;",
+            "[k, z]",
+            "const [[k, ,], z] = globalThis.source;",
+        ),
+    ] {
+        let source = format!(
+            "{declarations}\nexport async function list() {{ \"use server\"; return a; }}\nexport function client() {{ return {client_reads}; }}\n"
+        );
+        let client = build(&source, true);
+        assert!(client.contains(kept), "{source}\n{client}");
+    }
+}
+
+/// A pattern left with holes alone binds nothing: it goes with its initializer, as before.
+#[test]
+fn a_pattern_of_holes_alone_goes() {
+    let source = "const [, a, ,] = globalThis.source;\nexport async function list() { \"use server\"; return a; }\n";
+    let client = build(source, true);
+    assert!(!client.contains("globalThis.source"), "{client}");
+}

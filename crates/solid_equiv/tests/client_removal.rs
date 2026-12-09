@@ -129,6 +129,19 @@ const GENERATED: &[&str] = &[
     "const { x: [a = async () => { \"use server\"; return 1; }] = [] } = {};",
 ];
 
+/// #414: `a` (only the server function reads it) is an array pattern element before a rest
+/// element or at the end of the pattern. Its hole stays: the rest element collects the same
+/// items, and an iterator is stepped, and closed, as when written (`log`).
+const HOLES: &[&str] = &[
+    "const [k, a, ...r] = items();",
+    "const [a, ...r] = items();",
+    "const [k, a] = items();",
+    "const [k, , a] = items();",
+    "const [k, a, ...r] = [\"k\", \"a\", \"r\"];",
+    "const [[k, a], ...r] = [items(), \"r\"];",
+    "let [k, a] = items();\nexport function reset() { a = 1; }",
+];
+
 const UTIL: &str = "export function helper() { return \"helper\"; }\nexport function helperObject() { return { a: \"object\" }; }\n";
 /// Both array-like and object-like, so each shape destructures it.
 const DB: &str = "export const db = { find: () => Object.assign([[\"n\"], \"e\"], { helper: \"k\", x: Object.assign([\"xa\"], { a: \"xa\" }), z: \"z\" }) };\n";
@@ -313,5 +326,24 @@ fn an_import_equals_keeps_what_it_names() {
         true,
         "async (m) => [m.client(), String(m.use?.() ?? m.x)]",
         "async (m) => [m.client(), String(m.use?.() ?? m.x), await m.list()]",
+    );
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn a_removed_element_keeps_its_hole_at_the_end() {
+    let sources: Vec<String> = HOLES
+        .iter()
+        .map(|shape| {
+            format!(
+                "const log = [];\nfunction* items() {{ try {{ for (const item of [\"k\", \"a\", \"r1\", \"r2\"]) {{ log.push(item); yield item; }} }} finally {{ log.push(\"return\"); }} }}\n{shape}\nexport async function list() {{ \"use server\"; return a; }}\nexport function client() {{ return [typeof k === \"undefined\" ? null : k, typeof r === \"undefined\" ? null : r, log]; }}\n"
+            )
+        })
+        .collect();
+    check(
+        &sources,
+        false,
+        "async (m) => [m.client(), m.reset?.() ?? null]",
+        "async (m) => [m.client(), m.reset?.() ?? null, await m.list()]",
     );
 }
