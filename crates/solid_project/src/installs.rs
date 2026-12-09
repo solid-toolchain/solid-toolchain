@@ -365,7 +365,7 @@ pub fn program_scan(root: &Path) -> solid_semantic::program::ProgramScan {
                 scan.images.push(path.into());
             }
         } else if SOURCES.contains(&extension.as_str()) {
-            let flags = match read() {
+            let (flags, names) = match read() {
                 Some(text) => {
                     // A Vite configuration that moves the URLs an absolute path names.
                     if name.starts_with("vite.config.")
@@ -376,26 +376,34 @@ pub fn program_scan(root: &Path) -> solid_semantic::program::ProgramScan {
                         scan.urls_unknown
                             .get_or_insert(format!("{display}: may move the page's URLs"));
                     }
-                    let (flags, outside) = scan_file(root, path, &text);
+                    let (flags, names, outside) = scan_file(root, path, &text);
                     if let Some(outside) = outside {
                         unknown(format!("{display}: `{outside}` is not read"), &mut scan);
                     }
-                    flags
+                    (flags, names)
                 }
-                None => program::flags::STYLE | program::flags::BUILD,
+                None => (
+                    program::flags::STYLE | program::flags::BUILD,
+                    program::Names::OPEN,
+                ),
             };
             if let Some(path) = frame(path) {
-                scan.modules.push((path.into(), flags));
+                scan.modules.push((path.clone().into(), flags));
+                scan.names.push((path.into(), names));
             } else {
                 unknown(format!("{display}: a path the scan cannot name"), &mut scan);
             }
         } else if extension == "css" {
             match read() {
                 Some(text) => {
-                    if let Some(why) = program::stylesheet_unknown(&text, &|target| {
+                    match program::stylesheet_rules(&text, &|target| {
                         local(target, directory, &["css"])
                     }) {
-                        unknown(format!("{display}: {why}"), &mut scan);
+                        Err(why) => unknown(format!("{display}: {why}"), &mut scan),
+                        Ok(rules) => scan.rules.extend(rules.into_iter().map(|mut rule| {
+                            rule.why = format!("{display}: {}", rule.why);
+                            rule
+                        })),
                     }
                 }
                 None => unknown(format!("{display}: not read"), &mut scan),
@@ -403,12 +411,25 @@ pub fn program_scan(root: &Path) -> solid_semantic::program::ProgramScan {
         } else if extension == "html" || extension == "htm" {
             match read() {
                 Some(text) => {
-                    if let Some(why) = program::page_unknown(
+                    match program::page_styles(
                         &text,
                         &|target| local(target, directory, &["css"]),
                         &|target| local(target, directory, &SOURCES),
                     ) {
-                        unknown(format!("{display}: {why}"), &mut scan);
+                        Err(why) => unknown(format!("{display}: {why}"), &mut scan),
+                        Ok((rules, names)) => {
+                            scan.rules.extend(rules.into_iter().map(|mut rule| {
+                                rule.why = format!("{display}: {}", rule.why);
+                                rule
+                            }));
+                            match frame(path) {
+                                Some(path) => scan.names.push((path.into(), names)),
+                                None => unknown(
+                                    format!("{display}: a path the scan cannot name"),
+                                    &mut scan,
+                                ),
+                            }
+                        }
                     }
                 }
                 None => unknown(format!("{display}: not read"), &mut scan),
@@ -422,19 +443,24 @@ pub fn program_scan(root: &Path) -> solid_semantic::program::ProgramScan {
         }
     }
     scan.modules.sort_unstable();
+    scan.names.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     scan.images.sort_unstable();
     scan
 }
 
-/// A source module's flags as [`program_scan`] keeps them ([`program::scan_module`] in its
-/// path's dialect), with [`flags::OUTSIDE`] and [`flags::BUILD`] where a relative import lands
-/// on no file the scan reads ([`resolves_inside`]: it may branch on the build, review lane-a
-/// B1), and that import.
+/// A source module's flags and class and id names as [`program_scan`] keeps them
+/// ([`program::scan_module`] in its path's dialect), with [`flags::OUTSIDE`] and
+/// [`flags::BUILD`] where a relative import lands on no file the scan reads
+/// ([`resolves_inside`]: it may branch on the build, review lane-a B1), and that import.
 ///
 /// [`program::scan_module`]: solid_semantic::program::scan_module
 /// [`flags::OUTSIDE`]: solid_semantic::program::flags::OUTSIDE
 /// [`flags::BUILD`]: solid_semantic::program::flags::BUILD
-fn scan_file(root: &Path, path: &Path, text: &str) -> (u8, Option<String>) {
+fn scan_file(
+    root: &Path,
+    path: &Path,
+    text: &str,
+) -> (u8, solid_semantic::program::Names, Option<String>) {
     use solid_semantic::program;
     let directory = path.parent().unwrap_or(root);
     let source_type =
@@ -447,15 +473,17 @@ fn scan_file(root: &Path, path: &Path, text: &str) -> (u8, Option<String>) {
     match outside {
         Some(outside) => (
             scanned.flags | program::flags::OUTSIDE | program::flags::BUILD,
+            scanned.names,
             Some(outside),
         ),
-        None => (scanned.flags, None),
+        None => (scanned.flags, scanned.names, None),
     }
 }
 
 /// Whether a file event at `path` may move what [`program_scan`] read of the program under
 /// `root` (`scan`: the scan the host holds, `None` where it holds none). A source module
-/// written in place moves it only where its flags or its relative imports' landing do (its
+/// written in place moves it only where its flags, its class and id names or its relative
+/// imports' landing do (its
 /// new text read here: `None` when it is gone; a relative import that landed outside and now
 /// lands inside moves it too: [`flags::OUTSIDE`]); a module created or removed, a stylesheet,
 /// an HTML page, an image, a style tool's file or a `package.json` always may. Any other path
@@ -519,7 +547,7 @@ pub fn program_moved(
             .any(|(module, _)| {
                 let module = Path::new(&**module);
                 std::fs::read_to_string(module)
-                    .map_or(true, |text| scan_file(root, module, &text).1.is_none())
+                    .map_or(true, |text| scan_file(root, module, &text).2.is_none())
             });
     }
     if created_or_removed {
@@ -542,8 +570,14 @@ pub fn program_moved(
     };
     // An import landing outside leaves the picture unknown (the reason names it: read again);
     // one that landed outside (`OUTSIDE` kept) and now lands inside makes it known again.
-    let (flags, outside) = scan_file(root, path, &text);
-    outside.is_some() || flags != before
+    let (flags, names, outside) = scan_file(root, path, &text);
+    outside.is_some()
+        || flags != before
+        || scan
+            .names
+            .iter()
+            .find(|(module, _)| **module == *framed)
+            .is_none_or(|(_, kept)| *kept != names)
 }
 
 /// Whether a manifest names React's or Preact's runtime and no package of Solid's

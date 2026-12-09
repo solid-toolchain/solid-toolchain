@@ -111,13 +111,14 @@
 //! - **The style picture** (`draggable` only, `drag_happens`): reported only where a press on
 //!   the element starts a drag, which needs every fact that may stop it known. The host's
 //!   root scan (`solid_semantic::program::ProgramScan::styles_known`, `CheckCx::program_facts`)
-//!   says the program has none of them: every stylesheet plain CSS of paint-only declarations,
-//!   no style tool that generates CSS, no module or page naming a style or interaction
-//!   construct (`STYLE_TOKENS`: `style`, `pointer-events`, `inert`, `hidden`, `<dialog`,
-//!   `addEventListener`, `dragstart`, `mousedown`, `innerHTML`, ...; an `<a href>`), no package
-//!   that may inject one. The module's own other `draggable`s are settled (each on a void
-//!   element, the element itself, or an element that inserts nothing and holds it not: no
-//!   ancestor drags instead). The element has no `width`/`height` (a box that may be empty),
+//!   says the program has none of them: every stylesheet plain CSS whose declarations are
+//!   paint-only or box-preserving, or in rules whose selectors need a class or id no element of
+//!   the program carries (review lane-a F3), no style tool that generates CSS, no module or
+//!   page naming a style or interaction construct (`STYLE_TOKENS`: `style`, `pointer-events`,
+//!   `inert`, `hidden`, `<dialog`, `addEventListener`, `dragstart`, `mousedown`, `innerHTML`,
+//!   ...), no package that may inject one. Every `draggable` the program names is a JSX
+//!   attribute (an ancestor's drags instead in one state only: the drag still differs). The
+//!   element has no `width`/`height` that sizes it but a positive one on a loaded `<img>`,
 //!   and a box: for `true`, static text (not a `table`, `head`, `meta` or `body`, which lay
 //!   none out as a text box); an `<img>`'s `src` loads an image with area (a `data:` URL, or
 //!   an image file under the root or its `public/` by its absolute path, no Vite `base`,
@@ -125,11 +126,9 @@
 //!   one: `solid_semantic::image`, a PNG, GIF or SVG read strictly; no `srcset` or `<picture>`
 //!   in the program: review lane-a B3). Anything unknown: silent.
 //!
-//!   A known limit, never provable statically here: a program with any layout or interaction
-//!   style (a `pointer-events: none` on one class, a Tailwind build) needs the cascade, the
-//!   layout and the hit test of the rendered page to say whether a press reaches this element,
-//!   and no engine here runs them; those programs are silent, whatever their styles say about
-//!   this element.
+//!   A known limit: where a layout or interaction rule applies to some element of the program,
+//!   whether it covers, hides or disables this one depends on the rendered page's layout (the
+//!   content's sizes, the viewport), which no static fact holds; those programs are silent.
 //! - **The root's facts**: with no root read (`CheckCx::program_facts` none: a bare
 //!   `transform` or `check` without `projectRoot`), nothing is reported unless the host itself
 //!   compiles the module with Solid's transform (`Host::compiles`): which JSX runtime owns the
@@ -631,15 +630,45 @@ fn role_of<'r>(
         .or(Some(None))
 }
 
-/// Void elements: no content, so never an ancestor of another element.
-const VOID: [&str; 14] = [
-    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
-    "track", "wbr",
-];
-
 /// Breakout tags whose text content gives no box a press reaches: `<table>` fosters it out,
 /// `<head>`, `<meta>` and `<body>` are no content of the page's flow.
 const NO_TEXT_BOX: [&str; 4] = ["table", "head", "meta", "body"];
+
+/// The breakout tags whose `width`/`height` attribute maps to a size (HTML's rendering
+/// section): any other ignores it.
+const SIZED: [&str; 6] = ["img", "embed", "hr", "pre", "table", "object"];
+
+/// Whether a `width`/`height` attribute is a constant positive number (`"100"`, `{100}`):
+/// what HTML's dimension parser reads as such, with no unit or percentage.
+fn positive_size(attribute: &JSXAttribute<'_>) -> bool {
+    let positive = |text: &str| {
+        let text = text.trim_matches(|c: char| c.is_ascii_whitespace());
+        !text.is_empty()
+            && text
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || byte == b'.')
+            && text.parse::<f64>().is_ok_and(|size| size > 0.0)
+    };
+    match &attribute.value {
+        Some(JSXAttributeValue::StringLiteral(literal)) => {
+            positive(&literal.value.display().to_string())
+        }
+        Some(JSXAttributeValue::ExpressionContainer(container)) => {
+            match container
+                .expression
+                .as_expression()
+                .map(|expression| expression.without_parentheses().get_inner_expression())
+            {
+                Some(Expression::NumericLiteral(number)) => number.value > 0.0,
+                Some(Expression::StringLiteral(literal)) => {
+                    positive(&literal.value.display().to_string())
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
 
 /// Whether a drag may start on the element in the state the keyword names, so the state the
 /// boolean leaves differs in what the page does (the 2026-12-09 verdicts: a `draggable`
@@ -651,13 +680,16 @@ const NO_TEXT_BOX: [&str; 4] = ["table", "head", "meta", "body"];
 ///   declarations; no style tool; no module naming a style, `inert`, `hidden`, a modal, a
 ///   drag or press listener, an anchor or a button, a portal; no package that may inject
 ///   one). Unknown: silent, never a default.
-/// - **No other element of the module may drag instead**: each `draggable` this module
-///   writes is a JSX attribute (the text names it no other way), on a void element or on an
-///   element with no inserted content that does not hold this one (another module naming
-///   `draggable` makes the picture unknown).
-/// - **The element has a box**: no `width` or `height` attribute; an `<img>` (the `false`
-///   case, or a boolean of unknown value) whose `src` loads an image with area
-///   ([`image_loads`]); another element (`true`) with text of its own.
+/// - **No code writes a `draggable` the scan cannot place**: every `draggable` the module's
+///   text names is a JSX attribute's name ([`flags::DRAGGABLE`]: a property write, a
+///   `setAttribute` or a string may write this element's). Another element's attribute is at
+///   most an ancestor's, which drags instead in one state and never in the other: the drag
+///   still differs (Chrome, review lane-a F3: `<a href>`, a router `<A>` under any name, a
+///   `draggable="true"` ancestor), so it is no reason for silence.
+/// - **The element has a box**: no `width` or `height` attribute that sizes it ([`SIZED`]),
+///   but a positive number on a loaded `<img>`; an `<img>` (the `false` case, or a boolean of
+///   unknown value) whose `src` loads an image with area ([`image_loads`]); another element
+///   (`true`) with text of its own.
 fn drag_happens(cx: &CheckCx<'_, '_>, element: &JSXElement<'_>, tag: &str, value: Written) -> bool {
     let Some(facts) = cx.program_facts() else {
         return false;
@@ -665,7 +697,7 @@ fn drag_happens(cx: &CheckCx<'_, '_>, element: &JSXElement<'_>, tag: &str, value
     if !facts.styles_known {
         return false;
     }
-    if facts.module_draggable && !own_draggables_settled(cx, element) {
+    if facts.module_draggable {
         return false;
     }
     let attributes = &element.opening_element.attributes;
@@ -680,10 +712,20 @@ fn drag_happens(cx: &CheckCx<'_, '_>, element: &JSXElement<'_>, tag: &str, value
             JSXAttributeItem::SpreadAttribute(_) => None,
         })
     };
-    if named("width").is_some() || named("height").is_some() {
-        return false;
-    }
     let needs_load = tag == "img";
+    // A size the element maps: on an `<img>` a positive number keeps the loaded image's box
+    // (`0` takes it away: Chrome, review lane-a F3); on a `<div>` it maps nothing.
+    for size in ["width", "height"] {
+        let Some(attribute) = named(size) else {
+            continue;
+        };
+        if !SIZED.contains(&tag) {
+            continue;
+        }
+        if !(needs_load && positive_size(attribute)) {
+            return false;
+        }
+    }
     let needs_text = match value {
         Written::Const(true) => true,
         Written::Const(false) => false,
@@ -702,74 +744,6 @@ fn drag_happens(cx: &CheckCx<'_, '_>, element: &JSXElement<'_>, tag: &str, value
         return false;
     }
     true
-}
-
-/// Whether every `draggable` the module's text names is a JSX attribute ([`count_draggable`])
-/// of a void element, of `element` itself, or of an element that inserts nothing (no
-/// expression, no component in its subtree) and does not hold `element`.
-fn own_draggables_settled(cx: &CheckCx<'_, '_>, element: &JSXElement<'_>) -> bool {
-    let mut walk = Draggables {
-        target: element.span,
-        attributes: 0,
-        unsettled: false,
-    };
-    walk.visit_program(&cx.module.program);
-    let mentions = cx
-        .source()
-        .to_ascii_lowercase()
-        .matches("draggable")
-        .count();
-    !walk.unsettled && mentions == walk.attributes
-}
-
-/// [`own_draggables_settled`]'s walk.
-struct Draggables {
-    target: Span,
-    /// The `draggable` attributes (any case) seen.
-    attributes: usize,
-    /// One may make an ancestor of the target drag instead.
-    unsettled: bool,
-}
-
-impl<'a> Visit<'a> for Draggables {
-    fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
-        let writes = element
-            .opening_element
-            .attributes
-            .iter()
-            .filter(|item| {
-                matches!(item, JSXAttributeItem::Attribute(attribute)
-                    if matches!(&attribute.name, JSXAttributeName::Identifier(name)
-                        if name.name.eq_ignore_ascii_case("draggable")))
-            })
-            .count();
-        self.attributes += writes;
-        if writes > 0 && element.span != self.target {
-            let void = matches!(&element.opening_element.name,
-                JSXElementName::Identifier(tag) if VOID.contains(&tag.name.as_str()));
-            let holds =
-                element.span.start <= self.target.start && self.target.end <= element.span.end;
-            if !void && (holds || inserts(element)) {
-                self.unsettled = true;
-            }
-        }
-        walk::walk_jsx_element(self, element);
-    }
-}
-
-/// Whether anything in `element`'s subtree is inserted rather than written: an expression,
-/// a spread child, a fragment's or a component's content (any tag but a lowercase name).
-fn inserts(element: &JSXElement<'_>) -> bool {
-    element.children.iter().any(|child| match child {
-        oxc_ast::ast::JSXChild::Text(_) => false,
-        oxc_ast::ast::JSXChild::Element(child) => {
-            !matches!(&child.opening_element.name,
-                JSXElementName::Identifier(tag)
-                    if tag.name.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit()))
-                || inserts(child)
-        }
-        _ => true,
-    })
 }
 
 /// Whether an `<img>`'s `src` loads an image with area: a `data:` URL whose bytes decode to one

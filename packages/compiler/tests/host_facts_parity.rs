@@ -105,9 +105,9 @@ fn the_binding_reads_the_root_as_the_command_line_does() {
         std::fs::remove_dir_all(dir).unwrap();
     }
     // Without a root nothing is reported: every case the root lets through differs (no
-    // stylesheet, a paint-only one, one in node_modules, a web app's field, a package naming
-    // both runtimes).
-    assert_eq!(differ, 5);
+    // stylesheet, a paint-only one, a rule for a class no element carries, one in
+    // node_modules, a web app's field, a package naming both runtimes).
+    assert_eq!(differ, 6);
 }
 
 /// The root's facts are kept until `invalidateProjectFacts`: a stylesheet written after the

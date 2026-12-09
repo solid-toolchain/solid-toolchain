@@ -34,8 +34,12 @@ read kept in a `let`, `Why::Entangled`) is that build's runtime data, as any dat
 <div draggable={true}>Handle</div>      // reported
 <img src="/logo.png" draggable={false} />  // reported: no attribute, no keyword
 
+<a href="/x"><img src="/logo.png" draggable={false} /></a>  // reported: the anchor drags instead of the image
+<img width="120" src="/logo.png" draggable={false} />        // reported: a positive width keeps the loaded image's box
+
 <div draggable={true} />                // silent: no text, the box may be empty
 <img src={src} draggable={false} />     // silent: whether the image loads is not known
+<img width="0" src="/logo.png" draggable={false} />  // silent: no box
 <div draggable="true" />                // fine
 <div draggable={false} />               // fine: `auto` is not draggable either
 <img draggable />                       // fine: `auto` is draggable
@@ -119,17 +123,23 @@ reports only where every one of them is known absent:
 | Question | Fact | Silent when |
 | --- | --- | --- |
 | Is the root read? | `CheckCx::program_facts` (`solid-check` and the language server from their root, the compiler from `projectRoot`) | no root (a bare `transform`/`check`) |
-| Is the program's style picture known? | `ProgramScan::styles_known` (`crates/solid_semantic/src/program.rs`, the root scan in `crates/solid_project/src/installs.rs`): every stylesheet plain CSS (its local `@import`s read) whose every declaration is paint-only (`HARMLESS`: colours, backgrounds, borders' colours, fonts' faces, shadows, `cursor`, ...); no preprocessor file, no PostCSS, Tailwind, UnoCSS, ... configuration or `postcss` field; no module or HTML page naming a style or interaction construct (`STYLE_TOKENS`: `style`, `pointer-events`, `inert`, `hidden`, `<dialog`, `addEventListener`, `dragstart`, `mousedown`, `innerHTML`, `setAttribute`, ...; an `<a href>`, a router `<A>`); only Solid's, Vite's and the test runner's packages imported (`QUIET_PACKAGES`); the checked module's own text read in place of its copy on disk | any of them (a single `pointer-events: none` anywhere, a Tailwind build, a `.scss` file, an imported UI kit) |
-| Does an ancestor drag instead? | the module's own `draggable`s settled: each on a void element, on the element itself, or on an element that inserts nothing (no expression, no component) and does not hold it; a page naming `draggable` is unknown | another `draggable` the module may render around it |
-| Does the element have a box? | no `width`/`height` attribute; for `true`, static text among its children, and not a `table`, `head`, `meta` or `body` | an empty element, a sized one |
+| Is the program's style picture known? | `ProgramScan::styles_known` (`crates/solid_semantic/src/program.rs`, the root scan in `crates/solid_project/src/installs.rs`): every stylesheet plain CSS (its local `@import`s read); no preprocessor file, no PostCSS, Tailwind, UnoCSS, ... configuration or `postcss` field; no module or HTML page naming a style or interaction construct (`STYLE_TOKENS`: `style`, `pointer-events`, `inert`, `hidden`, `<dialog`, `addEventListener`, `dragstart`, `mousedown`, `innerHTML`, `setAttribute`, ...); a `<Dynamic>` only where its component is the module's own function or a plain tag; only Solid's, Vite's and the test runner's packages imported (`QUIET_PACKAGES`); the checked module's own text read in place of its copy on disk | a Tailwind build, a `.scss` file, an imported UI kit, a style token |
+| Does any rule apply that may decide it? | every declaration paint-only (`HARMLESS`: colours, backgrounds, fonts' faces, shadows, `cursor`, ...) or box-preserving (`box_preserving`: margins and paddings of non-negative lengths, `box-sizing`, a positive `font-size`, a `line-height` of at least one line, `text-align`, a list marker that is no image, a border's or an outline's width and style); any other declaration's rule matches no element: each selector of its list requires a class or id (outside `:not()`/`:is()`, spelled with no escape) that no element of the program carries (`selector_names`, `ProgramScan::rules`) | a rule whose selector needs no class or id (`img`, `*`, `[data-x]`), or one the program may carry: every module's and page's class and id names (`Names`) are spelled (strings, a conditional's branches, a template whose holes sit between spaces, an object's keys, a spread of an object literal), else any (`class={props.c}`, `{...props}`, `classList.add(k)`, `className =`, a string `"class"`, the router imported) |
+| Does code write a `draggable` the scan cannot place? | every `draggable` the program's text names is a JSX attribute's name (`flags::DRAGGABLE`: the scan counts the attributes); a page naming `draggable` is unknown | `el.draggable = …`, `attr:draggable`, a string naming it |
+| Does the element have a box? | no `width`/`height` attribute that sizes it (`img`, `embed`, `hr`, `pre`, `table`; a `<div>`'s maps nothing), but a positive number on a loaded `<img>` (`"120"`, `{120}`); for `true`, static text among its children, and not a `table`, `head`, `meta` or `body` | an empty element, a size of `0`, a percentage, a dynamic one |
 | Does an `<img>` load? (`<img>` only) | its `src` is a `data:image/` URL, an absolute path to an image file under the root or its `public/` (`ProgramScan::image`), or the default import of an image file beside the module | any other `src` (a remote URL, a prop, a missing file) |
 
-**Known limit, written down per the bar (no static fact could ever prove it):** a program with
-any layout or interaction style is silent, even where its styles say nothing about this
-element. Whether a press reaches an element there is decided by the cascade, the layout and
-the hit test of the rendered page (a sibling's `position: absolute` may cover it, a fixed size
-may let later content overflow onto it), which needs a CSS and layout engine run on the page's
-real content; none runs here.
+An ancestor never makes the two states agree (review lane-a F3, Chrome): in the state where the
+element is not draggable, a press on it drags the `<a href>` (a router `<A>` under any name) or
+the `draggable="true"` ancestor around it; in the other, the element itself. The drag differs,
+so an ancestor is no reason for silence.
+
+**Known limit, written down per the bar:** where a rule that may decide a drag (a `position`,
+a `transform`, a size, a `display`, a `pointer-events`) applies to some element of the program,
+whether it covers, hides or disables this element depends on the rendered page's layout and hit
+test: the content's sizes (data, fonts, the viewport), which no static fact holds. Those
+programs are silent. Rules that match no element, and the reset declarations that keep every
+box in place, are decided statically and do not silence (`style_rules_and_their_selectors`).
 
 ## Runtime evidence
 

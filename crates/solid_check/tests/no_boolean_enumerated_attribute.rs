@@ -78,7 +78,10 @@ fn run(setup: &Setup, source: &str) -> (Vec<Diagnostic>, usize) {
     };
     let program = setup.styles.map(|text| {
         let mut program = solid_semantic::program::ProgramScan::bare("/app");
-        program.styles_unknown = solid_semantic::program::stylesheet_unknown(text, &|_| false);
+        match solid_semantic::program::stylesheet_rules(text, &|_| false) {
+            Ok(rules) => program.rules = rules,
+            Err(why) => program.styles_unknown = Some(why),
+        }
         program.images = vec!["/app/public/logo.png".into(), "/app/src/logo.png".into()];
         program
     });
@@ -1453,11 +1456,12 @@ fn the_style_picture_must_be_known() {
     }
     // No root read: unknown.
     assert_eq!(with(None, &app(img)), 0);
-    // Any declaration that may decide a press, a box or an overlay, whatever it selects, a
-    // style tool's at-rule, an import the scan does not read (review-a: a winning
-    // `!important`, an inactive media or hover rule, an unmatched attribute selector, an
-    // unloaded or imported stylesheet, a child's `pointer-events: auto` under a `none`
-    // ancestor all need the cascade decided; none is decided here).
+    // Any declaration that may decide a press, a box or an overlay, in a rule that may match
+    // an element of the program, a style tool's at-rule, an import the scan does not read
+    // (review-a: a winning `!important`, an inactive media or hover rule, an attribute
+    // selector, an unloaded or imported stylesheet, a child's `pointer-events: auto` under a
+    // `none` ancestor all need the cascade decided; none is decided here).
+    let carried = "<div class=\"other box overlay a b hover-trigger\" id=\"media\"><img src=\"/logo.png\" id=\"override\" draggable={false} /></div>";
     for css in [
         ".other { pointer-events: none }",
         "#override { pointer-events: none !important } img { pointer-events: auto }",
@@ -1467,10 +1471,61 @@ fn the_style_picture_must_be_known() {
         ".box { display: none }",
         ".overlay { position: fixed; inset: 0 }",
         ".a { margin-top: -10px }",
+        ".a { margin: var(--gap) }",
+        "body { line-height: 0.8 }",
+        "body { font-size: 0 }",
+        ".a { & .b { margin: -1px } }",
         "@tailwind utilities;",
         "@import \"https://cdn.example/x.css\";",
+        "* { width: 10px }",
     ] {
-        assert_eq!(with(Some(css), &app(img)), 0, "{css}");
+        assert_eq!(with(Some(css), &app(carried)), 0, "{css}");
+    }
+    // Review lane-a F3 (Chrome: printed 1 drag, keyword 0). A reset of box-preserving
+    // declarations, and a rule whose selectors need a class or id no element carries.
+    for css in [
+        "* { box-sizing: border-box; margin: 0; padding: 0 } body { font-size: 16px; line-height: 1.5 }",
+        "ul { list-style: none; margin: 0 auto; padding-left: 1.5rem } h1 { font-size: 2em; text-align: center; border-bottom: 1px solid #ccc; outline: none }",
+        ".other { pointer-events: none }",
+        "@media (min-width: 1px) { #media { pointer-events: none } }",
+        ".hover-trigger:hover + img { pointer-events: none }",
+        ".box, .overlay > img { display: none }",
+        ".a .b:not(.c) { position: fixed }",
+    ] {
+        assert_eq!(with(Some(css), &app(img)), 1, "{css}");
+    }
+    // The program may carry the class: a value the scan cannot spell, a spread, a
+    // `classList` write.
+    for jsx in [
+        "<div class={props.kind}><img src=\"/logo.png\" draggable={false} /></div>",
+        "<div class={`x-${props.kind}`}><img src=\"/logo.png\" draggable={false} /></div>",
+        "<div {...props}><img src=\"/logo.png\" draggable={false} /></div>",
+        "<div ref={(el) => el.classList.add(props.kind)}><img src=\"/logo.png\" draggable={false} /></div>",
+        "<div class={{ [props.kind]: true }}><img src=\"/logo.png\" draggable={false} /></div>",
+    ] {
+        assert_eq!(
+            with(Some(".other { pointer-events: none }"), &app(jsx)),
+            0,
+            "{jsx}"
+        );
+    }
+    // Spelled: strings, a conditional, a template's holes between spaces, an object's keys.
+    for jsx in [
+        "<div class={props.on ? \"a\" : \"b\"}><img src=\"/logo.png\" draggable={false} /></div>",
+        "<div class={`a ${props.on ? \"b\" : \"c\"}`}><img src=\"/logo.png\" draggable={false} /></div>",
+        "<div class={{ a: props.on, b: true }}><img src=\"/logo.png\" draggable={false} /></div>",
+        "<div {...{ class: \"a\" }}><img src=\"/logo.png\" draggable={false} /></div>",
+    ] {
+        assert_eq!(
+            with(Some(".other { pointer-events: none }"), &app(jsx)),
+            1,
+            "{jsx}"
+        );
+        assert_eq!(
+            with(Some(".b, .a { pointer-events: none }"), &app(jsx)),
+            0,
+            "{jsx}"
+        );
     }
     // The module's own constructs (review-a's `behavior.jsx` rows): a `<style>` element, an
     // inline style (even a paint-only one: no cascade is decided), `inert`, `hidden`, a
@@ -1485,7 +1540,6 @@ fn the_style_picture_must_be_known() {
         "<div hidden><img src=\"/logo.png\" draggable={false} /></div>",
         "<div onDragStart={(e) => e.preventDefault()}><img src=\"/logo.png\" draggable={false} /></div>",
         "<div onMouseDown={(e) => e.preventDefault()}><img src=\"/logo.png\" draggable={false} /></div>",
-        "<a href=\"/\"><img src=\"/logo.png\" draggable={false} /></a>",
         "<button><img src=\"/logo.png\" draggable={false} /></button>",
         "<div><i innerHTML={props.h} /><img src=\"/logo.png\" draggable={false} /></div>",
         "<dialog open><img src=\"/logo.png\" draggable={false} /></dialog>",
@@ -1499,11 +1553,6 @@ fn the_style_picture_must_be_known() {
             app(img)
         ),
         format!("const m = await import(props.name);\n{}", app(img)),
-        // Another of the module's elements that may hold this one drags instead.
-        format!(
-            "const Wrap = (p) => <div draggable=\"true\">{{p.children}}</div>;\n{}",
-            app(img)
-        ),
         format!(
             "export const set = (el) => {{ el.draggable = true; }};\n{}",
             app(img)
@@ -1511,12 +1560,114 @@ fn the_style_picture_must_be_known() {
     ] {
         assert_eq!(with(Some(""), &source), 0, "{source}");
     }
-    // Other `draggable` elements that hold nothing inserted, or void ones: settled.
-    let source = format!(
-        "const Row = () => <li draggable=\"true\">Row</li>;\nconst Pic = () => <img src=\"/logo.png\" draggable=\"false\" />;\n{}",
-        app(img)
-    );
-    assert_eq!(with(Some(""), &source), 1);
+    // Other `draggable` elements, an ancestor's too, and an anchor around it: the ancestor
+    // drags in one state and the element in the other (Chrome, review lane-a F3: `<a href>`,
+    // a router `<A>` imported as `RouterLink`, `<div draggable="true">`), so the drag differs.
+    for source in [
+        format!(
+            "const Row = () => <li draggable=\"true\">Row</li>;\nconst Pic = () => <img src=\"/logo.png\" draggable=\"false\" />;\n{}",
+            app(img)
+        ),
+        format!(
+            "const Wrap = (p) => <div draggable=\"true\">{{p.children}}</div>;\n{}",
+            app(img)
+        ),
+        app("<a href=\"/\"><img src=\"/logo.png\" draggable={false} /></a>"),
+        format!(
+            "import {{ A as RouterLink }} from \"@solidjs/router\";\n{}",
+            app("<RouterLink href=\"/x\"><img src=\"/logo.png\" draggable={false} /></RouterLink>")
+        ),
+        app("<ul draggable=\"true\"><li draggable>Item</li></ul>"),
+    ] {
+        assert_eq!(with(Some(""), &source), 1, "{source}");
+    }
+    // A size: a positive one on a loaded `<img>` keeps its box, `0` takes it away; a `<div>`
+    // maps none (Chrome, review lane-a F3).
+    for (jsx, count) in [
+        (
+            "<img width=\"100\" src=\"/logo.png\" draggable={false} />",
+            1,
+        ),
+        (
+            "<img width={100} height=\"40\" src=\"/logo.png\" draggable={false} />",
+            1,
+        ),
+        ("<img width=\"0\" src=\"/logo.png\" draggable={false} />", 0),
+        (
+            "<img width=\"50%\" src=\"/logo.png\" draggable={false} />",
+            0,
+        ),
+        (
+            "<img width={props.w} src=\"/logo.png\" draggable={false} />",
+            0,
+        ),
+        (
+            "<div width=\"0\" height=\"0\" draggable={true}>Text</div>",
+            1,
+        ),
+        ("<pre width=\"0\" draggable={true}>Text</pre>", 0),
+    ] {
+        assert_eq!(with(Some(""), &app(jsx)), count, "{jsx}");
+    }
+    // `<Dynamic>` whose component is the module's own function, or a plain tag: read; any
+    // other (a prop, an alias, a member, a spread): unknown (Chrome: printed 1, keyword 0).
+    let pic = "const Chosen = () => <img src=\"/logo.png\" draggable={false} />;\n";
+    for (source, count) in [
+        (
+            format!(
+                "import {{ Dynamic }} from \"@solidjs/web\";\n{pic}export const App = () => <Dynamic component={{Chosen}} />;\n"
+            ),
+            1,
+        ),
+        (
+            format!(
+                "import {{ Dynamic }} from \"@solidjs/web\";\n{pic}export const App = () => <div><Dynamic component=\"span\" /><Chosen /></div>;\n"
+            ),
+            1,
+        ),
+        (
+            format!(
+                "import {{ Dynamic }} from \"@solidjs/web\";\n{pic}export const App = (props) => <div><Dynamic component={{props.as}} /><Chosen /></div>;\n"
+            ),
+            0,
+        ),
+        (
+            format!(
+                "import {{ Dynamic }} from \"@solidjs/web\";\n{pic}export const App = () => <div><Dynamic component=\"dialog\" /><Chosen /></div>;\n"
+            ),
+            0,
+        ),
+        (
+            format!(
+                "import {{ Dynamic as D }} from \"@solidjs/web\";\n{pic}export const App = () => <D component={{Chosen}} />;\n"
+            ),
+            0,
+        ),
+        (
+            format!(
+                "import * as web from \"@solidjs/web\";\n{pic}export const App = () => <web.Dynamic component={{Chosen}} />;\n"
+            ),
+            0,
+        ),
+        (
+            format!(
+                "import {{ Dynamic }} from \"@solidjs/web\";\n{pic}export const App = (props) => <Dynamic component={{Chosen}} {{...props}} />;\n"
+            ),
+            0,
+        ),
+        (
+            "import { Dynamic } from \"@solidjs/web\";\nlet Chosen = () => <img src=\"/logo.png\" draggable={false} />;\nChosen = () => null;\nexport const App = () => <Dynamic component={Chosen} />;\n".to_owned(),
+            0,
+        ),
+        (
+            format!(
+                "import {{ Dynamic }} from \"@solidjs/web\";\n{pic}const pick = Dynamic;\nexport const App = () => <Chosen />;\n"
+            ),
+            0,
+        ),
+    ] {
+        assert_eq!(with(Some(""), &source), count, "{source}");
+    }
     // Another module of the program: its flags (`ProgramScan::modules`).
     for flags in [
         solid_semantic::program::flags::STYLE,

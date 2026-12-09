@@ -60,10 +60,23 @@
       "withoutRoot": []
     },
     {
-      "name": "draggable, an interaction declaration for another class (no cascade engine: unknown, silent)",
+      "name": "draggable, an interaction declaration for a class no element carries (review lane-a F3: the rule matches nothing)",
       "files": {
         "package.json": "{ \"name\": \"app\", \"dependencies\": { \"solid-js\": \"2.0.4\" } }\n",
         "src/app.jsx": "// @ts-nocheck\nexport const Row = () => <div class=\"handle\" draggable={true}>Move</div>;\n",
+        "src/app.css": ".other { pointer-events: none; }\n"
+      },
+      "module": "src/app.jsx",
+      "withRoot": [
+        "2:46"
+      ],
+      "withoutRoot": []
+    },
+    {
+      "name": "draggable, an interaction declaration for a class another element carries (no cascade engine: unknown, silent)",
+      "files": {
+        "package.json": "{ \"name\": \"app\", \"dependencies\": { \"solid-js\": \"2.0.4\" } }\n",
+        "src/app.jsx": "// @ts-nocheck\nexport const Row = () => <div class=\"handle\" draggable={true}>Move</div>;\nexport const Other = () => <p class=\"other\">x</p>;\n",
         "src/app.css": ".other { pointer-events: none; }\n"
       },
       "module": "src/app.jsx",
