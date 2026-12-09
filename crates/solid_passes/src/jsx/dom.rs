@@ -332,19 +332,22 @@ impl<'a> VisitMut<'a> for Splicer<'a, '_> {
     }
 
     fn visit_statements(&mut self, statements: &mut ArenaVec<'a, Statement<'a>>) {
-        let mut body = ArenaVec::with_capacity_in(statements.len(), self.ast);
-        for mut statement in statements.drain(..) {
+        // Each statement is lowered where it is; the statements to go before it are kept aside,
+        // and the list is rebuilt only when there are some.
+        let mut inserts = Vec::new();
+        for (index, statement) in statements.iter_mut().enumerate() {
+            let mut before = Vec::new();
             // A class method's capture goes before the statement and the setup hoisted before it.
             if let Some(name) = self.captures.before_statements.get(&statement.node_id()) {
-                body.push(const_this(self.ast, statement.span(), name));
+                before.push(const_this(self.ast, statement.span(), name));
             }
-            match &mut statement {
+            match statement {
                 Statement::VariableDeclaration(declaration) => {
-                    body.extend(self.var_inits(declaration, false));
+                    before.extend(self.var_inits(declaration, false));
                 }
                 Statement::ExportDeclaration(export) => {
                     if let Declaration::VariableDeclaration(declaration) = &mut export.declaration {
-                        body.extend(self.var_inits(declaration, true));
+                        before.extend(self.var_inits(declaration, true));
                     }
                 }
                 Statement::ReturnStatement(statement) => {
@@ -352,16 +355,18 @@ impl<'a> VisitMut<'a> for Splicer<'a, '_> {
                         && let Some(built) = self.take(argument)
                     {
                         debug_assert!(matches!(built.site, RootSite::Return { .. }));
-                        body.extend(built.setup);
+                        before.extend(built.setup);
                         statement.argument = Some(self.wrapped(built.key, built.span, built.value));
                     }
                 }
                 _ => {}
             }
-            self.visit_statement(&mut statement);
-            body.push(statement);
+            self.visit_statement(statement);
+            if !before.is_empty() {
+                inserts.push((index, before));
+            }
         }
-        *statements = body;
+        super::insert_before(self.ast, statements, inserts);
     }
 
     fn visit_expression(&mut self, expression: &mut Expression<'a>) {
