@@ -6,8 +6,8 @@
 Two tiers:
 
 - full: every job, every test (`filter=all()`). A merge group (the merge queue: every merge
-  passes it, and it is the only full gate) unless it is documentation alone (below), a push to
-  main (which only builds the caches: `tested`), a manual run.
+  passes it, and it is the only full gate), unless it is documentation alone (below); a push to
+  main (which only builds the caches: `tested`); a manual run.
 - light: every pull request, always. Never a gate: no solid-diff + fuzz, no solid-equiv, no
   scaling gate, no corpus ledger, no js or Windows job, no types workspace, no build without
   default features, no corpus-scale test shard. Only clippy + rustfmt + the lockfile checks
