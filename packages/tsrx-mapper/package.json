@@ -30,8 +30,8 @@
   "devDependencies": {
     "@solidjs/web": "2.0.4",
     "solid-js": "2.0.4",
-    "tsgo": "npm:typescript@7.1.0-beta",
-    "tsrs": "7.1.0-beta.tsrs9",
+    "tsgo": "npm:typescript@7.1.1-rc",
+    "tsrs": "7.1.0-rc.2",
     "typescript": "^6.0.3"
   },
   "optionalDependencies": {

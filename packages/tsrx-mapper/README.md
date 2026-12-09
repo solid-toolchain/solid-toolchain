@@ -42,7 +42,7 @@ main tarball and your platform's with npm:
 gh run download -R yumemi-thomas/solid-toolchain \
   $(gh run list -R yumemi-thomas/solid-toolchain -w binaries.yml -b main -s success -L 1 --json databaseId --jq '.[0].databaseId') \
   -n packages -D solid-toolchain-packages
-npm install -D tsrs@7.1.0-beta.tsrs9 solid-js @solidjs/web \
+npm install -D tsrs@7.1.0-rc.2 solid-js @solidjs/web \
   ./solid-toolchain-packages/yumemi-thomas-solid-toolchain-tsrx-mapper-0.0.5.tgz \
   ./solid-toolchain-packages/yumemi-thomas-solid-toolchain-tsrx-mapper-darwin-arm64-0.0.5.tgz
 ```
@@ -82,7 +82,7 @@ npx tsrs -p . --noEmit --runExternalCode
 - `solid-js` and `@solidjs/web` must be installed: the virtual TSX imports Solid's control-flow
   components (`For`, `Show`, …) from them.
 - Use `--singleThreaded` when you need a stable diagnostic order (tsrs#725).
-- TypeScript 7.1 itself (`typescript@7.1.0-beta`, the release tsrs 0.20 ports) runs the
+- TypeScript 7.1 itself (`typescript@7.1.1-rc`, the release tsrs 7.1.0-rc.2 ports) runs the
   same mapper and prints the same diagnostics: `npx tsc -p . --noEmit --runExternalCode`.
 
 ## Diagnostics
@@ -166,7 +166,7 @@ tag's closing `</{expr}>` included (projected a second time). One rename is decl
 a shorthand attribute `{title}` reads, which TypeScript would write `{label}`, renaming the
 attribute too; [`solid-lsp`](../../crates/solid_lsp/README.md#rename) answers it
 (`title={label}`). tsrs's own
-language server (`tsrs --lsp --stdio`, `tsrs@7.1.0-beta.tsrs9`) runs it too and passes the same
+language server (`tsrs --lsp --stdio`, `tsrs@7.1.0-rc.2`) runs it too and passes the same
 checks (`LSP_SERVER=tsrs node test/lsp.mjs`). `test/lsp.mjs` checks the server side, and the
 design doc's §8 has the full spike and the VS Code check (§8.5).
 

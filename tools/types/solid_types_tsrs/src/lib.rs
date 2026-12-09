@@ -13,11 +13,11 @@ use solid_types::{ApiClient, Backend, TsrsOracle};
 
 /// The tsrs release linked in (the npm package `packages/tsrx-mapper` pins, and the git
 /// revision of the API crates in `tools/types/Cargo.toml`): part of every cached answer's key.
-pub const TSRS_VERSION: &str = "7.1.0-beta.tsrs9";
+pub const TSRS_VERSION: &str = "7.1.0-rc.2";
 
 /// This backend: the in-process client, named by the tsrs release.
 pub const BACKEND: Backend = Backend {
-    identity: concat!("tsrs ", "7.1.0-beta.tsrs9"),
+    identity: concat!("tsrs ", "7.1.0-rc.2"),
     connect: InProcess::open,
 };
 
