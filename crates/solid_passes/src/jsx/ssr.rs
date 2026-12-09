@@ -620,16 +620,19 @@ impl<'a> VisitMut<'a> for Splicer<'a, '_> {
 
     fn visit_statements(&mut self, statements: &mut ArenaVec<'a, Statement<'a>>) {
         let ast = self.builder.ast;
-        let mut body = ArenaVec::with_capacity_in(statements.len(), ast);
-        for mut statement in statements.drain(..) {
+        // Each statement is lowered where it is; the statements to go before it are kept aside,
+        // and the list is rebuilt only when there are some.
+        let mut inserts = Vec::new();
+        for (index, statement) in statements.iter_mut().enumerate() {
+            let mut capture = None;
             // A class method's capture goes before the statement and the temps hoisted before it.
             if !self.captures.before_statements.is_empty()
                 && let Some(name) = self.captures.before_statements.get(&statement.node_id())
             {
-                body.push(const_this(ast, statement.span(), name));
+                capture = Some(const_this(ast, statement.span(), name));
             }
             // The statements placed before it: declarators split off and the hoisted temps.
-            let before = match &mut statement {
+            let before = match statement {
                 Statement::VariableDeclaration(declaration) => self.var_inits(declaration, false),
                 Statement::ExportDeclaration(export) => match &mut export.declaration {
                     Declaration::VariableDeclaration(declaration) => {
@@ -651,11 +654,16 @@ impl<'a> VisitMut<'a> for Splicer<'a, '_> {
                 },
                 _ => Vec::new(),
             };
-            body.extend(before);
-            self.visit_statement(&mut statement);
-            body.push(statement);
+            self.visit_statement(statement);
+            let mut before = before;
+            if let Some(capture) = capture {
+                before.insert(0, capture);
+            }
+            if !before.is_empty() {
+                inserts.push((index, before));
+            }
         }
-        *statements = body;
+        super::insert_before(ast, statements, inserts);
     }
 
     fn visit_function(&mut self, function: &mut Function<'a>, _flags: ScopeFlags) {
