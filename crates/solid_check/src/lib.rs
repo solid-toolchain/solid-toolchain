@@ -780,6 +780,29 @@ pub fn run_typed(
     shared: &Shared,
 ) -> Checked {
     let mut out = Checked::default();
+    // Whether code outside an element may write it (`CheckCx::writers_outside`), asked once
+    // here for the host's `solid/no-accessor-as-prop`, which reads the answer without facts
+    // (`Shared::writers_outside`): the same for every element whatever else the run asked
+    // (review 4 F3). Only a module with a JSX expression attribute has a candidate.
+    if module.source().contains("={") || module.source().contains("= {") {
+        let mut scratch = Checked::default();
+        let cx = CheckCx {
+            module,
+            facts,
+            plans,
+            options,
+            shared,
+            rule: "solid/no-accessor-as-prop",
+            severity: Severity::Warning,
+            types: false,
+            coverage: false,
+            filtered: None,
+            opted: None,
+            fix_output: FixOutput::Changes,
+            out: &mut scratch,
+        };
+        cx.writers_outside();
+    }
     // Another JSX runtime compiles the module (`cx::host::jsx_elsewhere`: its package names
     // React's or Preact's and none of Solid's, and neither a Solid pragma nor a JSX-free Solid
     // module says otherwise, review lane-a F1): its JSX and components are not Solid's, and

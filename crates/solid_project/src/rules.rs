@@ -322,7 +322,7 @@ impl<'a> Visit<'a> for Candidates<'_> {
                         solid_check::writers::refs_answered(&element.attributes, |value| {
                             self.shared
                                 .ref_writes_nothing(self.module, self.scoping, value)
-                        }),
+                        }) && !self.shared.writers_outside(),
                     )
                 })
                 .last(solid_check::writers::Sink::Attribute(&name))

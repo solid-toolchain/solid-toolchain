@@ -1308,6 +1308,9 @@ fn solid_import_source_is_solids_jsx() {
         "/* @jsxImportSource @solidjs/web */",
         "// @jsxImportSource @solidjs/web",
         "/**\n * Solid.\n * @jsxImportSource @solidjs/web\n */",
+        // The first word after the pragma, as Babel and TypeScript read it (review 4 B4).
+        "/** @jsxImportSource @solidjs/web extra */",
+        "/**\n * @jsxImportSource @solidjs/web\n * @vitest-environment jsdom\n */",
         "",
     ] {
         assert!(solid_jsx(pragma), "{pragma}");
@@ -1316,7 +1319,6 @@ fn solid_import_source_is_solids_jsx() {
         "/** @jsxImportSource react */",
         "/** @jsxImportSource solid-js */",
         "/** @jsxImportSource @solidjs/web/extra */",
-        "/** @jsxImportSource @solidjs/web extra */",
         "/** @jsxImportSource */",
         "/** @jsx h */",
         "/** @jsx h @jsxImportSource @solidjs/web */",

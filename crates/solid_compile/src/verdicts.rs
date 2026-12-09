@@ -157,14 +157,18 @@ pub fn layout(
             let layout = emitter
                 .lay_out_roots(plans, extents, &mut names, &mut imports, source, &lines)
                 .map_err(|_| LayoutRefused)?;
+            // Each root built from a refused markup: identical markup is registered once
+            // (review 4 F4).
             Ok(layout
                 .templates
                 .iter()
-                .filter_map(|template| {
-                    refused(
-                        template.span,
-                        template.decided.as_deref().unwrap_or(&template.closed),
-                    )
+                .flat_map(|template| {
+                    template.uses.iter().filter_map(|&span| {
+                        refused(
+                            span,
+                            template.decided.as_deref().unwrap_or(&template.closed),
+                        )
+                    })
                 })
                 .collect())
         }

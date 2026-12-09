@@ -3081,7 +3081,10 @@ fn a_pragma_followed_by_another_tag_names_solid_s_runtime() {
     );
     let (_, body) = golden.split_once("*/\n").unwrap();
     let one_line = format!("/** @jsxImportSource @solidjs/web */\n{body}");
-    for (name, text) in [("golden-novite", golden), ("golden-1line", one_line.as_str())] {
+    for (name, text) in [
+        ("golden-novite", golden),
+        ("golden-1line", one_line.as_str()),
+    ] {
         let dir = layout(
             &format!("r4-{name}"),
             &[
@@ -3095,7 +3098,10 @@ fn a_pragma_followed_by_another_tag_names_solid_s_runtime() {
         );
         let (_, out, err) = run(&dir, &["--no-types", "--no-cache"]);
         assert!(!err.contains("error"), "{err}");
-        assert!(!out.contains("solid/components-return-once"), "{name}: {out}");
+        assert!(
+            !out.contains("solid/components-return-once"),
+            "{name}: {out}"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
@@ -3445,10 +3451,7 @@ fn watch_reads_the_program_scan_again() {
     let dir = attested_project(
         "program-scan-watch",
         Some("solid()"),
-        &[
-            ("src/Field.jsx", FIELD),
-            ("index.html", PAGE),
-        ],
+        &[("src/Field.jsx", FIELD), ("index.html", PAGE)],
     );
     let watch = Watch::start(&dir, &[]);
     watch.started(RULE);
@@ -4166,7 +4169,8 @@ fn a_vite_config_attests_hydration_to_autocorrect() {
 /// `#root`: silent where an ancestor marks it, reported in the controls.
 #[test]
 fn review_4_ancestors_decide_spellcheck_and_aria() {
-    const PAGE: &str = "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"/App.jsx\"></script>";
+    const PAGE: &str =
+        "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"/App.jsx\"></script>";
     let probes: [(&str, &str, &str, usize); 9] = [
         (
             "sp-comp",
@@ -4305,6 +4309,78 @@ fn a_write_in_a_memo_is_reported_in_a_react_package() {
             expected,
             "{name}: {out}"
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// Review 4 B1, F2, F3, F4, F5, each probe of the review (`p4/*`) with the rows it gives
+/// (`line rule`, every `solid/` rule):
+///
+/// - B1 (`w1`): a parent's or a sibling's `ref` reaching the element, a query in `onSettled`,
+///   rewrite the attribute after Solid: the module's elements are silent where any code of the
+///   program may reach an element it was not handed (`flags::DOM`) or a `ref` writes more than
+///   its own element; a `ref` key in an object literal spread is never called (a1, a2
+///   reported where the module reaches nothing else; `w1-local`).
+/// - F2 (`r7`): `ref={count}`, a value-first signal's getter, writes nothing.
+/// - F3 (`r7b`, `r7d`, `r7f`, `r7g`): a setter `ref` is answered whatever else the module
+///   holds; a `ref` that calls the element's method (`r7e`'s `focus`) leaves every element
+///   silent.
+/// - F4 (`n4`): two roots with the same template markup are each read.
+/// - F5 (`ra3`): `holder.ctx.Provider` through a `const` holder whose key holds
+///   `createContext()` in place; the holder written or passed (`ra`, `ra2`, `rb`) stays silent.
+#[test]
+fn review_4_writers_refs_nesting_and_holders() {
+    let cases: &[(&str, &str, &str, &[&str])] = &[
+        ("r7", "{\"render\":{\"hydratable\":false}}", "// @ts-nocheck\nimport { createSignal } from \"solid-js\";\nconst h = () => \"fn\";\nexport const App = () => {\n  const [count, setCount] = createSignal(0);\n  const [el, setEl] = createSignal();\n  return <main>\n    <div id=\"g\" title={h} ref={count} />\n    <div id=\"s\" title={h} ref={setEl} />\n    <div id=\"n\" title={h} />\n  </main>;\n};\n", &["8 no-accessor-as-prop", "9 no-accessor-as-prop", "10 no-accessor-as-prop"][..]),
+        ("r7b", "{\"render\":{\"hydratable\":false}}", "// @ts-nocheck\nimport { createSignal } from \"solid-js\";\nconst h = () => \"fn\";\nexport const App = () => {\n  const [el, setEl] = createSignal(null);\n  const [el2, setEl2] = createSignal();\n  return <main>\n    <div id=\"s1\" title={h} ref={setEl} />\n    <div id=\"s2\" title={h} ref={setEl2} />\n    <div id=\"s3\" title={h} ref={x => setEl(x)} />\n    {el() ? \"y\" : \"n\"}\n  </main>;\n};\n", &["8 no-accessor-as-prop", "9 no-accessor-as-prop", "10 no-accessor-as-prop"][..]),
+        ("r7c", "{\"render\":{\"hydratable\":false}}", "// @ts-nocheck\nimport { createSignal } from \"solid-js\";\nconst h = () => \"fn\";\nlet x;\nconst [el, setEl] = createSignal(null);\nexport const A = () => <div id=\"u\" title={h} ref={x} />;\nexport const B = () => <div id=\"s\" title={h} ref={setEl} />;\nexport const C = () => <div id=\"o\" onfoo={h} ref={setEl} />;\nexport const D = () => <div id=\"p\" onfoo={h} ref={x} />;\n", &["6 no-accessor-as-prop", "7 no-accessor-as-prop", "8 event-handlers", "9 event-handlers"][..]),
+        ("r7d", "{\"render\":{\"hydratable\":false}}", "// @ts-nocheck\nimport { createSignal } from \"solid-js\";\nconst h = () => \"fn\";\nexport const A = () => { let x; return <div id=\"u\" title={h} ref={x} />; };\nexport const B = () => { const [el, setEl] = createSignal(null); return <div id=\"s\" title={h} ref={setEl} />; };\nexport const C = () => { const [el, setEl] = createSignal(null); return <div id=\"o\" onfoo={h} ref={setEl} />; };\n", &["4 no-accessor-as-prop", "5 no-accessor-as-prop", "6 event-handlers"][..]),
+        ("r7e", "{\"render\":{\"hydratable\":false}}", "// @ts-nocheck\nimport { createSignal } from \"solid-js\";\nconst h = () => \"fn\";\nexport const B = () => { const [el, setEl] = createSignal(null); return <main><div id=\"s\" title={h} ref={setEl} /><b ref={(e) => e.focus()} /></main>; };\nexport const C = () => { const [el, setEl] = createSignal(null); return <div id=\"o\" title={h} ref={setEl} />; };\n", &[][..]),
+        ("r7f", "{\"render\":{\"hydratable\":false}}", "// @ts-nocheck\nimport { createSignal } from \"solid-js\";\nconst h = () => \"fn\";\nexport const C = () => { const [el, setEl] = createSignal(null); return <div id=\"o\" title={h} ref={setEl} />; };\nconst [n] = createSignal(0); export const F = () => <b>{n()}</b>;\n", &["4 no-accessor-as-prop"][..]),
+        ("r7g", "{\"render\":{\"hydratable\":false}}", "// @ts-nocheck\nimport { createSignal } from \"solid-js\";\nconst h = () => \"fn\";\n\nexport const B = () => { const [el, setEl] = createSignal(null); return <div id=\"s\" title={h} ref={setEl} />; };\n", &["5 no-accessor-as-prop"][..]),
+        ("w1", "{\"render\":{\"hydratable\":false}}", "// @ts-nocheck\nimport { onSettled } from \"solid-js\";\nconst h = () => \"fn\";\nconst tip = (el) => { el.title = \"c\"; };\nexport const A = () => <div id=\"a1\" title={h} {...{ ref: tip }} />;\nexport const B = () => <div id=\"a2\" onfoo={h} {...{ ref: (el) => el.setAttribute(\"onfoo\", \"c\") }} />;\nexport const C = () => <main ref={(el) => queueMicrotask(() => { el.firstElementChild.title = \"c\"; })}><div id=\"a3\" title={h} /></main>;\nexport const D = () => <main><div id=\"a4\" title={h} /><b ref={(el) => queueMicrotask(() => { el.previousElementSibling.title = \"c\"; })} /></main>;\nexport const E = () => { onSettled(() => { document.getElementById(\"a5\").title = \"c\"; }); return <div id=\"a5\" title={h} />; };\nexport const F = () => <div id=\"a6\" title={h} ref={[tip]} />;\nexport const App = () => <main><A /><B /><C /><D /><E /><F /></main>;\n", &[][..]),
+        ("w1-local", "{\"render\":{\"hydratable\":false}}", "// @ts-nocheck\nconst h = () => \"fn\";\nconst tip = (el) => { el.title = \"c\"; };\nexport const A = () => <div id=\"a1\" title={h} {...{ ref: tip }} />;\nexport const B = () => <div id=\"a2\" onfoo={h} {...{ ref: (el) => el.setAttribute(\"onfoo\", \"c\") }} />;\nexport const F = () => <div id=\"a6\" title={h} ref={[tip]} />;\nexport const App = () => <main><A /><B /><F /></main>;\n", &["4 no-accessor-as-prop", "5 event-handlers"][..]),
+        ("w1-C", "{\"render\":{\"hydratable\":false}}", "// @ts-nocheck\nimport { onSettled } from \"solid-js\";\nconst h = () => \"fn\";\nexport const C = () => <main ref={(el) => queueMicrotask(() => { el.firstElementChild.title = \"c\"; })}><div id=\"a3\" title={h} /></main>;\nexport const G = () => <p title={h} />;\n", &[][..]),
+        ("w1-D", "{\"render\":{\"hydratable\":false}}", "// @ts-nocheck\nimport { onSettled } from \"solid-js\";\nconst h = () => \"fn\";\nexport const D = () => <main><div id=\"a4\" title={h} /><b ref={(el) => queueMicrotask(() => { el.previousElementSibling.title = \"c\"; })} /></main>;\nexport const G = () => <p title={h} />;\n", &[][..]),
+        ("w1-E", "{\"render\":{\"hydratable\":false}}", "// @ts-nocheck\nimport { onSettled } from \"solid-js\";\nconst h = () => \"fn\";\nexport const E = () => { onSettled(() => { document.getElementById(\"a5\").title = \"c\"; }); return <div id=\"a5\" title={h} />; };\nexport const G = () => <p title={h} />;\n", &[][..]),
+        ("w1-control", "{\"render\":{\"hydratable\":false}}", "// @ts-nocheck\nimport { onSettled } from \"solid-js\";\nconst h = () => \"fn\";\nexport const G = () => <p title={h} />;\n", &["4 no-accessor-as-prop"][..]),
+        ("n4", "{\"render\":{\"hydratable\":true,\"serverRender\":true}}", "// @ts-nocheck\nexport const C = () => <table><input {...{ type: \"hidden\" }} /></table>;\nexport const D = () => <table><input type=\"text\" {...{ title: \"x\" }} /></table>;\n", &["3 validate-jsx-nesting"][..]),
+        ("ra", "{\"render\":{\"hydratable\":false}}", "// @ts-nocheck\nimport { createContext } from \"solid-js\";\nconst holder = { ctx: createContext(1) };\nconst swap = (h) => { h.ctx = { Provider: (p) => p.children }; };\nswap(holder);\nexport const App = () => <holder.ctx.Provider value={2}>x</holder.ctx.Provider>;\n", &[][..]),
+        ("ra2", "{\"render\":{\"hydratable\":false}}", "// @ts-nocheck\nimport { createContext } from \"solid-js\";\nconst holder = { ctx: createContext(1) };\nObject.assign(holder, { ctx: { Provider: (p) => p.children } });\nexport const App = () => <holder.ctx.Provider value={2}>x</holder.ctx.Provider>;\n", &[][..]),
+        ("ra3", "{\"render\":{\"hydratable\":false}}", "// @ts-nocheck\nimport { createContext } from \"solid-js\";\nconst holder = { ctx: createContext(1) };\nexport const App = () => <holder.ctx.Provider value={2}>x</holder.ctx.Provider>;\n", &["4 removed-api"][..]),
+        ("rb", "{\"render\":{\"hydratable\":false}}", "// @ts-nocheck\nimport { createContext } from \"solid-js\";\nconst Theme = createContext(1);\nconst nested = { Theme };\nfor (const k in nested) nested[k] = { Provider: (p) => p.children };\nexport const App = () => <nested.Theme.Provider value={2}>x</nested.Theme.Provider>;\n", &[][..]),
+    ];
+    for &(name, config, source, expected) in cases {
+        let dir = layout(
+            &format!("r4-{name}"),
+            &[
+                GIT,
+                (
+                    "package.json",
+                    r#"{"name":"s","type":"module","dependencies":{"solid-js":"2.0.4","@solidjs/web":"2.0.4"}}"#,
+                ),
+                ("solid-check.json", config),
+                (
+                    "index.html",
+                    "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"/App.jsx\"></script>",
+                ),
+                ("App.jsx", source),
+            ],
+        );
+        let (_, out, err) = run(&dir, &["--no-types", "--no-cache"]);
+        assert!(!err.contains("error"), "{err}");
+        let rows: Vec<String> = out
+            .lines()
+            .filter_map(|line| {
+                let rule = line.rsplit("  ").next()?.strip_prefix("solid/")?;
+                let at = line.split_whitespace().next()?;
+                let mut parts = at.split(':');
+                parts.next()?;
+                Some(format!("{} {rule}", parts.next()?))
+            })
+            .filter(|row| !row.ends_with("no-unused-signal"))
+            .collect();
+        assert_eq!(rows, expected, "{name}\n{out}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

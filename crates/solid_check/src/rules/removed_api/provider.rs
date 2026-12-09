@@ -18,7 +18,8 @@
 //!   under any local name (`import { createContext as cc }`), where the host attests the
 //!   specifier Solid 2.0.4's (`CheckCx::solid_host`, `Host::resolves`: no bundler alias or
 //!   resolver redirect).
-//! - **A holder** (review lane-a F5): a module-level `const` (not exported) bound to an object
+//! - **A holder** (review lane-a F5; review 4 F5: a key may hold a `createContext(…)` call
+//!   in place, a context only the holder reaches): a module-level `const` (not exported) bound to an object
 //!   literal of plain data properties with static keys (no spread, method, accessor or computed
 //!   key) one or more of which holds a context (`{ Theme }`, `{ t: Theme }`), every value
 //!   reference to which is `holder.key` for such a key, as a JSX tag's object
@@ -129,9 +130,6 @@ pub(super) fn run(cx: &mut CheckCx<'_, '_>) {
             groups.insert(symbol, symbol);
         }
     }
-    if contexts.is_empty() {
-        return;
-    }
     // Holders (review lane-a F5): a module-level `const` object literal of plain data
     // properties, some holding a context; each such property counts as the context's use.
     let mut holders: FxHashMap<SymbolId, Holder> = FxHashMap::default();
@@ -178,15 +176,30 @@ pub(super) fn run(cx: &mut CheckCx<'_, '_>) {
                 {
                     keys.insert(key.to_owned(), context);
                 }
+                // `{ ctx: createContext(…) }` (review 4 F5): a context only this holder holds,
+                // named by the holder itself.
+                if let Expression::CallExpression(call) = property.value.without_parentheses()
+                    && let Expression::Identifier(callee) = call.callee.without_parentheses()
+                    && callee
+                        .reference_id
+                        .get()
+                        .and_then(|reference| scoping.get_reference(reference).symbol_id())
+                        .is_some_and(|called| create.contains(&called))
+                {
+                    keys.insert(key.to_owned(), symbol);
+                }
                 true
             });
             if plain && !keys.is_empty() {
-                for context in keys.values() {
+                for context in keys.values().filter(|context| **context != symbol) {
                     *contexts.entry(*context).or_default() += 1;
                 }
                 holders.insert(symbol, Holder { keys, uses: 0 });
             }
         }
+    }
+    if contexts.is_empty() && holders.is_empty() {
+        return;
     }
     let mut walk = Uses {
         scoping,
@@ -233,20 +246,27 @@ pub(super) fn run(cx: &mut CheckCx<'_, '_>) {
         call,
     } in providers
     {
-        let group = groups[&symbol];
-        let members: Vec<SymbolId> = groups
-            .iter()
-            .filter(|(_, other)| **other == group)
-            .map(|(member, _)| *member)
-            .collect();
-        if !members.iter().all(|member| counted(*member))
-            || !members
+        // A context created in place in a holder: only the holder reaches it.
+        if holder == Some(symbol) {
+            if !holder_counted(symbol) {
+                continue;
+            }
+        } else {
+            let group = groups[&symbol];
+            let members: Vec<SymbolId> = groups
                 .iter()
-                .flat_map(|member| held_by(*member))
-                .chain(holder)
-                .all(holder_counted)
-        {
-            continue;
+                .filter(|(_, other)| **other == group)
+                .map(|(member, _)| *member)
+                .collect();
+            if !members.iter().all(|member| counted(*member))
+                || !members
+                    .iter()
+                    .flat_map(|member| held_by(*member))
+                    .chain(holder)
+                    .all(holder_counted)
+            {
+                continue;
+            }
         }
         let message = if call {
             format!(

@@ -64,7 +64,9 @@ fn a_required_import_source_leaves_the_module_solid_s() {
     let golden = include_str!(
         "../../../conformance/solid/packages/web/test/latest-loading-born-row-5073.spec.tsx"
     );
-    let (_, body) = golden.split_once("*/\n").expect("the golden's leading comment");
+    let (_, body) = golden
+        .split_once("*/\n")
+        .expect("the golden's leading comment");
     for pragma in ["solid-js", "@solidjs/web"] {
         let source = format!("/** @jsxImportSource {pragma} */\n{body}");
         for required in [None, Some(pragma)] {

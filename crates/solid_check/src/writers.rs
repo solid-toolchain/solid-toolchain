@@ -397,9 +397,10 @@ impl<'e, 'a> Writers<'e, 'a> {
     /// equivalence twin `solid_equiv::writes`, "a read only in a repeated title").
     ///
     /// `refs_write_nothing`: every `ref` on the element is answered by
-    /// `CheckCx::ref_writes_nothing`; otherwise a `ref` is a writer the model cannot name that
-    /// runs after every attribute (it may write any sink: `ref={el => el.title = "c"}`,
-    /// review 3 B3).
+    /// `CheckCx::ref_writes_nothing`, and no code outside the element may reach it
+    /// (`CheckCx::writers_outside`, review 4 B1); otherwise a writer the model cannot name runs
+    /// after every attribute (it may write any sink: `ref={el => el.title = "c"}`, review 3
+    /// B3; a parent's `ref` through `firstElementChild`, a query in `onSettled`).
     pub fn of(
         items: &'e [JSXAttributeItem<'a>],
         tag: &str,
@@ -488,13 +489,7 @@ impl<'e, 'a> Writers<'e, 'a> {
                 }
             }
         }
-        if halted
-            || !refs_write_nothing
-                && items.iter().any(|item| {
-                matches!(item, JSXAttributeItem::Attribute(attribute)
-                    if matches!(&attribute.name, JSXAttributeName::Identifier(name) if name.name == "ref"))
-            })
-        {
+        if halted || !refs_write_nothing {
             writers.unknown = Some((true, At::new(items.len(), u32::MAX)));
         }
         writers

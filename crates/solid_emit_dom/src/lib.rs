@@ -168,6 +168,9 @@ pub struct Template {
     pub flag: Option<u8>,
     /// The first registration's root, for the error location.
     pub span: Span,
+    /// Every registration's root, the first included: each root built from this markup
+    /// (review 4 F4: a rule asks per root, and two roots may share the markup).
+    pub uses: Vec<Span>,
 }
 
 /// `var <name> = <init>;` in a root's setup.
@@ -796,10 +799,11 @@ pub(crate) fn register(
 ) -> Result<String, Refusal> {
     let templates = &mut layout.templates;
     if let Some(&index) = layout.template_index.get(&template.html) {
-        let existing = &templates[index];
+        let existing = &mut templates[index];
         if existing.flag != flag {
             return Err(Unsupported::internal(span, "template flag conflict").into());
         }
+        existing.uses.push(span);
         return Ok(existing.name.clone());
     }
     let name = names.fresh("_tmpl$");
@@ -813,6 +817,7 @@ pub(crate) fn register(
         decided,
         flag,
         span,
+        uses: vec![span],
     });
     Ok(name)
 }

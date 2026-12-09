@@ -310,8 +310,9 @@ pub fn program_scan(root: &Path) -> solid_semantic::program::ProgramScan {
                                     .into_iter()
                                     .find(|candidate| candidate.is_file())
                             }
-                            None => Some(directory.join(target))
-                                .filter(|candidate| candidate.is_file()),
+                            None => {
+                                Some(directory.join(target)).filter(|candidate| candidate.is_file())
+                            }
                         };
                         resolved.is_some_and(|resolved| {
                             read_under(root, &resolved)
@@ -331,7 +332,8 @@ pub fn program_scan(root: &Path) -> solid_semantic::program::ProgramScan {
             }
         } else if FOREIGN_COMPONENTS.contains(&extension.as_str()) {
             // Another framework's component: its script is not read, and it may write a mark.
-            scan.page_marks |= program::flags::SPELLCHECK | program::flags::HIDES;
+            scan.page_marks |=
+                program::flags::SPELLCHECK | program::flags::HIDES | program::flags::DOM;
         }
     }
     scan.modules.sort_unstable();
@@ -365,7 +367,8 @@ fn scan_file(root: &Path, path: &Path, text: &str) -> (u8, Option<String>) {
                 | program::flags::OUTSIDE
                 | program::flags::BUILD
                 | program::flags::SPELLCHECK
-                | program::flags::HIDES,
+                | program::flags::HIDES
+                | program::flags::DOM,
             Some(outside),
         ),
         None => (scanned.flags, None),

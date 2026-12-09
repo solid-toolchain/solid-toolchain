@@ -296,8 +296,14 @@ fn code_at_mount_elsewhere_is_not_asked() {
             "<div><i ref={props.r} /><b autocorrect={false}>x</b></div>",
             "autocorrect={false}",
         ),
-        ("<div><my-el /><b autocorrect={false}>x</b></div>", "autocorrect={false}"),
-        ("<div><i {...props} /><b autocorrect={false}>x</b></div>", "autocorrect={false}"),
+        (
+            "<div><my-el /><b autocorrect={false}>x</b></div>",
+            "autocorrect={false}",
+        ),
+        (
+            "<div><i {...props} /><b autocorrect={false}>x</b></div>",
+            "autocorrect={false}",
+        ),
         // Raw server HTML elsewhere (`MARKUP_RAW`) may keep the element from being built, never
         // give it another value.
         (
@@ -418,8 +424,9 @@ fn typescript() {
         ("// @ts-nocheck-typo\n", 0),
         ("\"use strict\";\n// @ts-nocheck\n", 0),
     ] {
-        let source =
-            format!("{pragmas}{PRELUDE}export const App = () => <div autocorrect={{false}}>x</div>;\n");
+        let source = format!(
+            "{pragmas}{PRELUDE}export const App = () => <div autocorrect={{false}}>x</div>;\n"
+        );
         assert_eq!(run(&TSX, &source).0.len(), reported, "{pragmas}");
     }
 }
@@ -641,8 +648,14 @@ fn inside_components_children_and_props() {
         )
     };
     for (jsx, span) in [
-        ("<Card><div autocorrect={false}>x</div></Card>", "autocorrect={false}"),
-        ("<Card header={<div autocorrect={false}>x</div>} />", "autocorrect={false}"),
+        (
+            "<Card><div autocorrect={false}>x</div></Card>",
+            "autocorrect={false}",
+        ),
+        (
+            "<Card header={<div autocorrect={false}>x</div>} />",
+            "autocorrect={false}",
+        ),
         (
             "<Card><ul><li autocorrect={NO}>a</li></ul></Card>",
             "autocorrect={NO}",
@@ -651,15 +664,24 @@ fn inside_components_children_and_props() {
             "<Card><p autocorrect={false} /></Card>",
             "autocorrect={false}",
         ),
-        ("<Local><div autocorrect={false}>x</div></Local>", "autocorrect={false}"),
+        (
+            "<Local><div autocorrect={false}>x</div></Local>",
+            "autocorrect={false}",
+        ),
         (
             "<div><Card><span autocorrect={false}>x</span></Card></div>",
             "autocorrect={false}",
         ),
-        ("<Card><Card><p autocorrect={false}>x</p></Card></Card>", "autocorrect={false}"),
+        (
+            "<Card><Card><p autocorrect={false}>x</p></Card></Card>",
+            "autocorrect={false}",
+        ),
         // Review: inserted where an element renders (the parser's rearranging aside: the
         // client inserts through the DOM, the server's foster parenting keeps the element).
-        ("<p><Card><div autocorrect={false}>x</div></Card></p>", "autocorrect={false}"),
+        (
+            "<p><Card><div autocorrect={false}>x</div></Card></p>",
+            "autocorrect={false}",
+        ),
         (
             "<table><Card><div autocorrect={false}>x</div></Card></table>",
             "autocorrect={false}",
@@ -668,12 +690,18 @@ fn inside_components_children_and_props() {
             "<ul><For each={props.l}>{(i) => <li autocorrect={false}>item {i}</li>}</For></ul>",
             "autocorrect={false}",
         ),
-        ("<Card>{c() && <b autocorrect={false}>x</b>}</Card>", "autocorrect={false}"),
+        (
+            "<Card>{c() && <b autocorrect={false}>x</b>}</Card>",
+            "autocorrect={false}",
+        ),
         (
             "<Show when={c()}><div autocorrect={false}>x</div></Show>",
             "autocorrect={false}",
         ),
-        ("<div>{c() && <b autocorrect={false}>x</b>}</div>", "autocorrect={false}"),
+        (
+            "<div>{c() && <b autocorrect={false}>x</b>}</div>",
+            "autocorrect={false}",
+        ),
         (
             "<Card><div autocorrect={false} /></Card>",
             "autocorrect={false}",
@@ -1274,8 +1302,9 @@ fn a_ref_d_editing_host_with_its_own_markup() {
         "<section><div ref={(el) => (holder.el = el)} contentEditable innerHTML=\"a <b>b</b>\" spellcheck={false} /></section>",
         "<section><p ref={(el) => (holder.el = el)} innerHTML={props.h} /><input spellcheck={false} /></section>",
     ] {
-        let source =
-            format!("import {{ render }} from \"@solidjs/web\";\nconst holder = {{ el: null }};\nconst App = (props) => {jsx};\nrender(() => <App {{...JSON.parse(location.hash)}} />, document.getElementById(\"root\"));\n");
+        let source = format!(
+            "import {{ render }} from \"@solidjs/web\";\nconst holder = {{ el: null }};\nconst App = (props) => {jsx};\nrender(() => <App {{...JSON.parse(location.hash)}} />, document.getElementById(\"root\"));\n"
+        );
         assert_eq!(run(&JSX, &source).0.len(), 1, "{jsx}");
     }
     // An ancestor's `ref` that may write; another attribute that may change the tree.
@@ -1283,8 +1312,9 @@ fn a_ref_d_editing_host_with_its_own_markup() {
         "<section ref={props.r}><p ref={(el) => (holder.el = el)} innerHTML={props.h} /><input spellcheck={false} /></section>",
         "<section><p ref={(el) => (holder.el = el)} innerHTML={props.h} prop:title={props.t} /><input spellcheck={false} /></section>",
     ] {
-        let source =
-            format!("import {{ render }} from \"@solidjs/web\";\nconst holder = {{ el: null }};\nconst App = (props) => {jsx};\nrender(() => <App {{...JSON.parse(location.hash)}} />, document.getElementById(\"root\"));\n");
+        let source = format!(
+            "import {{ render }} from \"@solidjs/web\";\nconst holder = {{ el: null }};\nconst App = (props) => {jsx};\nrender(() => <App {{...JSON.parse(location.hash)}} />, document.getElementById(\"root\"));\n"
+        );
         assert_eq!(run(&JSX, &source).0.len(), 0, "{jsx}");
     }
 }
@@ -1367,5 +1397,3 @@ fn spellcheck_on_a_url_field() {
     );
     silent("<input type=\"email\" spellcheck={false} />");
 }
-
-

@@ -95,7 +95,6 @@ const NODE_BUILTINS: [&str; 10] = [
     "assert",
 ];
 
-
 /// A module's flags ([`scan_source`]).
 pub mod flags {
     /// The module writes `spellcheck` through the DOM: a member write (`el.spellcheck = …`)
@@ -121,8 +120,14 @@ pub mod flags {
     pub const CATCHES: u8 = 16;
     /// A read of a global the builds may not hold alike ([`super::SHARED_GLOBALS`]).
     pub const GLOBAL: u8 = 32;
+    /// The module may reach an element it did not render, or replace a subtree: a member
+    /// that walks or queries the DOM or writes a subtree ([`super::DOM_REACH`]), or `document`
+    /// read but for a member that reaches no element ([`super::DOCUMENT_ALONE`]). Its code
+    /// (a `ref`, an effect, `onSettled`) may then write any element's attribute after Solid
+    /// does (review 4 B1).
+    pub const DOM: u8 = 64;
     /// Every flag a module the scan cannot read may carry.
-    pub const UNREAD: u8 = SPELLCHECK | BUILD | HIDES | GLOBAL | CATCHES;
+    pub const UNREAD: u8 = SPELLCHECK | BUILD | HIDES | GLOBAL | CATCHES | DOM;
 }
 
 /// What a project host read of the program under its root.
@@ -134,7 +139,8 @@ pub struct ProgramScan {
     pub modules: Vec<(Box<str>, u8)>,
     /// What the HTML pages under the root write around a mount point ([`flags::SPELLCHECK`],
     /// [`flags::HIDES`]): an element's attribute, a script the scan reads that writes one, a
-    /// script it cannot read (both).
+    /// script it cannot read (both); and whether a page's script may reach an element
+    /// ([`flags::DOM`]).
     pub page_marks: u8,
     /// The ids the pages' elements carry, sorted (a mount point named by id is a page's
     /// element, whose ancestors are the page's).
@@ -165,6 +171,12 @@ impl ProgramScan {
     /// and `own`, the checked module's.
     pub fn marks(&self, path: Option<&str>, own: u8) -> u8 {
         (self.page_marks | self.flags_without(path) | own) & (flags::SPELLCHECK | flags::HIDES)
+    }
+
+    /// Whether code the checked module (`path`, read as `own`) does not hold may reach one
+    /// of its elements ([`flags::DOM`]): a module's, or a page's script.
+    pub fn reaches_dom(&self, path: Option<&str>, own: u8) -> bool {
+        (self.page_marks | self.flags_without(path) | own) & flags::DOM != 0
     }
 
     /// Whether some page's element carries the id `id`.
@@ -387,6 +399,78 @@ fn same_env_key(key: &str) -> bool {
     matches!(key, "DEV" | "PROD" | "MODE" | "BASE_URL") || key.starts_with("VITE_")
 }
 
+/// The members through which code reaches an element it was not handed, or replaces a
+/// subtree ([`flags::DOM`]).
+pub const DOM_REACH: [&str; 38] = [
+    "children",
+    "childNodes",
+    "firstChild",
+    "lastChild",
+    "firstElementChild",
+    "lastElementChild",
+    "nextSibling",
+    "previousSibling",
+    "nextElementSibling",
+    "previousElementSibling",
+    "parentElement",
+    "parentNode",
+    "offsetParent",
+    "querySelector",
+    "querySelectorAll",
+    "getElementById",
+    "getElementsByClassName",
+    "getElementsByTagName",
+    "getElementsByTagNameNS",
+    "getElementsByName",
+    "closest",
+    "elementFromPoint",
+    "elementsFromPoint",
+    "getRootNode",
+    "ownerDocument",
+    "shadowRoot",
+    "activeElement",
+    "document",
+    "contentDocument",
+    "innerHTML",
+    "outerHTML",
+    "textContent",
+    "innerText",
+    "outerText",
+    "replaceChildren",
+    "replaceWith",
+    "insertAdjacentHTML",
+    "setHTMLUnsafe",
+];
+
+/// The members of `document` that reach no element of the page (or only through a member
+/// [`DOM_REACH`] names): `document.title`, `document.addEventListener(…)`,
+/// `document.documentElement.classList`, ...
+pub const DOCUMENT_ALONE: [&str; 24] = [
+    "title",
+    "cookie",
+    "addEventListener",
+    "removeEventListener",
+    "dispatchEvent",
+    "visibilityState",
+    "hidden",
+    "readyState",
+    "referrer",
+    "URL",
+    "documentURI",
+    "location",
+    "documentElement",
+    "body",
+    "head",
+    "createElement",
+    "createElementNS",
+    "createTextNode",
+    "createDocumentFragment",
+    "createComment",
+    "fonts",
+    "hasFocus",
+    "startViewTransition",
+    "defaultView",
+];
 
 /// The DOM properties that write a mark: `spellcheck` ([`flags::SPELLCHECK`]); `hidden`,
 /// `inert`, `ariaHidden` ([`flags::HIDES`]).
@@ -573,6 +657,24 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
     }
 
     fn visit_expression(&mut self, expression: &Expression<'a>) {
+        // A member that reaches another element (`el.parentElement`, `x.querySelector(…)`),
+        // and `document` read for one (review 4 B1).
+        if let Expression::StaticMemberExpression(member) = expression {
+            let key = member.property.name.as_str();
+            if DOM_REACH.contains(&key) {
+                self.flags |= flags::DOM;
+            }
+            if let Expression::Identifier(object) = member.object.without_parentheses()
+                && object.name == "document"
+                && self.unbound(object)
+            {
+                self.flags |= flags::GLOBAL;
+                if !DOCUMENT_ALONE.contains(&key) {
+                    self.flags |= flags::DOM;
+                }
+                return;
+            }
+        }
         // `import.meta.env.DEV` (a key both builds hold alike) and `import.meta.glob`: read.
         if let Some(member) = expression.as_member_expression()
             && let Some(key) = member.static_property_name()
@@ -636,6 +738,10 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
     fn visit_identifier_reference(&mut self, identifier: &oxc_ast::ast::IdentifierReference<'a>) {
         if self.unbound(identifier) && !SHARED_GLOBALS.contains(&identifier.name.as_str()) {
             self.flags |= flags::GLOBAL;
+            // `document` handed on whole: anything may be reached through it.
+            if identifier.name == "document" {
+                self.flags |= flags::DOM;
+            }
             // The global object read as a value: what it holds differs by build.
             if matches!(identifier.name.as_str(), "globalThis" | "global") {
                 self.flags |= flags::BUILD;
@@ -647,6 +753,18 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
         self.flags |= flags::CATCHES;
         oxc_ast_visit::walk::walk_try_statement(self, statement);
     }
+}
+
+/// [`scan_module`]'s syntax-tree flags of a program a host has parsed already, without the
+/// text's tokens or the imports' (the [`flags::DOM`], mark and global reads its walk finds).
+pub fn walk_flags(program: &oxc_ast::ast::Program<'_>, scoping: &oxc_semantic::Scoping) -> u8 {
+    let mut walk = ModuleWalk {
+        scoping,
+        flags: 0,
+        specifiers: Vec::new(),
+    };
+    oxc_ast_visit::Visit::visit_program(&mut walk, program);
+    walk.flags
 }
 
 /// What a page writes around a mount point ([`flags::SPELLCHECK`], [`flags::HIDES`]): an
@@ -670,7 +788,7 @@ pub fn page_marks(text: &str, script: &dyn Fn(&str) -> bool) -> (u8, Vec<Box<str
         if tag.name == "script" {
             if let Some(src) = tag.attribute("src") {
                 if !readable(src).is_some_and(script) {
-                    marks |= flags::SPELLCHECK | flags::HIDES;
+                    marks |= flags::SPELLCHECK | flags::HIDES | flags::DOM;
                 }
                 continue;
             }
@@ -693,7 +811,7 @@ pub fn page_marks(text: &str, script: &dyn Fn(&str) -> bool) -> (u8, Vec<Box<str
                     | "text/x-javascript"
             ) {
                 marks |= scan_module(tag.content.unwrap_or(""), SourceType::mjs()).flags
-                    & (flags::SPELLCHECK | flags::HIDES);
+                    & (flags::SPELLCHECK | flags::HIDES | flags::DOM);
             }
         }
     }
@@ -935,11 +1053,26 @@ mod tests {
     fn marks_from_the_tree() {
         let marks = |source: &str| scan_any(source).flags & (flags::SPELLCHECK | flags::HIDES);
         for (source, expected) in [
-            ("export const f = (el) => { el.spellcheck = false; };", flags::SPELLCHECK),
-            ("export const f = (el) => { el.hidden = true; };", flags::HIDES),
-            ("export const f = (el) => { el.inert = true; };", flags::HIDES),
-            ("export const f = (el) => { el.ariaHidden = \"true\"; };", flags::HIDES),
-            ("export const f = (el) => { el[\"inert\"] = true; };", flags::HIDES),
+            (
+                "export const f = (el) => { el.spellcheck = false; };",
+                flags::SPELLCHECK,
+            ),
+            (
+                "export const f = (el) => { el.hidden = true; };",
+                flags::HIDES,
+            ),
+            (
+                "export const f = (el) => { el.inert = true; };",
+                flags::HIDES,
+            ),
+            (
+                "export const f = (el) => { el.ariaHidden = \"true\"; };",
+                flags::HIDES,
+            ),
+            (
+                "export const f = (el) => { el[\"inert\"] = true; };",
+                flags::HIDES,
+            ),
             (
                 "export const f = (el) => el.setAttribute(\"aria-hidden\", \"true\");",
                 flags::HIDES,
@@ -948,12 +1081,18 @@ mod tests {
                 "export const f = (el) => el.setAttribute(\"SPELLCHECK\", \"false\");",
                 flags::SPELLCHECK,
             ),
-            ("export const f = (el) => el.toggleAttribute(\"hidden\");", flags::HIDES),
+            (
+                "export const f = (el) => el.toggleAttribute(\"hidden\");",
+                flags::HIDES,
+            ),
             (
                 "export const f = (el, name) => el.setAttribute(name, \"x\");",
                 flags::SPELLCHECK | flags::HIDES,
             ),
-            ("export const f = (el) => el.setAttribute(\"title\", \"x\");", 0),
+            (
+                "export const f = (el) => el.setAttribute(\"title\", \"x\");",
+                0,
+            ),
             ("export const f = (el) => el.hidden;", 0),
             ("export const App = () => <div hidden />;", 0),
         ] {
@@ -967,7 +1106,10 @@ mod tests {
         let none = |_: &str| false;
         let page = "<html><body><div id=\"root\"></div><script type=\"module\" src=\"/src/index.jsx\"></script></body></html>";
         assert_eq!(page_marks(page, &all), (0, vec!["root".into()]));
-        assert_eq!(page_marks(page, &none).0, flags::SPELLCHECK | flags::HIDES);
+        assert_eq!(
+            page_marks(page, &none).0,
+            flags::SPELLCHECK | flags::HIDES | flags::DOM
+        );
         // p/r4/sp-body, sp-html, ar-body.
         assert_eq!(
             page_marks("<body spellcheck=\"false\"><div id=root></div>", &all).0,
@@ -978,7 +1120,11 @@ mod tests {
             flags::SPELLCHECK
         );
         assert_eq!(
-            page_marks("<div aria-hidden=\"true\"><div id=\"root\"></div></div>", &all).0,
+            page_marks(
+                "<div aria-hidden=\"true\"><div id=\"root\"></div></div>",
+                &all
+            )
+            .0,
             flags::HIDES
         );
         assert_eq!(page_marks("<body hidden>", &all).0, flags::HIDES);
@@ -1003,7 +1149,10 @@ mod tests {
         scan.modules = vec![("/app/a.js".into(), flags::HIDES), ("/app/b.js".into(), 0)];
         assert_eq!(scan.marks(Some("/app/b.js"), 0), flags::HIDES);
         assert_eq!(scan.marks(Some("/app/a.js"), 0), 0);
-        assert_eq!(scan.marks(Some("/app/a.js"), flags::SPELLCHECK), flags::SPELLCHECK);
+        assert_eq!(
+            scan.marks(Some("/app/a.js"), flags::SPELLCHECK),
+            flags::SPELLCHECK
+        );
     }
 
     /// Review lane-a B1: a build branch in any spelling, from the syntax tree.

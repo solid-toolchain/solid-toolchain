@@ -207,7 +207,10 @@ fn own_marks(cx: &CheckCx<'_, '_>, element: &JSXElement<'_>, except: &[&str]) ->
             }
             continue;
         }
-        if except.iter().any(|except| except.eq_ignore_ascii_case(name)) {
+        if except
+            .iter()
+            .any(|except| except.eq_ignore_ascii_case(name))
+        {
             continue;
         }
         let mark = attribute_mark(name);
@@ -329,9 +332,9 @@ impl Walk<'_, '_, '_, '_> {
                         Some("getElementById") => self.scan.page_id(&id),
                         Some("querySelector") => id.strip_prefix('#').is_some_and(|id| {
                             !id.is_empty()
-                                && id
-                                    .bytes()
-                                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+                                && id.bytes().all(|byte| {
+                                    byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'
+                                })
                                 && self.scan.page_id(id)
                         }),
                         _ => false,
@@ -433,10 +436,13 @@ impl Walk<'_, '_, '_, '_> {
                     // A control-flow component's `fallback` renders in its place.
                     let fallback = matches!(&attribute.name,
                         JSXAttributeName::Identifier(name) if name.name == "fallback");
-                    let owner = self.stack[..index].iter().rev().find_map(|kind| match kind {
-                        AstKind::JSXElement(element) => Some(*element),
-                        _ => None,
-                    });
+                    let owner = self.stack[..index]
+                        .iter()
+                        .rev()
+                        .find_map(|kind| match kind {
+                            AstKind::JSXElement(element) => Some(*element),
+                            _ => None,
+                        });
                     if !(fallback
                         && owner.is_some_and(|owner| self.in_place(&owner.opening_element.name)))
                     {
@@ -488,10 +494,7 @@ impl Walk<'_, '_, '_, '_> {
                             if let Some(AstKind::CallExpression(call)) = self.stack.get(index - 1)
                                 && let Some(owner) = self.mount_owner(call, function_span)
                             {
-                                return Position {
-                                    marks,
-                                    owner,
-                                };
+                                return Position { marks, owner };
                             }
                         }
                         Some(AstKind::Program(_)) => {
@@ -507,7 +510,9 @@ impl Walk<'_, '_, '_, '_> {
                             }
                             return unknown;
                         }
-                        Some(AstKind::ExportDeclaration(_) | AstKind::ExportDefaultDeclaration(_)) => {
+                        Some(
+                            AstKind::ExportDeclaration(_) | AstKind::ExportDefaultDeclaration(_),
+                        ) => {
                             if let AstKind::Function(function) = kind
                                 && let Some(symbol) =
                                     function.id.as_ref().and_then(|id| id.symbol_id.get())
