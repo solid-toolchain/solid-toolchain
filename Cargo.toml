@@ -50,3 +50,9 @@ solid_tsrx = { path = "crates/solid_tsrx" }
 # Without TSRX by default: a host turns it on with its own `tsrx` feature.
 solid_frontend = { path = "crates/solid_frontend", default-features = false }
 solidjs-compiler = { path = "packages/compiler" }
+
+# Dependencies (oxc, serde, …) optimized in the debug and test builds: the corpus-scale tests
+# spend most of their time in the parser and the hash maps. The workspace's own crates keep the
+# dev profile (opt-level 0, debug assertions, overflow checks); `profile.release` is unchanged.
+[profile.dev.package."*"]
+opt-level = 2
