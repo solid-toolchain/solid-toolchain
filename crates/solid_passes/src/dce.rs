@@ -385,77 +385,109 @@ impl<'a: 'n, 'n, 'f> Remover<'_, 'n, 'f, 'a> {
         true
     }
 
-    /// Prunes removed bindings out of a pattern. Returns whether nothing is left of it, for
-    /// the parent to remove and account for (defaults and computed keys go with their element):
-    /// a pattern accounts only for the parts it detaches itself, and never for what it returns.
+    /// Prunes removed bindings out of a pattern. Returns whether this prune emptied it: it
+    /// removed something from it and nothing left binds, for the parent to remove and account
+    /// for (defaults and computed keys go with their element). A pattern the user wrote binding
+    /// nothing is not emptied (#420): it stays, with its initializer or iteration. A pattern
+    /// accounts only for the parts it detaches itself, and never for what it returns.
     fn prune_pattern(&mut self, pattern: &mut BindingPattern<'a>) -> bool {
+        self.prune_pattern_parts(pattern) == Pruned::Emptied
+    }
+
+    fn prune_pattern_parts(&mut self, pattern: &mut BindingPattern<'a>) -> Pruned {
         match pattern {
             BindingPattern::BindingIdentifier(id) => {
                 let Some(symbol) = id.symbol_id.get() else {
-                    return false;
+                    return Pruned::Kept;
                 };
                 if self.removals.patterns.contains(&symbol) {
-                    return true;
+                    return Pruned::Emptied;
                 }
                 match &mut self.rebound {
                     Some(rebound) if self.removals.rebound.contains(&symbol) => {
                         rebound.push((id.name, symbol));
-                        true
+                        Pruned::Emptied
                     }
-                    _ => false,
+                    _ => Pruned::Kept,
                 }
             }
             // The default goes with the element, which its parent detaches and accounts for.
             BindingPattern::AssignmentPattern(assignment) => {
-                self.prune_pattern(&mut assignment.left)
+                self.prune_pattern_parts(&mut assignment.left)
             }
             BindingPattern::ObjectPattern(object) => {
+                let mut changed = false;
                 let mut index = 0;
                 while index < object.properties.len() {
-                    if self.prune_pattern(&mut object.properties[index].value) {
-                        let removed = object.properties.remove(index);
-                        self.account().visit_binding_property(&removed);
-                        self.changed = true;
-                    } else {
-                        index += 1;
+                    match self.prune_pattern_parts(&mut object.properties[index].value) {
+                        Pruned::Emptied => {
+                            let removed = object.properties.remove(index);
+                            self.account().visit_binding_property(&removed);
+                            self.changed = true;
+                            changed = true;
+                        }
+                        part => {
+                            changed |= part == Pruned::Changed;
+                            index += 1;
+                        }
                     }
                 }
-                if let Some(rest) = &mut object.rest
-                    && self.prune_pattern(&mut rest.argument)
-                {
-                    let removed = object.rest.take().expect("checked above");
-                    self.account().visit_binding_rest_element(&removed);
-                    self.changed = true;
+                if let Some(rest) = &mut object.rest {
+                    match self.prune_pattern_parts(&mut rest.argument) {
+                        Pruned::Emptied => {
+                            let removed = object.rest.take().expect("checked above");
+                            self.account().visit_binding_rest_element(&removed);
+                            self.changed = true;
+                            changed = true;
+                        }
+                        part => changed |= part == Pruned::Changed,
+                    }
                 }
-                object.properties.is_empty() && object.rest.is_none()
+                Pruned::after(changed, pattern)
             }
             BindingPattern::ArrayPattern(array) => {
+                let mut changed = false;
                 for element in array.elements.iter_mut() {
-                    if let Some(pattern) = element.as_binding_pattern_mut()
-                        && self.prune_pattern(pattern)
-                    {
-                        let hole = ArrayPatternElement::new_elision(SPAN, self.ast);
-                        let removed = std::mem::replace(element, hole).into_binding_pattern();
-                        self.account().visit_binding_pattern(&removed);
-                        self.changed = true;
+                    let Some(pattern) = element.as_binding_pattern_mut() else {
+                        continue;
+                    };
+                    match self.prune_pattern_parts(pattern) {
+                        Pruned::Emptied => {
+                            let hole = ArrayPatternElement::new_elision(SPAN, self.ast);
+                            let removed = std::mem::replace(element, hole).into_binding_pattern();
+                            self.account().visit_binding_pattern(&removed);
+                            self.changed = true;
+                            changed = true;
+                        }
+                        part => changed |= part == Pruned::Changed,
                     }
                 }
-                if let Some(rest) = &mut array.rest
-                    && self.prune_pattern(&mut rest.argument)
-                {
-                    let removed = array.rest.take().expect("checked above");
-                    self.account().visit_binding_rest_element(&removed);
-                    self.changed = true;
+                if let Some(rest) = &mut array.rest {
+                    match self.prune_pattern_parts(&mut rest.argument) {
+                        // A removed rest element stays as `...[]` (#419): a rest drains the
+                        // iterator and never calls `return()`, and without one destructuring
+                        // stops after the last element and calls it. A pattern binding nothing
+                        // else goes whole, `...[]` with it, as below.
+                        Pruned::Emptied => {
+                            let empty = BindingPattern::new_array_pattern(
+                                SPAN,
+                                ArenaVec::new_in(self.ast),
+                                None,
+                                self.ast,
+                            );
+                            let removed = std::mem::replace(&mut rest.argument, empty);
+                            self.account().visit_binding_pattern(&removed);
+                            self.changed = true;
+                            changed = true;
+                        }
+                        part => changed |= part == Pruned::Changed,
+                    }
                 }
                 // A removed element leaves a hole, trailing ones too (#414): a hole still takes
                 // its item from the iterator, so a `...rest` after it keeps the same items and an
-                // iterator is stepped as often as before. A pattern of holes alone binds nothing
-                // and goes with its iteration, as the rest of the removed code does.
-                array.rest.is_none()
-                    && array
-                        .elements
-                        .iter()
-                        .all(|element| matches!(element, ArrayPatternElement::Elision(_)))
+                // iterator is stepped as often as before. A pattern this prune left binding
+                // nothing goes with its iteration, as the rest of the removed code does.
+                Pruned::after(changed, pattern)
             }
         }
     }
@@ -704,6 +736,55 @@ impl<'a: 'n, 'n> Remover<'_, 'n, '_, 'a> {
                     self.prune_pattern(&mut declarator.id);
                 }
             }
+        }
+    }
+}
+
+/// What pruning did to a pattern.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pruned {
+    /// Nothing removed from it.
+    Kept,
+    /// Something removed from it, and something left binds.
+    Changed,
+    /// Something removed from it, and nothing left binds.
+    Emptied,
+}
+
+impl Pruned {
+    fn after(changed: bool, pattern: &BindingPattern<'_>) -> Self {
+        match (changed, binds_nothing(pattern)) {
+            (false, _) => Self::Kept,
+            (true, false) => Self::Changed,
+            (true, true) => Self::Emptied,
+        }
+    }
+}
+
+/// Whether `pattern` binds no name (holes, `[]`, `{}` and patterns of them).
+fn binds_nothing(pattern: &BindingPattern<'_>) -> bool {
+    match pattern {
+        BindingPattern::BindingIdentifier(_) => false,
+        BindingPattern::AssignmentPattern(assignment) => binds_nothing(&assignment.left),
+        BindingPattern::ObjectPattern(object) => {
+            object
+                .properties
+                .iter()
+                .all(|property| binds_nothing(&property.value))
+                && object
+                    .rest
+                    .as_ref()
+                    .is_none_or(|rest| binds_nothing(&rest.argument))
+        }
+        BindingPattern::ArrayPattern(array) => {
+            array
+                .elements
+                .iter()
+                .all(|element| element.as_binding_pattern().is_none_or(binds_nothing))
+                && array
+                    .rest
+                    .as_ref()
+                    .is_none_or(|rest| binds_nothing(&rest.argument))
         }
     }
 }

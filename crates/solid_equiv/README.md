@@ -534,6 +534,10 @@ calls, built for the client and the server, in production and development, as Ja
 TypeScript; each build behaves as written and the client build never loads the server-only module;
 with #414's removed elements before a rest element or at a pattern's end, over a generator that
 logs each step and its `return()` (the hole stays, so the rest and the steps are as written);
+with #419's removed rest elements (`...t`, `...[a]`, `...{ length: a }`, beside a kept `k`), kept as
+`...[]` so the generator is still drained and not closed early; and #420's patterns written
+binding nothing (`const [,] = items()`, `const {} = keep()`, in `let`/`var`/`for` and nested), which
+stay with their initializer;
 `tests/server_extraction.rs`: the default-exported server functions (#204: an anonymous
 `export default async function () {}` among them) through `transformDirectives` then the JSX
 transform in all four modes, production and development, via `runner/server_results.cjs`: no

@@ -378,3 +378,142 @@ fn a_pattern_of_holes_alone_goes() {
     let client = build(source, true);
     assert!(!client.contains("globalThis.source"), "{client}");
 }
+
+/// #419: a removed rest element stays as `...[]` while the pattern binds something else. A rest
+/// drains the iterator and never calls `return()`; without it, destructuring stops after the
+/// last element and calls it. A rest whose pattern partly survives keeps what survives.
+#[test]
+fn a_removed_rest_element_still_drains() {
+    for (declarations, client_reads, kept) in [
+        (
+            "const [k, ...a] = globalThis.source;",
+            "k",
+            "const [k, ...[]] = globalThis.source;",
+        ),
+        (
+            "const [k, ...[a]] = globalThis.source;",
+            "k",
+            "const [k, ...[]] = globalThis.source;",
+        ),
+        (
+            "const [k, ...{ length: a }] = globalThis.source;",
+            "k",
+            "const [k, ...[]] = globalThis.source;",
+        ),
+        // Both the element and the rest removed: the hole and `...[]`.
+        (
+            "const [k, a, ...t] = globalThis.source;",
+            "k",
+            "const [k, , ...[]] = globalThis.source;",
+        ),
+        // Part of the rest's pattern survives.
+        (
+            "const [k, ...[a, b]] = globalThis.source;",
+            "[k, b]",
+            "const [k, ...[, b]] = globalThis.source;",
+        ),
+        (
+            "const [k, ...{ length: a, 0: b }] = globalThis.source;",
+            "[k, b]",
+            "const [k, ...{ 0: b }] = globalThis.source;",
+        ),
+        // Nested.
+        (
+            "const [[k, ...a], z] = globalThis.source;",
+            "[k, z]",
+            "const [[k, ...[]], z] = globalThis.source;",
+        ),
+        // A loop's pattern stays even when it binds nothing: its rest still drains.
+        (
+            "for (const [a, ...t] of globalThis.source) globalThis.step();",
+            "1",
+            "for (const [, ...[]] of globalThis.source)",
+        ),
+    ] {
+        let source = format!(
+            "{declarations}\nexport async function list() {{ \"use server\"; return [a, typeof t]; }}\nexport function client() {{ return {client_reads}; }}\n"
+        );
+        let client = build(&source, true);
+        assert!(client.contains(kept), "{source}\n{client}");
+    }
+}
+
+/// #419: a pattern left with holes and `...[]` alone binds nothing: it goes with its
+/// initializer, as when the rest was dropped.
+#[test]
+fn a_pattern_of_holes_and_an_emptied_rest_goes() {
+    for declaration in [
+        "const [a, ...t] = globalThis.source;",
+        "const [...a] = globalThis.source;",
+        "const [, a, ...[t]] = globalThis.source;",
+    ] {
+        let source = format!(
+            "{declaration}\nexport async function list() {{ \"use server\"; return [a, typeof t]; }}\n"
+        );
+        let client = build(&source, true);
+        assert!(!client.contains("globalThis.source"), "{source}\n{client}");
+    }
+}
+
+/// #420: a pattern the user wrote binding nothing is not emptied by removal elsewhere in the
+/// module: it stays, with its initializer (an iterator stepped, a call, a TypeError on `null`).
+/// Nested in a pattern that keeps something, it stays too; nested in one that removal emptied,
+/// it goes with it, as removed code.
+#[test]
+fn a_pattern_written_empty_stays() {
+    for (declarations, kept) in [
+        (
+            "const [,] = globalThis.keep1();",
+            "const [,] = globalThis.keep1();",
+        ),
+        (
+            "const {} = globalThis.keep2();",
+            "const {} = globalThis.keep2();",
+        ),
+        (
+            "const [] = globalThis.keep3();",
+            "const [] = globalThis.keep3();",
+        ),
+        (
+            "let [, ,] = globalThis.keep4();",
+            "let [, ,] = globalThis.keep4();",
+        ),
+        (
+            "var {} = globalThis.keep5();",
+            "var {} = globalThis.keep5();",
+        ),
+        (
+            "const [...[]] = globalThis.keep6();",
+            "const [...[]] = globalThis.keep6();",
+        ),
+        (
+            "for (const {} = globalThis.keep7(); ;) break;",
+            "for (const {} = globalThis.keep7();;)",
+        ),
+        (
+            "const x = 1, {} = globalThis.keep8();",
+            "{} = globalThis.keep8();",
+        ),
+        // Nested beside a removed element, in a pattern that keeps a binding.
+        (
+            "const [k, a, [,]] = globalThis.keep9();\nglobalThis.k = k;",
+            "const [k, , [,]] = globalThis.keep9();",
+        ),
+        (
+            "const { a, b: {}, c } = globalThis.keep10();\nglobalThis.c = c;",
+            "const { b: {}, c } = globalThis.keep10();",
+        ),
+    ] {
+        let source = format!(
+            "const a = 1;\n{declarations}\nexport async function list() {{ \"use server\"; return a; }}\n"
+        )
+        .replace("const a = 1;\nconst [k, a,", "const [k, a,")
+        .replace("const a = 1;\nconst { a,", "const { a,");
+        let client = build(&source, true);
+        assert!(client.contains(kept), "{source}\n{client}");
+    }
+    // Nested in a pattern removal emptied: it goes with its initializer, as removed code.
+    let source = "const [b, [, ,], a] = globalThis.source;\nexport async function list() { \"use server\"; return [a, b]; }\n";
+    let client = build(source, true);
+    assert!(!client.contains("globalThis.source"), "{client}");
+}

@@ -142,6 +142,33 @@ const HOLES: &[&str] = &[
     "let [k, a] = items();\nexport function reset() { a = 1; }",
 ];
 
+/// #419: `a` and `t` (only the server function reads them) are an array pattern's rest element,
+/// or in it, beside a kept `k`. The rest stays as `...[]`: the iterator is still drained and not
+/// closed early (`log`).
+const RESTS: &[&str] = &[
+    "const [k, ...t] = items();",
+    "const [k, ...[a]] = items();",
+    "const [k, ...{ length: a }] = items();",
+    "const [k, a, ...t] = items();",
+    "const [k, ...[a, b]] = items();\nexport const bb = b;",
+    "const [[k, ...t], z] = [items(), \"z\"];\nexport const zz = z;",
+    "for (const [, ...t] of [items()]) log.push(\"body\");\nconst k = \"k\";",
+];
+
+/// #420: patterns the user wrote binding nothing, in a module where `a` (only the server function
+/// reads it) is removed: they stay, with their initializer (`items()` stepped and closed,
+/// `keep()` called, a TypeError on `null` caught by the probe).
+const EMPTY: &[&str] = &[
+    "const a = 1;\nconst [,] = items();\nconst {} = keep();",
+    "const a = 1;\nlet [, ,] = items();\nvar {} = keep();",
+    "const a = 1;\nconst [] = items();\nconst [...[]] = keep([]);",
+    "const a = 1;\nfor (const {} = keep(); ;) break;\nfor (let [,] = items(); ;) break;",
+    "const a = 1, {} = keep(), [,] = items();",
+    "const [k, a, [,]] = [\"k\", \"a\", items()];",
+    "const { a, b: {}, c: k } = { a: 1, get b() { return keep(); }, c: \"k\" };",
+    "const a = 1;\nexport let caught = null;\ntry { const {} = null; } catch (error) { caught = error.name; }",
+];
+
 const UTIL: &str = "export function helper() { return \"helper\"; }\nexport function helperObject() { return { a: \"object\" }; }\n";
 /// Both array-like and object-like, so each shape destructures it.
 const DB: &str = "export const db = { find: () => Object.assign([[\"n\"], \"e\"], { helper: \"k\", x: Object.assign([\"xa\"], { a: \"xa\" }), z: \"z\" }) };\n";
@@ -345,5 +372,46 @@ fn a_removed_element_keeps_its_hole_at_the_end() {
         false,
         "async (m) => [m.client(), m.reset?.() ?? null]",
         "async (m) => [m.client(), m.reset?.() ?? null, await m.list()]",
+    );
+}
+
+/// The generator `items()` logs each step and its `return()`; `keep(value)` logs its call.
+const LOGGED: &str = "const log = [];\nfunction* items() { try { for (const item of [\"k\", \"a\", \"r1\", \"r2\"]) { log.push(item); yield item; } } finally { log.push(\"return\"); } }\nfunction keep(value = {}) { log.push(\"keep\"); return value; }\n";
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn a_removed_rest_element_still_drains() {
+    let sources: Vec<String> = RESTS
+        .iter()
+        .map(|shape| {
+            format!(
+                "{LOGGED}{shape}\nexport async function list() {{ \"use server\"; return [typeof a === \"undefined\" ? null : a, typeof t === \"undefined\" ? null : t]; }}\nexport function client() {{ return [k, log]; }}\n"
+            )
+        })
+        .collect();
+    check(
+        &sources,
+        false,
+        "async (m) => [m.client(), m.bb ?? null, m.zz ?? null]",
+        "async (m) => [m.client(), m.bb ?? null, m.zz ?? null, await m.list()]",
+    );
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn a_pattern_written_empty_stays() {
+    let sources: Vec<String> = EMPTY
+        .iter()
+        .map(|shape| {
+            format!(
+                "{LOGGED}{shape}\nexport async function list() {{ \"use server\"; return a; }}\nexport function client() {{ return [typeof k === \"undefined\" ? null : k, log]; }}\n"
+            )
+        })
+        .collect();
+    check(
+        &sources,
+        false,
+        "async (m) => [m.client(), m.caught ?? null]",
+        "async (m) => [m.client(), m.caught ?? null, await m.list()]",
     );
 }
