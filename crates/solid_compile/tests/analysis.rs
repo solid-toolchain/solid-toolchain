@@ -177,8 +177,7 @@ fn inputs() -> Vec<(String, String)> {
         .collect()
 }
 
-#[test]
-fn every_mode_gets_the_same_analysis_from_the_same_options() {
+fn every_mode_gets_the_same_analysis_from_the_same_options(key_index: usize) {
     let built_ins = solid_compile::default_built_ins();
     let elements: Vec<String> = ELEMENTS.iter().map(|tag| (*tag).to_owned()).collect();
     let modes: Vec<(&str, TransformOptions<'_>)> = modes(&elements)
@@ -189,31 +188,65 @@ fn every_mode_gets_the_same_analysis_from_the_same_options() {
         .iter()
         .map(|(_, options)| options.analysis())
         .collect();
+    assert_eq!(keys.len(), KEYS, "one test per mode's key");
+    let key = &keys[key_index];
     let inputs = inputs();
     assert!(inputs.len() > 350, "{} inputs", inputs.len());
     let mut compared = 0;
     for (name, source) in &inputs {
         let (path, filename) = name.split_once('\t').expect("tab");
-        for key in &keys {
-            let mut first: Option<(&str, String)> = None;
-            for (mode, options) in &modes {
-                let Some(analysis) = analyzed(source, filename, options, key) else {
-                    break;
-                };
-                match &first {
-                    None => first = Some((mode, analysis)),
-                    Some((first_mode, expected)) => {
-                        compared += 1;
-                        assert!(
-                            *expected == analysis,
-                            "{path}: {first_mode} and {mode} analyze differently under {key:?}"
-                        );
-                    }
+        let mut first: Option<(&str, String)> = None;
+        for (mode, options) in &modes {
+            let Some(analysis) = analyzed(source, filename, options, key) else {
+                break;
+            };
+            match &first {
+                None => first = Some((mode, analysis)),
+                Some((first_mode, expected)) => {
+                    compared += 1;
+                    assert!(
+                        *expected == analysis,
+                        "{path}: {first_mode} and {mode} analyze differently under {key:?}"
+                    );
                 }
             }
         }
     }
-    assert!(compared > 10_000, "{compared} comparisons");
+    // Over every key, as one test asserted before the split: more than 10,000 comparisons.
+    assert!(compared * KEYS > 10_000, "{compared} comparisons");
+}
+
+/// The modes' keys: one test each (they are independent), so the runner spreads them.
+const KEYS: usize = 6;
+
+#[test]
+fn every_mode_gets_the_same_analysis_under_the_dom_key() {
+    every_mode_gets_the_same_analysis_from_the_same_options(0);
+}
+
+#[test]
+fn every_mode_gets_the_same_analysis_under_the_dom_printing_key() {
+    every_mode_gets_the_same_analysis_from_the_same_options(1);
+}
+
+#[test]
+fn every_mode_gets_the_same_analysis_under_the_ssr_key() {
+    every_mode_gets_the_same_analysis_from_the_same_options(2);
+}
+
+#[test]
+fn every_mode_gets_the_same_analysis_under_the_ssr_printing_key() {
+    every_mode_gets_the_same_analysis_from_the_same_options(3);
+}
+
+#[test]
+fn every_mode_gets_the_same_analysis_under_the_universal_key() {
+    every_mode_gets_the_same_analysis_from_the_same_options(4);
+}
+
+#[test]
+fn every_mode_gets_the_same_analysis_under_the_dynamic_key() {
+    every_mode_gets_the_same_analysis_from_the_same_options(5);
 }
 
 /// Printing options derive the same key; what a mode changes about meaning is a field.

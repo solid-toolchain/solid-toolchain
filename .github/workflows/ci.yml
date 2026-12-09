@@ -3,9 +3,12 @@ name: CI
 on:
   push:
     branches: [main]
+  # A draft pull request runs nothing (`changes` is skipped, so every job is) and `ci-ok` fails
+  # on it, so a draft never satisfies the required check; marking it ready starts the full run.
   pull_request:
-  # The merge queue: each queued pull request is tested on top of main and the entries ahead
-  # of it; `ci-ok` (below) is the check the ruleset requires.
+    types: [opened, synchronize, reopened, ready_for_review]
+  # Harmless if no merge queue is configured (main requires `ci-ok`, below, on the pull
+  # request's own run); nothing here depends on it.
   merge_group:
   workflow_dispatch:
     inputs:
@@ -39,23 +42,22 @@ jobs:
   # and test jobs below; they report as skipped, never pending. Push to main: the pushed range;
   # pull request: the PR against its base; a manual run, or a range git cannot diff: everything.
   #
-  # `tested` (push to main only): whether the pushed commit is a merged pull request's squash
-  # whose tree its head already had, and a ci.yml run on that head passed
-  # (.github/scripts/main-tested.sh). Then main repeats no test: the jobs that save no cache are
-  # skipped, the jobs that save one on main (rust-cache `save-if` main) only build, and only
-  # when their cache key missed (an exact hit saves nothing). Every other event, and any push
-  # the lookup cannot match (a direct push, a branch behind main, a failed API call), runs
+  # `tested`: every push to main. The pull request's own run (or the merge queue's, where one is
+  # configured) tested the change before it merged, so main repeats no test: the jobs that save
+  # no cache are skipped, the jobs that save one on main (rust-cache `save-if` main) only build,
+  # and only when their cache key missed (an exact hit saves nothing). Every other event runs
   # everything. Known gaps, accepted:
-  #   - crash parity's seed rotates by commit SHA: each skipped run loses one rotation step;
-  #   - the tree does not cover the runner image, which may have changed since the PR's run;
-  #   - a pull request merged while behind main falls back to the full run on its own.
+  #   - crash parity's seed rotates by commit SHA: a push to main adds no rotation step;
+  #   - the runner image may have changed since the pull request's run;
+  #   - a pull request merged while behind main (no up-to-date requirement) is not retested on
+  #     top of it.
   changes:
     name: changes
+    # Not on a draft pull request (above).
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      actions: read
-      pull-requests: read
     outputs:
       code: ${{ steps.diff.outputs.code }}
       tested: ${{ steps.tested.outputs.tested || 'false' }}
@@ -84,15 +86,12 @@ jobs:
           echo "code=$code" | tee -a "$GITHUB_OUTPUT"
       - id: tested
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BEFORE: ${{ github.event.before }}
-        run: .github/scripts/main-tested.sh "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$BEFORE" | tee -a "$GITHUB_OUTPUT"
-        continue-on-error: true
+        run: echo "tested=true" | tee -a "$GITHUB_OUTPUT"
 
   # Unit, fixture and structure tests of every crate, with the host's feature variants:
   # the default build (napi + TSRX), the embeddable build without the Node-API adapter, and that
-  # build with TSRX back on.
+  # build with TSRX back on (both variants in one job, one after the other: each runs only the
+  # few packages its features change).
   rust:
     name: "cargo test (${{ matrix.shard && format('{0}: {1}', matrix.variant, matrix.shard) || matrix.variant }})"
     needs: changes
@@ -100,29 +99,27 @@ jobs:
     runs-on: ubuntu-latest
     env:
       # test, or (main, tested: `changes`) build in the shards that save a cache, none in the others.
-      RUN: ${{ needs.changes.outputs.tested != 'true' && 'test' || (matrix.shard == 'rest' || matrix.variant == 'no-default-features + tsrx') && 'build' || 'none' }}
+      RUN: ${{ needs.changes.outputs.tested != 'true' && 'test' || (matrix.shard == 'rest' || matrix.variant != 'default') && 'build' || 'none' }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          # The default build's tests run in three shards, split by test target name across the
+          # The default build's tests run in two shards, split by test target name across the
           # workspace (always `--workspace`, so features unify as in one `cargo test --workspace`):
-          # the test binaries otherwise run one after another. `rest` runs every other test
-          # target, the libraries' and binaries' unit tests, the doctests, and builds the examples.
+          # the corpus-scale targets, and `rest`: every other test target, the libraries' and
+          # binaries' unit tests, the doctests, and the examples' build.
           - variant: default
-            shard: observe, checks, cache
-            tests: observe checks cache
-          - variant: default
-            shard: control, short, analysis
-            tests: control short analysis
+            shard: observe, checks, cache, control, short, analysis
+            tests: observe checks cache control short analysis
           - variant: default
             shard: rest
             # every other shard's targets
             skip_tests: observe checks cache control short analysis
-          - variant: no-default-features
+          # The builds without default features: without TSRX, then with it (against the first
+          # too: only what differs from both runs there).
+          - variant: no-default-features, + tsrx
             args: --workspace --exclude solid_diff --no-default-features
-          - variant: no-default-features + tsrx
-            args: --workspace --exclude solid_diff --no-default-features --features solidjs-compiler/tsrx
+            args_tsrx: --workspace --exclude solid_diff --no-default-features --features solidjs-compiler/tsrx
     steps:
       - if: env.RUN != 'none'
         uses: actions/checkout@v7
@@ -135,13 +132,13 @@ jobs:
           pinned=$(rustup show active-toolchain | cut -d' ' -f1)
           rustup toolchain list | cut -d' ' -f1 | grep -vxF "$pinned" | xargs -r -n1 rustup toolchain uninstall
       # The default shards build the same dependencies: one cache, saved by `rest`. The two
-      # builds without default features share one too, saved by the larger (+ tsrx).
+      # builds without default features share one too, saved by their job.
       - if: env.RUN != 'none'
         id: rust-cache
         uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: test-${{ matrix.variant == 'default' && 'default' || 'no-default-features' }}
-          save-if: ${{ github.ref == 'refs/heads/main' && (matrix.shard == 'rest' || matrix.variant == 'no-default-features + tsrx') }}
+          save-if: ${{ github.ref == 'refs/heads/main' && (matrix.shard == 'rest' || matrix.variant != 'default') }}
       - if: env.RUN == 'test' && matrix.variant == 'default'
         uses: actions/setup-node@v7
         with:
@@ -165,16 +162,42 @@ jobs:
         name: Build only (main, tested)
         env:
           ARGS: ${{ matrix.args || '--workspace' }}
+          ARGS_TSRX: ${{ matrix.args_tsrx }}
           VARIANT: ${{ matrix.variant }}
         run: |
           read -ra args <<<"$ARGS"
           cargo nextest run --locked --no-run "${args[@]}"
+          if [ -n "$ARGS_TSRX" ]; then read -ra args <<<"$ARGS_TSRX"; cargo nextest run --locked --no-run "${args[@]}"; fi
           if [ "$VARIANT" = default ]; then cargo build --locked --workspace --examples; fi
+      # Only the tests this variant can change: the packages whose test binaries link a crate
+      # that resolves other features here than in the default build (the default shards run
+      # every test of that build) and, for + tsrx, than in the build without default features
+      # (the step before). Every other test binary is compiled from the same code with the same
+      # cfgs as there, so it passes or fails as it does there (.github/scripts/feature-variant-tests.py).
       # The doctests stay on `cargo test` (nextest does not run them).
       - if: env.RUN == 'test' && matrix.variant != 'default'
+        name: cargo test (no-default-features; the packages it can change)
+        env:
+          ARGS: ${{ matrix.args }}
         run: |
-          cargo nextest run --locked ${{ matrix.args }}
-          cargo test --locked --doc ${{ matrix.args }}
+          set -euo pipefail
+          read -ra args <<<"$ARGS"
+          filter=$(python3 .github/scripts/feature-variant-tests.py "$ARGS")
+          echo "filter: $filter"
+          cargo nextest run --locked "${args[@]}" -E "$filter" --no-tests=warn
+          cargo test --locked --doc "${args[@]}"
+      - if: ${{ !cancelled() && env.RUN == 'test' && matrix.variant != 'default' }}
+        name: cargo test (no-default-features + tsrx; the packages it can change)
+        env:
+          ARGS: ${{ matrix.args_tsrx }}
+          AGAINST: ${{ matrix.args }}
+        run: |
+          set -euo pipefail
+          read -ra args <<<"$ARGS"
+          filter=$(python3 .github/scripts/feature-variant-tests.py "$ARGS" "$AGAINST")
+          echo "filter: $filter"
+          cargo nextest run --locked "${args[@]}" -E "$filter" --no-tests=warn
+          cargo test --locked --doc "${args[@]}"
       - if: env.RUN == 'test' && matrix.tests
         name: cargo test --workspace (${{ matrix.tests }})
         env:
@@ -201,61 +224,26 @@ jobs:
           cargo test --locked --workspace --doc
           cargo build --locked --workspace --examples
 
-  # The types workspace (tools/types, ARCHITECTURE.md D12): tsrs linked in process, with its own
-  # Cargo.lock. The type layer against the real tsrs (solid_types_tsrs), and solid-check's and
-  # solid-lsp's own suites (crates/*/tests) run against the binaries with tsrs linked, the type
-  # tests included (`cfg(feature = "types")`).
-  types:
-    name: types workspace (tsrs)
+  # The quick checks, in one job (each alone paid more for its runner, checkout and cache than
+  # for its work):
+  # - the lockfiles: tsrs pins exact versions (`unicode-id-start = "=1.1.2"`); only the types
+  #   workspace may resolve them. The main workspace's lock (the compiler, napi, the Vite
+  #   plugin's binding, the harness) must hold no tsrs crate and no unicode-id-start older than
+  #   1.4 (ARCHITECTURE.md D12);
+  # - clippy and rustfmt on the main workspace;
+  # - the types workspace (tools/types, ARCHITECTURE.md D12): tsrs linked in process, with its
+  #   own Cargo.lock. The type layer against the real tsrs (solid_types_tsrs), and solid-check's
+  #   and solid-lsp's own suites (crates/*/tests) run against the binaries with tsrs linked, the
+  #   type tests included (`cfg(feature = "types")`).
+  lint:
+    name: clippy, lockfiles, types workspace (tsrs)
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: .nvmrc
-          cache: pnpm
-      # Only the pinned toolchain: rust-cache's key hashes every installed one, and the runner
-      # images differ in what they preinstall.
-      - name: Install the pinned toolchain (rust-toolchain.toml)
-        run: |
-          rustup toolchain install
-          pinned=$(rustup show active-toolchain | cut -d' ' -f1)
-          rustup toolchain list | cut -d' ' -f1 | grep -vxF "$pinned" | xargs -r -n1 rustup toolchain uninstall
-      - id: rust-cache
-        uses: Swatinem/rust-cache@v2.9.3
-        with:
-          key: types
-          workspaces: tools/types -> target
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      # The Solid 2.0.4 types the `tsc` ledger test (solid_types_tsrs tests/ledger.rs) reads.
       - if: needs.changes.outputs.tested != 'true'
-        run: pnpm install --frozen-lockfile
-      - if: needs.changes.outputs.tested != 'true'
-        run: cargo fmt --all --check --manifest-path tools/types/Cargo.toml
-      # Clippy's check build is in the cache too: main, tested, it runs when the key missed.
-      - if: (needs.changes.outputs.tested != 'true' || steps.rust-cache.outputs.cache-hit != 'true')
-        run: cargo clippy --locked --manifest-path tools/types/Cargo.toml --workspace --all-targets -- -D warnings
-      - if: needs.changes.outputs.tested != 'true'
-        name: cargo test (the real tsrs; the binaries' suites with types)
-        run: cargo test --locked --manifest-path tools/types/Cargo.toml --workspace
-      - if: needs.changes.outputs.tested == 'true' && steps.rust-cache.outputs.cache-hit != 'true'
-        name: Build only (main, tested)
-        run: cargo test --locked --manifest-path tools/types/Cargo.toml --workspace --no-run
-
-  # tsrs pins exact versions (`unicode-id-start = "=1.1.2"`); only the types workspace may
-  # resolve them. The main workspace's lock (the compiler, napi, the Vite plugin's binding, the
-  # harness) must hold no tsrs crate and no unicode-id-start older than 1.4 (ARCHITECTURE.md D12).
-  lockfiles:
-    name: lockfiles (tsrs only in tools/types)
-    needs: changes
-    if: needs.changes.outputs.tested != 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: The main workspace's Cargo.lock holds no tsrs pin
+        name: The main workspace's Cargo.lock holds no tsrs pin
         run: |
           set -euo pipefail
           packages() { awk -F'"' '/^name = /{name=$2} /^version = /{print name, $2}' "$1"; }
@@ -272,13 +260,11 @@ jobs:
           fi
           # The split itself: tsrs is locked in the types workspace.
           grep -q '^name = "tsrs_api"' tools/types/Cargo.lock
-
-  clippy:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
       # Only the pinned toolchain: rust-cache's key hashes every installed one, and the runner
       # images differ in what they preinstall.
       - name: Install the pinned toolchain (rust-toolchain.toml)
@@ -286,11 +272,17 @@ jobs:
           rustup toolchain install
           pinned=$(rustup show active-toolchain | cut -d' ' -f1)
           rustup toolchain list | cut -d' ' -f1 | grep -vxF "$pinned" | xargs -r -n1 rustup toolchain uninstall
+      # Both workspaces' targets in one cache.
       - id: rust-cache
         uses: Swatinem/rust-cache@v2.9.3
         with:
+          key: lint-types
+          workspaces: |
+            . -> target
+            tools/types -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # The clippy runs are this cache's build: main, tested, they run when the key missed.
+      # The clippy runs and the types build are this cache's build: main, tested, they run when
+      # the key missed.
       - if: (needs.changes.outputs.tested != 'true' || steps.rust-cache.outputs.cache-hit != 'true')
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - if: needs.changes.outputs.tested != 'true'
@@ -298,6 +290,19 @@ jobs:
       # The test files the types workspace also compiles, without the type layer.
       - if: (needs.changes.outputs.tested != 'true' || steps.rust-cache.outputs.cache-hit != 'true')
         run: cargo clippy --locked -p solid_check_cli -p solid_lsp --all-targets --no-default-features -- -D warnings
+      # The Solid 2.0.4 types the `tsc` ledger test (solid_types_tsrs tests/ledger.rs) reads.
+      - if: needs.changes.outputs.tested != 'true'
+        run: pnpm install --frozen-lockfile
+      - if: needs.changes.outputs.tested != 'true'
+        run: cargo fmt --all --check --manifest-path tools/types/Cargo.toml
+      - if: (needs.changes.outputs.tested != 'true' || steps.rust-cache.outputs.cache-hit != 'true')
+        run: cargo clippy --locked --manifest-path tools/types/Cargo.toml --workspace --all-targets -- -D warnings
+      - if: needs.changes.outputs.tested != 'true'
+        name: cargo test (the real tsrs; the binaries' suites with types)
+        run: cargo test --locked --manifest-path tools/types/Cargo.toml --workspace
+      - if: needs.changes.outputs.tested == 'true' && steps.rust-cache.outputs.cache-hit != 'true'
+        name: Build only (main, tested)
+        run: cargo test --locked --manifest-path tools/types/Cargo.toml --workspace --no-run
 
   # The output contract: every in-repo input (conformance/solid, probes, pass fixtures) under
   # every task must hash to crates/solid_diff/snapshot.tsv, and a fixed fuzz run must violate no
@@ -370,25 +375,13 @@ jobs:
   # Crash parity runs in scaling-cover, on the plain release build. The log has one summary
   # line per meter (linear, pinned, new).
   scaling:
-    # Two jobs, one build each: the gate (twice) and the mutants; every other test target (the
-    # pins, the cover, the catalog, the corpus) and the corpus gate.
-    name: "scaling gate (counters, allocations: ${{ matrix.part }})"
+    # One job, one build: the gate (twice) and the mutants; every other test target (the pins,
+    # the cover, the catalog, the corpus); the corpus gate.
+    name: scaling gate (counters, allocations)
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - part: the gate, the mutants
-            id: gate
-            tests: gate mutants
-          - part: the rest, the corpus gate
-            id: rest
-            # the other part's targets
-            skip_tests: gate mutants
-            corpus: true
     steps:
       - uses: actions/checkout@v7
       # The arm64 runner image may come without rustup.
@@ -400,41 +393,39 @@ jobs:
           fi
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
-      # Both parts build the same: one cache, saved by the gate's.
-      - uses: Swatinem/rust-cache@v2.9.3
+      - id: rust-cache
+        uses: Swatinem/rust-cache@v2.9.3
         with:
           key: scaling-counters-arm64
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.id == 'gate' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The corpus gate's sample (crates/solid_scaling/corpus/sample.tsv) is files of the
       # real-world corpus: third-party sources at pinned commits, fetched, never committed.
-      - if: matrix.corpus
-        uses: actions/setup-node@v7
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
-      - if: matrix.corpus
-        uses: actions/cache@v6
+      - uses: actions/cache@v6
         with:
           path: packages/compiler/corpus/.cache
           key: corpus-${{ hashFiles('packages/compiler/corpus/sources.json') }}
-      - if: matrix.corpus
-        name: Fetch the corpus
+      - name: Fetch the corpus
         run: node packages/compiler/scripts/corpus.mjs fetch
-      # Main, tested: only the part that saves the cache builds.
+      # Main, tested: only the build, for the cache, when its key missed.
       - name: Build (the counter meter's build)
-        if: needs.changes.outputs.tested != 'true' || matrix.id == 'gate'
+        if: needs.changes.outputs.tested != 'true' || steps.rust-cache.outputs.cache-hit != 'true'
         run: crates/solid_scaling/coverage/cargo build -p solid_scaling --release --tests
       - name: The gate (twice), the mutants
-        if: needs.changes.outputs.tested != 'true' && matrix.tests
+        if: needs.changes.outputs.tested != 'true'
         env:
-          TESTS: ${{ matrix.tests }}
+          TESTS: gate mutants
         run: |
           args=()
           for name in $TESTS; do args+=(--test "$name"); done
           crates/solid_scaling/coverage/cargo test -p solid_scaling --release "${args[@]}" -- --nocapture
       - name: The pins, the cover, the catalog, the corpus (every other target)
-        if: needs.changes.outputs.tested != 'true' && matrix.skip_tests
+        if: ${{ !cancelled() && needs.changes.outputs.tested != 'true' }}
         env:
-          EXCLUDE: ${{ matrix.skip_tests }}
+          # the step above's targets
+          EXCLUDE: gate mutants
           SOLID_SCALING_REQUIRE_CORPUS: "1"
         run: |
           set -euo pipefail
@@ -452,7 +443,7 @@ jobs:
       # parent: the pull request's base branch) and on this checkout, in this job; fails past +1%
       # of the base's total or +2% of a workload's sum (crates/solid_scaling/scripts/corpus-gate.sh).
       - name: The corpus gate (counters, against the base)
-        if: ${{ !cancelled() && needs.changes.outputs.tested != 'true' && matrix.corpus }}
+        if: ${{ !cancelled() && needs.changes.outputs.tested != 'true' }}
         run: crates/solid_scaling/scripts/corpus-gate.sh counters "" corpus-counters.md
       - name: The pin lines today's counts describe (on failure)
         if: ${{ failure() }}
@@ -464,7 +455,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: ${{ failure() }}
         with:
-          name: scaling-counters-${{ matrix.id }}
+          name: scaling-counters
           path: scaling-counters.tsv
           if-no-files-found: ignore
 
@@ -506,7 +497,8 @@ jobs:
       # A cache per part: they build differently (the plain release build; the build without
       # default features and the corpus gate's one codegen unit). The cover's keeps the key
       # scaling-report.yml restores.
-      - uses: Swatinem/rust-cache@v2.9.3
+      - id: rust-cache
+        uses: Swatinem/rust-cache@v2.9.3
         with:
           key: scaling-instructions-arm64${{ matrix.id == 'cover' && '' || '-parity-corpus' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -538,10 +530,11 @@ jobs:
       - if: matrix.id == 'parity-corpus'
         name: Fetch the corpus
         run: node packages/compiler/scripts/corpus.mjs fetch
-      - if: matrix.id == 'cover'
+      # Main, tested: only when the cache key missed.
+      - if: matrix.id == 'cover' && (needs.changes.outputs.tested != 'true' || steps.rust-cache.outputs.cache-hit != 'true')
         name: Build
         run: cargo build -p solid_scaling --release
-      - if: needs.changes.outputs.tested == 'true' && matrix.id == 'parity-corpus'
+      - if: needs.changes.outputs.tested == 'true' && matrix.id == 'parity-corpus' && steps.rust-cache.outputs.cache-hit != 'true'
         name: Build only (main, tested)
         run: cargo test -p solid_scaling --release --no-default-features --test crash_parity --no-run
       # Crash parity on one nesting shape per construct, its context rotated by the head commit
@@ -580,7 +573,8 @@ jobs:
   # `harness`: that job builds solid_fuzz's release tests already.) Two shards: the harness
   # tests split by a filterset and its complement (every test in exactly one; a new test target
   # lands in the second), the run against the official compiler in the first, the A/A run in
-  # the second. The first's targets are the slowest (about half the test time).
+  # the second. The first's targets are about half the test time (2,534 test-seconds in run
+  # 48195965253: 1,285 in the first's targets, 1,249 in the rest).
   equiv:
     name: solid-equiv (runtime equivalence, ${{ matrix.shard }}/2)
     needs: changes
@@ -591,7 +585,8 @@ jobs:
       FIRST: >-
         binary_id(solid_equiv::modes) | binary_id(solid_equiv::dead) |
         binary_id(solid_equiv::writes) | binary_id(solid_equiv::stale_captures) |
-        binary_id(solid_equiv::executes) | binary_id(solid_equiv::review_bank)
+        binary_id(solid_equiv::executes) | binary_id(solid_equiv::review_bank) |
+        binary_id(solid_equiv::structured_class) | binary_id(solid_equiv::imports_initialized)
     strategy:
       fail-fast: false
       matrix:
@@ -650,6 +645,15 @@ jobs:
           cargo run --locked -p solid_equiv --release -- --threads 4
           --official "$RUNNER_TEMP/official"
           --expected crates/solid_equiv/official-expected.tsv
+      # The dead-path harness over the rules that do not declare `Needs::executes`
+      # (crates/solid_check/tests/dead_paths.rs, ignored in the debug runs: ten minutes there):
+      # report only, its lines in this log; it fails only where a rule panics on a mutant. Here
+      # because this shard is the shorter one and shares the release cache.
+      - if: needs.changes.outputs.tested != 'true' && matrix.shard == 1
+        name: Dead paths of the unflagged rules (report)
+        run: >-
+          cargo nextest run --locked -p solid_check --release --test dead_paths
+          --run-ignored only --no-capture
 
   # The same on the real-world corpus (slower; on demand: `gh workflow run ci.yml`). A/A must be
   # equal; against the official compiler the report lists the differences (none recorded).
@@ -703,15 +707,34 @@ jobs:
           path: equiv-corpus-*
           if-no-files-found: ignore
 
-  # The napi binding and its vitest suites: fixtures, Babel parity (against the published
-  # @solidjs/babel-plugin), passes, and the runtime-executing suites (against the published
-  # solid-js / @solidjs/web).
-  node:
-    name: vitest (native)
+  # The JavaScript side, in one job on one debug build of the binding (`build:debug`):
+  # - the napi binding's vitest suites: fixtures, Babel parity (against the published
+  #   @solidjs/babel-plugin), passes, and the runtime-executing suites (against the published
+  #   solid-js / @solidjs/web);
+  # - the Vite plugin (packages/vite-plugin, a fork of @solidjs/vite-plugin): upstream's unit
+  #   suite and the fork's tests (one compiler call per module, maps, refresh, hook filters,
+  #   equivalence with the official plugin's chained calls);
+  # - the integration checks upstream's CI ran: the examples' types, css-matrix's dev-manifest
+  #   startup/bridge/cache scripts, examples/vite-8's browser tests and the Playwright spec, on
+  #   the built plugin. (The other example suites, `pnpm run test` in each examples/* app, run
+  #   locally; upstream's CI never ran them.);
+  # - the .tsrx content mapper end to end on Linux: the pinned tsrs and TypeScript 7.1 (tsgo;
+  #   both packages/tsrx-mapper devDependencies) type-check test/fixtures/* through
+  #   solid-tsrx-mapper, and their diagnostics must equal each case's expected.txt at the .tsrx
+  #   positions; then tsgo's and tsrs's language servers over the same fixtures (test/lsp.mjs),
+  #   and the version check (test/version.mjs). (Windows: `tsrx-mapper-windows`. The mapper
+  #   crates' unit tests run in `rust`.)
+  # A failing part does not stop the later ones (`!cancelled()`); the job fails if any did.
+  js:
+    name: vitest (native), vite plugin (vitest, examples + e2e), tsrx mapper (e2e, ubuntu)
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    env:
+      TESTED: ${{ needs.changes.outputs.tested }}
     steps:
+      # The goldens compare text.
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
@@ -725,44 +748,82 @@ jobs:
           rustup toolchain install
           pinned=$(rustup show active-toolchain | cut -d' ' -f1)
           rustup toolchain list | cut -d' ' -f1 | grep -vxF "$pinned" | xargs -r -n1 rustup toolchain uninstall
-      # node, vite-plugin and vite-plugin-examples build the same binding (`build:debug`): one
-      # cache, saved here.
       - id: rust-cache
         uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: napi-debug
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # Main, tested: only the builds, for the cache, when its key missed.
-      - if: (needs.changes.outputs.tested != 'true' || steps.rust-cache.outputs.cache-hit != 'true')
+      - if: (env.TESTED != 'true' || steps.rust-cache.outputs.cache-hit != 'true')
         run: pnpm install --frozen-lockfile
-      - if: (needs.changes.outputs.tested != 'true' || steps.rust-cache.outputs.cache-hit != 'true')
+      - if: (env.TESTED != 'true' || steps.rust-cache.outputs.cache-hit != 'true')
         name: Build the binding
         run: pnpm --filter ./packages/compiler run build:debug
-      # tsrx-mapper-virtual-text.test.js compares the binding with the tsrs mapper's output.
-      - if: (needs.changes.outputs.tested != 'true' || steps.rust-cache.outputs.cache-hit != 'true')
-        name: Build the .tsrx mapper
-        run: cargo build --locked -p solid_tsrx_mapper
-      - if: needs.changes.outputs.tested != 'true'
-        name: vitest
+      # tsrx-mapper-virtual-text.test.js compares the binding with the tsrs mapper's output; the
+      # e2e runs the mapper and the shim.
+      - if: (env.TESTED != 'true' || steps.rust-cache.outputs.cache-hit != 'true')
+        name: Build the .tsrx mapper and the shim
+        run: cargo build --locked -p solid_tsrx_mapper -p solid_tsrx_mapper_shim
+      - if: env.TESTED != 'true'
+        name: vitest (native)
         working-directory: packages/compiler
         run: pnpm exec vitest run
+      - if: ${{ !cancelled() && env.TESTED != 'true' }}
+        name: "tsrx mapper: tsrs and tsgo e2e"
+        working-directory: packages/tsrx-mapper
+        run: node test/e2e.mjs
+      - if: ${{ !cancelled() && env.TESTED != 'true' }}
+        name: "tsrx mapper: tsgo language server"
+        working-directory: packages/tsrx-mapper
+        run: node test/lsp.mjs
+      - if: ${{ !cancelled() && env.TESTED != 'true' }}
+        name: "tsrx mapper: tsrs language server"
+        working-directory: packages/tsrx-mapper
+        env:
+          LSP_SERVER: tsrs
+        run: node test/lsp.mjs
+      # The package version is tsrs's cache key: the projection of test/fixtures must match the
+      # hash recorded for it, and the platform packages must be in lockstep (test/version.mjs).
+      - if: ${{ !cancelled() && env.TESTED != 'true' }}
+        name: "tsrx mapper: version check"
+        working-directory: packages/tsrx-mapper
+        run: node test/version.mjs
+      - if: ${{ !cancelled() && env.TESTED != 'true' }}
+        name: vite plugin (vitest)
+        working-directory: packages/vite-plugin
+        run: pnpm exec vitest run
+      - if: ${{ !cancelled() && env.TESTED != 'true' }}
+        name: Build the plugin
+        run: pnpm --filter ./packages/vite-plugin run build
+      - if: ${{ !cancelled() && env.TESTED != 'true' }}
+        name: Type-check the examples
+        working-directory: packages/vite-plugin
+        run: pnpm run typecheck:examples
+      - if: ${{ !cancelled() && env.TESTED != 'true' }}
+        name: css-matrix dev-manifest startup, bridge and cache
+        working-directory: packages/vite-plugin/examples/css-matrix
+        run: node test/startup.mjs && node test/bridge.mjs && node test/cache.mjs
+      - if: ${{ !cancelled() && env.TESTED != 'true' }}
+        name: Install Chromium for Playwright
+        working-directory: packages/vite-plugin
+        run: pnpm exec playwright install --with-deps chromium
+      - if: ${{ !cancelled() && env.TESTED != 'true' }}
+        name: examples/vite-8 browser tests
+        working-directory: packages/vite-plugin/examples/vite-8
+        run: pnpm run test
+      - if: ${{ !cancelled() && env.TESTED != 'true' }}
+        name: examples/vite-8 build + the Playwright spec
+        working-directory: packages/vite-plugin
+        run: pnpm run test
 
-  # The .tsrx content mapper end to end: the pinned tsrs and TypeScript 7.1 (tsgo; both
-  # packages/tsrx-mapper devDependencies) type-check test/fixtures/* through solid-tsrx-mapper,
-  # and their diagnostics must equal each case's expected.txt at the .tsrx positions; then
-  # tsgo's and tsrs's language servers over the same fixtures (test/lsp.mjs), and the version check
-  # (test/version.mjs). Linux runs the package's sh entry, Windows the native shim
-  # (bin/solid-tsrx-mapper.exe). (The mapper crates' unit tests
-  # run in `rust`.)
-  tsrx-mapper:
-    name: tsrx mapper (e2e, ${{ matrix.os }})
+  # The .tsrx content mapper end to end on Windows: the native shim (bin/solid-tsrx-mapper.exe),
+  # in the installed layout only (the repository has no bin/solid-tsrx-mapper.exe); what `js`
+  # runs on Linux.
+  tsrx-mapper-windows:
+    name: tsrx mapper (e2e, windows-latest)
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
+    runs-on: windows-latest
     defaults:
       run:
         shell: bash
@@ -785,7 +846,7 @@ jobs:
       - id: rust-cache
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          key: tsrx-mapper-${{ matrix.os }}
+          key: tsrx-mapper-windows-latest
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - if: needs.changes.outputs.tested != 'true'
         run: pnpm install --frozen-lockfile
@@ -796,9 +857,8 @@ jobs:
       - if: needs.changes.outputs.tested != 'true'
         name: tsrs and tsgo e2e
         working-directory: packages/tsrx-mapper
-        # Windows: only the installed layout (the repository has no bin/solid-tsrx-mapper.exe).
         env:
-          E2E_MODES: ${{ matrix.os == 'windows-latest' && 'installed' || '' }}
+          E2E_MODES: installed
         run: node test/e2e.mjs
       - if: needs.changes.outputs.tested != 'true'
         name: tsgo language server
@@ -810,93 +870,6 @@ jobs:
         env:
           LSP_SERVER: tsrs
         run: node test/lsp.mjs
-      # The package version is tsrs's cache key: the projection of test/fixtures must match the
-      # hash recorded for it, and the platform packages must be in lockstep (test/version.mjs).
-      - name: Version check
-        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.tested != 'true'
-        working-directory: packages/tsrx-mapper
-        run: node test/version.mjs
-
-  # The Vite plugin (packages/vite-plugin, a fork of @solidjs/vite-plugin) on the binding:
-  # upstream's unit suite and the fork's tests (one compiler call per module, maps, refresh,
-  # hook filters, equivalence with the official plugin's chained calls).
-  vite-plugin:
-    name: vite plugin (vitest)
-    needs: changes
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.tested != 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: .nvmrc
-          cache: pnpm
-      # Only the pinned toolchain: rust-cache's key hashes every installed one, and the runner
-      # images differ in what they preinstall.
-      - name: Install the pinned toolchain (rust-toolchain.toml)
-        run: |
-          rustup toolchain install
-          pinned=$(rustup show active-toolchain | cut -d' ' -f1)
-          rustup toolchain list | cut -d' ' -f1 | grep -vxF "$pinned" | xargs -r -n1 rustup toolchain uninstall
-      - uses: Swatinem/rust-cache@v2.9.3
-        with:
-          shared-key: napi-debug
-          save-if: false
-      - run: pnpm install --frozen-lockfile
-      - name: Build the binding
-        run: pnpm --filter ./packages/compiler run build:debug
-      - name: vitest
-        working-directory: packages/vite-plugin
-        run: pnpm exec vitest run
-
-  # The integration checks upstream's CI ran: the examples' types, css-matrix's dev-manifest
-  # startup/bridge/cache scripts, examples/vite-8's browser tests and the Playwright spec, on
-  # the built plugin. (The other example suites, `pnpm run test` in each examples/* app, run
-  # locally; upstream's CI never ran them.)
-  vite-plugin-examples:
-    name: vite plugin (examples + e2e)
-    needs: changes
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.tested != 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: .nvmrc
-          cache: pnpm
-      # Only the pinned toolchain: rust-cache's key hashes every installed one, and the runner
-      # images differ in what they preinstall.
-      - name: Install the pinned toolchain (rust-toolchain.toml)
-        run: |
-          rustup toolchain install
-          pinned=$(rustup show active-toolchain | cut -d' ' -f1)
-          rustup toolchain list | cut -d' ' -f1 | grep -vxF "$pinned" | xargs -r -n1 rustup toolchain uninstall
-      - uses: Swatinem/rust-cache@v2.9.3
-        with:
-          shared-key: napi-debug
-          save-if: false
-      - run: pnpm install --frozen-lockfile
-      - name: Build the binding
-        run: pnpm --filter ./packages/compiler run build:debug
-      - name: Build the plugin
-        run: pnpm --filter ./packages/vite-plugin run build
-      - name: Type-check the examples
-        working-directory: packages/vite-plugin
-        run: pnpm run typecheck:examples
-      - name: css-matrix dev-manifest startup, bridge and cache
-        working-directory: packages/vite-plugin/examples/css-matrix
-        run: node test/startup.mjs && node test/bridge.mjs && node test/cache.mjs
-      - name: Install Chromium for Playwright
-        working-directory: packages/vite-plugin
-        run: pnpm exec playwright install --with-deps chromium
-      - name: examples/vite-8 browser tests
-        working-directory: packages/vite-plugin/examples/vite-8
-        run: pnpm run test
-      - name: examples/vite-8 build + the Playwright spec
-        working-directory: packages/vite-plugin
-        run: pnpm run test
 
   # The real-world corpus ledger: every recorded output hash and Babel verdict must hold
   # (packages/compiler/corpus/README.md). Fetches the pinned third-party sources.
@@ -944,7 +917,7 @@ jobs:
         working-directory: packages/compiler
         run: node scripts/corpus.mjs run
 
-  # The one check the ruleset on main requires (pull requests and the merge queue): every job
+  # The one check the ruleset on main requires (on the pull request's run): every job
   # above passed or was skipped (a docs-only change, a main commit already tested). Listing
   # each job as a required check would break whenever one is renamed or a matrix row changes.
   ci-ok:
@@ -953,25 +926,26 @@ jobs:
     needs:
       - changes
       - rust
-      - types
-      - lockfiles
-      - clippy
+      - lint
       - harness
       - scaling
       - scaling-cover
       - equiv
       - equiv-corpus
-      - node
-      - tsrx-mapper
-      - vite-plugin
-      - vite-plugin-examples
+      - js
+      - tsrx-mapper-windows
       - corpus
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed or was skipped
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
+          DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
         run: |
+          if [ "$DRAFT" = true ]; then
+            echo "a draft pull request: CI runs when it is marked ready for review"
+            exit 1
+          fi
           echo "results: $RESULTS"
           for result in $RESULTS; do
             case "$result" in

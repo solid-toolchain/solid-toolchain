@@ -82,17 +82,26 @@ fn line(rule: &str, tally: &dead_paths::Tally) -> String {
     )
 }
 
-/// Every rule that declares `Needs::executes`: silent on every dead-path mutant.
-#[test]
-fn flagged_rules_are_silent_on_dead_paths() {
+/// The rules that declare `Needs::executes`, in registry order.
+fn flagged() -> Vec<&'static str> {
+    solid_check::REGISTRY
+        .iter()
+        .filter(|meta| meta.check.needs().executes_build().is_some())
+        .map(|meta| meta.check.rule())
+        .collect()
+}
+
+/// The flagged rules run in [`SHARDS`] tests (rule `i` in shard `i % SHARDS`), so the test
+/// runner spreads them across cores; together they cover every flagged rule.
+const SHARDS: usize = 6;
+
+/// Every rule of `shard` that declares `Needs::executes`: silent on every dead-path mutant.
+fn flagged_rules_are_silent_on_dead_paths(shard: usize) {
     let mut failures = Vec::new();
-    let mut flagged = 0;
-    for meta in solid_check::REGISTRY {
-        let rule = meta.check.rule();
-        if meta.check.needs().executes_build().is_none() {
+    for (index, rule) in flagged().into_iter().enumerate() {
+        if index % SHARDS != shard {
             continue;
         }
-        flagged += 1;
         let tally = tally(rule).unwrap_or_else(|| panic!("{rule}: no test file"));
         eprintln!("{}", line(rule, &tally));
         failures.extend(
@@ -102,13 +111,48 @@ fn flagged_rules_are_silent_on_dead_paths() {
                 .map(|failure| format!("{rule}:\n{failure}")),
         );
     }
-    assert!(flagged > 0, "no rule declares Needs::executes");
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
-/// Every other rule, report only: how many dead-path mutants each still reports in (what is
-/// left of this class of false report). Never fails.
+/// The shards' guard: some rule declares `Needs::executes` (else every shard passes on nothing).
 #[test]
+fn flagged_rules_exist() {
+    assert!(!flagged().is_empty(), "no rule declares Needs::executes");
+}
+
+macro_rules! shards {
+    ($($name:ident = $shard:literal),* $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                flagged_rules_are_silent_on_dead_paths($shard);
+            }
+        )*
+        /// Every shard index has its test.
+        #[test]
+        fn every_shard_has_a_test() {
+            assert_eq!([$($shard),*], std::array::from_fn::<usize, SHARDS, _>(|i| i));
+        }
+    };
+}
+
+shards! {
+    flagged_rules_are_silent_on_dead_paths_0 = 0,
+    flagged_rules_are_silent_on_dead_paths_1 = 1,
+    flagged_rules_are_silent_on_dead_paths_2 = 2,
+    flagged_rules_are_silent_on_dead_paths_3 = 3,
+    flagged_rules_are_silent_on_dead_paths_4 = 4,
+    flagged_rules_are_silent_on_dead_paths_5 = 5,
+}
+
+/// Every other rule, report only: how many dead-path mutants each still reports in (what is
+/// left of this class of false report). Never fails, unless a rule panics on a mutant.
+/// Ignored in the debug runs (ten minutes of CI's four cores there): ci.yml's
+/// `solid-equiv (…, 1/2)` job runs it in the release build and prints the report;
+/// locally `cargo nextest run --release -p solid_check --test dead_paths --run-ignored only
+/// --no-capture`.
+#[test]
+#[ignore = "report only, minutes in a debug build: run in release (ci.yml's solid-equiv 1/2 job)"]
 fn unflagged_rules_on_dead_paths() {
     for meta in solid_check::REGISTRY {
         let rule = meta.check.rule();
