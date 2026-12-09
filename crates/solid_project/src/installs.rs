@@ -90,6 +90,24 @@ pub fn server_installs_dom(root: &Path) -> Option<bool> {
     }
 }
 
+/// Whether a `package.json` at `root` or above it declares a VS Code extension
+/// (`engines.vscode`): its pages are webviews, where Chromium's spell checker is not wired up
+/// (microsoft/vscode#214367, closed as not planned), so `spellcheck` changes nothing there. A
+/// manifest that cannot be read says nothing.
+pub fn vscode_extension(root: &Path) -> bool {
+    root.ancestors().any(|directory| {
+        std::fs::read_to_string(directory.join("package.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .is_some_and(|package| {
+                package
+                    .get("engines")
+                    .and_then(Value::as_object)
+                    .is_some_and(|engines| engines.contains_key("vscode"))
+            })
+    })
+}
+
 /// Whether a `package.json` lists a DOM installer or has a script that may preload a module.
 fn package_installs(package: &Value) -> bool {
     let installer = DEPENDENCY_FIELDS.iter().any(|field| {

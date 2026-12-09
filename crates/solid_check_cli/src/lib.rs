@@ -421,6 +421,8 @@ fn load_config(args: &Args, root: &Path) -> Result<Config, String> {
     config.with_vite(root);
     // Whether the server may run with DOM globals installed: the root's manifests.
     config.with_server_installs(root);
+    // Whether the pages' browser checks spelling: the root's manifests (a VS Code extension).
+    config.with_spell_checker(root);
     Ok(config)
 }
 

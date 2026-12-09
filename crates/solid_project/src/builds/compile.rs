@@ -1285,6 +1285,7 @@ fn meet(a: RenderConfig, b: &RenderConfig) -> RenderConfig {
         static_marker: same(a.static_marker, &b.static_marker),
         built_ins: same(a.built_ins, &b.built_ins),
         property_reads_kept: same(a.property_reads_kept, &b.property_reads_kept),
+        spell_checker: same(a.spell_checker, &b.spell_checker),
         build: if a.build == b.build {
             a.build
         } else {

@@ -248,6 +248,8 @@ impl RenderSettings {
                 "serverRender" => config.server_render = boolean(value, key)?,
                 // The project's own word (#291): `false` attests a DOM-free server.
                 "serverInstallsDom" => config.server_installs_dom = boolean(value, key)?,
+                // `false`: the pages' browser checks no spelling (`spellcheck` changes nothing).
+                "spellChecker" => config.spell_checker = boolean(value, key)?,
                 "dev" => config.dev = boolean(value, key)?,
                 "effectWrapper" => config.effect_wrapper = boolean(value, key)?,
                 "serverRuntime" => {
@@ -740,6 +742,17 @@ impl Config {
     pub fn with_server_installs(&mut self, root: &Path) {
         if crate::installs::server_installs_dom(root) == Some(true) {
             self.render.0.server_installs_dom = Known::Known(true);
+        }
+    }
+
+    /// What the manifests at `root` and above it say of the browser the pages render in
+    /// (`RenderConfig::spell_checker`): a VS Code extension's (`engines.vscode`,
+    /// [`crate::installs::vscode_extension`]) checks no spelling, whatever the project says.
+    /// Never attests one that does. The command line and the language server call it with the
+    /// project's root.
+    pub fn with_spell_checker(&mut self, root: &Path) {
+        if crate::installs::vscode_extension(root) {
+            self.render.0.spell_checker = Known::Known(false);
         }
     }
 

@@ -34,6 +34,44 @@ keeps the element the server printed, which another branch may have printed with
 
 There is no fix: the keyword is not an equivalent rewrite of what Solid prints.
 
+## ARIA states, `spellcheck`, booleans of unknown value
+
+Lane A of the eslint-plugin-solid 0.20.1 evaluation (2026-12-09) proved these misses real bugs
+in Solid 2.0.4 (runtime twins on the official compiler and ours):
+
+```jsx
+<button aria-expanded={false} />          // reported: no attribute, `undefined` ("not expandable"), not "false"
+<div aria-hidden={true} />                // reported: `""` is no value, the default (not hidden)
+<button aria-pressed={count() > 0} />     // reported: never "true", "false" (absent or "")
+<li role="option" aria-selected={active() === item}>…</li>  // reported
+<div draggable={!locked()} />             // reported: `auto` whatever the value
+<input spellcheck={false} />              // reported: removed, the field is spell-checked (browser default)
+<textarea spellcheck={false} />           // reported
+
+<span aria-expanded={false} />            // silent: a span's role supports no aria-expanded
+<div aria-hidden={false} />               // silent: `undefined` and "false" both expose it
+<div role="checkbox" aria-checked={false} />  // silent: user agents read a missing required state as they choose
+<button aria-disabled={false} />          // silent: not in the list (its default is "false")
+<input type="email" spellcheck={false} /> // silent: only text/search fields and textareas
+<div spellcheck="false"><input spellcheck={false} /></div>  // silent: an ancestor writes it
+<input spellcheck="false" />              // fine
+```
+
+| Question | Fact | Silent when |
+| --- | --- | --- |
+| Is the value a boolean? | syntax: a constant (as above), or an expression whose operator always yields one (`!`, `==`/`===`/`!=`/`!==`, `<`/`<=`/`>`/`>=`, `in`, `instanceof`, `&&`/`\|\|` of such) | `??`, a conditional, a call, a signal, a type's word (Solid 2.0.4's types reject `boolean` on these: TS2322) |
+| ARIA: does the role support the state? | one `role` attribute whose constant value is one token among the state's roles (WAI-ARIA 1.2), or none and a `<button>` (implicit `button` role: `aria-pressed`, `aria-expanded`), an HTML element in the client's template; `aria-hidden` on any element; the element keeps that `role` (`Writers::of(Sink::Attribute("role"))`) | another role, a dynamic one, several tokens or attributes, a spread, a `ref`; a custom element, a component |
+| ARIA: does the printed value differ? | `true` → `""`: no value, the default, for all five; `false` → absent, `undefined`, differs for `aria-expanded`, `aria-pressed`, `aria-selected` | `false` on `aria-hidden`, `aria-checked` |
+| `spellcheck`: a text field? | `<textarea>`, `<input>` with no `type` or a constant `text`/`search` one (any case), none of `readonly`, `disabled`, `contenteditable`; an HTML element in the client's template | another type, a dynamic `type`, a read-only field |
+| `spellcheck`: does an ancestor decide? | the JSX elements around it (across nested roots: a conditional's, a callback's) write no `spellcheck` in any case and spread nothing; one a component renders around it is not known (the message says the ancestors decide) | an ancestor writes it or spreads |
+| `spellcheck`: does the browser check spelling? | `RenderConfig::spell_checker`: known `false` where the project says so (`render.spellChecker: false`) or its manifests (`package.json` at the root or above it) declare `engines.vscode` (a VS Code extension: webviews wire no spell checker, microsoft/vscode#214367) | that host |
+
+The rest is `draggable`'s table: the element built, the attribute the sink's sole writer in every
+web mode, the printed text for each value it may be, a build that renders it, nothing hydrating,
+TypeScript's gate. `solid_equiv`'s `aria_states_and_spellcheck_print_no_keyword` reads the content
+attribute each probe prints (client, hydratable client, server; production and development) and
+the rule's verdict on it.
+
 ## The decision, fact by fact
 
 | Question | Fact | Silent when |
@@ -69,10 +107,12 @@ the same):
 
 | Attribute | `true` prints `""` | `false` removes it | Reported |
 | --- | --- | --- | --- |
-| `spellcheck`, `contenteditable`, `writingsuggestions` | the empty value default, True: right | Default/Inherit: the parent (any ancestor of a root is unknown) or the user agent | never |
+| `spellcheck` | the empty value default, True: right | Default: the ancestors', else the user agent's (on for a text field) | `false` on a text field (above) |
+| `contenteditable`, `writingsuggestions` | the empty value default, True: right | Default/Inherit: the parent (any ancestor of a root is unknown) or the user agent | never |
 | `translate` | the empty value default, Yes: right | Inherit: the parent | never |
 | `autocorrect` | the empty value default, On: right | the used autocorrection state: an inheriting element (`button`, `fieldset`, `input`, `output`, `select`, `textarea`) takes its form owner's (an ancestor `form`, or `form="id"` anywhere), every other element is On | `false` on an element that inherits nothing |
-| `aria-*` (true/false states) | no empty value in WAI-ARIA 1.2; the role, a native state or an ancestor may decide | the role's default | never |
+| `aria-hidden`, `aria-checked`, `aria-expanded`, `aria-pressed`, `aria-selected` | no value: the default | `undefined` | where the role supports it (above) |
+| other `aria-*` (`aria-disabled`, `aria-busy`, ...) | no value: the default | `undefined`, the same as `"false"` | never |
 
 `<div contenteditable autocorrect={false}>` is reported ("`false` on `autocorrect` renders no
 `autocorrect` attribute, which leaves autocorrection on; write `autocorrect="off"`"). Solid
@@ -81,13 +121,14 @@ type layer's gate decides, as for `draggable`.
 
 ## Not reported (false negatives)
 
-- `spellcheck`, `contenteditable`, `translate`, `writingsuggestions`, `autocorrect` on an
-  inheriting element, and `aria-*` (above): an ancestor, a form owner, the role or a native state
-  decide (sol-pr22 P2).
+- `contenteditable`, `translate`, `writingsuggestions`, `autocorrect` on an inheriting element,
+  `spellcheck` on anything but a text field (a `contenteditable` element, an ancestor whose
+  descendants inherit it, an `email`/`url` input), and the ARIA states the table leaves: an
+  ancestor, a form owner, the role or a native state decide (sol-pr22 P2).
 - `draggable` on a tag that is no breakout tag (`button`, `a`, `section`, `label`, ...), whose
   namespace depends on its parent (#19's namespace fact will decide it).
 - An element under an ancestor's `ref` or spread (a writer of the ancestor's content), or
   with its own.
-- A value that is not one known boolean.
+- A value that is neither one known boolean nor an expression an operator makes one.
 - In a checked file with no type layer, any value.
 - Where the project may hydrate (`hydratable` not known `false`, a server that renders).

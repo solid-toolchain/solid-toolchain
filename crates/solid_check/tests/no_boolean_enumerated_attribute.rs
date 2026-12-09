@@ -84,7 +84,12 @@ fn run(setup: &Setup, source: &str) -> (Vec<Diagnostic>, usize) {
     for case in &checked.pending {
         let resolved = case.resolve(|question| {
             let text = &source[question.span.start as usize..question.span.end as usize];
-            assert!(text.starts_with("draggable"), "asked at {text:?}");
+            assert!(
+                ["draggable", "aria-", "spellcheck"]
+                    .iter()
+                    .any(|name| text.starts_with(name)),
+                "asked at {text:?}"
+            );
             match question.ask {
                 Ask::Rejected(codes) => {
                     assert_eq!(codes.as_slice(), REJECTED);
@@ -481,10 +486,42 @@ fn eslint_plugin_cases() {
     reported("<div draggable={true} />", &["draggable={true}"]);
     reported("<div draggable />", &["draggable"]);
     silent("<div draggable={false} />");
+    // Not a text field: what an ancestor's `false` turns off is its descendants', which no
+    // fact here follows.
     silent("<div spellcheck={false} />");
-    silent("<div aria-hidden={true} />");
+    // `""` is the true state's empty value default.
     silent("<div contenteditable={true} />");
-    silent("<input spellcheck={false} />");
+    silent("<textarea spellcheck={true} />");
+    // Lane A's proven cases (eslint-plugin-solid's invalid #1, #6 to #9; twins under the
+    // evaluation's twins/C2/).
+    reported("<textarea spellcheck={false} />", &["spellcheck={false}"]);
+    reported("<input spellcheck={false} />", &["spellcheck={false}"]);
+    reported("<button aria-expanded={false} />", &["aria-expanded={false}"]);
+    reported("<div aria-hidden={true} />", &["aria-hidden={true}"]);
+    reported(
+        "<button aria-pressed={c() > 0} />",
+        &["aria-pressed={c() > 0}"],
+    );
+    reported("<div draggable={!c()} />", &["draggable={!c()}"]);
+    // Its valid cases.
+    for jsx in [
+        "<div draggable=\"true\" />",
+        "<div draggable=\"false\" />",
+        "<span aria-expanded=\"false\" />",
+        "<p translate=\"no\" />",
+        "<div draggable={c()} />",
+        "<button aria-pressed={c()} />",
+        "<button aria-expanded={c() ? \"true\" : \"false\"} />",
+        "<div contenteditable />",
+        "<p translate />",
+        "<input disabled={true} />",
+        "<input readonly={false} />",
+        "<button aria-disabled={false} />",
+        "<div aria-busy={c()} />",
+        "<Toggle draggable={false} aria-expanded={false} />",
+    ] {
+        silent(jsx);
+    }
 }
 
 #[test]
@@ -644,8 +681,8 @@ fn inside_components_children_and_props() {
 /// `autocorrect` (On): `true` is right there. A removed one is in its default or inherit
 /// state, which an ancestor decides (any ancestor of a root is unknown) for all but
 /// `autocorrect`: with no attribute, an element that does not inherit it from a form owner is
-/// On, so `false` on it is reported. `aria-*`: ARIA defines no empty value for its true/false
-/// states, and a role, a native state or an ancestor may decide them: silent.
+/// On, so `false` on it is reported. `spellcheck` on a text field and the `aria-*` states are
+/// their own tests'.
 #[test]
 fn autocorrect_false_where_no_form_owner_decides() {
     for (jsx, span) in [
@@ -681,13 +718,10 @@ fn autocorrect_false_where_no_form_owner_decides() {
         // The other enumerated attributes.
         "<div spellcheck={false} />",
         "<div spellcheck={true} />",
-        "<input spellcheck={false} />",
         "<div contenteditable={false} />",
         "<div contenteditable={true} />",
         "<div translate={false} />",
         "<div writingsuggestions={false} />",
-        "<div aria-hidden={true} />",
-        "<button aria-expanded={true} />",
         "<div aria-busy={false} />",
     ] {
         silent(jsx);
@@ -715,5 +749,198 @@ fn tag_names_in_any_case() {
         "<div><iMG draggable /></div>",
     ] {
         silent(jsx);
+    }
+}
+
+/// An ARIA state where the element's role supports it: `true` prints `""` (no value: the
+/// state's default), `false` removes it (`undefined`, for the states where that is not
+/// `"false"`), and a boolean of unknown value is one of the two.
+#[test]
+fn aria_states_where_the_role_supports_them() {
+    for (jsx, span) in [
+        ("<button aria-expanded={false} />", "aria-expanded={false}"),
+        ("<button aria-expanded />", "aria-expanded"),
+        ("<button aria-pressed={NO} />", "aria-pressed={NO}"),
+        ("<button aria-pressed={true} />", "aria-pressed={true}"),
+        ("<div role=\"button\" aria-pressed={false} />", "aria-pressed={false}"),
+        ("<div role=\"BUTTON\" aria-pressed={false} />", "aria-pressed={false}"),
+        ("<li role=\"option\" aria-selected={c() === 1}>x</li>", "aria-selected={c() === 1}"),
+        ("<div role=\"checkbox\" aria-checked={true} />", "aria-checked={true}"),
+        ("<div role=\"switch\" aria-checked={!c()} />", "aria-checked={!c()}"),
+        ("<div aria-hidden={true} />", "aria-hidden={true}"),
+        ("<div aria-hidden />", "aria-hidden"),
+        ("<span aria-hidden={c() === 1 && c() !== 2} />", "aria-hidden={c() === 1 && c() !== 2}"),
+        ("<svg aria-hidden={true} />", "aria-hidden={true}"),
+        ("<div role=\"combobox\" aria-expanded={\"a\" in props} />", "aria-expanded={\"a\" in props}"),
+    ] {
+        reported(jsx, &[span]);
+    }
+}
+
+#[test]
+fn aria_states_that_change_nothing_or_are_not_known_silent() {
+    for jsx in [
+        // `false`: the state's default is the same (`aria-hidden`), or user agents read a
+        // missing required state as they choose (`aria-checked`).
+        "<div aria-hidden={false} />",
+        "<div role=\"checkbox\" aria-checked={false} />",
+        // States outside the list: their default is `"false"`.
+        "<button aria-disabled={true} />",
+        "<div aria-busy={!c()} />",
+        // A role that does not support the state, or none: the state means nothing.
+        "<span aria-expanded={false} />",
+        "<div aria-pressed={true} />",
+        "<div role=\"listbox\" aria-pressed={true} />",
+        "<li aria-selected={false}>x</li>",
+        // A role not known: dynamic, several tokens, several attributes, a spread.
+        "<div role={props.r} aria-selected={false} />",
+        "<div role=\"tab button\" aria-selected={false} />",
+        "<div role=\"tab\" ROLE=\"none\" aria-selected={false} />",
+        "<div ROLE=\"tab\" aria-selected={false} />",
+        "<div role=\"tab\" {...props} aria-selected={false} />",
+        "<button {...props} aria-expanded={false} />",
+        // The implicit role of an element in foreign content is not a button's.
+        "<svg><button aria-expanded={false} /></svg>",
+        // Keywords, and values not known to be booleans.
+        "<button aria-expanded=\"false\" />",
+        "<button aria-expanded={c()} />",
+        "<button aria-expanded={c() ?? false} />",
+        "<button aria-expanded={c() || \"false\"} />",
+        // Something else may write the attribute: a ref, another spelling.
+        "<button ref={props.r} aria-expanded={false} />",
+        // Custom elements and components.
+        "<my-button aria-expanded={false} />",
+        "<Button aria-expanded={false} />",
+    ] {
+        silent(jsx);
+    }
+}
+
+/// A boolean of unknown value on `draggable`: either one leaves the element in its `auto`
+/// state, so the value changes nothing.
+#[test]
+fn draggable_booleans_of_unknown_value() {
+    for (jsx, span) in [
+        ("<div draggable={!c()} />", "draggable={!c()}"),
+        ("<img draggable={c() > 1} />", "draggable={c() > 1}"),
+        ("<span draggable={c() === 1 || !c()}>x</span>", "draggable={c() === 1 || !c()}"),
+    ] {
+        reported(jsx, &[span]);
+    }
+    for jsx in [
+        "<div draggable={c() && true} />",
+        "<div draggable={c() ? true : false} />",
+        "<div draggable={c() ? \"true\" : \"false\"} />",
+        "<button draggable={!c()} />",
+    ] {
+        silent(jsx);
+    }
+}
+
+/// `spellcheck={false}` on a text field: removed, the browser's default (on) or an ancestor's
+/// state decides. Silent where an ancestor in the JSX may write it.
+#[test]
+fn spellcheck_false_on_a_text_field() {
+    for (jsx, span) in [
+        ("<textarea spellcheck={false} />", "spellcheck={false}"),
+        ("<input spellcheck={false} />", "spellcheck={false}"),
+        ("<input type=\"text\" spellcheck={NO} />", "spellcheck={NO}"),
+        ("<input type=\"SEARCH\" spellcheck={false} />", "spellcheck={false}"),
+        ("<div><label><input spellcheck={false} /></label></div>", "spellcheck={false}"),
+    ] {
+        reported(jsx, &[span]);
+    }
+    for jsx in [
+        // The keywords, and `true` (`""` is the true state).
+        "<input spellcheck=\"false\" />",
+        "<textarea spellcheck={true} />",
+        "<textarea spellcheck />",
+        // An ancestor writes it (inherited), or may (a spread).
+        "<div spellcheck=\"false\"><input spellcheck={false} /></div>",
+        "<div spellCheck=\"false\"><p><input spellcheck={false} /></p></div>",
+        "<div {...props}><input spellcheck={false} /></div>",
+        "<div spellcheck=\"false\">{c() && <input spellcheck={false} />}</div>",
+        // Not a field whose spelling is checked: another type, read-only, disabled.
+        "<input type=\"checkbox\" spellcheck={false} />",
+        "<input type=\"email\" spellcheck={false} />",
+        "<input type={props.t} spellcheck={false} />",
+        "<input readonly spellcheck={false} />",
+        "<textarea disabled={c()} spellcheck={false} />",
+        // Something else writes it.
+        "<input {...props} spellcheck={false} />",
+        "<input ref={props.r} spellcheck={false} />",
+        // Not a text field (`contenteditable` is a follow-up), foreign content, a component.
+        "<div contenteditable spellcheck={false} />",
+        "<svg><textarea spellcheck={false} /></svg>",
+        "<TextArea spellcheck={false} />",
+        // Values not known.
+        "<input spellcheck={c()} />",
+        "<input spellcheck={!c()} />",
+    ] {
+        silent(jsx);
+    }
+}
+
+/// A host whose browser checks no spelling (a VS Code webview: `RenderConfig::spell_checker`
+/// known `false`) shows nothing either way.
+#[test]
+fn spellcheck_where_the_browser_checks_no_spelling() {
+    let source = module("<input spellcheck={false} />");
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, &source, SourceType::jsx()).unwrap();
+    let built_ins: Vec<String> = BUILT_INS.iter().map(|name| (*name).to_owned()).collect();
+    for (spell_checker, count) in [(Known::Unknown, 1), (Known::Known(true), 1), (Known::Known(false), 0)] {
+        let render = RenderConfig {
+            generate: Known::Known(OutputMode::Dom),
+            hydratable: Known::Known(false),
+            spell_checker,
+            ..dom_render()
+        };
+        let options = AnalysisOptions {
+            built_ins: &built_ins,
+            host: Host {
+                programs: TypeScope::Unchecked,
+                render: &render,
+                ..Host::default()
+            },
+            ..AnalysisOptions::default()
+        };
+        let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+        let check = solid_check::rule(RULE).expect("the rule");
+        let checked = solid_check::run_typed(
+            &module,
+            &facts,
+            None,
+            &options,
+            &[solid_check::RuleSetting::new(check, Severity::Error)],
+            &solid_check::Shared::default(),
+        );
+        assert_eq!(checked.diagnostics.len(), count, "{:?}", render.spell_checker);
+    }
+}
+
+/// In a file TypeScript checks, the new attributes go through the same gate: reported only
+/// where the type layer says TypeScript accepts the attribute (Solid 2.0.4's types accept
+/// `false` on `aria-expanded` and `spellcheck`, and reject `true` and `boolean` on the ARIA
+/// states: TS2322 reports those).
+#[test]
+fn typescript_gates_the_new_attributes() {
+    let accepted = Setup {
+        accepted: Some(Answer::Yes),
+        ..TSX
+    };
+    let rejected = Setup {
+        accepted: Some(Answer::No),
+        ..TSX
+    };
+    for (jsx, span) in [
+        ("<button aria-expanded={false} />", "aria-expanded={false}"),
+        ("<input spellcheck={false} />", "spellcheck={false}"),
+        ("<div aria-hidden={true} />", "aria-hidden={true}"),
+        ("<button aria-pressed={c() > 0} />", "aria-pressed={c() > 0}"),
+    ] {
+        assert_eq!(reported_in(&accepted, jsx), [span], "{jsx}");
+        assert!(reported_in(&rejected, jsx).is_empty(), "{jsx}");
+        assert!(reported_in(&TSX, jsx).is_empty(), "{jsx}");
     }
 }

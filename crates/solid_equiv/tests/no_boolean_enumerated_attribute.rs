@@ -739,3 +739,147 @@ fn autocorrect_prints_what_the_rule_says() {
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+/// The attributes beyond `draggable` (lane A of the eslint-plugin-solid evaluation: the ARIA
+/// states, `spellcheck` on a text field, a boolean of unknown value): what Solid 2.0.4 prints
+/// for the boolean, read as the content attribute in the client build (`getAttribute`) and in
+/// the server's markup, in production and development, and whether the rule reports it. The
+/// state each printed value leaves is HTML's and WAI-ARIA's (the rule's documentation): here
+/// the printed value itself, `None` for no attribute.
+struct Printed {
+    jsx: &'static str,
+    name: &'static str,
+    printed: Option<&'static str>,
+    reported: bool,
+}
+
+const fn printed(
+    jsx: &'static str,
+    name: &'static str,
+    printed: Option<&'static str>,
+    reported: bool,
+) -> Printed {
+    Printed {
+        jsx,
+        name,
+        printed,
+        reported,
+    }
+}
+
+const PRINTED: &[Printed] = &[
+    printed("<button id=\"t\" aria-expanded={false} />", "aria-expanded", None, true),
+    printed("<div id=\"t\" aria-hidden={true} />", "aria-hidden", Some(""), true),
+    printed("<button id=\"t\" aria-pressed={count() > 0} />", "aria-pressed", None, true),
+    printed("<button id=\"t\" aria-pressed={count() < 1} />", "aria-pressed", Some(""), true),
+    printed(
+        "<li id=\"t\" role=\"option\" aria-selected={count() === 1}>x</li>",
+        "aria-selected",
+        None,
+        true,
+    ),
+    printed("<div id=\"t\" draggable={!count()} />", "draggable", Some(""), true),
+    printed("<textarea id=\"t\" spellcheck={false} />", "spellcheck", None, true),
+    printed("<input id=\"t\" spellcheck={false} />", "spellcheck", None, true),
+    printed(
+        "<input id=\"t\" type=\"search\" spellcheck={false} />",
+        "spellcheck",
+        None,
+        true,
+    ),
+    // Silent: a role that does not support the state, a keyword, an ancestor's `spellcheck`.
+    printed("<span id=\"t\" aria-expanded={false} />", "aria-expanded", None, false),
+    printed("<input id=\"t\" spellcheck=\"false\" />", "spellcheck", Some("false"), false),
+    printed(
+        "<div spellcheck=\"false\"><input id=\"t\" spellcheck={false} /></div>",
+        "spellcheck",
+        None,
+        false,
+    ),
+    printed("<div id=\"t\" aria-hidden={false} />", "aria-hidden", None, false),
+];
+
+const PRINTED_HEADER: &str = "// @ts-nocheck\nimport { isServer, renderToString } from \"@solidjs/web\";\nimport { createSignal } from \"solid-js\";\nconst [count] = createSignal(0);\n";
+
+fn printed_module(probe: &Printed) -> String {
+    format!(
+        "{PRINTED_HEADER}declare function m(name: string): void;\nexport const App = () => {};\nif (isServer) m(\"html \" + renderToString(App));\nelse {{\n  const root: any = App();\n  const el = root.id === \"t\" ? root : root.querySelector(\"#t\");\n  m(el ? \"dom \" + JSON.stringify(el.getAttribute({:?})) : \"dom absent\");\n}}\n",
+        probe.jsx, probe.name
+    )
+}
+
+/// The `name` attribute of the start tag holding `id="t"` in `html`: `None` absent.
+fn attribute_of(html: &str, name: &str) -> Option<Option<String>> {
+    let at = html.find("id=\"t\"")?;
+    let start = html[..at].rfind('<')?;
+    let end = at + html[at..].find('>')?;
+    let text = &html[start + 1..end];
+    let tag = text.split_whitespace().next()?;
+    let mut value = None;
+    for part in text[tag.len()..].split_whitespace() {
+        let part = part.trim_end_matches('/');
+        let (key, text) = match part.split_once('=') {
+            Some((key, text)) => (key, text.trim_matches('"')),
+            None => (part, ""),
+        };
+        if key.eq_ignore_ascii_case(name) && value.is_none() {
+            value = Some(text.to_owned());
+        }
+    }
+    Some(value)
+}
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn aria_states_and_spellcheck_print_no_keyword() {
+    let readings = builds_of(PRINTED.iter().map(printed_module).collect(), "printed");
+    let mut failures = Vec::new();
+    for (index, probe) in PRINTED.iter().enumerate() {
+        let reports = reported(&printed_module(probe), Known::Known(false));
+        if reports != probe.reported {
+            failures.push(format!("{}: reported {reports}", probe.jsx));
+        }
+        let expected = probe.printed.map(str::to_owned);
+        let lines = readings[2 * index..2 * index + 2].concat();
+        let mut read = 0;
+        for line in &lines {
+            let Some((_, reading)) = line.split_once(": ") else {
+                failures.push(line.clone());
+                continue;
+            };
+            if line.contains(" errors: ") {
+                failures.push(format!("{}: {line}", probe.jsx));
+                continue;
+            }
+            let value = if let Some(html) = reading.strip_prefix("html ") {
+                match attribute_of(html, probe.name) {
+                    Some(value) => value,
+                    None => {
+                        failures.push(format!("{}: no target in {line}", probe.jsx));
+                        continue;
+                    }
+                }
+            } else if let Some(json) = reading.strip_prefix("dom ") {
+                match serde_json::from_str::<Option<String>>(json) {
+                    Ok(value) => value,
+                    Err(_) => {
+                        failures.push(format!("{}: {line}", probe.jsx));
+                        continue;
+                    }
+                }
+            } else {
+                failures.push(format!("{}: {line}", probe.jsx));
+                continue;
+            };
+            read += 1;
+            if value != expected {
+                failures.push(format!("{}: {line}, expected {expected:?}", probe.jsx));
+            }
+        }
+        // Each environment's client, hydratable client and server.
+        if read < 6 {
+            failures.push(format!("{}: {read} readings: {lines:?}", probe.jsx));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}

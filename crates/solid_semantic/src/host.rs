@@ -334,6 +334,12 @@ pub struct RenderConfig {
     /// esbuild's defaults keep the read; `solid_project::builds::compile`). Unknown otherwise,
     /// where the premise stands alone.
     pub property_reads_kept: Known<bool>,
+    /// Whether the browser the pages render in checks the spelling of text fields: `Known(false)`
+    /// where the project says so (`render.spellChecker: false`), or where its manifests make it
+    /// a VS Code extension (`engines.vscode`, `solid_project`'s `Config::with_manifests`), whose
+    /// webviews wire no spell checker (microsoft/vscode#214367). Unknown otherwise, where a
+    /// browser's own default (on) is the premise. Read by `spellcheck` alone.
+    pub spell_checker: Known<bool>,
     /// The build that runs this module ([`Build`]), which picks the entry of Solid's packages
     /// it runs, or why the host does not know it ([`Unbuilt`]). A compile knows its own
     /// (`generate`: the DOM's is the client build's, `ssr` the server build's;
@@ -543,6 +549,7 @@ impl RenderConfig {
         static_marker: Known::Unknown,
         built_ins: Known::Unknown,
         property_reads_kept: Known::Unknown,
+        spell_checker: Known::Unknown,
         build: Err(Unbuilt::Unstated),
     };
 
@@ -583,6 +590,7 @@ impl RenderConfig {
             static_marker: self.static_marker.or(under.static_marker),
             built_ins: self.built_ins.or(under.built_ins),
             property_reads_kept: self.property_reads_kept.or(under.property_reads_kept),
+            spell_checker: self.spell_checker.or(under.spell_checker),
             // A known build first; else the first reason that says more than "unstated".
             build: match (self.build, under.build) {
                 (Err(Unbuilt::Unstated), under) => under,
