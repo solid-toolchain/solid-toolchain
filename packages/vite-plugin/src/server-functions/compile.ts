@@ -75,8 +75,9 @@ export async function compile(
   code: string,
   options: CompileOptions,
 ): Promise<CompileResult> {
-  const { transformDirectives } = await loadCompiler();
-  const result = transformDirectives(code, {
+  // On the libuv thread pool (the compiler's async form), off Vite's main thread.
+  const { transformDirectivesAsync } = await loadCompiler();
+  const result = await transformDirectivesAsync(code, {
     filename: id,
     root: options.root,
     mode: options.mode,

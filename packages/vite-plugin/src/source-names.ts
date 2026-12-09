@@ -188,7 +188,7 @@ export function getJsxSourceNamesOptions(
 /** Options for `transformSourceNames`, the primitives pass. */
 export interface PrimitiveNamesOptions {
   filename: string;
-  sourceMap: true;
+  sourceMap: boolean;
   locations?: boolean;
   root?: string;
 }
@@ -196,17 +196,19 @@ export interface PrimitiveNamesOptions {
 /**
  * The primitives pass's options: `locations` (whose compiler default is on,
  * so the resolved flag is always passed) and `root` when a location is
- * going to be written — both only on a compiler that takes them.
+ * going to be written — both only on a compiler that takes them. `sourceMap`:
+ * whether the pass's map is used (see `requestMaps` in index.ts).
  */
 export function getPrimitiveNamesOptions(
   names: ResolvedSourceNames,
   target: LocationTarget,
   filename: string,
+  sourceMap = true,
 ): PrimitiveNamesOptions {
-  if (!target.supportsLocations) return { filename, sourceMap: true };
+  if (!target.supportsLocations) return { filename, sourceMap };
   return {
     filename,
-    sourceMap: true,
+    sourceMap,
     locations: names.locations,
     ...(names.locations ? { root: target.root } : {}),
   };

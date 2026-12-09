@@ -101,7 +101,7 @@ import { type AssetUrlOptions, transformAssetUrls } from './asset-urls.js';
 import { removeClientBuildFile } from './build-files.js';
 import { plainSourceMap } from './plain-source-map.js';
 import { createCssModuleClasses } from './css-module-classes.js';
-import { getEnvironmentConsumer, isRunnableEnvironment } from './environment.js';
+import { getEnvironmentConsumer, isRunnableEnvironment, requestMaps } from './environment.js';
 import { exactIds, extensionIds } from './hook-filters.js';
 import { crawlFrameworkPkgs } from 'vitefu';
 
@@ -1159,6 +1159,7 @@ async function transformPrimitiveNames(
   filename: string,
   names: ResolvedSourceNames,
   root: string,
+  sourceMap: boolean,
 ): Promise<{ code: string; map: ChainableMap } | null> {
   if (!PRIMITIVE_SOURCES.some((source) => code.includes(source))) return null;
   if (typeof compiler.transformSourceNamesAsync !== 'function') {
@@ -1174,7 +1175,7 @@ async function transformPrimitiveNames(
   }
   const result = await compiler.transformSourceNamesAsync(
     code,
-    getPrimitiveNamesOptions(names, locationTarget('native', root), filename),
+    getPrimitiveNamesOptions(names, locationTarget('native', root), filename, sourceMap),
   );
   // Nothing to name: the pass hands the source back verbatim, with no map.
   if (result.code === code) return null;
@@ -3380,6 +3381,7 @@ export default manifest;`;
       // package, not re-labelled by this app's build.
       const sourceNames = getSourceNames(options.solid?.sourceNames, replaceDev, observe);
       const namePrimitives = !inNodeModules && sourceNames.primitives;
+      const emitMaps = requestMaps(isBuild, this.environment);
 
       if (!(
         /\.[mc]?[tj]sx$/i.test(id) ||
@@ -3418,6 +3420,7 @@ export default manifest;`;
               id,
               sourceNames,
               projectRoot,
+              emitMaps,
             );
             if (named !== null) {
               code = named.code;
@@ -3428,7 +3431,7 @@ export default manifest;`;
           if (mayCallLazy(code)) {
             const lazyResult = await compiler.transformLazyAsync(code, {
               filename: id,
-              sourceMap: true,
+              sourceMap: emitMaps,
             });
             code = lazyResult.code;
             maps.push(lazyResult.map);
@@ -3474,6 +3477,10 @@ export default manifest;`;
       // Lint rules stop at node_modules too: a dependency's code is not the
       // app's to fix.
       const lint = inNodeModules ? undefined : checks;
+      // The maps of the native passes ahead of the JSX compile are also read here, without
+      // `emitMaps`: diagnostics are placed in the source through them, and JSX locations
+      // remapped (`remapJsxLocations`).
+      const preludeMaps = emitMaps || !!lint || sourceNames.locations;
       // The server-function pass (`enforce: 'pre'`) has already rejected a module whose
       // server functions capture; what reaches here with the directive is one it leaves
       // alone (off, filtered out, another directive), where nothing is captured.
@@ -3586,6 +3593,7 @@ export default manifest;`;
           nativeFilename,
           sourceNames,
           projectRoot,
+          preludeMaps,
         );
         if (named !== null) {
           code = named.code;
@@ -3642,7 +3650,7 @@ export default manifest;`;
             compiler.transformAsync(code, {
               ...solidOptions,
               filename: id,
-              sourceMap: true,
+              sourceMap: emitMaps,
             }),
             code,
             source,
@@ -3689,6 +3697,7 @@ export default manifest;`;
             generatedFilename,
             sourceNames,
             projectRoot,
+            emitMaps,
           );
           if (named !== null) {
             code = named.code;
@@ -3698,7 +3707,7 @@ export default manifest;`;
 
         const lazyResult = await compiler.transformLazyAsync(code, {
           filename: generatedFilename,
-          sourceMap: true,
+          sourceMap: emitMaps,
         });
         code = lazyResult.code;
         maps.push(lazyResult.map);
@@ -3714,14 +3723,15 @@ export default manifest;`;
               : {}),
             jsx: false,
             importSource: REFRESH_RUNTIME_SOURCE,
-            sourceMap: true,
+            sourceMap: emitMaps,
           });
           code = refreshResult.code;
           maps.push(refreshResult.map);
         }
 
         code = injectSsrModuleId(await resolveLazyModuleUrls(this, code, id), moduleId, !!isSsr);
-        let map = options.compiler === 'babel' || frontend ? combineSourcemaps(maps) : null;
+        let map =
+          emitMaps && (options.compiler === 'babel' || frontend) ? combineSourcemaps(maps) : null;
         updateTsrxCss(tsrxCss, id, css);
         if (css) {
           code = prependTsrxCssImport(code, id);
@@ -3761,7 +3771,7 @@ export default manifest;`;
         const compileOptions = (render: ReturnType<typeof renderOption>) => ({
           ...solidOptions,
           filename: nativeFilename,
-          sourceMap: true,
+          sourceMap: emitMaps,
           passes: {
             ...(namePrimitives ? { sourceNames: { locations: sourceNames.locations } } : {}),
             lazy: true,
@@ -3809,7 +3819,7 @@ export default manifest;`;
             );
           }
           maps.push(result.map);
-          map = combineSourcemaps(maps);
+          map = emitMaps ? combineSourcemaps(maps) : null;
         }
         const finalCode = injectSsrModuleId(
           await resolveLazyModuleUrls(this, jsxCode, id),
@@ -3824,7 +3834,7 @@ export default manifest;`;
 
       const lazyResult = await compiler.transformLazyAsync(code, {
         filename: nativeFilename,
-        sourceMap: true,
+        sourceMap: preludeMaps,
       });
       code = lazyResult.code;
       maps.push(lazyResult.map);
@@ -3835,7 +3845,7 @@ export default manifest;`;
           ...(nativeRefreshRoot ? { root: projectRoot } : {}),
           ...refreshPassOptions,
           jsx: false,
-          sourceMap: true,
+          sourceMap: preludeMaps,
         });
         code = refreshResult.code;
         maps.push(refreshResult.map);
@@ -3889,7 +3899,7 @@ export default manifest;`;
             compiler.transformAsync(code, {
               ...solidOptions,
               filename: nativeFilename,
-              sourceMap: true,
+              sourceMap: emitMaps,
               ...(lint
                 ? {
                     checks: lint,
@@ -3915,7 +3925,7 @@ export default manifest;`;
 
         return {
           code: declineHmr ? finalCode + DOCUMENT_HMR_DECLINE : finalCode,
-          map: combineSourcemaps(maps),
+          map: emitMaps ? combineSourcemaps(maps) : null,
         };
       }
 
@@ -3945,7 +3955,7 @@ export default manifest;`;
 
       return {
         code: declineHmr ? finalCode + DOCUMENT_HMR_DECLINE : finalCode,
-        map: combineSourcemaps(maps),
+        map: emitMaps ? combineSourcemaps(maps) : null,
       };
     },
   };

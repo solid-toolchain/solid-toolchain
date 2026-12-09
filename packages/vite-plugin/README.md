@@ -74,7 +74,9 @@ in upstream's 3.0.1 lockfile: Vite 8.4.0 changes the SSR client-entry chunking t
    filters, so there is no unfiltered fallback.
 3. **Parallel compiles.** The compiler's `transformAsync` now runs the compile on the libuv
    thread pool (a native async task) instead of on the JavaScript thread, so the transforms
-   Vite and Rolldown issue concurrently compile in parallel.
+   Vite and Rolldown issue concurrently compile in parallel. So do the standalone passes the
+   plugin still calls on their own (`transformSourceNamesAsync` and `transformLazyAsync` on
+   plain scripts, the chain above, and `transformDirectivesAsync` for server functions).
 4. **Positioned compile errors with their fixes.** A native compile error is raised through the
    plugin context at the compiler's position in the module Vite gave the hook (mapped back
    through an asset-URL, CSS-module or Babel support rewrite before the compile), with `loc`, a
@@ -93,6 +95,16 @@ in upstream's 3.0.1 lockfile: Vite 8.4.0 changes the SSR client-entry chunking t
    cross-module rule, [`hmrFacts`](#optionshmrfacts)). The modules Vite transforms are kept in
    the compiler's project store (ARCHITECTURE.md D10), each recorded from its own compile (one
    parse), over Vite's own resolution (`src/project-store.ts`).
+7. **Source maps only where they are used.** Upstream asks every compiler call for a map. The
+   fork asks for them in dev always, and in a build only when that environment's resolved
+   `build.sourcemap` is on (`true`, `"inline"` or `"hidden"`), or a
+   `rolldownOptions.output.sourcemap` (which Vite warns about but honours). With it off,
+   Rolldown writes no map, and the maps were 15–25% of the compile. The output code is the same
+   either way. The passes ahead of the JSX compile (the chain above) keep their maps while
+   `checks` or JSX locations are on, since diagnostics and locations are placed through them.
+   A build without maps returns `map: null` from the transform hook, so a later plugin that
+   reads `this.getCombinedSourcemap()` in such a build sees no map for these modules: turn
+   `build.sourcemap` on for it (`src/environment.ts`, `requestMaps`).
 
 Profiles of the benchmark app after these changes show the plugin's own JavaScript at a few
 milliseconds per build; the rest is the native compile and Vite.
