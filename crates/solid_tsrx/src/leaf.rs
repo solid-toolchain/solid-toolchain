@@ -664,39 +664,85 @@ mod tests {
         let Ok(leaves) = LeafProgram::parse(&allocator, source) else {
             return 0;
         };
+        assert_leaves_match_reference(&leaves, &allocator, source)
+    }
+
+    fn assert_leaves_match_reference<'a>(
+        leaves: &LeafProgram<'a>,
+        allocator: &'a Allocator,
+        source: &str,
+    ) -> usize {
         let index = leaves.index();
-        let spans = candidate_spans(&leaves);
+        let spans = candidate_spans(leaves);
         // Debug prints every field and span of the clone.
         let print_expression = |expression: &Expression<'_>| format!("{expression:?}");
         let print_statement = |statement: &Statement<'_>| format!("{statement:?}");
         let print_pattern = |pattern: &BindingPattern<'_>| format!("{pattern:?}");
         for &span in &spans {
             assert_eq!(
-                shown(index.expression(&allocator, span), print_expression),
+                shown(index.expression(allocator, span), print_expression),
                 shown(
-                    reference_expression(&leaves, &allocator, span),
+                    reference_expression(leaves, allocator, span),
                     print_expression
                 ),
                 "expression at {span:?} in {source:?}"
             );
             assert_eq!(
-                shown(index.statement(&allocator, span), print_statement),
+                shown(index.statement(allocator, span), print_statement),
                 shown(
-                    reference_statement(&leaves, &allocator, span),
+                    reference_statement(leaves, allocator, span),
                     print_statement
                 ),
                 "statement at {span:?} in {source:?}"
             );
             assert_eq!(
-                shown(index.binding_pattern(&allocator, span), print_pattern),
+                shown(index.binding_pattern(allocator, span), print_pattern),
                 shown(
-                    reference_binding_pattern(&leaves, &allocator, span),
+                    reference_binding_pattern(leaves, allocator, span),
                     print_pattern
                 ),
                 "binding pattern at {span:?} in {source:?}"
             );
         }
         spans.len()
+    }
+
+    /// Two nodes under one key: the index keeps the first in the walk, as the
+    /// walk per lookup did. No tracked input has such a pair, so the program
+    /// gets a renamed copy of its statement with every span kept.
+    #[test]
+    fn a_key_shared_by_two_nodes_finds_the_first() {
+        struct Rename;
+        impl<'a> VisitMut<'a> for Rename {
+            fn visit_identifier_reference(
+                &mut self,
+                it: &mut oxc_ast::ast::IdentifierReference<'a>,
+            ) {
+                it.name = "renamed".into();
+            }
+            fn visit_binding_identifier(&mut self, it: &mut oxc_ast::ast::BindingIdentifier<'a>) {
+                it.name = "renamed".into();
+            }
+        }
+        let allocator = Allocator::default();
+        let source = "const local = props;";
+        let mut leaves = LeafProgram::parse(&allocator, source).expect("parses");
+        let mut copy = leaves.program.body[0].clone_in(&allocator);
+        Rename.visit_statement(&mut copy);
+        leaves.program.body.push(copy);
+        let index = leaves.index();
+        let statement = AuthoredSpan { start: 0, end: 20 };
+        let pattern = AuthoredSpan { start: 6, end: 11 };
+        let init = AuthoredSpan { start: 14, end: 19 };
+        let print = |node: &dyn std::fmt::Debug| format!("{node:?}");
+        let statement = index.statement(&allocator, statement).expect("statement");
+        assert!(print(&statement).contains("\"local\""), "{statement:?}");
+        let pattern = index.binding_pattern(&allocator, pattern).expect("pattern");
+        assert!(print(&pattern).contains("\"local\""), "{pattern:?}");
+        let init = index.expression(&allocator, init).expect("expression");
+        assert!(print(&init).contains("\"props\""), "{init:?}");
+        drop(index);
+        assert!(assert_leaves_match_reference(&leaves, &allocator, source) > 0);
     }
 
     #[test]
