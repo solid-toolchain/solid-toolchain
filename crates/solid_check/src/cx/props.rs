@@ -271,7 +271,7 @@ impl CheckCx<'_, '_> {
                             || !self.renders_alone(id)
                             || receivers.iter().any(|key| {
                                 solid_kernel::work::tick();
-                                !self.prop_constancy().inert_method(id, key)
+                                !self.prop_constancy().this_free(id, key)
                             })))
             })
         };

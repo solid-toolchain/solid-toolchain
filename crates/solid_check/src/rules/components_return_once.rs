@@ -1137,6 +1137,9 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
                     }
                 }
                 Expression::CallExpression(call) => {
+                    if self.called_prop_changes(&call.callee, &order) {
+                        return true;
+                    }
                     work.push(&call.callee);
                     work.extend(call.arguments.iter().map(|argument| match argument {
                         Argument::SpreadElement(spread) => &spread.argument,
@@ -1144,6 +1147,13 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
                     }));
                 }
                 Expression::ChainExpression(chain) => {
+                    // `props.f?.()`: the callee runs whatever, and is called when it holds a
+                    // function.
+                    if let ChainElement::CallExpression(call) = &chain.expression
+                        && self.called_prop_changes(&call.callee, &order)
+                    {
+                        return true;
+                    }
                     // What runs whatever the `?.`s find: the object of the first one in
                     // evaluation order (the deepest), and everything inside it.
                     let mut link = chain_link(&chain.expression);
@@ -1276,12 +1286,13 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
                     };
                 }
                 Expression::CallExpression(call) if opened => {
-                    return matches!(
-                        super::unwrap_ts(call.callee.without_parentheses()),
-                        callee @ match_member_expression!(Expression)
-                            if order.reads(callee.span())
-                                && self.props_member(callee.to_member_expression())
-                    );
+                    return self.called_prop_changes(&call.callee, &order)
+                        || matches!(
+                            super::unwrap_ts(call.callee.without_parentheses()),
+                            callee @ match_member_expression!(Expression)
+                                if order.reads(callee.span())
+                                    && self.props_member(callee.to_member_expression())
+                        );
                 }
                 node @ match_member_expression!(Expression) if opened => {
                     return order.reads(node.span())
@@ -1605,6 +1616,81 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
             .is_some_and(|primitive| {
                 primitive.proven && primitive.primitive == SolidPrimitive::Untrack
             })
+    }
+
+    /// `callee`, called where `order` reads it, is a member of one of the component's props
+    /// objects at a key it does not hide (written in place, or a `const` of the component's own
+    /// run holding exactly that member read: `const g = props.f; g()`), under the props premise,
+    /// and some render site may pass there a function whose calls return different values
+    /// (not [`PropConstancy::inert_method`]: an arrow or function literal of no parameter
+    /// returning a constant, a primitive, nothing). Whether the member itself changes is
+    /// [`Evidence::props_member`]'s; this is the call's value (PR2 P1: the props object handed
+    /// to a this-free method as `this` is no longer a hand-off, so a constant function there
+    /// no longer hides that its calls may change).
+    ///
+    /// [`PropConstancy::inert_method`]: solid_semantic::prop_constancy::PropConstancy::inert_method
+    fn called_prop_changes(&self, callee: &Expression<'_>, order: &Order) -> bool {
+        let cx = self.cx;
+        let callee = super::unwrap_ts(callee.without_parentheses());
+        if !order.reads(callee.span()) {
+            return false;
+        }
+        let member =
+            match callee {
+                node @ match_member_expression!(Expression) => node.to_member_expression(),
+                Expression::Identifier(identifier) => {
+                    let Some(symbol) = identifier.reference_id.get().and_then(|reference| {
+                        cx.facts.scoping.get_reference(reference).symbol_id()
+                    }) else {
+                        return false;
+                    };
+                    let Some((_, init)) = self.consts().iter().find(|(held, _)| {
+                        solid_kernel::work::tick();
+                        *held == symbol
+                    }) else {
+                        return false;
+                    };
+                    match super::unwrap_ts(init.without_parentheses()) {
+                        node @ match_member_expression!(Expression) => node.to_member_expression(),
+                        _ => return false,
+                    }
+                }
+                _ => return false,
+            };
+        let Expression::Identifier(object) = member.object() else {
+            return false;
+        };
+        let Some(key) = member.static_property_name() else {
+            return false;
+        };
+        let Some(key) = key.as_str() else {
+            return false;
+        };
+        let Some(symbol) = object
+            .reference_id
+            .get()
+            .and_then(|reference| cx.facts.scoping.get_reference(reference).symbol_id())
+        else {
+            return false;
+        };
+        let captures = self.captures();
+        let Ok(at) = captures
+            .props()
+            .binary_search_by_key(&symbol, |object| object.symbol)
+        else {
+            return false;
+        };
+        let hidden = &captures.props()[at].hidden;
+        let inert = || {
+            cx.calls()
+                .function(self.component.node_id())
+                .is_some_and(|id| cx.renders_alone(id) && cx.prop_constancy().inert_method(id, key))
+        };
+        hidden
+            .binary_search_by(|hidden| hidden.as_str().cmp(key))
+            .is_err()
+            && self.premise()
+            && !inert()
     }
 
     /// `member` reads a props object of the component at a key it does not hide, not

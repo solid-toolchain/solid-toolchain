@@ -410,6 +410,37 @@ enum This {
     Bound,
 }
 
+/// Whether a value, called as a method of the props object (`props.f(…)`), can use that
+/// object at all ([`PropConstancy::this_free`], PR2 P1): unlike [`This`], what the call
+/// returns and what it reads are not asked, only whether `this` reaches the callee's code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Free {
+    /// It cannot: an arrow function (its `this` and `arguments` are the ones where it was
+    /// written), a primitive or nothing (calling it throws before any code runs).
+    Yes,
+    /// A non-arrow function literal: free when its code names neither `this`, `super` nor
+    /// `arguments` ([`Tags::uses_this`]).
+    Function(NodeId),
+    /// A binding's value, resolved once the walk is done ([`Component::add_site`]): a plain
+    /// binding holding a function literal ([`Calls::bound`]), or a `const` initialized by a
+    /// direct call of a plain binding's function whose every own `return` gives a free value
+    /// ([`Returns`]).
+    Binding(SymbolId),
+    /// Anything else.
+    No,
+}
+
+/// What a function's own `return`s give, for [`Free::Binding`] (PR2 P1, F-ret): whether the
+/// function is an arrow, whether it is `async` or a generator, and whether every own `return`
+/// (an arrow's expression body included) gives nothing, an arrow function or a primitive
+/// literal. Falling off the end gives `undefined`, free too.
+#[derive(Clone, Copy, Debug)]
+struct Returns {
+    arrow: bool,
+    deferred: bool,
+    free: bool,
+}
+
 /// What one site passes at one key, as the walk classified it.
 #[derive(Clone, Debug)]
 struct Found {
@@ -422,6 +453,8 @@ struct Found {
     stable: bool,
     shape: Shape,
     this: This,
+    /// Whether the value can use `this` when called as the props' method ([`Free`]).
+    free: Free,
     /// `o.k` passed as a getter, `o` a `const`: constant once the second walk finds `o` a
     /// frozen literal with an own data property `k` ([`frozen_literal`]).
     frozen: Option<(SymbolId, CompactStr)>,
@@ -439,6 +472,7 @@ impl Found {
             stable: true,
             shape: Shape::Primitive,
             this: This::Free,
+            free: Free::Yes,
             frozen: None,
             known: None,
         }
@@ -453,6 +487,7 @@ impl Found {
             stable: false,
             shape: Shape::Other,
             this: This::Bound,
+            free: Free::No,
             frozen: None,
             known: None,
         }
@@ -501,13 +536,16 @@ struct Key {
     /// Some value, called as a method of the props object, may use `this`
     /// ([`PropConstancy::inert_method`]).
     bound: bool,
+    /// Some value, called as a method of the props object, may use `this` at all
+    /// ([`PropConstancy::this_free`]).
+    unfree: bool,
     /// The values the sites' attributes, children and literals pass, each its site's last
     /// writer of the key (not a spread `const`'s, which [`PropConstancy::consts`] holds once).
     passed: Vec<Passed>,
 }
 
 impl Key {
-    fn add(&mut self, value: SiteValue, span: Span, stable: bool, bound: bool) {
+    fn add(&mut self, value: SiteValue, span: Span, stable: bool, (bound, unfree): (bool, bool)) {
         solid_kernel::work::tick();
         if self.unproven.is_none() {
             self.unproven = match value {
@@ -518,6 +556,7 @@ impl Key {
         }
         self.unstable |= !stable;
         self.bound |= bound;
+        self.unfree |= unfree;
     }
 }
 
@@ -651,6 +690,51 @@ struct Resolve<'r> {
     /// writes that object, so what a forwarding site reads there is what the component's own
     /// sites passed.
     forwards: &'r FxHashMap<SymbolId, FnId>,
+    /// The call graph, for [`Free::Binding`]'s functions.
+    calls: &'r Calls,
+    /// Each function's own returns ([`Returns`]), by node.
+    returns: &'r FxHashMap<NodeId, Returns>,
+    /// The `const`s initialized by a direct call of an identifier, with that identifier's
+    /// binding ([`Free::Binding`]).
+    call_inits: &'r FxHashMap<SymbolId, SymbolId>,
+}
+
+impl Resolve<'_> {
+    /// Whether a value classified `free` cannot use the props object as `this` when called
+    /// (PR2 P1): an arrow; a non-arrow function literal naming neither `this`, `super` nor
+    /// `arguments`; a plain binding holding one ([`Calls::bound`]: one declaration, never
+    /// written); or a `const` initialized by a direct call (no `?.`, no `new`) of a plain
+    /// binding's function, neither `async` nor a generator, whose every own `return` gives
+    /// nothing, an arrow or a primitive literal ([`Returns`]). That function runs once, when the
+    /// `const` is initialized, and its value is the `const`'s at every later read.
+    fn free(&self, free: Free) -> bool {
+        let function = |node: NodeId| {
+            self.returns.get(&node).is_some_and(|returns| returns.arrow)
+                || !self.uses_this.contains(&node)
+        };
+        let node_of = |symbol: SymbolId| {
+            let id = self.calls.bound(symbol)?;
+            let info = self.calls.get(id);
+            (info.kind == FunctionKind::Function)
+                .then_some(info.node)
+                .flatten()
+        };
+        match free {
+            Free::Yes => true,
+            Free::No => false,
+            Free::Function(node) => function(node),
+            Free::Binding(symbol) => {
+                if let Some(node) = node_of(symbol) {
+                    return self.returns.contains_key(&node) && function(node);
+                }
+                self.call_inits
+                    .get(&symbol)
+                    .and_then(|&callee| node_of(callee))
+                    .and_then(|node| self.returns.get(&node))
+                    .is_some_and(|returns| returns.free && !returns.deferred)
+            }
+        }
+    }
 }
 
 /// What adding the sites keeps across components: each spread `const` literal's keys, and
@@ -866,14 +950,20 @@ impl Component {
                 found.value = SiteValue::Constant;
                 found.stable = true;
                 found.this = this;
+                found.free = match this {
+                    This::Free => Free::Yes,
+                    This::Function(node) => Free::Function(node),
+                    This::Bound => Free::No,
+                };
             }
             let bound = match found.this {
                 This::Free => false,
                 This::Function(node) => resolve.uses_this.contains(&node),
                 This::Bound => true,
             };
+            let unfree = !resolve.free(found.free);
             let key = self.keys.entry(found.key).or_default();
-            key.add(found.value, found.span, found.stable, bound);
+            key.add(found.value, found.span, found.stable, (bound, unfree));
             key.passed.push(Passed {
                 site,
                 value: found.value,
@@ -916,10 +1006,12 @@ impl Component {
             for (key, slot) in keys {
                 solid_kernel::work::tick();
                 if !overridden.contains(key) {
-                    self.keys
-                        .entry(key.clone())
-                        .or_default()
-                        .add(slot.value, slot.span, false, true);
+                    self.keys.entry(key.clone()).or_default().add(
+                        slot.value,
+                        slot.span,
+                        false,
+                        (true, true),
+                    );
                 }
             }
         }
@@ -1146,6 +1238,9 @@ impl PropConstancy {
             identities: FxHashSet::default(),
             first_members: FxHashMap::default(),
             deep_members: FxHashSet::default(),
+            frames: Vec::new(),
+            returns: FxHashMap::default(),
+            call_inits: FxHashMap::default(),
         };
         walk.visit_program(program);
         let Tags {
@@ -1164,6 +1259,8 @@ impl PropConstancy {
             identities,
             first_members,
             deep_members,
+            returns,
+            call_inits,
             ..
         } = walk;
 
@@ -1399,6 +1496,9 @@ impl PropConstancy {
             uses_this: &uses_this,
             items: &item_fields,
             forwards: &forwards,
+            calls,
+            returns: &returns,
+            call_inits: &call_inits,
         };
         let mut spreads = Spreads::default();
         let sites = pending.into_iter().chain(
@@ -1889,6 +1989,28 @@ impl PropConstancy {
             })
     }
 
+    /// Whether `props.key(…)` (the props object as `this`) can hand the props object to the
+    /// callers' code at all, at every render site of the component `id` (PR2 P1): the key is
+    /// absent or a primitive (calling it throws first), an arrow function (its `this` is the
+    /// one where it was written), a non-arrow function literal naming neither `this`, `super`
+    /// nor `arguments`, a plain binding holding one of those, or a `const` initialized by a
+    /// direct call of a plain binding's function whose every own `return` gives an arrow, a
+    /// primitive literal or nothing ([`Free`]). Unlike [`PropConstancy::inert_method`], what
+    /// the call reads and returns is not asked: for the question whether the props object is
+    /// handed on, not for a reader of the call's value. `false` as for
+    /// [`PropConstancy::inert_method`] when a site is not seen, hides its keys, is a row
+    /// callback, spreads a `const` giving the key, or the key is one `Object.prototype` holds.
+    pub fn this_free(&self, id: FnId, key: &str) -> bool {
+        !OBJECT_PROTOTYPE.contains(&key)
+            && self.seen(id).is_some_and(|component| {
+                component.unknown.is_none()
+                    && component.forwards.is_empty()
+                    && component.rows.is_empty()
+                    && component.for_rows.is_empty()
+                    && !component.keys.get(key).is_some_and(|key| key.unfree)
+            })
+    }
+
     /// Whether every render site of the component `id` is a tag, and every tag passes at
     /// `path`'s first key, plain, an object literal of data properties ([`literal_paths`]),
     /// each key of `path` but the last naming such a literal again: `props.inbox.value`
@@ -2092,6 +2214,14 @@ struct Tags<'w> {
     /// The starts of the props parameters' identifiers whose member is the object of another
     /// member (`props.k.x`, `props.k[x]`): two keys deep or more.
     deep_members: FxHashSet<u32>,
+    /// The functions the walk is inside (arrows too), innermost last, each with its node:
+    /// whose own `return`s the walk is reading ([`Returns`]).
+    frames: Vec<NodeId>,
+    /// Each function's own returns ([`Returns`]), by node.
+    returns: FxHashMap<NodeId, Returns>,
+    /// The `const`s initialized by a direct call of an identifier (no `?.`, no `new`, through
+    /// TypeScript's wrappers), with the identifier's binding ([`Free::Binding`]).
+    call_inits: FxHashMap<SymbolId, SymbolId>,
 }
 
 impl Tags<'_> {
@@ -2149,10 +2279,40 @@ impl Tags<'_> {
             stable,
             shape: self.shape(expression),
             this: this_of(expression, self.constant),
+            free: self.free_of(expression),
             frozen,
             known: self.known(expression),
         }
         .reffed()
+    }
+
+    /// Whether `expression`'s value can use the props object as `this` when called as its
+    /// method ([`Free`]): an arrow or a primitive cannot; a non-arrow function literal and a
+    /// binding are resolved once the walk is done.
+    fn free_of(&self, expression: &Expression<'_>) -> Free {
+        match unwrapped(expression) {
+            Expression::ArrowFunctionExpression(_) => Free::Yes,
+            Expression::FunctionExpression(function) => Free::Function(function.node_id()),
+            Expression::Identifier(identifier) => {
+                self.symbol(identifier).map_or(Free::No, Free::Binding)
+            }
+            expression if primitive_literal(expression) => Free::Yes,
+            _ => Free::No,
+        }
+    }
+
+    /// Records a function's own `return` of `argument` (`None`: no value) in the innermost
+    /// frame ([`Returns`]).
+    fn returned(&mut self, argument: Option<&Expression<'_>>) {
+        let free = argument.is_none_or(|argument| {
+            matches!(unwrapped(argument), Expression::ArrowFunctionExpression(_))
+                || primitive_literal(unwrapped(argument))
+        });
+        if let Some(node) = self.frames.last()
+            && let Some(returns) = self.returns.get_mut(node)
+        {
+            returns.free &= free;
+        }
     }
 
     /// The primitive the module's constants know `expression` is ([`Values::of`]'s `Known`),
@@ -2489,6 +2649,7 @@ impl Tags<'_> {
                     stable: true,
                     shape: self.shape(&property.value),
                     this: this_of(&property.value, constant),
+                    free: self.free_of(&property.value),
                     frozen: None,
                     known: self.known(&property.value),
                 });
@@ -3297,6 +3458,20 @@ fn function_returns_constant(
         && returns_constant(&function.params, function.body.as_deref(), constant)
 }
 
+/// Whether `expression` is a primitive literal (a string, number, boolean, `null` or bigint
+/// literal, or an untagged template): calling its value throws before any code runs.
+fn primitive_literal(expression: &Expression<'_>) -> bool {
+    matches!(
+        expression,
+        Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+            | Expression::BigIntLiteral(_)
+            | Expression::TemplateLiteral(_)
+    )
+}
+
 fn no_parameters(params: &FormalParameters<'_>) -> bool {
     params.items.is_empty() && params.rest.is_none()
 }
@@ -3570,8 +3745,23 @@ impl<'a> Visit<'a> for Tags<'_> {
             self.identity(function);
         }
         self.functions.push(function.node_id());
+        self.frames.push(function.node_id());
+        self.returns.insert(
+            function.node_id(),
+            Returns {
+                arrow: false,
+                deferred: function.r#async || function.generator,
+                free: true,
+            },
+        );
         walk::walk_function(self, function, flags);
+        self.frames.pop();
         self.functions.pop();
+    }
+
+    fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
+        self.returned(statement.argument.as_ref());
+        walk::walk_return_statement(self, statement);
     }
 
     fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
@@ -3601,12 +3791,36 @@ impl<'a> Visit<'a> for Tags<'_> {
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
         self.parameters(arrow.node_id(), &arrow.params);
+        self.frames.push(arrow.node_id());
+        self.returns.insert(
+            arrow.node_id(),
+            Returns {
+                arrow: true,
+                deferred: arrow.r#async,
+                free: true,
+            },
+        );
+        if let Some(expression) = arrow.get_expression() {
+            self.returned(Some(expression));
+        }
         walk::walk_arrow_function_expression(self, arrow);
+        self.frames.pop();
     }
 
     fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
         if !self.lookups.is_empty() {
             self.lookup_declarator(declarator);
+        }
+        // `const f = make(…)`: a direct call of an identifier ([`Free::Binding`]).
+        if let BindingPattern::BindingIdentifier(id) = &declarator.id
+            && let Some(symbol) = id.symbol_id.get()
+            && self.scoping.symbol_flags(symbol).is_const_variable()
+            && let Some(Expression::CallExpression(call)) = declarator.init.as_ref().map(unwrapped)
+            && !call.optional
+            && let Expression::Identifier(callee) = &call.callee
+            && let Some(callee) = self.symbol(callee)
+        {
+            self.call_inits.insert(symbol, callee);
         }
         // `const o = { k: <function>, … }` holding a function run by member tags.
         if !self.members.is_empty()

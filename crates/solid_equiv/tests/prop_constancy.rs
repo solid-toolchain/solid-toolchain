@@ -217,6 +217,63 @@ export const App = () => <p><Label text={v} />{t()}</p>;
         reported: true,
         crossed: &[],
     },
+    // PR2 P1: a method of the props called with the props object as `this` hands it to no code
+    // when every site passes an arrow, here one a module function makes (grabient's
+    // AboutPage: `const press = waterFollows(figure)`). Its argument is no props object.
+    Probe {
+        name: "p1-method-arrow-maker",
+        rule: "solid/reactivity",
+        once: r#"let v = "first";
+function make(n) { if (n) return (o) => { o.text = "second"; }; return () => 0; }
+const press = make(1);
+function Label(props) { const text = props.text; props.f({}); return <b>{text}</b>; }
+export const App = () => <p><Label text={v} f={press} />{t()}</p>;
+"#,
+        live: r#"let v = "first";
+function make(n) { if (n) return (o) => { o.text = "second"; }; return () => 0; }
+const press = make(1);
+function Label(props) { props.f({}); return <b>{props.text}</b>; }
+export const App = () => <p><Label text={v} f={press} />{t()}</p>;
+"#,
+        reported: false,
+        crossed: &[],
+    },
+    // A function naming `this` writes the props object it is called on.
+    Probe {
+        name: "p1-method-naming-this",
+        rule: "solid/reactivity",
+        once: r#"let v = "first";
+const press = function () { this.text = "second"; };
+function Label(props) { const text = props.text; props.f(); return <b>{text}</b>; }
+export const App = () => <p><Label text={v} f={press} />{t()}</p>;
+"#,
+        live: r#"let v = "first";
+const press = function () { this.text = "second"; };
+function Label(props) { props.f(); return <b>{props.text}</b>; }
+export const App = () => <p><Label text={v} f={press} />{t()}</p>;
+"#,
+        reported: true,
+        crossed: &[],
+    },
+    // A maker returning such a function: no arrow, so no proof.
+    Probe {
+        name: "p1-maker-returns-this-function",
+        rule: "solid/reactivity",
+        once: r#"let v = "first";
+function make() { return function () { this.text = "second"; }; }
+const press = make();
+function Label(props) { const text = props.text; props.f(); return <b>{text}</b>; }
+export const App = () => <p><Label text={v} f={press} />{t()}</p>;
+"#,
+        live: r#"let v = "first";
+function make() { return function () { this.text = "second"; }; }
+const press = make();
+function Label(props) { props.f(); return <b>{props.text}</b>; }
+export const App = () => <p><Label text={v} f={press} />{t()}</p>;
+"#,
+        reported: true,
+        crossed: &[],
+    },
     // The lone spread of a component tag: the compiler passes the object itself, which the
     // child writes (here the module's constant object, spread at the parent's only tag); a
     // read after the write sees it (side B re-reads when the signal changes).

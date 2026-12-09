@@ -641,8 +641,10 @@ fn destructured_functions_reading_arguments_cost_linear_work() {
 /// (`props.f()`: the props object is the callee's `this`) hands the object on only when some
 /// site passes there a value that may use its `this` (`PropConstancy::this_free`); a member
 /// of a frozen `const` literal (`f={o.m}`) is constant. Silent where every site passes an
-/// arrow, a function literal naming no `this`, a frozen literal's method naming none, or a
-/// computed `<Show keyed>` value; reported for everything else.
+/// arrow (any: PR2 P1), a function literal naming no `this`, a plain binding holding one, a
+/// `const` a plain function makes whose every own return is an arrow, a primitive or nothing
+/// (AboutPage's `const press = waterFollows(figure)`), a frozen literal's method naming none,
+/// or a computed `<Show keyed>` value; reported for everything else.
 #[test]
 fn methods_of_props_rendered_alone() {
     let module = |declarations: &str, local: &str, sites: &str, export: &str| {
@@ -705,6 +707,50 @@ fn methods_of_props_rendered_alone() {
             "",
             "<Show when={1} keyed>{(v) => <Child n={v - 1} />}</Show>",
         ),
+        // PR2 P1: an arrow's `this` is where it was written, so the props object reaches
+        // none of its code; what it returns is no question for `props.n`.
+        (
+            "an arrow taking a parameter",
+            "",
+            "props.f(1);",
+            "<Child f={(x: any) => x} n={0} />",
+        ),
+        (
+            "an `async` arrow",
+            "",
+            "props.f();",
+            "<Child f={async () => 0} n={0} />",
+        ),
+        (
+            "a `const` arrow",
+            "const f = (e: any) => { e.x = 1; };",
+            "props.f(1);",
+            "<Child f={f} n={0} />",
+        ),
+        (
+            "a function declaration naming no `this`",
+            "function f(e: any) { return e; }",
+            "props.f(1);",
+            "<Child f={f} n={0} />",
+        ),
+        (
+            "a `const` a function makes, its every return an arrow (AboutPage's `waterFollows`)",
+            "function make(n: number) { if (n) return (e: any) => e; return () => 0; }\nconst press = make(1);",
+            "props.f(1);",
+            "<Child f={press} n={0} />",
+        ),
+        (
+            "a `const` an arrow makes, its expression body an arrow",
+            "const make = () => (e: any) => e;\nconst press = make();",
+            "props.f(1);",
+            "<Child f={press} n={0} />",
+        ),
+        (
+            "a maker whose nested function returns `this` (not its own return)",
+            "function make() { function inner(this: any) { return this; } inner; return () => 0; }\nconst press = make();",
+            "props.f();",
+            "<Child f={press} n={0} />",
+        ),
     ] {
         let source = module(declarations, local, sites, "");
         assert_eq!(reported(RETURN_ONCE, &source), 0, "{why}:\n{source}");
@@ -716,27 +762,6 @@ fn methods_of_props_rendered_alone() {
             "props.f();",
             "<Child f={() => 0} n={0} />",
             "export ",
-        ),
-        (
-            "an arrow returning a signal's read (the call's value changes)",
-            "const [count, setCount] = createSignal(0);\nsetTimeout(() => setCount(1));",
-            "if (props.f()) return null;",
-            "<Child f={() => count()} />",
-            "",
-        ),
-        (
-            "an arrow taking a parameter",
-            "",
-            "props.f();",
-            "<Child f={(x: any) => 0} n={0} />",
-            "",
-        ),
-        (
-            "an `async` arrow",
-            "",
-            "props.f();",
-            "<Child f={async () => 0} n={0} />",
-            "",
         ),
         (
             "`arguments`",
@@ -757,6 +782,69 @@ fn methods_of_props_rendered_alone() {
             "",
             "props.f();",
             "<Child f={function () { [1].forEach(() => { this.n = 1; }); }} n={0} />",
+            "",
+        ),
+        (
+            "a function declaration naming `this`",
+            "function f(this: any) { this.n = 1; }",
+            "props.f();",
+            "<Child f={f} n={0} />",
+            "",
+        ),
+        (
+            "a `const` a function makes, one return a function naming `this`",
+            "function make(n: number) { if (n) return function (this: any) { this.n = 1; }; return () => 0; }\nconst press = make(1);",
+            "props.f();",
+            "<Child f={press} n={0} />",
+            "",
+        ),
+        (
+            "a `const` a function makes, one return a binding",
+            "const g = function (this: any) { this.n = 1; };\nfunction make() { return g; }\nconst press = make();",
+            "props.f();",
+            "<Child f={press} n={0} />",
+            "",
+        ),
+        (
+            "a `const` an `async` function makes (its value a promise: no proof kept)",
+            "async function make() { return () => 0; }\nconst press = make();",
+            "props.f();",
+            "<Child f={press} n={0} />",
+            "",
+        ),
+        (
+            "a `const` an optional call makes",
+            "function make() { return () => 0; }\nconst press = make?.();",
+            "props.f();",
+            "<Child f={press} n={0} />",
+            "",
+        ),
+        (
+            "a `let` an arrow-maker initializes, then written",
+            "function make() { return () => 0; }\nlet press: any = make();\npress = function (this: any) { this.n = 1; };",
+            "props.f();",
+            "<Child f={press} n={0} />",
+            "",
+        ),
+        (
+            "a maker reassigned",
+            "let make: any = () => () => 0;\nmake = () => function (this: any) { this.n = 1; };\nconst press = make();",
+            "props.f();",
+            "<Child f={press} n={0} />",
+            "",
+        ),
+        (
+            "a maker imported",
+            "import { make } from \"./make\";\nconst press = make();",
+            "props.f();",
+            "<Child f={press} n={0} />",
+            "",
+        ),
+        (
+            "a `.bind`ed arrow (not a literal)",
+            "const g = (() => 0).bind(null);",
+            "props.f();",
+            "<Child f={g} n={0} />",
             "",
         ),
         (
@@ -897,6 +985,23 @@ fn methods_of_props_rendered_alone() {
         // The early return on `props.n` (and on `props.f()`, where the module has one).
         let expected = if local.starts_with("if") { 2 } else { 1 };
         assert_eq!(reported(RETURN_ONCE, &source), expected, "{why}:\n{source}");
+    }
+    // PR2 P1: a this-free method whose calls return a changing value. The props object reaches
+    // no code (`props.n`, absent at the one site, is `undefined` for good: silent), but the
+    // call's value is no constant ([`PropConstancy::inert_method`] does not hold): the early
+    // return on it stays reported, written in place, through a `const` alias or a `?.()`.
+    for local in [
+        "if (props.f()) return null;",
+        "const g = props.f; if (g()) return null;",
+        "if (props.f?.()) return null;",
+    ] {
+        let source = module(
+            "const [count, setCount] = createSignal(0);\nsetTimeout(() => setCount(1));",
+            local,
+            "<Child f={() => count()} />",
+            "",
+        );
+        assert_eq!(reported(RETURN_ONCE, &source), 1, "{local}:\n{source}");
     }
 }
 
