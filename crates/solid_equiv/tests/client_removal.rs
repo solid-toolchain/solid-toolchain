@@ -169,6 +169,28 @@ const EMPTY: &[&str] = &[
     "const a = 1;\nexport let caught = null;\ntry { const {} = null; } catch (error) { caught = error.name; }",
 ];
 
+/// #422: `t` (and `a`; only the server function reads them) is an object pattern's rest, beside
+/// a kept `k`. The rest stays under a fresh name: the remaining own enumerable properties are
+/// still copied, so the Proxy's `ownKeys`, `getOwnPropertyDescriptor` and `get` traps and the
+/// getter run as written (`log`).
+const OBJECT_RESTS: &[&str] = &[
+    "const { k, ...t } = watched();",
+    "const { k, a, ...t } = watched();",
+    "let { k, ...t } = getters();",
+    "var { k, ...t } = getters();",
+    "const { x: { k, ...t } } = { x: watched() };",
+    "const [{ k, ...t }] = [watched()];",
+    "const z = \"z\", { k, ...t } = watched();\nexport const zz = z;",
+    "const t_1 = \"t1\";\nconst { k, ...t } = watched();\nexport const zz = t_1;",
+    "let { k, ...t } = watched();\nexport function reset() { t = 1; }",
+    "for (const { ...t } of [watched()]) log.push(\"body\");\nconst k = \"k\";",
+    // A removed property beside a kept rest: the rest still skips its key.
+    "const { a = keep(), ...k } = watched();",
+    "const { [(log.push(\"key\"), \"a\")]: a, ...k } = watched();",
+    "const { a: { b: a }, ...k } = { a: keep({ b: 1 }), r: \"r\" };",
+    "let { a, ...k } = getters();\nexport function reset() { a = 1; }",
+];
+
 const UTIL: &str = "export function helper() { return \"helper\"; }\nexport function helperObject() { return { a: \"object\" }; }\n";
 /// Both array-like and object-like, so each shape destructures it.
 const DB: &str = "export const db = { find: () => Object.assign([[\"n\"], \"e\"], { helper: \"k\", x: Object.assign([\"xa\"], { a: \"xa\" }), z: \"z\" }) };\n";
@@ -413,5 +435,28 @@ fn a_pattern_written_empty_stays() {
         false,
         "async (m) => [m.client(), m.caught ?? null]",
         "async (m) => [m.client(), m.caught ?? null, await m.list()]",
+    );
+}
+
+/// `watched()` is a Proxy logging its `ownKeys`, `getOwnPropertyDescriptor` and `get` traps;
+/// `getters()` an object whose getter logs its call.
+const WATCHED: &str = "function watched() { return new Proxy({ k: \"k\", a: \"a\", r: \"r\" }, { ownKeys(o) { log.push(\"ownKeys\"); return Reflect.ownKeys(o); }, getOwnPropertyDescriptor(o, p) { log.push(`gopd ${String(p)}`); return Reflect.getOwnPropertyDescriptor(o, p); }, get(o, p, r) { log.push(`get ${String(p)}`); return Reflect.get(o, p, r); } }); }\nfunction getters() { return { k: \"k\", a: \"a\", get r() { log.push(\"getter r\"); return \"r\"; } }; }\n";
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn a_removed_object_rest_still_copies() {
+    let sources: Vec<String> = OBJECT_RESTS
+        .iter()
+        .map(|shape| {
+            format!(
+                "{LOGGED}{WATCHED}{shape}\nexport async function list() {{ \"use server\"; return [typeof a === \"undefined\" ? null : a, typeof t === \"undefined\" ? null : t]; }}\nexport function client() {{ return [k, log]; }}\n"
+            )
+        })
+        .collect();
+    check(
+        &sources,
+        false,
+        "async (m) => [m.client(), m.zz ?? null, m.reset?.() ?? null]",
+        "async (m) => [m.client(), m.zz ?? null, m.reset?.() ?? null, await m.list()]",
     );
 }

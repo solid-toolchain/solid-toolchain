@@ -537,7 +537,10 @@ logs each step and its `return()` (the hole stays, so the rest and the steps are
 with #419's removed rest elements (`...t`, `...[a]`, `...{ length: a }`, beside a kept `k`), kept as
 `...[]` so the generator is still drained and not closed early; and #420's patterns written
 binding nothing (`const [,] = items()`, `const {} = keep()`, in `let`/`var`/`for` and nested), which
-stay with their initializer;
+stay with their initializer; and #422's removed object rests (`const { k, ...t } = watched()`, in
+`let`/`var`/`for`, nested, split declarators, only written), kept under a fresh name so a Proxy's
+`ownKeys`/`getOwnPropertyDescriptor`/`get` traps and a getter still run, and removed properties
+beside a rest, whose key stays so the rest still skips it;
 `tests/server_extraction.rs`: the default-exported server functions (#204: an anonymous
 `export default async function () {}` among them) through `transformDirectives` then the JSX
 transform in all four modes, production and development, via `runner/server_results.cjs`: no

@@ -150,6 +150,7 @@ impl Pass for ServerFns<'_> {
                     name: create.as_str(),
                     reads: u32::try_from(replaced).unwrap_or(u32::MAX),
                 },
+                rewrite.names,
             );
         }
     }
@@ -157,13 +158,13 @@ impl Pass for ServerFns<'_> {
 
 /// Babel's `generateUniqueName`: `name_1`, `name_2`, ... skipping the file's names and the
 /// names already generated.
-struct UniqueNames<'f> {
+pub(crate) struct UniqueNames<'f> {
     taken: &'f FxHashSet<String>,
     generated: FxHashSet<String>,
 }
 
 impl UniqueNames<'_> {
-    fn fresh<'a>(&mut self, base: &str, ast: &AstBuilder<'a>) -> Ident<'a> {
+    pub(crate) fn fresh<'a>(&mut self, base: &str, ast: &AstBuilder<'a>) -> Ident<'a> {
         let mut counter = 1u32;
         loop {
             let candidate = format!("{base}_{counter}");
