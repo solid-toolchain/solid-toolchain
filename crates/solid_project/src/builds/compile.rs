@@ -882,6 +882,12 @@ impl RepositoryFiles {
     /// compile JSX with Solid's preset by its short name), or a link the walk does not follow:
     /// to a directory (a package, configs, code elsewhere), a config, a manifest or code.
     fn walk(repository: &Path) -> Option<RepositoryFiles> {
+        // A repository reached through a link (a language server's workspace folder, which
+        // nothing canonicalizes) is a link the walk does not follow: the serial walk saw its
+        // root as one, the parallel walker descends it without a word.
+        if repository.is_symlink() && repository.is_dir() {
+            return None;
+        }
         // On every core (a repository of tens of thousands of entries); sorted after, so the
         // order the threads met them in does not matter.
         let files = std::sync::Mutex::new(RepositoryFiles {

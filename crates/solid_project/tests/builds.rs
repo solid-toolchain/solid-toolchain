@@ -2640,6 +2640,12 @@ fn the_root_s_vite_config_refuses_what_the_workspace_refuses() {
         assert_eq!(linked("link-dir", &outside, "shared", None), None);
         // A document is no input.
         assert!(linked("link-doc", &outside.join("AGENTS.md"), "CLAUDE.md", None).is_some());
+        // The repository itself reached through a link (a language server's workspace folder,
+        // which nothing canonicalizes): the walk takes the root for a link it does not follow.
+        let target = project("link-root-target", &[]);
+        let root = base.join("link-root");
+        symlink(&target, &root).unwrap();
+        assert_eq!(root_compile(&root), None);
     }
     std::fs::remove_dir_all(&base).unwrap();
 }
