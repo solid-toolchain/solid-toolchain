@@ -342,7 +342,12 @@ impl<'a> Module<'_, 'a> {
     /// looked for: the owner's ruling of 2026-12-10 takes the program as ordinary, and an
     /// ordinary app's module code before its render completes (the app would not start
     /// otherwise).
-    fn call_reached(&self, call: NodeId, callee_runs: bool) -> bool {
+    fn call_reached(
+        &self,
+        call: NodeId,
+        callee_runs: bool,
+        first_abrupt: &mut FxHashMap<NodeId, u32>,
+    ) -> bool {
         let AstKind::CallExpression(expression) = self.nodes.kind(call) else {
             return false;
         };
@@ -362,20 +367,26 @@ impl<'a> Module<'_, 'a> {
             return true;
         }
         // Climb to the enclosing function or the program: each statement list runs its earlier
-        // statements first, and none may leave it.
-        let earlier_complete = |body: &[Statement<'a>]| {
-            body.iter()
-                .take_while(|earlier| earlier.span().end <= start)
-                .all(|earlier| !abrupt(earlier))
+        // statements first, and none may leave it. Each list's first statement that always
+        // leaves is found once (`first_abrupt`: where it ends), so many roots stay linear.
+        let mut earlier_complete = |list: NodeId, body: &[Statement<'a>]| {
+            let end = *first_abrupt.entry(list).or_insert_with(|| {
+                body.iter()
+                    .find(|statement| abrupt(statement))
+                    .map_or(u32::MAX, |statement| statement.span().end)
+            });
+            end > start
         };
         for ancestor in self.nodes.ancestor_ids(call) {
             match self.nodes.kind(ancestor) {
-                AstKind::Program(program) => return earlier_complete(&program.body),
-                AstKind::FunctionBody(body) => return earlier_complete(&body.statements),
-                AstKind::BlockStatement(block) if !earlier_complete(&block.body) => {
+                AstKind::Program(program) => return earlier_complete(ancestor, &program.body),
+                AstKind::FunctionBody(body) => {
+                    return earlier_complete(ancestor, &body.statements);
+                }
+                AstKind::BlockStatement(block) if !earlier_complete(ancestor, &block.body) => {
                     return false;
                 }
-                AstKind::SwitchCase(case) if !earlier_complete(&case.consequent) => {
+                AstKind::SwitchCase(case) if !earlier_complete(ancestor, &case.consequent) => {
                     return false;
                 }
                 _ => {}
@@ -1428,8 +1439,9 @@ pub(super) fn read_module(
             })
             .collect::<Vec<_>>(),
     );
+    let mut first_abrupt = FxHashMap::default();
     for ((call, root, callback), callee_runs) in roots.into_iter().zip(callee_runs) {
-        let proven = module.call_reached(call, callee_runs);
+        let proven = module.call_reached(call, callee_runs, &mut first_abrupt);
         // `render`'s and `hydrate`'s element: missing or a constant falsy one throws before
         // the code runs.
         let AstKind::CallExpression(expression) = module.nodes.kind(call) else {
