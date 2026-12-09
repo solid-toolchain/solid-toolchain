@@ -264,19 +264,7 @@ impl Checks {
     /// Whether another JSX runtime than Solid's owns the module at `path`: its nearest package
     /// ([`Checks::jsx_packages`]) names React's or Preact's and none of Solid's.
     pub fn jsx_elsewhere(&self, path: &str) -> bool {
-        if self.jsx_packages.is_empty() || path.split('/').any(|part| part == "node_modules") {
-            return false;
-        }
-        path.rmatch_indices('/')
-            .map(|(at, _)| &path[..at])
-            .find_map(|directory| {
-                solid_kernel::work::tick();
-                self.jsx_packages
-                    .binary_search_by(|(package, _)| package.as_str().cmp(directory))
-                    .ok()
-                    .map(|at| self.jsx_packages[at].1)
-            })
-            .unwrap_or(false)
+        jsx_elsewhere(&self.jsx_packages, path)
     }
 
     /// The directive the server-function pass extracts, `None` when none runs; the default
@@ -1317,4 +1305,24 @@ pub(crate) fn parallel_map<T: Sync, U: Send>(items: &[T], f: impl Fn(&T) -> U + 
     });
     results.sort_unstable_by_key(|(index, _)| *index);
     results.into_iter().map(|(_, result)| result).collect()
+}
+
+/// Whether another JSX runtime than Solid's owns the module at `path`: its nearest package in
+/// `packages` (sorted directories, each with whether React's or Preact's runtime owns it:
+/// [`crate::installs::jsx_packages`]) is one. [`Checks::jsx_elsewhere`], and the napi binding's
+/// (`projectRoot`) over the same packages.
+pub fn jsx_elsewhere(packages: &[(String, bool)], path: &str) -> bool {
+    if packages.is_empty() || path.split('/').any(|part| part == "node_modules") {
+        return false;
+    }
+    path.rmatch_indices('/')
+        .map(|(at, _)| &path[..at])
+        .find_map(|directory| {
+            solid_kernel::work::tick();
+            packages
+                .binary_search_by(|(package, _)| package.as_str().cmp(directory))
+                .ok()
+                .map(|at| packages[at].1)
+        })
+        .unwrap_or(false)
 }

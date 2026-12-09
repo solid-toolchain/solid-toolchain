@@ -36,6 +36,8 @@ mod facts_json;
 #[cfg(feature = "node")]
 mod options;
 #[cfg(feature = "node")]
+mod project_facts;
+#[cfg(feature = "node")]
 pub mod rebuilt;
 #[cfg(all(feature = "node", feature = "tsrx"))]
 mod typecheck;
@@ -57,11 +59,13 @@ pub use exports::{
 };
 #[cfg(feature = "node")]
 pub use options::{
-    DirectiveImportOption, RefreshPassOption, RendererOption, ServerFunctionMeta,
+    DirectiveImportOption, RefreshPassOption, RenderOption, RendererOption, ServerFunctionMeta,
     SourceNamesOption, SourceNamesPassOption, TransformDirectivesOptions,
     TransformDirectivesResult, TransformLazyOptions, TransformOptions, TransformPassesOption,
     TransformRefreshOptions, TransformResult, TransformSourceNamesOptions,
 };
+#[cfg(feature = "node")]
+pub use project_facts::invalidate_project_facts;
 #[cfg(all(feature = "node", feature = "tsrx"))]
 pub use typecheck::{
     ProjectTsrxForTypecheckOptions, TsrxTypecheckEmbeddedRegion, TsrxTypecheckProjectionResult,

@@ -4203,3 +4203,55 @@ fn the_manifests_say_whose_jsx_and_which_browser() {
         );
     }
 }
+
+/// The project facts read from the root (`Config::with_root_facts`: the spell checker, the
+/// packages another JSX runtime owns, the stylesheets' drag rules), case by case from the table
+/// the compiler's binding is held to with `projectRoot`
+/// (`packages/compiler/tests/host_facts_parity.rs`): the same reports from both hosts.
+#[test]
+fn root_facts_match_the_compilers_project_root() {
+    let table: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../packages/compiler/tests/host_facts_parity.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let rule = table["rule"].as_str().unwrap();
+    for (index, case) in table["cases"].as_array().unwrap().iter().enumerate() {
+        let name = case["name"].as_str().unwrap();
+        let files: Vec<(String, String)> = case["files"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(path, text)| (path.clone(), text.as_str().unwrap().to_owned()))
+            .collect();
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str()))
+            .collect();
+        let dir = layout(&format!("root-facts-{index}"), &files);
+        let (_, out, err) = run(&dir, &["--format", "json", "--no-cache"]);
+        let value: serde_json::Value =
+            serde_json::from_str(&out).unwrap_or_else(|_| panic!("{name}: {out}\n{err}"));
+        let module = case["module"].as_str().unwrap();
+        let reports: Vec<String> = value["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|file| file["path"] == module)
+            .flat_map(|file| file["diagnostics"].as_array().unwrap())
+            .filter(|diagnostic| diagnostic["rule"] == rule)
+            .map(|diagnostic| format!("{}:{}", diagnostic["line"], diagnostic["column"]))
+            .collect();
+        let expected: Vec<&str> = case["withRoot"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|at| at.as_str().unwrap())
+            .collect();
+        assert_eq!(reports, expected, "{name}\n{out}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

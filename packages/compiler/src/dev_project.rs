@@ -238,11 +238,15 @@ impl DevProject {
     /// plugin hook's entry: the host proves those itself, `drain`'s `restsOn`), for Solid's
     /// identity alone: a cross-module rule's report resting on a module they leave unproven
     /// is not reported ([`Project::set_bundler_aliases`]). Left out: none.
+    /// `project_root`: the project's root, whose own files the store reads as the command line
+    /// reads its root's (`crate::project_facts`: the spell checker, the packages another JSX
+    /// runtime owns, the stylesheets' drag rules). Left out: none read.
     #[napi(constructor)]
     pub fn new(
         rules: HashMap<String, String>,
         server_directive: Option<String>,
         render: Option<crate::options::RenderOption>,
+        project_root: Option<String>,
     ) -> Result<Self> {
         let mut project_rules = Vec::new();
         for (id, level) in &rules {
@@ -270,17 +274,26 @@ impl DevProject {
         let answers = Arc::new(Mutex::new(Answers::default()));
         // The compile runs the single-file rules; the store, the cross-module ones.
         let defaults = Checks::default();
+        let root_facts = project_root.as_deref().map(crate::project_facts::of);
+        let mut set = solid_compile::host::RenderConfig {
+            server_directive: server_directive
+                .map_or(solid_compile::host::Known::Unknown, |directive| {
+                    solid_compile::host::Known::Known(Some(directive))
+                }),
+            ..solid_compile::host::RenderConfig::UNKNOWN
+        };
+        if let Some(facts) = &root_facts {
+            facts.apply(&mut set);
+        }
         let checks = Checks {
             rules: Vec::new(),
             project_rules,
-            render: solid_compile::host::RenderConfig {
-                server_directive: server_directive
-                    .map_or(solid_compile::host::Known::Unknown, |directive| {
-                        solid_compile::host::Known::Known(Some(directive))
-                    }),
-                ..solid_compile::host::RenderConfig::UNKNOWN
-            }
-            .over(defaults.render.clone()),
+            render: set.over(defaults.render.clone()),
+            jsx_packages: root_facts
+                .as_ref()
+                .map(|facts| facts.jsx_packages.clone())
+                .unwrap_or_default(),
+            drag_styles: root_facts.map(|facts| (*facts.drag_styles).clone()),
             ..defaults
         };
         let mut project = Project::with_checks(
