@@ -123,6 +123,8 @@ jobs:
             args: --workspace --exclude solid_diff --no-default-features
           - variant: no-default-features + tsrx
             args: --workspace --exclude solid_diff --no-default-features --features solidjs-compiler/tsrx
+            # the build the row above tests: only what differs from both runs here
+            against: --workspace --exclude solid_diff --no-default-features
     steps:
       - if: env.RUN != 'none'
         uses: actions/checkout@v7
@@ -170,11 +172,24 @@ jobs:
           read -ra args <<<"$ARGS"
           cargo nextest run --locked --no-run "${args[@]}"
           if [ "$VARIANT" = default ]; then cargo build --locked --workspace --examples; fi
+      # Only the tests this variant can change: the packages whose test binaries link a crate
+      # that resolves other features here than in the default build (the default shards run
+      # every test of that build) and, for + tsrx, than in the build without default features
+      # (the job above). Every other test binary is compiled from the same code with the same
+      # cfgs as there, so it passes or fails as it does there (.github/scripts/feature-variant-tests.py).
       # The doctests stay on `cargo test` (nextest does not run them).
       - if: env.RUN == 'test' && matrix.variant != 'default'
+        name: cargo test (the packages this variant can change)
+        env:
+          ARGS: ${{ matrix.args }}
+          AGAINST: ${{ matrix.against }}
         run: |
-          cargo nextest run --locked ${{ matrix.args }}
-          cargo test --locked --doc ${{ matrix.args }}
+          set -euo pipefail
+          read -ra args <<<"$ARGS"
+          filter=$(python3 .github/scripts/feature-variant-tests.py "$ARGS" ${AGAINST:+"$AGAINST"})
+          echo "filter: $filter"
+          cargo nextest run --locked "${args[@]}" -E "$filter" --no-tests=warn
+          cargo test --locked --doc "${args[@]}"
       - if: env.RUN == 'test' && matrix.tests
         name: cargo test --workspace (${{ matrix.tests }})
         env:
