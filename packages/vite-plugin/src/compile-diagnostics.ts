@@ -54,6 +54,14 @@ export class ReportedDiagnostics {
     file.keys.add(key);
     return true;
   }
+
+  /**
+   * Forgets every problem reported: the facts the checks read beyond the module moved, so a
+   * problem of an unchanged file version may be new again (it went away and came back).
+   */
+  forget(): void {
+    this.#files.clear();
+  }
 }
 
 /**

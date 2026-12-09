@@ -2215,15 +2215,54 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
    * read again on the next compile where the file may move them. With a compiler that predates
    * it, every root's facts are dropped (`invalidateProjectFacts`).
    */
-  async function projectFactsChanged(file: string, createdOrRemoved: boolean): Promise<void> {
-    if (!nativeCompilerPromise) return;
+  async function projectFactsChanged(file: string, createdOrRemoved: boolean): Promise<boolean> {
+    if (!nativeCompilerPromise) return false;
     const compiler = await nativeCompilerPromise.catch(() => null);
-    if (!compiler) return;
+    if (!compiler) return false;
     if (typeof compiler.projectFileChanged === 'function') {
-      compiler.projectFileChanged(file, createdOrRemoved);
-    } else if (typeof compiler.invalidateProjectFacts === 'function') {
-      compiler.invalidateProjectFacts();
+      return compiler.projectFileChanged(file, createdOrRemoved) !== false;
     }
+    if (typeof compiler.invalidateProjectFacts === 'function') {
+      compiler.invalidateProjectFacts();
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * The root's facts moved (`projectFactsChanged`): every module Vite holds a transform of was
+   * compiled, and checked, under the old ones. Its transform is dropped in each environment's
+   * module graph and computed again now, so the checks run again (their findings reported
+   * anew: `reportedDiagnostics` forgets what it saw) instead of Vite serving the stale one
+   * until the module's own file changes. The facts are the root's, not one module's: every
+   * module the plugin compiles under the root (not a dependency's) is redone, the changed file
+   * aside (Vite invalidates and transforms it itself). A module whose transform failed holds
+   * none: invalidated, it is compiled again on its next request.
+   */
+  async function retransformRoot(changed: string): Promise<void> {
+    if (!devServer) return;
+    reportedDiagnostics.forget();
+    const root = toPosixPath(path.resolve(projectRoot)).replace(/\/+$/, '') + '/';
+    const changedFile = toPosixPath(path.resolve(changed));
+    const timestamp = Date.now();
+    const warmups: Promise<void>[] = [];
+    for (const environment of Object.values(devServer.environments ?? {}) as any[]) {
+      const graph = environment?.moduleGraph;
+      if (!graph?.idToModuleMap) continue;
+      const seen = new Set<any>();
+      for (const mod of graph.idToModuleMap.values()) {
+        const file = mod.file && toPosixPath(mod.file);
+        if (!file || file === changedFile || !file.startsWith(root)) continue;
+        if (/[\\/]node_modules[\\/]/.test(file) || !filter(mod.id)) continue;
+        const stale = mod.transformResult != null;
+        // Not an HMR invalidation: the code is the same, only the checks may answer otherwise.
+        graph.invalidateModule(mod, seen, timestamp, false);
+        if (stale && typeof environment.warmupRequest === 'function') {
+          warmups.push(Promise.resolve(environment.warmupRequest(mod.url)).catch(() => {}));
+        }
+      }
+    }
+    await Promise.all(warmups);
   }
 
   async function configPathsChanged(paths: string[]): Promise<void> {
@@ -3023,7 +3062,11 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
       // The project facts the rules read from the root: a stylesheet, a page, a manifest, a
       // style tool's file or a module (created, removed, or whose scan moved).
       if (checks || crossModuleRules) {
-        await projectFactsChanged(file, change?.event === 'create' || change?.event === 'delete');
+        const moved = await projectFactsChanged(
+          file,
+          change?.event === 'create' || change?.event === 'delete',
+        );
+        if (moved) await retransformRoot(file);
       }
       // What Vite's resolver answers for Solid's specifiers may change with a manifest, a
       // tsconfig (`vite-tsconfig-paths`) or a lockfile (a reinstall).

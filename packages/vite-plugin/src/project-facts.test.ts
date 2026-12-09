@@ -50,11 +50,17 @@ async function dev(files: Record<string, string>, run: (server: any, root: strin
   return warnings;
 }
 
-/** A file event as Vite's watcher hands it to the plugins, then the module compiled again. */
+/**
+ * A file event as Vite's watcher hands it to the plugins. Nothing here invalidates the module
+ * graph: the plugin must (a transform computed under the old facts is otherwise served as is).
+ */
 async function changed(server: any, file: string, event: 'create' | 'update' | 'delete') {
   await server.environments.client.pluginContainer.watchChange(file, { event });
-  server.environments.client.moduleGraph.invalidateAll();
-  await server.environments.client.transformRequest('/src/App.jsx');
+}
+
+/** The module requested again, as the browser does on its next load. */
+async function requested(server: any) {
+  return server.environments.client.transformRequest('/src/App.jsx');
 }
 
 describe('projectRoot', () => {
@@ -95,6 +101,7 @@ describe('projectRoot', () => {
         const css = path.join(root, 'src/app.css');
         writeFileSync(css, '.x { color: red; }\n');
         await changed(server, css, 'update');
+        await requested(server);
       },
     );
     expect(warnings).toHaveLength(1);
@@ -112,6 +119,73 @@ describe('projectRoot', () => {
         const util = path.join(root, 'src/util.js');
         writeFileSync(util, 'export const hide = () => {};\n');
         await changed(server, util, 'update');
+        await requested(server);
+      },
+    );
+    expect(warnings).toHaveLength(1);
+  });
+
+  // Review lane-a (b): Vite serves the transform it computed under the old facts until the
+  // module graph drops it. The plugin drops it and compiles the module again when the facts
+  // move, so the checks run again with no request and no edit of the module itself.
+  it('compiles the root\'s modules again when the facts move', async () => {
+    let before = '';
+    let after = '';
+    const warnings = await dev(
+      {
+        'package.json': '{ "name": "app" }\n',
+        'src/App.jsx': APP,
+        'src/app.css': '.x { pointer-events: none; }\n',
+      },
+      async (server, root) => {
+        await requested(server);
+        const mod = server.environments.client.moduleGraph.getModuleById(path.join(root, 'src/App.jsx'));
+        before = mod?.transformResult?.code ?? '';
+        expect(before).not.toBe('');
+        const css = path.join(root, 'src/app.css');
+        writeFileSync(css, '.x { color: red; }\n');
+        await changed(server, css, 'update');
+        // Compiled again, not served from the old transform.
+        after = mod?.transformResult?.code ?? '';
+        expect(mod?.transformResult).toBeTruthy();
+      },
+    );
+    expect(warnings).toHaveLength(1);
+    expect(after).toBe(before);
+  });
+
+  it('reports a finding again when the facts move away and back', async () => {
+    const warnings = await dev(
+      { 'package.json': '{ "name": "app" }\n', 'src/App.jsx': APP, 'src/app.css': '.x { color: red; }\n' },
+      async (server, root) => {
+        await requested(server);
+        const css = path.join(root, 'src/app.css');
+        writeFileSync(css, '.x { pointer-events: none; }\n');
+        await changed(server, css, 'update');
+        writeFileSync(css, '.x { color: blue; }\n');
+        await changed(server, css, 'update');
+        await requested(server);
+      },
+    );
+    expect(warnings).toHaveLength(2);
+  });
+
+  it('leaves the modules alone when an edit moves no fact', async () => {
+    const warnings = await dev(
+      {
+        'package.json': '{ "name": "app" }\n',
+        'src/App.jsx': APP,
+        'src/app.css': '.x { color: red; }\n',
+        'src/notes.txt': 'a\n',
+      },
+      async (server, root) => {
+        await requested(server);
+        const mod = server.environments.client.moduleGraph.getModuleById(path.join(root, 'src/App.jsx'));
+        const kept = mod?.transformResult;
+        const notes = path.join(root, 'src/notes.txt');
+        writeFileSync(notes, 'b\n');
+        await changed(server, notes, 'update');
+        expect(mod?.transformResult).toBe(kept);
       },
     );
     expect(warnings).toHaveLength(1);
