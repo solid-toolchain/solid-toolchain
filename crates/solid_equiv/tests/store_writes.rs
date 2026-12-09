@@ -48,6 +48,66 @@ struct Probe {
 }
 
 const PROBES: &[Probe] = &[
+    // Reported: the module body's own code (owner ruling O7; eslint-plugin-solid 0.20.1's
+    // invalid cases, twins C2-013 to C2-015).
+    Probe {
+        name: "module body assignment through an import alias",
+        source: r#"import { createStore as makeStore } from "solid-js";
+const [store, setStore] = makeStore({ count: 0 });
+store.count = 5;
+export const App = () => <p />;
+export const result = () => store.count;"#,
+        reported: true,
+        value: "0",
+        landed: false,
+    },
+    Probe {
+        name: "module body update",
+        source: r#"import { createStore } from "solid-js";
+const [store, setStore] = createStore({ count: 0 });
+store.count++;
+export const App = () => <p />;
+export const result = () => store.count;"#,
+        reported: true,
+        value: "0",
+        landed: false,
+    },
+    Probe {
+        name: "module body delete",
+        source: r#"import { createStore } from "solid-js";
+const [store, setStore] = createStore({ count: 0 });
+delete store.count;
+export const App = () => <p />;
+export const result = () => store.count;"#,
+        reported: true,
+        value: "0",
+        landed: false,
+    },
+    // The deep path is reported only where nothing else reads the store (`result` does here):
+    // the runtime still ignores it.
+    Probe {
+        name: "module body deep path read elsewhere",
+        source: r#"import { createStore } from "solid-js";
+const [store, setStore] = createStore({ nested: { deep: { value: 0 } } });
+store.nested.deep.value = 1;
+export const App = () => <p />;
+export const result = () => store.nested.deep.value;"#,
+        reported: false,
+        value: "0",
+        landed: false,
+    },
+    // Silent: the setter form at module level lands.
+    Probe {
+        name: "module body setter",
+        source: r#"import { createStore } from "solid-js";
+const [store, setStore] = createStore({ count: 0 });
+setStore((s) => { s.count = 5; });
+export const App = () => <p />;
+export const result = () => store.count;"#,
+        reported: false,
+        value: "5",
+        landed: true,
+    },
     // Reported: a client timer's own code.
     Probe {
         name: "timer update",

@@ -169,6 +169,35 @@ impl CheckCx<'_, '_> {
         }
     }
 
+    /// [`CheckCx::report_where_accepted`] for a diagnostic whose node runs when the node at
+    /// `at` does ([`CheckCx::report_ran_at`]): the executes filter asks there.
+    pub(crate) fn report_where_accepted_at(
+        &mut self,
+        codes: &[u32],
+        span: Span,
+        at: Span,
+        diagnostic: Diagnostic,
+    ) {
+        if self.server_code().holds(diagnostic.span) {
+            return;
+        }
+        if self.type_scope() == TypeScope::Unchecked {
+            self.push(crate::Case::ReportedAt(diagnostic, at));
+            return;
+        }
+        if let Some(question) = Question::rejected(codes, span)
+            && self.types
+        {
+            self.push(crate::Case::Asked {
+                questions: vec![question],
+                at: Some(at),
+                yes: Vec::new(),
+                no: vec![diagnostic],
+                unknown: Vec::new(),
+            });
+        }
+    }
+
     // no-browser-globals-in-server-function: begin
     /// [`CheckCx::report_where_accepted`], in server-only code too: for what is wrong with the
     /// server code itself (`no-browser-globals-in-server-function`).

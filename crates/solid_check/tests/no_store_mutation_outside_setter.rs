@@ -555,12 +555,12 @@ setTimeout(() => {{ state.count = 1; }});
     );
 }
 
-/// Writes elsewhere: the module body, a component's body, an effect, a cleanup, a memo.
+/// Writes elsewhere: a component's body, an effect, a cleanup, a memo (the module body's own
+/// code is `module_body_writes`).
 #[test]
 fn other_places_are_silent() {
     silent(&format!(
         r#"{STORE}import {{ createEffect, onCleanup, createMemo }} from "solid-js";
-state.count = 1;
 export const App = () => {{
   state.count = 2;
   createEffect(() => state.count, () => {{ state.count = 3; }});
@@ -1874,5 +1874,198 @@ fn timers_registered_in_an_insert_container() {
         "<div>{isServer ? <C /> : null}</div>",
     ] {
         assert_eq!(run.go(&module(jsx)), Vec::<String>::new(), "{jsx}");
+    }
+}
+
+/// The module body (owner ruling O7: an ES module body never runs inside a setter): a write in
+/// its own code after the store's creation, where executes proves it runs. eslint-plugin-solid
+/// 0.20.1's invalid cases (`.imports` #0, #0, #1, #4; twins C2-013, C2-014, C2-015).
+#[test]
+fn module_body_writes() {
+    for (source, expected) in [
+        // .imports invalid #0: an aliased import is the import binding itself.
+        (
+            "import { createStore as makeStore } from \"solid-js\";\nconst [store, setStore] = makeStore({ count: 0 });\nstore.count = 5;\n",
+            &["store.count"][..],
+        ),
+        (
+            "import { createStore } from \"solid-js\";\nconst [store, setStore] = createStore({ count: 0 });\nstore.count = 5;\n",
+            &["store.count"],
+        ),
+        (
+            "import { createStore } from \"solid-js\";\nconst [store, setStore] = createStore({ count: 0 });\nstore.count++;\n",
+            &["store.count"],
+        ),
+        (
+            "import { createStore } from \"solid-js\";\nconst [store, setStore] = createStore({ nested: { deep: { value: 0 } } });\nstore.nested.deep.value = 1;\n",
+            &["store.nested.deep.value"],
+        ),
+        (
+            "import { createStore } from \"solid-js\";\nconst [store] = createStore({ nested: { deep: { value: 0 } } });\nstore[\"nested\"].deep.value = 1;\nstore.nested.other = 2;\n",
+            // Only the first: a store write is not in `completes`' list, so what follows it
+            // may not be reached.
+            &["store[\"nested\"].deep.value"],
+        ),
+        (
+            "import { createStore } from \"solid-js\";\nconst [store] = createStore({ nested: { deep: { value: 0 } } });\nstore.nested.other = 2;\n",
+            &["store.nested.other"],
+        ),
+        (
+            "import * as S from \"solid-js\";\nconst [store] = S.createStore({ count: 0 });\ndelete store.count;\n",
+            &["store.count"],
+        ),
+        (
+            "import { createStore } from \"solid-js\";\nconst [store, setStore] = createStore([1]);\nstore[0] = 2;\n",
+            &["store[0]"],
+        ),
+    ] {
+        assert_eq!(reported(source), expected, "{source}");
+    }
+}
+
+/// Near misses of the module-body writes: a setter's callback, a handler, a function the
+/// module calls, a write before the store exists (its read throws), a raw or unknown root.
+#[test]
+fn module_body_near_misses_are_silent() {
+    for source in [
+        // The setter form, at module level.
+        "import { createStore } from \"solid-js\";\nconst [store, setStore] = createStore({ count: 0 });\nsetStore((s) => { s.count = 5; });\nsetStore(() => { store.count = 5; });\n",
+        // An event handler (a native event may be dispatched inside a setter's callback).
+        "import { createStore } from \"solid-js\";\nconst [store] = createStore({ count: 0 });\ndocument.body.addEventListener(\"click\", () => { store.count = 5; });\n",
+        // A function the module body calls: a helper may run anywhere.
+        "import { createStore } from \"solid-js\";\nconst [store] = createStore({ count: 0 });\nfunction bump() { store.count = 5; }\nbump();\n",
+        // Before the store's creation: the read throws in its temporal dead zone.
+        "import { createStore } from \"solid-js\";\ntry { store.count = 5; } catch {}\nconst [store] = createStore({ count: 0 });\n",
+        // A root Solid may serve raw.
+        "import { createStore, markRaw } from \"solid-js\";\nconst [store] = createStore(markRaw({ count: 0 }));\nstore.count = 5;\n",
+        "import { createStore } from \"solid-js\";\nconst seed = { count: 0 };\nconst [store] = createStore(seed);\nstore.count = 5;\n",
+        // A logical assignment may write nothing.
+        "import { createStore } from \"solid-js\";\nconst [store] = createStore({ flag: true });\nstore.flag ||= false;\n",
+        // Not run: a dead branch, a module that throws first.
+        "import { createStore } from \"solid-js\";\nconst [store] = createStore({ count: 0 });\nif (false) store.count = 5;\n",
+        "import { createStore } from \"solid-js\";\nconst [store] = createStore({ count: 0 });\nthrow new Error(\"x\");\nstore.count = 5;\n",
+        // solid-js/store is not Solid 2.0.4's (removed-api reports the import).
+        "import { createStore } from \"solid-js/store\";\nconst [store] = createStore({ items: [] });\nstore.items = [1];\n",
+    ] {
+        silent(source);
+    }
+    // The rule's own logic declines these, before the executes filter.
+    for source in [
+        "import { createStore } from \"solid-js\";\nconst [store, setStore] = createStore({ count: 0 });\nsetStore((s) => { s.count = 5; });\nsetStore(() => { store.count = 5; });\n",
+        "import { createStore } from \"solid-js\";\nconst [store] = createStore({ count: 0 });\ndocument.body.addEventListener(\"click\", () => { store.count = 5; });\n",
+        "import { createStore } from \"solid-js\";\nconst [store] = createStore({ count: 0 });\nfunction bump() { store.count = 5; }\nbump();\n",
+        "import { createStore } from \"solid-js\";\ntry { store.count = 5; } catch {}\nconst [store] = createStore({ count: 0 });\n",
+        "import { createStore } from \"solid-js\";\nconst [store] = createStore(markRaw({ count: 0 }));\nstore.count = 5;\n",
+        "import { createStore } from \"solid-js\";\nconst [store] = createStore({ flag: true });\nstore.flag ||= false;\n",
+    ] {
+        let own = solid_check::unfiltered(|| reported(source));
+        assert_eq!(own, Vec::<String>::new(), "{source}");
+    }
+}
+
+/// A deeper path from the module body is a proxy at every level only where nothing can have
+/// made a level raw or replaced it: a `createStore` over an object literal with no options, a
+/// plain object literal at each key of the path, the setter never read, the store read nowhere
+/// but as these writes' root, its declaration not exported.
+#[test]
+fn module_body_deep_paths_need_a_literal_seed_nothing_reaches() {
+    let deep = "store.nested.deep.value = 1;\n";
+    for create in [
+        // The setter may replace a level (`reconcile`, a raw value).
+        "const [store, setStore] = createStore({ nested: { deep: { value: 0 } } });\nsetStore((s) => { s.nested = markRaw({ deep: {} }); });",
+        "const [store, setStore] = createStore({ nested: { deep: { value: 0 } } });\nexport { setStore };",
+        // The store read elsewhere: `unwrap` hands the raw seed out.
+        "const [store] = createStore({ nested: { deep: { value: 0 } } });\nmarkRaw(unwrap(store).nested.deep);",
+        "const [store] = createStore({ nested: { deep: { value: 0 } } });\nconst alias = store;",
+        "const [store] = createStore({ nested: { deep: { value: 0 } } });\nexport { store };",
+        "export const [store] = createStore({ nested: { deep: { value: 0 } } });",
+        // Options: `shallow` serves every level raw.
+        "const [store] = createStore({ nested: { deep: { value: 0 } } }, { shallow: true });",
+        "const [store] = createStore({ nested: { deep: { value: 0 } } }, opts);",
+        // A level that is not a plain object literal.
+        "const [store] = createStore({ nested: { deep: markRaw({ value: 0 }) } });",
+        "const [store] = createStore({ nested: { deep: new Date() } });",
+        "const [store] = createStore({ nested: { get deep() { return raw; } } });",
+        "const [store] = createStore({ nested: { deep: { value: 0 }, ...extra } });",
+        "const [store] = createStore({ nested: { deep: { value: 0 }, deep: raw } });",
+        "const [store] = createStore({ nested: { __proto__: null, deep: { value: 0 } } });",
+        "const [store] = createStore({ nested: { [key]: raw, deep: { value: 0 } } });",
+        "const [store] = createStore({ nested: { deep: [{ value: 0 }] } });",
+        // A derived store, a projection: their functions may write a raw level.
+        "const [store] = createStore((d) => { d.nested = raw; }, { nested: { deep: { value: 0 } } });",
+    ] {
+        let source = format!("import {{ createStore }} from \"solid-js\";\n{create}\n{deep}");
+        // The rule's own logic declines it, before the executes filter.
+        let own = solid_check::unfiltered(|| reported(&source));
+        assert_eq!(own, Vec::<String>::new(), "{source}");
+    }
+    // Control: the same module without what reaches the store reports.
+    assert_eq!(
+        reported(&format!(
+            "import {{ createStore }} from \"solid-js\";\nconst [store, setStore] = createStore({{ nested: {{ deep: {{ value: 0 }} }} }});\n{deep}"
+        )),
+        ["store.nested.deep.value"]
+    );
+    // Through a computed key that is not a string: unknown.
+    silent(
+        "import { createStore } from \"solid-js\";\nconst [store] = createStore({ nested: { deep: { value: 0 } } });\nstore[k].deep.value = 1;\n",
+    );
+}
+
+/// The module body's writes go through the same gates as a timer's: the TypeScript question
+/// (a deeper path's asked with the executes filter at its root), the project's client build,
+/// a project host; and the executes filter at the root of a deeper path still drops one that
+/// never runs.
+#[test]
+fn module_body_gates() {
+    let header = "import { createStore } from \"solid-js\";\nconst [store] = createStore({ count: 0, nested: { deep: { value: 0 } } });\n";
+    for (write, expected) in [
+        ("store.count = 5;\n", "store.count"),
+        ("store.nested.deep.value = 1;\n", "store.nested.deep.value"),
+    ] {
+        let source = format!("{header}{write}");
+        let tsx = Run {
+            dialect: SourceType::tsx(),
+            programs: TypeScope::Unknown,
+            ..Run::default()
+        };
+        assert_eq!(tsx.go(&source), Vec::<String>::new(), "no type layer");
+        let accepted = Run {
+            accepted: Some(Answer::Yes),
+            ..tsx.clone()
+        };
+        assert_eq!(accepted.go(&source), [expected]);
+        let rejected = Run {
+            accepted: Some(Answer::No),
+            ..tsx.clone()
+        };
+        assert_eq!(rejected.go(&source), Vec::<String>::new());
+        for render in [
+            RenderConfig::UNKNOWN,
+            RenderConfig {
+                build: Ok(Build::Server),
+                ..RenderConfig::UNKNOWN
+            },
+        ] {
+            let run = Run {
+                render,
+                ..Run::default()
+            };
+            assert_eq!(run.go(&source), Vec::<String>::new());
+        }
+        // Never run: the filter asks at the write (or its root) and drops it.
+        for guard in ["if (false) ", "if (Math.random() > 2) "] {
+            let source = format!("{header}{guard}{write}");
+            assert_eq!(reported(&source), Vec::<String>::new(), "{source}");
+            let own = solid_check::unfiltered(|| reported(&source));
+            assert_eq!(own, [expected], "{source}");
+        }
+    }
+    // A module-level block, loop or class static block is still the module's own code.
+    for (code, expected) in [
+        ("{ store.count = 5; }\n", &["store.count"][..]),
+        ("for (const k of [1]) { store.count = k; }\n", &[]),
+    ] {
+        assert_eq!(reported(&format!("{header}{code}")), expected, "{code}");
     }
 }

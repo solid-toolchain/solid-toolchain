@@ -141,6 +141,7 @@ impl<'c> CheckCx<'c, '_> {
         };
         self.push(crate::Case::Asked {
             questions,
+            at: None,
             yes,
             no,
             unknown: Vec::new(),
@@ -157,6 +158,7 @@ impl<'c> CheckCx<'c, '_> {
         }
         self.push(crate::Case::Asked {
             questions: vec![crate::types::Question::rendered(function)],
+            at: None,
             yes: vec![diagnostic],
             no: Vec::new(),
             unknown: Vec::new(),

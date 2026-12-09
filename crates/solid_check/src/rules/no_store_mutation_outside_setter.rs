@@ -28,8 +28,17 @@
 //! - **The write** (this rule's walk): an assignment (`=`, compound and logical), an update
 //!   (`++`, `--`) or a `delete` whose target is a member of that binding itself, one level deep
 //!   (`state.count = 1`, `state[key]++`, `delete state.flag`): the root is always the proxy.
-//!   Deeper paths are not reported: below the root a value may be raw (`{ shallow: true }`, a
-//!   `Date`, a `markRaw` value), where the write works.
+//!   Deeper paths are not reported in a timer: below the root a value may be raw (`{ shallow:
+//!   true }`, a `Date`, a `markRaw` value), where the write works. From the module body, a
+//!   deeper static path is (`deep_proxy`): through the plain object literals of a
+//!   `createStore` seed with no options, its setter never read, the store read only as such
+//!   writes' roots and its declaration not exported, so nothing can have made a level raw.
+//! - **The module body** (owner ruling O7: an ES module body never runs inside a setter; a
+//!   projection's `writeOverride` is set only around its own draft operations, which run no
+//!   user code): a write in the module's own code (`Calls::enclosing` is the module), after the
+//!   call creating the store, not a logical assignment (it may write nothing), proven to run by
+//!   executes' module entry (a deeper path's at its root: each level's `get` reads an own data
+//!   key of a plain literal and runs no user code).
 //! - **No setter can be open** (`Calls::when`, `Calls::sites`, executes): the write is in the
 //!   own code of a global timer's callback the event loop enters (fact F1-Q,
 //!   `Entry::Timer`, `solid_semantic::executes`), of a registration the rule reads among
@@ -150,7 +159,7 @@ impl Check for NoStoreMutationOutsideSetter {
     }
 
     fn description(&self) -> &'static str {
-        "a write to a Solid store's read proxy (`state.key = value`, `delete state.key`) in a client timer's callback, where no setter is open and Solid 2 ignores it (only where TypeScript accepts the write)"
+        "a write to a Solid store's read proxy (`state.key = value`, `delete state.key`) in a client timer's callback or the module body, where no setter is open and Solid 2 ignores it (only where TypeScript accepts the write)"
     }
 
     fn needs(&self) -> Needs {
@@ -193,13 +202,17 @@ impl Check for NoStoreMutationOutsideSetter {
             cx,
             stores: &stores,
             symbols: &symbols,
-            wrapped: FxHashSet::default(),
+            wrapped: FxHashMap::default(),
+            literal: FxHashSet::default(),
             found: Vec::new(),
             statements: FxHashSet::default(),
+            exported: 0,
+            logical: false,
         };
         walk.visit_program(&cx.module.program);
         let Writes {
             wrapped,
+            literal,
             found,
             statements,
             ..
@@ -207,6 +220,34 @@ impl Check for NoStoreMutationOutsideSetter {
         if found.is_empty() {
             return;
         }
+        // The module body (owner ruling O7: an ES module body never runs inside a setter, and
+        // no projection's draft operation runs user code): a write in its own code, after the
+        // call creating the store (before it, the read throws in its temporal dead zone). The
+        // executes filter keeps only a write it proves runs (`Entry::Module`).
+        let module_writes: Vec<(Span, Span)> = found
+            .iter()
+            .filter(|write| {
+                !write.logical
+                    && calls.enclosing(write.target.start) == FnId::MODULE
+                    && wrapped
+                        .get(&write.store)
+                        .is_some_and(|created| created.end <= write.target.start)
+                    && match &write.path {
+                        None => true,
+                        Some(path) => deep_proxy(cx, &stores, &literal, &found, write.store, path),
+                    }
+            })
+            .map(|write| {
+                // A deeper path runs when its root does: each level's read is an own data key
+                // of a plain object literal, which the proxy's `get` trap serves without user
+                // code (no getter; no observer at module level), so it completes.
+                let at = match write.path {
+                    None => write.target,
+                    Some(_) => write.root,
+                };
+                (write.target, at)
+            })
+            .collect();
         // The registrations the rule reads, among F1-T's (`Completion::registrations`): a
         // global `setTimeout` or `setInterval` given the callback and at most a number literal
         // delay up to 2^31 - 1, as a whole statement directly in its function's body or the
@@ -233,31 +274,85 @@ impl Check for NoStoreMutationOutsideSetter {
             })
             .map(|registration| registration.callback)
             .collect();
-        if timers.is_empty()
-            || !found
+        let timer_writes: Vec<(Span, SymbolId)> = if timers.is_empty() {
+            Vec::new()
+        } else {
+            found
                 .iter()
-                .any(|(target, _)| timers.contains(&calls.enclosing(target.start)))
-        {
+                .filter(|write| {
+                    write.path.is_none() && timers.contains(&calls.enclosing(write.target.start))
+                })
+                .map(|write| (write.target, write.store))
+                .collect()
+        };
+        if module_writes.is_empty() && timer_writes.is_empty() {
             return;
         }
-        // Fact F1-Q: a timer's callback is entered from the event loop where its registration
-        // runs and returns (F1-T: F4 vouches for the timers), the code that may run in its
-        // window ends (fact Starvation, per timer: #329) and nothing it shows may cancel it. Ruling E: an exported function's own
-        // code is invoked by some importer; only its timers' callbacks are reported, run by
-        // the event loop whatever the importer's context (a setter it calls from included), so
-        // the premise is context-free here.
-        cx.opt_in(Entries {
-            exported_functions: true,
-            // Ruling Mount: opt-in is its own PR (the J delta gate).
-            mount: false,
-        });
-        for (target, store) in found {
-            if wrapped.contains(&store) && outside_every_setter(cx, &timers, target) {
+        if !timer_writes.is_empty() {
+            // Fact F1-Q: a timer's callback is entered from the event loop where its
+            // registration runs and returns (F1-T: F4 vouches for the timers), the code that may
+            // run in its window ends (fact Starvation, per timer: #329) and nothing it shows may
+            // cancel it. Ruling E: an exported function's own code is invoked by some importer;
+            // only its timers' callbacks are reported, run by the event loop whatever the
+            // importer's context (a setter it calls from included), so the premise is
+            // context-free here. The module body's entry is the default one either way.
+            cx.opt_in(Entries {
+                exported_functions: true,
+                // Ruling Mount: opt-in is its own PR (the J delta gate).
+                mount: false,
+            });
+        }
+        for (target, at) in module_writes {
+            let diagnostic = cx.diagnostic(target, MESSAGE, Vec::new());
+            cx.report_where_accepted_at(&REJECTED, target, at, diagnostic);
+        }
+        for (target, store) in timer_writes {
+            if wrapped.contains_key(&store) && outside_every_setter(cx, &timers, target) {
                 let diagnostic = cx.diagnostic(target, MESSAGE, Vec::new());
                 cx.report_where_accepted(&REJECTED, target, diagnostic);
             }
         }
     }
+}
+
+/// Whether every level of `path` below `store`'s root is a proxy when a module-body write runs
+/// (`store.a.b.value = 1`, `path` `["a", "b"]`): the store is a `createStore` over an object
+/// literal and no options (no `shallow`), each key of the path names, once, a plain object
+/// literal in that seed (`literal`: no spread, getter, unknown or `__proto__` key in any object
+/// on the way), which Solid wraps when the proxy serves it. Nothing can have made a level raw or
+/// replaced it: the setter is never read (no setter call, no `reconcile`), the store's every
+/// reference is the root of one of the recorded writes (no `unwrap`, `markRaw`, alias or
+/// export), and its declaration is not exported.
+fn deep_proxy(
+    cx: &CheckCx<'_, '_>,
+    stores: &FxHashMap<NodeId, (SolidPrimitive, SymbolId)>,
+    literal: &FxHashSet<(SymbolId, Vec<String>)>,
+    found: &[Write],
+    store: SymbolId,
+    path: &[String],
+) -> bool {
+    if !literal.contains(&(store, path.to_vec())) {
+        return false;
+    }
+    let Some(call) = cx
+        .calls()
+        .primitive_calls()
+        .find(|(node, _)| stores.get(node).is_some_and(|(_, symbol)| *symbol == store))
+        .map(|(_, call)| call)
+    else {
+        return false;
+    };
+    let scoping = &cx.facts.scoping;
+    // Each recorded write's root is one reference of the store: as many distinct roots as
+    // references means no other.
+    let roots: FxHashSet<u32> = found
+        .iter()
+        .filter(|write| write.store == store)
+        .map(|write| write.root.start)
+        .collect();
+    call.setter
+        .is_none_or(|setter| scoping.get_resolved_reference_ids(setter).is_empty())
+        && scoping.get_resolved_reference_ids(store).len() == roots.len()
 }
 
 /// The store's root expression in the call creating it: `createStore(value)`,
@@ -318,39 +413,125 @@ fn outside_every_setter(cx: &CheckCx<'_, '_>, timers: &FxHashSet<FnId>, target: 
             .is_none_or(|entry| entry == Entry::Timer)
 }
 
-/// The depth-one writes to a store binding: their targets' spans, in source order.
+/// A write to a store binding: `store.key` (depth one, `path` `None`) or, from the module's
+/// own code, a deeper static path (`store.a.b.key`, `path` `["a", "b"]`).
+struct Write {
+    /// The written member.
+    target: Span,
+    store: SymbolId,
+    /// The store identifier the write's member chain starts from.
+    root: Span,
+    /// The static keys between the root and the written member; `None` at depth one.
+    path: Option<Vec<String>>,
+    /// A logical assignment (`||=`, `&&=`, `??=`): it may write nothing.
+    logical: bool,
+}
+
+/// The writes to a store binding: their targets' spans, in source order.
 struct Writes<'s, 'c, 'x, 'a> {
     cx: &'x CheckCx<'c, 'a>,
     /// The proven store calls, with their binding.
     stores: &'s FxHashMap<NodeId, (SolidPrimitive, SymbolId)>,
     symbols: &'s FxHashSet<SymbolId>,
-    /// The bindings whose root Solid provably wraps ([`fresh`]).
-    wrapped: FxHashSet<SymbolId>,
-    found: Vec<(Span, SymbolId)>,
+    /// The bindings whose root Solid provably wraps ([`fresh`]), with the span of the call
+    /// creating it.
+    wrapped: FxHashMap<SymbolId, Span>,
+    /// The static key paths of a `createStore` seed (no options) that each name a plain object
+    /// literal ([`literal_paths`]), for a binding whose declaration is not exported.
+    literal: FxHashSet<(SymbolId, Vec<String>)>,
+    found: Vec<Write>,
     /// The calls written as a whole expression statement directly in a function's body or the
     /// module's.
     statements: FxHashSet<Span>,
+    /// Inside an `export` declaration.
+    exported: u32,
+    /// The target being recorded is a logical assignment's.
+    logical: bool,
+}
+
+/// Records in `out` every static key path from `object` that names a plain object literal,
+/// each object on the way plain itself: only static-keyed `key: value` properties (no spread,
+/// accessor, method shorthand, unknown computed key), no `__proto__` key; a key named twice
+/// ends the path there.
+fn literal_paths(
+    object: &ObjectExpression<'_>,
+    prefix: &mut Vec<String>,
+    out: &mut Vec<Vec<String>>,
+) {
+    let mut keys: Vec<&str> = Vec::new();
+    for property in &object.properties {
+        let ObjectPropertyKind::ObjectProperty(property) = property else {
+            return;
+        };
+        let Some(key) = super::static_key(&property.key) else {
+            return;
+        };
+        if key == "__proto__" {
+            return;
+        }
+        keys.push(key);
+    }
+    for property in &object.properties {
+        let ObjectPropertyKind::ObjectProperty(property) = property else {
+            continue;
+        };
+        let Some(key) = super::static_key(&property.key) else {
+            continue;
+        };
+        if keys.iter().filter(|other| **other == key).count() != 1 {
+            continue;
+        }
+        if let Expression::ObjectExpression(inner) = property.value.get_inner_expression() {
+            prefix.push(key.to_owned());
+            out.push(prefix.clone());
+            literal_paths(inner, prefix, out);
+            prefix.pop();
+        }
+    }
 }
 
 impl Writes<'_, '_, '_, '_> {
-    /// Records `member` when its object is a store binding itself (no TypeScript assertion, no
-    /// optional chain; parentheses are not kept by the parser and change nothing).
+    /// Records `member` when its member chain starts from a store binding itself (no
+    /// TypeScript assertion, no optional chain, no call; parentheses are not kept by the parser
+    /// and change nothing): depth one, or deeper through static keys.
     fn member(&mut self, member: &MemberExpression<'_>) {
-        if member.optional() {
-            return;
-        }
-        let object = match member {
-            MemberExpression::StaticMemberExpression(member) => &member.object,
-            MemberExpression::ComputedMemberExpression(member) => &member.object,
-            MemberExpression::PrivateFieldExpression(_) => return,
-        };
-        if let Some(symbol) = self.symbol(object)
-            && self.symbols.contains(&symbol)
-        {
-            self.found.push((member.span(), symbol));
+        let mut path: Vec<String> = Vec::new();
+        let mut current = member;
+        loop {
+            if current.optional() {
+                return;
+            }
+            let object = match current {
+                MemberExpression::StaticMemberExpression(member) => &member.object,
+                MemberExpression::ComputedMemberExpression(member) => &member.object,
+                MemberExpression::PrivateFieldExpression(_) => return,
+            };
+            if let Expression::Identifier(identifier) = object {
+                if let Some(symbol) = self.symbol(object)
+                    && self.symbols.contains(&symbol)
+                {
+                    path.reverse();
+                    self.found.push(Write {
+                        target: member.span(),
+                        store: symbol,
+                        root: identifier.span,
+                        path: (!path.is_empty()).then_some(path),
+                        logical: self.logical,
+                    });
+                }
+                return;
+            }
+            let Some(inner) = object.as_member_expression() else {
+                return;
+            };
+            // A static name or a string literal key (`a.b`, `a["b"]`).
+            let Some(key) = inner.static_property_name().and_then(|key| key.as_str()) else {
+                return;
+            };
+            path.push(key.to_owned());
+            current = inner;
         }
     }
-
     /// The binding a bare identifier reads.
     fn symbol(&self, expression: &Expression<'_>) -> Option<SymbolId> {
         let Expression::Identifier(identifier) = expression else {
@@ -392,17 +573,44 @@ impl<'a> Visit<'a> for Writes<'_, '_, '_, '_> {
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        if let Some(&(primitive, symbol)) = self.stores.get(&call.node_id())
-            && fresh(root(primitive, call))
-        {
-            self.wrapped.insert(symbol);
+        if let Some(&(primitive, symbol)) = self.stores.get(&call.node_id()) {
+            let root = root(primitive, call);
+            if fresh(root) {
+                self.wrapped.insert(symbol, call.span);
+            }
+            if primitive == SolidPrimitive::CreateStore
+                && call.arguments.len() == 1
+                && self.exported == 0
+                && let Some(Expression::ObjectExpression(seed)) = root
+                    .and_then(Argument::as_expression)
+                    .map(Expression::get_inner_expression)
+            {
+                let mut paths = Vec::new();
+                literal_paths(seed, &mut Vec::new(), &mut paths);
+                self.literal
+                    .extend(paths.into_iter().map(|path| (symbol, path)));
+            }
         }
         walk::walk_call_expression(self, call);
     }
 
+    fn visit_export_declaration(&mut self, export: &ExportDeclaration<'a>) {
+        self.exported += 1;
+        walk::walk_export_declaration(self, export);
+        self.exported -= 1;
+    }
+
+    fn visit_export_default_declaration(&mut self, export: &ExportDefaultDeclaration<'a>) {
+        self.exported += 1;
+        walk::walk_export_default_declaration(self, export);
+        self.exported -= 1;
+    }
+
     fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
         if let Some(target) = assignment.left.as_simple_assignment_target() {
+            self.logical = assignment.operator.is_logical();
             self.simple(target);
+            self.logical = false;
         }
         walk::walk_assignment_expression(self, assignment);
     }

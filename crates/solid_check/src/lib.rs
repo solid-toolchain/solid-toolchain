@@ -509,13 +509,14 @@ impl<'c, 'a> CheckCx<'c, 'a> {
             }
             Case::Asked {
                 questions,
+                at,
                 mut yes,
                 mut no,
                 mut unknown,
             } => {
                 if self.filtered.is_some() {
                     for diagnostics in [&mut yes, &mut no, &mut unknown] {
-                        diagnostics.retain(|diagnostic| self.runs(diagnostic.span));
+                        diagnostics.retain(|diagnostic| self.runs(at.unwrap_or(diagnostic.span)));
                     }
                     if yes.is_empty() && no.is_empty() && unknown.is_empty() {
                         return;
@@ -652,6 +653,7 @@ impl<'c, 'a> CheckCx<'c, 'a> {
         }
         self.push(Case::Asked {
             questions,
+            at: None,
             yes: yes.into_iter().collect(),
             no: no.into_iter().collect(),
             unknown: unknown.into_iter().collect(),
@@ -672,6 +674,7 @@ impl<'c, 'a> CheckCx<'c, 'a> {
         }
         self.push(Case::Asked {
             questions,
+            at: None,
             yes,
             no: Vec::new(),
             unknown: Vec::new(),
@@ -687,6 +690,9 @@ pub(crate) enum Case {
     ReportedAt(Diagnostic, Span),
     Asked {
         questions: Vec<Question>,
+        /// The node whose run the diagnostics' runs rest on, as [`Case::ReportedAt`]'s; their
+        /// own spans when `None`.
+        at: Option<Span>,
         yes: Vec<Diagnostic>,
         no: Vec<Diagnostic>,
         unknown: Vec<Diagnostic>,

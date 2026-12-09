@@ -851,7 +851,9 @@ every one tested reported and not reported, every fix applied and re-checked):
   the binding that holds a proven store's proxy (`Calls::tracked`: `createStore`,
   `createOptimisticStore`, `createProjection`) over a fresh object or array literal, in the
   own code of a timer's callback written in place that no site of the module calls
-  (`Calls::runs`, `Calls::sites`), in a module that replaces no timer global; only a project
+  (`Calls::runs`, `Calls::sites`), in a module that replaces no timer global, or in the module
+  body's own code after the store's creation (owner ruling O7; deeper static paths through a
+  seed's plain object literals nothing else reaches); only a project
   host's proven client build (`Host::ask_redirects`, `CheckCx::module_build`). No setter or projection draft is open there, and
   Solid 2.0.4's store traps ignore the write. Only where TypeScript accepts the write
   (`report_where_accepted`). No fix. A walk of its own, in a module holding a proven store.

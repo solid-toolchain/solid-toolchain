@@ -27,6 +27,18 @@ setTimeout(() => helper());                                  // silent: helper m
 <button onClick={() => state.count++} />;                    // silent: a dispatch may be synchronous
 ```
 
+```jsx
+import { createStore as makeStore } from "solid-js";
+const [store, setStore] = makeStore({ count: 0, nested: { deep: { value: 0 } } });
+store.count = 5;                                             // reported: the module body
+```
+
+```jsx
+import { createStore } from "solid-js";
+const [store] = createStore({ nested: { deep: { value: 0 } } });
+store.nested.deep.value = 1;                                 // reported: every level a proxy
+```
+
 Only the first registration of a module (or of a component's body) is reported: reading a
 global timer is not in executes' list of steps that complete, so what follows it may not run
 (research F1).
@@ -51,6 +63,18 @@ global timer is not in executes' list of steps that complete, so what follows it
   of that binding itself, one level deep. The root is always the proxy (a shallow store's
   too); below it a value may be raw (`{ shallow: true }`, a `Date`, `markRaw`), where a write
   works, so deeper paths are not reported.
+- **The module body** (owner ruling O7: an ES module body never runs inside a setter, and a
+  projection's draft operation runs no user code): a write in the module's own code (not in a
+  function it calls), after the call creating the store (before it, the read throws in its
+  temporal dead zone), not a logical assignment (`||=` may write nothing), proven to run by
+  executes' module entry. Deeper paths too (`store.a.b.key = 1`), where every level is a proxy
+  and nothing can have made one raw: a `createStore` over an object literal with no options (no
+  `shallow`), each key of the path naming, once, a plain object literal of the seed (no spread,
+  accessor, method, unknown or `__proto__` key on the way), the setter never read, the store
+  read only as such writes' roots (no `unwrap`, alias or export), its declaration not exported.
+  The executes filter asks at the root identifier: each level's read is an own data key of a
+  plain literal, which the proxy's `get` trap serves without user code. `solid-js/store` does
+  not exist in Solid 2.0.4 (`removed-api` reports the import).
 - **No setter can be open**: the write is in the own code of a global timer's callback, of a
   registration the rule reads, in a module that may neither replace nor cancel a timer.
   - **The registration**: `setTimeout(cb)`, `setTimeout(cb, 10)`, `setInterval(cb, 10)`, a whole
@@ -133,11 +157,12 @@ reported. `solid_equiv/tests/store_writes.rs` runs both.
 
 ## Not reported (missed, on purpose)
 
-Deeper paths (`state.user.name = 1`, `state.list.push(1)`), aliases (`const s = state`),
+Deeper paths outside the module body (`state.user.name = 1`) and any through an array or a
+seed something else reaches, calls (`state.list.push(1)`), aliases (`const s = state`),
 `Object.assign`/`Reflect.set`/destructuring targets, `as` casts on the receiver, every event
 handler, a root that is not a fresh literal, every compile host's module, functions a timer
 calls (but a `const` passed by name only to it), named function expressions, nested callbacks,
-microtasks, effects, cleanups, component bodies, the module body, timers outside a known client
+microtasks, effects, cleanups, component bodies, a logical assignment in the module body, timers outside a known client
 build, a store reached through props or an import, and every write in a checked file with no
 type layer.
 
