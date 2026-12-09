@@ -747,8 +747,8 @@ fn drag_happens(cx: &CheckCx<'_, '_>, element: &JSXElement<'_>, tag: &str, value
 }
 
 /// Whether an `<img>`'s `src` loads an image with area: a `data:` URL whose bytes decode to one
-/// (`solid_semantic::image::data_url_loads`: a PNG, GIF or SVG read strictly, review lane-a
-/// B3), an absolute path (`/logo.png`, no query) to an image file of the project that decodes
+/// (`solid_semantic::image::data_url_loads`: a PNG, GIF, SVG, WebP, JPEG or AVIF read
+/// strictly, review lane-a B3 and review 3 F2), an absolute path (`/logo.png`, no query) to an image file of the project that decodes
 /// to one, under `public/` (Vite's) or the root, where no Vite configuration moves the URLs
 /// (`ProgramScan::urls_unknown`: `base`, `root`, `publicDir`), or an identifier the module
 /// binds as the default import of such a file beside it (`import logo from "./logo.png"`,
