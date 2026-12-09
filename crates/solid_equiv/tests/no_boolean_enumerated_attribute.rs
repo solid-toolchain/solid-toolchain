@@ -42,6 +42,11 @@ enum Agree {
     Yes,
     /// Not reported, not asserted (the rule leaves it: another tag, a value it does not know).
     Unasserted,
+    /// Not reported though the state is the other one in every run (asserted as [`Agree::No`]):
+    /// a press may not start a drag on the element, so the wrong state is not shown to be
+    /// observable (review-a B2: no text, so maybe no box; an image whose `src` may not load; a
+    /// style or a construct that may keep a press from it in the module).
+    Unobservable,
     /// Reported: Solid prints the boolean's text (the server's markup is in the other state),
     /// and user code elsewhere in the module writes the attribute at mount (a sibling's `ref`),
     /// which the client's readings show (#85 item 4: code at mount is not asked).
@@ -66,9 +71,42 @@ const fn probe(jsx: &'static str, meant: bool, agree: Agree, root: bool) -> Prob
 }
 
 const PROBES: &[Probe] = &[
-    // Reported.
-    probe("<div id=\"t\" draggable />", true, Agree::No, true),
-    probe("<div id=\"t\" draggable={true} />", true, Agree::No, true),
+    // Reported (review-a B2: where a press starts a drag on the element: text for `true`, an
+    // `<img>` whose `src` loads for `false`, and nothing in the module that may keep a press
+    // from it). `Agree::Unobservable` below: the state is still the other one in every run, but
+    // the rule is silent, the drag not shown to happen (no text, an image that may not load, a
+    // `style`, an `innerHTML`, a `<Dynamic>`, a `setAttribute` in the module).
+    probe("<div id=\"t\" draggable>Drag</div>", true, Agree::No, true),
+    probe(
+        "<div id=\"t\" draggable={true}>Drag</div>",
+        true,
+        Agree::No,
+        true,
+    ),
+    probe(
+        "<img id=\"t\" src=\"/a.png\" draggable={false} />",
+        false,
+        Agree::No,
+        true,
+    ),
+    probe(
+        "<img id=\"t\" src=\"data:image/gif;base64,R0lGODlhAQABAAAAACw=\" draggable={NO} />",
+        false,
+        Agree::No,
+        true,
+    ),
+    probe(
+        "<div id=\"t\" draggable />",
+        true,
+        Agree::Unobservable,
+        true,
+    ),
+    probe(
+        "<div id=\"t\" draggable={true} />",
+        true,
+        Agree::Unobservable,
+        true,
+    ),
     probe("<li id=\"t\" draggable={YES}>x</li>", true, Agree::No, true),
     probe(
         "<span id=\"t\" draggable={!0}>x</span>",
@@ -84,22 +122,27 @@ const PROBES: &[Probe] = &[
         Agree::No,
         false,
     ),
-    probe("<img id=\"t\" draggable={false} />", false, Agree::No, true),
+    probe(
+        "<img id=\"t\" draggable={false} />",
+        false,
+        Agree::Unobservable,
+        true,
+    ),
     probe(
         "<img id=\"t\" src=\"a.png\" draggable={NO} />",
         false,
-        Agree::No,
+        Agree::Unobservable,
         true,
     ),
     // sol-pr22-r2 B2: CSS may decide the drag, not the attribute the report is about.
     probe(
         "<div id=\"t\" draggable style=\"-webkit-user-drag: element\" />",
         true,
-        Agree::No,
+        Agree::Unobservable,
         true,
     ),
-    // 2026-12-09 verdict standard: where the styles keep any press from dragging the element
-    // (`user-drag: none` on it), its state changes nothing: silent (`styles_drag_nothing`).
+    // 2026-12-09 verdict standard: where the styles may keep a press from dragging the element
+    // (any `style` in the module: the style picture unknown), silent.
     probe(
         "<img id=\"t\" draggable={false} style=\"-webkit-user-drag: none\" />",
         false,
@@ -108,7 +151,8 @@ const PROBES: &[Probe] = &[
     ),
     // #85 item 4: a `ref`, a spread or a custom element elsewhere in the module runs code at
     // mount, which the rule does not ask (the tree as the client builds it), and the raw server
-    // HTML a spread or a custom element makes (`MARKUP_RAW`) is no reason: reported.
+    // HTML a spread or a custom element makes (`MARKUP_RAW`) is no reason: reported (unless the
+    // module names a construct that may keep a press from the element: `Unobservable`).
     probe(
         "<div><i ref={(el) => { el.title = \"seen\"; }} /><b id=\"t\" draggable>x</b></div>",
         true,
@@ -118,7 +162,7 @@ const PROBES: &[Probe] = &[
     probe(
         "<div><my-el /><img id=\"t\" draggable={false} /></div>",
         false,
-        Agree::No,
+        Agree::Unobservable,
         false,
     ),
     probe(
@@ -130,7 +174,7 @@ const PROBES: &[Probe] = &[
     probe(
         "<div><i innerHTML={globalThis.h ?? \"<u>u</u>\"} /><b id=\"t\" draggable>x</b></div>",
         true,
-        Agree::No,
+        Agree::Unobservable,
         false,
     ),
     probe(
@@ -144,7 +188,7 @@ const PROBES: &[Probe] = &[
     probe(
         "<div><i innerHTML={\"<b draggable=\\\"true\\\">\"} /><b id=\"t\" draggable>x</b></div>",
         true,
-        Agree::No,
+        Agree::Unobservable,
         false,
     ),
     probe(
@@ -153,19 +197,19 @@ const PROBES: &[Probe] = &[
         Agree::No,
         false,
     ),
-    // A `<Dynamic>` that renders the same tag with the keyword, beside the element: reported
-    // (Solid inserts a component's markup at its marker and reconciles only what it inserted,
+    // A `<Dynamic>` that renders the same tag with the keyword, beside the element: the state
+    // stays the printed one (Solid inserts a component's markup at its marker and reconciles only what it inserted,
     // `Render::inserts_keep_siblings`: the element stays as written).
     probe(
         "<div><Dynamic component=\"b\" draggable=\"true\" /><b id=\"t\" draggable>x</b></div>",
         true,
-        Agree::No,
+        Agree::Unobservable,
         false,
     ),
     probe(
         "<div><i ref={(el) => el.parentNode.querySelector(\"b\").setAttribute(\"draggable\", \"true\")} /><b id=\"t\" draggable>x</b></div>",
         true,
-        Agree::WrittenAtMount,
+        Agree::Unasserted,
         false,
     ),
     // Still silent: the element's own `ref` or spread may write the attribute; an ancestor's
@@ -202,13 +246,13 @@ const PROBES: &[Probe] = &[
     probe(
         "<div><Dynamic component=\"section\"><b id=\"t\" draggable>x</b></Dynamic></div>",
         true,
-        Agree::No,
+        Agree::Unobservable,
         false,
     ),
     probe(
         "<div><Dynamic component=\"section\" children={<img id=\"t\" draggable={false} />} /></div>",
         false,
-        Agree::No,
+        Agree::Unobservable,
         false,
     ),
     probe(
@@ -352,6 +396,28 @@ fn module(probe: &Probe) -> String {
     )
 }
 
+/// The probe as its author writes it, for the rule's verdict: `App` with only the imports its
+/// JSX uses (the builds' header imports `Dynamic` and `isServer` for every probe, names the
+/// root's program scan reads as a style construct and a per-build branch).
+fn rule_source(jsx: &str) -> String {
+    let mut web: Vec<&str> = Vec::new();
+    if jsx.contains("Dynamic") {
+        web.push("Dynamic");
+    }
+    if jsx.contains("isServer") {
+        web.push("isServer");
+    }
+    let mut source = String::from("// @ts-nocheck\n");
+    if !web.is_empty() {
+        source += &format!("import {{ {} }} from \"@solidjs/web\";\n", web.join(", "));
+    }
+    if jsx.contains("<Show") {
+        source += "import { Show } from \"solid-js\";\n";
+    }
+    source += &format!("const YES = true;\nconst NO = false;\nexport const App = () => {jsx};\n");
+    source
+}
+
 /// The probe as the harness renders it (its `App`).
 fn component(probe: &Probe) -> String {
     format!("{HEADER}export const App = () => {};\n", probe.jsx)
@@ -401,9 +467,15 @@ fn reported(source: &str, hydratable: Known<bool>) -> bool {
         hydratable,
         ..RenderConfig::UNKNOWN
     };
+    // A root read whose program is this module alone (no stylesheet, no other module), with
+    // an image at `/a.png`: the style picture is the module's own.
+    let mut program = solid_semantic::program::ProgramScan::bare("/app");
+    program.images = vec!["/app/public/a.png".into()];
     let options = AnalysisOptions {
         host: Host {
             render: &render,
+            program: Some(&program),
+            module_path: Some("/app/src/probe.tsx"),
             ..Host::default()
         },
         ..AnalysisOptions::default()
@@ -520,7 +592,7 @@ fn draggable_states_agree_with_the_rule() {
     let mut failures = Vec::new();
     let mut checked = 0usize;
     for (index, probe) in PROBES.iter().enumerate() {
-        let reports = reported(&module(probe), Known::Known(false));
+        let reports = reported(&rule_source(probe.jsx), Known::Known(false));
         let reported_probe = matches!(probe.agree, Agree::No | Agree::WrittenAtMount);
         if reports != reported_probe {
             failures.push(format!("{}: reported {reports}", probe.jsx));
@@ -533,7 +605,7 @@ fn draggable_states_agree_with_the_rule() {
                 Ok(Some(state)) => {
                     checked += 1;
                     let wrong = match probe.agree {
-                        Agree::No => state == probe.meant,
+                        Agree::No | Agree::Unobservable => state == probe.meant,
                         Agree::Yes => state != probe.meant,
                         Agree::Unasserted => false,
                         // The server prints the boolean's text; the clients read what the
@@ -613,7 +685,7 @@ fn hydration_keeps_the_server_s_state() {
         }
     }
     for probe in PROBES {
-        let source = component(probe);
+        let source = rule_source(probe.jsx);
         let alone = reported(&source, Known::Known(false));
         for hydratable in [Known::Known(true), Known::Unknown] {
             let hydrating = reported(&source, hydratable.clone());
@@ -653,7 +725,7 @@ fn hydration_keeps_the_server_s_state() {
             let state = draggable(&tag, value.as_deref(), href);
             checked += 1;
             let wrong = match probe.agree {
-                Agree::No => state == probe.meant,
+                Agree::No | Agree::Unobservable => state == probe.meant,
                 Agree::Yes => state != probe.meant,
                 Agree::Unasserted => false,
                 // The server's markup holds the boolean's text; a client the `ref`'s write.
@@ -827,7 +899,7 @@ const PRINTED: &[Printed] = &[
         true,
     ),
     printed(
-        "<div id=\"t\" draggable={!count()} />",
+        "<div id=\"t\" draggable={!count()}>x</div>",
         "draggable",
         Some(""),
         true,
@@ -913,7 +985,13 @@ fn aria_states_and_spellcheck_print_no_keyword() {
     let readings = builds_of(PRINTED.iter().map(printed_module).collect(), "printed");
     let mut failures = Vec::new();
     for (index, probe) in PRINTED.iter().enumerate() {
-        let reports = reported(&printed_module(probe), Known::Known(false));
+        // The rule's verdict on the probe as written (the builds' module reads the attribute
+        // by name, a `draggable` the root's scan cannot settle).
+        let source = format!(
+            "// @ts-nocheck\nimport {{ createSignal }} from \"solid-js\";\nconst [count] = createSignal(0);\nexport const App = () => {};\n",
+            probe.jsx
+        );
+        let reports = reported(&source, Known::Known(false));
         if reports != probe.reported {
             failures.push(format!("{}: reported {reports}", probe.jsx));
         }

@@ -734,8 +734,8 @@ impl<'a> Visit<'a> for Draggables {
         if writes > 0 && element.span != self.target {
             let void = matches!(&element.opening_element.name,
                 JSXElementName::Identifier(tag) if VOID.contains(&tag.name.as_str()));
-            let holds = element.span.start <= self.target.start
-                && self.target.end <= element.span.end;
+            let holds =
+                element.span.start <= self.target.start && self.target.end <= element.span.end;
             if !void && (holds || inserts(element)) {
                 self.unsettled = true;
             }
@@ -773,7 +773,9 @@ fn image_loads(cx: &CheckCx<'_, '_>, src: &JSXAttribute<'_>) -> bool {
     };
     if let Value::Known(Const::String(url)) = cx.attribute_value(value) {
         if let Some(data) = url.strip_prefix("data:image/") {
-            return data.split_once(',').is_some_and(|(_, payload)| !payload.is_empty());
+            return data
+                .split_once(',')
+                .is_some_and(|(_, payload)| !payload.is_empty());
         }
         let Some(path) = url.strip_prefix('/') else {
             return false;
@@ -782,7 +784,8 @@ fn image_loads(cx: &CheckCx<'_, '_>, src: &JSXAttribute<'_>) -> bool {
             return false;
         }
         let root = scan.root.trim_end_matches('/');
-        return scan.image(&format!("{root}/public/{path}")) || scan.image(&format!("{root}/{path}"));
+        return scan.image(&format!("{root}/public/{path}"))
+            || scan.image(&format!("{root}/{path}"));
     }
     let JSXAttributeValue::ExpressionContainer(container) = value else {
         return false;

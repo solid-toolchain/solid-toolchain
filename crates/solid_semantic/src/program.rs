@@ -560,7 +560,7 @@ pub fn page_unknown(text: &str, stylesheet: &dyn Fn(&str) -> bool) -> Option<Str
             continue;
         }
         let href = attribute(tag, "href");
-        if !href.is_some_and(|href| stylesheet(href)) {
+        if !href.is_some_and(stylesheet) {
             return Some("a stylesheet a page links that is not read".to_owned());
         }
     }
