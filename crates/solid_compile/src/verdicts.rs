@@ -111,6 +111,7 @@ pub fn layout(
     plans: &Plans,
     options: &AnalysisOptions<'_>,
     mode: Mode,
+    closed: &rustc_hash::FxHashSet<solid_kernel::Span>,
 ) -> Result<Vec<InvalidTemplate>, LayoutRefused> {
     let source = module.source();
     // Names only name the emitted code's identifiers, never a template's markup.
@@ -179,7 +180,7 @@ pub fn layout(
                 hoist_props: true,
                 dev: false,
             };
-            let emitter = SsrEmitter::deciding(&ssr);
+            let emitter = SsrEmitter::deciding(&ssr).with_closed_spreads(closed.clone());
             let laid_out = emitter.layout(plans, extents, &mut names, &mut imports, source, &lines);
             let found = emitter.invalid_markup();
             // As [`invalid_templates`]: a refusal after a refused template ends the collection.

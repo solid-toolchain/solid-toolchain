@@ -508,6 +508,11 @@ impl<'e, 'o, 'n, 't, 'p> Lowering<'e, 'o, 'n, 't, 'p> {
                 PlanNode::Text { value: text, .. } => parts.push_str(text),
                 // A spread element is a hole of its own, lowered before the hole takes its name.
                 PlanNode::Element(child) if child.spread.is_some() => {
+                    if self.emitter.decides
+                        && let Some(tag) = closed_spread_tag(child, &self.emitter.closed_spreads)
+                    {
+                        parts.push_str(&tag);
+                    }
                     let layout = self.spread_element(child, false)?;
                     self.select_in(select.state());
                     let init = Init::Spread {
@@ -820,4 +825,49 @@ pub(crate) fn removed_attribute(element: &Element, source: &str) -> Option<Diagn
         removed.span,
         format!("{} ({line}:{})", removed.message(&element.tag), column + 1),
     ))
+}
+
+/// A childless spread element the checker proved closed for a parse
+/// ([`crate::SsrEmitter::with_closed_spreads`]), as the tag a deciding `validate` reads: its
+/// name and the deciding attributes it writes as text (`type`, `encoding`, `color`, `face`,
+/// `size`), closed unless void. `None` where one of those is written as an expression (not
+/// known) or the element is not one of the proven.
+fn closed_spread_tag(
+    element: &Element,
+    closed: &rustc_hash::FxHashSet<solid_kernel::Span>,
+) -> Option<String> {
+    if !element.children.is_empty() || !closed.contains(&element.span) {
+        return None;
+    }
+    let spread = element.spread.as_ref()?;
+    let mut tag = format!("<{}", element.tag);
+    for entry in &spread.entries {
+        let solid_plan::SpreadEntry::Prop { name, value, .. } = entry else {
+            continue;
+        };
+        if !["type", "encoding", "color", "face", "size"]
+            .iter()
+            .any(|deciding| deciding.eq_ignore_ascii_case(name))
+        {
+            continue;
+        }
+        match value {
+            solid_plan::SpreadValue::Bare => {
+                tag.push(' ');
+                tag.push_str(name);
+            }
+            solid_plan::SpreadValue::Text(text) => {
+                tag.push_str(&format!(
+                    " {name}=\"{}\"",
+                    solid_html::escape_attribute(text)
+                ));
+            }
+            _ => return None,
+        }
+    }
+    tag.push('>');
+    if !solid_html::is_void_element(&element.tag) {
+        tag.push_str(&format!("</{}>", element.tag));
+    }
+    Some(tag)
 }

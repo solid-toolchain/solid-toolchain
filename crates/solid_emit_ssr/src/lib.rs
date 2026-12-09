@@ -536,6 +536,9 @@ pub struct SsrEmitter<'o> {
     invalid: Option<std::cell::RefCell<Vec<(Diagnostic, String)>>>,
     /// `validate` reads the attributes that decide a parse ([`SsrEmitter::deciding`]).
     pub(crate) decides: bool,
+    /// The spread elements a deciding `validate` reads as their tag
+    /// ([`SsrEmitter::with_closed_spreads`]).
+    pub(crate) closed_spreads: rustc_hash::FxHashSet<solid_kernel::Span>,
 }
 
 impl<'o> SsrEmitter<'o> {
@@ -544,6 +547,7 @@ impl<'o> SsrEmitter<'o> {
             options,
             invalid: None,
             decides: false,
+            closed_spreads: rustc_hash::FxHashSet::default(),
         }
     }
 
@@ -554,6 +558,7 @@ impl<'o> SsrEmitter<'o> {
             options,
             invalid: Some(std::cell::RefCell::new(Vec::new())),
             decides: false,
+            closed_spreads: rustc_hash::FxHashSet::default(),
         }
     }
 
@@ -568,6 +573,16 @@ impl<'o> SsrEmitter<'o> {
             decides: true,
             ..Self::collecting(options)
         }
+    }
+
+    /// A deciding emitter that reads each childless spread element at one of `spans` (every
+    /// spread on it closed and writing no attribute that decides a parse: the checker's proof)
+    /// as its tag with the deciding attributes it writes as text, in its parent's markup,
+    /// where the server writes it through `ssrElement` (review lane-a F4: an `<input
+    /// type="text" {...{ title: "x" }} />` in a `<table>` is foster-parented as written).
+    pub fn with_closed_spreads(mut self, spans: rustc_hash::FxHashSet<solid_kernel::Span>) -> Self {
+        self.closed_spreads = spans;
+        self
     }
 
     /// What a collecting emitter's layouts found: the compile error for each template a browser

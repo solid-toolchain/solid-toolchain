@@ -411,3 +411,32 @@ fn a_server_function_that_writes_changes_nothing_outside_its_body() {
         }
     }
 }
+
+/// Review lane-a F4: a childless element whose spreads are closed (each key and value known,
+/// no user code run) is read as its tag in the server's markup, so an `input` of another type
+/// in a `table` is foster-parented there as in the DOM's template: reported in every mode. A
+/// spread that may write `type` (open, or naming it, or a value that runs code) stays silent.
+#[test]
+fn a_closed_spread_on_an_input_in_a_table() {
+    let reported_everywhere = [
+        "export const A = () => <table><input type=\"text\" {...{ title: \"x\" }} /></table>;",
+        "export const A = () => <table><input {...{ title: \"x\", name: \"n\" }} /></table>;",
+    ];
+    for source in reported_everywhere {
+        for (name, generate) in WEB {
+            assert_eq!(reported(source, generate()).len(), 1, "{name}: {source}");
+        }
+    }
+    let silent_on_the_server = [
+        "export const A = (p: any) => <table><input {...p} /></table>;",
+        "export const A = () => <table><input {...{ type: \"hidden\" }} /></table>;",
+        "export const A = (p: { t: string }) => <table><input {...{ type: p.t }} /></table>;",
+        "export const A = (p: { t: () => string }) => <table><input {...{ title: p.t() }} /></table>;",
+        "export const A = (p: { t: string }) => <table><input type={p.t} {...{ title: \"x\" }} /></table>;",
+    ];
+    for source in silent_on_the_server {
+        for (name, generate) in &WEB[2..] {
+            assert!(reported(source, generate()).is_empty(), "{name}: {source}");
+        }
+    }
+}

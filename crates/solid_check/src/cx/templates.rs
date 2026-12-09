@@ -37,12 +37,17 @@ pub struct InvalidTemplate {
 /// An emitter's layout run on the module's plans in a mode: the templates that mode's
 /// `validate` refuses, in source order, or `Err` when the layout itself refuses the module
 /// (another compile error, which the compile reports first).
+///
+/// `closed`: the spans of the native elements whose every spread is closed and writes none of
+/// the attributes that decide a parse ([`CheckCx::closed_for_parse`]): a layout that writes such
+/// an element as a hole of its own (the server's `ssrElement`) may read it as its tag.
 pub type Layout = fn(
     module: &Module<'_>,
     facts: &Facts,
     plans: &Plans,
     options: &AnalysisOptions<'_>,
     mode: Mode,
+    closed: &rustc_hash::FxHashSet<Span>,
 ) -> Result<Vec<InvalidTemplate>, LayoutRefused>;
 
 /// The layout refuses the module with a compile error other than a refused template (which the
@@ -104,10 +109,58 @@ impl<'c> CheckCx<'c, '_> {
             .get_or_init(|| {
                 let layout = cells.layout.ok_or(Unlaid::NoLayout)?;
                 let render = self.try_render().map_err(Unlaid::Unrendered)?;
-                layout(self.module, self.facts, render.plans(), self.options, mode)
-                    .map_err(|LayoutRefused| Unlaid::Refused)
+                let closed = self.closed_for_parse();
+                layout(
+                    self.module,
+                    self.facts,
+                    render.plans(),
+                    self.options,
+                    mode,
+                    &closed,
+                )
+                .map_err(|LayoutRefused| Unlaid::Refused)
             })
             .as_deref()
             .map_err(|unlaid| *unlaid)
+    }
+}
+
+/// The attributes that decide how the HTML parser builds their element
+/// (`solid_html::validate::decided_attributes`).
+const DECIDING: [&str; 5] = ["type", "encoding", "color", "face", "size"];
+
+impl CheckCx<'_, '_> {
+    /// The spans of the native elements with a spread, every one of which is closed and writes
+    /// none of the attributes that decide a parse (`type`, `encoding`, `color`, `face`, `size`:
+    /// [`CheckCx::spreads_closed`], whose keys are plain attributes, never content, a `ref` or a
+    /// handler, and whose evaluation runs no user code): the element is built from its tag as
+    /// written, whatever the spread holds (review lane-a F4).
+    pub(crate) fn closed_for_parse(&self) -> rustc_hash::FxHashSet<Span> {
+        use oxc_ast::ast::{JSXAttributeItem, JSXElement};
+        use oxc_ast_visit::{Visit, walk};
+        struct Walk<'c, 'x, 'y> {
+            cx: &'c CheckCx<'x, 'y>,
+            found: rustc_hash::FxHashSet<Span>,
+        }
+        impl<'a> Visit<'a> for Walk<'_, '_, '_> {
+            fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
+                if element
+                    .opening_element
+                    .attributes
+                    .iter()
+                    .any(|item| matches!(item, JSXAttributeItem::SpreadAttribute(_)))
+                    && self.cx.spreads_closed(element, &DECIDING)
+                {
+                    self.found.insert(element.span);
+                }
+                walk::walk_jsx_element(self, element);
+            }
+        }
+        let mut walk = Walk {
+            cx: self,
+            found: rustc_hash::FxHashSet::default(),
+        };
+        walk.visit_program(&self.module.program);
+        walk.found
     }
 }
