@@ -1288,8 +1288,12 @@ export const dispose = () => d && d();
         .map(|(id, component, body, _)| ((*id).to_owned(), flagged(component), Some(host(body))))
         .collect();
     // The rule's verdict is the component module's alone: every importer sees the same report.
-    assert_eq!(reported(&flagged(SETUP)), ["c"]);
-    assert_eq!(reported(&flagged(MEMO)), ["c"]);
+    // A write in the component's own body is silent since review 3 of lane B, B6: an importer
+    // may call the export with no owner (`ownerless call` runs the write). A memo's compute is
+    // an owned scope wherever the component is called, but that it is called at all is an
+    // importer's fact: silent too until a host proves the program's entries (B6's follow-up).
+    assert_eq!(reported(&flagged(SETUP)), Vec::<String>::new());
+    assert_eq!(reported(&flagged(MEMO)), Vec::<String>::new());
     let ran = run_dev_hosted(&hosted);
     let mut failures = Vec::new();
     for ((id, _, _, expected), ran) in cases.iter().zip(&ran) {

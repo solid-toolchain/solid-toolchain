@@ -301,6 +301,9 @@ fn reports(source: &str) -> Vec<std::ops::Range<usize>> {
     let module = solid_syntax::parse(&allocator, &document).expect("a probe parses");
     let render = RenderConfig {
         build: Ok(Build::Client),
+        // The probe's program is the module and Solid 2.0.4: no other module installs a hook or
+        // changes a built-in, as a project host would attest (review 3 of lane B, B1-B3).
+        uninstrumented: solid_semantic::host::Known::Known(true),
         ..RenderConfig::UNKNOWN
     };
     let options = AnalysisOptions {
