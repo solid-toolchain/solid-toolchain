@@ -22,7 +22,7 @@ crate or a `unicode-id-start` older than 1.4).
   `tsconfig` whose `contentMappers` names `TSRX_MAPPER_PACKAGE`
   (`@yumemi-thomas/solid-toolchain-tsrx-mapper`, identified by the resolved package's
   `package.json` name) gets this build's `solid_tsrx_mapper::TsrxMapper`, served on a thread
-  over `tsrs_ipc::pipe()` (the package's binary never starts); any other mapper is refused. tsrs `v7.1.0-beta.tsrs9` from git
+  over `tsrs_ipc::pipe()` (the package's binary never starts); any other mapper is refused. tsrs `v7.1.0-rc.2` from git
   (`982472047384ee68363d543cdfdb4a3b9c407f95`, the release `packages/tsrx-mapper` pins on npm);
   tsrs uses no oxc crate. Tests: the pinned version held to this lockfile; `tests/tsrs.rs`, the
   real tsrs on a scratch project (a custom primitive's accessor proven, a `() => T` and a custom
