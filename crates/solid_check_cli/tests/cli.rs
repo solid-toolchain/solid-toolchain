@@ -4259,6 +4259,56 @@ fn review_4_ancestors_decide_spellcheck_and_aria() {
     }
 }
 
+/// Review 4 F1 (`p4/v1-*`, `v2-*`): a write in `createMemo`'s compute throws in Solid's
+/// development build whoever compiles the module's JSX (Chrome with a React factory:
+/// `rt4/react-memo.mjs`), so `solid/no-write-in-pure-computation` runs in a React package's
+/// module, attested by a bare Vite config or `@vitejs/plugin-react`'s (which leaves the page
+/// and the entries as written); a React component's body is no Solid owner (`v2-react`).
+#[test]
+fn a_write_in_a_memo_is_reported_in_a_react_package() {
+    const MODULE: &str = "// @ts-nocheck\nimport { createSignal, createMemo } from \"solid-js\";\nconst [a, setA] = createSignal(0);\nconst m = createMemo(() => { setA(1); return a(); });\nexport const App = () => <p>{m()}</p>;\n";
+    const IN_COMPONENT: &str = "// @ts-nocheck\nimport { createSignal, createMemo } from \"solid-js\";\nexport const App = () => { const [a, setA] = createSignal(0); const m = createMemo(() => { setA(1); return a(); }); return <p>{m()}</p>; };\n";
+    const SOLID: &str = r#"{"name":"x","type":"module","scripts":{"dev":"vite"},"dependencies":{"solid-js":"2.0.4","@solidjs/web":"2.0.4"}}"#;
+    const REACT: &str = r#"{"name":"x","type":"module","scripts":{"dev":"vite"},"dependencies":{"react":"19.0.0","react-dom":"19.0.0"}}"#;
+    const BARE: &str = "export default {};\n";
+    const SOLID_PLUGIN: &str = "import { defineConfig } from 'vite';\nimport solid from '@solidjs/vite-plugin';\nexport default defineConfig({ plugins: [solid()] });\n";
+    const REACT_PLUGIN: &str = "import { defineConfig } from 'vite';\nimport react from '@vitejs/plugin-react';\nexport default defineConfig({ plugins: [react()] });\n";
+    for (name, manifest, config, module, expected) in [
+        ("v1-solid", SOLID, SOLID_PLUGIN, MODULE, 1),
+        ("v1-solidnoplug", SOLID, BARE, MODULE, 1),
+        ("v1-reactnoplug", REACT, BARE, MODULE, 1),
+        ("v1-reactplug", REACT, REACT_PLUGIN, MODULE, 1),
+        ("v2-solid", SOLID, SOLID_PLUGIN, IN_COMPONENT, 1),
+        ("v2-react", REACT, SOLID_PLUGIN, IN_COMPONENT, 0),
+    ] {
+        let dir = layout(
+            &format!("r4-{name}"),
+            &[
+                GIT,
+                ("package.json", manifest),
+                ("vite.config.js", config),
+                (
+                    "node_modules/@solidjs/vite-plugin/package.json",
+                    r#"{ "name": "@solidjs/vite-plugin", "version": "3.0.1" }"#,
+                ),
+                (
+                    "index.html",
+                    "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"/src/App.jsx\"></script>",
+                ),
+                ("src/App.jsx", module),
+            ],
+        );
+        let (_, out, err) = run(&dir, &["--no-types", "--no-cache"]);
+        assert!(!err.contains("error"), "{err}");
+        assert_eq!(
+            out.matches("solid/no-write-in-pure-computation").count(),
+            expected,
+            "{name}: {out}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 /// A probe of the review: its name, the files it adds, the reports expected.
 type Probe<'p> = (&'p str, Vec<(&'p str, &'p str)>, usize);
 

@@ -838,6 +838,13 @@ const KNOWN_PLUGINS: [&str; 5] = [
     "@tailwindcss/vite",
 ];
 
+/// Plugins that leave the page and the builds' entries as written but compile JSX themselves,
+/// so they are no [`KNOWN_PLUGINS`] for the compile posture (`builds::compile`): React's
+/// (`@vitejs/plugin-react` 5: its `transformIndexHtml` only injects the refresh preamble in
+/// development, its `resolveId` answers only its own `/@react-refresh` module; review 4 F1, a
+/// React app importing `solid-js` as a state library, `p4/v1-reactplug`).
+const PAGE_ONLY_PLUGINS: [&str; 1] = ["@vitejs/plugin-react"];
+
 /// Solid's plugins (their `transformIndexHtml` only injects scripts: the diagnostics bridge,
 /// the performance tracks), whose options may move the page (`start` replaces `index.html` with
 /// its own client entry and sets `appType: "custom"`), add entries (`serverFunctions`, `env`,
@@ -899,7 +906,7 @@ fn plain_data(expression: &Expression<'_>) -> bool {
 /// [`SOLID_PLUGIN_OPTIONS`] (so no `start`, whatever its value: a spread or a variable could
 /// hide one). Any other argument, of any plugin, may say anything.
 fn known_plugin(source: &str, arguments: &[oxc_ast::ast::Argument<'_>]) -> bool {
-    if !KNOWN_PLUGINS.contains(&source) {
+    if !KNOWN_PLUGINS.contains(&source) && !PAGE_ONLY_PLUGINS.contains(&source) {
         return false;
     }
     match arguments {
