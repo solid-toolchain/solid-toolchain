@@ -611,7 +611,10 @@ pub fn routes(program: &Program<'_>, scoping: &Scoping, text: &str) -> Routes {
 
 /// The built-in constructors whose prototype or statics Solid's runtime reads (a thenable's
 /// `then`, an iterator, `Object.defineProperty`, `Promise.resolve`, `queueMicrotask`, …),
-/// with the global object's names and the scheduling functions it calls.
+/// with the global object's names and the scheduling functions it calls, and `console`: Solid's
+/// development warnings (a store written outside its setter, a write in an owned scope) call
+/// `console.warn`/`console.error`, so a module replacing one with a function that throws stops
+/// the run at the first warning (the Warn premise) or before a later write (the Write premise).
 const BUILTINS: &[&str] = &[
     "Array",
     "AsyncFunction",
@@ -633,6 +636,7 @@ const BUILTINS: &[&str] = &[
     "WeakMap",
     "WeakRef",
     "WeakSet",
+    "console",
     "queueMicrotask",
     "requestAnimationFrame",
     "setTimeout",
@@ -847,7 +851,14 @@ impl<'a> Visit<'a> for Pollution<'_> {
         }
         let object = member.object().without_parentheses();
         // A read through its object: the object is read only (`Array.prototype.slice`).
-        if !written {
+        // A write through the global object to a name no built-in has (`window.onerror = f`):
+        // the global object is read only.
+        if !written
+            || (self.global_object(object)
+                && name
+                    .as_deref()
+                    .is_some_and(|name| !BUILTINS.contains(&name)))
+        {
             self.safe.insert(object.span());
         }
         if self.builtin(object) {
@@ -1217,6 +1228,10 @@ mod tests {
             "Promise.prototype.then = function () {};",
             "Function.prototype.call = function () {};",
             "Promise.resolve = () => 1;",
+            "console.warn = () => { throw 1; };",
+            "console['error'] = f;",
+            "globalThis.console = c;",
+            "Object.assign(console, { warn: f });",
             "globalThis.queueMicrotask = (f) => f();",
             "window.Promise = P;",
             "queueMicrotask = (f) => f();",
@@ -1232,6 +1247,15 @@ mod tests {
             "const O = Object; O.prototype.then = 1;",
         ] {
             assert!(read(code).pollutes.is_some(), "{code}");
+        }
+        for code in [
+            "console.warn('x'); console.error(e); console.log(console.table);",
+            "const log = console.log; log(1);",
+            "Array.prototype.slice.call(arguments);",
+            "if (x instanceof Promise) Promise.resolve(x).then(f);",
+            "window.onerror = f;",
+        ] {
+            assert_eq!(read(code).pollutes, None, "{code}");
         }
     }
 

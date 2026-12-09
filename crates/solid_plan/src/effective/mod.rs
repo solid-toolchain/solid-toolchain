@@ -407,8 +407,8 @@ struct Scan<'p> {
     tree: bool,
     /// A client writes markup that may run user code at mount (a content writer's `innerHTML`
     /// not known to be inert markup, which may create a custom element: review 3 of lane B,
-    /// B4): what the client mounts is not known, though each element is built as written and
-    /// its writers' order holds.
+    /// B4), anywhere in the module: what the client mounts is not known, though each element
+    /// is built as written and its writers' order holds.
     markup_code: bool,
     /// Raw server HTML or code that runs at parse (an `innerHTML`, any `<script>`, a
     /// `<style>`'s text, a `<plaintext>`, a `textContent` or `innerText` the server writes of a
@@ -795,9 +795,13 @@ impl RenderFacts {
         // same-module component or top-level root may be mounted into another family's tree
         // (and a hydrating client's refs see the adopted element's ancestors).
         let module_mounted = !mode.server() && scans.iter().any(|scan| scan.mounted);
+        // Markup that may run user code at mount, as well (review 4 of lane B: the custom
+        // element it may create runs `connectedCallback`, which may change any family's tree).
+        let module_markup_code = scans.iter().any(|scan| scan.markup_code);
         for scan in &mut scans {
             solid_kernel::work::tick();
             scan.mounted |= module_mounted;
+            scan.markup_code |= module_markup_code;
         }
         // The server's markup is parsed where it is written (no tree is answered there: the
         // walk forgot it); what attributes leave is unknown when raw server HTML in the module

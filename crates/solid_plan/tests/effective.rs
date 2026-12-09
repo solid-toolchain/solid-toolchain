@@ -3138,6 +3138,29 @@ fn a_content_writer_with_markup_proves_no_sibling_mounted_review3_b4() {
     }
 }
 
+/// Review 4 of lane B: markup that may run user code at mount reaches every family of the
+/// module, as a `ref` does (`built_as_written`: "anywhere in the module"); the custom element
+/// it may create runs `connectedCallback`, which may remove an element of another root.
+#[test]
+fn markup_code_reaches_every_family_review4() {
+    let source = r#"const a = <div innerHTML="<prune-other></prune-other>"><b>old</b></div>;
+const b = <section><i id="keep" /></section>;"#;
+    let planned = plan_of(source);
+    let i = nodes(&planned.plans, "i")[0];
+    assert_ne!(
+        facts_for(&planned).in_root_tree(&planned.plans, i, Mode::Dom),
+        Some(true)
+    );
+    let source = r#"const a = <div innerHTML="plain text"><b>old</b></div>;
+const b = <section><i id="keep" /></section>;"#;
+    let planned = plan_of(source);
+    let i = nodes(&planned.plans, "i")[0];
+    assert_eq!(
+        facts_for(&planned).in_root_tree(&planned.plans, i, Mode::Dom),
+        Some(true)
+    );
+}
+
 /// Review 3 of lane B, B5: a `<div>` start tag inside a `span` inside a `p` closes the `p`,
 /// and the `div` leaves the `span` (`validate: false`, both builds print
 /// `<div><p><span>x</span></p><div>y</div></div>`): its children are not overwritten. A

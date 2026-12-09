@@ -1209,6 +1209,45 @@ pub struct TextareaText {
     /// written, a literal default value escaped as the template's; a folded insert only where
     /// escaping changes nothing (the server writes it raw). `None` otherwise.
     pub server: Option<String>,
+    /// The text is a folded string default value (`defaultValue={"…"}`) that
+    /// `@solidjs/babel-plugin` 2.0.3 writes otherwise (review 4 of lane B, R4-B1): it collapses
+    /// such a value's whitespace as JSX text's (dom-expressions' `trimWhitespace`: `\r`
+    /// dropped, lines joined, each run of JavaScript's `\s` one space), in both modes, where this
+    /// compiler and the native `@solidjs/compiler` keep it raw. Read only under a compiler
+    /// known to keep it ([`babel_collapses`]).
+    pub compiler_dependent: bool,
+}
+
+/// Whether `@solidjs/babel-plugin`'s whitespace collapse changes `text`: it holds a character
+/// of JavaScript's `\s` other than a space, or two in a row.
+pub fn babel_collapses(text: &str) -> bool {
+    let space = |c: char| {
+        matches!(
+            c,
+            '\t' | '\n'
+                | '\u{b}'
+                | '\u{c}'
+                | '\r'
+                | ' '
+                | '\u{a0}'
+                | '\u{1680}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+        ) || ('\u{2000}'..='\u{200a}').contains(&c)
+    };
+    let mut previous = false;
+    for c in text.chars() {
+        let is = space(c);
+        if is && (c != ' ' || previous) {
+            return true;
+        }
+        previous = is;
+    }
+    false
 }
 
 /// A `<textarea>`'s [`TextareaText`]: from the promoted default value (a write of
@@ -1231,11 +1270,15 @@ pub fn textarea_text(
             .find(|write| matches!(write.path, WritePath::Content(ContentKey::TextareaValue)))
     });
     if let Some(write) = default {
+        let mut compiler_dependent = false;
         let text = match &write.value {
             WriteValue::Text(text) => {
                 escape_text(&crate::text::trim_jsx_text(&escape_text_value(text)))
             }
-            WriteValue::Folded(crate::Confident::Str(text)) => escape_text_value(text),
+            WriteValue::Folded(crate::Confident::Str(text)) => {
+                compiler_dependent = babel_collapses(text);
+                escape_text_value(text)
+            }
             WriteValue::Folded(crate::Confident::Num(number)) => {
                 escape_text_value(&solid_semantic::static_value::format_number(*number))
             }
@@ -1244,6 +1287,7 @@ pub fn textarea_text(
         return Some(TextareaText {
             server: Some(text.clone()),
             template: text,
+            compiler_dependent,
         });
     }
     let mut template = String::new();
@@ -1274,5 +1318,9 @@ pub fn textarea_text(
             return None;
         }
     }
-    Some(TextareaText { template, server })
+    Some(TextareaText {
+        template,
+        server,
+        compiler_dependent: false,
+    })
 }

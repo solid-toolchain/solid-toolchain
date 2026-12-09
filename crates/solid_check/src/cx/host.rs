@@ -54,6 +54,17 @@ impl<'c> CheckCx<'c, '_> {
         self.options.host.compiles
     }
 
+    /// Whether the module's JSX is compiled as this compiler compiles it, as far as the rules
+    /// read quoted attribute text and folded `<textarea>` values: the host compiles it
+    /// ([`CheckCx::host_compiles`]), or attests the native `@solidjs/compiler` at the release
+    /// read (`RenderConfig::native_compiler`, `@solidjs/vite-plugin`'s default). Never a test
+    /// runner's module (whose runner may compile it otherwise).
+    pub fn compiled_as_ours(&self) -> bool {
+        self.host_compiles()
+            || (self.render_config().native_compiler == solid_semantic::host::Known::Known(true)
+                && !self.options.host.test_module)
+    }
+
     /// What the host attests of Solid's packages ([`solid_semantic::calls::Host::of_bundler`]):
     /// Solid 2.0.4 by premise, with every redirect the host knows applied, each read once per
     /// run: the bundler's aliases it forwarded (a string alias that touches a Solid specifier,

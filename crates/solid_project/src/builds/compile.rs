@@ -1207,6 +1207,40 @@ pub fn read_plugin_installed(root: &Path) -> bool {
         })
 }
 
+/// The release of the native `@solidjs/compiler` whose output the rules read as this
+/// compiler's (`RenderConfig::native_compiler`).
+pub const NATIVE_COMPILER_READ: &str = "2.0.3";
+
+/// Whether the `@solidjs/compiler` that `@solidjs/vite-plugin` loads from `root` is the release
+/// read ([`NATIVE_COMPILER_READ`]): the plugin found as [`read_plugin_installed`] finds it, its
+/// real directory, and from there Node's lookup (each ancestor's `node_modules` but a
+/// `node_modules` directory's own).
+pub fn native_compiler_read(root: &Path) -> bool {
+    let Some(plugin) = root
+        .ancestors()
+        .map(|directory| directory.join("node_modules").join(READ_PLUGIN))
+        .find(|directory| directory.join("package.json").exists())
+        .and_then(|directory| std::fs::canonicalize(directory).ok())
+    else {
+        return false;
+    };
+    plugin
+        .ancestors()
+        .filter(|directory| {
+            directory
+                .file_name()
+                .is_some_and(|name| name != "node_modules")
+        })
+        .map(|directory| directory.join("node_modules/@solidjs/compiler/package.json"))
+        .find(|manifest| manifest.exists())
+        .and_then(|manifest| std::fs::read_to_string(manifest).ok())
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .is_some_and(|package| {
+            package.get("name").and_then(Value::as_str) == Some("@solidjs/compiler")
+                && package.get("version").and_then(Value::as_str) == Some(NATIVE_COMPILER_READ)
+        })
+}
+
 /// The Vite configs Vite reads in `directory` (by its default names) that exist on disk.
 pub(crate) fn configs_in(directory: &Path) -> Vec<PathBuf> {
     VITE_CONFIG_NAMES
@@ -1259,6 +1293,9 @@ pub fn root_compile(root: &Path) -> Option<Compile> {
     let mut compile = compile(&path, &text)?;
     if other_vitest || script_vitest {
         compile.runner = None;
+    }
+    if native_compiler_read(root) {
+        compile.render.native_compiler = Known::Known(true);
     }
     // An alias sending an installed package's name to a file: a package's import of it may
     // load a module of the project, so no loader premise (`RenderConfig::vite_env`: a package
@@ -1367,6 +1404,7 @@ fn meet(a: RenderConfig, b: &RenderConfig) -> RenderConfig {
         vite_env: same(a.vite_env, &b.vite_env),
         uninstrumented: a.uninstrumented.meet(&b.uninstrumented),
         effect_wrapper: same(a.effect_wrapper, &b.effect_wrapper),
+        native_compiler: same(a.native_compiler, &b.native_compiler),
         static_marker: same(a.static_marker, &b.static_marker),
         built_ins: same(a.built_ins, &b.built_ins),
         property_reads_kept: same(a.property_reads_kept, &b.property_reads_kept),
@@ -1494,6 +1532,9 @@ pub fn workspace_compiles(root: &Path) -> Option<Workspace> {
         let mut compile = compile(&config.to_string_lossy(), &text)?;
         if may_drop_property_reads(&text) {
             compile.render.property_reads_kept = Known::Known(false);
+        }
+        if native_compiler_read(directory) {
+            compile.render.native_compiler = Known::Known(true);
         }
         if package_set.contains(directory) && !workspace_root(directory) {
             apps.push(directory.clone());

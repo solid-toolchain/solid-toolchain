@@ -398,10 +398,11 @@ fn dangerous(cx: &mut CheckCx<'_, '_>, attribute: &JSXAttribute<'_>) {
 /// The value `innerHTML` holds ([`CheckCx::attribute_value`]), unknown for a quoted text the
 /// compilers read apart (the module documentation, "A quoted value's text"): one holding a
 /// backslash, which Babel's DOM output decodes as a JavaScript escape, or a character reference,
-/// which it leaves for `innerHTML` to read; known where this compiler builds the module.
+/// which it leaves for `innerHTML` to read; known where this compiler or the native one builds
+/// the module ([`CheckCx::compiled_as_ours`]).
 fn content_value(cx: &CheckCx<'_, '_>, value: &JSXAttributeValue<'_>) -> Value {
     if let JSXAttributeValue::StringLiteral(literal) = value
-        && !cx.host_compiles()
+        && !cx.compiled_as_ours()
         && literal
             .value
             .as_str()
@@ -588,8 +589,10 @@ fn conflict(
     // browser's `innerHTML` parses its value as the element's RCDATA: the texts decide.
     let textarea = tag.eq_ignore_ascii_case("textarea");
     let server_text = if textarea {
+        let compiled_as_ours = cx.compiled_as_ours();
         let Some(text) = server_writers
             .textarea_text()
+            .filter(|text| compiled_as_ours || !text.compiler_dependent)
             .and_then(|text| text.server.as_deref())
             .and_then(solid_html::content::rcdata_text)
         else {
@@ -709,8 +712,10 @@ fn overwritten(
     // `<textarea>`'s are its RCDATA text as the compiler writes it, or its promoted default
     // value (review 3 of lane B, F1), compared below as the parser decodes it.
     let rcdata = if textarea {
+        let compiled_as_ours = cx.compiled_as_ours();
         let Some(text) = writers
             .textarea_text()
+            .filter(|text| compiled_as_ours || !text.compiler_dependent)
             .and_then(|text| solid_html::content::rcdata_text(&text.template))
         else {
             return;

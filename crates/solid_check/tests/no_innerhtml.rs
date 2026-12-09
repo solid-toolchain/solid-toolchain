@@ -31,6 +31,8 @@ struct Setup {
     compiles: bool,
     /// A client-only build: no server render, no hydration.
     client_only: bool,
+    /// The host attests the native `@solidjs/compiler` 2.0.3 (`RenderConfig::native_compiler`).
+    native: bool,
 }
 
 /// A `.jsx` file no TypeScript program checks, compiled for the DOM, no type layer.
@@ -42,6 +44,7 @@ const JSX: Setup = Setup {
     vite: false,
     compiles: false,
     client_only: false,
+    native: false,
 };
 
 /// [`JSX`] where the host attests Vite compiles it.
@@ -56,6 +59,14 @@ const TSX: Setup = Setup {
     vite: false,
     compiles: false,
     client_only: false,
+    native: false,
+};
+
+/// [`VITE`] with `@solidjs/vite-plugin`'s default compiler, the native `@solidjs/compiler`
+/// 2.0.3, attested.
+const NATIVE: Setup = Setup {
+    native: true,
+    ..VITE
 };
 
 /// [`JSX`] compiled by this compiler after the checks (a transform with checks): a quoted
@@ -97,6 +108,11 @@ fn run(setup: &Setup, source: &str) -> Vec<Diagnostic> {
             },
             server_render: if setup.client_only {
                 Known::Known(false)
+            } else {
+                Known::Unknown
+            },
+            native_compiler: if setup.native {
+                Known::Known(true)
             } else {
                 Known::Unknown
             },
@@ -1875,5 +1891,70 @@ fn textarea_rcdata_and_default_values_review3_f1() {
                 "{jsx}: {found:?}"
             );
         }
+    }
+}
+
+/// Review 4 of lane B, R4-B1 and R4-F1: what a compiler writes for a folded `<textarea>` default
+/// value and a quoted `innerHTML`'s text. `@solidjs/babel-plugin` 2.0.3 collapses the folded
+/// value's whitespace and keeps a quoted text's references raw; this compiler and the native
+/// `@solidjs/compiler` 2.0.3 (`@solidjs/vite-plugin` 3.0.x's default) keep the value raw and
+/// decode the references (twins `crates/solid_equiv/tests/native_compiler.rs`). With no
+/// compiler attested, a value the collapse changes is not compared; under ours or the native
+/// one, both read as ours.
+#[test]
+fn compiler_dependent_texts_review4() {
+    for jsx in [
+        r#"<textarea innerHTML="x" defaultValue={"\n\nx"} />"#,
+        r#"<textarea innerHTML={" x "} defaultValue={"  x  "} />"#,
+        r#"<textarea innerHTML={"a b"} defaultValue={"a\n   b"} />"#,
+        r#"<textarea innerHTML="x" defaultValue={"a\u00a0b"} />"#,
+    ] {
+        for setup in [
+            &JSX,
+            &VITE,
+            &CLIENT,
+            &Setup {
+                client_only: true,
+                ..VITE
+            },
+        ] {
+            assert_eq!(kinds(setup, jsx), Vec::<&str>::new(), "{jsx}");
+        }
+        let ours = kinds(&OURS, jsx);
+        assert!(!ours.is_empty(), "{jsx}");
+        assert_eq!(kinds(&NATIVE, jsx), ours, "{jsx}");
+        assert_eq!(
+            kinds(
+                &Setup {
+                    client_only: true,
+                    ..NATIVE
+                },
+                jsx
+            ),
+            kinds(
+                &Setup {
+                    client_only: true,
+                    ..OURS
+                },
+                jsx
+            ),
+            "{jsx}"
+        );
+    }
+    // A single space between non-space characters: every compiler writes it as is.
+    let plain = r#"<textarea innerHTML="x" defaultValue={"a b"} />"#;
+    assert_eq!(kinds(&CLIENT, plain), ["overwritten"]);
+    // R4-F1: a quoted text holding a reference reads as ours under the native compiler (it
+    // decodes `&amp;lt;` to `&lt;`, which the textarea's RCDATA reads as `<`).
+    for (jsx, expected) in [
+        (r#"<textarea innerHTML="&amp;lt;">&lt;</textarea>"#, &[][..]),
+        (
+            r#"<textarea innerHTML="&amp;lt;">x</textarea>"#,
+            &["conflict"][..],
+        ),
+    ] {
+        assert_eq!(kinds(&VITE, jsx), Vec::<&str>::new(), "{jsx}");
+        assert_eq!(kinds(&OURS, jsx), expected, "{jsx}");
+        assert_eq!(kinds(&NATIVE, jsx), expected, "{jsx}");
     }
 }

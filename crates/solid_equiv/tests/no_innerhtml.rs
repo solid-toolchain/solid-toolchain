@@ -1028,6 +1028,12 @@ fn rule(source: &str, ts: bool) -> Vec<Diagnostic> {
 
 /// [`rule`], in a client-only build when `client_only` (no hydration, no server render).
 fn rule_in(source: &str, ts: bool, client_only: bool) -> Vec<Diagnostic> {
+    rule_with(source, ts, client_only, false)
+}
+
+/// [`rule_in`], the host attesting the native `@solidjs/compiler` 2.0.3 when `native`
+/// (`RenderConfig::native_compiler`).
+fn rule_with(source: &str, ts: bool, client_only: bool, native: bool) -> Vec<Diagnostic> {
     let allocator = Allocator::default();
     let dialect = if ts {
         SourceType::tsx()
@@ -1048,6 +1054,11 @@ fn rule_in(source: &str, ts: bool, client_only: bool) -> Vec<Diagnostic> {
         },
         server_render: if client_only {
             Known::Known(false)
+        } else {
+            Known::Unknown
+        },
+        native_compiler: if native {
+            Known::Known(true)
         } else {
             Known::Unknown
         },
@@ -2268,4 +2279,161 @@ fn children_overwritten_in_the_fresh_dom() {
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Review 4 of lane B, R4-B1 and R4-F1: a folded `<textarea>` default value and a quoted
+/// `innerHTML` text under the three client compilers: this one, the native `@solidjs/compiler`
+/// 2.0.3 (`@solidjs/vite-plugin` 3.0.x's default, the only one a project host attests:
+/// `RenderConfig::native_compiler`) and `@solidjs/babel-plugin` 2.0.3 (`compiler: "babel"`,
+/// which the host refuses to attest). Each probe renders the element with its `innerHTML`
+/// (`#t`) and without (`#u`) in the fresh client, and marks both live values. Ours and the
+/// native compiler agree on every probe (the value kept raw, the reference decoded); Babel
+/// collapses the value's whitespace and keeps the reference raw. The rule, with no compiler
+/// attested, is silent on each probe whose texts Babel changes; with the native compiler
+/// attested, it reports what ours shows (`children overwritten` in a client-only build: `#t`
+/// differs from `#u`).
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn compiler_dependent_texts_review4() {
+    // (the element with `innerHTML`, without it, (t, u) under ours and native, under Babel,
+    // whether a client-only build's rule reports under the native compiler)
+    type Probe = (
+        &'static str,
+        &'static str,
+        (&'static str, &'static str),
+        (&'static str, &'static str),
+        bool,
+    );
+    const PROBES: &[Probe] = &[
+        (
+            r#"<textarea id="t" innerHTML="x" defaultValue={"\n\nx"} />"#,
+            r#"<textarea id="u" defaultValue={"\n\nx"} />"#,
+            ("x", "\nx"),
+            ("x", "x"),
+            true,
+        ),
+        (
+            r#"<textarea id="t" innerHTML={" x "} defaultValue={"  x  "} />"#,
+            r#"<textarea id="u" defaultValue={"  x  "} />"#,
+            (" x ", "  x  "),
+            (" x ", " x "),
+            true,
+        ),
+        (
+            r#"<textarea id="t" innerHTML={"a b"} defaultValue={"a\n   b"} />"#,
+            r#"<textarea id="u" defaultValue={"a\n   b"} />"#,
+            ("a b", "a\n   b"),
+            ("a b", "a b"),
+            true,
+        ),
+        (
+            r#"<textarea id="t" innerHTML="&amp;lt;">&lt;</textarea>"#,
+            r#"<textarea id="u">&lt;</textarea>"#,
+            ("<", "<"),
+            ("&lt;", "<"),
+            false,
+        ),
+        (
+            r#"<textarea id="t" innerHTML="&amp;lt;">x</textarea>"#,
+            r#"<textarea id="u">x</textarea>"#,
+            ("<", "x"),
+            ("&lt;", "x"),
+            true,
+        ),
+    ];
+    let installed = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../node_modules/.pnpm/@solidjs+compiler@2.0.3/node_modules");
+    let official = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("official-2.0.3");
+    let link = official.join("node_modules");
+    if !link.exists() {
+        std::fs::create_dir_all(&official).unwrap();
+        std::os::unix::fs::symlink(installed.canonicalize().unwrap(), &link).unwrap();
+    }
+    let ours = Backend::parse("ours").unwrap();
+    let native = Backend::parse(&format!("official:{}", official.display())).unwrap();
+    let module = |with: &str, without: &str| {
+        format!(
+            "import {{ render, isServer }} from \"@solidjs/web\";\nexport const App = () => <div>{with}{without}</div>;\nif (!isServer) {{\n  render(() => <App />, document.body);\n  m(document.getElementById(\"t\").value);\n  m(document.getElementById(\"u\").value);\n}}\n"
+        )
+    };
+    let sources: Vec<String> = PROBES
+        .iter()
+        .map(|(with, without, ..)| module(with, without))
+        .collect();
+    let requests: Vec<_> = sources
+        .iter()
+        .flat_map(|source| {
+            [false, true].map(|hydratable| {
+                serde_json::json!({ "source": source, "hydratable": hydratable, "dev": false })
+            })
+        })
+        .collect();
+    let babel: Vec<String> = serde_json::from_slice(&node(
+        "babel.cjs",
+        &serde_json::to_string(&requests).unwrap(),
+    ))
+    .unwrap();
+    let mut input = Vec::new();
+    for (index, source) in sources.iter().enumerate() {
+        for (name, backend) in [("ours", &ours), ("native", &native)] {
+            let key = format!("review4/{index}/{name}");
+            let compile = |mode: Mode| match backend.compile(&key, "probe.jsx", source, mode) {
+                Ok(code) => code,
+                Err(error) => format!("throw new Error({:?});", format!("compile: {error}")),
+            };
+            input.push(serde_json::json!({
+                "key": key,
+                "env": "production",
+                "client": compile(Mode::Dom),
+                "hydrate": compile(Mode::DomHydratable),
+                "server": "",
+            }));
+        }
+        input.push(serde_json::json!({
+            "key": format!("review4/{index}/babel"),
+            "env": "production",
+            "client": babel[index * 2],
+            "hydrate": babel[index * 2 + 1],
+            "server": "",
+        }));
+    }
+    let stdout = node("modes.cjs", &serde_json::to_string(&input).unwrap());
+    let results: Vec<serde_json::Value> = serde_json::from_slice(&stdout).unwrap();
+    let mut failures = Vec::new();
+    for (index, (with, _, ours_values, babel_values, native_reports)) in PROBES.iter().enumerate() {
+        for (result, (compiler, (t, u))) in results[index * 3..index * 3 + 3].iter().zip([
+            ("ours", ours_values),
+            ("native", ours_values),
+            ("babel", babel_values),
+        ]) {
+            let marks = &result["client"];
+            if *marks != serde_json::json!([t, u]) {
+                failures.push(format!(
+                    "{with} {compiler}: {marks}, expected [{t:?}, {u:?}], errors {}",
+                    result["errors"]
+                ));
+            }
+        }
+        let kinds = |client_only: bool, native: bool| -> Vec<&'static str> {
+            rule_with(&sources[index], false, client_only, native)
+                .iter()
+                .map(|diagnostic| kind(&diagnostic.message))
+                .collect()
+        };
+        // No compiler attested: where Babel's texts differ from ours, silent.
+        if ours_values != babel_values && !kinds(true, false).is_empty() {
+            failures.push(format!("{with}: reported with no compiler attested"));
+        }
+        let native_kinds = kinds(true, true);
+        if native_kinds.contains(&"overwritten") != *native_reports {
+            failures.push(format!(
+                "{with}: under the native compiler {native_kinds:?}, expected overwritten {native_reports}"
+            ));
+        }
+        // A report is a value that shows instead of the children's.
+        if *native_reports && ours_values.0 == ours_values.1 {
+            failures.push(format!("{with}: reported, and the values agree"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

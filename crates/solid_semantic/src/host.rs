@@ -390,6 +390,14 @@ pub struct RenderConfig {
     /// Whether the compiler binds reactive values in an effect (`effectWrapper`, on by
     /// default): with it off, every value is written once and nothing is run again.
     pub effect_wrapper: Known<bool>,
+    /// The module's JSX is compiled by the native `@solidjs/compiler` at 2.0.3, the release
+    /// read, as `@solidjs/vite-plugin` 3.0.x runs it by default (no `compiler: "babel"`): a
+    /// project host's reading of the one config that compiles it
+    /// (`solid_project::builds::compile`). Its output agrees with this compiler's on what the
+    /// rules read of a quoted attribute's text (references decoded, backslashes kept) and of a
+    /// folded `<textarea>` value (kept raw), twins
+    /// `crates/solid_equiv/tests/native_compiler.rs`. Only `Known(true)` attests anything.
+    pub native_compiler: Known<bool>,
     /// The static marker the compiler reads (`staticMarker`): known only where the host attests
     /// it (a compile's own option; a project's `staticMarker`; a Vite config read whole, which
     /// passes none, so the compiler's default). The analysis reads its own
@@ -615,6 +623,7 @@ impl RenderConfig {
         vite_env: Known::Unknown,
         uninstrumented: Uninstrumented::UNKNOWN,
         effect_wrapper: Known::Unknown,
+        native_compiler: Known::Unknown,
         static_marker: Known::Unknown,
         built_ins: Known::Unknown,
         property_reads_kept: Known::Unknown,
@@ -656,6 +665,7 @@ impl RenderConfig {
             vite_env: self.vite_env.or(under.vite_env),
             uninstrumented: self.uninstrumented.or(under.uninstrumented),
             effect_wrapper: self.effect_wrapper.or(under.effect_wrapper),
+            native_compiler: self.native_compiler.or(under.native_compiler),
             static_marker: self.static_marker.or(under.static_marker),
             built_ins: self.built_ins.or(under.built_ins),
             property_reads_kept: self.property_reads_kept.or(under.property_reads_kept),
