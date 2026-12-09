@@ -768,6 +768,13 @@ pub fn run_typed(
     shared: &Shared,
 ) -> Checked {
     let mut out = Checked::default();
+    // Another JSX runtime compiles the module (`Host::jsx_elsewhere`: its package names React's
+    // or Preact's and none of Solid's): it is not Solid code, and every rule's premise (Solid's
+    // components, props, reactivity, JSX) fails there. Nothing is checked (the lane A delta:
+    // `no-destructure` on a React site's components).
+    if options.host.jsx_elsewhere {
+        return out;
+    }
     // A pragma TypeScript versions may read apart (`solid_semantic::pragmas::ambiguous`): whether
     // TypeScript checks the file is unknowable, so every rule whose reports rest on it
     // ([`Needs::COVERAGE`]) is silent there, neither reporting nor asking the host.

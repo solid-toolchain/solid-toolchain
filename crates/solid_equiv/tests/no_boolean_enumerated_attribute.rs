@@ -47,10 +47,6 @@ enum Agree {
     /// observable (review-a B2: no text, so maybe no box; an image whose `src` may not load; a
     /// style or a construct that may keep a press from it in the module).
     Unobservable,
-    /// Reported: Solid prints the boolean's text (the server's markup is in the other state),
-    /// and user code elsewhere in the module writes the attribute at mount (a sibling's `ref`),
-    /// which the client's readings show (#85 item 4: code at mount is not asked).
-    WrittenAtMount,
 }
 
 struct Probe {
@@ -593,7 +589,7 @@ fn draggable_states_agree_with_the_rule() {
     let mut checked = 0usize;
     for (index, probe) in PROBES.iter().enumerate() {
         let reports = reported(&rule_source(probe.jsx), Known::Known(false));
-        let reported_probe = matches!(probe.agree, Agree::No | Agree::WrittenAtMount);
+        let reported_probe = probe.agree == Agree::No;
         if reports != reported_probe {
             failures.push(format!("{}: reported {reports}", probe.jsx));
         }
@@ -608,10 +604,6 @@ fn draggable_states_agree_with_the_rule() {
                         Agree::No | Agree::Unobservable => state == probe.meant,
                         Agree::Yes => state != probe.meant,
                         Agree::Unasserted => false,
-                        // The server prints the boolean's text; the clients read what the
-                        // `ref` wrote over it.
-                        Agree::WrittenAtMount if line.contains(" server: ") => state == probe.meant,
-                        Agree::WrittenAtMount => state != probe.meant,
                     };
                     if wrong {
                         failures.push(format!("{}: {line}", probe.jsx));
@@ -689,7 +681,7 @@ fn hydration_keeps_the_server_s_state() {
         let alone = reported(&source, Known::Known(false));
         for hydratable in [Known::Known(true), Known::Unknown] {
             let hydrating = reported(&source, hydratable.clone());
-            let held = probe.root && matches!(probe.agree, Agree::No | Agree::WrittenAtMount);
+            let held = probe.root && probe.agree == Agree::No;
             if (hydrating && !alone) || (held && !hydrating) {
                 failures.push(format!(
                     "hydration ({hydratable:?}): reported {hydrating}, {alone} alone: {source}"
@@ -728,9 +720,6 @@ fn hydration_keeps_the_server_s_state() {
                 Agree::No | Agree::Unobservable => state == probe.meant,
                 Agree::Yes => state != probe.meant,
                 Agree::Unasserted => false,
-                // The server's markup holds the boolean's text; a client the `ref`'s write.
-                Agree::WrittenAtMount if run.starts_with("server") => state == probe.meant,
-                Agree::WrittenAtMount => state != probe.meant,
             };
             if wrong {
                 failures.push(format!("{} {run}: {tree}", probe.jsx));

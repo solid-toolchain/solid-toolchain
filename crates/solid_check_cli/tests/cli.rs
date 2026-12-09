@@ -4183,8 +4183,9 @@ fn the_manifests_say_whose_jsx_and_which_browser() {
         }
     };
     let config = r#"{ "render": { "generate": "dom", "hydratable": false } }"#;
-    let aria =
-        "export const A = (p) => <button role=\"radio\" aria-checked={p.a === p.b}>x</button>;\n";
+    // A component that destructures its props too (`solid/no-destructure`): every rule is
+    // silent on a React package's module (the lane A delta: a React site in a Solid repo).
+    let aria = "export const A = (p) => <button role=\"radio\" aria-checked={p.a === p.b}>x</button>;\nexport const B = ({ label }) => <b>{label}</b>;\n";
     let dir = std::env::temp_dir().join(format!("solid-check-cli-{}-jsx", std::process::id()));
     write(
         &dir,
@@ -4218,6 +4219,8 @@ fn the_manifests_say_whose_jsx_and_which_browser() {
             "--no-packages",
             "--rule",
             "solid/no-boolean-enumerated-attribute=error",
+            "--rule",
+            "solid/no-destructure=error",
             "--format",
             "json",
         ],
@@ -4225,6 +4228,25 @@ fn the_manifests_say_whose_jsx_and_which_browser() {
     let reported: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|_| {
         panic!("{stdout}\n{stderr}");
     });
+    let mut destructured: Vec<&str> = reported["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|file| {
+            file["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|diagnostic| diagnostic["rule"] == "solid/no-destructure")
+        })
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    destructured.sort_unstable();
+    assert_eq!(
+        destructured,
+        ["app/src/a.jsx", "mixed/src/a.jsx"],
+        "{stdout}"
+    );
     let mut paths: Vec<&str> = reported["files"]
         .as_array()
         .unwrap()
