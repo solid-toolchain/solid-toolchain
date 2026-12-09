@@ -4,11 +4,12 @@ on:
   push:
     branches: [main]
   # A draft pull request runs nothing (`changes` is skipped, so every job is) and `ci-ok` fails
-  # on it, so a draft never satisfies the required check; marking it ready starts the full run.
+  # on it, so a draft never satisfies the required check; marking it ready starts the light run
+  # (clippy and the debug tests the change reaches: never a gate).
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-  # The merge queue: the full tier (every job, every test) once per group, before any merge
-  # (a documentation-only group: only the tests that read it, as on a pull request).
+  # The merge queue, the only full gate: the full tier (every job, every test) once per group,
+  # before any merge (a documentation-only group: only the tests and jobs that read it).
   merge_group:
   workflow_dispatch:
     inputs:
@@ -38,30 +39,35 @@ env:
 
 jobs:
   # Two tiers (.github/scripts/tier.py):
-  # - pull request: the cheap tier, the jobs and tests the changed files can reach (their
-  #   packages, every package linking changed code, every package whose sources name a changed
-  #   file); the full tier when the change touches how anything builds (a Cargo.toml,
-  #   Cargo.lock, the toolchain, .cargo/, .config/, .github/, the JavaScript toolchain) or a file
-  #   the script cannot place;
+  # - pull request: the light tier, always, never a gate: `lint` (clippy, rustfmt, the
+  #   lockfiles; not the types workspace) and the `rest` row of `rust` (every test target but the
+  #   corpus-scale ones) on the packages the changed files reach (their packages, every package
+  #   linking changed code, every package whose sources name a changed file); on every package
+  #   (`all()`) when the change touches how anything builds (a Cargo.toml, Cargo.lock, the
+  #   toolchain, .cargo/, .config/, .github/, the JavaScript toolchain, the corpus definition),
+  #   a file the script cannot place, or git could not list the files. Never on a pull request:
+  #   the harness, solid-equiv, both scaling gates, the corpus ledger, js, the Windows mapper,
+  #   the types workspace, the builds without default features, the corpus-scale shard;
   # - merge group (the merge queue, which every merge passes: one group at a time), manual run:
   #   the full tier, every job and every test (except documentation alone, below). The queue is
-  #   the gate for what the cheap tier skipped; main requires `ci-ok` on both.
+  #   the only full gate; main requires `ci-ok` on both.
   # - push to main: only the cache builds (`tested`, below).
   #
   # The files: push to main, the pushed range; pull request, the PR against its base; merge
   # group, the group against main; a manual run, or a range git cannot diff: everything (the
   # full tier). Documentation alone (every file under docs/ or a *.md outside the test inputs:
   # conformance/, fixtures, examples, __tests__) runs, in any event, only the tests whose
-  # sources name it (the rule lists read docs/rules/ and the READMEs); none: `code` is false and
-  # every job below reports skipped, never pending.
+  # sources name it (the rule lists read docs/rules/ and the READMEs; in a merge group, the jobs
+  # whose files name it too); none: `code` is false and every job below reports skipped, never
+  # pending.
   #
-  # `tested`: every push to main. The merge queue's full run (and the pull request's own)
-  # tested the change before it merged, so main repeats no test: the jobs that save
+  # `tested`: every push to main. The merge queue's full run tested the change before it
+  # merged, so main repeats no test: the jobs that save
   # no cache are skipped, the jobs that save one on main (rust-cache `save-if` main) only build,
   # and only when their cache key missed (an exact hit saves nothing). Every other event runs
   # everything. Known gaps, accepted:
   #   - crash parity's seed rotates by commit SHA: a push to main adds no rotation step;
-  #   - the runner image may have changed since the pull request's run;
+  #   - the runner image may have changed since the merge queue's run;
   #   - a merge without the queue (an administrator's) is not retested on top of main.
   changes:
     name: changes
@@ -109,9 +115,9 @@ jobs:
       - name: The tier script's cases
         run: python3 .github/scripts/test_tier.py
       # The tier, the jobs it runs and the `rust` job's rows: the corpus-scale shard, the rest,
-      # the builds without default features (on push to main: only the rows that save a cache).
-      # A pull request whose files git could not list runs the full tier (an empty list is not
-      # a pull request's to the script).
+      # the builds without default features (on push to main: only the rows that save a cache;
+      # on a pull request: only `rest`). A pull request whose files git could not list runs the
+      # light tier on every package; any other event, the full tier.
       - id: tier
         env:
           EVENT: ${{ github.event_name }}
@@ -220,7 +226,8 @@ jobs:
       # (the step before). Every other test binary is compiled from the same code with the same
       # cfgs as there, so it passes or fails as it does there (.github/scripts/feature-variant-tests.py).
       # The doctests stay on `cargo test` (nextest does not run them).
-      # (In the cheap tier, only those of them the changes reach (`FILTER`); none: no build.)
+      # (In a documentation-only merge group, only those of them the changes reach (`FILTER`);
+      # none: no build. Never on a pull request.)
       - if: env.RUN == 'test' && matrix.variant != 'default'
         name: cargo test (no-default-features; the packages it can change)
         env:
@@ -283,8 +290,9 @@ jobs:
   #   own Cargo.lock. The type layer against the real tsrs (solid_types_tsrs), and solid-check's
   #   and solid-lsp's own suites (crates/*/tests) run against the binaries with tsrs linked, the
   #   type tests included (`cfg(feature = "types")`).
-  # Cheap tier: clippy, rustfmt and the lockfiles when a Rust source changed (`lint`), the
-  # types workspace when the changes reach what it links or the test files it compiles (`types`).
+  # Pull request (light tier): clippy, rustfmt and the lockfiles when a Rust source, a build
+  # file, tools/types or an unplaced file changed (`lint`); never the types workspace (`types`:
+  # the merge queue's, or a documentation-only group's that reaches the test files it compiles).
   lint:
     name: clippy, lockfiles, types workspace (tsrs)
     needs: changes
@@ -414,8 +422,8 @@ jobs:
       - name: The fix check
         run: cargo nextest run --locked -p solid_fuzz --release --test fixes --run-ignored all
 
-  # The scaling gate (crates/solid_scaling, FACTS2 Z; its README), on every pull request that
-  # touches code: every shape of the catalog (siblings, nesting, references, size; each
+  # The scaling gate (crates/solid_scaling, FACTS2 Z; its README), in the merge queue (never on
+  # a pull request): every shape of the catalog (siblings, nesting, references, size; each
   # construct in each context) under every workload (the compiler in every output mode,
   # solid-check with every rule) at n, 2n and 4n, by two exact meters in one build
   # (coverage/cargo: every crate of the graph with LLVM's coverage counters): the counters,
@@ -491,12 +499,17 @@ jobs:
             < <(grep -vxF -f <(tr ' ' '\n' <<<"$EXCLUDE") <<<"$tests")
           crates/solid_scaling/coverage/cargo test -p solid_scaling --release --lib --bins "${args[@]}" -- --nocapture
           crates/solid_scaling/coverage/cargo test -p solid_scaling --release --doc
-      # The corpus gate by counters: the sample measured on the base (the checkout's first
-      # parent: the pull request's base branch) and on this checkout, in this job; fails past +1%
-      # of the base's total or +2% of a workload's sum (crates/solid_scaling/scripts/corpus-gate.sh).
+      # The corpus gate by counters: the sample measured on the base and on this checkout, in
+      # this job; fails past +1% of the base's total or +2% of a workload's sum
+      # (crates/solid_scaling/scripts/corpus-gate.sh). The base: in a merge group, the group's
+      # base on main (the whole group at once: the checkout's first parent is the previous pull
+      # request of the group, and no pull request runs this gate itself); otherwise the
+      # checkout's first parent.
       - name: The corpus gate (counters, against the base)
         if: ${{ !cancelled() && needs.changes.outputs.tested != 'true' }}
-        run: crates/solid_scaling/scripts/corpus-gate.sh counters "" corpus-counters.md
+        env:
+          GATE_BASE: ${{ github.event.merge_group.base_sha }}
+        run: crates/solid_scaling/scripts/corpus-gate.sh counters "$GATE_BASE" corpus-counters.md
       - name: The pin lines today's counts describe (on failure)
         if: ${{ failure() }}
         run: |
@@ -511,7 +524,8 @@ jobs:
           path: scaling-counters.tsv
           if-no-files-found: ignore
 
-  # The scaling gate's backstop by instruction counts, on every pull request that touches code:
+  # The scaling gate's backstop by instruction counts, in the merge queue (never on a pull
+  # request):
   # callgrind on the cover (generated by `solid-scaling instructions --cover` from the catalog
   # and the pins, never committed: every construct and every pattern@context pair, under the 7
   # workloads; `solid-scaling cover` lists it), against
@@ -601,13 +615,15 @@ jobs:
       - name: Callgrind on the cover
         if: needs.changes.outputs.tested != 'true' && matrix.id == 'cover'
         run: cargo run -p solid_scaling --release -- instructions --cover --report scaling-cover.md
-      # The corpus gate by instructions: the sample under every workload on the base (the
-      # checkout's first parent) and on this checkout, on this runner; fails past +1% of the
-      # base's total or +2% of a workload's sum (per-file breakdown;
-      # crates/solid_scaling/scripts/corpus-gate.sh).
+      # The corpus gate by instructions: the sample under every workload on the base (as in
+      # `scaling`: a merge group's base on main, otherwise the checkout's first parent) and on
+      # this checkout, on this runner; fails past +1% of the base's total or +2% of a workload's
+      # sum (per-file breakdown; crates/solid_scaling/scripts/corpus-gate.sh).
       - name: Callgrind on the corpus sample (against the base)
         if: ${{ !cancelled() && needs.changes.outputs.tested != 'true' && matrix.id == 'parity-corpus' }}
-        run: crates/solid_scaling/scripts/corpus-gate.sh instructions "" corpus-instructions.md
+        env:
+          GATE_BASE: ${{ github.event.merge_group.base_sha }}
+        run: crates/solid_scaling/scripts/corpus-gate.sh instructions "$GATE_BASE" corpus-instructions.md
       - name: Report
         if: ${{ always() }}
         run: |
@@ -969,7 +985,7 @@ jobs:
         working-directory: packages/compiler
         run: node scripts/corpus.mjs run
 
-  # The one check the ruleset on main requires, on the pull request's run (the cheap tier) and
+  # The one check the ruleset on main requires, on the pull request's run (the light tier) and
   # on the merge queue's (the full tier): every job above passed or was skipped (one the tier
   # left out, documentation no test reads, a main commit already tested). Listing
   # each job as a required check would break whenever one is renamed or a matrix row changes.
