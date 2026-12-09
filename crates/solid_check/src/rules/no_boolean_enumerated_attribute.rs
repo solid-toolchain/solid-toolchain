@@ -1,138 +1,78 @@
-//! `solid/no-boolean-enumerated-attribute`: a boolean written to `draggable`, `autocorrect`,
-//! `spellcheck` on a text field or an ARIA state, enumerated attributes whose keywords are
-//! `"true"` and `"false"` (`"on"`/`"off"`), where what Solid 2.0.4 prints for the boolean is not
-//! the keyword it names (eslint-plugin-solid's rule of the same name, narrowed to what the facts
-//! prove).
+//! `solid/no-boolean-enumerated-attribute`: a boolean written to `autocorrect`, `spellcheck`
+//! on a text field or an ARIA state, enumerated attributes whose keywords are `"true"` and
+//! `"false"` (`"on"`/`"off"`), where what Solid 2.0.4 prints for the boolean is not the keyword
+//! it names and the state it leaves is observable (eslint-plugin-solid's rule of the same name,
+//! narrowed to what the facts prove).
 //!
 //! Solid writes a boolean to an attribute as `setAttribute` does on the client and
 //! `ssrAttribute` on the server (`effective::print`: `true` prints `""`, `false` removes the
-//! attribute). Neither is a keyword of `draggable`: the attribute is then in its `auto` state,
-//! where the element's own default decides (HTML, "The `draggable` attribute"). The report
-//! states only that (the printed value is no keyword), but it is made only where the wrong
-//! state is observable: a press on the element can start a drag (or, for `false` on an
-//! `<img>`, does), which needs the program's whole style picture known (below, "The style
-//! picture"; review-a B2). Two cases are reported, the ones where the element's default is the
-//! other state than the boolean names:
+//! attribute).
 //!
-//! - **`true`** (bare, or a value the constants fold to `true`) on an HTML element whose
-//!   `auto` state is not draggable: every element checked but `img` and `embed` (an `a`/`area`
-//!   with an `href` is draggable too, and is no breakout tag: never checked).
-//! - **`false`** on an `<img>`, whose `auto` state is draggable.
+//! **`draggable` is not reported** (owner, 2026-12-10). A boolean there leaves the element in
+//! its `auto` state, but whether that state is observable is whether a press on the element
+//! starts a drag: the page's styles and layout decide it (`pointer-events`, `display`, an
+//! overlay, a cancelling listener, an image that does not load), which no static fact here
+//! reads. A browser-backed check may revisit it.
 //!
 //! # What the facts decide
 //!
 //! - **The element is an HTML element** in every parse: its tag leaves foreign content for
-//!   HTML wherever it is written (`solid_plan::breaks_out`, the tree builder's list). Not an
-//!   SVG or MathML element (which has no `draggable`), a custom element, a component, nor a
-//!   universal renderer's tag (`universal_tag`, `RenderConfig::dom_tag`).
+//!   HTML wherever it is written (`solid_plan::breaks_out`, the tree builder's list) for
+//!   `autocorrect`; a native tag in the client's template for the others. Not an SVG or
+//!   MathML element, a custom element, a component, nor a universal renderer's tag
+//!   (`universal_tag`, `RenderConfig::dom_tag`).
 //! - **The value is the boolean**: the constants (`CheckCx::attribute_value`) know it as one
 //!   value, `Value::Known(Const::Bool(..))`, or the attribute is bare. A choice of values
 //!   (`Value::OneOf`) is not proof that the boolean is ever written, nor a fold that holds only
-//!   while the realm's built-ins are intact (`Values::relies_on_builtins`: `String(x)`,
-//!   `.join()`, ...), which a program may replace.
+//!   while the realm's built-ins are intact (`Values::relies_on_builtins`).
 //! - **The element is built**: it is in its template's tree as a fresh client builds it
-//!   (`Render::built_where_placed`: a component's JSX child or prop, imported or not, a
-//!   conditional's branch, read from that template's root down, as the client clones it and
-//!   the component inserts the clone through the DOM; whether the component renders it is the
-//!   reach question, as for any root. Not where the parser drops or replaces it, `<select>`,
-//!   an `<option>` a `select` may be open around, an ancestor's `innerHTML`, `<template>`,
+//!   (`Render::built_where_placed`). Not where the parser drops or replaces it (`<select>`, an
+//!   `<option>` a `select` may be open around, an ancestor's `innerHTML`, `<template>`,
 //!   `<noscript>`, a family with an HTML element in foreign content, a client property that
-//!   may replace children). An inserted expression beside the element leaves it in place
-//!   (Solid inserts at a marker and reconciles only what it inserted). An ancestor's `ref`
-//!   or spread is read as the render facts' `placed_unless_refs`, where the rule proves it
-//!   writes nothing: a `ref` that only keeps the element (`CheckCx::ref_writes_nothing`) and
-//!   a spread whose keys the module spells, each a plain attribute's
-//!   (`CheckCx::spreads_closed`); an element's own `ref` and `innerHTML` replace its children
-//!   alone. A closed spread's values are primitives (a literal, a constant the facts fold to a
-//!   string, number, boolean, `null` or `undefined` without the realm's built-ins): an object
-//!   or a function there may be a ref, a handler or a getter the runtime runs (review-a B4).
-//!   And evaluating the spread runs no user code (`CheckCx::runs_no_code`: no call but a
-//!   plain signal's read, no member read, no assignment, no conversion of an unknown value,
-//!   in the values and in a `?:`'s test or a `&&`'s left side): a prop's getter, a call or a
-//!   setter there may queue a write of the attribute (review lane-a, runtime twins
-//!   `LATE_WRITERS`).
-//!   Code a `ref`, a spread or a custom element
-//!   elsewhere in the module runs at mount is not asked
-//!   (#85 item 4): it may move the element or write the attribute afterwards, as any later
-//!   code may, and the report states what Solid prints for the boolean, not what later code
-//!   does. The element's own `ref` or spread is a writer of the attribute (below), unless the
-//!   `ref` only keeps the element (a `let`/`var` it assigns, a proven signal setter, a key of
-//!   a `const` object read only as `r.key`, a literal kept in a `let`:
-//!   `CheckCx::ref_writes_nothing`), every read of what keeps it runs no code with the element
-//!   (a test, `!`, `typeof`, `===`, the left of `&&`; not exported: review lane-a B6, an
-//!   effect handed the getter may write `el["drag" + "gable"]`, which no token names), and the
-//!   spread is closed. A `ref` that calls `focus`, `blur` or `select` is a writer: focusing
-//!   runs the page's focus listeners, which may write anything (review-a B4).
+//!   may replace children). An ancestor's `ref` or spread is read as the render facts'
+//!   `placed_unless_refs`, where the rule proves it writes nothing: a `ref` that only keeps
+//!   the element (`CheckCx::ref_writes_nothing`) and a closed spread
+//!   (`CheckCx::spreads_closed`: keys the module spells, each a plain attribute's, primitive
+//!   values, no user code run to evaluate it).
 //! - **The attribute is what the element keeps**, in each web mode (DOM, hydratable DOM, SSR,
-//!   hydratable SSR): the mode emits the element (`Render::emitted`), and the `draggable`
-//!   sink's writers (`Render::writers`) decide this attribute with no reason that anything else
-//!   on the element writes it (a spread, a ref, another spelling, a custom element, a family
-//!   the parser may rebuild: JSX in an attribute value of it, HTML in foreign content; a
-//!   hydrating client that adopts the server's markup writes nothing of its own, and that
-//!   markup is the hydratable server's). The reasons are read per cause in each mode (C8):
-//!   raw server HTML elsewhere in the module (`MARKUP_RAW`: a spread or a custom element
-//!   anywhere, an `innerHTML`, a `<script>`) is no such reason. It may keep the parser from
-//!   building the element (a `<plaintext>` before it reads the rest as text), never build it
-//!   with another `draggable`: an element built from the start tag holds the attributes the
-//!   tag writes (a clone the adoption agency makes too), so in every run that builds it the
-//!   state is the one reported.
+//!   hydratable SSR): the mode emits the element (`Render::emitted`), and the sink's writers
+//!   (`Render::writers`) decide this attribute with no reason that anything else on the
+//!   element writes it (a spread, a ref, another spelling, a custom element, a family the
+//!   parser may rebuild). The element's own `ref` is a writer unless it only keeps the element
+//!   (`CheckCx::ref_writes_nothing`), and its spread unless closed. Raw server HTML elsewhere
+//!   in the module (`MARKUP_RAW`) is no such reason: an element built from its start tag holds
+//!   the attributes the tag writes.
 //! - **What a hydrating client adopts**: where the project may hydrate (neither
 //!   `hydratable: false` nor `serverRender: false`), the client adopts whatever element the
-//!   server printed at that place, which another JSX branch (`isServer`, a prop) may have
-//!   printed with the keyword: the writers of this node alone do not decide it (sol-pr22-r2
-//!   B1). There the element's JSX must run whenever its function runs, in the client's build
-//!   and the server's (`CheckCx::reach`: `Run::Runs` in both, no undecided condition and no
-//!   component between them): the server, rendering that function, prints this element, as
-//!   every mode does above, and the client adopts it. That both render the same functions at
-//!   the same places is hydration's premise, which the program must not break above the
-//!   element: no module of the program names a construct that branches on the build
-//!   (`ProgramScan::builds_agree`: `isServer`, `import.meta.env.SSR`, `typeof window`, ...;
-//!   review-a B1, a parent rendering `isServer ? <Server /> : <Client />` around it), read from
-//!   the root and each module's syntax tree (review lane-a B1: `typeof` of any global in any
-//!   spelling, `import.meta` but the keys both builds share, the global object read, an
-//!   import of a package not Solid's own, whose export conditions or code may differ, a
-//!   relative import the scan does not read: outside the root, in a `build/` directory, a
-//!   link; a Vite configuration that defines per build; a global one build may lack read where
-//!   a `try` or an error boundary may catch the throw); with no root read, silent. Where the host attests one build, the client's (`serverRender: false`), only that
-//!   build runs it: a condition the build may decide through state (`Why::Entangled`, an
-//!   environment read kept in a `let`) is then that build's runtime data, as any data
-//!   condition is.
+//!   server printed at that place. There the element's JSX must run whenever its function
+//!   runs, in the client's build and the server's (`CheckCx::reach`: `Run::Runs` in both),
+//!   and no module of the program branches on the build (`ProgramScan::builds_agree`:
+//!   `isServer`, `import.meta.env.SSR`, `typeof window`, an import of a package not Solid's
+//!   own, a module the scan does not read, ...); with no root read, silent. Where the host
+//!   attests one build, the client's (`serverRender: false`), only that build runs it.
 //! - **What it prints**: `effective::print`'s attribute row, in that mode: `""` for `true`,
 //!   absent for `false`.
-//! - **A build may render it**: the mode facts (`CheckCx::reach`, `Run::possible`) do not rule
-//!   out both builds.
-//! - **TypeScript**: Solid 2.0.4's JSX types declare `draggable?: "true" | "false" | undefined
-//!   | false`; a project's own JSX types may reject `false` too. Every value goes through the
-//!   gate (`report_where_accepted`): reported in a file TypeScript does not check, and in a
-//!   checked one only where the type layer says TypeScript reports none of [`REJECTED`] in the
-//!   attribute (TS2322, and the value diagnostics a folding expression may raise there, as
-//!   TS2367 or TS2352: sol-pr22-r2 B3).
-//!
-//! - **The style picture** (`draggable` only, `drag_happens`): reported only where a press on
-//!   the element starts a drag, which needs every fact that may stop it known. The host's
-//!   root scan (`solid_semantic::program::ProgramScan::styles_known`, `CheckCx::program_facts`)
-//!   says the program has none of them: every stylesheet plain CSS whose declarations are
-//!   paint-only or box-preserving, or in rules whose selectors need a class or id no element of
-//!   the program carries (review lane-a F3), no style tool that generates CSS, no module or
-//!   page naming a style or interaction construct (`STYLE_TOKENS`: `style`, `pointer-events`,
-//!   `inert`, `hidden`, `<dialog`, `addEventListener`, `dragstart`, `mousedown`, `innerHTML`,
-//!   ...), no package that may inject one. Every `draggable` the program names is a JSX
-//!   attribute (an ancestor's drags instead in one state only: the drag still differs). The
-//!   element has no `width`/`height` that sizes it but a positive one on a loaded `<img>`,
-//!   and a box: for `true`, static text (not a `table`, `head`, `meta` or `body`, which lay
-//!   none out as a text box); an `<img>`'s `src` loads an image with area (a `data:` URL, or
-//!   an image file under the root or its `public/` by its absolute path, no Vite `base`,
-//!   `root` or `publicDir`, or by the default import beside the module, whose bytes decode to
-//!   one: `solid_semantic::image`, a PNG, GIF or SVG read strictly; no `srcset` or `<picture>`
-//!   in the program: review lane-a B3). Anything unknown: silent.
-//!
-//!   A known limit: where a layout or interaction rule applies to some element of the program,
-//!   whether it covers, hides or disables this one depends on the rendered page's layout (the
-//!   content's sizes, the viewport), which no static fact holds; those programs are silent.
+//! - **TypeScript**: Solid 2.0.4's JSX types reject a boolean on most of these attributes;
+//!   every value goes through the gate (`report_where_accepted`): reported in a file
+//!   TypeScript does not check, and in a checked one only where the type layer says
+//!   TypeScript reports none of [`REJECTED`] in the attribute.
 //! - **The root's facts**: with no root read (`CheckCx::program_facts` none: a bare
 //!   `transform` or `check` without `projectRoot`), nothing is reported unless the host itself
-//!   compiles the module with Solid's transform (`Host::compiles`): which JSX runtime owns the
-//!   module, whether the builds agree and the style picture are the root's.
+//!   compiles the module with Solid's transform (`Host::compiles`), and `spellcheck` and the
+//!   ARIA states, which need the page, are silent.
+//! - **Where the element is mounted** (`spellcheck`, ARIA; review 4 B2): an ancestor decides
+//!   what the attribute shows (`spellcheck` is inherited; under `aria-hidden="true"`, `hidden`
+//!   or `inert` no state is exposed at all). Reported only where every element around it up to
+//!   the page is known (`CheckCx::mounted_marks`): the module renders it, through components it
+//!   owns and does not export, each used only as a JSX tag, up to its own `render`/`hydrate`
+//!   call into a mount point a page under the root holds (`document.getElementById("root")`,
+//!   `document.body`); no element on the way writes the mark (an attribute that may, a spread
+//!   that is not closed, a `ref` no fact answers), nor does the element itself (`hidden`,
+//!   `inert`); no other component stands around it (it renders its children where it
+//!   chooses) but Solid's control flow (`Show`, `For`, ...), which inserts them in place;
+//!   no page under the root writes the mark on any element, and no module writes it through
+//!   the DOM (`ProgramScan::marks`: `el.hidden = …`, `setAttribute("aria-hidden", …)`). An
+//!   exported component, rendered by another module, is not followed: silent.
 //!
 //! No fix: the keyword is not what Solid prints for the boolean, so not an equivalent
 //! rewrite.
@@ -148,13 +88,10 @@
 //! # A boolean of unknown value
 //!
 //! An expression whose operator always yields a boolean (`!x`, `===`, `<`, `in`, `instanceof`,
-//! `&&`/`||` of such: syntax alone, each converts its result whatever user code a `valueOf`, a
-//! `Symbol.hasInstance` or a proxy runs) prints `""` or nothing, never a keyword. On `draggable`
-//! both leave the element in its `auto` state, so the value changes nothing; on an ARIA state
-//! below, `true` is never written. Reported on the elements each attribute is checked on, with
-//! the same facts, both printed values checked. Not `??`, a conditional, a call, nor a type's
-//! word (Solid 2.0.4's types reject `boolean` on these attributes: TS2322 reports it in a
-//! checked file).
+//! `&&`/`||` of such: syntax alone, each converts its result) prints `""` or nothing, never a
+//! keyword: on an ARIA state, `true` is never written. Reported on the elements each state is
+//! checked on, with the same facts, both printed values checked. Not `??`, a conditional, a
+//! call, nor a type's word.
 //!
 //! # ARIA states
 //!
@@ -167,11 +104,10 @@
 //! `aria-hidden` the same exposure as `"false"`, and `aria-checked` a required state of its
 //! roles whose absence user agents read as they choose: `false` is silent there. Reported where
 //! the element's role supports the state (`aria-hidden`: every element): one `role` attribute
-//! the constants know as one token, or with none a `<button>`'s implicit role (an HTML element
-//! in the client's template; the server's markup in an `<svg>` or `<math>` a caller prints it
-//! in renders no `button`), and the element keeps that `role` (no spread, ref or other writer of
-//! it). A custom element (its own code may read the state) and a component are not checked.
-//! The same host, hydration, emission, writers and TypeScript facts as `draggable`.
+//! the constants know as one token, or with none a `<button>`'s implicit role, and the element
+//! keeps that `role` (no spread, ref or other writer of it), where the element is exposed (above,
+//! "Where the element is mounted"). A custom element (its own code may read the state) and a
+//! component are not checked.
 //!
 //! # `spellcheck`
 //!
@@ -180,31 +116,27 @@
 //! host, an HTML element whose constant `contenteditable` is bare, `""`, `"true"` or
 //! `"plaintext-only"`: removed, the field's spelling is checked as its ancestors' `spellcheck`
 //! or, with none, the browser's default for a text field (on) says, not off. `true` prints
-//! `""`, the true state. A spread on the field that is closed (`CheckCx::spreads_closed`)
-//! writes neither. Silent where a JSX element around it (across nested roots) writes
-//! `spellcheck` in any case or spreads other than a closed spread: inherited. An
-//! ancestor a component renders around it is not known; the message says the ancestors decide.
-//! Silent where the host's browser checks no spelling (`RenderConfig::spell_checker` known
-//! `false`: the project says so, or its manifests make it a VS Code extension, whose webviews
-//! wire no spell checker: microsoft/vscode#214367). The element must be an HTML one in the
-//! client's template, and the same host, hydration, emission, writers and TypeScript facts as
-//! `draggable` hold. With no root read and `spell_checker` not configured, silent: the root's
-//! manifests may say the browser checks no spelling.
+//! `""`, the true state. Reported where no element around it up to the page writes
+//! `spellcheck` or hides it (above, "Where the element is mounted"). Silent where the host's
+//! browser checks no spelling (`RenderConfig::spell_checker` known `false`: the project says
+//! so, or its manifests make it a VS Code extension, whose webviews wire no spell checker:
+//! microsoft/vscode#214367), and with no root read.
 //!
 //! # Not reported
 //!
-//! The other attributes the plugin names (`contenteditable`, `translate`,
-//! `writingsuggestions`, `spellcheck` but on a text field, and `autocorrect` on an inheriting
-//! element): `true` prints `""`, the true state's empty value default, and a removed one
-//! inherits from an ancestor or a form owner, which no fact here decides (sol-pr22 P2). An
-//! `<a>`/`<area>` (whether it has an `href`), an element in an SVG or MathML parent, a value
-//! the constants do not know and no operator makes a boolean.
+//! `draggable` (above). The other attributes the plugin names (`contenteditable`,
+//! `translate`, `writingsuggestions`, `spellcheck` but on a text field, and `autocorrect` on
+//! an inheriting element): `true` prints `""`, the true state's empty value default, and a
+//! removed one inherits from an ancestor or a form owner, which no fact here decides (sol-pr22
+//! P2). An element in an SVG or MathML parent, a value the constants do not know and no
+//! operator makes a boolean.
 //!
 //! # Cost
 //!
 //! One pass over the element's attributes; for a candidate, the mode facts' lookup and, per
 //! mode, hash lookups for the sinks' writers. Linear in the element. `spellcheck`: one walk of
-//! a module whose text names it, with a counter of the elements around.
+//! a module whose text names it. The mount positions (`spellcheck`, ARIA): one walk of the
+//! module on first use, a lookup per candidate after.
 
 use oxc_ast::ast::{
     BinaryOperator, Expression, JSXAttribute, JSXAttributeItem, JSXAttributeName,
@@ -218,6 +150,7 @@ use solid_plan::effective::{Mode, Reasons, Sink};
 use solid_semantic::Needs;
 use solid_semantic::host::{Build, Known};
 use solid_semantic::modes::{Run, Why};
+use solid_semantic::program::flags;
 use solid_semantic::values::{Const, Value};
 
 use crate::{Check, CheckCx, Visits};
@@ -232,11 +165,6 @@ pub(crate) const RULE: crate::RuleMeta =
 /// TS2352; an operator, TS2365; a comparison, TS2367, TS2839, TS2845; an always truthy or
 /// nullish operand, TS2872, TS2873).
 const REJECTED: [u32; 8] = [2322, 2352, 2365, 2367, 2839, 2845, 2872, 2873];
-
-/// Breakout tags whose `auto` state may be draggable (`img`), or whose element embeds content
-/// that may decide it (`embed`): `true` is not reported on them. (`a`, `area`, `object` and
-/// `iframe` are no breakout tags: never checked.)
-const DRAGGABLE_BY_DEFAULT: [&str; 2] = ["img", "embed"];
 
 /// The web modes a build may render the element in.
 const MODES: [Mode; 4] = [
@@ -317,7 +245,7 @@ impl Check for NoBooleanEnumeratedAttribute {
     }
 
     fn description(&self) -> &'static str {
-        "a boolean written to `draggable`, `spellcheck`, `autocorrect` or an ARIA state, which Solid prints as `\"\"` or nothing: not the keyword the boolean names"
+        "a boolean written to `spellcheck`, `autocorrect` or an ARIA state, which Solid prints as `\"\"` or nothing: not the keyword the boolean names"
     }
 
     fn needs(&self) -> Needs {
@@ -370,8 +298,10 @@ impl Check for NoBooleanEnumeratedAttribute {
 }
 
 /// The enumerated attributes checked on breakout tags (`AUTOCORRECT_INHERITING` for
-/// `autocorrect`).
-const ENUMERATED: [&str; 2] = ["draggable", "autocorrect"];
+/// `autocorrect`). Not `draggable`: whether its state is observable needs the page's styles
+/// and layout (whether a press reaches the element and starts a drag), which no fact here
+/// reads (owner, 2026-12-10).
+const ENUMERATED: [&str; 1] = ["autocorrect"];
 
 /// The elements that take `autocorrect` from their form owner when they have none of their own
 /// (HTML, "autocapitalize-and-autocorrect inheriting" elements): the form owner may be any
@@ -473,47 +403,24 @@ fn check(
     name: &str,
     attribute: &JSXAttribute<'_>,
 ) {
-    let Some(value) = written(cx, attribute, name == "draggable") else {
+    let Some(value) = written(cx, attribute, false) else {
         return;
     };
-    let reported = match (name, value) {
-        // `true` on an element whose `auto` state is not draggable; `false` on an `<img>`.
-        ("draggable", Written::Const(true)) => !DRAGGABLE_BY_DEFAULT.contains(&tag),
-        ("draggable", Written::Const(false)) => tag == "img",
-        // Either boolean leaves the element in its `auto` state: the value changes nothing.
-        ("draggable", Written::Either) => true,
-        // `""` is `autocorrect`'s empty value default, On, as `true` means. With no attribute,
-        // an element that does not inherit it from a form owner is On ("used autocorrection
-        // state", whose first step, Off for some `<input>` types, is an inheriting element's).
-        ("autocorrect", Written::Const(false)) => !AUTOCORRECT_INHERITING.contains(&tag),
-        _ => false,
-    };
+    // `""` is `autocorrect`'s empty value default, On, as `true` means. With no attribute, an
+    // element that does not inherit it from a form owner is On ("used autocorrection state",
+    // whose first step, Off for some `<input>` types, is an inheriting element's).
+    let reported = value == Written::Const(false) && !AUTOCORRECT_INHERITING.contains(&tag);
     if !reported || !host_decides(cx, tag, attribute.span) {
-        return;
-    }
-    // The state matters only where a drag may start: the style picture known, and the press
-    // reaching an element with a box (an image that loads, an element with text).
-    if name == "draggable" && !drag_happens(cx, element, tag, value) {
         return;
     }
     if !kept_everywhere(cx, element, name, attribute.span, value, false, None) {
         return;
     }
-    let message = match (name, value) {
-        ("draggable", Written::Const(true)) => {
-            "`true` on `draggable` renders `draggable=\"\"`, which is not a `draggable` keyword; write `draggable=\"true\"`."
-        }
-        ("draggable", Written::Const(false)) => {
-            "`false` on `draggable` renders no `draggable` attribute, so no `draggable` keyword; write `draggable=\"false\"`."
-        }
-        ("draggable", Written::Either) => {
-            "a boolean on `draggable` renders `draggable=\"\"` for `true` and no attribute for `false`, neither a `draggable` keyword, so the element keeps its default whatever the value; map it to `\"true\"`/`\"false\"`."
-        }
-        _ => {
-            "`false` on `autocorrect` renders no `autocorrect` attribute, which leaves autocorrection on; write `autocorrect=\"off\"`."
-        }
-    };
-    let diagnostic = cx.diagnostic(attribute.span, message.to_owned(), Vec::new());
+    let diagnostic = cx.diagnostic(
+        attribute.span,
+        "`false` on `autocorrect` renders no `autocorrect` attribute, which leaves autocorrection on; write `autocorrect=\"off\"`.".to_owned(),
+        Vec::new(),
+    );
     cx.report_where_accepted(&REJECTED, attribute.span, diagnostic);
 }
 
@@ -547,6 +454,13 @@ fn check_aria(
         return;
     }
     if !host_decides(cx, tag, attribute.span) {
+        return;
+    }
+    // Exposed: neither the element nor anything around it up to the page hides the subtree
+    // (`aria-hidden`, `hidden`, `inert`), where the module proves where it is mounted
+    // (`CheckCx::mounted_marks`, review 4 B2: an ancestor's `aria-hidden="true"` exposes no
+    // state below it, in the same JSX, a parent component or the page).
+    if !exposed(cx, element, &[name], flags::HIDES) {
         return;
     }
     let role_span = role_attribute(element).map(|attribute| attribute.span);
@@ -630,200 +544,6 @@ fn role_of<'r>(
         .or(Some(None))
 }
 
-/// Breakout tags whose text content gives no box a press reaches: `<table>` fosters it out,
-/// `<head>`, `<meta>` and `<body>` are no content of the page's flow.
-const NO_TEXT_BOX: [&str; 4] = ["table", "head", "meta", "body"];
-
-/// The breakout tags whose `width`/`height` attribute maps to a size (HTML's rendering
-/// section): any other ignores it.
-const SIZED: [&str; 6] = ["img", "embed", "hr", "pre", "table", "object"];
-
-/// Whether a `width`/`height` attribute is a constant positive number (`"100"`, `{100}`):
-/// what HTML's dimension parser reads as such, with no unit or percentage.
-fn positive_size(attribute: &JSXAttribute<'_>) -> bool {
-    let positive = |text: &str| {
-        let text = text.trim_matches(|c: char| c.is_ascii_whitespace());
-        !text.is_empty()
-            && text
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || byte == b'.')
-            && text.parse::<f64>().is_ok_and(|size| size > 0.0)
-    };
-    match &attribute.value {
-        Some(JSXAttributeValue::StringLiteral(literal)) => {
-            positive(&literal.value.display().to_string())
-        }
-        Some(JSXAttributeValue::ExpressionContainer(container)) => {
-            match container
-                .expression
-                .as_expression()
-                .map(|expression| expression.without_parentheses().get_inner_expression())
-            {
-                Some(Expression::NumericLiteral(number)) => number.value > 0.0,
-                Some(Expression::StringLiteral(literal)) => {
-                    positive(&literal.value.display().to_string())
-                }
-                _ => false,
-            }
-        }
-        _ => false,
-    }
-}
-
-/// Whether a drag may start on the element in the state the keyword names, so the state the
-/// boolean leaves differs in what the page does (the 2026-12-09 verdicts: a `draggable`
-/// removal is a real bug only where dragging actually happens):
-///
-/// - **The style picture is known** (`CheckCx::program_facts`, `ProgramScan::styles_known`):
-///   the host read the program from its root, and nothing in it may keep a press from the
-///   element, take its box away or cover it (every stylesheet plain CSS of paint-only
-///   declarations; no style tool; no module naming a style, `inert`, `hidden`, a modal, a
-///   drag or press listener, an anchor or a button, a portal; no package that may inject
-///   one). Unknown: silent, never a default.
-/// - **No code writes a `draggable` the scan cannot place**: every `draggable` the module's
-///   text names is a JSX attribute's name ([`flags::DRAGGABLE`]: a property write, a
-///   `setAttribute` or a string may write this element's). Another element's attribute is at
-///   most an ancestor's, which drags instead in one state and never in the other: the drag
-///   still differs (Chrome, review lane-a F3: `<a href>`, a router `<A>` under any name, a
-///   `draggable="true"` ancestor), so it is no reason for silence.
-/// - **The element has a box**: no `width` or `height` attribute that sizes it ([`SIZED`]),
-///   but a positive number on a loaded `<img>`; an `<img>` (the `false` case, or a boolean of
-///   unknown value) whose `src` loads an image with area ([`image_loads`]); another element
-///   (`true`) with text of its own.
-fn drag_happens(cx: &CheckCx<'_, '_>, element: &JSXElement<'_>, tag: &str, value: Written) -> bool {
-    let Some(facts) = cx.program_facts() else {
-        return false;
-    };
-    if !facts.styles_known {
-        return false;
-    }
-    if facts.module_draggable {
-        return false;
-    }
-    let attributes = &element.opening_element.attributes;
-    let named = |wanted: &str| {
-        attributes.iter().find_map(|item| match item {
-            JSXAttributeItem::Attribute(attribute) => match &attribute.name {
-                JSXAttributeName::Identifier(name) if name.name.eq_ignore_ascii_case(wanted) => {
-                    Some(&**attribute)
-                }
-                _ => None,
-            },
-            JSXAttributeItem::SpreadAttribute(_) => None,
-        })
-    };
-    let needs_load = tag == "img";
-    // A size the element maps: on an `<img>` a positive number keeps the loaded image's box
-    // (`0` takes it away: Chrome, review lane-a F3); on a `<div>` it maps nothing.
-    for size in ["width", "height"] {
-        let Some(attribute) = named(size) else {
-            continue;
-        };
-        if !SIZED.contains(&tag) {
-            continue;
-        }
-        if !(needs_load && positive_size(attribute)) {
-            return false;
-        }
-    }
-    let needs_text = match value {
-        Written::Const(true) => true,
-        Written::Const(false) => false,
-        Written::Either => !needs_load,
-    };
-    if needs_load && !named("src").is_some_and(|src| image_loads(cx, src)) {
-        return false;
-    }
-    if needs_text
-        && (NO_TEXT_BOX.contains(&tag)
-            || !element.children.iter().any(|child| {
-                matches!(child, oxc_ast::ast::JSXChild::Text(text)
-                    if !text.value.trim().is_empty())
-            }))
-    {
-        return false;
-    }
-    true
-}
-
-/// Whether an `<img>`'s `src` loads an image with area: a `data:` URL whose bytes decode to one
-/// (`solid_semantic::image::data_url_loads`: a PNG, GIF, SVG, WebP, JPEG or AVIF read
-/// strictly, review lane-a B3 and review 3 F2), an absolute path (`/logo.png`, no query) to an image file of the project that decodes
-/// to one, under `public/` (Vite's) or the root, where no Vite configuration moves the URLs
-/// (`ProgramScan::urls_unknown`: `base`, `root`, `publicDir`), or an identifier the module
-/// binds as the default import of such a file beside it (`import logo from "./logo.png"`,
-/// which the bundler serves). A remote URL, a relative one (resolved against the page's URL,
-/// whatever route it is), or any other value: unknown. A `srcset` or a `<picture>` anywhere
-/// in the program is a style token (the browser may pick another candidate).
-fn image_loads(cx: &CheckCx<'_, '_>, src: &JSXAttribute<'_>) -> bool {
-    let Some(scan) = cx.options.host.program else {
-        return false;
-    };
-    let Some(value) = src.value.as_ref() else {
-        return false;
-    };
-    if let Value::Known(Const::String(url)) = cx.attribute_value(value) {
-        if url.starts_with("data:") {
-            return solid_semantic::image::data_url_loads(&url);
-        }
-        let Some(path) = url.strip_prefix('/') else {
-            return false;
-        };
-        if scan.urls_unknown.is_some() {
-            return false;
-        }
-        if path.starts_with('/') || path.contains(['?', '#', '%', '\\']) {
-            return false;
-        }
-        let root = scan.root.trim_end_matches('/');
-        return scan.image(&format!("{root}/public/{path}"))
-            || scan.image(&format!("{root}/{path}"));
-    }
-    let JSXAttributeValue::ExpressionContainer(container) = value else {
-        return false;
-    };
-    let Some(Expression::Identifier(identifier)) = container
-        .expression
-        .as_expression()
-        .map(Expression::without_parentheses)
-    else {
-        return false;
-    };
-    let scoping = &cx.facts.scoping;
-    let Some(symbol) = identifier
-        .reference_id
-        .get()
-        .and_then(|reference| scoping.get_reference(reference).symbol_id())
-    else {
-        return false;
-    };
-    let Some(module) = cx.options.host.module_path else {
-        return false;
-    };
-    let Some(directory) = module.rsplit_once('/').map(|(directory, _)| directory) else {
-        return false;
-    };
-    cx.module.program.body.iter().any(|statement| {
-        let oxc_ast::ast::Statement::ImportDeclaration(import) = statement else {
-            return false;
-        };
-        let Some(specifier) = import.source.value.as_str() else {
-            return false;
-        };
-        import.import_kind.is_value()
-            && (specifier.starts_with("./") || specifier.starts_with("../"))
-            && !specifier.contains(['?', '#'])
-            && import.specifiers.as_ref().is_some_and(|specifiers| {
-                specifiers.iter().any(|specifier| {
-                    matches!(specifier,
-                        oxc_ast::ast::ImportDeclarationSpecifier::ImportDefaultSpecifier(default)
-                            if default.local.symbol_id.get() == Some(symbol))
-                })
-            })
-            && scan.image(&format!("{directory}/{specifier}"))
-    })
-}
-
 /// The host facts every report rests on: a DOM tag of the renderer, Solid's JSX, and a build
 /// that may render it. Where the client may hydrate (neither `hydratable` nor `server_render` known
 /// `false`), it adopts the element the server printed at the same place, which may be another
@@ -875,6 +595,17 @@ fn host_decides(cx: &mut CheckCx<'_, '_>, tag: &str, span: Span) -> bool {
         );
     }
     reach.client.possible() == Some(true) || reach.server.possible() == Some(true)
+}
+
+/// Whether no mark of `marks` ([`flags::SPELLCHECK`], [`flags::HIDES`]) is written on
+/// `element` (but by its attributes named in `except`) or on anything around it up to the
+/// page: the module proves where it is mounted and every element on the way
+/// (`CheckCx::mounted_marks`).
+fn exposed(cx: &CheckCx<'_, '_>, element: &JSXElement<'_>, except: &[&str], marks: u8) -> bool {
+    cx.element_marks(element, except) & marks == 0
+        && cx
+            .mounted_marks(element)
+            .is_some_and(|around| around & marks == 0)
 }
 
 /// Whether each `ref` written on `element` runs no code that writes it
@@ -1200,6 +931,17 @@ fn spellcheck(cx: &mut CheckCx<'_, '_>, element: &JSXElement<'_>) {
         return;
     }
     if !host_decides(cx, tag, attribute.span) {
+        return;
+    }
+    // No element around it up to the page writes `spellcheck` (inherited) or hides it, where
+    // the module proves where it is mounted (`CheckCx::mounted_marks`, review 4 B2: a parent
+    // component's `spellcheck="false"`, the page's `<body spellcheck="false">`).
+    if !exposed(
+        cx,
+        element,
+        &["spellcheck"],
+        flags::SPELLCHECK | flags::HIDES,
+    ) {
         return;
     }
     if !kept_everywhere(

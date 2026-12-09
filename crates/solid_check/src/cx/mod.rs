@@ -26,6 +26,7 @@ mod intrinsics;
 mod listeners;
 mod literal_consts;
 mod modes;
+mod mounts;
 mod once_reads;
 mod origins;
 mod program;
@@ -85,6 +86,7 @@ pub struct Shared {
     /// ([`Shared::ref_writes_nothing`]).
     inert_refs_plain: inert_refs::Cells,
     program: program::Cells,
+    mounts: mounts::Cells,
     literal_consts: literal_consts::Cells,
     modes: modes::Cells,
     listeners: listeners::Cells,

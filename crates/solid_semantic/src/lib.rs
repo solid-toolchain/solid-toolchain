@@ -24,7 +24,6 @@ pub mod evaluation;
 pub mod events;
 pub mod executes;
 pub mod host;
-pub mod image;
 pub mod imports;
 pub mod in_place;
 pub mod intrinsics;

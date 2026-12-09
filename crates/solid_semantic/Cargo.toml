@@ -15,9 +15,6 @@ oxc_semantic.workspace = true
 oxc_span.workspace = true
 oxc_str.workspace = true
 oxc_syntax.workspace = true
-# JSX attribute strings decoded as the compilers decode them (the program scan's class and id
-# names, review 3 B2).
-htmlize = { version = "1", features = ["unescape"] }
 rustc-hash.workspace = true
 solid_html.workspace = true
 solid_kernel.workspace = true

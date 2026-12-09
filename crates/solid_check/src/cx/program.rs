@@ -3,42 +3,41 @@
 
 use std::cell::OnceCell;
 
-use solid_semantic::program::{self, flags};
+use solid_semantic::program;
 
 use crate::CheckCx;
 
-pub(crate) type Cells = OnceCell<(u8, program::Names)>;
+pub(crate) type Cells = OnceCell<u8>;
 
 /// What the program says beyond the element a rule asks about, where the host read it.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct ProgramFacts {
-    /// Nothing in the program but this module may decide an element's drag, and this module
-    /// names no style or interaction construct and imports no package that may
-    /// ([`flags::STYLE`]). This module's own `draggable` attributes are the rule's to read
-    /// ([`ProgramFacts::module_draggable`]).
-    pub styles_known: bool,
-    /// This module's text names `draggable` other than as a JSX attribute ([`flags::DRAGGABLE`]).
-    pub module_draggable: bool,
-    /// No module branches on the build (`ProgramScan::builds_agree`: [`flags::BUILD`], a module
-    /// the scan does not read, a global one build may lack read where a throw may be caught).
+pub(crate) struct ProgramFacts<'h> {
+    /// No module branches on the build (`ProgramScan::builds_agree`: [`program::flags::BUILD`],
+    /// a module the scan does not read, a global one build may lack read where a throw may be
+    /// caught).
     pub builds_agree: bool,
+    /// What the pages and the modules (this one as checked) may write through the DOM or a
+    /// page's markup on an element around a mount point ([`program::flags::SPELLCHECK`],
+    /// [`program::flags::HIDES`]; review 4 B2).
+    pub marks: u8,
+    /// The scan, for the pages' ids (`ProgramScan::page_id`).
+    pub scan: &'h program::ProgramScan,
 }
 
-impl CheckCx<'_, '_> {
+impl<'c> CheckCx<'c, '_> {
     /// The program scan's facts for this module, `None` where the host read no root (each
     /// is unknown then).
-    pub(crate) fn program_facts(&self) -> Option<ProgramFacts> {
+    pub(crate) fn program_facts(&self) -> Option<ProgramFacts<'c>> {
         let scan = self.options.host.program?;
         let path = self.options.host.module_path;
-        let (own, names) = self.shared.program.get_or_init(|| {
-            let scanned = program::scan_module(self.source(), self.module.source_type);
-            (scanned.flags, scanned.names)
-        });
-        let own = *own;
+        let own = *self
+            .shared
+            .program
+            .get_or_init(|| program::scan_module(self.source(), self.module.source_type).flags);
         Some(ProgramFacts {
-            styles_known: scan.styles_known(path, names) && own & flags::STYLE == 0,
-            module_draggable: own & flags::DRAGGABLE != 0,
             builds_agree: scan.builds_agree(path, own),
+            marks: scan.marks(path, own),
+            scan,
         })
     }
 }
