@@ -481,19 +481,23 @@ pub const SOLID_JSX_IMPORT_SOURCE: &str = "@solidjs/web";
 /// Whether a comment's body (delimiters removed) names a JSX transform or runtime other than
 /// Solid's own: any `@jsx…` pragma (`@jsx`, `@jsxFrag`, `@jsxRuntime`, `@jsxImportSource`
 /// with any other source, or more than once), unless the comment's one `@jsx` is
-/// `@jsxImportSource @solidjs/web` ([`SOLID_JSX_IMPORT_SOURCE`]), with nothing after the
-/// source ([`jsx_import_source`]'s reading, which Babel's `[^\s]+` and TypeScript's agree with
-/// then). A configured `moduleName` does not reach the facts, so any other source names
-/// another runtime here (conservative). Wherever the comment sits: Babel and the compiler read
-/// a pragma in any comment.
+/// `@jsxImportSource @solidjs/web` ([`SOLID_JSX_IMPORT_SOURCE`]), its source read as the next
+/// JSX transform reads it: the first word after the pragma (Babel's `@jsxImportSource\s+(\S+)`
+/// per line, TypeScript's the same), whatever follows on the next lines (review 4 B4: a
+/// JSDoc block with `@vitest-environment jsdom` under the pragma names Solid's runtime). A
+/// configured `moduleName` does not reach the facts, so any other source names another
+/// runtime here (conservative). Wherever the comment sits: Babel and the compiler read a
+/// pragma in any comment.
 pub fn names_other_jsx(body: &str) -> bool {
     if !body.contains("@jsx") {
         return false;
     }
-    let Some((before, _)) = body.split_once("@jsxImportSource") else {
+    let Some((before, rest)) = body.split_once("@jsxImportSource") else {
         return true;
     };
-    before.contains("@jsx") || jsx_import_source(body) != Some(SOLID_JSX_IMPORT_SOURCE)
+    before.contains("@jsx")
+        || rest.contains("@jsx")
+        || rest.split_whitespace().next() != Some(SOLID_JSX_IMPORT_SOURCE)
 }
 
 /// Whether any of `comments` (sorted by position, as a program holds them) names another JSX

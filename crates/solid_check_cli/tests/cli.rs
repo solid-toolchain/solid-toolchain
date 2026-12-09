@@ -3068,6 +3068,38 @@ fn a_foreign_pragma_under_an_attested_solid_compile() {
 }
 // removed-api:end
 
+/// Review 4 B4 (`p4/golden-novite`): the golden `latest-loading-born-row-5073.spec.tsx` as
+/// written, in a Solid project with no attested compile. Its JSDoc block reads
+/// `@jsxImportSource @solidjs/web` then `@vitest-environment jsdom`: the next JSX transform
+/// reads the first word after the pragma (Babel, TypeScript), Solid's runtime, so the module's
+/// JSX is Solid's under every compile and `<Page wrap={wrap} />` passes a constant per render:
+/// `solid/components-return-once` silent, as with the one-line pragma (`p4/golden-1line`).
+#[test]
+fn a_pragma_followed_by_another_tag_names_solid_s_runtime() {
+    let golden = include_str!(
+        "../../../conformance/solid/packages/web/test/latest-loading-born-row-5073.spec.tsx"
+    );
+    let (_, body) = golden.split_once("*/\n").unwrap();
+    let one_line = format!("/** @jsxImportSource @solidjs/web */\n{body}");
+    for (name, text) in [("golden-novite", golden), ("golden-1line", one_line.as_str())] {
+        let dir = layout(
+            &format!("r4-{name}"),
+            &[
+                GIT,
+                (
+                    "package.json",
+                    r#"{"name":"x","type":"module","dependencies":{"solid-js":"2.0.4","@solidjs/web":"2.0.4"}}"#,
+                ),
+                ("latest-loading-born-row-5073.spec.tsx", text),
+            ],
+        );
+        let (_, out, err) = run(&dir, &["--no-types", "--no-cache"]);
+        assert!(!err.contains("error"), "{err}");
+        assert!(!out.contains("solid/components-return-once"), "{name}: {out}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 /// #134: a component imported from a module the walk skips (a hidden directory, as a
 /// Storybook's `.storybook/ui`) is loaded on demand, summaries only, so `solid/prefer-for`
 /// offers its `<For>` fix inside its children when that module proves it inserts them in
@@ -4123,6 +4155,107 @@ fn a_vite_config_attests_hydration_to_autocorrect() {
         let dir = attested_project(name, Some("solid({ ssr: true })"), &files);
         assert_eq!(rows(&dir), expected, "{name}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// Review 4 B2: `spellcheck` and the ARIA states read the elements around the checked one up to
+/// the page (`CheckCx::mounted_marks`). Each probe of the review (`p/r4/sp-*`, `ar-*`: an
+/// ancestor in the module, through an owned component, on the page's `<body>` or `<html>`, or
+/// around the mount point) as written, its `App` exported (rendered by a module the check does
+/// not follow): silent, the controls too. Mounted by the module itself into the page's
+/// `#root`: silent where an ancestor marks it, reported in the controls.
+#[test]
+fn review_4_ancestors_decide_spellcheck_and_aria() {
+    const PAGE: &str = "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"/App.jsx\"></script>";
+    let probes: [(&str, &str, &str, usize); 9] = [
+        (
+            "sp-comp",
+            PAGE,
+            "const Field = () => <input id=\"handle\" spellcheck={false} />;\nexport const App = () => <div spellcheck=\"false\"><Field /></div>;\n",
+            0,
+        ),
+        (
+            "sp-body",
+            "<!doctype html><body spellcheck=\"false\"><div id=\"root\"></div><script type=\"module\" src=\"/App.jsx\"></script></body>",
+            "export const App = () => <input id=\"handle\" spellcheck={false} />;\n",
+            0,
+        ),
+        (
+            "sp-html",
+            "<!doctype html><html spellcheck=\"false\"><div id=\"root\"></div><script type=\"module\" src=\"/App.jsx\"></script></html>",
+            "export const App = () => <input id=\"handle\" spellcheck={false} />;\n",
+            0,
+        ),
+        (
+            "sp-control",
+            PAGE,
+            "export const App = () => <input id=\"handle\" spellcheck={false} />;\n",
+            1,
+        ),
+        (
+            "ar-anc",
+            PAGE,
+            "export const App = () => <div aria-hidden=\"true\"><span id=\"handle\" aria-hidden={true}>x</span></div>;\n",
+            0,
+        ),
+        (
+            "ar-anc2",
+            PAGE,
+            "export const App = () => <div aria-hidden=\"true\"><button id=\"handle\" aria-pressed={true}>x</button></div>;\n",
+            0,
+        ),
+        (
+            "ar-anc-comp",
+            PAGE,
+            "const B = () => <button id=\"handle\" aria-pressed={true}>x</button>;\nexport const App = () => <div aria-hidden=\"true\"><B /></div>;\n",
+            0,
+        ),
+        (
+            "ar-body",
+            "<!doctype html><div aria-hidden=\"true\"><div id=\"root\"></div></div><script type=\"module\" src=\"/App.jsx\"></script>",
+            "export const App = () => <button id=\"handle\" aria-pressed={true}>x</button>;\n",
+            0,
+        ),
+        (
+            "ar-control",
+            PAGE,
+            "export const App = () => <div><button id=\"handle\" aria-pressed={true}>x</button></div>;\n",
+            1,
+        ),
+    ];
+    let rows = |dir: &Path| {
+        let (_, out, err) = run(dir, &["--no-types", "--no-cache"]);
+        assert!(!err.contains("error"), "{err}");
+        attested_reports(&out)
+            .into_iter()
+            .filter(|(file, _, rule)| {
+                file == "App.jsx" && rule == "solid/no-boolean-enumerated-attribute"
+            })
+            .count()
+    };
+    for (name, page, app, mounted) in probes {
+        let written = format!("// @ts-nocheck\n{app}");
+        let own = format!(
+            "// @ts-nocheck\nimport {{ render }} from \"@solidjs/web\";\n{}render(() => <App />, document.getElementById(\"root\"));\n",
+            app.replace("export const App", "const App")
+        );
+        let manifest = format!(
+            r#"{{"name": "{name}", "type": "module", "dependencies": {{"solid-js": "2.0.4", "@solidjs/web": "2.0.4"}}}}"#
+        );
+        for (form, text, expected) in [("written", &written, 0), ("mounted", &own, mounted)] {
+            let dir = layout(
+                &format!("r4-{name}-{form}"),
+                &[
+                    GIT,
+                    ("solid-check.json", r#"{"render": {"hydratable": false}}"#),
+                    ("package.json", &manifest),
+                    ("index.html", page),
+                    ("App.jsx", text),
+                ],
+            );
+            assert_eq!(rows(&dir), expected, "{name} {form}");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 }
 
