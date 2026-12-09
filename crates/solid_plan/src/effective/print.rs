@@ -1114,3 +1114,85 @@ pub fn children_markup(children: &[crate::PlanNode]) -> ChildrenMarkup {
         Err(reason) => ChildrenMarkup::Unknown(reason),
     }
 }
+
+/// The markup a client's template writes for an element `host`'s JSX children when every one
+/// is static ([`super::Writers::static_children`]): text and strings the compiler folds into
+/// the markup (`InsertKind::Static`), with no `<`, `&`, carriage return or NUL, and native
+/// elements with no attribute, spread or removed form, not universal, of a phrasing tag the
+/// parser keeps where written (`span`, `b`, `em`, `code`, `br`, `img`, ...; [`STATIC_PHRASING`])
+/// or a `div` or `p` where no `p` is open around it (the host's or an ancestor's: a `<div>` or
+/// `<p>` start tag closes it), holding the same, at any depth (`<tag>` … `</tag>`, a void
+/// element's start tag alone). Written into the template, they are what the element holds
+/// once cloned, before any property its code writes, and the parser keeps every one inside
+/// it. `None` for anything else: an expression, even one that renders nothing (the compiler
+/// emits its `insert`, which runs after the element's property writes), a component, a
+/// fragment, an attribute, another tag (one whose start tag closes or moves an open element:
+/// `a`, `li`, a heading, a table part, `option`, a ruby part, ...), or past
+/// [`MAX_CHILDREN_MARKUP`] bytes. Linear in the children.
+pub fn static_children(host: &str, children: &[crate::PlanNode]) -> Option<String> {
+    use crate::PlanNode;
+    fn text(out: &mut String, value: &str) -> Option<()> {
+        if value.contains(['<', '&', '\r', '\0']) || out.len() + value.len() > MAX_CHILDREN_MARKUP {
+            return None;
+        }
+        out.push_str(value);
+        Some(())
+    }
+    fn nodes(out: &mut String, children: &[PlanNode], in_p: bool) -> Option<()> {
+        for child in children {
+            solid_kernel::work::tick();
+            match child {
+                PlanNode::Text { value, .. } => text(out, value)?,
+                PlanNode::Insert(insert) => match (&insert.kind, &insert.folded) {
+                    (crate::InsertKind::Static, Some(crate::StaticValue::String(value)))
+                        if !insert.spread && !insert.nothing =>
+                    {
+                        text(out, value)?;
+                    }
+                    _ => return None,
+                },
+                PlanNode::Element(element) => {
+                    let tag = element.tag.as_str();
+                    let kept =
+                        STATIC_PHRASING.contains(&tag) || (!in_p && matches!(tag, "div" | "p"));
+                    let plain = kept
+                        && !element.universal
+                        && element.attrs.is_empty()
+                        && element.spread.is_none()
+                        && element.removed.is_empty();
+                    if !plain || out.len() + 2 * tag.len() + 5 > MAX_CHILDREN_MARKUP {
+                        return None;
+                    }
+                    out.push('<');
+                    out.push_str(tag);
+                    out.push('>');
+                    if solid_html::is_void_element(tag) {
+                        if !element.children.is_empty() {
+                            return None;
+                        }
+                        continue;
+                    }
+                    nodes(out, &element.children, in_p || tag == "p")?;
+                    out.push_str("</");
+                    out.push_str(tag);
+                    out.push('>');
+                }
+                _ => return None,
+            }
+        }
+        Some(())
+    }
+    let mut out = String::new();
+    nodes(&mut out, children, host.eq_ignore_ascii_case("p"))?;
+    Some(out)
+}
+
+/// The phrasing tags [`static_children`] takes anywhere: the parser keeps each where written
+/// inside any ordinary element, an open `p` included (no start tag of them closes or moves an
+/// open element; JSX nests them as written, so no formatting element is misnested), and none
+/// has a content model the parser treats specially.
+pub const STATIC_PHRASING: [&str; 29] = [
+    "span", "b", "i", "em", "strong", "code", "small", "sub", "sup", "u", "s", "mark", "abbr",
+    "cite", "q", "kbd", "samp", "var", "time", "data", "br", "wbr", "img", "bdi", "bdo", "dfn",
+    "ins", "del", "label",
+];

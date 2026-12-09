@@ -29,6 +29,8 @@ struct Setup {
     vite: bool,
     /// The host compiles the module with this compiler after the checks (`Host::compiles`).
     compiles: bool,
+    /// A client-only build: no server render, no hydration.
+    client_only: bool,
 }
 
 /// A `.jsx` file no TypeScript program checks, compiled for the DOM, no type layer.
@@ -39,6 +41,7 @@ const JSX: Setup = Setup {
     accepted: None,
     vite: false,
     compiles: false,
+    client_only: false,
 };
 
 /// [`JSX`] where the host attests Vite compiles it.
@@ -52,12 +55,19 @@ const TSX: Setup = Setup {
     accepted: None,
     vite: false,
     compiles: false,
+    client_only: false,
 };
 
 /// [`JSX`] compiled by this compiler after the checks (a transform with checks): a quoted
 /// attribute's text is what this compiler emits for it.
 const OURS: Setup = Setup {
     compiles: true,
+    ..JSX
+};
+
+/// [`JSX`] in a client-only build (no server render, no hydration).
+const CLIENT: Setup = Setup {
+    client_only: true,
     ..JSX
 };
 
@@ -77,6 +87,16 @@ fn run(setup: &Setup, source: &str) -> Vec<Diagnostic> {
             generate: Known::Known(mode),
             vite_env: if setup.vite {
                 Known::Known(true)
+            } else {
+                Known::Unknown
+            },
+            hydratable: if setup.client_only {
+                Known::Known(false)
+            } else {
+                Known::Unknown
+            },
+            server_render: if setup.client_only {
+                Known::Known(false)
             } else {
                 Known::Unknown
             },
@@ -138,6 +158,10 @@ fn run(setup: &Setup, source: &str) -> Vec<Diagnostic> {
 fn kind(message: &str) -> &'static str {
     if message.starts_with("The innerHTML attribute is dangerous") {
         "dangerous"
+    } else if message.starts_with("The innerHTML attribute should not be used")
+        && message.ends_with("which never show.")
+    {
+        "overwritten"
     } else if message.starts_with("The innerHTML attribute should not be used") {
         "conflict"
     } else if message.starts_with("The string passed to innerHTML") {
@@ -1690,5 +1714,68 @@ fn opaque_eval_sloppy_declarations_and_the_bound() {
     }
     for source in [r#"eval('1');"#, at_bound.as_str(), escaped.as_str()] {
         assert_eq!(opaque_eval_reports(source), ["dangerous"], "{source}");
+    }
+}
+
+/// In a client-only build the browser's `innerHTML` replaces the static children its template
+/// holds: they never show (eslint-plugin-solid 0.20.1's invalid #5, #6, #7; twins C2-009 to
+/// C2-011). Only where every value leaves another tree than the children (`same_tree`).
+#[test]
+fn static_children_overwritten_in_a_client_only_build() {
+    for jsx in [
+        "<div prop1 prop2={2} innerHTML=\"<p>Hello</p><p>world!</p>\"><p>Child element content</p></div>",
+        "<div prop1 prop2={2} innerHTML=\"<p>Hello</p><p>world!</p>\">\n  <p>Child element content 1</p>\n  <p>Child element context 2</p>\n</div>",
+        "<div prop1 prop2={2} innerHTML=\"<p>Hello</p><p>world!</p>\">{\"Child text content\"}</div>",
+        "<div innerHTML={H}><span>a<b>b</b><br /></span><div><p>c<img /></p></div></div>",
+    ] {
+        reported(&CLIENT, jsx, &["overwritten"]);
+        // Not where a server may render or the client hydrate: the conflict's own grammar.
+        silent(&JSX, jsx);
+    }
+    // Where a server may render, the conflict's own grammar reports this one too.
+    reported(
+        &CLIENT,
+        "<p innerHTML=\"<b>x</b>\"><em>kid</em> text</p>",
+        &["conflict"],
+    );
+    for jsx in [
+        // No children, or the same tree.
+        "<div innerHTML=\"<p>Hello</p>\" />",
+        "<div innerHTML=\"<p>kid</p>\"><p>kid</p></div>",
+        "<div innerHTML={\"<p>kid</p>\"}><p>kid</p></div>",
+        // A value written in an effect (not final in the render facts' confident core), from
+        // elsewhere (reported as dangerous, not as a conflict), or unknown.
+        "<section innerHTML={c() ? \"<b>x</b>\" : null}><p>kid</p></section>",
+        "<div innerHTML={props.html}><p>kid</p></div>",
+        // Children that are not all static: an expression the browser inserts beside it, a
+        // component, attributes.
+        "<div innerHTML=\"<b>x</b>\">{props.kid}</div>",
+        "<div innerHTML=\"<b>x</b>\"><Child /></div>",
+        "<div innerHTML=\"<b>x</b>\"><p class=\"k\">kid</p></div>",
+        // Something else may write the content: a ref, a spread.
+        "<div ref={props.ref} innerHTML=\"<b>x</b>\"><p>kid</p></div>",
+        "<div {...props} innerHTML=\"<b>x</b>\"><p>kid</p></div>",
+        // A context whose parsing is not ordinary.
+        "<table innerHTML=\"<tr></tr>\"><tbody></tbody></table>",
+        "<textarea innerHTML=\"x\">y</textarea>",
+        "<option innerHTML=\"<b>x</b>\">kid</option>",
+        // A child the parser may move out of the element (a block in a `p`, a list item, a
+        // link), or that is not written into the template (an expression rendering nothing:
+        // the compiler still emits its `insert`, after the property write).
+        "<p innerHTML=\"<b>x</b>\"><div>kid</div></p>",
+        "<p innerHTML=\"<b>x</b>\"><span><p>kid</p></span></p>",
+        "<div innerHTML=\"<b>x</b>\"><ul><li>a</li></ul></div>",
+        "<div innerHTML=\"<b>x</b>\"><a>kid</a></div>",
+        "<div innerHTML=\"<b>x</b>\">kid{null}</div>",
+        "<div innerHTML=\"<b>x</b>\"><i>{false}</i></div>",
+        // Not `innerHTML` (the compiler drops `textContent` beside children), or a property
+        // spelling.
+        "<div textContent=\"x\"><p>kid</p></div>",
+        "<div prop:innerHTML=\"<b>x</b>\"><p>kid</p></div>",
+        // Text the parser decodes or rewrites.
+        "<div innerHTML=\"<b>x</b>\">a &amp; b</div>",
+    ] {
+        let found = kinds(&CLIENT, jsx);
+        assert!(!found.contains(&"overwritten"), "{jsx}: {found:?}");
     }
 }

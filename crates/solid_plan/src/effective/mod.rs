@@ -125,7 +125,13 @@
 //!   escapes into or writes raw; on a hydratable server only a truthy one, a non-empty
 //!   string or a non-zero finite number, as it writes a space for falsy content); or emitted JSX children that are all text and
 //!   elements the HTML parser keeps as element children (not in raw text such as `<style>` or
-//!   `<title>`, nor in a select other than its options and groups); with no source, none.
+//!   `<title>`, nor in a select other than its options and groups); with no source, none. On a
+//!   fresh client (`Mode::Dom`) static JSX children are no source beside a lone unprefixed
+//!   `innerHTML` written at runtime (the compiler clones them with the template, then writes
+//!   the property, which replaces them; `solid_compile/tests/inner_html_over_children.rs`):
+//!   text, folded strings and attribute-free phrasing elements, or a `div` or `p` where no `p`
+//!   is open (`print::static_children`), on an element of ordinary content that is not an
+//!   `option`, `optgroup` or a ruby part; the property is the writer there.
 //! - **Tree membership** ([`RenderFacts::in_root_tree`]), on a fresh client or a universal
 //!   renderer only (never of the server's markup; above): `Some(true)` for a root's outermost
 //!   element (not a lowered `<Show>` branch) and the element children of an element whose

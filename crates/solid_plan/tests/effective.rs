@@ -500,12 +500,26 @@ fn comment_only_children_render_nothing() {
 #[test]
 fn inner_html_and_children_per_mode() {
     let planned = plan_of(r#"const v = <div innerHTML={html()}><b /></div>;"#);
-    // The DOM writes the property and emits the children: which remains is the runtime's
-    // order.
+    // The fresh client clones the static children with the template, then writes the
+    // property (a value not known: not final), which remains; a hydrating client adopts the
+    // server's markup.
+    let dom = fact(&planned, "div", Mode::Dom);
+    assert_eq!(dom.attributes[0].fate, UNKNOWN_EVALUATED);
+    assert_eq!(
+        dom.content.writer,
+        ContentWriter::Attribute {
+            index: 0,
+            key: ContentKey::InnerHtml
+        }
+    );
+    assert_eq!(dom.content.children, [0]);
+    let hydrating = fact(&planned, "div", Mode::DomHydratable);
+    assert_eq!(hydrating.content.writer, ContentWriter::Unknown);
+    // Beside an expression child, the runtime's order decides.
+    let planned = plan_of(r#"const v = <div innerHTML={html()}>{kid()}</div>;"#);
     let dom = fact(&planned, "div", Mode::Dom);
     assert_eq!(dom.attributes[0].fate, UNKNOWN_EVALUATED);
     assert_eq!(dom.content.writer, ContentWriter::Unknown);
-    assert_eq!(dom.content.children, [0]);
     // The server renders the children, unescaped, and drops the property.
     let ssr = fact(&planned, "div", Mode::Ssr);
     assert_eq!(ssr.attributes[0].fate, UNKNOWN_UNEVALUATED);
@@ -1113,10 +1127,14 @@ fn dom_content_from_more_than_one_source_is_unknown() {
         r#"const v = <div innerHTML={get("<i>raw</i>")} textContent="text" />;"#,
         r#"const v = <div textContent={get("text")} innerHTML="<i>raw</i>" />;"#,
         r#"const v = <div innerHTML="<i>raw</i>">{get("jsx")}</div>;"#,
-        r#"const v = <div innerHTML="<i>raw</i>"><b>jsx</b></div>;"#,
         r#"const v = <div prop:textContent="prop"><b>jsx</b></div>;"#,
-        r#"const v = <div innerHTML={live()}><b>jsx</b></div>;"#,
         r#"const v = <div innerText={get("text")}><b>jsx</b></div>;"#,
+        r#"const v = <div textContent="text"><b>jsx</b></div>;"#,
+        r#"const v = <div prop:innerHTML="<i>raw</i>"><b>jsx</b></div>;"#,
+        r#"const v = <div innerHTML="<i>raw</i>"><b>jsx</b>{null}</div>;"#,
+        r#"const v = <div innerHTML="<i>raw</i>"><a>jsx</a></div>;"#,
+        r#"const v = <div innerHTML="<i>raw</i>"><b class="k">jsx</b></div>;"#,
+        r#"const v = <div innerHTML="<i>raw</i>" children="c"><b>jsx</b></div>;"#,
     ] {
         let planned = plan_of(source);
         for mode in [Mode::Dom, Mode::DomHydratable] {
@@ -1154,6 +1172,65 @@ fn dom_content_from_more_than_one_source_is_unknown() {
             (mode == Mode::Dom).then_some(true)
         );
     }
+}
+
+#[test]
+fn dom_inner_html_over_static_children_is_the_content() {
+    // The fresh client's template holds static children, cloned before the element's code
+    // writes `innerHTML`, which replaces them (`solid_compile/tests/inner_html_over_children.rs`
+    // pins the output). A hydrating client adopts the server's markup: unknown there.
+    for (source, tag, last) in [
+        (
+            r#"const v = <div innerHTML="<i>raw</i>"><b>jsx</b></div>;"#,
+            "div",
+            true,
+        ),
+        (
+            r#"const v = <div innerHTML={live()}><b>jsx</b></div>;"#,
+            "div",
+            false,
+        ),
+        (
+            r#"const v = <section innerHTML="<i>raw</i>">a <span>b<br /></span><p>c</p></section>;"#,
+            "section",
+            true,
+        ),
+        (
+            r#"const v = <p innerHTML="<i>raw</i>"><em>jsx</em> text</p>;"#,
+            "p",
+            true,
+        ),
+    ] {
+        let planned = plan_of(source);
+        let dom = fact(&planned, tag, Mode::Dom);
+        assert_eq!(
+            dom.content.writer,
+            ContentWriter::Attribute {
+                index: 0,
+                key: ContentKey::InnerHtml
+            },
+            "{source}"
+        );
+        assert_eq!(dom.attributes[0].fate == Fate::Final, last, "{source}");
+        let hydrating = fact(&planned, tag, Mode::DomHydratable);
+        assert_eq!(hydrating.content.writer, ContentWriter::Unknown, "{source}");
+        // The children are replaced: never claimed in the root's tree.
+        for child in ["b", "span", "em"] {
+            for node in nodes(&planned.plans, child) {
+                assert_eq!(
+                    facts_for(&planned).in_root_tree(&planned.plans, node, Mode::Dom),
+                    None,
+                    "{source}"
+                );
+            }
+        }
+    }
+    // A child the parser moves out of a `p`: unknown.
+    let planned = plan_of(r#"const v = <p innerHTML="<i>raw</i>"><div>jsx</div></p>;"#);
+    assert_eq!(
+        fact(&planned, "p", Mode::Dom).content.writer,
+        ContentWriter::Unknown
+    );
 }
 
 #[test]

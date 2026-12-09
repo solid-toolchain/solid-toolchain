@@ -16,6 +16,7 @@ import { ICON } from "./icons"; <i innerHTML={ICON} />  // dangerous: another mo
 <div innerHTML="<b>x</b>" children={null} />      // conflict: SSR writes only the `children`
 <div innerHTML=""><b>kid</b></div>                // conflict: the browser clears the children
 <div innerHTML="<b>x</b>">{null}</div>            // conflict: the browser keeps innerHTML
+<div innerHTML="<p>Hello</p>"><p>kid</p></div>    // client-only build: overwritten, the kid never shows
 <p innerHTML="Hello" />                           // not HTML; fix: textContent="Hello"
 <div innerHTML={DATA.body} />  // keep(DATA), or DATA.body = props.body, exported or not: dangerous
 <div dangerouslySetInnerHTML={{ __html: H }} />   // React's form (where TypeScript accepts it)
@@ -211,6 +212,7 @@ tsconfig `paths` alias every host maps to the same file; any other import is rep
 | What do the JSX children print? | `Writers::children_markup` (`print::children_markup`: text, bare plain phrasing elements, folded expressions, `null` and booleans; or the reason nothing is known) |
 | Does the value leave other content than the children? | `print::content_differs` (both in the children's grammar, in ordinary content: different text) |
 | Does a constant written as HTML leave what `textContent` leaves? | `print::markup_text`; `print::ordinary_content` for the element |
+| In a client-only build, does `innerHTML` replace the JSX children? | `Effective::content` (`ContentWriter::Attribute` over static children: the compiler's template, then the property write), `Writers::static_children`, `solid_html::content::same_tree` |
 | Is the DOM's write final, whatever the module does first? | `Effective::content`, `EffectiveAttr::is_final` (`Fate::Final`: a compile-time value, no `ref`, spread or custom element anywhere in the module) |
 | What does the attribute hold? | `CheckCx::attribute_value` (the constants; a string's references decoded) |
 
@@ -267,6 +269,46 @@ attributed markup, another spelling (`<b >x</b>`), `<table>`. One question per e
 
 This compiler's server writes `innerHTML` beside a comment or white space across lines (they are
 no JSX children to it), so sol-pr20's whitespace case is no conflict here.
+
+## Children overwritten
+
+In a client-only build (the host's render configuration: `generate: "dom"`, `hydratable: false`,
+no server render, as a `solid-check.json` states it) the fresh client is the only build. The
+compiler writes static JSX children into the element's template, clones it, then writes the
+`innerHTML` property, which replaces them:
+
+```js
+var _tmpl$ = _$template(`<div prop1 prop2=2><p>Child element content`);
+var _el$ = _tmpl$();
+_el$.innerHTML = "<p>Hello</p><p>world!</p>";
+```
+
+A compiler fact (`solid_plan::effective`: the DOM's content writer is the `innerHTML` over
+static children; `solid_compile/tests/inner_html_over_children.rs` pins the output) says so,
+and the rule reports the children overwritten, where the conflict above did not report, when:
+the write is final (`Fate::Final`: a value known at compile time, no `ref`, directive, spread or
+custom element anywhere in the module) and not in the markup; the element is of ordinary
+content and built as an HTML element; every JSX child is static (`Writers::static_children`:
+text, strings the compiler folds, attribute-free `span`, `b`, `em`, `code`, `br`, `img` and the
+like, and `div` or `p` where no `p` is open, which the parser keeps where written); and every
+value builds another tree than the children (`solid_html::content::same_tree`). Eslint-plugin-
+solid's invalid #5, #6 and #7 are these reports.
+
+```jsx
+// solid-check.json: a client-only build
+<div innerHTML="<p>Hello</p><p>world!</p>"><p>Child element content</p></div>  // overwritten
+<div innerHTML="<p>Hello</p>">{"Child text content"}</div>                     // overwritten
+<div innerHTML="<p>kid</p>"><p>kid</p></div>       // silent: the same tree
+<div innerHTML="<b>x</b>">{props.kid}</div>        // silent: an expression, inserted after
+<div innerHTML="<b>x</b>">kid{null}</div>          // silent here: `{null}` is still inserted
+<p innerHTML="<b>x</b>"><div>kid</div></p>         // silent: the parser moves the div out
+<div innerHTML={c() ? "<b>x</b>" : null}><p>k</p></div>  // silent: not final
+<div textContent="x"><p>kid</p></div>              // silent: the compiler drops textContent
+```
+
+`crates/solid_equiv/tests/no_innerhtml.rs` (`children_overwritten_in_the_fresh_dom`) holds the
+reports to Solid 2.0.4: the fresh DOM holds the value's markup and none of the children; the
+same-tree probe holds the same markup.
 
 ## The fix and the fix check
 

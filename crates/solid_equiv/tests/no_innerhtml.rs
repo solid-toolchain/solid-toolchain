@@ -1023,6 +1023,11 @@ fn source(probe: &Probe) -> String {
 /// The rule on `source`, as a `.jsx` no TypeScript program checks (or a `.tsx` whose pragma
 /// says so), compiled for the DOM.
 fn rule(source: &str, ts: bool) -> Vec<Diagnostic> {
+    rule_in(source, ts, false)
+}
+
+/// [`rule`], in a client-only build when `client_only` (no hydration, no server render).
+fn rule_in(source: &str, ts: bool, client_only: bool) -> Vec<Diagnostic> {
     let allocator = Allocator::default();
     let dialect = if ts {
         SourceType::tsx()
@@ -1036,6 +1041,16 @@ fn rule(source: &str, ts: bool) -> Vec<Diagnostic> {
         generate: Known::Known(OutputMode::Dom),
         static_marker: Known::Known(defaults.static_marker.to_owned()),
         built_ins: Known::Known(defaults.built_ins.to_vec()),
+        hydratable: if client_only {
+            Known::Known(false)
+        } else {
+            Known::Unknown
+        },
+        server_render: if client_only {
+            Known::Known(false)
+        } else {
+            Known::Unknown
+        },
         ..RenderConfig::UNKNOWN
     };
     let options = AnalysisOptions {
@@ -1064,6 +1079,10 @@ fn rule(source: &str, ts: bool) -> Vec<Diagnostic> {
 fn kind(message: &str) -> &'static str {
     if message.starts_with("The innerHTML attribute is dangerous") {
         "dangerous"
+    } else if message.starts_with("The innerHTML attribute should not be used")
+        && message.ends_with("which never show.")
+    {
+        "overwritten"
     } else if message.starts_with("The innerHTML attribute should not be used") {
         "conflict"
     } else if message.starts_with("The string passed to innerHTML") {
@@ -2155,4 +2174,81 @@ fn quoted_text_under_both_compilers() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// "Children overwritten": in a client-only build the rule reports `innerHTML` beside static
+/// JSX children exactly where the fresh client's DOM holds the value's markup and none of the
+/// children (the compiler clones them with the template, then writes the property); a value
+/// that builds the children's own tree is silent, and the DOM then shows the same markup.
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn children_overwritten_in_the_fresh_dom() {
+    let ours = Backend::parse("ours").unwrap();
+    let config = Config {
+        a: &ours,
+        b: &ours,
+        threads: 4,
+        save_a: None,
+        normalize_keys: false,
+        fix_check: None,
+        dump: true,
+        progress: false,
+    };
+    // (JSX, reported, what the fresh DOM holds, as the harness serializes it.)
+    let probes: [(&str, bool, &str); 5] = [
+        (
+            r#"<div prop1 prop2={2} innerHTML="<p>Hello</p><p>world!</p>"><p>Child element content</p></div>"#,
+            true,
+            r#"<p>"Hello"</p><p>"world!"</p>"#,
+        ),
+        (
+            "<div prop1 prop2={2} innerHTML=\"<p>Hello</p><p>world!</p>\">\n  <p>Child element content 1</p>\n  <p>Child element context 2</p>\n</div>",
+            true,
+            r#"<p>"Hello"</p><p>"world!"</p>"#,
+        ),
+        (
+            r#"<div prop1 prop2={2} innerHTML="<p>Hello</p><p>world!</p>">{"Child text content"}</div>"#,
+            true,
+            r#"<p>"Hello"</p><p>"world!"</p>"#,
+        ),
+        (
+            r#"<section innerHTML="<b>x</b>">a <span>b<br /></span><div><p>c<img /></p></div></section>"#,
+            true,
+            r#"<b>"x"</b>"#,
+        ),
+        (
+            r#"<div innerHTML="<p>kid</p>"><p>kid</p></div>"#,
+            false,
+            r#"<p>"kid"</p>"#,
+        ),
+    ];
+    let mut failures = Vec::new();
+    let mut cases = Vec::new();
+    for (index, (jsx, reported, _)) in probes.iter().enumerate() {
+        let source = format!("export const App = () => {jsx};\n");
+        let kinds: Vec<&str> = rule_in(&source, false, true)
+            .iter()
+            .map(|diagnostic| kind(&diagnostic.message))
+            .collect();
+        let expected: &[&str] = if *reported { &["overwritten"] } else { &[] };
+        if kinds != expected {
+            failures.push(format!("{jsx}: the rule reports {kinds:?}"));
+        }
+        cases.push(CaseInput::single(input(
+            &format!("overwritten-{index}"),
+            &source,
+            false,
+        )));
+    }
+    let results = run(&cases, &config);
+    for ((jsx, _, holds), result) in probes.iter().zip(&results) {
+        assert!(!result.crashed(), "{jsx}: {:?}", result.crash);
+        let logs = result.logs.as_ref().expect("the logs");
+        let dom = line(logs, "client a:dom", "", "dom mount: ")
+            .unwrap_or_else(|| panic!("{jsx}: no fresh DOM: {logs:#}"));
+        if !dom.contains(holds) || dom.contains("Child") || dom.contains("\"a ") {
+            failures.push(format!("{jsx}: the fresh DOM holds {dom}"));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }

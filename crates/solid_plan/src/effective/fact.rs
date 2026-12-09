@@ -356,8 +356,8 @@ pub enum ContentWriter {
     /// stage's answer: never returned, a spread element's content is unknown.)
     Spread,
     /// Not known: several writers whose run order or adoption decides (a child property beside
-    /// JSX children or another child property on the client, hydration, a universal renderer's
-    /// props).
+    /// JSX children or another child property on the client, but a fresh client's `innerHTML`
+    /// over static children its template holds, hydration, a universal renderer's props).
     Unknown,
 }
 
@@ -441,7 +441,7 @@ impl Effective {
         resolve_collisions(&mut effective.attributes, &mut effective.merged);
         if effective.renderer == Renderer::Dom {
             if !effective.spread {
-                dom_content_sources(effective);
+                dom_content_sources(element, effective);
             }
             if mode == Mode::DomHydratable {
                 adopted_server_writes(element, effective);
@@ -525,7 +525,8 @@ impl Effective {
 ///   `textarea`, written by a content operation of content ([`writes_content`]), not in a
 ///   raw-text element on the server nor falsy on a hydratable server; or JSX
 ///   children that are all text and elements the parser keeps ([`parser_keeps`]). No source:
-///   none.
+///   none. On a fresh client, static JSX children its template holds are no source beside a
+///   lone `innerHTML` written after the clone ([`over_static_children`]): it is the writer.
 fn confine(element: &Element, effective: &mut Effective, placement: Placement) {
     let client = !effective.mode.server();
     let opaque = effective.spread
@@ -635,7 +636,13 @@ fn confine(element: &Element, effective: &mut Effective, placement: Placement) {
         .filter(|&index| names[index] == CONTENT)
         .collect();
     let children = &effective.content.children;
-    let sources = content_sources.len() + usize::from(!children.is_empty());
+    // Static children the fresh client's template holds are written before a lone
+    // `innerHTML`, which replaces them: no source of their own then.
+    let templated = matches!(
+        content_sources[..],
+        [only] if over_static_children(element, effective, only)
+    );
+    let sources = content_sources.len() + usize::from(!children.is_empty() && !templated);
     let writer = match (sources, content_sources.first()) {
         (0, _) => match effective.content.writer {
             ContentWriter::None => ContentWriter::None,
@@ -1185,7 +1192,7 @@ fn resolve_collisions(attributes: &mut [EffectiveAttr], merged: &mut Vec<Write>)
 ///
 /// The promoted `children` attribute is the same source as the children it provides: it is
 /// inserted like them, so beside a child property it is unknown too.
-fn dom_content_sources(effective: &mut Effective) {
+fn dom_content_sources(element: &Element, effective: &mut Effective) {
     let written =
         |attribute: &EffectiveAttr| matches!(attribute.fate, Fate::Final | Fate::Unknown { .. });
     let sources: Vec<usize> = effective
@@ -1221,11 +1228,48 @@ fn dom_content_sources(effective: &mut Effective) {
     if sources.len() + usize::from(children) < 2 {
         return;
     }
+    // The fresh client writes `innerHTML` over static children its template holds.
+    if let [only] = sources[..]
+        && promoted.is_empty()
+        && over_static_children(element, effective, only)
+    {
+        return;
+    }
     for &index in sources.iter().chain(&promoted) {
         solid_kernel::work::tick();
         unknown(&mut effective.attributes[index]);
     }
     effective.content.writer = ContentWriter::Unknown;
+}
+
+/// Whether the fresh client writes the attribute at `index`, a lone unprefixed `innerHTML`, over
+/// the element's JSX children, all static (`print::static_children`): its template holds them,
+/// cloned before the element's code runs, and that code then writes the property
+/// (`_el$.innerHTML = "…"`, a runtime write: not the markup), which replaces them, as the DOM
+/// compiler emits (`solid_compile/tests/inner_html_over_children.rs` pins the output). An ordinary element
+/// (`print::ordinary_content`) that is not an `option`, `optgroup` or a ruby part, whose
+/// children no parser rule moves out (`static_children`); not on a hydrating client (it adopts
+/// the server's markup), a server or a universal renderer, nor beside a spread. (`textContent`
+/// beside JSX children is not written by the compiler at all.)
+fn over_static_children(element: &Element, effective: &Effective, index: usize) -> bool {
+    let tag = element.tag.as_str();
+    let attribute = &effective.attributes[index];
+    effective.mode == Mode::Dom
+        && effective.renderer == Renderer::Dom
+        && !effective.spread
+        && attribute.name == "innerHTML"
+        && !attribute.writes.is_empty()
+        && attribute
+            .writes
+            .iter()
+            .all(|write| matches!(write.path, WritePath::Dom { .. }))
+        && !effective.content.children.is_empty()
+        && super::print::ordinary_content(tag)
+        && !one_of(
+            tag,
+            &["option", "optgroup", "ruby", "rb", "rp", "rt", "rtc"],
+        )
+        && super::print::static_children(tag, &element.children).is_some()
 }
 
 /// Nothing is known of what the element writes or evaluates: inside a `<template>`, whose

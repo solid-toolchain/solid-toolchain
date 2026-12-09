@@ -789,7 +789,8 @@ every one tested reported and not reported, every fix applied and re-checked):
   dynamic or unknown is reported, and no type is asked of the value: a type says what the
   program claims, not where a value comes from), `innerHTML` the server drops for the children
   while the DOM keeps it (the writers' `kept` content writers per mode; not where both print
-  the same, `print::children_markup`), a constant with no markup (`print::markup_text`; fixed
+  the same, `print::children_markup`), in a client-only build `innerHTML` the DOM writes over
+  static JSX children (the compiler fact: template children, then the property), a constant with no markup (`print::markup_text`; fixed
   to `textContent` where the DOM write is final and nothing in the module can run with the
   element first), React's `dangerouslySetInnerHTML` (no fix). Reported unless the dead-code
   fact proves the element is never built (both builds; the client's for the conflict and `prop:innerHTML`). Every

@@ -1,11 +1,13 @@
 //! `solid/no-innerhtml`: `innerHTML` on a native element (eslint-plugin-solid's rule of the same
 //! name, with its default `allowStatic: true`; the option itself is not read), decided from
-//! facts. Four reports:
+//! facts. Five reports:
 //!
 //! - **Dangerous**: `innerHTML` (or `prop:innerHTML`, the same property) whose value may come
 //!   from elsewhere than the program's own text.
 //! - **Children conflict**: `innerHTML` the server drops for the element's children while the
 //!   browser writes it, where the two are proven to leave different content.
+//! - **Children overwritten**: in a client-only build, `innerHTML` written over static JSX
+//!   children, which never show.
 //! - **Not HTML**: a constant that holds no markup, which `textContent` writes the same.
 //! - **`dangerouslySetInnerHTML`**, React's form, which Solid writes as an attribute.
 //!
@@ -121,6 +123,30 @@
 //! children to the server (it writes `innerHTML` there), so neither is reported, and nothing
 //! is to fix. One question per element, whatever the number of attributes.
 //!
+//! # Children overwritten
+//!
+//! Where no server renders and no client hydrates (the host's render configuration:
+//! `generate: "dom"`, `hydratable: false`, no server render; a compile of the module's own
+//! output in a client-only build, as `solid-check.json` states it), the fresh client is the
+//! only build, and the conflict above has no server side. There the compiler writes the
+//! element's static JSX children into its template, clones it, and then writes the
+//! `innerHTML` property (`_el$.innerHTML = "…"`), which replaces them: the render facts say so
+//! (a compiler fact, `solid_plan::effective`'s content writer over static children, which
+//! `solid_compile/tests/inner_html_over_children.rs` pins to the output), and the children
+//! never show. Reported, asked where the conflict did not report, on the `innerHTML` that is
+//! the DOM's content writer and final ([`Fate::Final`](solid_plan::effective::Fate): a value
+//! known at compile time, no `ref`, directive, spread or custom element anywhere in the
+//! module), never in the markup, on an element of ordinary content built as an HTML element,
+//! whose JSX children are all static (`Writers::static_children`: text, strings the compiler
+//! folds, and attribute-free elements of a phrasing tag, or a `div` or `p` where no `p` is open,
+//! the parser keeping each where written), where every value the attribute can hold builds
+//! another tree than the children (`solid_html::content::same_tree` in the element: the same
+//! markup is no loss). Silent: a hydratable or unknown build, an expression child (`{null}`
+//! too: the compiler still inserts it, after the write), a component, an attribute on a child,
+//! a tag the parser may move out (`<p>` in a `<p>`, `<li>`, `<a>`...), a dynamic value, a
+//! `ref` or spread, `textContent` (the compiler drops it beside children), `prop:innerHTML`.
+//! No fix: which content is meant is the author's.
+//!
 //! # Not HTML
 //!
 //! A constant string or number written as `innerHTML` that the parser reads as text
@@ -175,10 +201,12 @@ use oxc_ast::ast::{
 use oxc_span::GetSpan;
 use solid_html::namespace::Namespace;
 use solid_kernel::{Diagnostic, Edit, Suggestion};
-use solid_plan::effective::print::{ChildrenMarkup, MarkupText, content_differs, markup_text};
+use solid_plan::effective::print::{
+    ChildrenMarkup, MarkupText, content_differs, markup_text, ordinary_content,
+};
 use solid_plan::effective::{ContentKey, ContentWriter, Mode, Reasons, Sink, WritePath};
 use solid_semantic::Needs;
-use solid_semantic::host::Build;
+use solid_semantic::host::{Build, Known, OutputMode};
 use solid_semantic::values::{Const, Value};
 use solid_semantic::written::{Unwritten, Written};
 
@@ -300,8 +328,10 @@ impl Check for NoInnerhtml {
         if !client_dead
             && !found.inner_html.is_empty()
             && (!element.children.is_empty() || found.children_attribute)
+            && !conflict(cx, element, tag, &found)
+            && !element.children.is_empty()
         {
-            conflict(cx, element, tag, &found);
+            overwritten(cx, element, tag, &found);
         }
         for attribute in &found.react {
             let diagnostic = cx.diagnostic(attribute.span, DANGEROUSLY_SET, Vec::new());
@@ -447,28 +477,33 @@ fn sole_final_content(
 
 /// `innerHTML` the server drops for the element's other content while the browser writes it
 /// (the module documentation, "Children conflict"). Asked once per element: one pass over the
-/// content writers of each mode.
-fn conflict(cx: &mut CheckCx<'_, '_>, element: &JSXElement<'_>, tag: &str, found: &Found<'_, '_>) {
+/// content writers of each mode. Whether it reported.
+fn conflict(
+    cx: &mut CheckCx<'_, '_>,
+    element: &JSXElement<'_>,
+    tag: &str,
+    found: &Found<'_, '_>,
+) -> bool {
     let Some(render) = cx.render() else {
-        return;
+        return false;
     };
     let node = element.node_id();
     let (Some(dom), Some(server)) = (
         render.effective(node, Mode::Dom),
         render.effective(node, Mode::Ssr),
     ) else {
-        return;
+        return false;
     };
     let (Some(dom_writers), Some(server_writers)) = (
         render.writers(node, Mode::Dom),
         render.writers(node, Mode::Ssr),
     ) else {
-        return;
+        return false;
     };
     let dom_content = dom_writers.of(&Sink::Content);
     let server_content = server_writers.of(&Sink::Content);
     if (dom_content.reasons | server_content.reasons).intersects(undecided()) {
-        return;
+        return false;
     }
     // A client's `ref` (or a directive) runs with the element once its attributes are written
     // and may write the content itself (`el.innerHTML = "<b>kid</b>"`): the contents may agree.
@@ -476,13 +511,13 @@ fn conflict(cx: &mut CheckCx<'_, '_>, element: &JSXElement<'_>, tag: &str, found
         .reasons
         .intersects(Reasons::REF_MAY_WRITE | Reasons::DIRECTIVE)
     {
-        return;
+        return false;
     }
     // The parser makes an HTML element of the tag where the template writes it: not inside a
     // `<select>`, nor an `<option>` a `select` may be open around, which drop the tags of what
     // they hold, nor in foreign content.
     if render.namespace(node, Mode::Dom) != Some(Namespace::Html) {
-        return;
+        return false;
     }
     // The last child property the browser keeps: what it leaves as the content (a `children`
     // attribute after it is inserted beside it).
@@ -499,7 +534,7 @@ fn conflict(cx: &mut CheckCx<'_, '_>, element: &JSXElement<'_>, tag: &str, found
         .rev()
         .find(|&&index| child_property(index))
     else {
-        return;
+        return false;
     };
     let written = &dom.attributes[index];
     // The browser writes it, as the `innerHTML` property (not a bare attribute, not a value
@@ -511,7 +546,7 @@ fn conflict(cx: &mut CheckCx<'_, '_>, element: &JSXElement<'_>, tag: &str, found
             .iter()
             .any(|write| matches!(write.path, WritePath::Template))
     {
-        return;
+        return false;
     }
     // The server plans it and drops it.
     let dropped = server
@@ -521,17 +556,17 @@ fn conflict(cx: &mut CheckCx<'_, '_>, element: &JSXElement<'_>, tag: &str, found
         && server_content.planned.contains(&index)
         && !server_content.kept.contains(&index);
     if !dropped {
-        return;
+        return false;
     }
     let Some(attribute) = found
         .inner_html
         .iter()
         .find(|attribute| attribute.span == written.span)
     else {
-        return;
+        return false;
     };
     let Some(value) = attribute.value.as_ref() else {
-        return;
+        return false;
     };
     // Only where both modes are proven to leave different content: the server's children
     // print a known markup (`children_markup`: text, bare plain elements, and expressions that
@@ -541,7 +576,7 @@ fn conflict(cx: &mut CheckCx<'_, '_>, element: &JSXElement<'_>, tag: &str, found
     // attributed markup, an element whose parsing is not ordinary) is silent: the contents may
     // agree.
     let ChildrenMarkup::Markup(markup) = server_writers.children_markup() else {
-        return;
+        return false;
     };
     let differs = |constant: &Const| {
         content_differs(tag, constant, &markup) == Some(true)
@@ -553,7 +588,7 @@ fn conflict(cx: &mut CheckCx<'_, '_>, element: &JSXElement<'_>, tag: &str, found
         Value::Dynamic(_) | Value::Unknown => false,
     };
     if !proven {
-        return;
+        return false;
     }
     let message = if server_content.children {
         format!(
@@ -564,6 +599,115 @@ fn conflict(cx: &mut CheckCx<'_, '_>, element: &JSXElement<'_>, tag: &str, found
             "The innerHTML attribute should not be used on an element with a `children` attribute after it. On <{tag}> the browser writes innerHTML, while server rendering drops innerHTML and writes only the `children`, unescaped."
         )
     };
+    let diagnostic = cx.diagnostic(attribute.span, message, Vec::new());
+    report_accepted(cx, attribute, diagnostic);
+    true
+}
+
+/// `innerHTML` that replaces the element's static JSX children in a client-only build (the
+/// module documentation, "Children overwritten"): the children never show. Asked once per
+/// element where [`conflict`] did not report.
+fn overwritten(
+    cx: &mut CheckCx<'_, '_>,
+    element: &JSXElement<'_>,
+    tag: &str,
+    found: &Found<'_, '_>,
+) {
+    // A client-only build: the DOM's output, which never hydrates and has no server render
+    // (whose markup a hydrating client adopts instead of its template).
+    let config = cx.render_config();
+    if config.generate != Known::Known(OutputMode::Dom)
+        || config.hydratable != Known::Known(false)
+        || config.server_render != Known::Known(false)
+    {
+        return;
+    }
+    if !ordinary_content(tag) {
+        return;
+    }
+    let Some(render) = cx.render() else {
+        return;
+    };
+    let node = element.node_id();
+    let (Some(dom), Some(writers)) = (
+        render.effective(node, Mode::Dom),
+        render.writers(node, Mode::Dom),
+    ) else {
+        return;
+    };
+    let content = writers.of(&Sink::Content);
+    if content
+        .reasons
+        .intersects(undecided() | Reasons::REF_MAY_WRITE | Reasons::DIRECTIVE)
+    {
+        return;
+    }
+    if render.namespace(node, Mode::Dom) != Some(Namespace::Html) {
+        return;
+    }
+    // The `innerHTML` property is the content's last writer, final (a value known at compile
+    // time, written when the element is built, nothing of the module's that may run with the
+    // element before or after it), written by the element's code once its template is cloned:
+    // the render facts know that writer beside the JSX children only where the fresh client's
+    // template holds them all, static (the compiler's output: they are cloned, then
+    // `_el$.innerHTML = …` replaces them).
+    let ContentWriter::Attribute {
+        index,
+        key: ContentKey::InnerHtml,
+    } = dom.content.writer
+    else {
+        return;
+    };
+    let written = &dom.attributes[index];
+    if written.name != "innerHTML"
+        || !written.is_final()
+        || written.writes.is_empty()
+        || written
+            .writes
+            .iter()
+            .any(|write| matches!(write.path, WritePath::Template))
+    {
+        return;
+    }
+    // The children are all static: the template holds them, and the write replaces them.
+    let Some(children) = writers.static_children() else {
+        return;
+    };
+    let Some(attribute) = found
+        .inner_html
+        .iter()
+        .find(|attribute| attribute.span == written.span)
+    else {
+        return;
+    };
+    let Some(value) = attribute.value.as_ref() else {
+        return;
+    };
+    // Every value leaves another tree than the children (`same_tree`, the fragment parser in
+    // the element): what was there is gone, not rewritten the same.
+    let differs = |constant: &Const| {
+        let text = match constant {
+            Const::Null => "",
+            Const::Undefined => "undefined",
+            Const::String(text) => &**text,
+            Const::Number(_) | Const::Bool(_) | Const::Array(_) => return false,
+        };
+        matches!(
+            solid_html::content::same_tree(solid_html::content::Context::html(tag), text, children),
+            solid_html::content::Tree::Differs
+        )
+    };
+    let proven = match content_value(cx, value) {
+        Value::Known(constant) => differs(&constant),
+        Value::OneOf(constants) => constants.iter().all(differs),
+        Value::Dynamic(_) | Value::Unknown => false,
+    };
+    if !proven {
+        return;
+    }
+    let message = format!(
+        "The innerHTML attribute should not be used on an element with child elements; they will be overwritten. On <{tag}> the browser's innerHTML replaces the children, which never show."
+    );
     let diagnostic = cx.diagnostic(attribute.span, message, Vec::new());
     report_accepted(cx, attribute, diagnostic);
 }

@@ -366,6 +366,9 @@ pub struct Writers {
     textarea: bool,
     /// What the JSX children print ([`Writers::children_markup`]).
     children_markup: Option<super::print::ChildrenMarkup>,
+    /// What a client's template writes for them when all are static
+    /// ([`Writers::static_children`]).
+    static_children: Option<String>,
 }
 
 /// What the platform or the server writes on the element itself, whether or not an attribute
@@ -501,6 +504,13 @@ impl Writers {
             .unwrap_or(super::print::ChildrenMarkup::Unknown(
                 super::print::Unserialized::Unasked,
             ))
+    }
+
+    /// The markup a client's template writes for the element's JSX children, when every one is
+    /// static (`print::static_children`), for an element with a content property (as
+    /// [`Writers::children_markup`]); `None` otherwise.
+    pub fn static_children(&self) -> Option<&str> {
+        self.static_children.as_deref()
     }
 
     /// The writers of `sink`; a sink nothing on the element writes has no planned writer, and
@@ -808,6 +818,7 @@ impl Writers {
             .is_some_and(|entry| !entry.planned.is_empty())
         {
             writers.children_markup = Some(super::print::children_markup(&element.children));
+            writers.static_children = super::print::static_children(tag, &element.children);
         }
         // Refused forms, which the web transforms report (a universal renderer plans them as
         // written: writers of their own).
