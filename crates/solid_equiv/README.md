@@ -532,6 +532,8 @@ ids;
 binding only a server function reads, in every pattern position beside a helper the client still
 calls, built for the client and the server, in production and development, as JavaScript and
 TypeScript; each build behaves as written and the client build never loads the server-only module;
+with #414's removed elements before a rest element or at a pattern's end, over a generator that
+logs each step and its `return()` (the hole stays, so the rest and the steps are as written);
 `tests/server_extraction.rs`: the default-exported server functions (#204: an anonymous
 `export default async function () {}` among them) through `transformDirectives` then the JSX
 transform in all four modes, production and development, via `runner/server_results.cjs`: no

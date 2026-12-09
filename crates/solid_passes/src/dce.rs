@@ -447,11 +447,15 @@ impl<'a: 'n, 'n, 'f> Remover<'_, 'n, 'f, 'a> {
                     self.account().visit_binding_rest_element(&removed);
                     self.changed = true;
                 }
-                // A removed element leaves a hole when later ones remain; trailing holes go.
-                while matches!(array.elements.last(), Some(ArrayPatternElement::Elision(_))) {
-                    array.elements.pop();
-                }
-                array.elements.is_empty() && array.rest.is_none()
+                // A removed element leaves a hole, trailing ones too (#414): a hole still takes
+                // its item from the iterator, so a `...rest` after it keeps the same items and an
+                // iterator is stepped as often as before. A pattern of holes alone binds nothing
+                // and goes with its iteration, as the rest of the removed code does.
+                array.rest.is_none()
+                    && array
+                        .elements
+                        .iter()
+                        .all(|element| matches!(element, ArrayPatternElement::Elision(_)))
             }
         }
     }
