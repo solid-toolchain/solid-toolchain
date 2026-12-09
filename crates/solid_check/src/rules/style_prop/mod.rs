@@ -126,8 +126,18 @@
 //! `style-spreads`, `style-elements`, and `size/long-style`), its `check`
 //! workload with the DOM's output mode so the rule runs past its premise.
 //!
-//! Options: the plugin's `styleProps` and `allowString` are not read (its defaults: `style`,
-//! strings reported).
+//! Options, the plugin's `allowString` (`false`, the default: a string written in place is
+//! reported; `true`: it is not, neither the string attribute nor a string or a template in
+//! braces). An absent option is `false`; a value that is not a boolean is an error. The
+//! camelCase key report does not read it: such a key writes nothing whatever the options.
+//! [`RULES`] runs the default; [`StyleProp::with_options`] gives the instance for other options
+//! (the project host's configuration picks it from `solid-check.json` or the LSP settings).
+//! The plugin's `styleProps` (which props are style props, `["style"]` by default) is not read:
+//! the rule always judges a native element's `style`, since a camelCase key there writes no
+//! declaration in Solid 2.0.4 (its runtime twin in `solid_equiv/tests/style_prop.rs`), whatever
+//! other prop a project names, so `styleProps: ["css"]` would only hide real bugs.
+//!
+//! [`RULES`]: crate::RULES
 
 mod properties;
 
@@ -149,7 +159,28 @@ use crate::cx::{StyleEntry, StyleObject, StyleValue};
 use crate::types::TypeScope;
 use crate::{Check, CheckCx, Visits};
 
-pub struct StyleProp;
+pub struct StyleProp {
+    /// The plugin's `allowString`: a string written in place is not reported.
+    pub allow_string: bool,
+}
+
+/// The instance under `allowString: true`, `'static` like the rules.
+static ALLOW_STRING: StyleProp = StyleProp { allow_string: true };
+
+impl StyleProp {
+    /// The plugin's default: `{ allowString: false }` (strings reported).
+    pub const DEFAULT: StyleProp = StyleProp {
+        allow_string: false,
+    };
+
+    /// The rule under the plugin's `allowString` (`None` when not given: the default, `false`).
+    pub fn with_options(allow_string: Option<bool>) -> &'static StyleProp {
+        match allow_string {
+            Some(true) => &ALLOW_STRING,
+            None | Some(false) => &StyleProp::DEFAULT,
+        }
+    }
+}
 
 const STRING_STYLE: &str = "Use an object for the style prop instead of a string.";
 
@@ -228,10 +259,11 @@ enum Written {
 }
 
 impl Written {
-    /// Whether the rule may report on it: a string, or an object with a reportable key.
-    fn reported(&self) -> bool {
+    /// Whether the rule may report on it: a string (unless strings are allowed), or an object
+    /// with a reportable key.
+    fn reported(&self, allow_string: bool) -> bool {
         match self {
-            Written::String { .. } => true,
+            Written::String { .. } => !allow_string,
             Written::Object { reportable, .. } => *reportable,
         }
     }
@@ -300,11 +332,17 @@ fn candidate<'e, 'a>(
 }
 
 /// The rule's registration (`build.rs` collects it): its presets' levels and options.
-pub(crate) const RULE: crate::RuleMeta = crate::RuleMeta::new(&StyleProp, crate::Presets::all(1));
+pub(crate) const RULE: crate::RuleMeta =
+    crate::RuleMeta::new(&StyleProp::DEFAULT, crate::Presets::all(1))
+        .with_options(&["allowString"]);
 
 impl Check for StyleProp {
     fn rule(&self) -> &'static str {
         "solid/style-prop"
+    }
+
+    fn options(&self) -> String {
+        format!("allowString: {}", self.allow_string)
     }
 
     fn description(&self) -> &'static str {
@@ -336,7 +374,10 @@ impl Check for StyleProp {
             .iter()
             .filter_map(|item| candidate(cx, item))
             .collect();
-        if !candidates.iter().any(|(_, written)| written.reported()) {
+        if !candidates
+            .iter()
+            .any(|(_, written)| written.reported(self.allow_string))
+        {
             return;
         }
         // Only where the host knows the DOM's renderer (or the server's HTML) writes the
@@ -405,6 +446,7 @@ impl Check for StyleProp {
                 | Reasons::MARKUP_FOREIGN,
         );
         match written {
+            Written::String { .. } if self.allow_string => {}
             Written::String { whole } => string(cx, attribute, whole && !unfixable),
             Written::Object {
                 style,

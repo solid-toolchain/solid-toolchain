@@ -578,8 +578,10 @@ impl Config {
                 continue;
             }
             self.warnings.push(if plugin.contains(&key.as_str()) {
+                let why = presets::unsupported_reason(rule, key)
+                    .map_or(String::new(), |why| format!(" ({why})"));
                 format!(
-                    "{origin}: `{rule}` option `{key}` is not supported by solid-check; ignored"
+                    "{origin}: `{rule}` option `{key}` is not supported by solid-check{why}; ignored"
                 )
             } else {
                 format!("{origin}: `{rule}` has no option `{key}`; ignored")
@@ -593,6 +595,14 @@ impl Config {
                 .push(format!("{origin}: `{rule}` {error}; the defaults are used"));
         }
         // self-closing-comp:end
+        // style-prop:begin
+        if rule == "solid/style-prop"
+            && let Err(error) = style_prop(Some(options))
+        {
+            self.warnings
+                .push(format!("{origin}: `{rule}` {error}; the defaults are used"));
+        }
+        // style-prop:end
     }
 
     /// `--rule id=level`.
@@ -897,6 +907,13 @@ impl Config {
                         return Some(RuleSetting::new(configured, severity));
                     }
                     // self-closing-comp:end
+                    // style-prop:begin
+                    if check.rule() == "solid/style-prop" {
+                        let configured = style_prop(self.options(check.rule()))
+                            .unwrap_or(&solid_check::StyleProp::DEFAULT);
+                        return Some(RuleSetting::new(configured, severity));
+                    }
+                    // style-prop:end
                     Some(RuleSetting::new(*check, severity))
                 })
                 .collect(),
@@ -931,6 +948,18 @@ fn self_closing_comp(
     solid_check::SelfClosingComp::with_options(field("component")?, field("html")?)
 }
 // self-closing-comp:end
+
+// style-prop:begin
+/// `solid/style-prop` under its options object (`allowString`: the plugin's, a boolean), the
+/// default (`false`) without one or without the key: an absent option never allows strings.
+fn style_prop(options: Option<&Value>) -> Result<&'static solid_check::StyleProp, String> {
+    match options.and_then(|options| options.get("allowString")) {
+        None => Ok(solid_check::StyleProp::with_options(None)),
+        Some(Value::Bool(allow)) => Ok(solid_check::StyleProp::with_options(Some(*allow))),
+        Some(other) => Err(format!("`allowString` must be a boolean, not {other}")),
+    }
+}
+// style-prop:end
 
 /// `--list-rules`: every plugin rule and every shipped one, with its level in each preset and
 /// what it reports, or why it is not shipped.
@@ -1650,6 +1679,72 @@ mod tests {
         );
     }
     // self-closing-comp:end
+
+    // style-prop:begin
+    /// `solid/style-prop`'s `allowString` reaches the rule; absent is `false`; an invalid value
+    /// is a warning and the default runs; `styleProps` stays unsupported, with its reason.
+    #[test]
+    fn style_prop_options() {
+        use solid_check::StyleProp;
+        let runs = |config: &Config| -> bool {
+            let checks = config.checks();
+            let setting = checks
+                .rules
+                .iter()
+                .find(|setting| setting.check.rule() == "solid/style-prop")
+                .unwrap();
+            assert!(
+                std::ptr::addr_eq(setting.check, StyleProp::with_options(Some(true)))
+                    || std::ptr::addr_eq(setting.check, &StyleProp::DEFAULT)
+            );
+            setting.check.options() == "allowString: true"
+        };
+        let config =
+            parse(r#"{ "rules": { "solid/style-prop": ["warn", { "allowString": true }] } }"#)
+                .unwrap();
+        assert!(config.warnings.is_empty(), "{:?}", config.warnings);
+        assert!(runs(&config));
+        let config =
+            parse(r#"{ "rules": { "solid/style-prop": ["warn", { "allowString": false }] } }"#)
+                .unwrap();
+        assert!(config.warnings.is_empty(), "{:?}", config.warnings);
+        assert!(!runs(&config));
+        // Absent: the default, never `true`.
+        for file in [
+            r#"{ "rules": { "solid/style-prop": "warn" } }"#,
+            r#"{ "rules": { "solid/style-prop": ["warn", {}] } }"#,
+        ] {
+            let config = parse(file).unwrap();
+            assert!(config.warnings.is_empty(), "{:?}", config.warnings);
+            assert!(!runs(&config), "{file}");
+        }
+        for value in [r#""true""#, "1", "null"] {
+            let config = parse(&format!(
+                r#"{{ "rules": {{ "solid/style-prop": ["warn", {{ "allowString": {value} }}] }} }}"#
+            ))
+            .unwrap();
+            assert_eq!(config.warnings.len(), 1, "{:?}", config.warnings);
+            assert!(
+                config.warnings[0].contains("`allowString` must be a boolean"),
+                "{:?}",
+                config.warnings
+            );
+            assert!(!runs(&config), "{value}");
+        }
+        let config = parse(
+            r#"{ "rules": { "solid/style-prop": ["warn", { "styleProps": ["css"], "allowString": true }] } }"#,
+        )
+        .unwrap();
+        assert_eq!(config.warnings.len(), 1, "{:?}", config.warnings);
+        assert!(
+            config.warnings[0].contains("option `styleProps` is not supported by solid-check (")
+                && config.warnings[0].contains("camelCase"),
+            "{:?}",
+            config.warnings
+        );
+        assert!(runs(&config));
+    }
+    // style-prop:end
 
     #[test]
     fn flags_and_overlays() {

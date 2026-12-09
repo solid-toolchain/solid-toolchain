@@ -54,6 +54,7 @@ pub use model::{
     primitive,
 };
 pub use oxc_syntax::scope::ScopeId as Scope;
+pub use rules::StyleProp;
 pub use rules::preferred_source;
 pub use rules::{Components as SelfClosingComponents, Html as SelfClosingHtml, SelfClosingComp};
 

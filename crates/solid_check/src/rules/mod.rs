@@ -19,6 +19,7 @@ use crate::CheckCx;
 
 pub use imports::preferred_source;
 pub use self_closing_comp::{Components, Html, SelfClosingComp};
+pub use style_prop::StyleProp;
 
 /// The scope a visitor is in, from `Visit::enter_scope`/`leave_scope`.
 #[derive(Default)]

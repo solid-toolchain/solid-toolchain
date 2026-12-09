@@ -14,6 +14,14 @@ where that is a property and the rename is proven to add that one declaration an
 other, and style strings (the plugin's default, `allowString: false`), written as the object of
 their declarations where the object prints the very text the string prints.
 
+Options: the plugin's `allowString` (absent or `false`: strings reported; `true`: a string written
+in place, attribute or string or template in braces, is not reported; anything but a boolean is
+an error in `solid-check.json`, and the default runs). The camelCase key report reads no option.
+The plugin's `styleProps` is not supported (solid-check warns that it is ignored): a native
+element's `style` is always checked, since a camelCase key there writes no declaration in Solid
+2.0.4 (the runtime twin in `solid_equiv/tests/style_prop.rs`), so `styleProps: ["css"]` would only
+hide that bug.
+
 ```jsx
 <div style={{ fontSize: "10px" }} />         // Use font-size instead of fontSize.   fix: "font-size"
 <div style={{ WebkitTransform: "none" }} />  // Use -webkit-transform instead of WebkitTransform.   fix

@@ -7,6 +7,7 @@
 mod support;
 
 use oxc_allocator::Allocator;
+use solid_check::StyleProp;
 use solid_check::types::{Answer, Ask, TypeScope};
 use solid_kernel::{Diagnostic, Severity, SourceType};
 use solid_semantic::AnalysisOptions;
@@ -26,6 +27,8 @@ struct Setup {
     generate: Option<OutputMode>,
     rejected: Option<Answer>,
     verify: Option<Answer>,
+    /// The rule's instance: its options.
+    rule: &'static StyleProp,
 }
 
 /// A `.jsx` file no TypeScript program checks, compiled for the DOM.
@@ -35,6 +38,7 @@ const JSX: Setup = Setup {
     generate: Some(OutputMode::Dom),
     rejected: None,
     verify: None,
+    rule: &StyleProp::DEFAULT,
 };
 
 /// A `.tsx` file, compiled for the DOM, with no type layer.
@@ -44,6 +48,7 @@ const TSX: Setup = Setup {
     generate: Some(OutputMode::Dom),
     rejected: None,
     verify: None,
+    rule: &StyleProp::DEFAULT,
 };
 
 fn run(setup: &Setup, source: &str) -> Vec<Diagnostic> {
@@ -69,7 +74,8 @@ fn run(setup: &Setup, source: &str) -> Vec<Diagnostic> {
         ..AnalysisOptions::default()
     };
     let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
-    let check = solid_check::rule(RULE).expect("the rule");
+    let check: &'static dyn solid_check::Check = setup.rule;
+    assert_eq!(check.rule(), RULE);
     let checked = solid_check::run_typed(
         &module,
         &facts,
@@ -796,4 +802,60 @@ fn rendered_inputs_hold_fixes() {
         let fixed = found.iter().filter(|(.., fix)| !fix.is_empty()).count();
         assert!(fixed >= 4, "{source}: {found:#?}");
     }
+}
+
+/// The plugin's `allowString` (eslint-plugin-solid 0.20.1, `style-prop` valid #10 and #11):
+/// with `true`, a string written in place is not reported (Solid 2.0.4 applies it: `cssText`,
+/// or the markup); the default reports it; a camelCase key is reported whatever the option
+/// (it writes no declaration).
+#[test]
+fn allow_string_option() {
+    let allowed = Setup {
+        rule: StyleProp::with_options(Some(true)),
+        ..JSX
+    };
+    let explicit_default = Setup {
+        rule: StyleProp::with_options(Some(false)),
+        ..JSX
+    };
+    // An absent option is the default, never `true`.
+    assert!(std::ptr::eq(
+        StyleProp::with_options(None),
+        &StyleProp::DEFAULT
+    ));
+    assert!(!StyleProp::with_options(None).allow_string);
+    let plugin_valid = [
+        r#"let el = <div style="color: red;" />;"#,
+        "let themeColor = \"red\";\nlet el = <div style={`color: ${themeColor};`} />;",
+    ];
+    let more = [
+        r#"let el = <div style={"color: red"} />;"#,
+        r#"let el = <div style={`color: red`} />;"#,
+        r#"let el = <div style={("color: red")} />;"#,
+        r#"let el = <div ref={r} style="color: red" />;"#,
+    ];
+    for source in plugin_valid.iter().chain(&more) {
+        silent(&allowed, source);
+        for setup in [&JSX, &explicit_default] {
+            let found = reports(setup, source);
+            assert_eq!(found.len(), 1, "{source}: {found:#?}");
+            assert_eq!(
+                found[0].1, "Use an object for the style prop instead of a string.",
+                "{source}"
+            );
+        }
+    }
+    for source in [
+        r#"let el = <div style={{ fontSize: "10px" }} />;"#,
+        r#"let el = <div style={{ unknownStyleProp: "1px" }} />;"#,
+    ] {
+        assert_eq!(reports(&allowed, source), reports(&JSX, source), "{source}");
+        assert_eq!(reports(&allowed, source).len(), 1, "{source}");
+    }
+    // A string and a camelCase key in one module: only the string's report goes.
+    let source = r#"let a = <div style="color: red" />;
+let b = <div style={{ fontSize: "10px" }} />;"#;
+    let default = reports(&JSX, source);
+    assert_eq!(default.len(), 2, "{default:#?}");
+    assert_eq!(reports(&allowed, source), default[1..]);
 }

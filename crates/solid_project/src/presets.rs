@@ -399,6 +399,16 @@ pub fn supported_options(id: &str) -> &'static [&'static str] {
     solid_check::registered(id).map_or(&[], |meta| meta.options)
 }
 
+/// Why solid-check does not read a plugin option, where that is a decision (not yet done).
+pub fn unsupported_reason(id: &str, option: &str) -> Option<&'static str> {
+    match (id, option) {
+        ("solid/style-prop", "styleProps") => Some(
+            "a native element's `style` is always checked: a camelCase key there writes no declaration in Solid 2",
+        ),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
