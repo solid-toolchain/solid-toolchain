@@ -20,6 +20,10 @@ The features are cargo's own resolution (`cargo tree -e features`, the same unif
 dependency counted (a superset: more packages kept, never fewer). The feature `default` (a
 marker: every crate's code tests named features) is not compared, unless some workspace source
 reads it (`feature = "default"`, `CARGO_FEATURE_DEFAULT`): then it is.
+
+Fails closed: a `cargo tree` line it cannot parse, or a workspace member missing from the
+default build's tree, exits non-zero; a crate outside the workspace whose features differ (its
+code differs under every workspace crate that links it) prints `all()`.
 """
 
 import json
@@ -86,17 +90,22 @@ def reads_default() -> bool:
 
 
 def features(args: list[str], names: set[str], keep_default: bool) -> dict[str, frozenset]:
-    """Each workspace crate's resolved features under `cargo test <args>` (absent: not built)."""
+    """Each crate's resolved features under `cargo test <args>` (absent: not built): workspace
+    crates by name, the others by `name version`."""
     out = cargo(
         "tree", "--locked", *args, "-e", "normal,build,dev", "--prefix", "none",
         "-f", "{p}|{f}",
     )
     found: dict[str, set[str]] = {}
     for line in out.splitlines():
-        package, _, feats = line.partition("|")
-        name = package.split(" ")[0]
-        if name not in names:
+        line = line.removesuffix(" (*)")
+        if not line:  # between the roots
             continue
+        package, bar, feats = line.partition("|")
+        words = package.split(" ")
+        if not bar or len(words) < 2 or not words[1].startswith("v"):
+            sys.exit(f"feature-variant-tests: cannot parse the cargo tree line {line!r}")
+        name = words[0] if words[0] in names else " ".join(words[:2])
         found.setdefault(name, set()).add(
             ",".join(
                 sorted(f for f in feats.split(",") if f and (keep_default or f != "default"))
@@ -114,11 +123,21 @@ def main() -> None:
     names, closure = workspace()
     keep_default = reads_default()
     base = features(["--workspace"], names, keep_default)
+    if missing := names - set(base):
+        sys.exit(f"feature-variant-tests: not in the default build's tree: {', '.join(sorted(missing))}")
     mine = features(variant, names, keep_default)
     excluded = {variant[i + 1] for i, arg in enumerate(variant) if arg == "--exclude"}
-    against = [differing(mine, base, names)]
-    for other in others:
-        against.append(differing(mine, features(other, names, keep_default), names))
+    against = []
+    for label, other in [("the default build", base)] + [
+        (f"`{shlex.join(args)}`", features(args, names, keep_default)) for args in others
+    ]:
+        foreign = {name for name in set(other) | set(mine) if name not in names}
+        if changed := differing(mine, other, foreign):
+            print(f"features outside the workspace differ from {label}: "
+                  f"{', '.join(sorted(changed))}; every test", file=sys.stderr)
+            print("all()")
+            return
+        against.append(differing(mine, other, names))
     for i, crates in enumerate(against):
         label = "the default build" if i == 0 else f"`{shlex.join(others[i - 1])}`"
         print(f"features that differ from {label}: {', '.join(sorted(crates)) or 'none'}",
