@@ -86,6 +86,8 @@ jobs:
       windows: ${{ steps.tier.outputs.windows }}
     steps:
       - uses: actions/checkout@v7
+      # `--no-renames`: a moved file lists both its paths (by default only the new one, so the
+      # package it left would not be reached).
       - id: diff
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
@@ -95,7 +97,7 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && [ -n "$BASE" ] \
             && [ "$BASE" != 0000000000000000000000000000000000000000 ] \
             && git fetch --no-tags --depth=1 origin "$BASE" \
-            && files=$(git diff --name-only "$BASE" HEAD) && [ -n "$files" ]; then
+            && files=$(git diff --name-only --no-renames "$BASE" HEAD) && [ -n "$files" ]; then
             printf '%s\n' "$files" | tee "$RUNNER_TEMP/changed.txt"
           fi
       - id: tested
