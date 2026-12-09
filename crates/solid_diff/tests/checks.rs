@@ -1051,7 +1051,9 @@ fn no_invalid_server_capture_is_the_server_function_check() {
 /// `check` reports nothing where the compile succeeds, and where it refuses a removed 1.x
 /// attribute form `check` reports that span with the compile's message, unless the module
 /// fails otherwise once the forms are gone (outside the verdicts' contract: then the rule may
-/// be silent, never report where the compile succeeds).
+/// be silent, never report where the compile succeeds). The context part (`<Theme.Provider>`)
+/// compiles, so it is set apart: reported only in a module that writes `.Provider` and calls
+/// `createContext`.
 #[test]
 fn removed_api_is_the_removed_attribute_error() {
     use solidjs_compiler::{Generate, Renderer};
@@ -1109,7 +1111,7 @@ fn removed_api_is_the_removed_attribute_error() {
         }
         out
     };
-    let (mut refused, mut reported, mut otherwise) = (0, 0, 0);
+    let (mut refused, mut reported, mut otherwise, mut providers) = (0, 0, 0, 0);
     let mut failures = Vec::new();
     for input in inputs() {
         if input.kind == InputKind::Tsrx {
@@ -1133,10 +1135,27 @@ fn removed_api_is_the_removed_attribute_error() {
             ) else {
                 continue;
             };
-            let found: Vec<_> = found
+            // The context part (`<Theme.Provider>` of a local `createContext`) is no compile
+            // verdict: Solid 2.0.4 compiles it and throws when the element is created
+            // (`rules/removed_api/provider.rs`); it is counted apart, only where it is written.
+            let (contexts, found): (Vec<_>, Vec<_>) = found
                 .into_iter()
                 .filter(|diagnostic| diagnostic.code == "solid/removed-api")
-                .collect();
+                .partition(|diagnostic| {
+                    diagnostic
+                        .message
+                        .contains(".Provider` is `undefined` in Solid 2")
+                });
+            if !contexts.is_empty() {
+                if source.contains(".Provider") && source.contains("createContext") {
+                    providers += contexts.len();
+                } else {
+                    failures.push(format!(
+                        "{} {mode}: a context report with no `.Provider`",
+                        input.key()
+                    ));
+                }
+            }
             if !candidate {
                 if !found.is_empty() {
                     failures.push(format!("{} {mode}: reported with no form", input.key()));
@@ -1184,7 +1203,8 @@ fn removed_api_is_the_removed_attribute_error() {
         }
     }
     eprintln!(
-        "removed-api: {refused} refusals, {reported} reports, {otherwise} refused otherwise too"
+        "removed-api: {refused} refusals, {reported} reports, {otherwise} refused otherwise too, \
+         {providers} context reports"
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(refused > 0, "{refused}");
