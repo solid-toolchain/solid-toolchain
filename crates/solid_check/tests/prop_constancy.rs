@@ -112,6 +112,11 @@ fn reactivity_is_silent_on_values_passed_plain() {
         label("<Label text={n} />")
     );
     assert_none(REACTIVITY, &source);
+    // A site forwarding the props of an exported component (PR2 X1: its props object is one
+    // `Resolve::forwards` follows), the key written after the spread: the attribute is the
+    // last writer whatever the importers pass (`solid_equiv`'s forwarded `method="post"`).
+    let source = format!("let v = \"a\";\n{}", label("<Label {...p} text={v} />"));
+    assert_none(REACTIVITY, &source);
 }
 
 /// #145: every hole that leaves a render site unseen, or a plain value open to change, keeps
@@ -129,7 +134,10 @@ fn reactivity_keeps_reports_values_passed_plain_do_not_prove() {
             plain("<Label text={v} /><Label text={p.f()} />"),
         ),
         ("a spread", plain("<Label text={v} /><Label {...p} />")),
-        ("a spread before", plain("<Label {...p} text={v} />")),
+        (
+            "a spread of an unknown object before",
+            plain("<Label {...p.o} text={v} />"),
+        ),
         (
             "a spread literal with a getter",
             plain("<Label {...{ text: v, u: p.u }} />"),

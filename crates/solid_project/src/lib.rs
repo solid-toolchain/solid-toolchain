@@ -18,6 +18,7 @@ pub mod builds;
 pub mod cache;
 pub mod config;
 mod dirty;
+mod foreign_props;
 mod graph;
 pub mod installs;
 pub mod outside;

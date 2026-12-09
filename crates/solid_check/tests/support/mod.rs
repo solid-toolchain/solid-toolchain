@@ -229,11 +229,14 @@ pub fn check_typed_under(
     let mut diagnostics = checked.diagnostics;
     for case in &checked.pending {
         diagnostics.extend(
-            case.resolve(|question| {
-                answer(
-                    question.ask,
+            case.resolve(|question| match question.ask {
+                // The project host's (PR2 X1), not the type layer's: no project here.
+                solid_check::types::Ask::PropsConstant(_)
+                | solid_check::types::Ask::PropsThisFree(_) => solid_check::types::Answer::Unknown,
+                ask => answer(
+                    ask,
                     &source[question.span.start as usize..question.span.end as usize],
-                )
+                ),
             })
             .iter()
             .cloned(),

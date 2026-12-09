@@ -374,6 +374,9 @@ pub(crate) struct FileChecks {
     /// computed (no rule asks the fact, or the module did not analyze): no import is then
     /// kept, and the fact follows none of them.
     pub live_imports: Vec<bool>,
+    /// What the props questions read of the file (`crate::foreign_props::FileFacts`, PR2 X1),
+    /// from its own tree: `None` when no rule may ask them.
+    pub foreign: Option<std::sync::Arc<crate::foreign_props::FileFacts>>,
 }
 
 /// Where each (specifier, imported name) is among the answers given.
@@ -628,6 +631,7 @@ fn process_on_stack(
             verdicts: Mutex::default(),
             programs: coverage.asked(),
             redirects: coverage.redirects_asked(),
+            foreign: None,
             constants: coverage.constants_asked(),
             live_imports: Vec::new(),
         }),
@@ -724,6 +728,7 @@ fn process_on_stack(
         analyzed,
         unattested,
         live_imports,
+        foreign,
     } = results(
         &mut session,
         path,
@@ -786,6 +791,7 @@ fn process_on_stack(
         coverage.redirects_asked(),
         coverage.constants_asked(),
         live_imports,
+        foreign,
         script,
     )
 }
@@ -803,6 +809,16 @@ pub(crate) fn asks_builds(rules: &[RuleSetting]) -> bool {
     rules
         .iter()
         .any(|setting| BUILD_RULES.contains(&setting.check.rule()))
+}
+
+/// The rules that ask the props questions (`Ask::PropsConstant`, `Ask::PropsThisFree`): the
+/// store computes each file's [`crate::foreign_props::FileFacts`] only when one of them runs.
+const PROPS_RULES: [&str; 2] = ["solid/reactivity", "solid/components-return-once"];
+
+pub(crate) fn asks_props(rules: &[RuleSetting]) -> bool {
+    rules
+        .iter()
+        .any(|setting| PROPS_RULES.contains(&setting.check.rule()))
 }
 
 /// What a summary proves of an export, as the checks read it: an exported constant as the
@@ -934,6 +950,7 @@ fn observe(
         analyzed,
         unattested,
         live_imports,
+        foreign,
     } = results(session, path, text, checks, &coverage, analysis, None);
     Some(split(
         Ok(imports),
@@ -951,6 +968,7 @@ fn observe(
         coverage.redirects_asked(),
         coverage.constants_asked(),
         live_imports,
+        foreign,
         script,
     ))
 }
@@ -966,6 +984,7 @@ struct Results {
     /// What an unattested static marker or built-in left unchecked (`solid_check::Unattested`).
     unattested: solid_check::Unattested,
     live_imports: Vec<bool>,
+    foreign: Option<std::sync::Arc<crate::foreign_props::FileFacts>>,
 }
 
 /// The summary (unless the caller has it), the single-file diagnostics with the cases left to
@@ -1034,6 +1053,15 @@ fn results(
     } else {
         Vec::new()
     };
+    // What the props questions read of the file (PR2 X1): only when a rule may ask them.
+    let foreign = asks_props(&checks.rules).then(|| {
+        let (module, scoping) = session.scoped();
+        std::sync::Arc::new(crate::foreign_props::FileFacts::of(
+            text,
+            &module.program,
+            scoping,
+        ))
+    });
     Results {
         summary,
         local,
@@ -1043,6 +1071,7 @@ fn results(
         analyzed: analysis.is_ok(),
         unattested,
         live_imports,
+        foreign,
     }
 }
 
@@ -1065,6 +1094,7 @@ fn split(
     redirects: Option<Redirected>,
     constants: Option<Vec<AskedConstant>>,
     live_imports: Vec<bool>,
+    foreign: Option<std::sync::Arc<crate::foreign_props::FileFacts>>,
     script: bool,
 ) -> Parsed {
     // The cases asking about an imported token wait for the summaries (with the cross-module
@@ -1107,6 +1137,7 @@ fn split(
             redirects,
             constants,
             live_imports,
+            foreign,
         }),
     }
 }

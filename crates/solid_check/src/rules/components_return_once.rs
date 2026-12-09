@@ -163,6 +163,7 @@ use solid_semantic::writes::{
 
 use super::narrowing::{Props, narrowed_in, union_free_props};
 use crate::built_ins::BuiltIns;
+use crate::types::Question;
 use crate::{Check, CheckCx, ComponentFn, Needs, Visits};
 
 pub struct ComponentsReturnOnce;
@@ -210,10 +211,61 @@ impl Check for ComponentsReturnOnce {
             props_read: false,
         }
         .component(component, component.statements(), component.scope());
+        // PR2 X1: an exported component this module renders alone but for its export
+        // (`PropConstancy::foreign`). The scan again, its props read as the sites here and the
+        // importers' would keep them (`CheckCx::assuming_foreign`): a return it no longer finds
+        // is reported unless the project host proves every importer's site it rested on.
+        let mut assumed: Option<(Vec<Span>, Vec<Question>)> = None;
+        if !found.is_empty()
+            && cx
+                .calls()
+                .function(component.node_id())
+                .is_some_and(|id| cx.prop_constancy().foreign(id))
+        {
+            let (still, questions) = cx.assuming_foreign(|| {
+                let mut again = Vec::new();
+                let mut scan = Scan {
+                    cx: &*cx,
+                    found: &mut again,
+                    body: component.statements(),
+                    props: Props::default(),
+                    props_read: false,
+                };
+                scan.component(component, component.statements(), component.scope());
+                again.iter().map(|(span, ..)| *span).collect::<Vec<Span>>()
+            });
+            if !questions.is_empty() {
+                assumed = Some((still, questions));
+            }
+        }
         for (span, message, suggestions, granted) in found {
             // Ruling M (the module documentation, "Code that never runs"): silent, and so
             // unfixed, only where neither build runs the return.
             if cx.dead(span, Build::Client) && cx.dead(span, Build::Server) {
+                continue;
+            }
+            if let Some((still, questions)) = &assumed
+                && !still.contains(&span)
+            {
+                match granted {
+                    Some((fix, grant)) => cx.report_granting_unless(
+                        span,
+                        message,
+                        suggestions,
+                        fix,
+                        grant,
+                        questions.clone(),
+                    ),
+                    None => {
+                        let diagnostic = cx.diagnostic(span, message, suggestions);
+                        cx.ask(
+                            questions.clone(),
+                            None,
+                            Some(diagnostic.clone()),
+                            Some(diagnostic),
+                        );
+                    }
+                }
                 continue;
             }
             match granted {
@@ -1286,7 +1338,7 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
                     };
                 }
                 Expression::CallExpression(call) if opened => {
-                    return self.called_prop_changes(&call.callee, &order)
+                    return self.called_prop_changes(&call.callee, order)
                         || matches!(
                             super::unwrap_ts(call.callee.without_parentheses()),
                             callee @ match_member_expression!(Expression)

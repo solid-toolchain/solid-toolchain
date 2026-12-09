@@ -59,13 +59,16 @@ fn project(files: &[(&str, &str)]) -> Project<NoChecking> {
     project
 }
 
-/// The rules `path` reports, as `rule: covered text`.
+/// The rules `path` reports, as `rule: covered text`: the file's own, and those settled with
+/// the cross-module results (an exported component's props, PR2 X1: none of these fixtures
+/// sits in a repository, so the project host proves no importer's sites, and they stand).
 fn reported<R: solid_project::Resolver>(project: &Project<R>, path: &str) -> Vec<String> {
     let file = project.graph().file(path).unwrap();
     let text = project.text(file).unwrap();
     project
         .local_diagnostics(file)
         .iter()
+        .chain(project.cross_diagnostics(file))
         .map(|diagnostic| {
             format!(
                 "{}: {}",

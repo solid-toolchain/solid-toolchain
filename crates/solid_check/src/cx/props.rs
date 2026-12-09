@@ -33,7 +33,7 @@
 //! another of its props objects); and, for a `function`, its code never reads its `arguments`
 //! (`arguments[0]` is the props object: `solid_semantic::origins::reads_arguments`' rule).
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -45,15 +45,20 @@ use solid_semantic::prop_constancy::{
 use solid_semantic::snapshots::{Captures, Snapshot};
 use solid_semantic::values::Const;
 
+use crate::types::{Ask, Question};
 use crate::{CheckCx, ComponentFn};
+
+/// [`Cells::unwritten`]'s entry: the answer, and the questions it rests on.
+type Unwritten = (bool, Vec<Question>);
 
 #[derive(Default)]
 pub(crate) struct Cells {
     constancy: OnceCell<PropConstancy>,
     /// [`CheckCx::renders_alone`]'s answers, by function: each asked once.
     alone: RefCell<FxHashMap<FnId, bool>>,
-    /// [`CheckCx::props_unwritten`]'s answers, by function: each asked once.
-    unwritten: RefCell<FxHashMap<FnId, bool>>,
+    /// [`CheckCx::props_unwritten`]'s answers, by function and whether asked under the X1
+    /// assumption, with the questions that answer rests on: each asked once.
+    unwritten: RefCell<FxHashMap<(FnId, bool), Unwritten>>,
     /// [`CheckCx::parameter_component`]'s unwritten test, by function: each asked once.
     /// Keyed by the function though computed from the parameter: `Calls::tracked` gives `Props`
     /// to a function's first parameter only, so one function has one such parameter.
@@ -62,6 +67,10 @@ pub(crate) struct Cells {
     arguments: OnceCell<FxHashSet<ScopeId>>,
     /// Where each binding may be handed on, found once.
     handed: OnceCell<HandedOn>,
+    /// Whether a reader decides under the X1 assumption ([`CheckCx::assuming_foreign`]).
+    assume: Cell<bool>,
+    /// The importers' answers that decision rested on, in the order asked.
+    assumed: RefCell<Vec<Question>>,
 }
 
 impl CheckCx<'_, '_> {
@@ -170,6 +179,36 @@ impl CheckCx<'_, '_> {
         alone
     }
 
+    /// Runs `decide` under the X1 assumption (PR2): a component this module renders alone but
+    /// for its export ([`PropConstancy::foreign`]) counts as rendered alone, a prop it keeps
+    /// constant at every site here ([`PropConstancy::local`]) as constant, and each such prop
+    /// read is returned as a question for the project host ([`Ask::PropsConstant`], at the
+    /// component's function): the answer holds only where every one of them answers yes. The
+    /// caller reports unless they do (`no` and `unknown` report: without a project host,
+    /// every answer is unknown and the report stands, as before). Nothing nests.
+    pub fn assuming_foreign<T>(&self, decide: impl FnOnce() -> T) -> (T, Vec<Question>) {
+        let props = &self.shared.props;
+        let before = props.assume.replace(true);
+        let decided = decide();
+        props.assume.set(before);
+        let mut questions = std::mem::take(&mut *props.assumed.borrow_mut());
+        questions.sort_unstable_by_key(|question| (question.span, question.ask));
+        questions.dedup();
+        (decided, questions)
+    }
+
+    /// Whether `id` counts as rendered alone for [`CheckCx::props_member_constant`]: it is, or
+    /// it is a [`PropConstancy::foreign`] component under [`CheckCx::assuming_foreign`].
+    fn alone_or_assumed(&self, id: FnId) -> Option<bool> {
+        if self.renders_alone(id) {
+            Some(false)
+        } else if self.shared.props.assume.get() && self.prop_constancy().foreign(id) {
+            Some(true)
+        } else {
+            None
+        }
+    }
+
     /// Whether the member `key` of `object`, one of `component`'s props objects (`captures`':
     /// the parameter, an alias, `merge`/`omit` of it), never changes
     /// ([`Captures::props_constant`] over [`CheckCx::prop_constant`]). `false` when the
@@ -184,11 +223,30 @@ impl CheckCx<'_, '_> {
         let Some(id) = self.calls().function(component.node_id()) else {
             return false;
         };
-        self.renders_alone(id)
-            && self.props_unwritten(component, id, captures)
-            && captures.props_constant(object, key, &mut |key| {
+        let Some(foreign) = self.alone_or_assumed(id) else {
+            return false;
+        };
+        if !self.props_unwritten(component, id, captures) {
+            return false;
+        }
+        if !foreign {
+            return captures.props_constant(object, key, &mut |key| {
                 self.prop_constant(id, key).is_constant()
-            })
+            });
+        }
+        // Not memoized: each snapshot's answer comes with the questions it rests on.
+        captures.props_constant_asking(object, key, &mut |key| {
+            let constant = self.prop_constancy().local(id, key).is_constant();
+            if constant {
+                let span = self.calls().get(id).span;
+                self.shared
+                    .props
+                    .assumed
+                    .borrow_mut()
+                    .push(Question::new(Ask::PropsConstant(Ask::props_key(key)), span));
+            }
+            constant
+        })
     }
 
     /// Whether `component`'s own code (`id` in the call graph) writes no member of any of its
@@ -202,9 +260,18 @@ impl CheckCx<'_, '_> {
         id: FnId,
         captures: &Captures,
     ) -> bool {
-        if let Some(&unwritten) = self.shared.props.unwritten.borrow().get(&id) {
-            return unwritten;
+        let assume = self.shared.props.assume.get();
+        if let Some((unwritten, questions)) =
+            self.shared.props.unwritten.borrow().get(&(id, assume))
+        {
+            self.shared
+                .props
+                .assumed
+                .borrow_mut()
+                .extend(questions.iter().copied());
+            return *unwritten;
         }
+        let before = self.shared.props.assumed.borrow().len();
         let objects: Vec<SymbolId> = captures
             .props()
             .iter()
@@ -224,11 +291,12 @@ impl CheckCx<'_, '_> {
                 });
         let unwritten =
             self.objects_unwritten(&objects, function, component.scope(), (id, parameter));
+        let questions = self.shared.props.assumed.borrow()[before..].to_vec();
         self.shared
             .props
             .unwritten
             .borrow_mut()
-            .insert(id, unwritten);
+            .insert((id, assume), (unwritten, questions));
         unwritten
     }
 
@@ -267,17 +335,43 @@ impl CheckCx<'_, '_> {
                         !symbols.contains(into)
                     })
                     || (!receivers.is_empty()
-                        && (Some(object) != parameter
-                            || !self.renders_alone(id)
-                            || receivers.iter().any(|key| {
-                                solid_kernel::work::tick();
-                                !self.prop_constancy().this_free(id, key)
-                            })))
+                        && (Some(object) != parameter || !self.receivers_free(id, receivers)))
             })
         };
         let arguments =
             function && scope.is_none_or(|scope| self.reads_arguments().contains(&scope));
         !written && !handed && !arguments
+    }
+
+    /// Whether no method `props.key(…)` of `receivers` can hand the props parameter of `id` on
+    /// as `this` ([`PropConstancy::this_free`]); for a [`PropConstancy::foreign`] component
+    /// under [`CheckCx::assuming_foreign`], at its sites here
+    /// ([`PropConstancy::local_this_free`]), each key then asked of the importers' sites
+    /// ([`Ask::PropsThisFree`]).
+    fn receivers_free(&self, id: FnId, receivers: &[oxc_str::CompactStr]) -> bool {
+        let constancy = self.prop_constancy();
+        if self.renders_alone(id) {
+            return receivers.iter().all(|key| {
+                solid_kernel::work::tick();
+                constancy.this_free(id, key)
+            });
+        }
+        if !(self.shared.props.assume.get() && constancy.foreign(id)) {
+            return false;
+        }
+        let free = receivers.iter().all(|key| {
+            solid_kernel::work::tick();
+            constancy.local_this_free(id, key)
+        });
+        if free {
+            let span = self.calls().get(id).span;
+            self.shared.props.assumed.borrow_mut().extend(
+                receivers
+                    .iter()
+                    .map(|key| Question::new(Ask::PropsThisFree(Ask::props_key(key)), span)),
+            );
+        }
+        free
     }
 
     /// Whether `props.key`, read on `parameter` itself, never changes: `parameter` is the props

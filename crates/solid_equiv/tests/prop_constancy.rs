@@ -36,6 +36,7 @@
 #![cfg(feature = "harness")]
 
 use oxc_allocator::Allocator;
+use solid_check::types::{Answer, Ask};
 use solid_diff::{Input, InputKind};
 use solid_equiv::{Backend, CaseInput, Config, run};
 use solid_kernel::{Diagnostic, Severity, SourceType};
@@ -945,8 +946,117 @@ export const App = () => <div><Box />{t()}</div>;
     },
 ];
 
-/// The rule `id` on `source`, a TSX module compiled for the DOM, with no type layer.
-fn rule(id: &str, source: &str) -> Vec<Diagnostic> {
+/// PR2 X1: an exported component, its importers' render sites (here written in the same
+/// module: an import binds the same function, and each site compiles alike in either module)
+/// proven by the project host (`solid_project::foreign_props`), which these probes stand in for
+/// by answering yes to every `Ask::PropsConstant` and `Ask::PropsThisFree` (any other question
+/// unknown). A site the module holds that passes a changing value, or a method naming `this`,
+/// is decided here and stays reported whatever the host says. The rule runs on the module as
+/// written; the runtime on it with the component's `export` dropped (the first one): the
+/// harness renders every exported component with props of stub getters, an importer the host
+/// would not prove.
+const X1_PROBES: &[Probe] = &[
+    Probe {
+        name: "x1-exported-constant-sites",
+        rule: "solid/reactivity",
+        once: r#"export function Label(props) { const text = props.text; return <b>{text}</b>; }
+export const App = () => <p><Label text="hello" /><Label text={LABEL} /><Label />{t()}</p>;
+"#,
+        live: r#"export function Label(props) { return <b>{props.text}</b>; }
+export const App = () => <p><Label text="hello" /><Label text={LABEL} /><Label />{t()}</p>;
+"#,
+        reported: false,
+        crossed: &[],
+    },
+    // grabient's `Cursor` (`Promo.tsx`: `size={cursorSize}`, a `const` computed once).
+    Probe {
+        name: "x1-exported-const-computed-once",
+        rule: "solid/reactivity",
+        once: r#"const size = Math.max(10, 24);
+export function Cursor(props) { const half = props.size / 2; return <b style={{ width: `${half}px` }}>{half}</b>; }
+export const App = () => <p><Cursor size={size} />{t()}</p>;
+"#,
+        live: r#"const size = Math.max(10, 24);
+export function Cursor(props) { return <b style={{ width: `${props.size / 2}px` }}>{props.size / 2}</b>; }
+export const App = () => <p><Cursor size={size} />{t()}</p>;
+"#,
+        reported: false,
+        crossed: &[],
+    },
+    // An importer's site passing the signal: the host answers unknown; here the module's own.
+    Probe {
+        name: "x1-exported-site-passes-signal",
+        rule: "solid/reactivity",
+        once: r#"export function Label(props) { const text = props.text; return <b>{text}</b>; }
+export const App = () => <p><Label text="hello" /><Label text={t()} />{t()}</p>;
+"#,
+        live: r#"export function Label(props) { return <b>{props.text}</b>; }
+export const App = () => <p><Label text="hello" /><Label text={t()} />{t()}</p>;
+"#,
+        reported: true,
+        crossed: &[],
+    },
+    // Methods of the props called on them: arrows hand the object to no code (ZoomScrollbar).
+    Probe {
+        name: "x1-exported-method-arrow",
+        rule: "solid/reactivity",
+        once: r#"let v = "first";
+export function Label(props) { const text = props.text; props.f({}); return <b>{text}</b>; }
+export const App = () => <p><Label text={v} f={(o) => { o.text = "second"; }} />{t()}</p>;
+"#,
+        live: r#"let v = "first";
+export function Label(props) { props.f({}); return <b>{props.text}</b>; }
+export const App = () => <p><Label text={v} f={(o) => { o.text = "second"; }} />{t()}</p>;
+"#,
+        reported: false,
+        crossed: &[],
+    },
+    // A function naming `this` writes the props object it is called on.
+    Probe {
+        name: "x1-exported-method-naming-this",
+        rule: "solid/reactivity",
+        once: r#"let v = "first";
+const press = function () { this.text = "second"; };
+export function Label(props) { const text = props.text; props.f(); return <b>{text}</b>; }
+export const App = () => <p><Label text={v} f={press} />{t()}</p>;
+"#,
+        live: r#"let v = "first";
+const press = function () { this.text = "second"; };
+export function Label(props) { props.f(); return <b>{props.text}</b>; }
+export const App = () => <p><Label text={v} f={press} />{t()}</p>;
+"#,
+        reported: true,
+        crossed: &[],
+    },
+    Probe {
+        name: "x1-exported-early-return",
+        rule: "solid/components-return-once",
+        once: r#"export function Box(props) { if (props.off) return <s>gone</s>; return <u>shown</u>; }
+export const App = () => <div><Box off /><Box off={false} /><Box />{t()}</div>;
+"#,
+        live: r#"export function Box(props) { return <>{props.off ? <s>gone</s> : <u>shown</u>}</>; }
+export const App = () => <div><Box off /><Box off={false} /><Box />{t()}</div>;
+"#,
+        reported: false,
+        crossed: &[],
+    },
+    Probe {
+        name: "x1-exported-early-return-signal",
+        rule: "solid/components-return-once",
+        once: r#"export function Box(props) { if (props.children === "NEW") return <s>gone</s>; return <u>shown</u>; }
+export const App = () => <div><Box>x</Box><Box>{t()}</Box>{t()}</div>;
+"#,
+        live: r#"export function Box(props) { return <>{props.children === "NEW" ? <s>gone</s> : <u>shown</u>}</>; }
+export const App = () => <div><Box>x</Box><Box>{t()}</Box>{t()}</div>;
+"#,
+        reported: true,
+        crossed: &[],
+    },
+];
+
+/// The rule `id` on `source`, a TSX module compiled for the DOM, with no type layer; with
+/// `host`, the project host's props questions answer yes ([`X1_PROBES`]).
+fn rule(id: &str, source: &str, host: bool) -> Vec<Diagnostic> {
     let allocator = Allocator::default();
     let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx()).unwrap();
     let render = RenderConfig {
@@ -962,13 +1072,26 @@ fn rule(id: &str, source: &str) -> Vec<Diagnostic> {
     };
     let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
     let check = solid_check::rule(id).unwrap();
-    solid_check::run(
+    let checked = solid_check::run_typed(
         &module,
         &facts,
         None,
         &options,
         &[solid_check::RuleSetting::new(check, Severity::Warning)],
-    )
+        &solid_check::Shared::default(),
+    );
+    let mut found = checked.diagnostics;
+    for case in &checked.pending {
+        found.extend(
+            case.resolve(|question| match question.ask {
+                Ask::PropsConstant(_) | Ask::PropsThisFree(_) if host => Answer::Yes,
+                _ => Answer::Unknown,
+            })
+            .iter()
+            .cloned(),
+        );
+    }
+    found
 }
 
 /// `source` (side A) against `other` (side B), as one case.
@@ -1004,9 +1127,22 @@ fn prop_constancy_agrees_with_the_runtime() {
         live: String,
     }
     let mut runs: Vec<Run> = Vec::new();
-    for probe in PROBES {
-        let once = module(probe.once);
-        let found = rule(probe.rule, &once);
+    let probes = PROBES
+        .iter()
+        .map(|probe| (probe, false))
+        .chain(X1_PROBES.iter().map(|probe| (probe, true)));
+    for (probe, host) in probes {
+        let written = module(probe.once);
+        let found = rule(probe.rule, &written, host);
+        // X1: the runtime's module renders the component by its importers' sites alone.
+        let unexported = |source: String| {
+            if host {
+                source.replacen("export function ", "function ", 1)
+            } else {
+                source
+            }
+        };
+        let once = unexported(written.clone());
         if found.is_empty() == probe.reported {
             failures.push(format!(
                 "{}: expected {}, got {found:#?}",
@@ -1027,7 +1163,7 @@ fn prop_constancy_agrees_with_the_runtime() {
                     name: format!("{}#{index}", probe.name),
                     reported: probe.reported,
                     crossed: probe.crossed,
-                    live: suggestion.apply(&once),
+                    live: unexported(suggestion.apply(&written)),
                     once: once.clone(),
                 });
             }
@@ -1044,7 +1180,7 @@ fn prop_constancy_agrees_with_the_runtime() {
                 name: probe.name.to_owned(),
                 reported: probe.reported,
                 crossed: probe.crossed,
-                live: module(probe.live),
+                live: unexported(module(probe.live)),
                 once,
             });
         }
@@ -1128,6 +1264,6 @@ fn prop_constancy_agrees_with_the_runtime() {
             ));
         }
     }
-    eprintln!("prop-constancy: {} probes", PROBES.len());
+    eprintln!("prop-constancy: {} probes", PROBES.len() + X1_PROBES.len());
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

@@ -357,9 +357,24 @@ impl<'a> CheckCx<'_, 'a> {
         &mut self,
         span: Span,
         message: impl Into<String>,
+        suggestions: Vec<Suggestion>,
+        granted: Suggestion,
+        grant: Grant,
+    ) {
+        self.report_granting_unless(span, message, suggestions, granted, grant, Vec::new());
+    }
+
+    /// [`CheckCx::report_granting`], the report itself dropped where every question of
+    /// `unless` answers yes (none: reported). PR2 X1's importers' questions
+    /// (`CheckCx::assuming_foreign`).
+    pub fn report_granting_unless(
+        &mut self,
+        span: Span,
+        message: impl Into<String>,
         mut suggestions: Vec<Suggestion>,
         granted: Suggestion,
         grant: Grant,
+        unless: Vec<Question>,
     ) {
         debug_assert!(self.types, "{} grants without Needs::TYPES", self.rule);
         if self.server_code().holds(span) || !self.runs(span) {
@@ -367,7 +382,12 @@ impl<'a> CheckCx<'_, 'a> {
         }
         // The fix-offer gate (`CheckCx::push`, #232 part A): no fix, granted or not.
         if self.withholds_fixes() {
-            self.report(span, message, Vec::new());
+            if unless.is_empty() {
+                self.report(span, message, Vec::new());
+            } else {
+                let diagnostic = self.diagnostic(span, message, Vec::new());
+                self.ask(unless, None, Some(diagnostic.clone()), Some(diagnostic));
+            }
             return;
         }
         // T7: the fix gate too (`Ask::Verify`), asked with the grant's own questions.
@@ -375,12 +395,12 @@ impl<'a> CheckCx<'_, 'a> {
         questions.extend(Question::verify(&granted));
         suggestions.insert(0, granted.clone());
         let diagnostic: Diagnostic = self.diagnostic(span, message, suggestions);
-        let mut case = Pending::new(
-            Vec::new(),
-            vec![diagnostic.clone()],
-            vec![diagnostic.clone()],
-            vec![diagnostic],
-        );
+        let yes = if unless.is_empty() {
+            vec![diagnostic.clone()]
+        } else {
+            Vec::new()
+        };
+        let mut case = Pending::new(unless, yes, vec![diagnostic.clone()], vec![diagnostic]);
         case.gate(granted, questions);
         self.out.pending.push(case);
     }

@@ -246,9 +246,42 @@ pub enum Ask {
     /// from its module graph (`solid_project`'s build fact, `Builds::rendered`): yes when
     /// proven, unknown otherwise. Asked where [`Ask::Loaded`] would be. A **gate**.
     Rendered,
+    /// Whether every render site of the exported component whose function spans the question's
+    /// span (as `solid_semantic::calls::FnInfo::span` spells it) in another module of the
+    /// project passes, at the prop whose key hashes to the value held ([`Ask::props_key`]: the
+    /// key's xxh3-128), a value that never changes for the instance: absent, a constant the
+    /// site's syntax shows, or one the compiler writes as a plain data property (PR2 X1). The
+    /// project host answers it (`solid_project`'s foreign-props fact): yes only when the world
+    /// is closed (every way a module could reach the component is one the host reads, its
+    /// importers' tags the only ones) and every importer's every use of the binding is such a
+    /// tag; unknown otherwise, never the type layer. Asked by a rule that would report on the
+    /// props premise, for a component this module renders alone but for its export
+    /// (`solid_semantic::prop_constancy::PropConstancy::foreign`): yes drops the report.
+    PropsConstant(u128),
+    /// [`Ask::PropsConstant`]'s companion for a method of the props called on them
+    /// (`props.key(…)` hands the props object on as `this`): whether every such importer's
+    /// tag passes, at the key hashed, nothing a call could hand `this` to (absent, a
+    /// primitive, an arrow, a function naming no `this`, `super` or `arguments`, or the
+    /// importer's binding of one of those). The project host's, as `PropsConstant`.
+    PropsThisFree(u128),
+}
+
+/// A key hash as [`Ask::as_str`] spells it: 32 lowercase hexadecimal digits.
+fn props_key_of(key: &str) -> Option<u128> {
+    (key.len() == 32
+        && key
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+    .then(|| u128::from_str_radix(key, 16).ok())
+    .flatten()
 }
 
 impl Ask {
+    /// [`Ask::PropsConstant`]'s key hash: xxh3-128 of the key's UTF-8 bytes.
+    pub fn props_key(key: &str) -> u128 {
+        xxhash_rust::xxh3::xxh3_128(key.as_bytes())
+    }
+
     /// A stable spelling, for caches and logs: `rejected:2304,2683` for [`Ask::Rejected`].
     pub fn as_str(self) -> std::borrow::Cow<'static, str> {
         std::borrow::Cow::Borrowed(match self {
@@ -270,6 +303,12 @@ impl Ask {
             Ask::Loaded(Build::Client) => "loaded:client",
             Ask::Loaded(Build::Server) => "loaded:server",
             Ask::Rendered => "rendered",
+            Ask::PropsConstant(key) => {
+                return std::borrow::Cow::Owned(format!("props-constant:{key:032x}"));
+            }
+            Ask::PropsThisFree(key) => {
+                return std::borrow::Cow::Owned(format!("props-this-free:{key:032x}"));
+            }
             Ask::Reported => "reported",
             Ask::NeverBlank => "never-blank",
             Ask::NeverBlankCalled => "never-blank-called",
@@ -340,7 +379,10 @@ impl Ask {
     /// Whether the project's build fact answers the question ([`Ask::Loaded`],
     /// [`Ask::Rendered`]), never the type layer.
     pub fn reads_builds(self) -> bool {
-        matches!(self, Ask::Loaded(_) | Ask::Rendered)
+        matches!(
+            self,
+            Ask::Loaded(_) | Ask::Rendered | Ask::PropsConstant(_) | Ask::PropsThisFree(_)
+        )
     }
 
     pub fn parse(name: &str) -> Option<Ask> {
@@ -372,6 +414,12 @@ impl Ask {
             "key-names" => Some(Ask::KeyNames),
             "key-names-member" => Some(Ask::KeyNamesMember),
             "key-names-called" => Some(Ask::KeyNamesCalled),
+            _ if name.starts_with("props-constant:") => {
+                props_key_of(&name["props-constant:".len()..]).map(Ask::PropsConstant)
+            }
+            _ if name.starts_with("props-this-free:") => {
+                props_key_of(&name["props-this-free:".len()..]).map(Ask::PropsThisFree)
+            }
             _ if name.starts_with("verify:") => {
                 let key = &name["verify:".len()..];
                 (key.len() == 16

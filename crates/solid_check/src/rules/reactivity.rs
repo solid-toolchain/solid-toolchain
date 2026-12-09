@@ -286,9 +286,35 @@ impl Check for Reactivity {
         for mut group in scan(cx, component) {
             // Ruling M (the module documentation, "Code that never runs"): a use neither build
             // runs is neither reported nor fixed, nor asked about.
-            group.found.retain(|(span, ..)| !never_runs(cx, *span));
+            let assumed = std::mem::take(&mut group.assumed);
+            let (found, assumed): (Vec<_>, Vec<_>) = group
+                .found
+                .into_iter()
+                .zip(assumed)
+                .filter(|((span, ..), _)| !never_runs(cx, *span))
+                .unzip();
+            group.found = found;
             if group.found.is_empty() {
                 continue;
+            }
+            // A use silent only if the importers' sites agree (PR2 X1): one case of its own,
+            // reported unless every answer is yes. Its snapshot reads props alone, so it asks
+            // the type layer nothing else.
+            if assumed.iter().any(|questions| !questions.is_empty()) {
+                let mut kept = Vec::new();
+                for (found, questions) in group.found.into_iter().zip(assumed) {
+                    if questions.is_empty() {
+                        kept.push(found);
+                        continue;
+                    }
+                    let (span, message, suggestion) = found;
+                    let diagnostic = cx.diagnostic(span, message, suggestion.into_iter().collect());
+                    cx.ask(questions, None, Some(diagnostic.clone()), Some(diagnostic));
+                }
+                group.found = kept;
+                if group.found.is_empty() {
+                    continue;
+                }
             }
             if group.asked.is_empty() {
                 for (span, message, suggestion) in group.found {
@@ -402,6 +428,9 @@ struct Group {
     /// What the candidates ask; empty when the snapshot needs no type answer.
     asked: Vec<Asked>,
     found: Vec<(Span, String, Option<Suggestion>)>,
+    /// Parallel to `found`: the importers' answers that would prove the snapshot's props
+    /// constant (PR2 X1, [`CheckCx::assuming_foreign`]): reported unless every one is yes.
+    assumed: Vec<Vec<Question>>,
 }
 
 /// A callee the type layer is asked to prove an accessor: its token, and the import it reads
@@ -535,9 +564,10 @@ fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Vec<Group> {
     let mut groups = vec![Group {
         asked: Vec::new(),
         found: Vec::new(),
+        assumed: Vec::new(),
     }];
     let mut index: FxHashMap<SymbolId, usize> = FxHashMap::default();
-    let mut constant: FxHashMap<SymbolId, bool> = FxHashMap::default();
+    let mut constant: FxHashMap<SymbolId, (bool, Vec<Question>)> = FxHashMap::default();
     // Each fix offered, where it sits: its group and place, the use, its snapshot, and where
     // the use is stale.
     let mut fixes: Vec<Offered> = Vec::new();
@@ -567,13 +597,20 @@ fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Vec<Group> {
             continue;
         }
         // The props premise, last: a snapshot of props that are constant at every render site
-        // (`CheckCx::snapshot_constant`) never goes stale. Asked once per snapshot.
-        if snapshot.source == Source::Props
-            && *constant
-                .entry(symbol)
-                .or_insert_with(|| cx.snapshot_constant(component, &captures, snapshot))
-        {
-            continue;
+        // (`CheckCx::snapshot_constant`) never goes stale. Asked once per snapshot. Where that
+        // rests on the importers' sites of an exported component (PR2 X1), the use is reported
+        // unless the project host proves each of them (`assumed`).
+        let mut assumed = Vec::new();
+        if snapshot.source == Source::Props {
+            let (holds, questions) = constant.entry(symbol).or_insert_with(|| {
+                cx.assuming_foreign(|| cx.snapshot_constant(component, &captures, snapshot))
+            });
+            if *holds {
+                if questions.is_empty() {
+                    continue;
+                }
+                assumed = questions.clone();
+            }
         }
         // Handed whole to a component of this module that never reads that prop where its code
         // runs (#385 R2, `CheckCx::never_read_by_receiver`): a getter there would show nothing
@@ -591,6 +628,7 @@ fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Vec<Group> {
                     groups.push(Group {
                         asked: asked(cx, snapshot),
                         found: Vec::new(),
+                        assumed: Vec::new(),
                     });
                     groups.len() - 1
                 })
@@ -606,6 +644,7 @@ fn scan(cx: &CheckCx<'_, '_>, component: ComponentFn<'_, '_>) -> Vec<Group> {
             });
         }
         groups[group].found.push(found);
+        groups[group].assumed.push(assumed);
     }
     if !fixes.is_empty() {
         withhold_unsafe_fixes(cx, component, &captures, &mut groups, &fixes);

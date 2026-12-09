@@ -278,10 +278,14 @@ pub struct Project<R> {
     /// changed.
     render_cache: std::sync::Mutex<crate::builds::RenderCache>,
     /// The files whose checks ask which builds load them (`Ask::Loaded`, in the cases left to
-    /// the summaries and the graph), kept by [`Project::recheck_cross`], which every file
+    /// the summaries and the graph) or the importers' props (`Ask::PropsConstant`,
+    /// `Ask::PropsThisFree`: any file may open the world or add a site), kept by [`Project::recheck_cross`], which every file
     /// whose checks change passes through: a propagation settles them again without a look at
     /// any other file. A superset: a removed file costs a lookup.
     build_readers: FxHashSet<FileId>,
+    /// The answers to `solid_check`'s `Ask::PropsConstant` ([`crate::foreign_props`]), dropped
+    /// with `builds` and on every disk change.
+    foreign_props: crate::foreign_props::Cache,
 }
 
 /// What [`Project::reach_programs`] found.
@@ -327,6 +331,7 @@ impl<R: Resolver> Project<R> {
             builds: OnceLock::new(),
             render_cache: Default::default(),
             build_readers: FxHashSet::default(),
+            foreign_props: Default::default(),
         }
     }
 
@@ -692,6 +697,7 @@ impl<R: Resolver> Project<R> {
         let all: Vec<FileId> = self.graph.files().collect();
         // The kept imports are the checks' (computed when a rule may ask the build fact).
         self.builds = OnceLock::new();
+        self.foreign_props.reset();
         self.reconstant(&all, Reask::All);
         self.recheck_cross(&all);
         for (file, text) in changed {
@@ -939,6 +945,7 @@ impl<R: Resolver> Project<R> {
             .is_some_and(|builds| normalized.iter().any(|path| builds.reads(path)))
         {
             self.builds = OnceLock::new();
+            self.foreign_props.reset();
             let readers: Vec<FileId> = self
                 .build_readers()
                 .into_iter()
@@ -948,6 +955,23 @@ impl<R: Resolver> Project<R> {
             let moved = self.recheck_cross(&readers);
             files.extend(moved);
         }
+        // Any file on disk may open the world the cross-module prop fact closes
+        // (`crate::foreign_props`), or add a way to the component: its answers are computed again
+        // and the files asking them settled again.
+        self.foreign_props.reset();
+        let readers: Vec<FileId> = self
+            .build_readers()
+            .into_iter()
+            .filter(|&file| {
+                !files.contains(&file)
+                    && self
+                        .state(file)
+                        .and_then(|state| state.checks.as_ref())
+                        .is_some_and(asks_props)
+            })
+            .collect();
+        let moved = self.recheck_cross(&readers);
+        files.extend(moved);
         let mut update = Update {
             change: Change::default(),
             dirty: Default::default(),
@@ -1159,6 +1183,28 @@ impl<R: Resolver> Project<R> {
         self.state(file)
             .and_then(|state| state.checks.as_ref())
             .map_or(&[], |checks| &checks.local)
+    }
+
+    /// What the file's single-file rules leave to the project host's props questions (PR2 X1:
+    /// an exported component's props proven constant by its importers' sites), as each case
+    /// reports with no answer: settled with the cross-module diagnostics
+    /// ([`Project::cross_diagnostics`]), not among [`Project::local_diagnostics`].
+    pub fn props_deferred(&self, file: FileId) -> Vec<Diagnostic> {
+        self.state(file)
+            .and_then(|state| state.checks.as_ref())
+            .map_or_else(Vec::new, |checks| {
+                let asked: Vec<_> = checks
+                    .import_pending
+                    .iter()
+                    .filter(|case| {
+                        case.questions
+                            .iter()
+                            .any(|question| crate::foreign_props::Want::of(question.ask).is_some())
+                    })
+                    .cloned()
+                    .collect();
+                crate::store::resolved(&[], &asked, None, checks.generated.is_some())
+            })
     }
 
     /// The file's cross-module diagnostics, as of the last edit's dirty walk.
@@ -2042,7 +2088,8 @@ impl<R: Resolver> Project<R> {
         )
     }
 
-    /// The files whose checks ask which builds load them ([`Project::build_readers`]), sorted.
+    /// The files whose checks ask which builds load them or the importers' props
+    /// ([`Project::build_readers`]), sorted.
     fn build_readers(&self) -> Vec<FileId> {
         let mut readers: Vec<FileId> = self
             .build_readers
@@ -2052,7 +2099,7 @@ impl<R: Resolver> Project<R> {
                 solid_kernel::work::tick();
                 self.state(file)
                     .and_then(|state| state.checks.as_ref())
-                    .is_some_and(asks_loaded)
+                    .is_some_and(|checks| asks_loaded(checks) || asks_props(checks))
             })
             .collect();
         readers.sort_unstable();
@@ -2083,9 +2130,27 @@ impl<R: Resolver> Project<R> {
                 );
                 if !checks.import_pending.is_empty() {
                     // Asked only by a case that asks it: the graph's walk is computed then.
-                    let loaded = |question: solid_check::types::Question| match question.ask {
-                        solid_check::types::Ask::Loaded(build) => self.builds().answer(file, build),
-                        _ => self.builds().rendered(file, question.span),
+                    let loaded = |question: solid_check::types::Question| {
+                        if let Some(want) = crate::foreign_props::Want::of(question.ask) {
+                            return self.foreign_props.answer(
+                                &self.graph,
+                                // Each graph file's facts, as its checks stored them.
+                                &|file| {
+                                    self.state(file)
+                                        .and_then(|state| state.checks.as_ref())
+                                        .and_then(|checks| checks.foreign.clone())
+                                },
+                                file,
+                                question.span,
+                                want,
+                            );
+                        }
+                        match question.ask {
+                            solid_check::types::Ask::Loaded(build) => {
+                                self.builds().answer(file, build)
+                            }
+                            _ => self.builds().rendered(file, question.span),
+                        }
                     };
                     let (settled, left) = settle_imported(
                         &self.graph,
@@ -2108,7 +2173,7 @@ impl<R: Resolver> Project<R> {
             let asks = self
                 .state(file)
                 .and_then(|state| state.checks.as_ref())
-                .is_some_and(asks_loaded);
+                .is_some_and(|checks| asks_loaded(checks) || asks_props(checks));
             if asks {
                 self.build_readers.insert(file);
             } else {
@@ -2296,6 +2361,7 @@ impl<R: Resolver> Project<R> {
         // Any edit may move which builds load a module, for files the dirty walk does not reach
         // (an entry added, an import kept or dropped far away): computed again on first use.
         self.builds = OnceLock::new();
+        self.foreign_props.reset();
         self.reconstant(&dirty.files, init);
         for file in self.reconstant(&extra, Reask::None) {
             if !dirty.files.contains(&file) {
@@ -3601,6 +3667,19 @@ fn unanswered(_: &str, _: &str) -> Option<Fact> {
 
 /// Whether a file's checks hold a case asking which builds load it, or render one of its
 /// exports (`Ask::Loaded`, `Ask::Rendered`).
+/// Whether `checks` ask the cross-module prop fact (`crate::foreign_props`).
+fn asks_props(checks: &FileChecks) -> bool {
+    checks.import_pending.iter().any(|case| {
+        case.questions.iter().any(|question| {
+            matches!(
+                question.ask,
+                solid_check::types::Ask::PropsConstant(_)
+                    | solid_check::types::Ask::PropsThisFree(_)
+            )
+        })
+    })
+}
+
 fn asks_loaded(checks: &FileChecks) -> bool {
     checks.import_pending.iter().any(|case| {
         case.questions

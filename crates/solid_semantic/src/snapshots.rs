@@ -741,6 +741,19 @@ impl Captures {
         answer
     }
 
+    /// [`Captures::props_constant`] without its memo: every key `parameter` decides is asked
+    /// again, for a caller that collects what each answer rests on (PR2 X1: the questions a
+    /// foreign component's props raise, one set per snapshot).
+    pub fn props_constant_asking(
+        &self,
+        object: SymbolId,
+        key: &str,
+        parameter: &mut dyn FnMut(&str) -> bool,
+    ) -> bool {
+        solid_kernel::work::tick();
+        self.follow(object, key, parameter)
+    }
+
     /// [`Captures::props_constant`]'s walk, for one (object, key).
     fn follow(&self, object: SymbolId, key: &str, parameter: &mut dyn FnMut(&str) -> bool) -> bool {
         let mut seen: Vec<SymbolId> = Vec::new();

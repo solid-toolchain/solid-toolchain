@@ -801,8 +801,14 @@ fn one_parse_equals_the_separate_entry_points() {
             .filter(|diagnostic| diagnostic.code != "solid/no-accessor-as-prop")
             .cloned()
             .collect();
+        // Less what the file leaves to the project host's props questions (PR2 X1), settled
+        // with the cross-module results.
+        let deferred = p.props_deferred(file);
         match expected_check {
-            Ok(expected) => assert_eq!(local, expected, "{path}"),
+            Ok(mut expected) => {
+                expected.retain(|diagnostic| !deferred.contains(diagnostic));
+                assert_eq!(local, expected, "{path}");
+            }
             Err(error) => assert_eq!(local, [error], "{path}"),
         }
         let expected =

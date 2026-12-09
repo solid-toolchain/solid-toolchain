@@ -34,12 +34,13 @@ use solid_kernel::{Diagnostic, Edit, Severity, Span, Suggestion};
 use solid_summary::Summary;
 use xxhash_rust::xxh3::{Xxh3, xxh3_64_with_seed, xxh3_128};
 
+use crate::foreign_props::{FileFacts, Free, ImportFacts, LoadFacts, RenderFacts};
 use crate::rules::{ImportUse, ProjectRule};
 use crate::scan::{ImportKind, ImportRecord};
 use crate::store::{Checks, FileChecks, Parsed};
 
 /// The encoding's version: bumped whenever [`encode`] changes (or [`Digest`]).
-pub const FORMAT: u32 = 17;
+pub const FORMAT: u32 = 18;
 
 /// The toolchain's build: a hash of the sources of the crates a file's results depend on and of
 /// `Cargo.lock`, computed by `build.rs`. Two builds from the same sources share entries (the
@@ -198,6 +199,84 @@ impl Writer {
         self.uint(u64::from(span.end));
     }
 
+    fn strs(&mut self, values: &[String]) {
+        self.uint(values.len() as u64);
+        for value in values {
+            self.str(value);
+        }
+    }
+
+    fn free(&mut self, free: &Free) {
+        match free {
+            Free::No => self.u8(0),
+            Free::Import(specifier, name) => {
+                self.u8(1);
+                self.str(specifier);
+                self.str(name);
+            }
+            Free::Returns(specifier, name, index) => {
+                self.u8(2);
+                self.str(specifier);
+                self.str(name);
+                self.uint(u64::from(*index));
+            }
+        }
+    }
+
+    /// [`FileFacts`], field by field.
+    fn foreign(&mut self, facts: &FileFacts) {
+        self.u8(u8::from(facts.opaque));
+        self.u8(u8::from(facts.loads.closed));
+        self.u8(u8::from(facts.loads.evaluates));
+        self.strs(&facts.loads.globs);
+        self.strs(&facts.loads.loaded);
+        match &facts.watched {
+            None => self.u8(0),
+            Some(text) => {
+                self.u8(1);
+                self.str(text);
+            }
+        }
+        self.uint(facts.exports.len() as u64);
+        for (span, names) in &facts.exports {
+            self.span(*span);
+            self.strs(names);
+        }
+        self.strs(&facts.free_exports);
+        self.uint(facts.returns_free.len() as u64);
+        for (name, index) in &facts.returns_free {
+            self.str(name);
+            self.uint(u64::from(*index));
+        }
+        self.uint(facts.imports.len() as u64);
+        for import in &facts.imports {
+            self.str(&import.specifier);
+            self.u8(u8::from(import.whole));
+            self.uint(import.named.len() as u64);
+            for (name, only) in &import.named {
+                self.str(name);
+                self.u8(u8::from(*only));
+            }
+            self.strs(&import.handed);
+            self.uint(import.rendered.len() as u64);
+            for render in &import.rendered {
+                self.str(&render.name);
+                self.u8(u8::from(render.opaque));
+                self.u8(u8::from(render.children));
+                self.uint(render.keys.len() as u64);
+                for (key, constant, frees) in &render.keys {
+                    self.str(key);
+                    self.u8(u8::from(*constant));
+                    self.uint(frees.len() as u64);
+                    for free in frees {
+                        self.free(free);
+                    }
+                }
+            }
+        }
+        self.u8(u8::from(facts.computed_import));
+    }
+
     fn diagnostic(&mut self, diagnostic: &Diagnostic) {
         self.str(diagnostic.code);
         self.u8(match diagnostic.severity {
@@ -296,6 +375,108 @@ impl<'b> Reader<'b> {
 
     fn span(&mut self) -> Option<Span> {
         Some(Span::new(self.u32()?, self.u32()?))
+    }
+
+    fn bool(&mut self) -> Option<bool> {
+        match self.u8()? {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+
+    fn strs(&mut self) -> Option<Vec<String>> {
+        let count = self.len()?;
+        (0..count).map(|_| self.str().map(str::to_owned)).collect()
+    }
+
+    fn free(&mut self) -> Option<Free> {
+        Some(match self.u8()? {
+            0 => Free::No,
+            1 => Free::Import(self.str()?.to_owned(), self.str()?.to_owned()),
+            2 => Free::Returns(self.str()?.to_owned(), self.str()?.to_owned(), self.u32()?),
+            _ => return None,
+        })
+    }
+
+    /// [`Writer::foreign`]'s.
+    fn foreign(&mut self) -> Option<FileFacts> {
+        let opaque = self.bool()?;
+        let loads = LoadFacts {
+            closed: self.bool()?,
+            evaluates: self.bool()?,
+            globs: self.strs()?,
+            loaded: self.strs()?,
+        };
+        let watched = match self.u8()? {
+            0 => None,
+            1 => Some(self.str()?.to_owned()),
+            _ => return None,
+        };
+        let count = self.len()?;
+        let mut exports = Vec::with_capacity(count);
+        for _ in 0..count {
+            exports.push((self.span()?, self.strs()?));
+        }
+        let free_exports = self.strs()?;
+        let count = self.len()?;
+        let mut returns_free = Vec::with_capacity(count);
+        for _ in 0..count {
+            returns_free.push((self.str()?.to_owned(), self.u32()?));
+        }
+        let count = self.len()?;
+        let mut imports = Vec::with_capacity(count);
+        for _ in 0..count {
+            let specifier = self.str()?.to_owned();
+            let whole = self.bool()?;
+            let named_count = self.len()?;
+            let mut named = Vec::with_capacity(named_count);
+            for _ in 0..named_count {
+                named.push((self.str()?.to_owned(), self.bool()?));
+            }
+            let handed = self.strs()?;
+            let rendered_count = self.len()?;
+            let mut rendered = Vec::with_capacity(rendered_count);
+            for _ in 0..rendered_count {
+                let name = self.str()?.to_owned();
+                let opaque = self.bool()?;
+                let children = self.bool()?;
+                let key_count = self.len()?;
+                let mut keys = Vec::with_capacity(key_count);
+                for _ in 0..key_count {
+                    let key = self.str()?.to_owned();
+                    let constant = self.bool()?;
+                    let free_count = self.len()?;
+                    let frees = (0..free_count)
+                        .map(|_| self.free())
+                        .collect::<Option<Vec<_>>>()?;
+                    keys.push((key, constant, frees));
+                }
+                rendered.push(RenderFacts {
+                    name,
+                    opaque,
+                    children,
+                    keys,
+                });
+            }
+            imports.push(ImportFacts {
+                specifier,
+                whole,
+                named,
+                handed,
+                rendered,
+            });
+        }
+        Some(FileFacts {
+            opaque,
+            loads,
+            watched,
+            exports,
+            free_exports,
+            returns_free,
+            imports,
+            computed_import: self.bool()?,
+        })
     }
 
     fn diagnostic(&mut self) -> Option<Diagnostic> {
@@ -539,6 +720,14 @@ pub(crate) fn encode(path: &str, digest: Digest, parsed: &Parsed) -> Vec<u8> {
                     }
                 }
             }
+            // What the props questions read of the file: 0, or 1 and its facts.
+            match &checks.foreign {
+                None => out.u8(0),
+                Some(facts) => {
+                    out.u8(1);
+                    out.foreign(facts);
+                }
+            }
         }
     }
     out.u8(u8::from(parsed.script));
@@ -710,6 +899,11 @@ pub(crate) fn decode(
                 }
                 _ => return None,
             };
+            let foreign = match input.u8()? {
+                0 => None,
+                1 => Some(std::sync::Arc::new(input.foreign()?)),
+                _ => return None,
+            };
             Some(FileChecks {
                 generation,
                 analyzed,
@@ -731,6 +925,7 @@ pub(crate) fn decode(
                 redirects,
                 constants,
                 live_imports,
+                foreign,
             })
         }
         _ => return None,

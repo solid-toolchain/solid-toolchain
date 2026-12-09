@@ -1123,6 +1123,9 @@ pub struct PropConstancy {
     items: FxHashMap<SymbolId, ItemFields>,
     /// The components forwarding each component's props object ([`Component::forwards`]).
     forwarded_to: FxHashMap<FnId, Vec<FnId>>,
+    /// The exported components whose every in-module use the walk accounted for
+    /// ([`RunBy::Foreign`]): every answer but [`PropConstancy::local`] is unknown for them.
+    foreign: FxHashSet<FnId>,
 }
 
 /// A `<For>` item's nested data literals ([`PropConstancy::items`]): for each key, the stable
@@ -1176,6 +1179,8 @@ impl PropConstancy {
         let mut members: FxHashSet<FnId> = FxHashSet::default();
         // The candidates that may be run by lookup tags only (`const C = o[k]; <C />`).
         let mut lookups: FxHashSet<FnId> = FxHashSet::default();
+        // The exported components whose in-module uses are accounted ([`RunBy::Foreign`]).
+        let mut foreign: FxHashSet<FnId> = FxHashSet::default();
         if calls.opaque() {
             return Self::default();
         }
@@ -1183,7 +1188,10 @@ impl PropConstancy {
             solid_kernel::work::tick();
             match Self::run_by(calls, id) {
                 None => continue,
-                Some(RunBy::Own) => {
+                Some(run @ (RunBy::Own | RunBy::Foreign)) => {
+                    if run == RunBy::Foreign {
+                        foreign.insert(id);
+                    }
                     if Self::lookup_candidate(calls, id) {
                         lookups.insert(id);
                     }
@@ -1559,6 +1567,18 @@ impl PropConstancy {
             });
         }
 
+        // An exported component may have no site here to name its binding: the binding
+        // holding it, one only (two bindings: unaccounted).
+        if !foreign.is_empty() {
+            for (symbol, function) in calls.bound_pairs() {
+                solid_kernel::work::tick();
+                if foreign.contains(&function)
+                    && let Some(component) = components.get_mut(&function)
+                {
+                    component.see(Some(symbol));
+                }
+            }
+        }
         for (&id, component) in components.iter_mut() {
             solid_kernel::work::tick();
             // Run by lookup tags alone: every use of its binding is the object's property
@@ -1581,12 +1601,15 @@ impl PropConstancy {
             if component.seen != component.sites {
                 continue;
             }
+            let exported = foreign.contains(&id);
             // Something runs it, and every use of its binding is one of its matched tags, its
             // matched direct calls or row calls (the call graph records a `<For>` child as a
             // use that escapes, `Escape::Other`, and an argument as `Escape::Passed`, keeping
             // the first escape only; a closing tag is no use).
-            let runs =
-                component.seen > 0 || !component.rows.is_empty() || !component.for_rows.is_empty();
+            let runs = exported
+                || component.seen > 0
+                || !component.rows.is_empty()
+                || !component.for_rows.is_empty();
             let accounted = runs
                 && component.symbol.is_some_and(|symbol| {
                     calls.uses(symbol).iter().all(|(used, found)| {
@@ -1602,6 +1625,8 @@ impl PropConstancy {
                                     component.rows.contains(&call)
                                 }
                                 UseKind::Typeof => true,
+                                // An `export { C }`: the importers' sites, the host's to see.
+                                UseKind::Export => exported,
                                 _ => false,
                             }
                     })
@@ -1617,10 +1642,16 @@ impl PropConstancy {
                 forwarded_to.entry(from).or_default().push(id);
             }
         }
+        foreign.retain(|id| {
+            components
+                .get(id)
+                .is_some_and(|component| component.seen == component.sites)
+        });
         Self {
             components,
             items: item_fields,
             forwarded_to,
+            foreign,
         }
     }
 
@@ -1632,7 +1663,7 @@ impl PropConstancy {
     /// ([`FunctionUse::rendered`](crate::calls::FunctionUse), never called, not escaping).
     /// Linear in its sites.
     pub fn qualifies(calls: &Calls, id: FnId) -> bool {
-        Self::run_by(calls, id).is_some()
+        matches!(Self::run_by(calls, id), Some(RunBy::Own | RunBy::Members))
     }
 
     fn run_by(calls: &Calls, id: FnId) -> Option<RunBy> {
@@ -1649,6 +1680,9 @@ impl PropConstancy {
         }
         match info.escape {
             None if !sites.is_empty() => return Some(RunBy::Own),
+            Some(Escape::Exported) if calls.exported_only(id) && info.node.is_some() => {
+                return Some(RunBy::Foreign);
+            }
             // A `<For>` child (`<For each={ROWS}>{Row}</For>`, no site): the walk accounts for every use of the binding, and something must run
             // it (a matched tag, call or row).
             Some(Escape::Other | Escape::Passed) => return Some(RunBy::Own),
@@ -2002,13 +2036,30 @@ impl PropConstancy {
     /// callback, spreads a `const` giving the key, or the key is one `Object.prototype` holds.
     pub fn this_free(&self, id: FnId, key: &str) -> bool {
         !OBJECT_PROTOTYPE.contains(&key)
-            && self.seen(id).is_some_and(|component| {
-                component.unknown.is_none()
-                    && component.forwards.is_empty()
-                    && component.rows.is_empty()
-                    && component.for_rows.is_empty()
-                    && !component.keys.get(key).is_some_and(|key| key.unfree)
-            })
+            && self
+                .seen(id)
+                .is_some_and(|component| Self::free_at(component, key))
+    }
+
+    /// [`PropConstancy::this_free`] at the sites this module holds of a
+    /// [`PropConstancy::foreign`] component (the importers' are `Ask::PropsThisFree`'s);
+    /// `false` for any other component.
+    pub fn local_this_free(&self, id: FnId, key: &str) -> bool {
+        !OBJECT_PROTOTYPE.contains(&key)
+            && self
+                .components
+                .get(&id)
+                .filter(|component| self.foreign.contains(&id) && component.seen == component.sites)
+                .is_some_and(|component| Self::free_at(component, key))
+    }
+
+    /// [`PropConstancy::this_free`]'s test over a component's seen sites.
+    fn free_at(component: &Component, key: &str) -> bool {
+        component.unknown.is_none()
+            && component.forwards.is_empty()
+            && component.rows.is_empty()
+            && component.for_rows.is_empty()
+            && !component.keys.get(key).is_some_and(|key| key.unfree)
     }
 
     /// Whether every render site of the component `id` is a tag, and every tag passes at
@@ -2091,7 +2142,43 @@ impl PropConstancy {
     fn seen(&self, id: FnId) -> Option<&Component> {
         self.components
             .get(&id)
-            .filter(|component| component.seen == component.sites)
+            .filter(|component| component.seen == component.sites && !self.foreign.contains(&id))
+    }
+
+    /// Whether `id` is an exported component, escaping no other way, whose every use in this
+    /// module the walk accounted for (PR2 X1): its other render sites are its importers', which
+    /// only a project host sees ([`PropConstancy::local`]).
+    pub fn foreign(&self, id: FnId) -> bool {
+        self.foreign.contains(&id)
+    }
+
+    /// For a [`PropConstancy::foreign`] component: whether `props.key` never changes at every
+    /// render site this module holds (as [`PropConstancy::prop`] decides for a component
+    /// rendered here alone: each site's value constant or plain, absent at none for a key
+    /// `Object.prototype` holds, no site hiding its keys), none of them forwarding a props
+    /// object. With no site here, `Constant`. Whether the importers' sites agree is the
+    /// project host's (`Ask::PropsConstant`); `Unknown` for any other component.
+    pub fn local(&self, id: FnId, key: &str) -> Constancy {
+        let Some(component) = self
+            .components
+            .get(&id)
+            .filter(|component| self.foreign.contains(&id) && component.seen == component.sites)
+        else {
+            return Constancy::Unknown(Unproven::Sites);
+        };
+        if OBJECT_PROTOTYPE.contains(&key) {
+            return Constancy::Unknown(Unproven::Inherited);
+        }
+        if !component.forwards.is_empty() {
+            return Constancy::Unknown(Unproven::Sites);
+        }
+        match component
+            .unknown
+            .or_else(|| component.keys.get(key).and_then(|key| key.unproven))
+        {
+            Some(why) => Constancy::Unknown(why),
+            None => Constancy::Constant,
+        }
     }
 }
 
@@ -2122,6 +2209,10 @@ const OBJECT_PROTOTYPE: &[&str] = &[
 enum RunBy {
     /// Through its own binding: tags, direct calls, row callbacks.
     Own,
+    /// Through its own binding in this module, and by importers of the module: exported, and
+    /// escaping no other way ([`Calls::exported_only`]). The sites seen here are some of its
+    /// sites only ([`PropConstancy::foreign`], PR2 X1).
+    Foreign,
     /// By member tags of the objects holding it.
     Members,
 }
