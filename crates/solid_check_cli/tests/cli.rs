@@ -4254,6 +4254,22 @@ fn the_manifests_say_whose_jsx_and_which_browser() {
                 r#"{ "dependencies": { "react": "19.0.0", "react-dom": "19.0.0" } }"#,
             ),
             ("site/src/a.jsx", aria),
+            // Review lane-a F1: in the React package, a module with Solid's own JSX pragma (only
+            // Solid's transform builds it: `@solidjs/web/jsx-runtime` exports no `jsx`), and a
+            // module with no JSX that imports Solid, are Solid's; one with JSX and a Solid
+            // import but no pragma may be React's (solid-js as a state library).
+            (
+                "site/src/pragma.jsx",
+                "/** @jsxImportSource @solidjs/web */\nexport const A = (p) => <button role=\"radio\" aria-checked={p.a === p.b}>x</button>;\nexport const B = ({ label }) => <b>{label}</b>;\n",
+            ),
+            (
+                "site/src/context.js",
+                "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nexport const App = () => Theme.Provider({ value: \"app\" });\n",
+            ),
+            (
+                "site/src/state.jsx",
+                "import { createSignal } from \"solid-js\";\nexport const A = (p) => <button role=\"radio\" aria-checked={p.a === p.b}>x</button>;\nexport const B = ({ label }) => <b>{label}</b>;\n",
+            ),
             // React beside Solid: Solid's transform may compile it.
             (
                 "mixed/package.json",
@@ -4271,6 +4287,8 @@ fn the_manifests_say_whose_jsx_and_which_browser() {
             "solid/no-boolean-enumerated-attribute=error",
             "--rule",
             "solid/no-destructure=error",
+            "--rule",
+            "solid/removed-api=error",
             "--format",
             "json",
         ],
@@ -4278,6 +4296,20 @@ fn the_manifests_say_whose_jsx_and_which_browser() {
     let reported: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|_| {
         panic!("{stdout}\n{stderr}");
     });
+    let removed: Vec<&str> = reported["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|file| {
+            file["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|diagnostic| diagnostic["rule"] == "solid/removed-api")
+        })
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(removed, ["site/src/context.js"], "{stdout}");
     let mut destructured: Vec<&str> = reported["files"]
         .as_array()
         .unwrap()
@@ -4294,7 +4326,7 @@ fn the_manifests_say_whose_jsx_and_which_browser() {
     destructured.sort_unstable();
     assert_eq!(
         destructured,
-        ["app/src/a.jsx", "mixed/src/a.jsx"],
+        ["app/src/a.jsx", "mixed/src/a.jsx", "site/src/pragma.jsx"],
         "{stdout}"
     );
     let mut paths: Vec<&str> = reported["files"]
@@ -4311,7 +4343,11 @@ fn the_manifests_say_whose_jsx_and_which_browser() {
         .map(|file| file["path"].as_str().unwrap())
         .collect();
     paths.sort_unstable();
-    assert_eq!(paths, ["app/src/a.jsx", "mixed/src/a.jsx"], "{stdout}");
+    assert_eq!(
+        paths,
+        ["app/src/a.jsx", "mixed/src/a.jsx", "site/src/pragma.jsx"],
+        "{stdout}"
+    );
 
     let spellcheck = "export const A = () => <input spellcheck={false} />;\n";
     for (manifest, reported) in [

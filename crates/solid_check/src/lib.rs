@@ -735,7 +735,7 @@ pub fn identity_rules(options: &AnalysisOptions<'_>, shared: &Shared) -> Vec<&'s
     let unasked =
         solid_semantic::calls::Host::of_bundler(unasked.aliases.known().map(Vec::as_slice))
             .resolved(options.host.redirects())
-            .jsx_elsewhere(options.host.jsx_elsewhere);
+            .jsx_elsewhere(shared.jsx_elsewhere_read(options));
     if unasked == asked {
         return Vec::new();
     }
@@ -768,11 +768,12 @@ pub fn run_typed(
     shared: &Shared,
 ) -> Checked {
     let mut out = Checked::default();
-    // Another JSX runtime compiles the module (`Host::jsx_elsewhere`: its package names React's
-    // or Preact's and none of Solid's): it is not Solid code, and every rule's premise (Solid's
-    // components, props, reactivity, JSX) fails there. Nothing is checked (the lane A delta:
-    // `no-destructure` on a React site's components).
-    if options.host.jsx_elsewhere {
+    // Another JSX runtime compiles the module (`cx::host::jsx_elsewhere`: its package names
+    // React's or Preact's and none of Solid's, and neither a Solid pragma nor a JSX-free Solid
+    // module says otherwise, review lane-a F1): it is not Solid code, and every rule's premise
+    // (Solid's components, props, reactivity, JSX) fails there. Nothing is checked (the lane A
+    // delta: `no-destructure` on a React site's components).
+    if shared.jsx_elsewhere(module, options) {
         return out;
     }
     // A pragma TypeScript versions may read apart (`solid_semantic::pragmas::ambiguous`): whether

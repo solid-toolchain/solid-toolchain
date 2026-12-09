@@ -11,11 +11,101 @@ use crate::CheckCx;
 
 pub(crate) type Cells = OnceCell<solid_semantic::calls::Host>;
 
+/// Whether another JSX runtime compiles `module` (review lane-a F1): the host says so of its
+/// package (`Host::jsx_elsewhere`: the manifests name React's or Preact's runtime and none of
+/// Solid's), and the module does not prove otherwise:
+///
+/// - a `@jsxImportSource @solidjs/web` pragma, and no other `@jsx…` pragma: Solid 2.0.4's
+///   `@solidjs/web/jsx-runtime` entry (`dist/web.js`) exports no `jsx`, `jsxs` or `Fragment`,
+///   so a toolchain that reads the pragma (React's, esbuild's) fails to link the module, and
+///   only Solid's transform, which ignores it, builds it;
+/// - no JSX at all, and an import or re-export of a Solid package (`solid-js`, `@solidjs/…`):
+///   no other runtime compiles anything there, and what it imports is Solid's.
+///
+/// A module with JSX and neither stays another runtime's: React compiles it as a React
+/// component, one that may well use `solid-js` as a state library (where `aria-expanded={false}`
+/// prints `"false"`), so no Solid premise of its JSX holds.
+pub fn jsx_elsewhere(module: &solid_syntax::Module<'_>, host: bool) -> bool {
+    use oxc_ast::ast::Statement;
+    use oxc_ast_visit::Visit;
+    if !host {
+        return false;
+    }
+    let source = module.source();
+    let comments = &module.program.comments;
+    let pragma = !solid_syntax::comments::other_jsx_runtime(comments, source)
+        && comments.iter().any(|comment| {
+            source
+                .get(comment.span.start as usize..comment.span.end as usize)
+                .is_some_and(|text| {
+                    solid_syntax::comments::jsx_import_source(solid_syntax::comments::body(
+                        text,
+                        comment.is_line(),
+                    )) == Some(solid_syntax::comments::SOLID_JSX_IMPORT_SOURCE)
+                })
+        });
+    if pragma {
+        return false;
+    }
+    let solid = |specifier: &str| {
+        specifier == "solid-js"
+            || specifier.starts_with("solid-js/")
+            || specifier.starts_with("@solidjs/")
+    };
+    let imports_solid = module.program.body.iter().any(|statement| match statement {
+        Statement::ImportDeclaration(import) => {
+            !import.import_kind.is_type() && import.source.value.as_str().is_some_and(solid)
+        }
+        Statement::ExportFromDeclaration(export) => {
+            !export.export_kind.is_type() && export.source.value.as_str().is_some_and(solid)
+        }
+        Statement::ExportAllDeclaration(export) => {
+            !export.export_kind.is_type() && export.source.value.as_str().is_some_and(solid)
+        }
+        _ => false,
+    });
+    if !imports_solid {
+        return true;
+    }
+    #[derive(Default)]
+    struct Jsx(bool);
+    impl<'a> Visit<'a> for Jsx {
+        fn visit_jsx_element(&mut self, _: &oxc_ast::ast::JSXElement<'a>) {
+            self.0 = true;
+        }
+        fn visit_jsx_fragment(&mut self, _: &oxc_ast::ast::JSXFragment<'a>) {
+            self.0 = true;
+        }
+    }
+    let mut jsx = Jsx::default();
+    jsx.visit_program(&module.program);
+    jsx.0
+}
+
 impl crate::Shared {
     /// What a run on these slots read of Solid's packages ([`CheckCx::solid_host`]); `None`
     /// when no rule asked, so no outcome depended on it.
     pub fn asked_solid_host(&self) -> Option<solid_semantic::calls::Host> {
         self.host.get().copied()
+    }
+
+    /// [`jsx_elsewhere`] of `module` under `options`, computed once per run.
+    pub(crate) fn jsx_elsewhere(
+        &self,
+        module: &solid_syntax::Module<'_>,
+        options: &solid_semantic::AnalysisOptions<'_>,
+    ) -> bool {
+        *self
+            .jsx_elsewhere
+            .get_or_init(|| jsx_elsewhere(module, options.host.jsx_elsewhere))
+    }
+
+    /// [`Self::jsx_elsewhere`] as the run read it, else what the host says.
+    pub(crate) fn jsx_elsewhere_read(&self, options: &solid_semantic::AnalysisOptions<'_>) -> bool {
+        self.jsx_elsewhere
+            .get()
+            .copied()
+            .unwrap_or(options.host.jsx_elsewhere)
     }
 
     /// The rules that read, on these slots, a fact resting on Solid's identity
@@ -70,7 +160,7 @@ impl<'c> CheckCx<'c, '_> {
                 self.render_config().aliases.known().map(Vec::as_slice),
             )
             .resolved(self.options.host.redirects())
-            .jsx_elsewhere(self.options.host.jsx_elsewhere)
+            .jsx_elsewhere(self.shared.jsx_elsewhere(self.module, self.options))
         })
     }
 
