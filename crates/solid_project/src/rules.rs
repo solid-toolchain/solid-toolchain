@@ -682,7 +682,9 @@ impl UseCandidates {
             ProjectRule::NoAccessorAsProp.id(),
             found.span,
             format!(
-                "{what} as the value of `{attribute}` on `<{tag}>` the function itself is set                  (an attribute holds its source text), never called; write the value it                  returns",
+                "{what} as the value of `{attribute}` on `<{tag}>` the function itself is set \
+                 (an attribute holds its source text), never called; write the value it \
+                 returns",
                 attribute = found.attribute,
                 tag = found.tag,
             ),

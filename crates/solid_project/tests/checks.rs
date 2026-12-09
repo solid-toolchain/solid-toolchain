@@ -2280,3 +2280,27 @@ fn validate_jsx_nesting_in_every_mode_the_project_may_build() {
     assert!(run(Known::Known(OutputMode::Universal)).is_empty());
 }
 // validate-jsx-nesting: end
+
+/// Review lane-a nit: a function written as an attribute's value reads as one sentence (the
+/// message had runs of spaces where its lines were joined).
+#[test]
+fn a_function_value_s_message_has_no_runs_of_spaces() {
+    let p = checked(&[(
+        "/src/a.jsx",
+        "export const V = () => <div title={() => 1} />;\n",
+    )]);
+    let file = id(&p, "/src/a.jsx");
+    let messages: Vec<String> = p
+        .local_diagnostics(file)
+        .iter()
+        .filter(|diagnostic| diagnostic.code == "solid/no-accessor-as-prop")
+        .map(|diagnostic| diagnostic.message.to_string())
+        .collect();
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(!messages[0].contains("  "), "{}", messages[0]);
+    assert!(
+        messages[0].contains("set (an attribute holds"),
+        "{}",
+        messages[0]
+    );
+}
