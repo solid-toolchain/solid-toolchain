@@ -1568,7 +1568,8 @@ fn the_style_picture_must_be_known() {
     // The element's box: an image that loads (a `data:image/` URL, a project image by its
     // absolute path or its default import beside the module), an element with its own text.
     for jsx in [
-        "<img src=\"data:image/png;base64,iVBORw0KGgo=\" draggable={false} />",
+        "<img src=\"data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7\" draggable={false} />",
+        "<img src=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='100' height='70'/%3E\" draggable={false} />",
         "<img src=\"/logo.png\" draggable={false} />",
         "<img src={logo} draggable={false} />",
         "<div draggable>Drag me</div>",
@@ -1585,6 +1586,14 @@ fn the_style_picture_must_be_known() {
         "<img src=\"/missing.png\" draggable={false} />",
         "<img src={props.src} draggable={false} />",
         "<img src=\"/logo.png\" width=\"0\" draggable={false} />",
+        // Review lane-a B3 (each proven in Chrome: no box, no drag either way): a data URL
+        // that decodes to no image or a zero size; another candidate the browser may pick.
+        "<img src=\"data:image/png;base64,iVBORw0KGgo=\" draggable={false} />",
+        "<img src=\"data:image/png,broken\" draggable={false} />",
+        "<img src=\"data:image/gif;base64,R0lGODlhAQABAAAAACw=\" draggable={false} />",
+        "<img src=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='0' height='0'/%3E\" draggable={false} />",
+        "<img src=\"/logo.png\" srcset=\"https://invalid.example/x.png 1x\" draggable={false} />",
+        "<picture><source srcset=\"https://invalid.example/x.png\" /><img src=\"/logo.png\" draggable={false} /></picture>",
         "<div draggable />",
         "<div draggable>{props.label}</div>",
         "<table draggable>x</table>",

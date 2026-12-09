@@ -86,7 +86,7 @@ const PROBES: &[Probe] = &[
         true,
     ),
     probe(
-        "<img id=\"t\" src=\"data:image/gif;base64,R0lGODlhAQABAAAAACw=\" draggable={NO} />",
+        "<img id=\"t\" src=\"data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7\" draggable={NO} />",
         false,
         Agree::No,
         true,

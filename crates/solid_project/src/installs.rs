@@ -356,12 +356,26 @@ pub fn program_scan(root: &Path) -> solid_semantic::program::ProgramScan {
         };
         let directory = path.parent().unwrap_or(root);
         if program::IMAGES.contains(&extension.as_str()) {
-            if let Some(path) = frame(path) {
+            // Only an image whose bytes decode to one with area (review lane-a B3).
+            let loads = (entry.metadata().is_ok_and(|meta| meta.len() <= 2 << 20))
+                .then(|| std::fs::read(path).ok())
+                .flatten()
+                .is_some_and(|bytes| solid_semantic::image::size(&bytes).is_some());
+            if loads && let Some(path) = frame(path) {
                 scan.images.push(path.into());
             }
         } else if SOURCES.contains(&extension.as_str()) {
             let flags = match read() {
                 Some(text) => {
+                    // A Vite configuration that moves the URLs an absolute path names.
+                    if name.starts_with("vite.config.")
+                        && ["base", "root", "publicdir"]
+                            .iter()
+                            .any(|key| text.to_ascii_lowercase().contains(key))
+                    {
+                        scan.urls_unknown
+                            .get_or_insert(format!("{display}: may move the page's URLs"));
+                    }
                     let (flags, outside) = scan_file(root, path, &text);
                     if let Some(outside) = outside {
                         unknown(format!("{display}: `{outside}` is not read"), &mut scan);

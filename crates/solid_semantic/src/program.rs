@@ -128,8 +128,11 @@ const AT_RULES: [&str; 14] = [
 
 /// Tokens of a module's lowercased text that may give an element a style, take its box away,
 /// cover it, keep a press from it, cancel a drag or make an ancestor drag instead: unknown.
-pub const STYLE_TOKENS: [&str; 51] = [
+pub const STYLE_TOKENS: [&str; 53] = [
     "style",
+    // An image's other candidates (review lane-a B3): whichever the browser picks may not load.
+    "srcset",
+    "<picture",
     "inert",
     "hidden",
     "pointer-events",
@@ -282,9 +285,14 @@ pub struct ProgramScan {
     /// style tool's configuration, a preprocessor's file, an HTML page's), `None` when nothing
     /// is.
     pub styles_unknown: Option<String>,
-    /// The image files under the root ([`IMAGES`]), by path, sorted: what an `<img>`'s `src`
-    /// may load from the project ([`ProgramScan::image`]).
+    /// The image files under the root ([`IMAGES`]) whose bytes decode to an image with area
+    /// (`crate::image::size`), by path, sorted: what an `<img>`'s `src` may load from the
+    /// project ([`ProgramScan::image`]).
     pub images: Vec<Box<str>>,
+    /// Why an absolute URL (`/logo.png`) may not name the project's file, `None` when it does:
+    /// a Vite configuration that sets `base`, `root` or `publicDir` (review lane-a B3: with
+    /// `base: "/app/"`, `/logo.png` is a 404).
+    pub urls_unknown: Option<String>,
 }
 
 /// The extensions of the image files [`ProgramScan::images`] holds.

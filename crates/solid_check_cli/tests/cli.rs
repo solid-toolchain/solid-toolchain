@@ -4304,6 +4304,51 @@ fn a_style_the_scan_reads_as_the_browser_does_keeps_draggable_silent() {
     std::fs::remove_dir_all(shared).unwrap();
 }
 
+/// Review lane-a B3: an `<img>` loads only where its file decodes to an image with area and
+/// its absolute URL names it (no Vite `base`): a broken file in `public/` or a configuration
+/// that moves the URLs (`base: "/app/"`: `/logo.png` is a 404 in dev and prod) is silent.
+#[test]
+fn an_image_that_may_not_load_keeps_draggable_silent() {
+    const IMG: &str = "// @ts-nocheck\nexport function D() { return <img id=\"handle\" src=\"/logo.svg\" draggable={false} />; }\n";
+    const LOGO: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"40\"><rect width=\"40\" height=\"40\" fill=\"red\"/></svg>\n";
+    let rows = |dir: &Path| {
+        let (_, out, err) = run(dir, &["--no-types", "--no-cache"]);
+        assert!(!err.contains("error"), "{err}");
+        attested_reports(&out)
+            .into_iter()
+            .filter(|(file, _, rule)| {
+                file == "src/App.jsx" && rule == "solid/no-boolean-enumerated-attribute"
+            })
+            .count()
+    };
+    let based = "import { defineConfig } from 'vite';\nimport solid from '@solidjs/vite-plugin';\nexport default defineConfig({ base: '/app/', plugins: [solid()] });\n";
+    let cases: Vec<Probe> = vec![
+        ("b3-control", vec![("public/logo.svg", LOGO)], 1),
+        ("b3-broken", vec![("public/logo.svg", "<svg")], 0),
+        ("b3-empty", vec![("public/logo.svg", "")], 0),
+        (
+            "b3-zero",
+            vec![(
+                "public/logo.svg",
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"0\" height=\"0\"/>",
+            )],
+            0,
+        ),
+        (
+            "b3-base",
+            vec![("public/logo.svg", LOGO), ("vite.config.js", based)],
+            0,
+        ),
+    ];
+    for (name, extra, expected) in cases {
+        let mut files = vec![("src/App.jsx", IMG)];
+        files.extend(extra);
+        let dir = attested_project(name, Some("solid()"), &files);
+        assert_eq!(rows(&dir), expected, "{name}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 /// H1 in `--watch`, a directory's contents its events may not name (inotify never reports a
 /// file written in a new directory before it watched it; a directory moved in is one event):
 /// the watch reads what a directory created or moved in holds. `mkdir -p` with a second app's

@@ -119,9 +119,11 @@
 //!   element, the element itself, or an element that inserts nothing and holds it not: no
 //!   ancestor drags instead). The element has no `width`/`height` (a box that may be empty),
 //!   and a box: for `true`, static text (not a `table`, `head`, `meta` or `body`, which lay
-//!   none out as a text box); an `<img>`'s `src` loads (a `data:image/` URL, an absolute path
-//!   to an image file under the root or its `public/`, the default import of an image file
-//!   beside the module). Anything unknown: silent.
+//!   none out as a text box); an `<img>`'s `src` loads an image with area (a `data:` URL, or
+//!   an image file under the root or its `public/` by its absolute path, no Vite `base`,
+//!   `root` or `publicDir`, or by the default import beside the module, whose bytes decode to
+//!   one: `solid_semantic::image`, a PNG, GIF or SVG read strictly; no `srcset` or `<picture>`
+//!   in the program: review lane-a B3). Anything unknown: silent.
 //!
 //!   A known limit, never provable statically here: a program with any layout or interaction
 //!   style (a `pointer-events: none` on one class, a Tailwind build) needs the cascade, the
@@ -654,9 +656,8 @@ const NO_TEXT_BOX: [&str; 4] = ["table", "head", "meta", "body"];
 ///   element with no inserted content that does not hold this one (another module naming
 ///   `draggable` makes the picture unknown).
 /// - **The element has a box**: no `width` or `height` attribute; an `<img>` (the `false`
-///   case, or a boolean of unknown value) whose `src` loads: a `data:image/` URL, an absolute
-///   path to an image file of the project (`public/` or the root), or the default import of
-///   one beside the module; another element (`true`) with text of its own.
+///   case, or a boolean of unknown value) whose `src` loads an image with area
+///   ([`image_loads`]); another element (`true`) with text of its own.
 fn drag_happens(cx: &CheckCx<'_, '_>, element: &JSXElement<'_>, tag: &str, value: Written) -> bool {
     let Some(facts) = cx.program_facts() else {
         return false;
@@ -771,11 +772,15 @@ fn inserts(element: &JSXElement<'_>) -> bool {
     })
 }
 
-/// Whether an `<img>`'s `src` loads an image: a `data:image/` URL with a payload, an absolute
-/// path (`/logo.png`, no query) to an image file of the project, under `public/` (Vite's) or
-/// the root, or an identifier the module binds as the default import of an image file beside
-/// it (`import logo from "./logo.png"`, which the bundler serves). A remote URL, a relative
-/// one (resolved against the page's URL, whatever route it is), or any other value: unknown.
+/// Whether an `<img>`'s `src` loads an image with area: a `data:` URL whose bytes decode to one
+/// (`solid_semantic::image::data_url_loads`: a PNG, GIF or SVG read strictly, review lane-a
+/// B3), an absolute path (`/logo.png`, no query) to an image file of the project that decodes
+/// to one, under `public/` (Vite's) or the root, where no Vite configuration moves the URLs
+/// (`ProgramScan::urls_unknown`: `base`, `root`, `publicDir`), or an identifier the module
+/// binds as the default import of such a file beside it (`import logo from "./logo.png"`,
+/// which the bundler serves). A remote URL, a relative one (resolved against the page's URL,
+/// whatever route it is), or any other value: unknown. A `srcset` or a `<picture>` anywhere
+/// in the program is a style token (the browser may pick another candidate).
 fn image_loads(cx: &CheckCx<'_, '_>, src: &JSXAttribute<'_>) -> bool {
     let Some(scan) = cx.options.host.program else {
         return false;
@@ -784,14 +789,15 @@ fn image_loads(cx: &CheckCx<'_, '_>, src: &JSXAttribute<'_>) -> bool {
         return false;
     };
     if let Value::Known(Const::String(url)) = cx.attribute_value(value) {
-        if let Some(data) = url.strip_prefix("data:image/") {
-            return data
-                .split_once(',')
-                .is_some_and(|(_, payload)| !payload.is_empty());
+        if url.starts_with("data:") {
+            return solid_semantic::image::data_url_loads(&url);
         }
         let Some(path) = url.strip_prefix('/') else {
             return false;
         };
+        if scan.urls_unknown.is_some() {
+            return false;
+        }
         if path.starts_with('/') || path.contains(['?', '#', '%', '\\']) {
             return false;
         }
