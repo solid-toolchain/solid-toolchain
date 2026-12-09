@@ -27,6 +27,7 @@ code differs under every workspace crate that links it) prints `all()`.
 """
 
 import json
+import os
 import pathlib
 import re
 import shlex
@@ -147,6 +148,12 @@ def main() -> None:
         for name in names - excluded
         if name in mine and all(closure[name] & crates for crates in against)
     )
+    # The packages the changes reach (ci.yml's cheap tier): `all()` or `package(=a) | ...`.
+    affected = os.environ.get("AFFECTED", "all()").strip() or "all()"
+    if affected != "all()":
+        reached = set(re.findall(r"package\(=([^)]+)\)", affected))
+        kept = [name for name in kept if name in reached]
+        print(f"reached by the changes: {', '.join(sorted(reached)) or 'none'}", file=sys.stderr)
     print(f"packages whose tests can change: {', '.join(kept) or 'none'}", file=sys.stderr)
     print(" | ".join(f"package(={name})" for name in kept) or "none()")
 
