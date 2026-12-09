@@ -156,6 +156,15 @@ pub struct CompileOptions {
     /// a server render exists, the server runtime, the bundler's aliases. The compile's own
     /// output mode, hydration, `dev` and directive are filled in over it.
     pub render: solid_compile::host::RenderConfig,
+    /// Another JSX runtime than Solid's compiles this module: the nearest package above it names
+    /// React's or Preact's runtime and no package of Solid's (`solid_semantic::host::Host::
+    /// jsx_elsewhere`, what a project host reads of the project's manifests). `false` (the
+    /// default): Solid's, as in a host that read no manifest.
+    pub jsx_elsewhere: bool,
+    /// The project's stylesheets' rules that keep a press from starting a drag
+    /// (`solid_semantic::host::Host::drag_styles`, what a project host reads under the
+    /// project's root). `None` (the default): no stylesheet read, as in a host without a root.
+    pub drag_styles: Option<std::sync::Arc<solid_compile::styles::DragStyles>>,
     /// Lint rules to run on the compile's own analysis ([`check`]'s rules, ARCHITECTURE.md D6):
     /// their diagnostics join [`CompileOutput::diagnostics`], and the output is the same with or
     /// without them. Empty (the default) runs none.
@@ -232,6 +241,8 @@ impl Default for CompileOptions {
             server_directive: Some(solid_compile::DEFAULT_SERVER_DIRECTIVE.into()),
             check_js: None,
             render: solid_compile::host::RenderConfig::UNKNOWN,
+            jsx_elsewhere: false,
+            drag_styles: None,
             checks: Vec::new(),
         }
     }
@@ -754,6 +765,10 @@ fn with_transform_options<R>(
         host: solid_compile::host::Host {
             programs: solid_compile::host::TypeScope::from_option(options.check_js),
             render: &options.render,
+            // What the host read of the project's files (`projectRoot`), as a project host reads
+            // them.
+            jsx_elsewhere: options.jsx_elsewhere,
+            drag_styles: options.drag_styles.as_deref(),
             // A compile: its bundler's aliases say where Solid resolves, its `generate` its
             // build.
             ..solid_compile::host::Host::default()

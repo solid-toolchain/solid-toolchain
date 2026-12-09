@@ -119,6 +119,12 @@ pub struct TransformOptions {
     pub check_js: Option<bool>,
     /// What the host knows of the project beyond this compile, for the lint rules.
     pub render: Option<RenderOption>,
+    /// The project's root, whose own files the binding reads for the lint rules as the command
+    /// line and the language server read their root's (`crate::project_facts`): whether the
+    /// pages' browser checks spelling (a VS Code extension), the packages another JSX runtime
+    /// owns (the module's by `filename`), the stylesheets' drag rules. Left out: none read, each
+    /// fact what a host without a root has (never the working directory's).
+    pub project_root: Option<String>,
     /// Passes to run before the JSX transform, on the same parse and print:
     /// what `transformLazy` and then `transformRefresh` (with this call's
     /// `filename` and `sourceMap`) would have done to the module.
@@ -314,6 +320,10 @@ pub struct RenderOption {
     /// the project's packages, a preload, a shim): `false` only as the project's attestation of
     /// a DOM-free server (#291).
     pub server_installs_dom: Option<bool>,
+    /// Whether the browser the pages render in checks spelling (`solid-check.json`'s
+    /// `render.spellChecker`): `false` where it checks none. `projectRoot`'s manifests make it
+    /// `false` for a VS Code extension, whatever this says.
+    pub spell_checker: Option<bool>,
     /// The bundler's import aliases, in order: a string `find` and its `replacement`, a regular
     /// expression's `regex` (its source) and `flags`, or `opaque: true` (with `solidAsk: true`
     /// when the host can ask its resolver whether it keeps Solid's packages where they are).
@@ -343,6 +353,7 @@ impl RenderOption {
             server_render: self.server_render.into(),
             server_runtime: self.server_runtime.into(),
             server_installs_dom: self.server_installs_dom.into(),
+            spell_checker: self.spell_checker.into(),
             // An entry that is none of them (a binding called without `index.js`): opaque.
             aliases: Known::from(self.aliases.map(|aliases| {
                 aliases

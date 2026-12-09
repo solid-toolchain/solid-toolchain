@@ -90,10 +90,14 @@ class DevProject {
     // Solid's identity alone: a cross-module report resting on a module they leave unproven
     // is not reported, as the compiles' checks are silent there.
     const aliases = options?.aliases;
+    // `projectRoot`: the project's root, whose own files the store reads as `solid-check` reads
+    // its root's (see `transform`'s `projectRoot`).
+    const projectRoot = options?.projectRoot;
     this.native = new native.DevProject(
       rules ?? { "solid/no-accessor-as-prop": "warn" },
       serverDirective,
-      aliases === undefined ? undefined : validateRender({ aliases })
+      aliases === undefined ? undefined : validateRender({ aliases }),
+      projectRoot === undefined ? undefined : validateProjectRoot(projectRoot)
     );
   }
 
@@ -756,6 +760,10 @@ function validateOptions(code, options) {
       nativeOptions.render = validateRender(value);
       continue;
     }
+    if (key === "projectRoot") {
+      nativeOptions.projectRoot = validateProjectRoot(value);
+      continue;
+    }
     if (key === "checks") {
       nativeOptions.checks = typeof value === "boolean" ? value : serializeCheckRules(value, "checks");
       continue;
@@ -768,6 +776,22 @@ function validateOptions(code, options) {
     throw new Error(`@solidjs/compiler received unknown option \`${key}\``);
   }
   return nativeOptions;
+}
+
+// `projectRoot`: the project's root, whose own files (manifests, stylesheets) the binding reads
+// for the lint rules as `solid-check` reads its root's. Absolute, so a binding that cannot see
+// this process's working directory (WASI) reads the same files.
+function validateProjectRoot(value) {
+  if (typeof value !== "string" || !value) {
+    throw new TypeError("@solidjs/compiler `projectRoot` option must be a non-empty string");
+  }
+  return path.resolve(value);
+}
+
+// The facts read for every `projectRoot` (its manifests, its stylesheets) are read again on the
+// next compile that names one: a host calls it when a `package.json` or a stylesheet changes.
+function invalidateProjectFacts() {
+  if (typeof native.invalidateProjectFacts === "function") native.invalidateProjectFacts();
 }
 
 // `render`: what the host knows of the project beyond the compile (the lint rules read it).
@@ -788,6 +812,11 @@ function validateRender(value) {
         throw new TypeError("@solidjs/compiler `render.serverInstallsDom` must be boolean");
       }
       render.serverInstallsDom = field;
+    } else if (key === "spellChecker") {
+      if (typeof field !== "boolean") {
+        throw new TypeError("@solidjs/compiler `render.spellChecker` must be boolean");
+      }
+      render.spellChecker = field;
     } else if (key === "serverRuntime") {
       if (typeof field !== "string" || !field) {
         throw new TypeError("@solidjs/compiler `render.serverRuntime` must be a non-empty string");
@@ -1046,6 +1075,7 @@ module.exports = {
   setConfigRoots,
   prefetchConfigs,
   invalidateConfigs,
+  invalidateProjectFacts,
   resolveChecks,
   analysisCacheStats,
   clearAnalysisCache,

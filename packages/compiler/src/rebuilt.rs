@@ -366,6 +366,18 @@ fn compile_options(
     generate: Generate,
 ) -> CompileOptions {
     let dev = options.dev.unwrap_or(false);
+    // What the project's own files say (`projectRoot`), read as the command line reads its root.
+    let root_facts = options
+        .project_root
+        .as_deref()
+        .map(crate::project_facts::of);
+    let mut render = options.render.map(RenderOption::config).unwrap_or_default();
+    if let Some(facts) = &root_facts {
+        facts.apply(&mut render);
+    }
+    let jsx_elsewhere = root_facts
+        .as_ref()
+        .is_some_and(|facts| facts.jsx_elsewhere(options.filename.as_deref()));
     CompileOptions {
         filename: options.filename,
         root: options.root,
@@ -424,7 +436,9 @@ fn compile_options(
             Some(Either::B(directive)) => Some(directive),
         },
         check_js: options.check_js,
-        render: options.render.map(RenderOption::config).unwrap_or_default(),
+        render,
+        jsx_elsewhere,
+        drag_styles: root_facts.map(|facts| facts.drag_styles.clone()),
         // `transform` decodes `checks` itself (an option error is thrown, not compiled).
         checks: Vec::new(),
     }

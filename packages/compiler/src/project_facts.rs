@@ -1,0 +1,101 @@
+//! What the project's own files at `projectRoot` say beyond the compile, read as the command
+//! line and the language server read them (`solid_project::config::Config::with_root_facts`,
+//! the one reader): whether the pages' browser checks spelling (a VS Code extension's
+//! manifest), the packages another JSX runtime owns, and the stylesheets' rules that keep a
+//! press from starting a drag. Read once per root and kept until [`invalidate_project_facts`].
+//!
+//! Without a `projectRoot` none is read and each fact stays what a host without a root has:
+//! `RenderConfig::spell_checker` unknown, Solid's JSX, no stylesheet (never the working
+//! directory: it need not be the project's).
+
+use std::sync::{Arc, Mutex};
+
+use napi_derive::napi;
+use rustc_hash::FxHashMap;
+use solid_compile::host::{Known, RenderConfig};
+use solid_compile::styles::DragStyles;
+
+/// One root's facts.
+pub(crate) struct RootFacts {
+    /// `Known(false)` where the manifests at and above the root make the project a VS Code
+    /// extension; else unknown (never attested `true`).
+    pub spell_checker: Known<bool>,
+    /// The packages under and above the root, sorted, with whether another JSX runtime owns
+    /// each (`solid_project::installs::jsx_packages`).
+    pub jsx_packages: Vec<(String, bool)>,
+    /// The stylesheets' drag rules (`solid_project::installs::drag_styles`).
+    pub drag_styles: Arc<DragStyles>,
+}
+
+impl RootFacts {
+    fn read(root: &str) -> Self {
+        let mut config = solid_project::config::Config::default();
+        config.with_root_facts(std::path::Path::new(root));
+        Self {
+            spell_checker: config.render.0.spell_checker,
+            jsx_packages: config.jsx_packages,
+            drag_styles: Arc::new(config.drag_styles.unwrap_or_default()),
+        }
+    }
+
+    /// Whether another JSX runtime compiles the module at `filename` (`Checks::jsx_elsewhere`
+    /// over the same packages); `false` without a filename (no package is known to hold it).
+    pub fn jsx_elsewhere(&self, filename: Option<&str>) -> bool {
+        filename.is_some_and(|filename| {
+            solid_project::jsx_elsewhere(&self.jsx_packages, &absolute(filename))
+        })
+    }
+
+    /// `render` with the root's spell-checker fact over it: the manifests' `false` wins over
+    /// what the host says, as the command line's `with_spell_checker` does over its
+    /// configuration's `render.spellChecker`.
+    pub fn apply(&self, render: &mut RenderConfig) {
+        if self.spell_checker == Known::Known(false) {
+            render.spell_checker = Known::Known(false);
+        }
+    }
+}
+
+static ROOTS: Mutex<Option<FxHashMap<String, Arc<RootFacts>>>> = Mutex::new(None);
+
+fn roots() -> std::sync::MutexGuard<'static, Option<FxHashMap<String, Arc<RootFacts>>>> {
+    ROOTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// `path` against the binding's working directory (what its reads resolve a relative path
+/// against), normalized as the store normalizes paths: the root and a module's filename in one
+/// frame, so a package directory under the root is a prefix of the modules it holds.
+fn absolute(path: &str) -> String {
+    let absolute = std::path::absolute(path);
+    let path = absolute
+        .as_ref()
+        .ok()
+        .and_then(|absolute| absolute.to_str())
+        .unwrap_or(path);
+    solid_project::normalize_path(path)
+}
+
+/// The facts of the project at `root` ([`absolute`]), read on the first call for it. The read
+/// runs outside the lock: two first calls may both read, and one result is kept.
+pub(crate) fn of(root: &str) -> Arc<RootFacts> {
+    let root = absolute(root);
+    if let Some(facts) = roots().get_or_insert_default().get(&root) {
+        return facts.clone();
+    }
+    let facts = Arc::new(RootFacts::read(&root));
+    roots()
+        .get_or_insert_default()
+        .entry(root)
+        .or_insert(facts)
+        .clone()
+}
+
+/// Drops every root's facts read for `projectRoot`: the next compile with one reads the
+/// project's manifests and stylesheets again (a dev server calls it when a `package.json` or a
+/// stylesheet changes).
+#[napi(js_name = "invalidateProjectFacts")]
+pub fn invalidate_project_facts() {
+    *roots() = None;
+}

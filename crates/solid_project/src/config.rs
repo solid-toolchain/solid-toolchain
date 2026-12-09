@@ -776,6 +776,18 @@ impl Config {
         self.drag_styles = Some(crate::installs::drag_styles(root));
     }
 
+    /// What the project's own files at `root` say beyond its configuration, the facts every
+    /// project host reads with the project's root: whether the pages' browser checks spelling
+    /// ([`Config::with_spell_checker`]), the packages another JSX runtime owns
+    /// ([`Config::with_jsx_packages`]) and the stylesheets' drag rules
+    /// ([`Config::with_drag_styles`]). The command line, the language server and the napi
+    /// binding (`projectRoot`) call it, so the three hosts read the same facts.
+    pub fn with_root_facts(&mut self, root: &Path) {
+        self.with_spell_checker(root);
+        self.with_jsx_packages(root);
+        self.with_drag_styles(root);
+    }
+
     /// The project's checks: `render` (and `serverDirective`), then what the Vite config
     /// proves ([`Config::with_vite`]), then the defaults.
     pub fn checks(&self) -> Checks {

@@ -30,6 +30,8 @@ pub use solid_plan::Unsupported;
 pub use solid_semantic::AnalysisOptions;
 use solid_semantic::ServerOptions;
 pub use solid_semantic::host;
+/// The project's stylesheets as the rules read them (`host::Host::drag_styles`).
+pub use solid_semantic::styles;
 pub use solid_syntax::Module;
 
 pub struct Output {

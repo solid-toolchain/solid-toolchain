@@ -116,11 +116,32 @@ export interface TransformOptions {
     serverRender?: boolean;
     serverRuntime?: string;
     serverInstallsDom?: boolean;
+    /**
+     * Whether the browser the pages render in checks spelling (`solid-check.json`'s
+     * `render.spellChecker`): `false` where it checks none, and
+     * `solid/no-boolean-enumerated-attribute` leaves `spellcheck={false}` alone. Left out:
+     * unknown. `projectRoot`'s manifests make it `false` for a VS Code extension, whatever
+     * this says.
+     */
+    spellChecker?: boolean;
     aliases?: (
       | { find: string | RegExp; replacement: string; customResolver?: unknown }
       | { opaque: true; solidAsk?: boolean }
     )[];
   };
+  /**
+   * The project's root, whose own files the lint rules read as `solid-check` and the language
+   * server read their root's (one reader, so the hosts answer alike), each read once per root
+   * and kept until `invalidateProjectFacts()`: the `package.json` files at and above it (a VS
+   * Code extension's pages check no spelling: `render.spellChecker` `false`) and under it
+   * (`.gitignore` respected, `node_modules` skipped: a module whose nearest package names
+   * React's or Preact's runtime and none of Solid's is compiled by that runtime, found by
+   * `filename`), and its `.css`, `.pcss`, `.postcss`, `.scss` and `.less` files (rules that
+   * keep a press from starting a drag: `pointer-events: none`, `user-drag: none`). Left out:
+   * none is read, as in a host without a root (never the working directory): spelling
+   * unknown, Solid's JSX, no stylesheet. Resolved against the working directory.
+   */
+  projectRoot?: string;
   /**
    * Passes to run before the JSX transform, on the same parse and print:
    * what `transformSourceNames`, `transformLazy` and then `transformRefresh`
@@ -295,6 +316,11 @@ export function createDevProject(
      * the compiles' checks are silent there.
      */
     aliases?: NonNullable<TransformOptions["render"]>["aliases"];
+    /**
+     * The project's root, whose own files the store's checks read (`TransformOptions`'
+     * `projectRoot`). Left out: none read.
+     */
+    projectRoot?: string;
   }
 ): DevProject | null;
 
@@ -410,6 +436,13 @@ export function prefetchConfigs(): void;
  * nothing (a build's output) answers `false` and changes nothing.
  */
 export function invalidateConfigs(paths: string[]): boolean;
+
+/**
+ * Drops the facts read for every `projectRoot` (its manifests and stylesheets): the next compile
+ * or dev project that names one reads them again. A host calls it when a `package.json`, a
+ * `.gitignore` or a stylesheet changes. A no-op with a binding that predates it.
+ */
+export function invalidateProjectFacts(): void;
 
 /** The lint rules `check` and `transform`'s `checks` know, in id order. */
 export function checkRules(): { id: string; description: string }[];

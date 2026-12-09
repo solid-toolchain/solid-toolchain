@@ -421,11 +421,10 @@ fn load_config(args: &Args, root: &Path) -> Result<Config, String> {
     config.with_vite(root);
     // Whether the server may run with DOM globals installed: the root's manifests.
     config.with_server_installs(root);
-    // Whether the pages' browser checks spelling: the root's manifests (a VS Code extension).
-    config.with_spell_checker(root);
-    config.with_jsx_packages(root);
-    // What the root's stylesheets say of the elements a press drags nothing from.
-    config.with_drag_styles(root);
+    // Whether the pages' browser checks spelling (a VS Code extension), the packages another
+    // JSX runtime owns, what the stylesheets say of the elements a press drags nothing from:
+    // the root's files, as every host reads them.
+    config.with_root_facts(root);
     Ok(config)
 }
 

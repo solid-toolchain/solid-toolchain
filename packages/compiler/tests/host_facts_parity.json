@@ -1,0 +1,101 @@
+{
+  "about": "The project facts every host reads from the project's root (`Config::with_root_facts`: the spell checker, the packages another JSX runtime owns, the stylesheets' drag rules), case by case: `withRoot` is what `solid-check` (crates/solid_check_cli/tests/cli.rs) and the compiler with `projectRoot` (packages/compiler/tests/host_facts_parity.rs, __tests__/host-facts-parity.test.js) report for `module`; `withoutRoot` what the compiler reports with no `projectRoot` (no fact read). Each entry is `line:column` (1-based) of a `solid/no-boolean-enumerated-attribute` report.",
+  "rule": "solid/no-boolean-enumerated-attribute",
+  "cases": [
+    {
+      "name": "draggable, no stylesheet",
+      "files": {
+        "package.json": "{ \"name\": \"app\", \"dependencies\": { \"solid-js\": \"2.0.4\" } }\n",
+        "src/app.jsx": "// @ts-nocheck\nexport const Row = () => <div class=\"handle\" draggable={true} />;\n"
+      },
+      "module": "src/app.jsx",
+      "withRoot": ["2:46"],
+      "withoutRoot": ["2:46"]
+    },
+    {
+      "name": "draggable, a stylesheet keeps a press from dragging the element",
+      "files": {
+        "package.json": "{ \"name\": \"app\", \"dependencies\": { \"solid-js\": \"2.0.4\" } }\n",
+        "src/app.jsx": "// @ts-nocheck\nexport const Row = () => <div class=\"handle\" draggable={true} />;\n",
+        "src/app.css": ".handle { pointer-events: none; }\n"
+      },
+      "module": "src/app.jsx",
+      "withRoot": [],
+      "withoutRoot": ["2:46"]
+    },
+    {
+      "name": "draggable, user-drag in an SCSS file nested under the root",
+      "files": {
+        "package.json": "{ \"name\": \"app\", \"dependencies\": { \"solid-js\": \"2.0.4\" } }\n",
+        "src/app.jsx": "// @ts-nocheck\nexport const Row = () => <div class=\"handle\" draggable={true} />;\n",
+        "src/styles/rows.scss": "// rows\n.list {\n  .handle { -webkit-user-drag: none; }\n}\n"
+      },
+      "module": "src/app.jsx",
+      "withRoot": [],
+      "withoutRoot": ["2:46"]
+    },
+    {
+      "name": "draggable, a stylesheet rule for another class",
+      "files": {
+        "package.json": "{ \"name\": \"app\", \"dependencies\": { \"solid-js\": \"2.0.4\" } }\n",
+        "src/app.jsx": "// @ts-nocheck\nexport const Row = () => <div class=\"handle\" draggable={true} />;\n",
+        "src/app.css": ".other { pointer-events: none; }\n"
+      },
+      "module": "src/app.jsx",
+      "withRoot": ["2:46"],
+      "withoutRoot": ["2:46"]
+    },
+    {
+      "name": "draggable, a stylesheet in node_modules is not the project's",
+      "files": {
+        "package.json": "{ \"name\": \"app\", \"dependencies\": { \"solid-js\": \"2.0.4\" } }\n",
+        "src/app.jsx": "// @ts-nocheck\nexport const Row = () => <div class=\"handle\" draggable={true} />;\n",
+        "node_modules/theme/index.css": ".handle { pointer-events: none; }\n"
+      },
+      "module": "src/app.jsx",
+      "withRoot": ["2:46"],
+      "withoutRoot": ["2:46"]
+    },
+    {
+      "name": "spellcheck, a web app",
+      "files": {
+        "package.json": "{ \"name\": \"app\", \"dependencies\": { \"solid-js\": \"2.0.4\" } }\n",
+        "src/app.jsx": "// @ts-nocheck\nexport const Field = () => <input spellcheck={false} />;\n"
+      },
+      "module": "src/app.jsx",
+      "withRoot": ["2:35"],
+      "withoutRoot": ["2:35"]
+    },
+    {
+      "name": "spellcheck, a VS Code extension's webview",
+      "files": {
+        "package.json": "{ \"name\": \"ext\", \"engines\": { \"vscode\": \"^1.90.0\" }, \"dependencies\": { \"solid-js\": \"2.0.4\" } }\n",
+        "src/app.jsx": "// @ts-nocheck\nexport const Field = () => <input spellcheck={false} />;\n"
+      },
+      "module": "src/app.jsx",
+      "withRoot": [],
+      "withoutRoot": ["2:35"]
+    },
+    {
+      "name": "a module of a React package under the root",
+      "files": {
+        "package.json": "{ \"name\": \"app\", \"dependencies\": { \"solid-js\": \"2.0.4\" } }\n",
+        "legacy/package.json": "{ \"name\": \"legacy\", \"dependencies\": { \"react\": \"19.0.0\", \"react-dom\": \"19.0.0\" } }\n",
+        "legacy/src/row.jsx": "// @ts-nocheck\nexport const Row = () => <div draggable={true} />;\n"
+      },
+      "module": "legacy/src/row.jsx",
+      "withRoot": [],
+      "withoutRoot": ["2:31"]
+    },
+    {
+      "name": "a module of a package naming both React and Solid",
+      "files": {
+        "package.json": "{ \"name\": \"app\", \"dependencies\": { \"solid-js\": \"2.0.4\", \"react\": \"19.0.0\" } }\n",
+        "src/row.jsx": "// @ts-nocheck\nexport const Row = () => <div draggable={true} />;\n"
+      },
+      "module": "src/row.jsx",
+      "withRoot": ["2:31"],
+      "withoutRoot": ["2:31"]
+    }
+  ]
+}

@@ -341,6 +341,7 @@ fn transform_options(options: &TransformOptions) -> String {
         server_directive: _,
         check_js: _,
         render: _,
+        project_root: _,
     } = options;
     let mut o = Object::default();
     o.string("filename", filename);
