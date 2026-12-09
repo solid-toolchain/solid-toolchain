@@ -1243,15 +1243,20 @@ fn full_analysis_on_stack(checks: &Checks, path: &str, text: &str) -> Option<Arc
 /// any thread. Reserved address space, committed only as used.
 pub(crate) const WORKER_STACK: usize = 8 << 20;
 
-/// `f` over `items` on every core, or on `SOLID_PROJECT_THREADS` threads when that is set (the
-/// order of `items` kept), each on a [`WORKER_STACK`] stack.
-pub(crate) fn parallel_map<T: Sync, U: Send>(items: &[T], f: impl Fn(&T) -> U + Sync) -> Vec<U> {
-    let threads = std::env::var("SOLID_PROJECT_THREADS")
+/// How many threads the project's parallel work takes: `SOLID_PROJECT_THREADS`, or the
+/// machine's cores.
+pub(crate) fn threads() -> usize {
+    std::env::var("SOLID_PROJECT_THREADS")
         .ok()
         .and_then(|threads| threads.parse::<usize>().ok())
         .filter(|&threads| threads > 0)
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |threads| threads.get()))
-        .min(items.len());
+}
+
+/// `f` over `items` on every core, or on `SOLID_PROJECT_THREADS` threads when that is set (the
+/// order of `items` kept), each on a [`WORKER_STACK`] stack.
+pub(crate) fn parallel_map<T: Sync, U: Send>(items: &[T], f: impl Fn(&T) -> U + Sync) -> Vec<U> {
+    let threads = threads().min(items.len());
     if threads <= 1 {
         return items.iter().map(f).collect();
     }

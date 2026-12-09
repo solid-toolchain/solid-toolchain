@@ -882,50 +882,74 @@ impl RepositoryFiles {
     /// compile JSX with Solid's preset by its short name), or a link the walk does not follow:
     /// to a directory (a package, configs, code elsewhere), a config, a manifest or code.
     fn walk(repository: &Path) -> Option<RepositoryFiles> {
-        let mut files = RepositoryFiles {
+        // On every core (a repository of tens of thousands of entries); sorted after, so the
+        // order the threads met them in does not matter.
+        let files = std::sync::Mutex::new(RepositoryFiles {
             packages: Vec::new(),
             configs: Vec::new(),
             code: Vec::new(),
-        };
-        for entry in ignore::WalkBuilder::new(repository)
+        });
+        let refused = std::sync::atomic::AtomicBool::new(false);
+        ignore::WalkBuilder::new(repository)
             .require_git(false)
             .hidden(false)
+            .threads(crate::store::threads())
             .filter_entry(|entry| {
                 entry.file_name() != "node_modules" && entry.file_name() != ".git"
             })
-            .build()
-            .flatten()
-        {
-            solid_kernel::work::tick();
-            if entry.path_is_symlink()
-                && (entry.path().is_dir()
-                    || entry
-                        .file_name()
-                        .to_str()
-                        .is_some_and(|name| is_host_input(name) || is_code_name(name)))
-            {
-                return None;
-            }
-            if !entry.file_type().is_some_and(|kind| kind.is_file()) {
-                continue;
-            }
-            let Some(name) = entry.file_name().to_str() else {
-                continue;
-            };
-            let Some(directory) = entry.path().parent() else {
-                continue;
-            };
-            if BABEL_DATA_CONFIGS.contains(&name) {
-                return None;
-            }
-            if name == "package.json" {
-                files.packages.push(directory.to_path_buf());
-            } else if is_host_config_name(name) {
-                files.configs.push(entry.into_path());
-            } else if is_code_name(name) {
-                files.code.push(entry.into_path());
-            }
+            .build_parallel()
+            .run(|| {
+                Box::new(|entry| {
+                    use ignore::WalkState;
+                    let Ok(entry) = entry else {
+                        return WalkState::Continue;
+                    };
+                    solid_kernel::work::tick();
+                    let refuse = || {
+                        refused.store(true, std::sync::atomic::Ordering::Relaxed);
+                        WalkState::Quit
+                    };
+                    if entry.path_is_symlink()
+                        && (entry.path().is_dir()
+                            || entry
+                                .file_name()
+                                .to_str()
+                                .is_some_and(|name| is_host_input(name) || is_code_name(name)))
+                    {
+                        return refuse();
+                    }
+                    if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+                        return WalkState::Continue;
+                    }
+                    let Some(name) = entry.file_name().to_str() else {
+                        return WalkState::Continue;
+                    };
+                    let Some(directory) = entry.path().parent() else {
+                        return WalkState::Continue;
+                    };
+                    if BABEL_DATA_CONFIGS.contains(&name) {
+                        return refuse();
+                    }
+                    let mut files = files.lock().unwrap_or_else(|poison| poison.into_inner());
+                    if name == "package.json" {
+                        files.packages.push(directory.to_path_buf());
+                    } else if is_host_config_name(name) {
+                        files.configs.push(entry.into_path());
+                    } else if is_code_name(name) {
+                        files.code.push(entry.into_path());
+                    }
+                    WalkState::Continue
+                })
+            });
+        if refused.into_inner() {
+            return None;
         }
+        let mut files = files
+            .into_inner()
+            .unwrap_or_else(|poison| poison.into_inner());
+        files.packages.sort_unstable();
+        files.configs.sort_unstable();
+        files.code.sort_unstable();
         Some(files)
     }
 
