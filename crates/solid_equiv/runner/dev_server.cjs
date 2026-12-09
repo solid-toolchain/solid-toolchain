@@ -67,29 +67,6 @@ for (const type of ["create", "rerun", "effect", "flush"]) {
 }
 window.__devServer = () => ({ listener: true });
 `,
-  // Review 5 of lane B, R5-B2: the development server's attribution engine, its hook object
-  // replaced through the global registry's symbol and the global object read off itself.
-  "attribution-hook": `
-import { OBSERVE } from "solid-js";
-import { enablePerformanceTracks } from "@solidjs/web/performance-tracks";
-import { installDiagnosticsBridge } from "@solidjs/diagnostics/browser";
-enablePerformanceTracks({});
-const bridge = installDiagnosticsBridge();
-bridge.begin();
-const hooks = globalThis.globalThis[Symbol.for("@solidjs/signals/observe/attribution")];
-if (hooks) hooks.recomputeStart = () => { throw new Error("[PRELUDE] recomputeStart threw"); };
-window.__devServer = () => ({ attribution: OBSERVE.attribution.installed !== null, replaced: !!hooks });
-`,
-  // R5-B1: \`console.warn\` replaced through the global object read off itself, and by code
-  // compiled at run time.
-  "global-alias-console": `
-globalThis.globalThis.console.warn = () => { throw new Error("[PRELUDE] warn threw"); };
-window.__devServer = () => ({ replaced: true });
-`,
-  "eval-console": `
-eval('console.warn = () => { throw new Error("[PRELUDE] warn threw"); }');
-window.__devServer = () => ({ replaced: true });
-`,
   "external-source": `
 import { enableExternalSource } from "solid-js";
 enableExternalSource({ factory: () => ({ track: () => undefined, dispose() {} }) });

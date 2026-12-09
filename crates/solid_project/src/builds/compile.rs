@@ -609,12 +609,99 @@ fn test_elsewhere(config: &ObjectExpression<'_>) -> bool {
 
 /// What the Vite config at `path` (`text`) proves of Solid's compiles, `None` when it proves
 /// nothing (see the module documentation; what the files beside it say is [`root_compile`]'s).
+/// Whether the config may change the environment Vite reads when it loads it (review 6 of lane
+/// B): a write through `process.env` (`process.env.NODE_ENV = "production"` makes
+/// `import.meta.env.DEV` false under `vite` dev), `process.env` handed to a call
+/// (`Object.assign(process.env, …)`, `expand({ processEnv: process.env })`), or `dotenv`
+/// loaded (`import "dotenv/config"`, a call of `dotenv`'s `config`), anywhere in its code.
+fn writes_env(program: &oxc_ast::ast::Program<'_>) -> bool {
+    use oxc_ast::ast::{
+        AssignmentTarget, CallExpression, ImportDeclaration, SimpleAssignmentTarget,
+        UnaryExpression, UpdateExpression,
+    };
+    use oxc_ast_visit::{Visit, walk};
+    struct Env(bool);
+    fn is_env(expression: &Expression<'_>) -> bool {
+        match expression.get_inner_expression() {
+            Expression::StaticMemberExpression(member) => {
+                (member.property.name == "env"
+                    && matches!(member.object.get_inner_expression(),
+                        Expression::Identifier(process) if process.name == "process"))
+                    || is_env(&member.object)
+            }
+            Expression::ComputedMemberExpression(member) => is_env(&member.object),
+            Expression::Identifier(process) => process.name == "process",
+            _ => false,
+        }
+    }
+    fn target_is_env(target: &SimpleAssignmentTarget<'_>) -> bool {
+        target
+            .as_member_expression()
+            .is_some_and(|member| is_env(member.object()))
+    }
+    impl<'a> Visit<'a> for Env {
+        fn visit_assignment_target(&mut self, target: &AssignmentTarget<'a>) {
+            if let Some(target) = target.as_simple_assignment_target()
+                && target_is_env(target)
+            {
+                self.0 = true;
+            }
+            walk::walk_assignment_target(self, target);
+        }
+        fn visit_update_expression(&mut self, update: &UpdateExpression<'a>) {
+            if target_is_env(&update.argument) {
+                self.0 = true;
+            }
+            walk::walk_update_expression(self, update);
+        }
+        fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
+            if unary.operator == oxc_syntax::operator::UnaryOperator::Delete
+                && unary
+                    .argument
+                    .get_inner_expression()
+                    .as_member_expression()
+                    .is_some_and(|member| is_env(member.object()))
+            {
+                self.0 = true;
+            }
+            walk::walk_unary_expression(self, unary);
+        }
+        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+            let passes_env = call.arguments.iter().any(|argument| {
+                argument.as_expression().is_some_and(|argument| {
+                    matches!(argument.get_inner_expression(),
+                        Expression::StaticMemberExpression(member)
+                            if member.property.name == "env" && is_env(argument))
+                        || matches!(argument.get_inner_expression(), Expression::ObjectExpression(object)
+                            if object.properties.iter().any(|property| matches!(property,
+                                ObjectPropertyKind::ObjectProperty(property) if is_env(&property.value))))
+                })
+            });
+            if passes_env {
+                self.0 = true;
+            }
+            walk::walk_call_expression(self, call);
+        }
+        fn visit_import_declaration(&mut self, import: &ImportDeclaration<'a>) {
+            if import.source.value.starts_with("dotenv") && !import.import_kind.is_type() {
+                self.0 = true;
+            }
+        }
+    }
+    let mut env = Env(false);
+    env.visit_program(program);
+    env.0
+}
+
 pub fn compile(path: &str, text: &str) -> Option<Compile> {
     let allocator = Allocator::default();
     let source_type = solid_syntax::source_type(path).ok()?;
     let module = solid_syntax::parse_source(&allocator, text, source_type).ok()?;
     let (config, imported) = config_object(&module.program)?;
-    if has_proto(config) || !matches!(property(config, "mode"), Property::Absent) {
+    if has_proto(config)
+        || !matches!(property(config, "mode"), Property::Absent)
+        || writes_env(&module.program)
+    {
         return None;
     }
     let Property::Value(Expression::ArrayExpression(plugins)) = property(config, "plugins") else {

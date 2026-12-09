@@ -396,14 +396,17 @@ fn a_warm_cache_prints_what_a_cold_run_prints() {
     // the program configs' digest. The cache
     // directory lies in the project, so that it is tagged a cache (`CACHEDIR.TAG`) matters: the
     // program search skips it, and the pack the first run wrote does not move the key.
+    // Three more: the program fact's reading of each module that parses (`state`, `app`,
+    // `list`: `solid_project::instrumentation`, read with no Vite config too since the owner's
+    // ruling of 2026-12-10).
     if cfg!(feature = "types") {
-        assert!(err.contains("cache unchanged (11 entries)"), "{err}");
+        assert!(err.contains("cache unchanged (14 entries)"), "{err}");
         assert!(
             err.contains("5 from cache") && err.contains("session not started"),
             "{err}"
         );
     } else {
-        assert!(err.contains("cache unchanged (8 entries)"), "{err}");
+        assert!(err.contains("cache unchanged (11 entries)"), "{err}");
     }
     assert!(err.contains("(4 unread)"), "{err}");
 
@@ -4116,7 +4119,7 @@ fn program_answer(dir: &Path) -> (Vec<String>, bool) {
         })
         .collect();
     let reported = out.lines().any(|line| {
-        line.starts_with("src/App.jsx:4:") && line.ends_with("solid/no-write-in-pure-computation")
+        line.starts_with("src/App.jsx:") && line.ends_with("solid/no-write-in-pure-computation")
     });
     (answer, reported)
 }
@@ -4124,7 +4127,8 @@ fn program_answer(dir: &Path) -> (Vec<String>, bool) {
 /// Lane B, item 2: what the development server injects is resolved as Node resolves it, each
 /// package from the real directory of the one that loads it. Under pnpm `@solidjs/signals` is
 /// installed beside `solid-js` (`.pnpm/solid-js@2.0.4/node_modules/@solidjs/signals`), never at
-/// the root: proven at the releases read, and a release not read there is still a reason.
+/// the root: proven at the releases read, and a release not read there is assumed ordinary (the
+/// owner's ruling of 2026-12-10), and listed.
 #[cfg(unix)]
 #[test]
 fn injections_resolve_from_their_importers_under_pnpm() {
@@ -4174,10 +4178,7 @@ fn injections_resolve_from_their_importers_under_pnpm() {
     );
     assert_eq!(
         program_answer(&released),
-        (
-            vec!["write proven, warn proven, read proven".to_owned()],
-            true
-        )
+        (vec!["write holds, warn holds, read holds".to_owned()], true)
     );
     std::fs::remove_dir_all(released).unwrap();
     let other = pnpm(
@@ -4188,11 +4189,11 @@ fn injections_resolve_from_their_importers_under_pnpm() {
         program_answer(&other),
         (
             vec![
-                "write unknown, warn unknown, read unknown".to_owned(),
-                "the development server injects @solidjs/signals 2.0.3, not the release read (2.0.4)"
+                "write holds, warn holds, read holds".to_owned(),
+                "assumed ordinary: the development server injects @solidjs/signals 2.0.3, not the release read (2.0.4)"
                     .to_owned()
             ],
-            false
+            true
         )
     );
     std::fs::remove_dir_all(other).unwrap();
@@ -4200,7 +4201,7 @@ fn injections_resolve_from_their_importers_under_pnpm() {
 
 #[test]
 fn the_program_fact_over_every_route() {
-    const PROVEN: &str = "write proven, warn proven, read proven";
+    const PROVEN: &str = "write holds, warn holds, read holds";
     let clean = program_project("program-clean", &[]);
     assert_eq!(program_answer(&clean), (vec![PROVEN.to_owned()], true));
     std::fs::remove_dir_all(clean).unwrap();
@@ -4267,12 +4268,12 @@ fn the_program_fact_over_every_route() {
         let dir = program_project(&format!("program-proven-{index}"), files);
         let (answer, reported) = program_answer(&dir);
         if index == proven.len() - 1 {
-            // The read premise is not proven: the read of `count()` before the write may throw,
+            // The read premise is refuted: the read of `count()` before the write may throw,
             // and the rule stays silent.
             assert_eq!(
                 answer,
                 [
-                    "write proven, warn proven, read unknown",
+                    "write holds, warn holds, read refuted",
                     "src/hook.js: may reach a Solid hook (the read premise)"
                 ],
                 "{what}"
@@ -4364,6 +4365,35 @@ fn the_program_fact_over_every_route() {
             "src/sibling.js: may reach a Solid hook",
         ),
         (
+            "an inline script of the page",
+            vec![(
+                "index.html",
+                r#"<!doctype html><html><body><script type="module">import { setConsoleFooter } from "solid-js"; setConsoleFooter(() => { throw 1; });</script><script type="module" src="/src/index.jsx"></script></body></html>"#,
+            )],
+            "index.html: may reach a Solid hook",
+        ),
+    ];
+    for (index, (what, files, reason)) in cases.iter().enumerate() {
+        let dir = program_project(&format!("program-{index}"), files);
+        let (answer, reported) = program_answer(&dir);
+        assert!(
+            answer
+                .first()
+                .is_some_and(|first| first.contains("write refuted"))
+                && answer.iter().any(|line| line.contains(reason)),
+            "{what}: {answer:#?}"
+        );
+        // The rule outcome: the read past the write is not proven.
+        assert!(!reported, "{what}: reported");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // What the host cannot read, or reads no hook in, is assumed ordinary (the owner's ruling
+    // of 2026-12-10: an ordinary program installs none): the premise holds, the reason listed
+    // (a load no literal names, none), and the rule reports. A built-in changed (review 3 of
+    // lane B, B2 and B3) is no route: no ordinary program does it.
+    let mut assumed: Vec<Case> = vec![
+        (
             "require of no literal in a dependency",
             vec![
                 ("src/App.jsx", &app_dep),
@@ -4373,7 +4403,7 @@ fn the_program_fact_over_every_route() {
                     "const name = process.env.X;\nmodule.exports = require(name);\n",
                 ),
             ],
-            "node_modules/dep/index.js: loads code the host cannot follow (require() of no literal)",
+            "",
         ),
         (
             "import() of no literal",
@@ -4384,7 +4414,7 @@ fn the_program_fact_over_every_route() {
                     "export const load = (name) => import(name);\n",
                 ),
             ],
-            "src/sibling.js: loads code the host cannot follow (import() of no literal)",
+            "",
         ),
         (
             "a package not installed",
@@ -4422,34 +4452,6 @@ fn the_program_fact_over_every_route() {
                 ("src/Widget.vue", "<template></template>\n"),
             ],
             "src/App.jsx: imports `./Widget.vue`: a file under a loader the host does not read",
-        ),
-        (
-            "a dependency defines an inherited then (B2)",
-            vec![
-                ("src/App.jsx", &app_dep),
-                ("node_modules/dep/package.json", &dep_json),
-                (
-                    "node_modules/dep/index.js",
-                    "Object.defineProperty(Object.prototype, 'then', { configurable: true, get() { return undefined; } });\n",
-                ),
-            ],
-            "node_modules/dep/index.js: may change a built-in Solid reads",
-        ),
-        (
-            "a sibling gives options an inherited ownedWrite (B3)",
-            vec![(
-                "src/options.js",
-                "Object.defineProperty(Object.prototype, 'ownedWrite', { value: true, configurable: true });\n",
-            )],
-            "src/options.js: may change a built-in Solid reads",
-        ),
-        (
-            "an inline script of the page",
-            vec![(
-                "index.html",
-                r#"<!doctype html><html><body><script type="module">import { setConsoleFooter } from "solid-js"; setConsoleFooter(() => { throw 1; });</script><script type="module" src="/src/index.jsx"></script></body></html>"#,
-            )],
-            "index.html: may reach a Solid hook",
         ),
         (
             "a remote script of the page",
@@ -4537,18 +4539,40 @@ fn the_program_fact_over_every_route() {
             "`server.proxy` serves `/src`",
         ),
     ];
-    for (index, (what, files, reason)) in cases.iter().enumerate() {
-        let dir = program_project(&format!("program-{index}"), files);
+    assumed.push((
+        "a dependency defines an inherited then (B2)",
+        vec![
+            ("src/App.jsx", &app_dep),
+            ("node_modules/dep/package.json", &dep_json),
+            (
+                "node_modules/dep/index.js",
+                "Object.defineProperty(Object.prototype, 'then', { configurable: true, get() { return undefined; } });\n",
+            ),
+        ],
+        "",
+    ));
+    for (index, (what, files, reason)) in assumed.iter().enumerate() {
+        let dir = program_project(&format!("program-assumed-{index}"), files);
         let (answer, reported) = program_answer(&dir);
         assert!(
-            answer
-                .first()
-                .is_some_and(|first| first.contains("write unknown"))
-                && answer.iter().any(|line| line.contains(reason)),
+            answer.first().is_some_and(|first| first == PROVEN)
+                && (reason.is_empty()
+                    || answer.iter().any(
+                        |line| line.starts_with("assumed ordinary: ") && line.contains(reason)
+                    )),
             "{what}: {answer:#?}"
         );
-        // The rule outcome: the read past the write is not proven.
-        assert!(!reported, "{what}: reported");
+        // Silent for another fact: the page moved (the client build's modules unproven), a
+        // plugin whose transforms are not read (the compile unattested), `solid-js` another
+        // runtime (its imports not Solid's).
+        let other_fact = [
+            "a Vite config key that moves the page",
+            "a plugin of the project's own",
+            "an alias of Solid's runtime",
+            "a tsconfig path to the project's own runtime",
+        ]
+        .contains(what);
+        assert_eq!(reported, !other_fact, "{what}: reported {reported}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

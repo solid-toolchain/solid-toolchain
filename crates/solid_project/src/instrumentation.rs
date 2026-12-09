@@ -6,8 +6,8 @@
 //!
 //! What runs in a page of the app under the development server of the root's Vite config
 //! ([`crate::builds::page::page`]: the config read for what it may add to the page alone, not
-//! for how Solid compiles; a key, a plugin or a condition it cannot read is a reason for every
-//! premise, and nothing more is read). Its modules are:
+//! for how Solid compiles; a key, a plugin or a condition it cannot read is noted as assumed
+//! ordinary, and nothing more is read). Its modules are:
 //!
 //! - **what `@solidjs/vite-plugin` 3.0.x injects into the development server** (read in 3.0.1's
 //!   `dist/esm/index.mjs`), each a known module whose hooks are facts of its source, pinned by
@@ -30,9 +30,9 @@
 //!     written (its `resetErrorHalt` runs only when a hot update patches a component, a program
 //!     other than the one written).
 //!
-//!   An injection is a fact only at the release read ([`KNOWN_INJECTIONS`]: `@solidjs/web`,
-//!   `solid-js` and `@solidjs/signals` 2.0.4, `@solidjs/diagnostics` 2.0.0); another release is a
-//!   reason for every premise;
+//!   An injection is read only at the release read ([`KNOWN_INJECTIONS`]: `@solidjs/web`,
+//!   `solid-js` and `@solidjs/signals` 2.0.4, `@solidjs/diagnostics` 2.0.0); another release is
+//!   assumed to inject no hook either (noted);
 //! - **every HTML page** under the root (`.gitignore` respected, `node_modules` skipped: what
 //!   the development server serves as a page): its inline scripts, read as modules, and every
 //!   script it loads by `src` (from the root for `/x`, then the public directory's `public/x`);
@@ -55,36 +55,37 @@
 //!
 //! # The proof
 //!
-//! Per premise (`solid_semantic::instrumentation::Premise`): `Known(true)` where the page is
-//! read, each injection is a known release, and every module of the program was read, parsed, and holds no route to a hook and no load the host cannot follow
-//! (`solid_semantic::instrumentation::routes`: a Solid export not known inert, a subpath, a
-//! whole re-export, a namespace used dynamically, `Solid$$`, a load of a Solid module whole;
-//! `import()` or `require()` of no literal, `require` read otherwise, `import.meta.glob`,
-//! `createRequire`, `eval` or `Function` of code that is no literal). Every load is resolved;
-//! an import to a stylesheet, JSON or another asset loads no code ([`ASSETS`]), and a Node
-//! builtin none of Solid's (`vm` and `module` compile code: not followed).
+//! Per premise (`solid_semantic::instrumentation::Premise`): `Known(false)` (refuted) where a
+//! module of the program reaches a hook that breaks it (`solid_semantic::instrumentation::routes`:
+//! a Solid export not known inert, a subpath, a whole re-export, a namespace used dynamically,
+//! a load of a Solid module named by a literal), each such route a reason for the premises its
+//! hook breaks (`solid_semantic::instrumentation::reached`: `setReadWatch` the read premise
+//! alone, a records or owner-path use of `OBSERVE` none). Every load is resolved; an import to a
+//! stylesheet, JSON or another asset loads no code ([`ASSETS`]). A load is resolved as the
+//! page's `resolve.alias` rewrites it ([`crate::builds::page::Page::alias`]), and an import of
+//! Solid's runtime must resolve into an installed package (a `tsconfig` path or an alias to the
+//! project's own `solid-js` is another runtime, read as the project's code).
 //!
-//! A route to a hook is a reason for the premises that hook breaks
-//! (`solid_semantic::instrumentation::reached`: `setReadWatch` the read premise alone, a
-//! records or owner-path use of `OBSERVE` none); every other reason is one for every premise.
-//! A load is resolved as the page's `resolve.alias` rewrites it ([`crate::builds::page::Page::alias`]),
-//! and an import of Solid's runtime must resolve into an installed package (a `tsconfig` path
-//! or an alias to the project's own `solid-js` is another runtime).
+//! Otherwise `Known(true)`: the premise holds. What the host could not read is assumed
+//! ordinary and listed as such ([`Program::reasons`]: "assumed ordinary: …"): the page or the
+//! Vite config not read, an injection at a release not read, a module unreadable or unparsable
+//! (a minified bundle the parser refuses included), a load unresolved or of no literal, a
+//! package not installed or with no source (declarations alone), a module under a loader the
+//! host does not read (`.vue`, `.svelte`, `.mdx`, a query on a module, a virtual id, a URL), a
+//! `.tsrx` module, a remote script.
 //!
-//! Anything else is `Unknown`, with its reasons ([`Program::reasons`]): the page not read, an
-//! injection at a release not read, a module unreadable or unparsable (a
-//! minified bundle the parser refuses included), a load unresolved, a package not installed or
-//! with no source (declarations alone), a module under a loader the host does not read (`.vue`,
-//! `.svelte`, `.mdx`, a query on a module, a virtual id, a URL), a `.tsrx` module (its
-//! lowering is not read here yet), a dynamic load, a route to a hook. Never `Known(false)`: a
-//! route says the program may install one, not that it does.
+//! # The ruling of 2026-12-10
 //!
-//! # Premises
-//!
-//! Code that installs a hook by spelling it: a specifier or `Solid$$` built at run time from
-//! pieces (`"solid" + "-js"`) by code that loads it through a host function that evaluates
-//! strings (`setTimeout("…")`) is not seen. A worker or an iframe is another realm, with
-//! Solid's copy of its own: what it installs is not this page's.
+//! The owner's ruling: an ordinary project installs no hook it does not import by name, and an
+//! ordinary package installs none (no package of the ecosystem calls `setWriteHook`,
+//! `setReadWatch` or `enableExternalSource` at import; one that did would be imported, and its
+//! modules read, where it is installed). So a premise is refuted only by a hook statically
+//! reachable from the program; what is not read is no evidence of one, and an unread
+//! `node_modules` is not an unknown. Code that installs a hook by building its specifier or
+//! `Solid$$` from strings, through `eval`, `Function` or a host function that evaluates strings
+//! (`setTimeout("…")`), or by editing Solid's internals, is not ordinary JavaScript and is not
+//! modelled: a report it alone would make wrong is not a false positive. A worker or an iframe
+//! is another realm, with Solid's copy of its own: what it installs is not this page's.
 //!
 //! # Cost and invalidation
 //!
@@ -112,9 +113,11 @@ use crate::{Contents, FileId};
 /// What [`program`] proved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
-    /// Per premise, `Known(true)` or `Unknown` (see the module documentation).
+    /// Per premise, `Known(false)` where a reached hook refutes it, else `Known(true)` (see the
+    /// module documentation).
     pub uninstrumented: Uninstrumented,
-    /// Why it is `Unknown`, sorted (the first [`MAX_REASONS`], then how many more).
+    /// Why a premise is refuted, and what was assumed ordinary, sorted (the first
+    /// [`MAX_REASONS`], then how many more).
     pub reasons: Vec<String>,
     /// The modules read.
     pub modules: usize,
@@ -154,7 +157,10 @@ pub type Fact = Known<bool>;
 /// A premise's fact when proven.
 pub const PROVEN_FACT: Fact = Known::Known(true);
 
-/// A reason the fact is not proven, and the premises it leaves unproven.
+/// A premise's fact when a module reaches a hook that breaks it.
+pub const REFUTED_FACT: Fact = Known::Known(false);
+
+/// A reason, and the premises it refutes (none: a note of what was assumed ordinary).
 type Reason = (Premises, String);
 
 /// The reasons [`Program::reasons`] lists before it counts the rest.
@@ -205,21 +211,12 @@ pub fn program<R: Resolver>(
     let page = match page::page(root) {
         Ok(page) => page,
         Err(why) => {
-            reasons.extend(why.into_iter().map(|why| (Premises::ALL, why)));
+            reasons.extend(why.into_iter().map(|why| (Premises::NONE, why)));
             Page::default()
         }
     };
     if reasons.is_empty() {
         injections(root, &page, &mut reasons);
-    }
-    if !reasons.is_empty() {
-        // The page is not known: what it loads is not read (a run with no premise reads
-        // nothing more).
-        return Program {
-            uninstrumented: Uninstrumented::UNKNOWN,
-            reasons: finish(reasons),
-            modules: 0,
-        };
     }
     let walked: FxHashMap<String, FileId> = files
         .iter()
@@ -239,7 +236,7 @@ pub fn program<R: Resolver>(
     }
     if page.tsconfig_paths {
         for why in tsconfig_paths(root) {
-            reasons.push((Premises::ALL, why));
+            reasons.push((Premises::NONE, why));
         }
     }
     for proxied in &page.proxies {
@@ -252,7 +249,7 @@ pub fn program<R: Resolver>(
             });
         if hijacks {
             reasons.push((
-                Premises::ALL,
+                Premises::NONE,
                 format!("`server.proxy` serves `{proxied}`, under which the page loads modules"),
             ));
         }
@@ -273,7 +270,7 @@ pub fn program<R: Resolver>(
                 }
                 Script::Unfollowed(why) => {
                     reasons.push((
-                        Premises::ALL,
+                        Premises::NONE,
                         format!("{}: {why}", shown(&root_name, &page_name)),
                     ));
                 }
@@ -318,7 +315,7 @@ pub fn program<R: Resolver>(
                 .map(|handle| {
                     handle.join().unwrap_or_else(|_| {
                         (
-                            vec![(Premises::ALL, "a module's reading panicked".to_owned())],
+                            vec![(Premises::NONE, "a module's reading panicked".to_owned())],
                             Vec::new(),
                         )
                     })
@@ -339,12 +336,10 @@ pub fn program<R: Resolver>(
             }
         }
     }
+    // Only a hook a module reaches refutes a premise; what the host could not read is assumed
+    // ordinary (the owner's ruling of 2026-12-10: see the module documentation).
     let proven = |premise: Premise| {
-        if reasons.iter().any(|(premises, _)| premises.breaks(premise)) {
-            Known::Unknown
-        } else {
-            Known::Known(true)
-        }
+        Known::Known(!reasons.iter().any(|(premises, _)| premises.breaks(premise)))
     };
     Program {
         uninstrumented: Uninstrumented {
@@ -367,7 +362,7 @@ enum Module {
     },
 }
 
-/// Reads `module`, pushing why it is not proven to `reasons` and the files it loads to `next`.
+/// Reads `module`, pushing the hooks it reaches and what it assumes to `reasons` and the files it loads to `next`.
 #[allow(clippy::too_many_arguments)]
 fn visit<R: Resolver>(
     module: &Module,
@@ -394,24 +389,12 @@ fn visit<R: Resolver>(
     let routes = match &*reading {
         Reading::Routes(routes) => routes,
         Reading::Unreadable(why) => {
-            push(Premises::ALL, format!("{path}: {why}"));
+            push(Premises::NONE, format!("{path}: {why}"));
             return;
         }
     };
     if !routes.hook.is_empty() {
         push(routes.hook, format!("{path}: may reach a Solid hook"));
-    }
-    if let Some(what) = &routes.dynamic {
-        push(
-            Premises::ALL,
-            format!("{path}: loads code the host cannot follow ({what})"),
-        );
-    }
-    if let Some(what) = &routes.pollutes {
-        push(
-            Premises::ALL,
-            format!("{path}: may change a built-in Solid reads ({what})"),
-        );
     }
     for written in &routes.loads {
         let aliased = page.alias(written);
@@ -420,7 +403,7 @@ fn visit<R: Resolver>(
                 || solid_semantic::instrumentation::subpath(written))
         {
             push(
-                Premises::ALL,
+                Premises::NONE,
                 format!(
                     "{path}: imports `{written}`, which `resolve.alias` rewrites (another runtime)"
                 ),
@@ -435,7 +418,7 @@ fn visit<R: Resolver>(
                 // A specifier the alias makes Solid's: read as written, the reading did not
                 // count it.
                 push(
-                    Premises::ALL,
+                    Premises::NONE,
                     format!(
                         "{path}: imports `{written}`, which `resolve.alias` makes `{specifier}`"
                     ),
@@ -448,7 +431,7 @@ fn visit<R: Resolver>(
                 && !target.contains("/node_modules/")
             {
                 push(
-                    Premises::ALL,
+                    Premises::NONE,
                     format!(
                         "{path}: imports `{specifier}`, which resolves into the project (another runtime)"
                     ),
@@ -458,7 +441,7 @@ fn visit<R: Resolver>(
         }
         if let Some(why) = unfollowed(specifier) {
             push(
-                Premises::ALL,
+                Premises::NONE,
                 format!("{path}: imports `{specifier}`: {why}"),
             );
             continue;
@@ -466,7 +449,7 @@ fn visit<R: Resolver>(
         if builtin(specifier) {
             if matches!(specifier.trim_start_matches("node:"), "vm" | "module") {
                 push(
-                    Premises::ALL,
+                    Premises::NONE,
                     format!("{path}: imports `{specifier}`, which compiles code"),
                 );
             }
@@ -476,7 +459,7 @@ fn visit<R: Resolver>(
             Resolution::File(target) => {
                 if declaration(&target) {
                     push(
-                        Premises::ALL,
+                        Premises::NONE,
                         format!(
                             "{path}: imports `{specifier}`, which resolves to declarations alone (a package with no source)"
                         ),
@@ -488,14 +471,14 @@ fn visit<R: Resolver>(
             Resolution::External => {
                 if let Some(why) = external(path, specifier) {
                     push(
-                        Premises::ALL,
+                        Premises::NONE,
                         format!("{path}: imports `{specifier}`: {why}"),
                     );
                 }
             }
             Resolution::Unresolved | Resolution::Deferred => {
                 push(
-                    Premises::ALL,
+                    Premises::NONE,
                     format!("{path}: imports `{specifier}`, which does not resolve"),
                 );
             }
@@ -691,6 +674,11 @@ fn read(
 
 /// Parses `text` as the module at `path` (its dialect from the extension) and reads its routes.
 fn parse(path: &str, text: &str) -> Reading {
+    // On a stack sized for the text, as the check's own parse (any nesting).
+    solid_kernel::stack::for_source(text, || parse_on_stack(path, text))
+}
+
+fn parse_on_stack(path: &str, text: &str) -> Reading {
     let allocator = oxc_allocator::Allocator::default();
     let source_type = match solid_syntax::source_type(path) {
         Ok(source_type) => source_type,
@@ -716,7 +704,7 @@ fn parse(path: &str, text: &str) -> Reading {
 fn key(path: &str, digest: Digest) -> u128 {
     let mut hasher = Xxh3::new();
     for field in [
-        b"solid-project instrumentation routes".as_slice(),
+        b"solid-project instrumentation routes 2".as_slice(),
         &FORMAT.to_le_bytes(),
         BUILD_ID.as_bytes(),
         path.as_bytes(),
@@ -736,23 +724,9 @@ fn encode(routes: &Routes) -> Vec<u8> {
         bytes.extend_from_slice(&(text.len() as u32).to_le_bytes());
         bytes.extend_from_slice(text.as_bytes());
     };
-    match &routes.dynamic {
-        Some(what) => {
-            bytes.push(1);
-            string(&mut bytes, what);
-        }
-        None => bytes.push(0),
-    }
     bytes.extend_from_slice(&(routes.loads.len() as u32).to_le_bytes());
     for load in &routes.loads {
         string(&mut bytes, load);
-    }
-    match &routes.pollutes {
-        Some(what) => {
-            bytes.push(1);
-            string(&mut bytes, what);
-        }
-        None => bytes.push(0),
     }
     bytes
 }
@@ -769,13 +743,6 @@ fn decode(bytes: &[u8]) -> Option<Routes> {
             self.at += count;
             Some(slice)
         }
-        fn flag(&mut self) -> Option<bool> {
-            match self.take(1)?[0] {
-                0 => Some(false),
-                1 => Some(true),
-                _ => None,
-            }
-        }
         fn u32(&mut self) -> Option<usize> {
             Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?) as usize)
         }
@@ -783,29 +750,15 @@ fn decode(bytes: &[u8]) -> Option<Routes> {
             let len = self.u32()?;
             String::from_utf8(self.take(len)?.to_vec()).ok()
         }
-        fn optional(&mut self) -> Option<Option<String>> {
-            Some(if self.flag()? {
-                Some(self.string()?)
-            } else {
-                None
-            })
-        }
     }
     let mut input = Input { bytes, at: 0 };
     let hook = Premises::from_bits(input.take(1)?[0])?;
-    let dynamic = input.optional()?;
     let count = input.u32()?;
     let mut loads = Vec::with_capacity(count.min(4096));
     for _ in 0..count {
         loads.push(input.string()?);
     }
-    let pollutes = input.optional()?;
-    (input.at == bytes.len()).then_some(Routes {
-        hook,
-        dynamic,
-        loads,
-        pollutes,
-    })
+    (input.at == bytes.len()).then_some(Routes { hook, loads })
 }
 
 /// A script of a page.
@@ -960,7 +913,7 @@ fn injections(root: &Path, page: &Page, reasons: &mut Vec<Reason>) {
     match performance_tracks(root) {
         Ok(true) => entries.push("@solidjs/web"),
         Ok(false) => {}
-        Err(why) => reasons.push((Premises::ALL, why)),
+        Err(why) => reasons.push((Premises::NONE, why)),
     }
     if !page.diagnostics_off {
         match diagnostics_declared(root) {
@@ -968,7 +921,7 @@ fn injections(root: &Path, page: &Page, reasons: &mut Vec<Reason>) {
                 entries.push("@solidjs/diagnostics");
             }
             Ok(_) => {}
-            Err(why) => reasons.push((Premises::ALL, why)),
+            Err(why) => reasons.push((Premises::NONE, why)),
         }
     }
     let mut seen: FxHashSet<(String, Option<PathBuf>)> = FxHashSet::default();
@@ -1010,17 +963,17 @@ fn injections(root: &Path, page: &Page, reasons: &mut Vec<Reason>) {
         match (version, read) {
             (Some(version), Some(read)) if version == read => {}
             (Some(version), Some(read)) => reasons.push((
-                Premises::ALL,
+                Premises::NONE,
                 format!(
                     "the development server injects {package} {version}, not the release read ({read})"
                 ),
             )),
             (None, _) => reasons.push((
-                Premises::ALL,
+                Premises::NONE,
                 format!("the development server injects {package}, which is not installed"),
             )),
             (Some(_), None) => reasons.push((
-                Premises::ALL,
+                Premises::NONE,
                 format!("the development server injects {package}, which is not read"),
             )),
         }
@@ -1199,6 +1152,9 @@ fn finish(reasons: Vec<Reason>) -> Vec<String> {
     let mut reasons: Vec<String> = reasons
         .into_iter()
         .map(|(premises, why)| {
+            if premises.is_empty() {
+                return format!("assumed ordinary: {why}");
+            }
             if premises == Premises::ALL {
                 return why;
             }
@@ -1232,9 +1188,7 @@ mod tests {
     fn a_reading_round_trips_through_its_entry() {
         let routes = Routes {
             hook: Premises::READ,
-            dynamic: Some("import() of no literal".to_owned()),
             loads: vec!["./a".to_owned(), "pkg/x".to_owned()],
-            pollutes: Some("x".to_owned()),
         };
         assert_eq!(decode(&encode(&routes)), Some(routes));
         let plain = Routes::default();

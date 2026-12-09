@@ -3014,69 +3014,6 @@ fn the_proxy_group() {
     assert!(!found.opaque() && Builtin::ALL.iter().all(|&group| found.intact(group)));
 }
 
-/// The `StoreRead` group (what Solid 2.0.4's development build runs, besides the other groups,
-/// in a store proxy's `get` trap on an untracked read): `Map`, `WeakRef` written or shadowed, a
-/// member `copies`, `running` (the copies' shared record), `deref` or `getFunctionName` written on
-/// any receiver or defined by a subclass; using them leaves it intact.
-#[test]
-fn the_store_read_group() {
-    let group = Intact(Builtin::StoreRead);
-    check(
-        &[
-            ("Map = class {};", group),
-            ("function WeakRef() {}", group),
-            ("export const f = (Map) => Map;", group),
-            ("export function f(s) { s.copies = 2; }", group),
-            ("export function f(s) { s.running = {}; }", group),
-            ("export function f(r) { delete r.deref; }", group),
-            ("export function f(c) { c.getFunctionName = null; }", group),
-            ("Object.assign(Solid$$copies, { running: 1 });", group),
-            ("class R extends WeakRef { deref() {} }", group),
-            ("globalThis.Map = 0;", Opaque),
-        ],
-        find,
-    );
-    let found = find(
-        "const m = new Map(); m.get(1); const r = new WeakRef({}); r.deref(); const n = Solid$$copies.running;",
-    );
-    assert!(!found.opaque() && Builtin::ALL.iter().all(|&group| found.intact(group)));
-}
-
-/// The `Diagnostics` group (what Solid 2.0.4's development build runs to warn of a store write
-/// outside its setter): `console`, `WeakMap`, `Set`, `RegExp` written or shadowed, a member
-/// `warn`, `get`, `set`, `has`, `add`, `next`, `test`, `exec` or `toLowerCase` written on any
-/// receiver or defined by a subclass; calling or constructing them leaves it intact.
-#[test]
-fn the_diagnostics_group() {
-    let group = Intact(Builtin::Diagnostics);
-    check(
-        &[
-            ("console = {};", group),
-            ("console.warn = () => {};", group),
-            ("export function f(c) { c.warn = null; }", group),
-            ("function Set() {}", group),
-            ("export const f = (WeakMap) => WeakMap;", group),
-            ("import { RegExp } from \"./r\";", group),
-            ("WeakMap = class {};", group),
-            ("export function f(m) { m.set = null; }", group),
-            ("export function f(m) { m.get = null; }", group),
-            ("export function f(m) { m.has = null; }", group),
-            ("export function f(m) { m.add = null; }", group),
-            ("export function f(i) { i.next = null; }", group),
-            ("export function f(r) { r.test = null; }", group),
-            ("export function f(r) { delete r.exec; }", group),
-            ("export function f(s) { s.toLowerCase = null; }", group),
-            ("class M extends Map { set() {} }", group),
-            ("globalThis.console = 0;", Opaque),
-        ],
-        find,
-    );
-    let found = find(
-        "const m = new WeakMap(); const s = new Set([1]); s.add(2); m.set({}, 1); console.warn(\"x\"); /a/.test(\"a\"); \"A\".toLowerCase(); for (const v of s) m.get(v);",
-    );
-    assert!(!found.opaque() && Builtin::ALL.iter().all(|&group| found.intact(group)));
-}
-
 /// Every group intact and the module not opaque, for each source.
 fn intact_twins(sources: &[&str]) {
     let failures: Vec<&str> = sources

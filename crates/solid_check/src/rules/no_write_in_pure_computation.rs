@@ -120,12 +120,17 @@
 //!   after the call creating the scope, or in a `const`-bound function only an importer runs
 //!   (after the module's evaluation, cycle or not; a hoisted `export function` may be called
 //!   first by a cycle's module).
-//! - **No module of the program installs a hook or changes a built-in** (review 3 of lane B,
-//!   B1-B3): the host proves it over the whole program (`RenderConfig::uninstrumented`,
-//!   `solid_project::instrumentation`), or nothing is reported. A dependency's
-//!   `enableExternalSource` may never call a compute function, a first write included (B1); an
-//!   inherited `then` getter runs in Solid's thenable probe of a compute's result and may flush
-//!   (B2); an inherited `ownedWrite` lifts the guard of a signal given an options object (B3).
+//! - **No module of the program installs a hook that breaks the write premise** (review 3 of
+//!   lane B, B1; the owner's ruling of 2026-12-10): the host refutes the premise where a module
+//!   of the program statically reaches one of Solid's hook exports (`enableExternalSource`
+//!   may never call a compute function, a first write included; `setWriteHook` runs before the
+//!   guard; `runRefCallback` lifts it: `RenderConfig::uninstrumented`,
+//!   `solid_project::instrumentation`), and nothing is reported then. Anything else holds the
+//!   premise: an ordinary project and its packages install no hook they do not import by name,
+//!   and what the host could not read (no `node_modules`, no page) is no evidence of one. Code
+//!   that is not ordinary JavaScript (a polluted prototype: an inherited `then` getter or
+//!   `ownedWrite`; a replaced built-in; code built from strings; edits of Solid's internals) is
+//!   not modelled: a report only such code would make wrong is not a false positive.
 //! - **Not server-only code** (`"use server"`, `CheckCx::report`). No text of the module is
 //!   read: a mention of `isServer` or `import.meta.env.SSR` silences nothing by itself.
 //!
@@ -201,12 +206,11 @@ impl Check for NoWriteInPureComputation {
         if loads == Loads::Unproven {
             return;
         }
-        // Review 3 of lane B, B1-B3: a module of the program may install a hook that changes
+        // Review 3 of lane B, B1: a module of the program may install a hook that changes
         // every premise below (an external source whose `track` never calls the compute
-        // function, a first write included; a write hook; `runRefCallback`), or a built-in
-        // Solid reads (an inherited `then` getter its thenable probe runs, an inherited
-        // `ownedWrite` that lifts the guard). Only the host's proof over the whole program
-        // rules them out (`RenderConfig::uninstrumented`).
+        // function, a first write included; a write hook; `runRefCallback`). The host refutes
+        // the premise where one is reached (`RenderConfig::uninstrumented`; the ruling of
+        // 2026-12-10: nothing else is evidence of one).
         if !cx.uninstrumented(InstrumentedPremise::Write) {
             return;
         }
@@ -977,6 +981,10 @@ fn imports_a_setter(cx: &CheckCx<'_, '_>) -> bool {
 #[derive(Clone, Copy)]
 enum Scope {
     Compute(SolidPrimitive),
+    /// The function written in place as `createRoot(fn)`'s one argument: Solid 2.0.4 runs it
+    /// at once under the root's owner, where the development build throws at a write (review
+    /// 6 of lane B, R6-F4).
+    Root,
     /// A component; with [`Premise::RenderedContext`], an exported one (ruling RC).
     Component(Option<Premise>),
 }
@@ -989,6 +997,16 @@ fn contexts(
 ) -> FxHashMap<FnId, Scope> {
     let mut contexts = FxHashMap::default();
     for (function, role, call) in calls.callbacks() {
+        if role == Role::Root {
+            if calls.primitive(call).is_some_and(|primitive| {
+                primitive.proven
+                    && primitive.primitive == SolidPrimitive::CreateRoot
+                    && starts(role, primitive)
+            }) {
+                contexts.insert(function, Scope::Root);
+            }
+            continue;
+        }
         if role != Role::Compute {
             continue;
         }
@@ -1128,7 +1146,7 @@ fn root_holder(calls: &Calls, contexts: &FxHashMap<FnId, Scope>, scope: FnId) ->
                 && calls.sites(scope).iter().all(|site| site.from == parent))
             .then_some(parent)
         }
-        Scope::Component(Some(_)) => None,
+        Scope::Component(Some(_)) | Scope::Root => None,
     }
 }
 
@@ -1187,6 +1205,9 @@ fn message(cx: &CheckCx<'_, '_>, setter: SymbolId, of: SolidPrimitive, scope: Sc
         Scope::Compute(primitive) => format!(
             "The {what} setter `{name}` is called in the compute half of `{}`: it is tracked and must be pure, and Solid 2's development build throws there in the browser (REACTIVE_WRITE_IN_OWNED_SCOPE). Move the write into the effect half (the second argument)",
             primitive.name()
+        ),
+        Scope::Root => format!(
+            "The {what} setter `{name}` is called directly in `createRoot`'s function: an owned scope, where Solid 2's development build throws in the browser (REACTIVE_WRITE_IN_OWNED_SCOPE). Initialize the state with the right value, or move the write into an effect half or an event handler"
         ),
         Scope::Component(_) => format!(
             "The {what} setter `{name}` is called during component setup: an owned scope, where Solid 2's development build throws in the browser (REACTIVE_WRITE_IN_OWNED_SCOPE). Initialize the state with the right value, or move the write into an effect half or an event handler"
@@ -1370,6 +1391,22 @@ impl Walk<'_, '_, '_> {
                 .is_some_and(|symbol| COMPUTES.iter().any(|name| imports.is_solid(symbol, name))),
             Expression::StaticMemberExpression(member) => {
                 COMPUTES.contains(&member.property.name.as_str())
+                    && matches!(&member.object, Expression::Identifier(object)
+                        if self.symbol(object).is_some_and(|symbol| imports.is_solid(symbol, "*")))
+            }
+            _ => false,
+        }
+    }
+
+    /// The callee names Solid's `createRoot` (by import, or a namespace's member).
+    fn roots(&self, callee: &Expression<'_>) -> bool {
+        let imports = self.cx.imports();
+        match callee.get_inner_expression() {
+            Expression::Identifier(identifier) => self
+                .symbol(identifier)
+                .is_some_and(|symbol| imports.is_solid(symbol, "createRoot")),
+            Expression::StaticMemberExpression(member) => {
+                member.property.name == "createRoot"
                     && matches!(&member.object, Expression::Identifier(object)
                         if self.symbol(object).is_some_and(|symbol| imports.is_solid(symbol, "*")))
             }
@@ -1579,7 +1616,7 @@ impl<'a> Visit<'a> for Walk<'_, '_, 'a> {
         {
             self.owners.insert(callback, (owner, call.node_id()));
         }
-        if self.computes(&call.callee)
+        if (self.computes(&call.callee) || self.roots(&call.callee))
             && let Some(node) = call
                 .arguments
                 .first()

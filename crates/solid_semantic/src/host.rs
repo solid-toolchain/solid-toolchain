@@ -90,8 +90,12 @@ impl TypeScope {
 }
 
 /// [`RenderConfig::uninstrumented`]: per premise of Solid 2.0.4's runtime the facts read
-/// ([`crate::instrumentation::Premise`]), whether the host proves that no module of the program
-/// installs a hook that breaks it. Each is attested only by `Known(true)`.
+/// ([`crate::instrumentation::Premise`]), whether a module of the program reaches a hook that
+/// breaks it. `Known(false)` refutes it (a host read a module that reaches one: an
+/// `enableExternalSource` bridge, a write hook, a read watch, a diagnostics listener);
+/// `Known(true)` and `Unknown` leave it to the premise of an ordinary program, which installs
+/// none (the owner's ruling of 2026-12-10: a project whose packages are not installed, a host
+/// that reads no other module).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Uninstrumented {
     /// [`crate::instrumentation::Premise::Write`]: every compute function runs as written, and
@@ -111,6 +115,12 @@ impl Uninstrumented {
         warn: Known::Unknown,
         read: Known::Unknown,
     };
+    /// Every premise refuted (a host read a module that reaches every hook).
+    pub const REFUTED: Uninstrumented = Uninstrumented {
+        write: Known::Known(false),
+        warn: Known::Known(false),
+        read: Known::Known(false),
+    };
     /// Every premise proven (a twin's host: the module and Solid alone).
     pub const PROVEN: Uninstrumented = Uninstrumented {
         write: Known::Known(true),
@@ -128,9 +138,9 @@ impl Uninstrumented {
         }
     }
 
-    /// Whether `premise` is proven (`Known(true)`).
+    /// Whether `premise` holds: no host refuted it (`Known(false)`).
     pub fn proven(&self, premise: crate::instrumentation::Premise) -> bool {
-        *self.get(premise) == Known::Known(true)
+        *self.get(premise) != Known::Known(false)
     }
 
     /// `self`'s known premises, then `under`'s.
@@ -377,15 +387,15 @@ pub struct RenderConfig {
     /// (`solid_project::builds::compile`). Never a test runner's module (whose runner picks
     /// the environment). Only `Known(true)` attests anything.
     pub vite_env: Known<bool>,
-    /// No module of the program may install one of Solid 2.0.4's runtime hooks that breaks a
+    /// Whether a module of the program reaches one of Solid 2.0.4's runtime hooks that breaks a
     /// premise, per premise ([`Uninstrumented`], [`crate::instrumentation::Premise`]): a
-    /// project host's proof over every module the program may load, its own and every
-    /// installed package's, and what its development server injects (the known packages,
-    /// `crate::instrumentation::known`). What a module's own code may install it sees itself;
-    /// this says that no other module installs one before or while it runs. It also says no
-    /// module changes a built-in prototype, static or the global object a Solid read may reach
-    /// (review 3 of lane B, B2 and B3). Only `Known(true)` attests anything: the CLI host proves
-    /// it (`solid_project::instrumentation::program`); the napi and LSP hosts leave it Unknown.
+    /// project host's reading of every module the program may load, its own and every
+    /// installed package's, and of what its development server injects. What a module's own
+    /// code may install it sees itself; this says whether another module installs one before
+    /// or while it runs. Only `Known(false)` refutes a premise: the CLI host reads the program
+    /// (`solid_project::instrumentation::program`); the napi and LSP hosts leave it Unknown, an
+    /// ordinary program's premise (the owner's ruling of 2026-12-10: no program pollutes a
+    /// built-in, compiles code from strings or edits Solid's internals).
     pub uninstrumented: Uninstrumented,
     /// Whether the compiler binds reactive values in an effect (`effectWrapper`, on by
     /// default): with it off, every value is written once and nothing is run again.

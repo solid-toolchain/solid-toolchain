@@ -2753,6 +2753,42 @@ fn a_vite_config_attests_its_env_flags_only_when_nothing_moves_them() {
     }
 }
 
+/// Review 6 of lane B (Vite config statements): a config that writes `process.env` (an
+/// assignment, `Object.assign`, `dotenv`) may change what Vite reads of the environment before
+/// it builds, so the config is not read; the same config without that statement still is.
+#[test]
+fn a_vite_config_that_writes_process_env_is_not_read() {
+    use solid_project::builds::compile::compile;
+    let text = |statement: &str| {
+        format!(
+            "import {{ defineConfig }} from 'vite';\nimport solid from '@solidjs/vite-plugin';\n{statement}\nexport default defineConfig({{ plugins: [solid({{ ssr: true }})] }});"
+        )
+    };
+    for statement in [
+        "",
+        "const mode = process.env.NODE_ENV;",
+        "console.log(process.cwd());",
+    ] {
+        assert!(
+            compile("/app/vite.config.ts", &text(statement)).is_some(),
+            "{statement}"
+        );
+    }
+    for statement in [
+        "process.env.NODE_ENV = 'production';",
+        "process.env['SSR'] = '1';",
+        "delete process.env.NODE_ENV;",
+        "Object.assign(process.env, { NODE_ENV: 'production' });",
+        "import 'dotenv/config';",
+        "import dotenv from 'dotenv';",
+    ] {
+        assert!(
+            compile("/app/vite.config.ts", &text(statement)).is_none(),
+            "{statement}"
+        );
+    }
+}
+
 /// Review 3 of lane B, B6 (`Builds::owned`): the components every invocation in the program
 /// runs through `createComponent` where nothing of a cleanup can run, reached from a root. Each
 /// owned component's first words, by module.
@@ -3040,9 +3076,9 @@ import {{ Counter }} from './Counter.jsx';
         "render(() => <Show when><Counter /></Show>, document.body);",
         "render(() => <Show when={false} fallback={<Counter />}><p /></Show>, document.body);",
         "render(() => <Show when={true} children={<Counter />} />, document.body);",
-        "render(() => <Errored fallback={<Counter />}><p /></Errored>, document.body);",
-        "render(() => <Errored fallback={(err, reset) => <Counter />}><p /></Errored>, document.body);",
-        "render(() => <Loading fallback={<Counter />}><p /></Loading>, document.body);",
+        "render(() => <Errored fallback={<Counter />}><p>{globalThis.x}</p></Errored>, document.body);",
+        "render(() => <Errored fallback={(err, reset) => <Counter />}><Show when={true}><p /></Show></Errored>, document.body);",
+        "render(() => <Loading fallback={<Counter />}><p>{globalThis.x}</p></Loading>, document.body);",
         "render(() => <For each={[1]}>{() => <Counter />}</For>, document.body);",
         "render(() => <For each={[]} fallback={<Counter />}>{() => <p />}</For>, document.body);",
         "render(() => <For each={globalThis.xs}>{() => <Counter />}</For>, document.body);",
@@ -3086,6 +3122,10 @@ import {{ Counter }} from './Counter.jsx';
         "render(() => <Counter />, null);",
         "render(() => <Counter />, undefined);",
         "render(() => <Counter />);",
+        // R6-B5: around static markup neither boundary renders its fallback.
+        "render(() => <Errored fallback={<Counter />}><p /></Errored>, document.body);",
+        "render(() => <Errored fallback={(err, reset) => <Counter />}><p /></Errored>, document.body);",
+        "render(() => <Loading fallback={<Counter />}><p /></Loading>, document.body);",
     ] {
         assert_eq!(with_main(main), none, "{main}");
     }
@@ -3108,6 +3148,164 @@ import {{ Counter }} from './Counter.jsx';
         owned_counter,
         "an empty list's non-function children (read as For starts)"
     );
+}
+
+/// [`owned`] with the page `html` (its entry `src/main.jsx`).
+fn owned_on_page(html: &str, files: &[(&'static str, &'static str)]) -> Vec<(String, String)> {
+    let mut all: Vec<(&str, &str)> = files.to_vec();
+    all.push((
+        "/app/vite.config.js",
+        "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid()] };",
+    ));
+    let project = load(
+        &all,
+        &[
+            ("/app/package.json", SPA_PACKAGE),
+            ("/app/index.html", html),
+        ],
+    );
+    let builds = project.builds();
+    let mut out = Vec::new();
+    for (path, _) in files {
+        let file = id(&project, path);
+        let text = project.text(file).unwrap();
+        for span in builds.owned_in(file) {
+            let words: String = text[span.start as usize..span.end as usize]
+                .chars()
+                .take_while(|c| *c != '(' && *c != '{')
+                .collect();
+            out.push(((*path).to_owned(), words.trim().to_owned()));
+        }
+    }
+    out
+}
+
+/// Review 6 of lane B: roots and constant slots the owned walk now decides (R6-B5: a root call
+/// the client build does not reach, `-0`, `NaN`, a taken `Match` in a fragment, a static
+/// boundary's fallback, a `when` read in its dead zone), a component rendered by name
+/// (R6-F1), `hydrate` after Solid's hydration script (R6-F2), `@solidjs/web`'s control flows
+/// (R6-F3). Runtime twins: `solid_equiv`'s `pure_writes::owned_slots_review6`.
+#[test]
+fn owned_components_review6() {
+    let c = (
+        "/app/src/c.jsx",
+        "// @ts-nocheck
+import { createSignal } from 'solid-js';
+const [v, set] = createSignal(0);
+export function C() { set(1); console.log('C wrote'); return <p>{v()}</p>; }",
+    );
+    let with_main = |main: &str| {
+        owned(&[
+            c,
+            (
+                "/app/src/main.jsx",
+                Box::leak(
+                    format!(
+                        "// @ts-nocheck
+import {{ render, createComponent }} from '@solidjs/web';
+import {{ Show, Switch, Match, Errored, Loading, createRoot }} from 'solid-js';
+import {{ C }} from './c.jsx';
+const root = document.getElementById('root');
+{main}"
+                    )
+                    .into_boxed_str(),
+                ),
+            ),
+        ])
+    };
+    let owned_c = vec![("/app/src/c.jsx".to_owned(), "function C".to_owned())];
+    let none: Vec<(String, String)> = Vec::new();
+    // R6-B5: never runs (dev and prod twins: no `C wrote`, no guard).
+    for main in [
+        "throw new Error('stop'); render(() => <C />, root);",
+        "out: { break out; render(() => <C />, root); }",
+        "render(() => <Show when={-0}><C /></Show>, root);",
+        "render(() => <Show when={NaN}><C /></Show>, root);",
+        "render(() => <Show when={+0}><C /></Show>, root);",
+        "render(() => <Switch><><Match when={true}>a</Match></><Match when={globalThis.x !== 1}><C /></Match></Switch>, root);",
+        "render(() => <Switch>{<Match when={true}>a</Match>}<Match when={globalThis.x}><C /></Match></Switch>, root);",
+        "render(() => <Switch><><Match when={1}>a</Match></><><Match when={globalThis.x}><C /></Match></></Switch>, root);",
+        "render(() => <Errored fallback={<C />}><p>ok</p></Errored>, root);",
+        "render(() => <Loading fallback={<C />}><p>ok</p></Loading>, root);",
+        "render(() => <Show when={flag}><C /></Show>, root); const flag = true;",
+        "render(() => <div><Show when={flag}><C /></Show></div>, root); let flag = 1;",
+        "render(() => <Show when={K}><C /></Show>, root); class K {}",
+        "render(() => <Show when={Infinity} fallback={<C />}><p /></Show>, root);",
+    ] {
+        assert_eq!(with_main(main), none, "{main}");
+    }
+    // Controls: each runs C (the twins' guard fires in development).
+    for main in [
+        "render(() => <C />, root);",
+        "render(() => <Show when={-1}><C /></Show>, root);",
+        "render(() => <Show when={Infinity}><C /></Show>, root);",
+        "render(() => <Switch><><Match when={false}>a</Match></><Match when={globalThis.x !== 1}><C /></Match></Switch>, root);",
+        "render(() => <Switch><><Match when={true}><C /></Match></></Switch>, root);",
+        "render(() => <Errored fallback={<C />}><p>{globalThis.boom()}</p></Errored>, root);",
+        "render(() => <Errored fallback={<C />}><my-el /></Errored>, root);",
+        "const flag = true; render(() => <Show when={flag}><C /></Show>, root);",
+        "out: { render(() => <C />, root); break out; }",
+        // R6-F1: the callback by name.
+        "const App = () => <C />; render(App, root);",
+        "function App() { return <C />; } render(App, root);",
+        "const App = () => <C />; createRoot(App);",
+    ] {
+        // `main.jsx`'s own `App` is owned as well; the rows are about `C`.
+        let mut owned = with_main(main);
+        owned.retain(|(path, _)| path == "/app/src/c.jsx");
+        assert_eq!(owned, owned_c, "{main}");
+    }
+    // A name a write may rebind, or one rendered in a root the build does not reach.
+    for main in [
+        "let App = () => <C />; render(App, root);",
+        "function App() { return <C />; } if (false) render(App, root);",
+        "function App() { return <C />; } render(App, null);",
+    ] {
+        assert_eq!(with_main(main), none, "{main}");
+    }
+    // R6-F3: `@solidjs/web`'s re-exports of the control flows.
+    let web = owned(&[
+        c,
+        (
+            "/app/src/main.jsx",
+            "// @ts-nocheck
+import { render, Show, Switch, Match } from '@solidjs/web';
+import { C } from './c.jsx';
+render(() => <Show when={true}><C /></Show>, document.body);",
+        ),
+    ]);
+    assert_eq!(web, owned_c);
+    let web_never = owned(&[
+        c,
+        (
+            "/app/src/main.jsx",
+            "// @ts-nocheck
+import { render, Show } from '@solidjs/web';
+import { C } from './c.jsx';
+render(() => <Show when={false}><C /></Show>, document.body);",
+        ),
+    ]);
+    assert_eq!(web_never, none);
+    // R6-F2: `hydrate` is a root where the page defines `_$HY` before the entry.
+    let bootstrap = r#"window._$HY||(e=>{let t=e=>e&&e.hasAttribute&&(e.hasAttribute("_hk")?e:t(e.host&&e.host.nodeType?e.host:e.parentNode));["click","input"].forEach((o=>document.addEventListener(o,(o=>{if(!e.events)return;let n=o.composedPath&&o.composedPath()[0]||o.target,s=t(n);s&&!e.completed.has(s)&&e.events.push([s,o,n])}))))})(_$HY={events:[],completed:new WeakSet,r:new Proxy({},{set:(r,k,v)=>(v instanceof Promise&&v.catch(()=>{}),r[k]=v,!0)}),fe(){}});"#;
+    let main = (
+        "/app/src/main.jsx",
+        "// @ts-nocheck
+import { hydrate } from '@solidjs/web';
+import { C } from './c.jsx';
+hydrate(() => <C />, document.getElementById('root'));",
+    );
+    let page = |head: &str| {
+        format!(
+            r#"<!doctype html><html><head>{head}</head><body><div id="root"></div><script type="module" src="/src/main.jsx"></script></body></html>"#
+        )
+    };
+    assert_eq!(
+        owned_on_page(&page(&format!("<script>{bootstrap}</script>")), &[c, main]),
+        owned_c
+    );
+    // Without it `hydrate` throws (`_$HY` undefined: R5-B5), and a server's HTML is not read.
+    assert_eq!(owned_on_page(&page(""), &[c, main]), none);
 }
 
 /// Review 5 of lane B, R5-F2 and R5-F3: a module only a `lazy` wrapper loads is a client

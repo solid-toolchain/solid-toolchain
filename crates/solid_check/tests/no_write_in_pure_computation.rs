@@ -36,10 +36,11 @@ fn check(rule: &str, source: &str) -> Vec<Diagnostic> {
     check_under(rule, source, false, SourceType::tsx(), &uninstrumented())
 }
 
-/// The rule under [`client`] less the program fact: silent (B1).
+/// The rule under [`client`] where the host read a module of the program that reaches a hook
+/// breaking every premise (`Uninstrumented::REFUTED`): silent (B1).
 fn check_unattested(rule: &str, source: &str) -> Vec<Diagnostic> {
     let render = RenderConfig {
-        uninstrumented: solid_semantic::host::Uninstrumented::UNKNOWN,
+        uninstrumented: solid_semantic::host::Uninstrumented::REFUTED,
         ..client()
     };
     check_under(rule, source, false, SourceType::tsx(), &render)
@@ -117,8 +118,22 @@ fn eslint_plugin_solid_invalid() {
         .map(|source| check_attested(RULE, source).len())
         .collect();
     assert_eq!(found, expected);
-    // Without the host's program fact nothing is proven: a dependency's hook runs first (a read
-    // hook at the read, an external source in place of the compute: B1).
+    // With no host's reading (the napi and LSP hosts, a project whose packages are not
+    // installed) the premise of an ordinary program holds: the same reports (the owner's ruling
+    // of 2026-12-10).
+    let unread = RenderConfig {
+        uninstrumented: solid_semantic::host::Uninstrumented::UNKNOWN,
+        ..client()
+    };
+    let found_unread: Vec<usize> = cases::INVALID
+        .iter()
+        .chain(cases::IMPORTS_INVALID)
+        .map(|source| check_under(RULE, source, false, SourceType::tsx(), &unread).len())
+        .collect();
+    assert_eq!(found_unread, expected);
+    // Where the host read a module that reaches a hook breaking every premise nothing is
+    // proven: it runs first (a read hook at the read, an external source in place of the
+    // compute: B1).
     let unattested: Vec<usize> = cases::INVALID
         .iter()
         .chain(cases::IMPORTS_INVALID)
@@ -1800,7 +1815,7 @@ fn run_with_owner_callbacks_hold_the_literal() {
     };
     let unattested = RenderConfig {
         vite_env: Known::Known(true),
-        uninstrumented: solid_semantic::host::Uninstrumented::UNKNOWN,
+        uninstrumented: solid_semantic::host::Uninstrumented::REFUTED,
         ..client()
     };
     let run = |before: &str, after: &str, render: &RenderConfig| {
@@ -2208,5 +2223,52 @@ fn anonymous_default_components_r5_f3() {
         "export default wrap(() => { const [a, setA] = createSignal(0); setA(1); return <p>{a()}</p>; });",
     ] {
         assert_eq!(asked(body), Vec::<String>::new(), "{body}");
+    }
+}
+
+/// Review 6 of lane B, R6-F4: a write directly in `createRoot`'s function runs at once under
+/// the root's owner, where Solid 2.0.4's development build throws
+/// (`REACTIVE_WRITE_IN_OWNED_SCOPE`; the review's twins, dev and prod, every variant below). A
+/// `runWithOwner(null, …)` inside it and a cleanup of the root do not run there.
+#[test]
+fn a_write_directly_in_a_root_r6_f4() {
+    let header = "import { createSignal, createRoot, runWithOwner, onCleanup } from \"solid-js\";\nconst [v, set] = createSignal(0);\n";
+    for (body, expected) in [
+        ("createRoot(() => { set(1); });\n", vec!["set(1)"]),
+        ("createRoot(() => set(1));\n", vec!["set(1)"]),
+        (
+            "createRoot(() => { createRoot(() => { set(1); }); });\n",
+            vec!["set(1)"],
+        ),
+        // Its `dispose` called first: the completion facts do not read what a root's dispose
+        // runs (the root's cleanups), so nothing past it is proven (a false negative).
+        ("createRoot((dispose) => { dispose(); set(1); });\n", vec![]),
+        // An options argument: the call facts start a root's chain at a one-argument call
+        // alone (`starts`, `Executes`), so `{ detached: true }` is not read (a false negative).
+        (
+            "createRoot(() => { set(1); }, { detached: true });\n",
+            vec![],
+        ),
+        // Not under the root's owner, or never run.
+        (
+            "createRoot(() => { runWithOwner(null, () => { set(1); }); });\n",
+            vec![],
+        ),
+        ("createRoot(() => { onCleanup(() => set(1)); });\n", vec![]),
+        (
+            "const later = () => createRoot(() => { set(1); });\n",
+            vec![],
+        ),
+        (
+            "if (globalThis.flag) createRoot(() => { set(1); });\n",
+            vec![],
+        ),
+    ] {
+        let source = format!("{header}{body}");
+        assert_eq!(
+            spans(&source, &check_attested(RULE, &source)),
+            expected,
+            "{body}"
+        );
     }
 }

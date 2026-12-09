@@ -99,7 +99,8 @@ enum Slot {
 enum Root {
     /// `createRoot` of `solid-js`.
     Created,
-    /// `render` of `@solidjs/web` with a mount element no constant proves missing.
+    /// `render` of `@solidjs/web` with a mount element no constant proves missing, or `hydrate`
+    /// where the page defines `_$HY` first (R6-F2).
     Render,
     /// `render` with a missing or constant-falsy element: Solid 2.0.4's development build
     /// throws before it runs the code (`The element passed to render(..., element) doesn't
@@ -134,6 +135,9 @@ pub(super) struct Reading {
     pub opaque_all: bool,
 }
 
+/// The control flows read here: `solid-js`'s, and `@solidjs/web` 2.0.4's re-exports of them
+/// (`web.js`: `export { Errored, For, …, Show, Switch } from "solid-js"`, the same functions:
+/// review 6 of lane B, R6-F3), and `@solidjs/web`'s own `Portal`.
 const CONTROL_FLOW: &[(&str, &str)] = &[
     ("solid-js", "Show"),
     ("solid-js", "For"),
@@ -142,6 +146,13 @@ const CONTROL_FLOW: &[(&str, &str)] = &[
     ("solid-js", "Match"),
     ("solid-js", "Errored"),
     ("solid-js", "Loading"),
+    ("@solidjs/web", "Show"),
+    ("@solidjs/web", "For"),
+    ("@solidjs/web", "Repeat"),
+    ("@solidjs/web", "Switch"),
+    ("@solidjs/web", "Match"),
+    ("@solidjs/web", "Errored"),
+    ("@solidjs/web", "Loading"),
     ("@solidjs/web", "Portal"),
 ];
 
@@ -154,8 +165,12 @@ struct Module<'s, 'a> {
     locals: FxHashMap<SymbolId, usize>,
     /// Each component's function node: its index.
     functions: FxHashMap<NodeId, usize>,
-    /// The roots' callbacks.
-    roots: FxHashMap<NodeId, Root>,
+    /// Each root's call (`render(…)`, `createRoot(…)`): whether the client build proves it runs
+    /// (review 6 of lane B, R6-B5: [`solid_semantic::executes::proven_in_client`], the
+    /// execution prefix the local component path asks too), and its node.
+    root_calls: FxHashMap<NodeId, (Root, bool)>,
+    /// Each root callback's call node.
+    callback_calls: FxHashMap<NodeId, NodeId>,
     /// Vite replaces `import.meta.env`'s flags in the module (`RenderConfig::vite_env`): `DEV`
     /// true, `PROD` and `SSR` false in the client's development build, the one whose guard
     /// a report stands on.
@@ -291,20 +306,8 @@ impl<'a> Module<'_, 'a> {
                     if let Some(&index) = self.functions.get(&ancestor) {
                         return Position::Node(index);
                     }
-                    if let Some(&root) = self.roots.get(&ancestor) {
-                        // A root runs its callback as the `render`/`createRoot` call runs:
-                        // owned only where that call itself is (at the module's evaluation, in
-                        // another root, in a component's setup). In a cleanup Solid's guard
-                        // stands down (`disposalDepth`), in a ref callback too
-                        // (`inRefCallback`): twins `rendered in a cleanup`, `rendered in a
-                        // ref callback` (`solid_equiv`'s `exported_components`).
-                        if root == Root::Throws {
-                            return Position::Never;
-                        }
-                        return match self.position(self.nodes.parent_id(ancestor)) {
-                            Position::Module | Position::Root => Position::Root,
-                            other => other,
-                        };
+                    if let Some(&call) = self.callback_calls.get(&ancestor) {
+                        return self.root_position(call);
                     }
                     // A function written as a JSX child, or as a control flow's `fallback` or
                     // `children` value: the element above decides.
@@ -329,6 +332,108 @@ impl<'a> Module<'_, 'a> {
 
     fn span(&self, node: NodeId) -> oxc_span::Span {
         self.nodes.kind(node).span()
+    }
+
+    /// Whether the client build reaches the root call `call` and makes it (R6-B5): its callee
+    /// is proven to run (`callee_runs`), or no statement before it on its way up to the
+    /// enclosing function or the program completes abruptly by itself ([`abrupt`]: a `throw`,
+    /// a `break` or `continue` leaving it); and no argument named by a binding is read in its
+    /// temporal dead zone. A call that may throw before it is not looked for: the owner's
+    /// ruling of 2026-12-10 takes the program as ordinary, and an ordinary app's module code
+    /// before its render completes (the app would not start otherwise).
+    fn call_reached(&self, call: NodeId, callee_runs: bool) -> bool {
+        let AstKind::CallExpression(expression) = self.nodes.kind(call) else {
+            return false;
+        };
+        let start = expression.span.start;
+        let arguments = expression.arguments.iter().all(|argument| {
+            argument
+                .as_expression()
+                .is_none_or(|argument| match argument.get_inner_expression() {
+                    Expression::Identifier(identifier) => self.declared_before(identifier, start),
+                    _ => true,
+                })
+        });
+        if !arguments {
+            return false;
+        }
+        if callee_runs {
+            return true;
+        }
+        // Climb to the enclosing function or the program: each statement list runs its earlier
+        // statements first, and none may leave it.
+        let earlier_complete = |body: &[Statement<'a>]| {
+            body.iter()
+                .take_while(|earlier| earlier.span().end <= start)
+                .all(|earlier| !abrupt(earlier))
+        };
+        for ancestor in self.nodes.ancestor_ids(call) {
+            match self.nodes.kind(ancestor) {
+                AstKind::Program(program) => return earlier_complete(&program.body),
+                AstKind::FunctionBody(body) => return earlier_complete(&body.statements),
+                AstKind::BlockStatement(block) if !earlier_complete(&block.body) => {
+                    return false;
+                }
+                AstKind::SwitchCase(case) if !earlier_complete(&case.consequent) => {
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        true
+    }
+
+    /// Whether the binding `identifier` reads is declared before `before`, or is a function
+    /// declaration (hoisted), or a global (no dead zone).
+    fn declared_before(
+        &self,
+        identifier: &oxc_ast::ast::IdentifierReference<'a>,
+        before: u32,
+    ) -> bool {
+        match self.reference_symbol(identifier) {
+            None => true,
+            Some(symbol) => {
+                let declaration = self.scoping.symbol_declaration(symbol);
+                self.span(declaration).end <= before
+                    || matches!(self.nodes.kind(declaration), AstKind::Function(_))
+            }
+        }
+    }
+
+    /// Where the code a root's call (`render`, `createRoot`, `hydrate` where the page defines
+    /// `_$HY`) runs is evaluated. A root runs its code as the call runs: owned only where that
+    /// call itself is (at the module's evaluation, in another root, in a component's setup). In
+    /// a cleanup Solid's guard stands down (`disposalDepth`), in a ref callback too
+    /// (`inRefCallback`): twins `rendered in a cleanup`, `rendered in a ref callback`
+    /// (`solid_equiv`'s `exported_components`). A call the client build is not proven to reach
+    /// (R6-B5: after a `throw`, a `break` out of its block, a call that may not complete) starts
+    /// no chain: its code is owned if it runs at all, so it is no unowned reference either.
+    fn root_position(&self, call: NodeId) -> Position {
+        let Some(&(root, proven)) = self.root_calls.get(&call) else {
+            return Position::Unowned;
+        };
+        if root == Root::Throws {
+            return Position::Never;
+        }
+        match self.position(call) {
+            at @ (Position::Unowned | Position::Never) => at,
+            _ if !proven => Position::Module,
+            Position::Module | Position::Root => Position::Root,
+            other => other,
+        }
+    }
+
+    /// The root call whose code the reference at `node` is (review 6 of lane B, R6-F1:
+    /// `render(App, root)`, `createRoot(App)`: the binding of a component, a function
+    /// declaration or a `const` nothing writes, or an import, is the function written in
+    /// place).
+    fn root_argument(&self, node: NodeId) -> Option<NodeId> {
+        let parent = self.nodes.parent_id(node);
+        let AstKind::CallExpression(call) = self.nodes.kind(parent) else {
+            return None;
+        };
+        let first = call.arguments.first()?.as_expression()?;
+        (first.span() == self.span(node) && self.root_calls.contains_key(&parent)).then_some(parent)
     }
 
     /// The name of the attribute `opening`'s child on the way up from `start` holds, where it
@@ -374,16 +479,9 @@ impl<'a> Module<'_, 'a> {
         slot: &str,
         from_attribute: bool,
     ) -> Slot {
-        let JSXElementName::IdentifierReference(name) = &element.opening_element.name else {
+        let Some(flow) = self.flow(element) else {
             return Slot::Unowned;
         };
-        let Some(import) = self.import_of(self.reference_symbol(name)) else {
-            return Slot::Unowned;
-        };
-        if !CONTROL_FLOW.contains(&import) {
-            return Slot::Unowned;
-        }
-        let flow = import.1;
         let own_children = element.children.iter().any(|child| {
             !matches!(child, oxc_ast::ast::JSXChild::Text(text) if text.value.trim().is_empty())
         });
@@ -431,6 +529,12 @@ impl<'a> Module<'_, 'a> {
                         each > 0
                     }))
                 }
+                // Review 6 of lane B, R6-B5: around children that are static native markup
+                // (no component, no expression, no custom element: nothing that may throw or
+                // read a pending value), neither ever renders its fallback.
+                "Errored" | "Loading" if slot == "fallback" => (static_markup(&element.children)
+                    && matches!(Self::attribute(element, "children"), Err(true)))
+                .then_some(Slot::Never),
                 "Repeat" => {
                     let count = self.number(element, "count")?;
                     Some(never(if slot == "children" {
@@ -442,47 +546,185 @@ impl<'a> Module<'_, 'a> {
                 _ => None,
             }
         };
+        if matches!(flow, "Show" | "Match") && self.when_in_dead_zone(node, element) {
+            return Slot::Never;
+        }
         constant(flow, slot).unwrap_or(Slot::Renders)
     }
 
-    /// The `Switch` element whose direct child the `Match` element `node` is.
-    fn switch_of(&self, node: NodeId) -> Option<&'a oxc_ast::ast::JSXElement<'a>> {
-        let AstKind::JSXElement(parent) = self.nodes.parent_kind(node) else {
-            return None;
+    /// Whether `element`'s `when` reads a module-level `let`, `const` or `class` binding before
+    /// its declaration ran (review 6 of lane B, R6-B5): the element is evaluated eagerly in a
+    /// root's callback written in place (through native elements and fragments alone: no
+    /// component's children, which may be read later), that root's call is a statement of the
+    /// module's top level, and the binding's declaration starts after it. The read throws a
+    /// `ReferenceError` inside the control flow, which then renders neither slot.
+    fn when_in_dead_zone(&self, node: NodeId, element: &oxc_ast::ast::JSXElement<'a>) -> bool {
+        let Ok(Some(value)) = Self::attribute(element, "when") else {
+            return false;
         };
-        let JSXElementName::IdentifierReference(name) = &parent.opening_element.name else {
-            return None;
+        let Some(Expression::Identifier(identifier)) =
+            attribute_expression(Some(value)).map(Expression::without_parentheses)
+        else {
+            return false;
         };
-        (self.import_of(self.reference_symbol(name)) == Some(("solid-js", "Switch")))
-            .then_some(parent)
+        let Some(symbol) = self.reference_symbol(identifier) else {
+            return false;
+        };
+        // The root callback the element is evaluated in, eagerly.
+        let mut at = node;
+        let callback = loop {
+            let parent = self.nodes.parent_id(at);
+            match self.nodes.kind(parent) {
+                AstKind::JSXElement(parent_element) => {
+                    if !matches!(
+                        &parent_element.opening_element.name,
+                        JSXElementName::Identifier(_)
+                    ) || matches!(self.nodes.kind(at), AstKind::JSXOpeningElement(_))
+                    {
+                        return false;
+                    }
+                }
+                AstKind::JSXFragment(_)
+                | AstKind::JSXExpressionContainer(_)
+                | AstKind::ParenthesizedExpression(_)
+                | AstKind::ReturnStatement(_)
+                | AstKind::FunctionBody(_)
+                | AstKind::ExpressionStatement(_) => {}
+                AstKind::ArrowFunctionExpression(_) | AstKind::Function(_) => break parent,
+                _ => return false,
+            }
+            at = parent;
+        };
+        let Some(&call) = self.callback_calls.get(&callback) else {
+            return false;
+        };
+        // The call's own statement is one of the module's.
+        let statement = self.nodes.parent_id(call);
+        if !matches!(self.nodes.kind(statement), AstKind::ExpressionStatement(_))
+            || !matches!(self.nodes.parent_kind(statement), AstKind::Program(_))
+        {
+            return false;
+        }
+        // The binding: a `let`, `const` or `class` declared at the top level, after the call.
+        let declaration = self.scoping.symbol_declaration(symbol);
+        let declared_at_top = match self.nodes.kind(declaration) {
+            AstKind::VariableDeclarator(_) => {
+                let variables = self.nodes.parent_id(declaration);
+                matches!(self.nodes.kind(variables), AstKind::VariableDeclaration(variables)
+                    if variables.kind != VariableDeclarationKind::Var)
+                    && matches!(
+                        self.nodes.parent_kind(variables),
+                        AstKind::Program(_) | AstKind::ExportNamedDeclaration(_)
+                    )
+            }
+            AstKind::Class(_) => matches!(
+                self.nodes.parent_kind(declaration),
+                AstKind::Program(_) | AstKind::ExportNamedDeclaration(_)
+            ),
+            _ => false,
+        };
+        declared_at_top && self.span(declaration).start > self.span(call).end
     }
 
-    /// The `Match` elements directly in `switch`, in order.
+    /// The control flow `element` is ([`CONTROL_FLOW`]), by its name.
+    fn flow(&self, element: &oxc_ast::ast::JSXElement<'_>) -> Option<&'static str> {
+        let JSXElementName::IdentifierReference(name) = &element.opening_element.name else {
+            return None;
+        };
+        let import = self.import_of(self.reference_symbol(name))?;
+        CONTROL_FLOW
+            .iter()
+            .find(|flow| (flow.0, flow.1) == import)
+            .map(|flow| flow.1)
+    }
+
+    /// The `Switch` element among whose resolved children the `Match` element `node` is: its
+    /// direct child, or one in a fragment or an expression container holding JSX in it
+    /// (`Switch` resolves its children through `children()`, which flattens both: review 6 of
+    /// lane B, R6-B5).
+    fn switch_of(&self, node: NodeId) -> Option<&'a oxc_ast::ast::JSXElement<'a>> {
+        let mut at = node;
+        loop {
+            let parent = self.nodes.parent_id(at);
+            match self.nodes.kind(parent) {
+                AstKind::JSXElement(element) => {
+                    return (self.flow(element) == Some("Switch")).then_some(element);
+                }
+                AstKind::JSXFragment(_) => {}
+                AstKind::JSXExpressionContainer(container) => {
+                    // Only a container whose expression is this JSX itself.
+                    let span = self.span(at);
+                    if container
+                        .expression
+                        .as_expression()
+                        .is_none_or(|expression| expression.without_parentheses().span() != span)
+                    {
+                        return None;
+                    }
+                }
+                AstKind::ParenthesizedExpression(_) => {}
+                _ => return None,
+            }
+            at = parent;
+        }
+    }
+
+    /// The `Match` elements among `switch`'s resolved children, in order: direct children, and
+    /// those in fragments and in containers holding JSX, through any depth of them.
     fn matches_of<'b>(
         &self,
         switch: &'b oxc_ast::ast::JSXElement<'a>,
-    ) -> impl Iterator<Item = &'b oxc_ast::ast::JSXElement<'a>> + use<'b, 'a, '_> {
-        switch.children.iter().filter_map(move |child| match child {
-            oxc_ast::ast::JSXChild::Element(element) => {
-                let JSXElementName::IdentifierReference(name) = &element.opening_element.name
-                else {
-                    return None;
-                };
-                (self.import_of(self.reference_symbol(name)) == Some(("solid-js", "Match")))
-                    .then_some(&**element)
+    ) -> Vec<&'b oxc_ast::ast::JSXElement<'a>> {
+        fn walk<'b, 'a>(
+            module: &Module<'_, 'a>,
+            children: &'b [oxc_ast::ast::JSXChild<'a>],
+            found: &mut Vec<&'b oxc_ast::ast::JSXElement<'a>>,
+        ) {
+            for child in children {
+                match child {
+                    oxc_ast::ast::JSXChild::Element(element) => {
+                        if module.flow(element) == Some("Match") {
+                            found.push(element);
+                        }
+                    }
+                    oxc_ast::ast::JSXChild::Fragment(fragment) => {
+                        walk(module, &fragment.children, found);
+                    }
+                    oxc_ast::ast::JSXChild::ExpressionContainer(container) => {
+                        match container
+                            .expression
+                            .as_expression()
+                            .map(Expression::without_parentheses)
+                        {
+                            Some(Expression::JSXElement(element)) => {
+                                if module.flow(element) == Some("Match") {
+                                    found.push(element);
+                                }
+                            }
+                            Some(Expression::JSXFragment(fragment)) => {
+                                walk(module, &fragment.children, found);
+                            }
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
             }
-            _ => None,
-        })
+        }
+        let mut found = Vec::new();
+        walk(self, &switch.children, &mut found);
+        found
     }
 
-    /// Whether a `Match` before the `Match` element `node` in its `Switch` has a constant
-    /// truthy `when` (the `Switch` selects that one, or one before it).
+    /// Whether a `Match` before the `Match` element `node` among its `Switch`'s resolved
+    /// children has a constant truthy `when` (the `Switch` selects that one, or one before it).
     fn earlier_match_taken(&self, node: NodeId) -> bool {
         let Some(switch) = self.switch_of(node) else {
             return false;
         };
         let span = self.span(node);
         self.matches_of(switch)
+            .into_iter()
             .take_while(|element| element.span != span)
             .any(|element| self.when(element) == Some(true))
     }
@@ -490,6 +732,7 @@ impl<'a> Module<'_, 'a> {
     /// Whether a `Match` of `switch` has a constant truthy `when`.
     fn any_match_taken(&self, switch: &oxc_ast::ast::JSXElement<'a>) -> bool {
         self.matches_of(switch)
+            .into_iter()
             .any(|element| self.when(element) == Some(true))
     }
 
@@ -611,6 +854,17 @@ impl<'a> Module<'_, 'a> {
             | Expression::ClassExpression(_) => Some(true),
             Expression::UnaryExpression(unary) => match unary.operator {
                 oxc_syntax::operator::UnaryOperator::Void => Some(false),
+                // A number's sign leaves its truthiness (`-0`, `+0` falsy: R6-B5); only of a
+                // literal (`-"0"` is `-0`, falsy, where `"0"` is truthy).
+                oxc_syntax::operator::UnaryOperator::UnaryNegation
+                | oxc_syntax::operator::UnaryOperator::UnaryPlus
+                    if matches!(
+                        unary.argument.without_parentheses(),
+                        Expression::NumericLiteral(_)
+                    ) =>
+                {
+                    self.truthy_at(&unary.argument, depth + 1)
+                }
                 oxc_syntax::operator::UnaryOperator::LogicalNot => self
                     .truthy_at(&unary.argument, depth + 1)
                     .map(|value| !value),
@@ -618,8 +872,14 @@ impl<'a> Module<'_, 'a> {
             },
             Expression::Identifier(identifier) => {
                 let Some(symbol) = self.reference_symbol(identifier) else {
-                    // The global `undefined` (no binding of the module's shadows it).
-                    return (identifier.name == "undefined").then_some(false);
+                    // The globals `undefined`, `NaN` (falsy) and `Infinity` (truthy), each
+                    // non-writable and non-configurable on the global object (no binding of the
+                    // module's shadows it).
+                    return match identifier.name.as_str() {
+                        "undefined" | "NaN" => Some(false),
+                        "Infinity" => Some(true),
+                        _ => None,
+                    };
                 };
                 self.constant(symbol)
                     .and_then(|init| self.truthy_at(init, depth + 1))
@@ -747,6 +1007,34 @@ fn attribute_expression<'b, 'a>(
     }
 }
 
+/// Whether `children` are static native markup (review 6 of lane B, R6-B5): text, and native
+/// elements (a lowercase name with no `-`: no custom element, whose constructor may throw) and
+/// fragments whose attributes are absent, bare or string literals (no `is`, no spread, no
+/// expression), recursively. Solid clones such markup from a template: no user code runs, no
+/// value is read, so nothing in it throws or is pending.
+fn static_markup(children: &[oxc_ast::ast::JSXChild<'_>]) -> bool {
+    children.iter().all(|child| match child {
+        oxc_ast::ast::JSXChild::Text(_) => true,
+        oxc_ast::ast::JSXChild::Fragment(fragment) => static_markup(&fragment.children),
+        oxc_ast::ast::JSXChild::Element(element) => {
+            let JSXElementName::Identifier(name) = &element.opening_element.name else {
+                return false;
+            };
+            name.name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+                && element.opening_element.attributes.iter().all(|attribute| {
+                    matches!(attribute, oxc_ast::ast::JSXAttributeItem::Attribute(attribute)
+                        if !matches!(&attribute.name, JSXAttributeName::Identifier(name) if name.name == "is")
+                            && matches!(
+                                attribute.value,
+                                None | Some(oxc_ast::ast::JSXAttributeValue::StringLiteral(_))
+                            ))
+                })
+                && static_markup(&element.children)
+        }
+        _ => false,
+    })
+}
+
 /// The function node `expression` holds (a function or an arrow), if it is one.
 fn function_node<'a>(nodes: &AstNodes<'a>, expression: &Expression<'a>) -> Option<NodeId> {
     let span = expression.without_parentheses().span();
@@ -762,7 +1050,12 @@ fn function_node<'a>(nodes: &AstNodes<'a>, expression: &Expression<'a>) -> Optio
 
 /// What the module at `path` (`text`) says (see the module documentation); `None` when it
 /// does not parse.
-pub(super) fn read_module(path: &str, text: &str, vite_env: bool) -> Option<Reading> {
+pub(super) fn read_module(
+    path: &str,
+    text: &str,
+    vite_env: bool,
+    hydrated: bool,
+) -> Option<Reading> {
     solid_kernel::work::add(text.len());
     let allocator = Allocator::default();
     let source_type = solid_syntax::source_type(path).ok()?;
@@ -1035,34 +1328,39 @@ pub(super) fn read_module(path: &str, text: &str, vite_env: bool) -> Option<Read
             _ => {}
         }
     }
-    // The roots' callbacks.
-    let mut roots: FxHashMap<NodeId, (Root, Option<NodeId>)> = FxHashMap::default();
+    // The roots' calls, each with its callback written in place (if any).
+    let mut roots: Vec<(NodeId, Root, Option<NodeId>)> = Vec::new();
     for node in nodes.iter() {
         solid_kernel::work::tick();
         match node.kind() {
             AstKind::CallExpression(call) => {
-                // `hydrate` is none: it reads `globalThis._$HY` before it runs the code, which
-                // only a server render's hydration script defines (R5-B5: in a page with
-                // none it throws, `C` never runs), and no fact here proves that script and
-                // the markup it hydrates.
+                // `hydrate` reads `globalThis._$HY` before it runs the code (R5-B5: in a page
+                // with none it throws, `C` never runs): a root only where every page loading
+                // the module defines it first with Solid's hydration script (R6-F2,
+                // `solid_html::page::RunningScript::hydration`). A server render's HTML that
+                // writes that script is not read here (the server's response is not a file of
+                // the project): there `hydrate` stays no root, a known limit.
                 let root = if call.arguments.iter().any(Argument::is_spread) {
                     // `render(...args)`: no callback in place, no element known.
                     None
-                } else if is_import(&call.callee, &["@solidjs/web"], "render") {
-                    Some((Root::Render, Some(node.id())))
+                } else if is_import(&call.callee, &["@solidjs/web"], "render")
+                    || (hydrated && is_import(&call.callee, &["@solidjs/web"], "hydrate"))
+                {
+                    Some(Root::Render)
                 } else if is_import(&call.callee, &["solid-js"], "createRoot") {
-                    Some((Root::Created, None))
+                    Some(Root::Created)
                 } else {
                     None
                 };
-                if let Some(root) = root
-                    && let Some(Argument::ArrowFunctionExpression(arrow)) = call.arguments.first()
-                {
-                    roots.insert(arrow.node_id.get(), root);
-                } else if let Some(root) = root
-                    && let Some(Argument::FunctionExpression(function)) = call.arguments.first()
-                {
-                    roots.insert(function.node_id.get(), root);
+                if let Some(root) = root {
+                    let callback = match call.arguments.first() {
+                        Some(Argument::ArrowFunctionExpression(arrow)) => Some(arrow.node_id.get()),
+                        Some(Argument::FunctionExpression(function)) => {
+                            Some(function.node_id.get())
+                        }
+                        _ => None,
+                    };
+                    roots.push((node.id(), root, callback));
                 }
                 // `require(…)`: a literal names its module whole; anything else may be any.
                 if let Expression::Identifier(callee) = call.callee.without_parentheses()
@@ -1111,26 +1409,43 @@ pub(super) fn read_module(path: &str, text: &str, vite_env: bool) -> Option<Read
         imports,
         locals,
         functions,
-        roots: FxHashMap::default(),
+        root_calls: FxHashMap::default(),
+        callback_calls: FxHashMap::default(),
         vite_env,
     };
-    // `render`'s element: missing or a constant falsy one throws before the code runs.
-    module.roots = roots
-        .into_iter()
-        .map(|(callback, (root, call))| {
-            let throws = call.is_some_and(|call| {
-                let AstKind::CallExpression(call) = module.nodes.kind(call) else {
-                    return false;
-                };
-                call.arguments.get(1).is_none_or(|element| {
-                    element
-                        .as_expression()
-                        .is_some_and(|element| module.truthy(element) == Some(false))
-                })
+    // Whether the client build reaches each root's call (R6-B5): the semantic layer's chains
+    // prove its callee runs (the local component path's execution prefix), or no statement
+    // before it leaves by itself ([`abrupt`]); either way no argument is read in its dead zone.
+    let callee_runs = solid_semantic::executes::proven_in_client(
+        program,
+        scoping,
+        &roots
+            .iter()
+            .map(|(call, _, _)| match module.nodes.kind(*call) {
+                AstKind::CallExpression(call) => call.callee.span(),
+                _ => oxc_span::Span::default(),
+            })
+            .collect::<Vec<_>>(),
+    );
+    for ((call, root, callback), callee_runs) in roots.into_iter().zip(callee_runs) {
+        let proven = module.call_reached(call, callee_runs);
+        // `render`'s and `hydrate`'s element: missing or a constant falsy one throws before
+        // the code runs.
+        let AstKind::CallExpression(expression) = module.nodes.kind(call) else {
+            continue;
+        };
+        let throws = root == Root::Render
+            && expression.arguments.get(1).is_none_or(|element| {
+                element
+                    .as_expression()
+                    .is_some_and(|element| module.truthy(element) == Some(false))
             });
-            (callback, if throws { Root::Throws } else { root })
-        })
-        .collect();
+        let root = if throws { Root::Throws } else { root };
+        module.root_calls.insert(call, (root, proven));
+        if let Some(callback) = callback {
+            module.callback_calls.insert(callback, call);
+        }
+    }
     // Each `lazy` component renders its target where its own tag is evaluated.
     for (symbol, target) in &lazies {
         let index = module.locals[symbol];
@@ -1226,9 +1541,12 @@ fn uses_of(module: &Module<'_, '_>, symbol: SymbolId, target: &Target, reading: 
             AstKind::JSXClosingElement(_) => continue,
             _ => {}
         }
-        let position = module
-            .render_form(node)
-            .map_or(Position::Unowned, |form| module.position(form));
+        let position = match module.root_argument(node) {
+            Some(call) => module.root_position(call),
+            None => module
+                .render_form(node)
+                .map_or(Position::Unowned, |form| module.position(form)),
+        };
         reading.uses.push((target.clone(), position));
     }
 }
@@ -1285,7 +1603,7 @@ fn namespace_uses(
 /// What [`read_module`] read of a module (by file, path, text and whether Vite's
 /// `import.meta.env` flags are attested for it), kept across computations.
 pub(super) type ReadingOf<'r> =
-    dyn FnMut(FileId, &str, &str, bool) -> Option<std::sync::Arc<Reading>> + 'r;
+    dyn FnMut(FileId, &str, &str, bool, bool) -> Option<std::sync::Arc<Reading>> + 'r;
 
 /// The project's owned components (see the module documentation): by module and the function
 /// node's span; and the modules a `lazy` wrapper among them loads as it renders (review 5 of
@@ -1297,6 +1615,7 @@ pub(super) fn compute<'f, R: Resolver>(
     names: &mut dyn FnMut(&str, &str, FileId) -> bool,
     client: &FxHashSet<FileId>,
     vite_env: &FxHashSet<FileId>,
+    hydrated: &FxHashSet<FileId>,
 ) -> (FxHashSet<(FileId, Span)>, Vec<FileId>) {
     let mut readings: FxHashMap<FileId, std::sync::Arc<Reading>> = FxHashMap::default();
     // Each module's specifiers: the project file each names, `None` for a package's.
@@ -1311,9 +1630,15 @@ pub(super) fn compute<'f, R: Resolver>(
         {
             continue;
         }
-        let Some(reading) = read(graph, facts, path)
-            .and_then(|text| reading_of(file, path, &text, vite_env.contains(&file)))
-        else {
+        let Some(reading) = read(graph, facts, path).and_then(|text| {
+            reading_of(
+                file,
+                path,
+                &text,
+                vite_env.contains(&file),
+                hydrated.contains(&file),
+            )
+        }) else {
             return Default::default();
         };
         if reading.opaque_all {
@@ -1538,4 +1863,87 @@ fn asset(specifier: &str) -> bool {
         ]
         .iter()
         .any(|extension| path.ends_with(extension))
+}
+
+/// Whether `statement` may by itself leave the statement list holding it (R6-B5): a `throw`,
+/// or a `break` or `continue` whose target is outside it, anywhere in it but a nested function
+/// or class. A `return` cannot appear in a module's top level, and a function's is its own.
+fn abrupt(statement: &Statement<'_>) -> bool {
+    use oxc_ast::ast::{BreakStatement, ContinueStatement, LabeledStatement, ThrowStatement};
+    use oxc_ast_visit::{Visit, walk};
+    use oxc_syntax::scope::ScopeFlags;
+    #[derive(Default)]
+    struct Abrupt<'a> {
+        found: bool,
+        loops: u32,
+        switches: u32,
+        labels: Vec<&'a str>,
+    }
+    impl<'a> Visit<'a> for Abrupt<'a> {
+        fn visit_throw_statement(&mut self, _: &ThrowStatement<'a>) {
+            self.found = true;
+        }
+        fn visit_return_statement(&mut self, _: &oxc_ast::ast::ReturnStatement<'a>) {
+            self.found = true;
+        }
+        fn visit_break_statement(&mut self, statement: &BreakStatement<'a>) {
+            let local = match &statement.label {
+                Some(label) => self.labels.contains(&label.name.as_str()),
+                None => self.loops + self.switches > 0,
+            };
+            self.found |= !local;
+        }
+        fn visit_continue_statement(&mut self, statement: &ContinueStatement<'a>) {
+            let local = match &statement.label {
+                Some(label) => self.labels.contains(&label.name.as_str()),
+                None => self.loops > 0,
+            };
+            self.found |= !local;
+        }
+        fn visit_labeled_statement(&mut self, statement: &LabeledStatement<'a>) {
+            self.labels.push(statement.label.name.as_str());
+            walk::walk_labeled_statement(self, statement);
+            self.labels.pop();
+        }
+        fn visit_switch_statement(&mut self, statement: &oxc_ast::ast::SwitchStatement<'a>) {
+            self.switches += 1;
+            walk::walk_switch_statement(self, statement);
+            self.switches -= 1;
+        }
+        fn visit_for_statement(&mut self, statement: &oxc_ast::ast::ForStatement<'a>) {
+            self.loops += 1;
+            walk::walk_for_statement(self, statement);
+            self.loops -= 1;
+        }
+        fn visit_for_in_statement(&mut self, statement: &oxc_ast::ast::ForInStatement<'a>) {
+            self.loops += 1;
+            walk::walk_for_in_statement(self, statement);
+            self.loops -= 1;
+        }
+        fn visit_for_of_statement(&mut self, statement: &oxc_ast::ast::ForOfStatement<'a>) {
+            self.loops += 1;
+            walk::walk_for_of_statement(self, statement);
+            self.loops -= 1;
+        }
+        fn visit_while_statement(&mut self, statement: &oxc_ast::ast::WhileStatement<'a>) {
+            self.loops += 1;
+            walk::walk_while_statement(self, statement);
+            self.loops -= 1;
+        }
+        fn visit_do_while_statement(&mut self, statement: &oxc_ast::ast::DoWhileStatement<'a>) {
+            self.loops += 1;
+            walk::walk_do_while_statement(self, statement);
+            self.loops -= 1;
+        }
+        fn visit_function(&mut self, _: &oxc_ast::ast::Function<'a>, _: ScopeFlags) {}
+        fn visit_arrow_function_expression(
+            &mut self,
+            _: &oxc_ast::ast::ArrowFunctionExpression<'a>,
+        ) {
+        }
+        fn visit_class(&mut self, _: &oxc_ast::ast::Class<'a>) {}
+    }
+    let mut visitor = Abrupt::default();
+    visitor.visit_statement(statement);
+    visitor.found
 }

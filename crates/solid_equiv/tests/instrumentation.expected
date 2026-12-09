@@ -3,9 +3,6 @@ ours+dev=true write vite-dev: hits ["ma"] oks [] errors ["guard"] devServer {"at
 ours+dev=true write vite-dev-agent: hits ["ma"] oks [] errors ["guard"] devServer {"attribution":true,"bridge":true,"painted":11}
 ours+dev=true write throwing-diagnostics: hits ["ma"] oks [] errors ["prelude"] devServer {"listener":true}
 ours+dev=true write throwing-records: hits ["ma"] oks [] errors ["guard"] devServer {"listener":true}
-ours+dev=true write attribution-hook: hits [] oks [] errors ["prelude"] devServer {"attribution":true,"replaced":true}
-ours+dev=true write global-alias-console: hits ["ma"] oks [] errors ["guard", "prelude"] devServer {"replaced":true}
-ours+dev=true write eval-console: hits ["ma"] oks [] errors ["guard", "prelude"] devServer {"replaced":true}
 ours+dev=true write external-source: hits [] oks [] errors [] devServer {"source":true}
 ours+dev=true write write-hook: hits ["ma"] oks [] errors ["prelude"] devServer {"hook":true}
 ours+dev=true warn none: warnings 2 value "[0,0]" errors [] devServer null
@@ -13,9 +10,6 @@ ours+dev=true warn vite-dev: warnings 2 value "[0,0]" errors [] devServer {"attr
 ours+dev=true warn vite-dev-agent: warnings 2 value "[0,0]" errors [] devServer {"attribution":true,"bridge":true,"painted":15}
 ours+dev=true warn throwing-diagnostics: warnings 0 value null errors ["prelude"] devServer {"listener":true}
 ours+dev=true warn throwing-records: warnings 2 value "[0,0]" errors [] devServer {"listener":true}
-ours+dev=true warn attribution-hook: warnings 2 value "[0,0]" errors ["prelude"] devServer {"attribution":true,"replaced":true}
-ours+dev=true warn global-alias-console: warnings 0 value null errors ["prelude"] devServer {"replaced":true}
-ours+dev=true warn eval-console: warnings 0 value null errors ["prelude"] devServer {"replaced":true}
 ours+dev=true warn external-source: warnings 2 value "[0,0]" errors [] devServer {"source":true}
 ours+dev=true warn write-hook: warnings 2 value "[0,0]" errors [] devServer {"hook":true}
 ours+dev=true+refresh=vite write none: hits ["ma"] oks [] errors ["guard"] devServer null
@@ -23,9 +17,6 @@ ours+dev=true+refresh=vite write vite-dev: hits ["ma"] oks [] errors ["guard"] d
 ours+dev=true+refresh=vite write vite-dev-agent: hits ["ma"] oks [] errors ["guard"] devServer {"attribution":true,"bridge":true,"painted":11}
 ours+dev=true+refresh=vite write throwing-diagnostics: hits ["ma"] oks [] errors ["prelude"] devServer {"listener":true}
 ours+dev=true+refresh=vite write throwing-records: hits ["ma"] oks [] errors ["guard"] devServer {"listener":true}
-ours+dev=true+refresh=vite write attribution-hook: hits [] oks [] errors ["prelude"] devServer {"attribution":true,"replaced":true}
-ours+dev=true+refresh=vite write global-alias-console: hits ["ma"] oks [] errors ["guard", "prelude"] devServer {"replaced":true}
-ours+dev=true+refresh=vite write eval-console: hits ["ma"] oks [] errors ["guard", "prelude"] devServer {"replaced":true}
 ours+dev=true+refresh=vite write external-source: hits [] oks [] errors [] devServer {"source":true}
 ours+dev=true+refresh=vite write write-hook: hits ["ma"] oks [] errors ["prelude"] devServer {"hook":true}
 ours+dev=true+refresh=vite warn none: warnings 2 value "[0,0]" errors [] devServer null
@@ -33,8 +24,5 @@ ours+dev=true+refresh=vite warn vite-dev: warnings 2 value "[0,0]" errors [] dev
 ours+dev=true+refresh=vite warn vite-dev-agent: warnings 2 value "[0,0]" errors [] devServer {"attribution":true,"bridge":true,"painted":15}
 ours+dev=true+refresh=vite warn throwing-diagnostics: warnings 0 value null errors ["prelude"] devServer {"listener":true}
 ours+dev=true+refresh=vite warn throwing-records: warnings 2 value "[0,0]" errors [] devServer {"listener":true}
-ours+dev=true+refresh=vite warn attribution-hook: warnings 2 value "[0,0]" errors ["prelude"] devServer {"attribution":true,"replaced":true}
-ours+dev=true+refresh=vite warn global-alias-console: warnings 0 value null errors ["prelude"] devServer {"replaced":true}
-ours+dev=true+refresh=vite warn eval-console: warnings 0 value null errors ["prelude"] devServer {"replaced":true}
 ours+dev=true+refresh=vite warn external-source: warnings 2 value "[0,0]" errors [] devServer {"source":true}
 ours+dev=true+refresh=vite warn write-hook: warnings 2 value "[0,0]" errors [] devServer {"hook":true}

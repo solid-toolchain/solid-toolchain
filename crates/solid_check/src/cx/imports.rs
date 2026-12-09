@@ -71,11 +71,12 @@ impl CheckCx<'_, '_> {
         self.reaches_names(&hooks, true)
     }
 
-    /// Whether the host attests, for `premise`, that no other module installs one of Solid's
-    /// runtime hooks that breaks it (`RenderConfig::uninstrumented`; never a test runner's
-    /// module, whose runner may load anything first).
+    /// Whether `premise` holds of the other modules of the program: no host found one that
+    /// reaches a Solid runtime hook breaking it (`RenderConfig::uninstrumented`; an ordinary
+    /// program installs none unless a host reads one that does: the owner's ruling of
+    /// 2026-12-10).
     pub(crate) fn uninstrumented(&self, premise: solid_semantic::instrumentation::Premise) -> bool {
-        self.render_config().uninstrumented.proven(premise) && !self.options.host.test_module
+        self.render_config().uninstrumented.proven(premise)
     }
 
     /// Whether the module may reach one of Solid's exports `names` (a hook its code may install:

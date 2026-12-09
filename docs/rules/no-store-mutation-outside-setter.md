@@ -69,8 +69,10 @@ global timer is not in executes' list of steps that complete, so what follows it
   temporal dead zone), proven to run by executes' module entry: in a block or a branch that
   provably runs, past earlier store writes (`set` and `deleteProperty` outside a setter return
   `true`; the dev build's warning runs only `WeakMap`, `Set`, `RegExp#test`, `String`,
-  `JSON.stringify` and `console.warn`, the F4 groups `ArrayProto`, `ObjectProto`,
-  `Conversions` and `Diagnostics`, so a module that may patch one stays silent past the write),
+  `JSON.stringify` and `console.warn`; the F4 groups `ArrayProto`, `ObjectProto` and
+  `Conversions` are asked, so a module that may patch one stays silent past the write;
+  `console` and the collections are the realm's own in an ordinary program, the owner's ruling
+  of 2026-12-10),
   and in a loop entered at once (a counted `for` whose test holds for its literals, a `for(;;)`
   or `while` with a truthy literal test, a `do … while`, a `for … of` over a non-empty array
   literal without spread while `Array.prototype` is intact); a loop that may run zero times
@@ -117,9 +119,11 @@ global timer is not in executes' list of steps that complete, so what follows it
   native ESM cycle), and no per-module proof excludes it. Past the first write (or a first read
   of a logical write, whose read precedes it), something is proven only where the host attests
   the Warn premise of `RenderConfig::uninstrumented` (lane B, part 6: no module of the program
-  and nothing the development server injects installs a diagnostics listener, a console footer or
-  a throwing `console.warn`; `solid_project::instrumentation::program`), and this module reaches
-  no hook itself (`reaches_instrumentation`). Twins:
+  and nothing the development server injects installs a diagnostics listener or a console
+  footer; `solid_project::instrumentation::program`), and this module reaches no hook itself
+  (`reaches_instrumentation`). Since the owner's ruling of 2026-12-10 the host refutes the
+  premise only where a module statically reaches such a hook; what it could not read (no
+  `node_modules`, no page) holds it, as an ordinary package installs none. Twins:
   `solid_equiv::instrumentation::premises_under_every_prelude` (two writes, two warnings under
   every development-server prelude; none after a throwing diagnostics listener).
 - **Operations** (review 4 of lane B, R4-B2): a compound assignment or an update reads the key and
@@ -127,7 +131,8 @@ global timer is not in executes' list of steps that complete, so what follows it
   bigint) nothing is written, nothing is reported and nothing after it runs. The rule and the
   completion walk evaluate the operation exactly over the seed's literal and a literal right-hand
   side (`solid_semantic::operation`: `"a" + 1n` concatenates, an object literal converts through
-  built-ins); the value is the seed's only where nothing may change it before the write (the
+  built-ins; a bigint result past the engine's size bound is not modelled, the owner's ruling of
+  2026-12-10: `2n ** 2n ** 100n` is no ordinary program); the value is the seed's only where nothing may change it before the write (the
   setter, the store handed out, a member called only after it; never an exported store or setter,
   which an importer in a cycle may reach). A deeper write (`s.a.b.v = 1`) completes where each
   level is a seed object literal nothing handed out before it. Twins:

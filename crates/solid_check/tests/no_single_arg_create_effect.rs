@@ -1503,12 +1503,19 @@ fn does_not_take_ruling_mount_yet() {
 
 /// Re-review of lane B, blocker 1 (twin `rereview-b/observe-cross-effect.jsx`): a store write
 /// in the module body warns, and a diagnostics listener another module subscribed may throw
-/// there, so the one-argument `createEffect` after it is reached only where the host attests
-/// that no module installs a hook (`RenderConfig::uninstrumented`).
+/// there, so the one-argument `createEffect` after it is reached only where no host read a
+/// module that reaches such a hook (`RenderConfig::uninstrumented`: the project host reads
+/// `subscribe.js`'s listener and refutes the premise; with no host's reading, an ordinary
+/// program's premise holds, the owner's ruling of 2026-12-10).
 #[test]
 fn an_effect_after_a_store_write_needs_no_instrumentation_rereview_b() {
     let code = "import \"./support/subscribe.js\";\nimport { createEffect, createStore } from \"solid-js\";\nconst [state] = createStore({ first: 0 });\nstate.first = 1;\ncreateEffect(() => 1);\n";
-    assert_eq!(reported(code), Vec::<String>::new(), "{code}");
+    let refuted = Run::render(RenderConfig {
+        uninstrumented: solid_semantic::host::Uninstrumented::REFUTED,
+        ..client()
+    });
+    assert_eq!(refuted.reported(code), Vec::<String>::new(), "{code}");
+    assert_eq!(reported(code), ["createEffect(() => 1)"], "{code}");
     let attested = Run::render(RenderConfig {
         uninstrumented: solid_semantic::host::Uninstrumented::PROVEN,
         ..client()

@@ -167,7 +167,12 @@ The gate at `8980badd` (`gate2-pr10.md`). Each reproducer is a failing test firs
 ## Limits
 
 - **A component whose only root is a callback passed by name** (`const f = () => <C />;
-  render(f, el)`) is not entered: only a callback written in place is (item 2).
+  render(f, el)`) is entered by the project host's owned walk since review 6 (R6-F1: a `const`
+  or a function declaration); the single-module walk enters only a callback written in place
+  (item 2).
+- **`hydrate` of a page only a server render writes**: the hydration script is read from the
+  page on disk (R6-F2); a page the server writes at request time is not read, so its `hydrate`
+  roots stay silent.
 - **An exported component is assumed to be rendered by Solid** (ruling RC). An importer that
   calls it as a plain function with no owner, or renders it while a cleanup runs, gets no
   error from this write. Each needs code outside the module: `C()` with no owner open,
@@ -477,28 +482,24 @@ first store write, a literal signal read or a memo's compute needs the host's fa
 - **Read**: a read runs no code. Broken by a read hook (`setReadWatch`, the only setter of
   `DEV.hooks.onRead`) and a diagnostics listener (`devRead` emits).
 
-A records listener that never touches what it receives (`OBSERVE.records`, caught by Solid) and
-the attribution engine's own code break none. A records listener that names its arguments breaks
-all three: Solid hands it live nodes, and setting a node's `CONFIG_CHILDREN_FORBIDDEN` bit stops
-the next `createComponent` before the component's setup (review 5 of lane B, R5-B3: twin
-`pure_writes::records_listeners_mutating_nodes`). Reading the registry's symbols
-(`Symbol.for("@solidjs/signals/observe/attribution")`, whose hook object the core calls at every
-compute, or any key not a literal) is a hook route too (R5-B2: twin `attribution-hook`).
-The project host (`solid_project::instrumentation::program`) computes each premise over the
-program: the project's own modules and the installed packages that import Solid, where no module
-references a hook breaking it, plus what the development server loads into the page. That is read
-from the Vite config (`solid_project::builds::page`): `@solidjs/vite-plugin` 3.0.1 injects
+A records listener (`OBSERVE.records`, caught by Solid) and the attribution engine's own code
+break none. The project host (`solid_project::instrumentation::program`) computes each premise
+over the program: the project's own modules and the installed packages that import Solid, plus
+what the development server loads into the page, read from the Vite config
+(`solid_project::builds::page`): `@solidjs/vite-plugin` 3.0.1 injects
 `@solidjs/web/performance-tracks` (2.0.4) and, where the app declares `@solidjs/diagnostics`
-(2.0.0), its bridge, whose hooks are known facts (`KNOWN_INJECTIONS`); `@tailwindcss/vite` and
-`vite-tsconfig-paths` add nothing to the page; any other plugin, an alias rewriting a Solid
-specifier, a proxy over the app's modules or a `define` holding code leaves every premise unknown.
+(2.0.0), its bridge, whose hooks are known facts (`KNOWN_INJECTIONS`). A premise is refuted
+only where a module statically reaches a hook that breaks it; everything else holds it (the
+owner's ruling of 2026-12-10, below), and what the host could not read is listed as "assumed
+ordinary".
 Twins: `solid_equiv::instrumentation::premises_under_every_prelude` (none, `vite-dev`,
 `vite-dev-agent`, a throwing diagnostics or records listener, an external source, a write hook,
 each also through the refresh pass). A module that itself reaches a hook (a non-inert Solid import,
-a subpath, `export *`, a namespace used other than as `S.inert`, `require`, `import()`, `Solid$$`)
-stops the rule at once (`reaches_instrumentation`), which also fixes the false positive a
-same-module `enableExternalSource` bridge gave on `main` (`setTarget(1)`). Where the host knows no
-premise (no project, an unread config), these reports stay silent.
+a subpath, `export *`, a namespace used other than as `S.inert`, a literal `require` or
+`import()` of a Solid module) stops the rule at once (`reaches_instrumentation`), which also
+fixes the false positive a same-module `enableExternalSource` bridge gave on `main`
+(`setTarget(1)`). Where no host answers (a lone file, the language server with no project),
+the premise holds too: an ordinary program installs no hook it does not import.
 Tests: `run_with_owner_callbacks_hold_the_literal` (4 reports, 18 attacks),
 `hooks_installed_anywhere_rereview_b`, and the attested host in `eslint_plugin_solid_invalid`
 (the unattested counts are pinned beside it).
@@ -556,6 +557,57 @@ m8, never computes and is silent).
 - **The page's scripts that run** (R5-B6): a `<template>`'s or a `<noscript>`'s module script is
   bundled and never runs; only those a browser runs are the client build's entries (Chromium:
   `solid_equiv`'s `page_scripts`).
+
+## Review 6 of lane B, and the owner's ruling of 2026-12-10
+
+**The ruling: ordinary JavaScript.** The program is assumed to be ordinary JavaScript: no
+polluted prototype (an inherited `then` getter, an inherited `ownedWrite`), no replaced
+built-in (`console.warn` among them), no code built from strings to reach Solid (`eval`,
+`Function`, `createRequire`, a computed specifier), no edit of Solid's internals or hook objects
+(`Solid$$`, the attribution hooks under `Symbol.for`, a node a records listener is handed), no
+page that blocks its entry (CSP, `integrity`), no absurd bigint. A report that only such code
+would make wrong is not a false positive, and none of it is scanned. What is modelled exactly is
+what real code writes: `enableExternalSource`, `setWriteHook`, `setReadWatch` and the other hook
+exports, `OBSERVE` listeners as written, `runWithOwner`, what the development server injects,
+the Vite config and its plugins. So the literal first write (`createMemo(() => set(1))` at
+module level, eslint-plugin-solid's invalid #1) is reported on an ordinary project again: its
+only premise is that no hook is installed, refuted only by a hook export statically reachable
+from the program. A project with no `node_modules`, or a module the host cannot read, is no
+evidence of one (an ordinary package installs none). The CLI prints the fact per premise
+(`uninstrumented: write holds, warn holds, read holds`, or `refuted`) and each assumption.
+
+**Roots and slots the owned walk decides** (`solid_project::builds::owned`, pinned in
+`owned_components_review6`; runtime twins `pure_writes::owned_slots_review6`):
+
+- **R6-B5, a root the client build does not reach**: a `render` after a `throw`, after a
+  `break` out of its block, or after a statement that may not complete is not reached (the
+  semantic layer's chains, `solid_semantic::executes::proven_in_client`, or every earlier
+  statement of the chain to the program proven to complete: imports, declarations, `const`s
+  of literals, `lazy`, `createContext`, `document.getElementById("…")`). A `-0`, `+0` or `NaN`
+  `when` is falsy; a `Match` whose `when` is truthy ends the `Switch` wherever it sits among the
+  children (in a fragment, in an expression container); an `Errored` or `Loading` around static
+  native markup never renders its fallback; a `when` read in its temporal dead zone (a `const`,
+  `let` or `class` declared after the root call) throws before anything renders.
+- **R6-F1, a component rendered by name**: `render(App, el)` and `createRoot(App)` where `App`
+  is a `const` or a function declaration of the module (never a `let` a write may rebind).
+- **R6-F2, `hydrate` after Solid's hydration script**: `hydrate` is a root where every page that
+  loads the module runs Solid's hydration script (the `_$HY` bootstrap, read exactly:
+  `solid_html::page::hydration_script`) before the entry. A page whose script only the server
+  render writes (the HTML never on disk) is a known limit: silent.
+- **R6-F3, `@solidjs/web`'s control flows**: `Show`, `Switch`, `Match`, `For` and the others
+  imported from `@solidjs/web` (its re-exports of `solid-js`'s) decide slots as `solid-js`'s.
+- **R6-F4, a write directly in `createRoot`'s function**: `createRoot((dispose) => { set(1);
+  … })` (one argument, written in place, Solid's `createRoot` by import or namespace) runs the
+  function at once in an owned scope, and the guard throws: reported, nested in a module-level
+  scope or not. Silent: `runWithOwner(null, …)` inside, `onCleanup`, a root never called, one
+  under a condition the facts do not decide. Known false negatives: `dispose()` called before
+  the write (the completion facts do not read what a root's dispose runs, its cleanups) and a
+  second options argument (`{ detached: true }`: a root's chain starts at a one-argument call
+  alone). Tests: `a_write_directly_in_a_root_r6_f4`.
+- **Vite config statements**: a config that writes `process.env` (an assignment, `delete`,
+  `Object.assign(process.env, …)`, `dotenv`) may change what Vite reads of the environment, so
+  it proves no build flag (`solid_project::builds::compile`,
+  `a_vite_config_that_writes_process_env_is_not_read`).
 
 ## eslint-plugin-solid 0.20.1's invalid cases this rule leaves silent, and #8
 

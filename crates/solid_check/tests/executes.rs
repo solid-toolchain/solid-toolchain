@@ -776,9 +776,10 @@ const CASES: &[(&str, &str, &[&str])] = &[
          an update, a logical assignment, an array store's `length` deleted, or in the server \
          build (the plain seed's own setter may run)",
         "const [s] = createStore({ a: 0, b: 1 });\nconst [l] = createStore([1]);\ns.a = 1;\ndelete s.b;\ns[\"a\"] = 2;\ns[0] = 3;\nvoid \"@a\";\n",
-        // Past the first write only where the host attests no instrumentation hook anywhere
-        // (second re-review of B): `past_store_writes_where_uninstrumented` below.
-        &["a U U"],
+        // Past the first write unless a host read a module reaching an instrumentation hook
+        // (second re-review of B; an ordinary program reaches none, the owner's ruling of
+        // 2026-12-10): `past_store_writes_where_uninstrumented` below.
+        &["a P U"],
     ),
     (
         "store writes twin: a computed key the module does not spell (it may write any \
@@ -803,9 +804,11 @@ const CASES: &[(&str, &str, &[&str])] = &[
         &["a U U"],
     ),
     (
+        // A replaced `console.warn` is no ordinary program (the ruling of 2026-12-10): not
+        // modelled, the write completes.
         "store writes twins: a replaced warning",
         "const [s] = createStore({ a: 0 });\nexport function f(c) { c.warn = null; }\ns.a = 1;\nvoid \"@a\";\n",
-        &["a U U"],
+        &["a P U"],
     ),
     (
         "a site in a loop body that may run zero times",
@@ -2039,6 +2042,11 @@ fn past_store_writes_where_uninstrumented() {
         ..Default::default()
     };
     assert_eq!(answers_config(body, config), ["a P U"]);
+    let refuted = RenderConfig {
+        uninstrumented: solid_semantic::host::Uninstrumented::REFUTED,
+        ..Default::default()
+    };
+    assert_eq!(answers_config(body, refuted), ["a U U"]);
 }
 
 #[test]

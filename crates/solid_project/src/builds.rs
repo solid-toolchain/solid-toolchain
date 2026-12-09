@@ -285,6 +285,9 @@ struct Entries {
     server: Vec<FileId>,
     /// The config attests Vite's `import.meta.env` flags (`RenderConfig::vite_env`).
     vite_env: bool,
+    /// Every client entry of the page runs after Solid's hydration script defined `_$HY`
+    /// (review 6 of lane B, R6-F2: `solid_html::page::RunningScript::hydration`).
+    hydrated: bool,
 }
 
 /// The fact for the project: each app's entries ([`apps`]), then a walk per build.
@@ -305,6 +308,9 @@ pub(crate) fn compute<'f, R: Resolver>(
     // constants, `owned::Module::vite_env`).
     let mut vite_env: FxHashSet<FileId> = FxHashSet::default();
     let mut not_vite_env: FxHashSet<FileId> = FxHashSet::default();
+    // The modules every page loading them hydrates (R6-F2: `hydrate` a root there).
+    let mut hydrated: FxHashSet<FileId> = FxHashSet::default();
+    let mut not_hydrated: FxHashSet<FileId> = FxHashSet::default();
     for app in apps(graph, &facts, &mut builds) {
         let mut loaded = FxHashSet::default();
         walk.closure(&app.client, Build::Client, &mut loaded);
@@ -313,31 +319,39 @@ pub(crate) fn compute<'f, R: Resolver>(
         } else {
             not_vite_env.extend(loaded.iter().copied());
         }
+        if app.hydrated {
+            hydrated.extend(loaded.iter().copied());
+        } else {
+            not_hydrated.extend(loaded.iter().copied());
+        }
         builds.client.extend(loaded);
         walk.closure(&app.server, Build::Server, &mut builds.server);
         walk.rendered(&app.server, &mut modules, &mut builds.rendered);
     }
     vite_env.retain(|file| !not_vite_env.contains(file));
+    hydrated.retain(|file| !not_hydrated.contains(file));
     let (owned, lazy_loaded) = owned::compute(
         graph,
         &facts,
-        &mut |file, path, text, vite_env| {
+        &mut |file, path, text, vite_env, hydrated| {
             let digest = (xxhash_rust::xxh3::xxh3_64(text.as_bytes())
                 ^ xxhash_rust::xxh3::xxh3_64(path.as_bytes()).rotate_left(1))
-            .wrapping_add(u64::from(vite_env));
+            .wrapping_add(u64::from(vite_env) | (u64::from(hydrated) << 1));
             let mut cache = cache.lock().unwrap_or_else(|poison| poison.into_inner());
             if let Some((known, answer)) = cache.1.get(&file)
                 && *known == digest
             {
                 return answer.clone();
             }
-            let answer = owned::read_module(path, text, vite_env).map(std::sync::Arc::new);
+            let answer =
+                owned::read_module(path, text, vite_env, hydrated).map(std::sync::Arc::new);
             cache.1.insert(file, (digest, answer.clone()));
             answer
         },
         &mut |importer, specifier, target| walk.names(importer, specifier, target),
         &builds.client,
         &vite_env,
+        &hydrated,
     );
     builds.owned = owned;
     // Review 5 of lane B, R5-F2: a `lazy` wrapper the owned walk proves rendered from a root
@@ -738,13 +752,14 @@ fn vite_app<'f, R: Resolver>(
             public_dirs.push(in_app(public).trim_end_matches('/').to_owned());
         }
         let html = read(graph, facts, &format!("{directory}/index.html"));
-        let sources = html
+        let scripts = html
             .as_deref()
             // What the browser runs, of what Vite reads (R5-B6: a `<template>`'s or a
             // `<noscript>`'s script is bundled and never runs).
-            .map(solid_html::page::running_module_script_sources)
+            .map(solid_html::page::running_module_scripts)
             .unwrap_or_default();
-        for source in sources {
+        entries.hydrated = !scripts.is_empty() && scripts.iter().all(|script| script.hydration);
+        for source in scripts.into_iter().map(|script| script.source) {
             // A URL path from the page's directory (Vite's root); no other origin.
             if source.contains("://") || source.starts_with("//") {
                 continue;

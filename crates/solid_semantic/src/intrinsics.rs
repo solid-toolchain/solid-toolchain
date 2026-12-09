@@ -111,15 +111,6 @@
 //! 9. **`Proxy`** (M14-P2) takes routes 1 to 3 and 5 by its one name: `Proxy` written or
 //!    deleted as a global, shadowed by a binding of the module, or written as a member on any
 //!    receiver (`g.Proxy = …`). It has no prototype and no member Solid's code reads.
-//! 10. **Diagnostics** (what Solid's development build runs to warn of a store write outside
-//!     its setter): routes 1 to 3 and 5 by the names of its globals (`console`,
-//!     `RegExp`, `Set`, `WeakMap`) and members (`add`, `exec`, `get`, `has`,
-//!     `next`, `set`, `test`, `toLowerCase`, `warn`), and route 4 for those members.
-//! 11. **StoreRead** (what Solid 2.0.4's development build runs, besides the other groups, in a
-//!     store proxy's `get` trap on an untracked read: the shared record of Solid copies
-//!     `globalThis.Solid$$copies`, the async-tail stack walk's `WeakRef`s, `Map` and call
-//!     sites): routes 1 to 3 and 5 by the names of its globals (`Map`, `WeakRef`) and members
-//!     (`copies`, `running`, `deref`, `getFunctionName`), and route 4 for those members.
 //!
 //! **What the new groups prove** (checked on node 26, M11):
 //!
@@ -499,26 +490,10 @@ pub enum Builtin {
     /// and handler is the realm's own and reads nothing of either (Solid's `merge` and `omit`
     /// build their views so). It has no prototype and no member Solid's code reads.
     Proxy,
-    /// What Solid 2.0.4's development build runs to warn of a store write outside its setter
-    /// (`warnWriteOutsideSetter`, `emitDiagnostic`, `reportDiagnostic`): `console.warn`, a
-    /// `WeakMap` and `Set`s (constructed, `get`, `set`, `has`, `add`, a `Set`'s iteration's
-    /// `next`), a `RegExp` literal's `test` (its `exec`) and `String.prototype.toLowerCase`
-    /// (solid-js's console footer). Intact, each is the realm's own and returns. Routes 1 to
-    /// 3 and 5 by those names, as `Proxy`'s, and a subclass defining one of the members.
-    Diagnostics,
-    /// What Solid 2.0.4's development build runs, besides [`Builtin::Diagnostics`] and the
-    /// prototypes, in a store proxy's `get` trap on an untracked read of an own data key
-    /// (`checkForeignRead`: the record `globalThis.Solid$$copies` shared by Solid's copies,
-    /// its `copies` and `running`; `checkPostAwaitRead` while an async computation's flight is
-    /// open: `attributedFlight`'s call sites' `getFunctionName`, the flights' `Map` and
-    /// `WeakRef`s' `deref`). Intact, the record's two keys are Solid's own (no copy is running
-    /// on an empty stack) and the others the realm's. Routes 1 to 3 and 5 by those names, and
-    /// a subclass defining one of the members.
-    StoreRead,
 }
 
 impl Builtin {
-    pub const ALL: [Builtin; 13] = [
+    pub const ALL: [Builtin; 11] = [
         Builtin::Timer,
         Builtin::Listener,
         Builtin::ArrayProto,
@@ -530,8 +505,6 @@ impl Builtin {
         Builtin::Error,
         Builtin::Symbol,
         Builtin::Proxy,
-        Builtin::Diagnostics,
-        Builtin::StoreRead,
     ];
 
     /// The group's bit in a `u16` set of groups (every group fits: the assertion below).
@@ -569,8 +542,6 @@ impl Builtin {
             Builtin::Error => listed(ERRORS, name),
             Builtin::Symbol => name == "Symbol",
             Builtin::Proxy => name == "Proxy",
-            Builtin::Diagnostics => listed(DIAGNOSTIC_GLOBALS, name),
-            Builtin::StoreRead => listed(STORE_READ_GLOBALS, name),
         }
     }
 
@@ -592,8 +563,6 @@ impl Builtin {
                 Builtin::Symbol => false,
                 // `Proxy.revocable` aside (Solid never calls it), the global is all there is.
                 Builtin::Proxy => false,
-                Builtin::Diagnostics => listed(DIAGNOSTIC_MEMBERS, name),
-                Builtin::StoreRead => listed(STORE_READ_MEMBERS, name),
             }
     }
 }
@@ -749,8 +718,6 @@ mod text_shortcuts {
             Builtin::Error => listed(ERRORS, name),
             Builtin::Symbol => name == "Symbol",
             Builtin::Proxy => name == "Proxy",
-            Builtin::Diagnostics => listed(DIAGNOSTIC_GLOBALS, name),
-            Builtin::StoreRead => listed(STORE_READ_GLOBALS, name),
         }
     }
 
@@ -765,8 +732,6 @@ mod text_shortcuts {
             DOM_GLOBALS,
             CONVERSIONS,
             ERRORS,
-            DIAGNOSTIC_GLOBALS,
-            STORE_READ_GLOBALS,
             "Promise Array Function Object Reflect Symbol Proxy MutationObserver fooObserver \
              HTMLDivElement SVGElement HTMLElement id name props $x _y Icon icon",
         ];
@@ -998,8 +963,6 @@ mod text_shortcuts {
             DOM_GLOBALS,
             CONVERSIONS,
             ERRORS,
-            DIAGNOSTIC_GLOBALS,
-            STORE_READ_GLOBALS,
             "Promise Array Function Object Reflect Symbol Proxy",
         ];
         assert_eq!(GLOBAL_NAMES.as_slice(), words(&tables));
@@ -1240,12 +1203,6 @@ mod wordless_strings {
 
 /// The conversion functions' globals ([`Builtin::Conversions`]).
 const CONVERSIONS: &str = "BigInt Boolean JSON Number String";
-/// [`Builtin::Diagnostics`]' globals and the members of theirs Solid's warning calls.
-const DIAGNOSTIC_GLOBALS: &str = "RegExp Set WeakMap console";
-const DIAGNOSTIC_MEMBERS: &str = "add exec get has next set test toLowerCase warn";
-/// [`Builtin::StoreRead`]'s globals and members.
-const STORE_READ_GLOBALS: &str = "Map WeakRef";
-const STORE_READ_MEMBERS: &str = "copies deref getFunctionName running";
 /// The error constructors ([`Builtin::Error`]).
 const ERRORS: &str = "AggregateError Error EvalError RangeError ReferenceError SuppressedError \
     SyntaxError TypeError URIError";
@@ -1336,9 +1293,7 @@ const CODE_MEMBERS: &str = "createContextualFragment execCommand innerHTML inser
 /// conversions, errors and single names), sorted by length, then bytes ([`among`]): a name not
 /// among them, ending neither `Observer` nor `Element`, is no group's global
 /// (`global_names_are_the_tables`).
-const GLOBAL_NAMES: [&str; 56] = [
-    "Map",
-    "Set",
+const GLOBAL_NAMES: [&str; 50] = [
     "JSON",
     "Node",
     "Text",
@@ -1350,7 +1305,6 @@ const GLOBAL_NAMES: [&str; 56] = [
     "BigInt",
     "Number",
     "Object",
-    "RegExp",
     "String",
     "Symbol",
     "Boolean",
@@ -1358,9 +1312,6 @@ const GLOBAL_NAMES: [&str; 56] = [
     "Element",
     "Promise",
     "Reflect",
-    "WeakMap",
-    "WeakRef",
-    "console",
     "Document",
     "Function",
     "URIError",

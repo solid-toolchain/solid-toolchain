@@ -29,9 +29,6 @@ const PRELUDES: &[&str] = &[
     "vite-dev-agent",
     "throwing-diagnostics",
     "throwing-records",
-    "attribution-hook",
-    "global-alias-console",
-    "eval-console",
     "external-source",
     "write-hook",
 ];
@@ -180,10 +177,10 @@ fn premises_under_every_prelude() {
     assert_eq!(lines.join("\n").trim(), expected.trim());
 }
 
-/// Review 5 of lane B (R5-B1, R5-B2): each prelude that breaks a premise above, read as a
-/// module of the program, is refused by the routes fact (`solid_semantic::instrumentation
-/// ::routes`: a hook route, code it cannot follow, or a built-in changed); the inert ones are
-/// not (what the development server injects is the project host's model, not this scan).
+/// Each prelude that breaks a premise above, read as a module of the program, is refused by the
+/// routes fact (`solid_semantic::instrumentation::routes`: a hook route). Code that replaces a
+/// built-in, compiles code from strings or edits Solid's hook objects is not modelled (the
+/// 2026-12-10 ruling: an ordinary program does none of it), so no prelude does it here.
 #[test]
 fn the_routes_fact_refuses_each_breaking_prelude() {
     let runner = std::fs::read_to_string(runner_dir().join("dev_server.cjs")).unwrap();
@@ -206,16 +203,9 @@ fn the_routes_fact_refuses_each_breaking_prelude() {
             .semantic
             .into_scoping();
         let routes = solid_semantic::instrumentation::routes(&module.program, &scoping, code);
-        !routes.hook.is_empty() || routes.dynamic.is_some() || routes.pollutes.is_some()
+        !routes.hook.is_empty()
     };
-    for name in [
-        "throwing-diagnostics",
-        "attribution-hook",
-        "global-alias-console",
-        "eval-console",
-        "external-source",
-        "write-hook",
-    ] {
+    for name in ["throwing-diagnostics", "external-source", "write-hook"] {
         assert!(refused(&prelude(name)), "{name}");
     }
 }

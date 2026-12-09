@@ -28,18 +28,74 @@ pub fn module_script_sources(html: &str) -> Vec<String> {
 /// module script (Chromium: `solid_equiv`'s `page_scripts`). In document order; each a source
 /// Vite also reads.
 pub fn running_module_script_sources(html: &str) -> Vec<String> {
+    running_module_scripts(html)
+        .into_iter()
+        .map(|script| script.source)
+        .collect()
+}
+
+/// A module script a browser runs ([`running_module_script_sources`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunningScript {
+    /// Its `src`, as the parser decodes it.
+    pub source: String,
+    /// An inline classic script before it in document order is Solid 2.0.4's hydration script
+    /// ([`hydration_script`]): `_$HY` is defined when it runs (review 6 of lane B, R6-F2).
+    pub hydration: bool,
+}
+
+/// [`running_module_script_sources`], each with what runs before it.
+pub fn running_module_scripts(html: &str) -> Vec<RunningScript> {
     let mut read = sources(html, false);
     let mut running = Vec::new();
-    for source in sources(html, true) {
-        if let Some(at) = read.iter().position(|known| *known == source) {
+    for script in scan(html, true) {
+        if let Some(at) = read.iter().position(|known| *known == script.source) {
             read.remove(at);
-            running.push(source);
+            running.push(script);
         }
     }
     running
 }
 
+/// Whether `code` (an inline script's text, its surrounding whitespace aside) is what
+/// `@solidjs/web` 2.0.4's `generateHydrationScript()` writes in its `<script>` (`dist/server.js`,
+/// `hydrationBootstrap`), with event names of letters alone: it defines `_$HY` (an event queue,
+/// a `completed` set, a resource record behind a `Proxy` whose `set` writes the plain object it
+/// wraps; no `s` ledger, so `hydrate` never waits) and adds a listener per event name to `document` that pushes events to
+/// that queue. It writes no built-in, reads no global but `window._$HY`, `document` and
+/// `Promise`, and compiles no code (review 6 of lane B, R6-F2).
+pub fn hydration_script(code: &str) -> bool {
+    const HEAD: &str = r#"window._$HY||(e=>{let t=e=>e&&e.hasAttribute&&(e.hasAttribute("_hk")?e:t(e.host&&e.host.nodeType?e.host:e.parentNode));["#;
+    const TAIL: &str = r#"].forEach((o=>document.addEventListener(o,(o=>{if(!e.events)return;let n=o.composedPath&&o.composedPath()[0]||o.target,s=t(n);s&&!e.completed.has(s)&&e.events.push([s,o,n])}))))})(_$HY={events:[],completed:new WeakSet,r:new Proxy({},{set:(r,k,v)=>(v instanceof Promise&&v.catch(()=>{}),r[k]=v,!0)}),"#;
+    let Some(rest) = code.trim().strip_prefix(HEAD) else {
+        return false;
+    };
+    let Some(names_end) = rest.find(']') else {
+        return false;
+    };
+    let names = &rest[..names_end];
+    let names_ok = names.split(',').all(|name| {
+        name.len() > 2
+            && name.starts_with('"')
+            && name.ends_with('"')
+            && name[1..name.len() - 1]
+                .chars()
+                .all(|c| c.is_ascii_alphabetic())
+    });
+    let Some(rest) = rest[names_end..].strip_prefix(TAIL) else {
+        return false;
+    };
+    names_ok && matches!(rest, "fe(){}});" | "fe(){}})")
+}
+
 fn sources(html: &str, browser: bool) -> Vec<String> {
+    scan(html, browser)
+        .into_iter()
+        .map(|script| script.source)
+        .collect()
+}
+
+fn scan(html: &str, browser: bool) -> Vec<RunningScript> {
     let options = ParseOpts {
         tree_builder: TreeBuilderOpts {
             scripting_enabled: browser,
@@ -48,7 +104,8 @@ fn sources(html: &str, browser: bool) -> Vec<String> {
         ..ParseOpts::default()
     };
     let dom = parse_document(RcDom::default(), options).one(html);
-    let mut sources = Vec::new();
+    let mut scripts = Vec::new();
+    let mut hydration = false;
     // `dom` stays alive through the walk: dropping a node's last handle empties its subtree.
     let mut stack: Vec<Handle> = vec![dom.document.clone()];
     while let Some(node) = stack.pop() {
@@ -59,19 +116,33 @@ fn sources(html: &str, browser: bool) -> Vec<String> {
             ..
         } = &node.data
         {
-            if name.ns == html5ever::ns!(html) && &*name.local == "script" {
-                let attrs = attrs.borrow();
-                let attribute = |wanted: &str| {
-                    attrs
-                        .iter()
-                        .find(|attr| &*attr.name.local == wanted && attr.name.ns.is_empty())
-                        .map(|attr| attr.value.to_string())
-                };
-                if attribute("type").as_deref() == Some("module")
+            let attrs = attrs.borrow();
+            let attribute = |wanted: &str| {
+                attrs
+                    .iter()
+                    .find(|attr| &*attr.name.local == wanted && attr.name.ns.is_empty())
+                    .map(|attr| attr.value.to_string())
+            };
+            let html_element = name.ns == html5ever::ns!(html);
+            if html_element && &*name.local == "script" {
+                let kind = attribute("type");
+                if kind.as_deref() == Some("module")
                     && attribute("vite-ignore").is_none()
                     && let Some(source) = attribute("src")
                 {
-                    sources.push(source);
+                    scripts.push(RunningScript { source, hydration });
+                } else if browser
+                    && attribute("src").is_none()
+                    && attribute("nomodule").is_none()
+                    && kind.as_deref().is_none_or(|kind| {
+                        matches!(
+                            kind.trim().to_ascii_lowercase().as_str(),
+                            "" | "text/javascript"
+                        )
+                    })
+                    && hydration_script(&text_of(&node))
+                {
+                    hydration = true;
                 }
             }
             if !browser && let Some(contents) = template_contents.borrow().as_ref() {
@@ -83,7 +154,19 @@ fn sources(html: &str, browser: bool) -> Vec<String> {
             stack.push(child.clone());
         }
     }
-    sources
+    scripts
+}
+
+/// The text of `node`'s children.
+fn text_of(node: &Handle) -> String {
+    node.children
+        .borrow()
+        .iter()
+        .filter_map(|child| match &child.data {
+            NodeData::Text { contents } => Some(contents.borrow().to_string()),
+            _ => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -154,5 +237,53 @@ mod tests {
                 "/src/ok.js"
             ]
         );
+    }
+
+    /// Review 6 of lane B, R6-F2: Solid's hydration script before the entry defines `_$HY`.
+    #[test]
+    fn the_hydration_script_before_an_entry_r6_f2() {
+        let bootstrap = r#"window._$HY||(e=>{let t=e=>e&&e.hasAttribute&&(e.hasAttribute("_hk")?e:t(e.host&&e.host.nodeType?e.host:e.parentNode));["click","input"].forEach((o=>document.addEventListener(o,(o=>{if(!e.events)return;let n=o.composedPath&&o.composedPath()[0]||o.target,s=t(n);s&&!e.completed.has(s)&&e.events.push([s,o,n])}))))})(_$HY={events:[],completed:new WeakSet,r:new Proxy({},{set:(r,k,v)=>(v instanceof Promise&&v.catch(()=>{}),r[k]=v,!0)}),fe(){}});"#;
+        assert!(hydration_script(bootstrap));
+        // The streaming ledger's variant (`s:{}`: `hydrate` may wait for `DOMContentLoaded`) is
+        // not `generateHydrationScript`'s.
+        assert!(!hydration_script(
+            &bootstrap.replace("fe(){}", "s:{},fe(){}")
+        ));
+        assert!(hydration_script(
+            &bootstrap.replace(r#""click","input""#, r#""click""#)
+        ));
+        assert!(!hydration_script(
+            &bootstrap.replace(r#""click""#, r#""cl"+"ick""#)
+        ));
+        assert!(!hydration_script(
+            &bootstrap.replace("e.events.push", "Object.prototype.x=e.events.push")
+        ));
+        assert!(!hydration_script(&format!(
+            "{bootstrap}Object.prototype.x=1;"
+        )));
+        let html = |before: &str, after: &str| {
+            format!(
+                r#"<!doctype html><html><head>{before}</head><body><script type="module" src="/a.js"></script>{after}<script type="module" src="/b.js"></script></body></html>"#
+            )
+        };
+        let script = format!("<script>{bootstrap}</script>");
+        let hydrated = |html: &str| -> Vec<bool> {
+            running_module_scripts(html)
+                .into_iter()
+                .map(|script| script.hydration)
+                .collect()
+        };
+        assert_eq!(hydrated(&html(&script, "")), [true, true]);
+        assert_eq!(hydrated(&html("", &script)), [false, true]);
+        assert_eq!(hydrated(&html("", "")), [false, false]);
+        // Not run: a `nomodule` classic script, another type, a template's, a noscript's.
+        for wrapped in [
+            format!("<script nomodule>{bootstrap}</script>"),
+            format!("<script type=\"text/plain\">{bootstrap}</script>"),
+            format!("<template><script>{bootstrap}</script></template>"),
+            format!("<noscript><script>{bootstrap}</script></noscript>"),
+        ] {
+            assert_eq!(hydrated(&html(&wrapped, "")), [false, false], "{wrapped}");
+        }
     }
 }

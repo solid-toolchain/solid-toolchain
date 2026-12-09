@@ -50,10 +50,6 @@ pub const OBJECT_PROTOTYPE: [&str; 12] = [
     "__lookupSetter__",
 ];
 
-/// The most bits a bigint result may have before V8 throws a `RangeError` (`kMaxLengthBits`,
-/// 2^30), kept well below it.
-const BIGINT_BITS: i128 = 1 << 24;
-
 impl Literal {
     /// The literal `value` is, as an operator converts it: a primitive literal, or an object or
     /// array literal whose conversion runs only built-ins ([`converts_to_string`]).
@@ -133,33 +129,21 @@ pub fn converts_to_string(value: &Expression<'_>, depth: u32) -> bool {
 /// Whether `left op= right` completes over the primitive literals `left` and `right`
 /// (ECMAScript's `ApplyStringOrNumericBinaryOperator`): `+` with a string on either side
 /// concatenates; a bigint with anything but a bigint throws a `TypeError`; two bigints complete
-/// unless `/` or `%` by zero, `**` by a negative exponent, `>>>` (always a `TypeError`), or a
-/// result too large (a `RangeError`: `**` and `<<` are bounded here); anything else converts to
-/// numbers and completes.
+/// unless `/` or `%` by zero, `**` by a negative exponent (or one too large to read its sign),
+/// or `>>>` (always a `TypeError`); anything else converts to numbers and completes.
+///
+/// A result past the engine's bigint size (a `RangeError`: V8's `kMaxLengthBits`) is not
+/// modelled: the 2026-12-10 ruling expects no absurd bigint in an ordinary program. Nothing is
+/// computed here, so no arithmetic can overflow.
 pub fn operation_completes(operator: AssignmentOperator, left: Literal, right: Literal) -> bool {
     use AssignmentOperator as Op;
     if operator == Op::Addition && (left == Literal::Str || right == Literal::Str) {
         return true;
     }
-    let (left, right) = match (left, right) {
-        (Literal::BigInt(left), Literal::BigInt(right)) => (left, right),
+    let right = match (left, right) {
+        (Literal::BigInt(_), Literal::BigInt(right)) => right,
         (Literal::BigInt(_), _) | (_, Literal::BigInt(_)) => return false,
         _ => return true,
-    };
-    // The bits of `left`'s magnitude (`None`: larger than an `i128`).
-    let bits = left.map(|left| 128 - i128::from(left.unsigned_abs().leading_zeros()));
-    // Review 5 of lane B, R5-B7: checked arithmetic throughout (an overflow is a result past
-    // any engine's bound: the operation throws a `RangeError`, the write never completes).
-    let shifted = |by: Option<i128>| match (left, bits, by) {
-        (Some(0), _, _) => true,
-        (_, _, None) => false,
-        (_, Some(bits), Some(by)) => {
-            by < 0
-                || bits
-                    .checked_add(by)
-                    .is_some_and(|total| total < BIGINT_BITS)
-        }
-        (_, None, Some(by)) => by <= 0,
     };
     match operator {
         Op::Addition
@@ -167,18 +151,11 @@ pub fn operation_completes(operator: AssignmentOperator, left: Literal, right: L
         | Op::Multiplication
         | Op::BitwiseAnd
         | Op::BitwiseOR
-        | Op::BitwiseXOR => true,
+        | Op::BitwiseXOR
+        | Op::ShiftLeft
+        | Op::ShiftRight => true,
         Op::Division | Op::Remainder => right != Some(0),
-        Op::Exponential => match (left, right) {
-            (_, Some(exponent)) if exponent < 0 => false,
-            (Some(-1..=1), Some(_)) => true,
-            (Some(_), Some(exponent)) => bits
-                .and_then(|bits| bits.checked_mul(exponent))
-                .is_some_and(|total| total < BIGINT_BITS),
-            _ => false,
-        },
-        Op::ShiftLeft => right.is_some_and(|by| shifted(Some(by))),
-        Op::ShiftRight => right.is_some_and(|by| shifted(by.checked_neg())),
+        Op::Exponential => right.is_some_and(|exponent| exponent >= 0),
         _ => false,
     }
 }

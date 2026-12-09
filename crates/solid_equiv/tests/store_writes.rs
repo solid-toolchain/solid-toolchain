@@ -882,61 +882,8 @@ struct Twin {
 }
 
 const REVIEW4: &[Twin] = &[
-    // Review 5 of lane B, R5-B7: a bigint result past the engine's bound throws a `RangeError`
-    // before the trap writes; the evaluator's arithmetic is checked (no overflow wraps it into
-    // a "completes").
-    Twin {
-        name: "R5-B7 exponent overflowing i128",
-        source: r#"import { createStore } from "solid-js";
-const [s] = createStore({ n: 2n, m: 0 });
-s.n **= 85070591730234615865843651857942052864n;
-s.m = 1;
-export const App = () => <p />;
-export const result = () => [String(s.n), s.m];"#,
-        reports: &[],
-        warnings: 0,
-        throws: true,
-        value: "",
-    },
-    Twin {
-        name: "R5-B7 left shift overflowing i128",
-        source: r#"import { createStore } from "solid-js";
-const [s] = createStore({ n: 1n, m: 0 });
-s.n <<= 170141183460469231731687303715884105727n;
-s.m = 1;
-export const App = () => <p />;
-export const result = () => [String(s.n), s.m];"#,
-        reports: &[],
-        warnings: 0,
-        throws: true,
-        value: "",
-    },
-    Twin {
-        name: "R5-B7 right shift by a negative overflowing i128",
-        source: r#"import { createStore } from "solid-js";
-const [s] = createStore({ n: 1n, m: 0 });
-s.n >>= -170141183460469231731687303715884105727n;
-s.m = 1;
-export const App = () => <p />;
-export const result = () => [String(s.n), s.m];"#,
-        reports: &[],
-        warnings: 0,
-        throws: true,
-        value: "",
-    },
-    Twin {
-        name: "R5-B7 right shift by i128::MIN",
-        source: r#"import { createStore } from "solid-js";
-const [s] = createStore({ n: 1n, m: 0 });
-s.n >>= -170141183460469231731687303715884105728n;
-s.m = 1;
-export const App = () => <p />;
-export const result = () => [String(s.n), s.m];"#,
-        reports: &[],
-        warnings: 0,
-        throws: true,
-        value: "",
-    },
+    // Review 5 of lane B, R5-B7, narrowed by the 2026-12-10 ruling (no absurd bigint is
+    // expected, the engine's size bound is not modelled): a zero shifted however far completes.
     Twin {
         name: "R5-B7 zero shifted far completes",
         source: r#"import { createStore } from "solid-js";

@@ -2536,3 +2536,71 @@ impl Executes {
         }
     }
 }
+
+/// Which of `spans` (each a node of `program`, at any depth) the client build proves to run,
+/// [`Executes::of`]'s answer with root callbacks entered ([`Entries::roots`]) and nothing the
+/// host attests (each of [`crate::effects::Attests`] off: no premise beyond the module's own
+/// code). A host's walk over many modules asks it of a module's root calls alone (review 6 of
+/// lane B, R6-B5: a `render` after a `throw`, a `break` out of its block, is not reached; the
+/// local component path asks the same chains). Every answer is `false` where the module's call
+/// graph is opaque.
+pub fn proven_in_client(
+    program: &oxc_ast::ast::Program<'_>,
+    scoping: &oxc_semantic::Scoping,
+    spans: &[Span],
+) -> Vec<bool> {
+    let imports = crate::Imports::find(program);
+    let calls = Calls::find(program, scoping, &imports, crate::calls::Host::SOLID);
+    if calls.opaque() {
+        return vec![false; spans.len()];
+    }
+    let modes = crate::modes::Modes::find(program, scoping, &imports, None);
+    let intrinsics = crate::intrinsics::Intrinsics::find(program, scoping);
+    let completion = Completion::of(
+        program,
+        scoping,
+        &calls,
+        &imports,
+        &crate::JsxFacts::default(),
+        crate::effects::Attests::default(),
+        &|group| intrinsics.intact(group),
+    );
+    completion.vouch_renders(&|group| intrinsics.intact(group));
+    let shapes = crate::components::ComponentShapes::find_used(program, &calls);
+    let context = crate::effects::Context::default();
+    let ready = |symbol| imports.from_solid(symbol);
+    let reach = |span| modes.of(span).client;
+    let oracle = Oracle {
+        scoping,
+        context: &context,
+        reach: &reach,
+        ready: &ready,
+        foreign: &|_| false,
+        sealed: &|| false,
+        suspends: false,
+        allow: None,
+        contextual: false,
+        flushing: false,
+        loaded: false,
+    };
+    let ask = Ask {
+        builds: crate::effects::Builds::Client,
+        suspends: false,
+    };
+    let executes = Executes::find_with(
+        &calls,
+        &completion,
+        &oracle,
+        ask,
+        &|node| shapes.contains(node),
+        Entries {
+            roots: true,
+            ..Entries::default()
+        },
+        &|_| false,
+    );
+    spans
+        .iter()
+        .map(|span| executes.of(&calls, &completion, &oracle, *span) == Exec::Proven)
+        .collect()
+}

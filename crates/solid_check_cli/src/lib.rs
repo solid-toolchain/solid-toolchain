@@ -246,8 +246,8 @@ fn run(args: impl IntoIterator<Item = String>) -> Result<ExitCode, String> {
     let resolver = NodeResolver::new(options.clone())
         .with_walked_workspace(json, args.watch.then(|| vec![root.clone()]));
     let walked = start.elapsed();
-    // Whether any module of the program may install one of Solid's hooks or change a built-in
-    // it reads (`RenderConfig::uninstrumented`): over the walk's files and what they load.
+    // Whether a module of the program reaches one of Solid's hooks (`RenderConfig::uninstrumented`,
+    // refuted only so: the ruling of 2026-12-10): over the walk's files and what they load.
     let program_start = Instant::now();
     let memo = instrumentation::Memo::new();
     let program = instrumentation::program(
@@ -430,10 +430,16 @@ fn run(args: impl IntoIterator<Item = String>) -> Result<ExitCode, String> {
 
 /// The program fact's answer and its reasons (`--timings`).
 fn print_program(program: &instrumentation::Program, took: std::time::Duration) {
-    let state = |proven: bool| if proven { "proven" } else { "unknown" };
+    // A premise holds unless a module reaches a hook that breaks it (the owner's ruling of
+    // 2026-12-10: what the host cannot read is assumed ordinary, and listed as such).
     let facts = &program.uninstrumented;
-    let known =
-        |fact: &solid_project::instrumentation::Fact| state(*fact == instrumentation::PROVEN_FACT);
+    let known = |fact: &solid_project::instrumentation::Fact| {
+        if *fact == instrumentation::REFUTED_FACT {
+            "refuted"
+        } else {
+            "holds"
+        }
+    };
     eprintln!(
         "uninstrumented: write {}, warn {}, read {} over {} modules ({:.1} ms)",
         known(&facts.write),

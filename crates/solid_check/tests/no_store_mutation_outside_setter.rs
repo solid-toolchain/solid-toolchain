@@ -106,9 +106,14 @@ fn silent(source: &str) {
     assert_eq!(reported(source), Vec::<String>::new(), "{source}");
 }
 
+/// The client build where a host read a module of the program that reaches a hook breaking
+/// every premise (`Uninstrumented::REFUTED`): what completes past a module-body write's warning
+/// is the module's own proof alone. Without a host's reading an ordinary program's premise
+/// holds ([`uninstrumented`]'s answers: the owner's ruling of 2026-12-10).
 fn client() -> RenderConfig {
     RenderConfig {
         build: Ok(Build::Client),
+        uninstrumented: solid_semantic::host::Uninstrumented::REFUTED,
         ..RenderConfig::UNKNOWN
     }
 }
@@ -2155,6 +2160,10 @@ fn module_body_writes_after_a_write() {
     );
     // What the development build's warning runs, replaced anywhere in the module (twins
     // `attack-console`, `attack-set`): the first write may throw, the second is not reached.
+    // Only main's F4 groups are asked (`JSON` among the conversions); `console`, the collections
+    // and `RegExp` replaced are no ordinary program (the ruling of 2026-12-10), so both writes
+    // are reported then, and a member write named `set`, `add` or `warn` on any object no
+    // longer hides them.
     for patch in [
         "console.warn = () => { throw 1; };",
         "x.warn = null;",
@@ -2162,7 +2171,6 @@ fn module_body_writes_after_a_write() {
         "x.set = null;",
         "x.exec = null;",
         "x.next = null;",
-        "JSON.stringify = null;",
         "x.toLowerCase = null;",
         "Set = class {};",
         "WeakMap = class {};",
@@ -2172,8 +2180,13 @@ fn module_body_writes_after_a_write() {
         let source = format!(
             "import {{ createStore }} from \"solid-js\";\nconst [store] = createStore({{ a: 0, b: 0 }});\nexport function f(x) {{ {patch} }}\nstore.a = 1;\nstore.b = 2;\n"
         );
-        assert_eq!(attested(&source), ["store.a"], "{patch}");
+        assert_eq!(attested(&source), ["store.a", "store.b"], "{patch}");
     }
+    let patch = "JSON.stringify = null;";
+    let source = format!(
+        "import {{ createStore }} from \"solid-js\";\nconst [store] = createStore({{ a: 0, b: 0 }});\nexport function f(x) {{ {patch} }}\nstore.a = 1;\nstore.b = 2;\n"
+    );
+    assert_eq!(attested(&source), ["store.a"], "{patch}");
 }
 
 /// An update, a compound or a logical assignment of a store's key in the module body reads it
@@ -2367,22 +2380,31 @@ fn module_body_writes_after_an_update() {
         ),
         ["store.a", "store.b"]
     );
+    // Solid's copies record, the collections, `WeakRef` and `console` replaced are no ordinary
+    // program (the ruling of 2026-12-10): not modelled.
     for patch in [
         "x.copies = 2;",
         "x.running = {};",
+        "x.getFunctionName = null;",
+        "x.deref = null;",
+        "Map = class {};",
+        "WeakRef = class {};",
+        "console.warn = null;",
+        "x.exec = null;",
+    ] {
+        let source = format!(
+            "import {{ createStore }} from \"solid-js\";\nconst [store] = createStore({{ a: 0, b: 0 }});\nexport function f(x) {{ {patch} }}\nstore.a++;\nstore.b = 2;\n"
+        );
+        assert_eq!(attested(&source), ["store.a", "store.b"], "{patch}");
+    }
+    for patch in [
         "Error.captureStackTrace = null;",
         "x.stackTraceLimit = 0;",
         "Function.prototype.call = null;",
         "x.call = null;",
         "queueMicrotask = null;",
-        "x.getFunctionName = null;",
-        "x.deref = null;",
-        "Map = class {};",
-        "WeakRef = class {};",
         "Array.isArray = null;",
         "x.hasOwnProperty = null;",
-        "console.warn = null;",
-        "x.exec = null;",
     ] {
         let source = format!(
             "import {{ createStore }} from \"solid-js\";\nconst [store] = createStore({{ a: 0, b: 0 }});\nexport function f(x) {{ {patch} }}\nstore.a++;\nstore.b = 2;\n"
@@ -2644,6 +2666,16 @@ fn writes_past_the_first_need_no_instrumentation_anywhere_rereview_b() {
         assert_eq!(reported(&code), ["state.first"], "{code}");
         // What the attestation grants (the project host's proof that no module subscribes).
         assert_eq!(attested(&code), ["state.first", "state.second"], "{code}");
+        // With no host's reading, the premise of an ordinary program (the owner's ruling of
+        // 2026-12-10): the same.
+        let unread = Run {
+            render: RenderConfig {
+                build: Ok(Build::Client),
+                ..RenderConfig::UNKNOWN
+            },
+            ..Run::default()
+        };
+        assert_eq!(unread.go(&code), ["state.first", "state.second"], "{code}");
     }
     for own in [
         "import { setConsoleFooter } from \"@solidjs/signals\";\ncreateMemo(() => { setConsoleFooter(() => { throw new Error(\"footer\"); }); });\n",

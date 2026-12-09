@@ -1865,8 +1865,9 @@ fn owned_slots() {
 /// Review 5 of lane B, R5-B3: an `OBSERVE.records` listener is handed Solid 2.0.4's live
 /// nodes; one that sets `CONFIG_CHILDREN_FORBIDDEN` (bit 16) on a node's owner makes the next
 /// `createComponent` under it throw before the component's setup, so its write never meets
-/// the guard: the premise is broken, and the routes fact refuses the listener. One that never
-/// touches what it receives changes nothing, and the fact accepts it.
+/// the guard. Editing Solid's internals is not ordinary JavaScript (the owner's ruling of
+/// 2026-12-10): the routes fact accepts every records listener, and a report this listener
+/// alone makes wrong is not a false positive. The runtime rows stay as the record.
 #[test]
 #[ignore = "needs Node and `pnpm install`"]
 fn records_listeners_mutating_nodes() {
@@ -1885,7 +1886,7 @@ fn records_listeners_mutating_nodes() {
             "a listener changing the owner",
             "OBSERVE.records.subscribe(\"create\", (e, node) => { if (node && node._parent) node._parent._config |= 16; });\n",
             false,
-            true,
+            false,
         ),
     ];
     let sources: Vec<(String, String, Option<String>)> = cases

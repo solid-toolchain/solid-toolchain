@@ -633,12 +633,12 @@ const TUPLE: &[Builtin] = &[Builtin::ArrayProto];
 /// `test`, `String` and `JSON.stringify` of the key), `emitDiagnostic` (an object spread, the
 /// entry's absent keys read through `Object.prototype`, a `Set`'s iteration) and
 /// `reportDiagnostic` (solid-js's footer, `toLowerCase`, an array spread into
-/// `console.warn`).
+/// `console.warn`). Only main's F4 groups are asked: `console`, the collections and `RegExp`
+/// are the realm's own in an ordinary program (the ruling of 2026-12-10).
 const STORE_WRITE: &[Builtin] = &[
     Builtin::ArrayProto,
     Builtin::ObjectProto,
     Builtin::Conversions,
-    Builtin::Diagnostics,
 ];
 /// What Solid 2.0.4's development build runs in a store proxy's `get` trap for an untracked
 /// read of an own data key with no node, outside any setter ([`Items::close_store_reads`]):
@@ -647,15 +647,14 @@ const STORE_WRITE: &[Builtin] = &[
 /// `call` on the seed, `attributedFlight`'s `Error.captureStackTrace` and `stackTraceLimit`,
 /// `Array.isArray` and an array's iteration over the call sites, their `getFunctionName`, a
 /// `RegExp`'s `exec`, `queueMicrotask`, the flights' `Map` and `WeakRef`s and the
-/// diagnostics of [`STORE_WRITE`]. Production runs none of it.
+/// diagnostics of [`STORE_WRITE`]. Production runs none of it. Only main's F4 groups are
+/// asked, as for [`STORE_WRITE`]; the copies' record `Solid$$copies` is Solid's own.
 const STORE_READ: &[Builtin] = &[
     Builtin::ArrayProto,
     Builtin::ObjectProto,
     Builtin::FunctionProto,
     Builtin::Error,
     Builtin::Timer,
-    Builtin::Diagnostics,
-    Builtin::StoreRead,
 ];
 
 /// What `merge` and `omit` rely on to build a view of the sources [`Items::view`] accepts
