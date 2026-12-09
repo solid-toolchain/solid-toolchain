@@ -232,7 +232,7 @@ Not seen by any fact: code that writes the element's classes from outside the re
 handler of the element's own calling `classList.add`, a library, an effect). The string wipes
 what it adds on the next change and the array keeps it; this is why there is no fix.
 
-These are follow-ups in yumemi-thomas/solid-toolchain#70 (the rule), #65 (evaluation), #66
+These are follow-ups in solid-toolchain/solid-toolchain#70 (the rule), #65 (evaluation), #66
 (printed text) and #52 (scaling).
 
 ## Cost

@@ -21,7 +21,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/yumemi-thomas/solid-toolchain.git",
+    "url": "git+https://github.com/solid-toolchain/solid-toolchain.git",
     "directory": "packages/compiler"
   },
   "browser": "compiler.wasi-browser.js",

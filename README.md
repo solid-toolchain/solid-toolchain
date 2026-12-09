@@ -1,7 +1,7 @@
 # solid-toolchain
 
-[![CI](https://github.com/yumemi-thomas/solid-toolchain/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yumemi-thomas/solid-toolchain/actions/workflows/ci.yml)
-[![Binaries](https://github.com/yumemi-thomas/solid-toolchain/actions/workflows/binaries.yml/badge.svg?branch=main)](https://github.com/yumemi-thomas/solid-toolchain/actions/workflows/binaries.yml)
+[![CI](https://github.com/solid-toolchain/solid-toolchain/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/solid-toolchain/solid-toolchain/actions/workflows/ci.yml)
+[![Binaries](https://github.com/solid-toolchain/solid-toolchain/actions/workflows/binaries.yml/badge.svg?branch=main)](https://github.com/solid-toolchain/solid-toolchain/actions/workflows/binaries.yml)
 
 An **experimental, independent** toolchain for [Solid](https://github.com/solidjs/solid), built
 around a rebuilt native JSX compiler (Rust, [Oxc](https://oxc.rs), Node-API and WASI bindings).
@@ -162,8 +162,8 @@ main package with the platform package for your machine, or the WASI one (any pl
 Node; slower):
 
 ```sh
-gh run download -R yumemi-thomas/solid-toolchain \
-  $(gh run list -R yumemi-thomas/solid-toolchain -w binaries.yml -b main -s success -L 1 --json databaseId --jq '.[0].databaseId') \
+gh run download -R solid-toolchain/solid-toolchain \
+  $(gh run list -R solid-toolchain/solid-toolchain -w binaries.yml -b main -s success -L 1 --json databaseId --jq '.[0].databaseId') \
   -n packages -D solid-toolchain-packages
 npm install ./solid-toolchain-packages/yumemi-thomas-solid-toolchain-compiler-0.0.0.tgz \
   ./solid-toolchain-packages/yumemi-thomas-solid-toolchain-compiler-darwin-arm64-0.0.0.tgz
