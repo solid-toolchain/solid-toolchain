@@ -33,6 +33,10 @@ impl CloseContext {
 pub(crate) struct TemplateHtml {
     pub(crate) html: String,
     pub(crate) closed: String,
+    /// The attributes in `html` that decide how the parser builds their element
+    /// (`solid_html::validate::decided_attributes`), each with the offset in `closed` where
+    /// its tag's name ends: for [`TemplateHtml::decided`]. Empty for nearly every template.
+    decided: Vec<(usize, String)>,
 }
 
 impl TemplateHtml {
@@ -40,7 +44,37 @@ impl TemplateHtml {
         Self {
             html: format!("<{tag}"),
             closed: format!("<{tag}"),
+            decided: Vec::new(),
         }
+    }
+
+    /// After `tag`'s attributes were written to `html` from byte `start`: records those that
+    /// decide its parse, at the end of `closed` (its `<tag`).
+    fn decide(&mut self, tag: &str, start: usize) {
+        if !solid_html::validate::attribute_decided(tag) {
+            return;
+        }
+        let attributes = solid_html::validate::decided_attributes(tag, &self.html[start..]);
+        if !attributes.is_empty() {
+            self.decided.push((self.closed.len(), attributes));
+        }
+    }
+
+    /// `closed` with the attributes that decide a parse (`decided`) in their tags: the markup
+    /// the HTML parser builds as it builds `html`. `None` when no attribute decides.
+    pub(crate) fn decided(&self) -> Option<String> {
+        if self.decided.is_empty() {
+            return None;
+        }
+        let mut markup = String::with_capacity(self.closed.len() + 32);
+        let mut kept = 0;
+        for (at, attributes) in &self.decided {
+            markup.push_str(&self.closed[kept..*at]);
+            markup.push_str(attributes);
+            kept = *at;
+        }
+        markup.push_str(&self.closed[kept..]);
+        Some(markup)
     }
 
     fn push_both(&mut self, text: &str) {
@@ -65,6 +99,7 @@ impl TemplateHtml {
     fn truncate(&mut self, (html, closed): (usize, usize)) {
         self.html.truncate(html);
         self.closed.truncate(closed);
+        self.decided.retain(|(at, _)| *at <= closed);
     }
 }
 
@@ -210,8 +245,10 @@ impl<'r, 'e, 'o, 'n, 't, 'p> Lowering<'r, 'e, 'o, 'n, 't, 'p> {
         let wrapper = solid_html::xml_wrapper(tag, element.xmlns.as_deref());
         let skip_xmlns = wrapper.is_some() || tag == "svg" || tag == "math";
         let mut template = TemplateHtml::open(tag);
+        let start = template.html.len();
         let (placeholder, content) =
             self.element_attributes(element, &element_id, skip_xmlns, &mut template.html)?;
+        template.decide(tag, start);
         self.owner_context(element, &element_id);
         template.push_both(">");
         // Legacy checks the root as it replaced its children (a nested element as written).
@@ -246,9 +283,11 @@ impl<'r, 'e, 'o, 'n, 't, 'p> Lowering<'r, 'e, 'o, 'n, 't, 'p> {
         if !is_void_element(tag) {
             push_close(&mut template.closed, tag);
         }
+        let mut decided = template.decided();
         if let Some(wrapper) = wrapper {
             template.html = format!("<{wrapper}>{}</{wrapper}>", template.html);
             template.closed = format!("<{wrapper}>{}</{wrapper}>", template.closed);
+            decided = decided.map(|decided| format!("<{wrapper}>{decided}</{wrapper}>"));
         }
         let declarations = std::mem::take(&mut self.declarations);
         let declarations = prune_unused_walks(declarations, &self.operations);
@@ -308,6 +347,7 @@ impl<'r, 'e, 'o, 'n, 't, 'p> Lowering<'r, 'e, 'o, 'n, 't, 'p> {
                     &mut self.cx.layout,
                     self.cx.names,
                     template,
+                    decided,
                     flag,
                     element.span,
                 )
@@ -866,8 +906,10 @@ impl<'r, 'e, 'o, 'n, 't, 'p> Lowering<'r, 'e, 'o, 'n, 't, 'p> {
         });
         let template = parent;
         template.push_open(tag);
+        let start = template.html.len();
         let (placeholder, content) =
             self.element_attributes(element, &element_id, false, &mut template.html)?;
+        template.decide(tag, start);
         self.owner_context(element, &element_id);
         template.push_both(">");
         if let Some(content) = content {
@@ -1313,9 +1355,11 @@ impl DomEmitter<'_> {
             return Ok(false);
         }
         template.push_open(tag);
+        let start = template.html.len();
         let Some(content) = self.static_attributes(element, &mut template.html)? else {
             return Ok(false);
         };
+        template.decide(tag, start);
         // A template attribute is a literal: the expressions it folds are dropped.
         for slot in &element.attrs {
             crate::attrs::slot_source(slot, &mut |node| replaced.push(node));

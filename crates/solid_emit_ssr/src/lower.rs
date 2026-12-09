@@ -322,9 +322,19 @@ impl<'e, 'o, 'n, 't, 'p> Lowering<'e, 'o, 'n, 't, 'p> {
     }
 
     /// `validate` on the template's markup, parsed under its SVG or MathML owner; a document
-    /// shell with a content hole is not checked (the hole may render its head or body).
+    /// shell with a content hole is not checked (the hole may render its head or body). A
+    /// deciding emitter reads the markup with the attributes that decide a parse
+    /// ([`SsrEmitter::deciding`]).
     fn validate(&self, element: &Element, parts: &Parts) -> Result<(), Refusal> {
-        let (mut html, content_holes) = parts.validation_markup();
+        let markup = if self.emitter.decides {
+            parts.decided_markup()
+        } else {
+            Some(parts.validation_markup())
+        };
+        // A value or a spread inside a tag whose attributes decide its parse: not known.
+        let Some((mut html, content_holes)) = markup else {
+            return Ok(());
+        };
         if let Some(wrapper) = solid_html::xml_wrapper(&element.tag, element.xmlns.as_deref()) {
             html = format!("<{wrapper}>{html}</{wrapper}>");
         }

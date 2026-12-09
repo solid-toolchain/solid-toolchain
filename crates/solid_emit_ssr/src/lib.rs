@@ -534,6 +534,8 @@ pub struct SsrEmitter<'o> {
     /// When collecting: each template `validate` refuses, with the markup it read, the layout
     /// going on past it.
     invalid: Option<std::cell::RefCell<Vec<(Diagnostic, String)>>>,
+    /// `validate` reads the attributes that decide a parse ([`SsrEmitter::deciding`]).
+    pub(crate) decides: bool,
 }
 
 impl<'o> SsrEmitter<'o> {
@@ -541,6 +543,7 @@ impl<'o> SsrEmitter<'o> {
         Self {
             options,
             invalid: None,
+            decides: false,
         }
     }
 
@@ -550,6 +553,20 @@ impl<'o> SsrEmitter<'o> {
         Self {
             options,
             invalid: Some(std::cell::RefCell::new(Vec::new())),
+            decides: false,
+        }
+    }
+
+    /// [`SsrEmitter::collecting`], its `validate` reading the markup with the attributes that
+    /// decide how the HTML parser builds their element (`annotation-xml`'s `encoding`, a
+    /// `font`'s `color`, an `input`'s `type="hidden"`: `solid_html::validate::decided_attributes`),
+    /// which the compile's `validate` drops, and leaving out a template where a value or a
+    /// spread is written inside such a tag: what the browser makes of the rendered markup. Not
+    /// the compile's verdict; the rules' (`solid_compile::verdicts::layout`).
+    pub fn deciding(options: &'o SsrOptions<'o>) -> Self {
+        Self {
+            decides: true,
+            ..Self::collecting(options)
         }
     }
 

@@ -39,6 +39,81 @@ pub fn markup_error(source: &str, span: Span, markup: &str) -> Option<Diagnostic
     ))
 }
 
+/// Whether `tag`'s parse may depend on its attributes, the ones [`decided_attributes`] reads:
+/// `annotation-xml` (an HTML integration point by its `encoding`), `font` (it leaves SVG and
+/// MathML content by its `color`, `face` or `size`) and `input` (in a table, `type="hidden"`
+/// keeps it in place instead of foster-parenting it). The validator's markup drops every
+/// attribute, so its verdict on a template holding one of these is not the parser's.
+pub fn attribute_decided(tag: &str) -> bool {
+    ["annotation-xml", "font", "input"]
+        .iter()
+        .any(|decided| tag.eq_ignore_ascii_case(decided))
+}
+
+/// The attributes of an open tag `<{tag}{attributes}>` (as a template or the server writes
+/// them: quoted or not, with or without spacing, entities escaped) that decide how the HTML
+/// parser builds it, canonical, for the `validate` markup to carry: ` encoding="text/html"` or
+/// ` encoding="application/xhtml+xml"` on `annotation-xml` (compared ASCII case-insensitively,
+/// as the tree builder does), ` color=""` on a `font` with any of `color`, `face`, `size`,
+/// ` type="hidden"` on an `input`; empty when none decides (the attribute-free parse is the
+/// parser's). Read by the HTML tokenizer itself (names lower-cased, the first of a duplicate
+/// kept), on a tag [`attribute_decided`] names.
+pub fn decided_attributes(tag: &str, attributes: &str) -> String {
+    if !attribute_decided(tag) || attributes.is_empty() {
+        return String::new();
+    }
+    solid_kernel::work::add(tag.len() + attributes.len());
+    let markup = format!("<{tag}{attributes}>");
+    let dom = parse_fragment(
+        RcDom::default(),
+        ParseOpts::default(),
+        QualName::new(None, ns!(html), local_name!("body")),
+        Vec::new(),
+        false,
+    )
+    .one(markup.as_str());
+    let root = dom.document.children.borrow().first().cloned();
+    let element = root.and_then(|root| root.children.borrow().first().cloned());
+    let Some(element) = element else {
+        return String::new();
+    };
+    let NodeData::Element { attrs, .. } = &element.data else {
+        return String::new();
+    };
+    let attrs = attrs.borrow();
+    let value = |name: &str| {
+        attrs
+            .iter()
+            .find(|attribute| attribute.name.ns == ns!() && &*attribute.name.local == name)
+            .map(|attribute| &*attribute.value)
+    };
+    if tag.eq_ignore_ascii_case("annotation-xml") {
+        return match value("encoding") {
+            Some(encoding) if encoding.eq_ignore_ascii_case("text/html") => {
+                " encoding=\"text/html\"".to_owned()
+            }
+            Some(encoding) if encoding.eq_ignore_ascii_case("application/xhtml+xml") => {
+                " encoding=\"application/xhtml+xml\"".to_owned()
+            }
+            _ => String::new(),
+        };
+    }
+    if tag.eq_ignore_ascii_case("font") {
+        let breaks_out = ["color", "face", "size"]
+            .into_iter()
+            .any(|name| value(name).is_some());
+        return if breaks_out {
+            " color=\"\"".to_owned()
+        } else {
+            String::new()
+        };
+    }
+    match value("type") {
+        Some(kind) if kind.eq_ignore_ascii_case("hidden") => " type=\"hidden\"".to_owned(),
+        _ => String::new(),
+    }
+}
+
 /// Returns information about the mismatch when the markup is invalid,
 /// mirroring Babel's `isInvalidMarkup`.
 pub fn is_invalid_markup(html: &str) -> Option<InvalidMarkup> {
@@ -725,7 +800,48 @@ fn fix_lt_escapes(html: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_invalid_markup, markup_error};
+    use super::{decided_attributes, is_invalid_markup, markup_error};
+
+    /// The attributes that decide a parse, read as the tokenizer reads a template's or the
+    /// server's open tag: quoted or not, without spacing, names case-folded, the first of a
+    /// duplicate kept.
+    #[test]
+    fn decided_attributes_as_the_tokenizer_reads_them() {
+        let html = " encoding=\"text/html\"";
+        for (tag, attributes, decided) in [
+            ("annotation-xml", " encoding=\"text/html\"", html),
+            ("annotation-xml", " Encoding=TEXT/HTML", html),
+            ("annotation-xml", " class=a encoding=text/html", html),
+            ("annotation-xml", " class=\"a\"encoding=\"text/html\"", html),
+            (
+                "annotation-xml",
+                " encoding='Application/XHTML+XML'",
+                " encoding=\"application/xhtml+xml\"",
+            ),
+            (
+                "annotation-xml",
+                " encoding=text/plain encoding=text/html",
+                "",
+            ),
+            ("annotation-xml", " encoding=\" text/html\"", ""),
+            ("annotation-xml", " data-encoding=text/html", ""),
+            ("annotation-xml", "", ""),
+            ("font", " color=red", " color=\"\""),
+            ("font", " FACE", " color=\"\""),
+            ("font", " size=\"\"", " color=\"\""),
+            ("font", " class=x", ""),
+            ("input", " type=hidden", " type=\"hidden\""),
+            ("input", " TYPE=\"Hidden\"/", " type=\"hidden\""),
+            ("input", " type=text", ""),
+            ("div", " encoding=text/html", ""),
+        ] {
+            assert_eq!(
+                decided_attributes(tag, attributes),
+                decided,
+                "<{tag}{attributes}>"
+            );
+        }
+    }
     use solid_kernel::Span;
 
     // Document shells validate in the document context (#3259): a

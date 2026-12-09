@@ -24,9 +24,13 @@ enum Expect {
     Kept(&'static str),
     /// Silent: compiles, the client keeps `needle`, the server's parsed markup does not.
     Moved(&'static str),
+    /// Reported in every web mode though every compile accepts it (an attribute the compile's
+    /// validator drops decides the parse): the run throws, or neither the client nor the
+    /// server's parsed markup keeps `needle`.
+    Rebuilt(&'static str),
 }
 
-use Expect::{Kept, Moved, Reported};
+use Expect::{Kept, Moved, Rebuilt, Reported};
 
 const PROBES: &[(&str, Expect)] = &[
     ("const Inner = () => <p><div>x</div></p>;", Reported),
@@ -75,6 +79,33 @@ const PROBES: &[(&str, Expect)] = &[
     (
         "const Inner = () => <table><tbody><tr><td>1</td></tr></tbody></table>;",
         Kept("<table><tbody><tr><td>"),
+    ),
+    // The attributes that decide a parse (lane A, eslint-plugin-solid's invalid #15, #18, #19;
+    // #23 is refused by every compile).
+    (
+        "const Inner = () => <math><annotation-xml Encoding=\"text/html\"><a href=\"/one\"><a href=\"/two\" /></a></annotation-xml></math>;",
+        Rebuilt("<a><a>"),
+    ),
+    (
+        "const Inner = () => <math><annotation-xml encoding=\"text/html\"><a href=\"/one\"><a href=\"/two\" /></a></annotation-xml></math>;",
+        Rebuilt("<a><a>"),
+    ),
+    (
+        "const Inner = () => <svg><font color=\"red\"><a href=\"/one\"><a href=\"/two\" /></a></font></svg>;",
+        Rebuilt("<svg><font><a><a>"),
+    ),
+    (
+        "const Inner = () => <math><annotation-xml><svg><title><a href=\"/one\"><a href=\"/two\" /></a></title></svg></annotation-xml></math>;",
+        Reported,
+    ),
+    // Without the attribute: kept as written.
+    (
+        "const Inner = () => <math><annotation-xml><a href=\"/one\"><a href=\"/two\" /></a></annotation-xml></math>;",
+        Kept("<annotation-xml><a><a>"),
+    ),
+    (
+        "const Inner = () => <svg><font><a href=\"/one\"><a href=\"/two\" /></a></font></svg>;",
+        Kept("<svg><font><a><a>"),
     ),
 ];
 
@@ -187,6 +218,18 @@ fn the_rule_agrees_with_the_runtime() {
                     ));
                 }
             }
+            Rebuilt(_) => {
+                if refused || reports != [1, 1, 1, 1] {
+                    failures.push(format!(
+                        "{probe}: refused {refused}, reports per mode {reports:?}"
+                    ));
+                }
+                runs.push((
+                    *probe,
+                    *expect,
+                    CaseInput::single(input(&format!("probe-{at}"), &source)),
+                ));
+            }
             Kept(_) | Moved(_) => {
                 if refused || reports != [0, 0, 0, 0] {
                     failures.push(format!(
@@ -203,6 +246,10 @@ fn the_rule_agrees_with_the_runtime() {
     }
     let cases: Vec<CaseInput> = runs.iter().map(|(_, _, case)| case.clone()).collect();
     for ((probe, expect, _), result) in runs.iter().zip(run(&cases, &config)) {
+        if matches!(expect, Rebuilt(_)) && result.crashed() {
+            eprintln!("{probe}\n  throws {:?}", result.crash);
+            continue;
+        }
         assert!(!result.crashed(), "{probe}: {:?}", result.crash);
         let Some(logs) = result.logs.as_ref() else {
             failures.push(format!("{probe}: no run"));
@@ -221,6 +268,7 @@ fn the_rule_agrees_with_the_runtime() {
                 dom.contains(needle) && server.contains(needle) && hydrated.contains(needle)
             }
             Moved(needle) => dom.contains(needle) && !server.contains(needle),
+            Rebuilt(needle) => !dom.contains(needle) && !server.contains(needle),
             Reported => unreachable!(),
         };
         eprintln!("{probe}\n  dom {dom}\n  server {server}\n  hydrated {hydrated}");

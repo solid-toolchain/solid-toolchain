@@ -1210,8 +1210,11 @@ fn other_jsx_runtime(source: &str) -> bool {
 /// template the mode's `validate` refuses) under the rule's id, in a check-only host: on every
 /// JSX input, in each web mode the host names (`generate` and `hydratable` known), each report
 /// is a refused template, at its root, with the markup the compile's error quotes and what the
-/// parser makes of it. The refused templates it leaves out are the ones an attribute may keep
-/// (`annotation-xml`, `input`), the ones under a `@jsx…` pragma naming another runtime than
+/// parser makes of it, or a template whose markup holds an attribute that decides its parse,
+/// which the compile's validator drops and the rule's layout reads
+/// (`solid_html::validate::decided_attributes`: the rule quotes it). The refused templates it
+/// leaves out are the ones such an attribute keeps (`annotation-xml`, `font`, `input`, or a
+/// value written inside such a tag on the server), the ones under a `@jsx…` pragma naming another runtime than
 /// Solid's (`Calls::solid_jsx`) and the
 /// ones no build is proven to render (mode reachability), which these inputs do not hold: every
 /// other one is reported.
@@ -1253,7 +1256,22 @@ fn validate_jsx_nesting_is_the_template_validation() {
                 continue;
             };
             let mode = format!("{} {generate:?} hydratable={hydratable}", input.key());
+            // The canonical attributes `decided_attributes` writes into the rule's markup.
+            let decided = |message: &str| {
+                [
+                    " encoding=\"text/html\"",
+                    " encoding=\"application/xhtml+xml\"",
+                    " color=\"\"",
+                    " type=\"hidden\"",
+                ]
+                .iter()
+                .any(|attribute| message.contains(attribute))
+            };
             for diagnostic in &diagnostics {
+                if decided(&diagnostic.message) {
+                    reported += 1;
+                    continue;
+                }
                 let Some(verdict) = verdicts
                     .iter()
                     .find(|verdict| verdict.start == diagnostic.start)
@@ -1298,6 +1316,7 @@ fn validate_jsx_nesting_is_the_template_validation() {
                 // is `@jsxImportSource @solidjs/web` (C10a, #92): Solid's own.
                 if !(html.contains("<annotation-xml")
                     || html.contains("<input")
+                    || html.contains("<font")
                     || other_jsx_runtime(&input.source))
                 {
                     failures.push(format!("{mode}: not reported: {}", verdict.message));

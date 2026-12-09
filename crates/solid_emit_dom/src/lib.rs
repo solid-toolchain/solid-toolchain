@@ -156,6 +156,13 @@ pub struct Template {
     /// The same markup without attributes and with every non-void tag closed: what `validate`
     /// checks.
     pub closed: String,
+    /// `closed` with the attributes of `html` that decide how the HTML parser builds their
+    /// element (`solid_html::validate::decided_attributes`: `annotation-xml`'s `encoding`, a
+    /// `font`'s `color`/`face`/`size`, an `input`'s `type="hidden"`), which `validate` does not
+    /// read: what the parser makes of `html`. `None` where no attribute decides (`closed` is).
+    /// Not the compile's verdict, which reads `closed` as the official compiler does; the
+    /// rules' (`solid_compile::verdicts::layout`).
+    pub decided: Option<String>,
     /// `template()`'s second argument: 1 clones with `importNode`, 2 parses an SVG/MathML
     /// fragment.
     pub flag: Option<u8>,
@@ -783,6 +790,7 @@ pub(crate) fn register(
     layout: &mut Layout<'_>,
     names: &mut Names<'_>,
     template: lower::TemplateHtml,
+    decided: Option<String>,
     flag: Option<u8>,
     span: Span,
 ) -> Result<String, Refusal> {
@@ -802,6 +810,7 @@ pub(crate) fn register(
         name: name.clone(),
         html: template.html,
         closed: template.closed,
+        decided,
         flag,
         span,
     });

@@ -220,10 +220,13 @@ fn silent_where_the_parser_may_keep_it_or_nothing_renders_it() {
         "const props: { children?: string } = { children: \"Live\" };\nexport const A = () => <p children={<div>Ignored</div>} {...props} />;",
         "import { isServer } from '@solidjs/web';\nexport const A = () => <p>{!isServer && <div>Client</div>}</p>;",
         "export const A = (c: boolean) => <p>{c && <div />}</p>;",
-        // An attribute decides the parse, which the validator strips (sol-pr26 P1 4).
+        // An attribute decides the parse, which the compile's validator strips (sol-pr26 P1 4):
+        // read here, and the parser keeps these.
         "export const A = () => <math><annotation-xml encoding=\"text/html\"><div>Live</div></annotation-xml></math>;",
         "export const A = () => <math><annotation-xml encoding=\"text/html\">{true && <div>Live</div>}</annotation-xml></math>;",
+        "export const A = () => <math><annotation-xml Encoding=\"TEXT/HTML\"><div>Live</div></annotation-xml></math>;",
         "export const A = () => <table><input type=\"hidden\" /></table>;",
+        "export const A = () => <table><input type=\"HIDDEN\" /></table>;",
         // Another JSX runtime: no HTML template.
         "/** @jsxImportSource preact */\nexport const A = () => <p><div /></p>;",
         "/** @jsx h */\nimport { h } from 'preact';\nexport const A = () => <p><div /></p>;",
@@ -244,6 +247,72 @@ fn silent_where_the_parser_may_keep_it_or_nothing_renders_it() {
             assert!(
                 reports(source, &options(generate(), &built_ins)).is_empty(),
                 "{name}: {source}"
+            );
+        }
+    }
+}
+
+/// The attributes that decide a parse, which the compile's validator drops as the official
+/// compiler does (lane A, eslint-plugin-solid's invalid #15, #18, #19, #23; each proven by a
+/// twin on the official compiler, ours and Babel's: the browser builds another tree, and #18's
+/// module throws as it walks it). The layout the rule reads keeps them: `annotation-xml`'s
+/// `encoding` (an HTML integration point, its value ASCII case-insensitive), a `font`'s
+/// `color`/`face`/`size` (out of SVG content), an `input`'s `type="hidden"` (kept in a table).
+#[test]
+fn the_attributes_that_decide_a_parse() {
+    let reported_everywhere = [
+        // #15: the tokenizer lower-cases the name: an integration point, the `<a>` in an `<a>`
+        // is split.
+        "export const A = () => <math><annotation-xml Encoding=\"text/html\"><a href=\"/one\"><a href=\"/two\" /></a></annotation-xml></math>;",
+        // #19.
+        "export const A = () => <math><annotation-xml encoding=\"text/html\"><a href=\"/one\"><a href=\"/two\" /></a></annotation-xml></math>;",
+        "export const A = () => <math><annotation-xml encoding=\"application/xhtml+xml\"><a href=\"/one\"><a href=\"/two\" /></a></annotation-xml></math>;",
+        // #18: `<font color>` leaves SVG content.
+        "export const A = () => <svg><font color=\"red\"><a href=\"/one\"><a href=\"/two\" /></a></font></svg>;",
+        "export const A = () => <svg><font size=\"2\" /></svg>;",
+        "export const A = () => <svg><g><font face=\"serif\" /></g></svg>;",
+        // #23: SVG's `title` in a non-integration `annotation-xml` is an HTML integration point.
+        "export const A = () => <math><annotation-xml><svg><title><a href=\"/one\"><a href=\"/two\" /></a></title></svg></annotation-xml></math>;",
+        // No `encoding`, or another one: not an integration point, a `<div>` leaves MathML.
+        "export const A = () => <math><annotation-xml><div>Out</div></annotation-xml></math>;",
+        "export const A = () => <math><annotation-xml encoding=\"text/plain\"><div>Out</div></annotation-xml></math>;",
+        // An `input` of another type is foster-parented.
+        "export const A = () => <table><input type=\"text\" /></table>;",
+        "export const A = () => <table><input /></table>;",
+    ];
+    for source in reported_everywhere {
+        for (name, generate) in WEB {
+            assert_eq!(reported(source, generate()).len(), 1, "{name}: {source}");
+        }
+    }
+    let silent = [
+        // Kept as written.
+        "export const A = () => <math><annotation-xml><a href=\"/one\"><a href=\"/two\" /></a></annotation-xml></math>;",
+        "export const A = () => <svg><font><a href=\"/one\"><a href=\"/two\" /></a></font></svg>;",
+        "export const A = () => <svg><font data-color=\"red\" /></svg>;",
+        "export const A = () => <div><font color=\"red\"><b>x</b></font></div>;",
+        "export const A = () => <math><annotation-xml encoding=\"text/html\"><a href=\"/one\" /><a href=\"/two\" /></annotation-xml></math>;",
+    ];
+    for source in silent {
+        for (name, generate) in WEB {
+            assert!(reported(source, generate()).is_empty(), "{name}: {source}");
+        }
+    }
+    // A value written at runtime: the DOM's template is parsed without it (it is set after the
+    // clone: no integration point, no breakout, the `<a>` stays in the `<a>`), the server
+    // renders it into the markup (not known there): the root is reported in no mode. (A
+    // spread element's children are a template of their own on the server, which the
+    // server's compile refuses as it does today.)
+    let dynamic = "export const A = (p: { e: string }) => <math><annotation-xml encoding={p.e}><a href=\"/one\"><a href=\"/two\" /></a></annotation-xml></math>;";
+    let spread = "export const A = (p: any) => <svg><font {...p}><a href=\"/one\"><a href=\"/two\" /></a></font></svg>;";
+    for source in [dynamic, spread] {
+        for (name, generate) in WEB {
+            let found = reported(source, generate());
+            assert!(
+                found
+                    .iter()
+                    .all(|at| !at.starts_with("<math") && !at.starts_with("<svg")),
+                "{name}: {source}: {found:?}"
             );
         }
     }

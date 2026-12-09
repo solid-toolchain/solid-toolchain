@@ -2,7 +2,7 @@
 
 ## check-readme
 
-| `solid/validate-jsx-nesting` | a template the web output's `validate` refuses (`solid/invalid-markup`: the HTML parser does not keep its markup as written), the compiler's own verdict renamed (`CheckCx::invalid_templates`, the emitters' layout lent by `solid_compile`), only in a check-only host (`CheckCx::host_compiles`), where every web mode the host may build refuses it (`render.generate`, `render.hydratable`), Solid's transform compiles the module's JSX (`Calls::solid_jsx`) and a build may render it (`reach`, `Run::possible`); not where an attribute may keep it (`annotation-xml`, `input`). [`docs/rules/validate-jsx-nesting.md`](../../docs/rules/validate-jsx-nesting.md) | none |
+| `solid/validate-jsx-nesting` | a template the web output's `validate` refuses (`solid/invalid-markup`: the HTML parser does not keep its markup as written), the compiler's own verdict renamed (`CheckCx::invalid_templates`, the emitters' layout lent by `solid_compile`), only in a check-only host (`CheckCx::host_compiles`), where every web mode the host may build refuses it (`render.generate`, `render.hydratable`), Solid's transform compiles the module's JSX (`Calls::solid_jsx`) and a build may render it (`reach`, `Run::possible`); the markup validated with the attributes that decide a parse (`solid_html::validate::decided_attributes`: `annotation-xml`'s `encoding`, a `font`'s `color`/`face`/`size`, an `input`'s `type="hidden"`), which the compile's validator drops; on the server, not where a value is written inside such a tag. [`docs/rules/validate-jsx-nesting.md`](../../docs/rules/validate-jsx-nesting.md) | none |
 
 ## check-readme-facts
 
@@ -10,7 +10,7 @@
 
 ## compiler-readme
 
-| `solid/validate-jsx-nesting` | the compiler's own template validation (`solid/invalid-markup`) under the plugin's id, in the hosts that check without compiling (`check`, `solid-check`, the language server): a template the HTML parser does not keep as written (`<p><div/></p>`, `<a>` in `<a>`, `<tr>` straight in `<table>`), refused by every web mode the project may build; silent in a transform (the compile reports it), for universal and dynamic output, and for inserted elements; no fix |
+| `solid/validate-jsx-nesting` | the compiler's own template validation (`solid/invalid-markup`) under the plugin's id, in the hosts that check without compiling (`check`, `solid-check`, the language server): a template the HTML parser does not keep as written (`<p><div/></p>`, `<a>` in `<a>`, `<tr>` straight in `<table>`), refused by every web mode the project may build, its markup read with the attributes that decide a parse (`annotation-xml`'s `encoding`, `<font color>` in SVG, `<input type="hidden">` in a table), which the compile's own validation drops; silent in a transform (the compile reports it), for universal and dynamic output, and for inserted elements; no fix |
 
 ## architecture
 
@@ -19,13 +19,15 @@
   layout, `solid_compile::verdicts::layout`, lent through `Shared::with_layout`, on the render
   facts' plans), reported only in a check-only host (`CheckCx::host_compiles`), where every
   mode the host may build refuses it, Solid compiles the JSX (`Calls::solid_jsx`) and a build
-  may render it (`CheckCx::reach`); not where an attribute may keep it. A tag-level pre-filter
+  may render it (`CheckCx::reach`); the markup is validated with the attributes that decide a
+  parse (`solid_html::validate::decided_attributes`, `solid_emit_dom::Template::decided`,
+  `SsrEmitter::deciding`), which the compile's validator drops. A tag-level pre-filter
   in the JSX facts (`JsxFacts::may_restructure`: HTML nesting, SVG content and raw text, each
   within its template) skips a module whose templates certainly round-trip. No fix (`docs/rules/validate-jsx-nesting.md`).
 
 ## lint-design-status
 
-✅ shipped, the compiler's verdict renamed (`CheckCx::invalid_templates`: the templates each web mode's `validate` refuses, from the emitters' own layout; in check-only hosts only, `CheckCx::host_compiles`; every mode the host may build refuses it, a build may render it (M); not where an attribute may keep it)
+✅ shipped, the compiler's verdict renamed (`CheckCx::invalid_templates`: the templates each web mode's `validate` refuses, from the emitters' own layout; in check-only hosts only, `CheckCx::host_compiles`; every mode the host may build refuses it, a build may render it (M); the attributes that decide a parse read)
 
 ## lint-design-plan
 

@@ -97,7 +97,10 @@ fn invalid_templates_on_stack(
 }
 
 /// `solid_check`'s [`solid_check::Layout`]: the templates `mode`'s `validate` refuses on
-/// `plans`, each with the markup it read and what the parser made of it, as
+/// `plans`, each with the markup it read and what the parser made of it, the markup carrying
+/// the attributes that decide how the parser builds their element, which the compile's
+/// `validate` drops (`solid_emit_dom::Template::decided`, `SsrEmitter::deciding`: where a value
+/// or a spread is written inside such a tag on the server, the template is left out), as
 /// [`invalid_templates`] finds them with `validate` on and the analysis options' runtime
 /// choices (`wrap_conditionals`, `memo_wrapper`); no other output option changes a template's
 /// validated markup (tags, text, placeholders). `Err` where the layout refuses the module
@@ -156,7 +159,12 @@ pub fn layout(
             Ok(layout
                 .templates
                 .iter()
-                .filter_map(|template| refused(template.span, &template.closed))
+                .filter_map(|template| {
+                    refused(
+                        template.span,
+                        template.decided.as_deref().unwrap_or(&template.closed),
+                    )
+                })
                 .collect())
         }
         Mode::Ssr | Mode::SsrHydratable => {
@@ -171,7 +179,7 @@ pub fn layout(
                 hoist_props: true,
                 dev: false,
             };
-            let emitter = SsrEmitter::collecting(&ssr);
+            let emitter = SsrEmitter::deciding(&ssr);
             let laid_out = emitter.layout(plans, extents, &mut names, &mut imports, source, &lines);
             let found = emitter.invalid_markup();
             // As [`invalid_templates`]: a refusal after a refused template ends the collection.

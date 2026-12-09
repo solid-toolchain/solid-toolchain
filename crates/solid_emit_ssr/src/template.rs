@@ -50,10 +50,38 @@ impl Parts {
     /// names (attribute holes drop with the attributes), content holes join as nothing, and
     /// `innerHTML` markup is skipped. The flag says whether a content hole exists.
     pub(crate) fn validation_markup(&self) -> (String, bool) {
+        let scan = self.scan(Scan::default());
+        (scan.html, scan.content_holes)
+    }
+
+    /// [`Parts::validation_markup`] with the attributes that decide how the HTML parser builds
+    /// their element (`solid_html::validate::decided_attributes`) in their tags: what the
+    /// parser makes of the rendered markup. `None` where a value or a spread is written inside
+    /// such a tag (the attributes it renders are not known here).
+    pub(crate) fn decided_markup(&self) -> Option<(String, bool)> {
+        let scan = self.scan(Scan {
+            decide: Some(Decide::default()),
+            ..Scan::default()
+        });
+        let decide = scan.decide.expect("deciding");
+        if decide.unknown {
+            return None;
+        }
+        let mut markup = String::with_capacity(scan.html.len() + 32);
+        let mut kept = 0;
+        for (at, attributes) in &decide.found {
+            markup.push_str(&scan.html[kept..*at]);
+            markup.push_str(attributes);
+            kept = *at;
+        }
+        markup.push_str(&scan.html[kept..]);
+        Some((markup, scan.content_holes))
+    }
+
+    fn scan(&self, mut scan: Scan) -> Scan {
         // `push_opaque` records ranges in part order, and within a part in ascending,
         // disjoint order (a part only grows at its end): one cursor over them suffices, and a
         // part with no range is read in place.
-        let mut scan = Scan::default();
         let mut scratch = String::new();
         let mut next = 0;
         for (index, part) in self.parts.iter().enumerate() {
@@ -80,7 +108,7 @@ impl Parts {
             scan.part(index, text);
         }
         debug_assert_eq!(next, self.opaque.len(), "every opaque range has its part");
-        (scan.html, scan.content_holes)
+        scan
     }
 
     /// `validation_markup` as first written: each part cloned, the whole range list filtered
@@ -119,6 +147,20 @@ struct Scan {
     html: String,
     content_holes: bool,
     state: State,
+    /// Reading the attributes that decide a parse ([`Parts::decided_markup`]).
+    decide: Option<Decide>,
+}
+
+/// The attributes that decide a parse, as [`Scan`] reads them.
+#[derive(Default)]
+struct Decide {
+    /// The open tag being read, when its attributes may decide its parse: its name and the
+    /// attribute text so far.
+    tag: Option<(String, String)>,
+    /// Each tag's deciding attributes, at the offset in the markup where its name ends.
+    found: Vec<(usize, String)>,
+    /// A value or a spread is written inside such a tag.
+    unknown: bool,
 }
 
 impl Default for Scan {
@@ -127,6 +169,7 @@ impl Default for Scan {
             html: String::new(),
             content_holes: false,
             state: State::Content,
+            decide: None,
         }
     }
 }
@@ -138,10 +181,18 @@ impl Scan {
             html,
             content_holes,
             state: scan_state,
+            decide,
         } = self;
         let mut state = std::mem::replace(scan_state, State::Content);
         if index > 0 && matches!(state, State::Content) {
             *content_holes = true;
+        }
+        // A hole inside a tag whose attributes decide its parse: what it renders is not known.
+        if let Some(decide) = decide.as_mut()
+            && index > 0
+            && decide.tag.is_some()
+        {
+            decide.unknown = true;
         }
         let mut cursor = 0;
         while let Some(ch) = text[cursor..].chars().next() {
@@ -159,11 +210,30 @@ impl Scan {
             if run > 0 {
                 if matches!(state, State::Content | State::Raw(_)) {
                     html.push_str(&rest[..run]);
+                } else if let Some((_, attributes)) =
+                    decide.as_mut().and_then(|decide| decide.tag.as_mut())
+                {
+                    attributes.push_str(&rest[..run]);
                 }
                 cursor += run;
                 continue;
             }
             cursor += ch.len_utf8();
+            // The tag's attribute text, every character up to its `>`.
+            if matches!(state, State::Tag(_) | State::Quoted(..))
+                && let Some(decide) = decide.as_mut()
+            {
+                if ch == '>' && matches!(state, State::Tag(_)) {
+                    if let Some((tag, attributes)) = decide.tag.take() {
+                        let decided = solid_html::validate::decided_attributes(&tag, &attributes);
+                        if !decided.is_empty() {
+                            decide.found.push((html.len(), decided));
+                        }
+                    }
+                } else if let Some((_, attributes)) = decide.tag.as_mut() {
+                    attributes.push(ch);
+                }
+            }
             state = match state {
                 State::Content if rest.starts_with("<!--") => {
                     html.push_str("<!--");
@@ -180,6 +250,11 @@ impl Scan {
                     cursor += name_end - 1;
                     html.push('<');
                     html.push_str(&name);
+                    if let Some(decide) = decide.as_mut()
+                        && solid_html::validate::attribute_decided(&name)
+                    {
+                        decide.tag = Some((name.clone(), String::new()));
+                    }
                     // Raw-text and RCDATA contents never parse as markup.
                     let raw = matches!(name.as_str(), "script" | "style" | "textarea" | "title")
                         .then_some(name);

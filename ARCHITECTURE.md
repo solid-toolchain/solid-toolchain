@@ -1153,7 +1153,9 @@ every one tested reported and not reported, every fix applied and re-checked):
   layout, `solid_compile::verdicts::layout`, lent through `Shared::with_layout`, on the render
   facts' plans), reported only in a check-only host (`CheckCx::host_compiles`), where every
   mode the host may build refuses it, Solid compiles the JSX (`Calls::solid_jsx`) and a build
-  may render it (`CheckCx::reach`); not where an attribute may keep it. A tag-level pre-filter
+  may render it (`CheckCx::reach`); the markup is validated with the attributes that decide a
+  parse (`solid_html::validate::decided_attributes`, `solid_emit_dom::Template::decided`,
+  `SsrEmitter::deciding`), which the compile's validator drops. A tag-level pre-filter
   in the JSX facts (`JsxFacts::may_restructure`: HTML nesting, SVG content and raw text, each
   within its template) skips a module whose templates certainly round-trip. No fix (`docs/rules/validate-jsx-nesting.md`).
 <!-- rule-list:architecture-rules end -->

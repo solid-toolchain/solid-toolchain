@@ -26,11 +26,19 @@
 //! The message states the validator's finding: the markup the parser reads (tags without
 //! attributes, `#text` for text, the mode's placeholder comments) and what it makes of it.
 //!
-//! Not reported: a template holding a tag whose parse an attribute decides, which the validator
-//! strips (`annotation-xml`'s `encoding`, an `input`'s `type="hidden"` in a table): the parser
-//! may keep it as written. An element inserted where the server's parser moves it (`<p>{c && <div/>}</p>`:
-//! each template is valid), nesting through components, and what the compiler's validator
-//! does not read (attributes that change parsing, `<font color>` in SVG).
+//! - **The attributes that decide a parse** (`solid_html::validate::decided_attributes`): the
+//!   compile's validator reads its markup without attributes, as the official compiler does,
+//!   but `annotation-xml`'s `encoding` makes it an HTML integration point, a `font`'s `color`,
+//!   `face` or `size` takes it out of SVG and MathML content, and an `input`'s `type="hidden"`
+//!   keeps it in a table. The layout the rule reads validates the markup with them
+//!   (`solid_emit_dom::Template::decided`: the template's own attributes, what `template()`
+//!   parses; `SsrEmitter::deciding`: the server's, the template left out where a value or a
+//!   spread is written inside such a tag), so `<math><annotation-xml encoding="text/html">`
+//!   with an `<a>` in an `<a>` and `<svg><font color>` are reported, and an `input
+//!   type="hidden"` in a table is not.
+//!
+//! Not reported: an element inserted where the server's parser moves it
+//! (`<p>{c && <div/>}</p>`: each template is valid), nesting through components.
 //!
 //! Cost: a module whose native elements' nesting certainly round-trips
 //! (`JsxFacts::may_restructure`, a bit of the JSX facts' walk: HTML nesting, SVG content and
@@ -92,9 +100,7 @@ impl Check for ValidateJsxNesting {
             _ => reach.client.possible() == Some(true),
         };
         for template in refused {
-            if !others.iter().all(|spans| spans.contains(&template.span))
-                || attribute_decided(&template.html)
-            {
+            if !others.iter().all(|spans| spans.contains(&template.span)) {
                 continue;
             }
             let reach = cx.reach(template.span);
@@ -135,12 +141,4 @@ fn modes(cx: &CheckCx<'_, '_>) -> Vec<Mode> {
         }
     }
     modes
-}
-
-/// Whether the markup holds a tag whose parse an attribute decides, which the validator strips:
-/// `annotation-xml` is an HTML integration point by its `encoding`, and an `input` in a table
-/// is kept in place, not foster-parented, by `type="hidden"`. The parser may keep such a
-/// template as written, so the rule does not say it does not.
-fn attribute_decided(html: &str) -> bool {
-    html.contains("<annotation-xml") || html.contains("<input")
 }
